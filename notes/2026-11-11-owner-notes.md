@@ -252,3 +252,9 @@ Decisions and answers:
 > Um,  question why do you say to only implement some stuff and not all the points? I mean I haven't read those so that's why I don't know, but just why do you say this? And not everything?
 
 Answer given: nothing of the plan is left out. The prompt covers one step, because every later step builds on the contracts of Step 0, because one conversation cannot hold the whole build, and because an error in the contracts would be copied into every card. The sections to read are the ones that Step 0 needs. The other sections are read when their step comes (IMPLEMENTATION.md section 15).
+
+## Note 17: do it all at once
+
+> i think we should do it all at once no?
+
+Answer given: yes for all of part 1 in one run, with no stop for him: Step 0, the check of the contracts by a second agent, waves 1 to 3, and the test on Local. The run stops only for the home Mac (I2, I3), for the test that costs usage on two accounts (D3), and for a point that the plan does not decide. Parts 2 and 3 start after that, because the home Mac drills and the side tests of part 1 decide parts of their design.
