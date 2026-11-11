@@ -333,3 +333,11 @@ Answer given: an estimate, not a measurement. Part 1: 2 to 4 days. Parts 1 to 3 
 (From the planning conversation.)
 
 Answer given, with one measurement: the build conversation made 3 of the 10 outputs of Step 0 in about 20 minutes (41 files, about 4,000 lines, commit `95055b2` at 17:46). That is faster than the estimate of note 22 assumed. Revised best case, if this pace holds and no part needs a new design: the code of part 1 in about one day, parts 1 to 3 in 3 to 5 days, parts 1, 2, 3 and 6 in about one week, and all 8 parts in 7 to 10 days only if parts 4 to 8 run at the same time in separate workspaces after part 3. The first 20 minutes are the easy part: new files, with no integration. The next measurement is the end of wave 1.
+
+## Note 21: Codex is updated
+
+> codex is updated
+
+Context: during Step 0 the lead recorded a `codex` session for the terminal fixtures (S0.8). Codex 0.153.4 opened with an "Update available" prompt, and the lead chose "Skip" because it had no word to update the owner's tools. The owner then updated Codex himself.
+
+Checked by the lead right after the message: the `codex` that the shell finds is `/opt/homebrew/bin/codex` (npm global, `@openai/codex@0.153.4`). It still reports 0.153.4 and still shows the update prompt, now for 0.167.1. So the update did not reach that copy. The lead did not update it and kept the recording of 0.153.4, which is a valid terminal fixture. Open: the owner runs `npm install -g @openai/codex`, or tells the lead to run it. The recording is then taken again.
