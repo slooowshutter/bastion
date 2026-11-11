@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Testing
 
 @testable import PitwallKit
@@ -10,6 +11,10 @@ private let terminalID = "3f8a2b1c-4d5e-4f60-8a7b-9c0d1e2f3a4b"
 
 /// Short times, so that a test with a thousand reconnects takes seconds.
 private let fast = ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0])
+
+/// Short times with a real wait before each attempt after the first, so that
+/// a host that is away is not dialed in a loop.
+private let patient = ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0, 0.05])
 
 // MARK: - A scripted host
 
@@ -23,8 +28,9 @@ private actor FakeHost {
         /// A `receive` of the client that waits for the next frame.
         var waiter: CheckedContinuation<Data?, Never>?
         var open = true
-        /// The handle of the terminal subscription of this connection.
-        var terminalHandle: UInt16?
+        /// The handles of the terminal subscriptions of this connection. Each
+        /// one lives until its `unsubscribe`, as in the engine.
+        var terminalHandles: [UInt16] = []
         var hostHandle: UInt16?
     }
 
@@ -37,14 +43,25 @@ private actor FakeHost {
     // What the test reads afterwards.
     private(set) var dials = 0
     private(set) var subscribes: [PWSubscribe] = []
+    private(set) var unsubscribes: [UInt32] = []
     private(set) var inputs: [Data] = []
     private(set) var executions: [String: Int] = [:]
     private(set) var usedHandles: [Int: [UInt32]] = [:]
+    /// The commands of each connection, in the order of their arrival.
+    private(set) var commands: [Int: [PWCommand]] = [:]
+    /// Bytes of the log that left in output frames, counted one time for each subscription that got them.
+    private(set) var outputBytesSent = 0
 
     // How the host misbehaves.
     var reject: PWRejectCode?
     var answersHello = true
     var answersPings = true
+    /// False: the host takes a command and never answers it.
+    var answersCommands = true
+    /// The host sends `welcome` and closes at once.
+    var closesAfterWelcome = false
+    /// The host answers each terminal subscribe with this error and `ended = true`.
+    var refusesTerminal: PWErrorCode?
     /// Skip this many bytes in the next output frame: a hole in the stream.
     var holeInNextFrame = 0
 
@@ -54,6 +71,9 @@ private actor FakeHost {
     func set(reject: PWRejectCode?) { self.reject = reject }
     func set(answersHello: Bool) { self.answersHello = answersHello }
     func set(answersPings: Bool) { self.answersPings = answersPings }
+    func set(answersCommands: Bool) { self.answersCommands = answersCommands }
+    func set(closesAfterWelcome: Bool) { self.closesAfterWelcome = closesAfterWelcome }
+    func set(refusesTerminal: PWErrorCode?) { self.refusesTerminal = refusesTerminal }
     func makeHole(_ bytes: Int) { holeInNextFrame = bytes }
 
     /// A new connection. Returns its number.
@@ -99,15 +119,38 @@ private actor FakeHost {
         let offset = UInt64(log.count)
         log.append(bytes)
         for (number, link) in links where link.open {
-            guard let handle = link.terminalHandle else { continue }
-            var start = offset
-            var payload = bytes
-            if holeInNextFrame > 0, payload.count > holeInNextFrame {
-                payload = payload.dropFirst(holeInNextFrame)
-                start += UInt64(holeInNextFrame)
-                holeInNextFrame = 0
+            for handle in link.terminalHandles {
+                var start = offset
+                var payload = bytes
+                if holeInNextFrame > 0, payload.count > holeInNextFrame {
+                    payload = payload.dropFirst(holeInNextFrame)
+                    start += UInt64(holeInNextFrame)
+                    holeInNextFrame = 0
+                }
+                sendOutput(number, handle: handle, flags: 0, offset: start, payload)
             }
-            sendOutput(number, handle: handle, flags: 0, offset: start, payload)
+        }
+    }
+
+    /// The sender of each terminal subscription ends with an error, as when
+    /// the engine cannot read its log (`INTERNAL`) or the terminal is closed
+    /// (`NOT_FOUND`).
+    func endTerminalStreams(_ code: PWErrorCode, _ text: String) {
+        for number in liveLinks {
+            for handle in links[number]?.terminalHandles ?? [] { sendStreamEnd(number, handle: UInt32(handle), code, text) }
+            links[number]?.terminalHandles = []
+        }
+    }
+
+    /// A reset with no subscribe before it (CONTRACTS.md section 6.2), as for
+    /// a viewer that fell too far behind. Only the first part of the snapshot
+    /// leaves: then the connection breaks.
+    func resetThenCutInTheSnapshot() {
+        for number in liveLinks {
+            guard let handle = links[number]?.terminalHandles.last else { continue }
+            sendReset(number, handle: handle, reason: .tooFarBehind)
+            sendOutput(number, handle: handle, flags: FrameCodec.flagSnapshot, offset: 0, log.prefix(700))
+            cut(number)
         }
     }
 
@@ -149,6 +192,7 @@ private actor FakeHost {
                     answer.welcome.hostName = "Fake Host"
                     answer.welcome.protocol = 1
                     send(link, answer)
+                    if closesAfterWelcome { cut(link) }
                 }
             case .ping(let ping):
                 guard answersPings else { return }
@@ -160,9 +204,12 @@ private actor FakeHost {
                 usedHandles[link, default: []].append(subscribe.handle)
                 if subscribe.stream == "host" { subscribeHost(link, subscribe) } else { subscribeTerminal(link, subscribe) }
             case .unsubscribe(let unsubscribe):
-                if links[link]?.terminalHandle == UInt16(unsubscribe.handle) { links[link]?.terminalHandle = nil }
-                if links[link]?.hostHandle == UInt16(unsubscribe.handle) { links[link]?.hostHandle = nil }
+                unsubscribes.append(unsubscribe.handle)
+                links[link]?.terminalHandles.removeAll { UInt32($0) == unsubscribe.handle }
+                if links[link]?.hostHandle.map(UInt32.init) == unsubscribe.handle { links[link]?.hostHandle = nil }
             case .command(let command):
+                commands[link, default: []].append(command)
+                guard answersCommands else { return }
                 executions[command.commandID, default: 0] += 1
                 var answer = PWHostMessage()
                 answer.commandResult.commandID = command.commandID
@@ -186,8 +233,9 @@ private actor FakeHost {
 
     /// The table of CONTRACTS.md section 6.2, with the whole log as the snapshot.
     private func subscribeTerminal(_ link: Int, _ subscribe: PWSubscribe) {
+        if let refusesTerminal { return sendStreamEnd(link, handle: subscribe.handle, refusesTerminal, "the subscribe failed") }
         let handle = UInt16(subscribe.handle)
-        links[link]?.terminalHandle = handle
+        links[link]?.terminalHandles.append(handle)
         let end = UInt64(log.count)
         var answer = PWHostMessage()
         if subscribe.hasPosition, subscribe.position.epoch == epoch, subscribe.position.at <= end {
@@ -203,16 +251,32 @@ private actor FakeHost {
                 sendOutput(link, handle: handle, flags: 0, offset: subscribe.position.at, log.dropFirst(Int(subscribe.position.at)))
             }
         } else {
-            answer.resumeReset.handle = subscribe.handle
-            answer.resumeReset.epoch = epoch
-            answer.resumeReset.reason = subscribe.hasPosition ? .newEpoch : .first
-            answer.resumeReset.terminal.offset = end
-            answer.resumeReset.terminal.cols = 80
-            answer.resumeReset.terminal.rows = 24
-            answer.resumeReset.terminal.snapshotBytes = end
-            send(link, answer)
+            sendReset(link, handle: handle, reason: subscribe.hasPosition ? .newEpoch : .first)
             sendOutput(link, handle: handle, flags: FrameCodec.flagSnapshot, offset: 0, log)
         }
+    }
+
+    /// `resume_reset` for the terminal. The snapshot is the whole log, and the caller sends it.
+    private func sendReset(_ link: Int, handle: UInt16, reason: PWResetReason) {
+        var answer = PWHostMessage()
+        answer.resumeReset.handle = UInt32(handle)
+        answer.resumeReset.epoch = epoch
+        answer.resumeReset.reason = reason
+        answer.resumeReset.terminal.offset = UInt64(log.count)
+        answer.resumeReset.terminal.cols = 80
+        answer.resumeReset.terminal.rows = 24
+        answer.resumeReset.terminal.snapshotBytes = UInt64(log.count)
+        send(link, answer)
+    }
+
+    /// `stream_error` with `ended = true`.
+    private func sendStreamEnd(_ link: Int, handle: UInt32, _ code: PWErrorCode, _ text: String) {
+        var message = PWHostMessage()
+        message.streamError.handle = handle
+        message.streamError.error.code = code
+        message.streamError.error.message = text
+        message.streamError.ended = true
+        send(link, message)
     }
 
     /// Sends bytes as terminal frames of at most 700 bytes, so that a cut can fall between them.
@@ -223,6 +287,7 @@ private actor FakeHost {
             let part = rest.prefix(700)
             let header = TerminalHeader(flags: flags, stream: handle, epoch: epoch, offset: at)
             if let frame = try? FrameCodec.encodeTerminal(header, payload: Data(part)) { push(link, frame) }
+            if flags == 0 { outputBytesSent += part.count }
             at += UInt64(part.count)
             rest = rest.dropFirst(part.count)
         }
@@ -251,12 +316,65 @@ private struct FakeTransport: Transport {
     }
 }
 
+/// A door that a test holds shut. Whoever comes to it waits until the test opens it.
+private actor Gate {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// How many came to the door, let through or not.
+    private(set) var arrivals = 0
+
+    func pass() async {
+        arrivals += 1
+        if isOpen { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        for waiter in waiting { waiter.resume() }
+        waiting.removeAll()
+    }
+}
+
+/// The steps of a transport that a test can hold, each at its gate.
+private struct Gates {
+    /// A send that does not complete, as on a WebSocket that is not open yet.
+    var send: Gate?
+    /// A `receive` that ends late after the close, as on a real socket.
+    var end: Gate?
+    /// A close that takes a while.
+    var close: Gate?
+}
+
+/// A fake transport that is slow where a real one can be slow.
+private struct SlowTransport: Transport {
+    let inner: FakeTransport
+    let gates: Gates
+
+    func send(_ frame: Data) async throws {
+        await gates.send?.pass()
+        try await inner.send(frame)
+    }
+
+    func receive() async throws -> Data? {
+        let frame = try await inner.receive()
+        if frame == nil { await gates.end?.pass() }
+        return frame
+    }
+
+    func close() async {
+        await gates.close?.pass()
+        await inner.close()
+    }
+}
+
 private struct FakeDialer: TransportDialer {
     let host: FakeHost
+    var gates = Gates()
 
     func dial() async throws -> any Transport {
         guard await host.accepting else { throw TransportError.notConnected("the host is down") }
-        return FakeTransport(host: host, link: await host.accept())
+        return SlowTransport(inner: FakeTransport(host: host, link: await host.accept()), gates: gates)
     }
 }
 
@@ -272,6 +390,11 @@ private actor Recorder {
     private(set) var notices: [String] = []
     private(set) var hostMessages: [PWHostMessage] = []
     private(set) var closed: [String] = []
+    /// The code and the text of each stream that ended with an error.
+    private(set) var failures: [PWError] = []
+
+    /// How many times the connection became ready.
+    var readies: Int { states.filter { $0 == .ready }.count }
 
     func take(_ event: ConnectionEvent) {
         switch event {
@@ -284,6 +407,11 @@ private actor Recorder {
         case .terminalOutput(_, let bytes): copy.append(bytes)
         case .terminalCatchingUp(_, let behind): catchingUp.append(behind)
         case .terminalClosed(let id): closed.append(id)
+        case .terminalStreamFailed(_, let code, let message):
+            var failure = PWError()
+            failure.code = code
+            failure.message = message
+            failures.append(failure)
         case .notice(_, let text): notices.append(text)
         }
     }
@@ -294,8 +422,8 @@ private func credentials() -> Credentials {
 }
 
 /// A connection to a fake host, with its events flowing into a recorder.
-private func connect(_ host: FakeHost, timing: ConnectionTiming = fast) -> (Connection, Recorder, Task<Void, Never>) {
-    let connection = Connection(dialer: FakeDialer(host: host), credentials: credentials(), timing: timing)
+private func connect(_ host: FakeHost, timing: ConnectionTiming = fast, gates: Gates = Gates()) -> (Connection, Recorder, Task<Void, Never>) {
+    let connection = Connection(dialer: FakeDialer(host: host, gates: gates), credentials: credentials(), timing: timing)
     let recorder = Recorder()
     let pump = Task {
         for await event in connection.events { await recorder.take(event) }
@@ -445,6 +573,7 @@ private func bytes(_ text: String) -> Data { Data(text.utf8) }
     #expect(terminal.count == 2, "a hole makes the client subscribe again")
     #expect(terminal[1].position.at == 10 && terminal[1].position.epoch == 1, "with the position before the hole")
     #expect(terminal[1].handle != terminal[0].handle, "and a new handle")
+    #expect(await host.unsubscribes == [terminal[0].handle], "and it ends the subscription that had the hole (CONTRACTS.md section 6.3)")
     #expect(await recorder.resets == 1, "the bytes come as a delta, not as a new snapshot")
     await connection.stop()
     pump.cancel()
@@ -597,4 +726,426 @@ private func bytes(_ text: String) -> Data { Data(text.utf8) }
     #expect(await recorder.copy.isEmpty, "frames for a handle that the client does not hold are dropped")
     await connection.stop()
     pump.cancel()
+}
+
+// MARK: - The findings of the checker
+
+@Test func a04_commandsThatWaitAreSentAgainInTheOrderInWhichTheyWereMade() async {
+    let host = FakeHost()
+    await host.set(answersCommands: false)
+    let (connection, recorder, pump) = connect(host)
+    await connection.start()
+    await eventually("ready") { await recorder.states.last == .ready }
+
+    // Eight sizes, one after the other. The host takes each one and does not answer, so all of them wait.
+    let sizes: [UInt32] = [81, 82, 83, 84, 85, 86, 87, 88]
+    var waiting: [Task<PWCommandResult?, Never>] = []
+    for (index, cols) in sizes.enumerated() {
+        var resize = PWResizeTerminal()
+        resize.terminalID = terminalID
+        resize.cols = cols
+        resize.rows = 24
+        let body = PWCommand.OneOf_Body.resizeTerminal(resize)
+        waiting.append(Task { try? await connection.run(body) })
+        await eventually("command \(index + 1) left") { await host.commands[1]?.count == index + 1 }
+    }
+
+    // The connection breaks. On the next one the client sends all eight again.
+    await host.set(answersCommands: true)
+    await host.cutAll()
+    for command in waiting { #expect(await command.value != nil) }
+    let again = await host.commands[2]?.map(\.resizeTerminal.cols) ?? []
+    // Two `resize_terminal` in a row end with the size of the second (CONTRACTS.md section 8.1): the order counts.
+    #expect(again == sizes, "the commands left in another order than they were made: \(again)")
+    let (firstIDs, secondIDs) = (await host.commands[1]?.map(\.commandID), await host.commands[2]?.map(\.commandID))
+    #expect(firstIDs == secondIDs, "each one keeps its ID")
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_stopThenStartKeepsTheNewConnection() async {
+    let host = FakeHost()
+    let end = Gate()
+    let (connection, recorder, pump) = connect(host, timing: patient, gates: Gates(end: end))
+    await connection.start()
+    await connection.watchTerminal(terminalID)
+    await host.produce(bytes("before"))
+    await eventually("current") {
+        let (copy, behind) = (await recorder.copy, await recorder.catchingUp.last)
+        return copy == bytes("before") && behind == false
+    }
+
+    // Stop, and start at once. The receive of the old connection ends only later, as on a real socket.
+    let stopping = Task { await connection.stop() }
+    await eventually("disconnected after stop") { await recorder.states.last == .disconnected }
+    await connection.start()
+    await eventually("the second connection is current") {
+        let (readies, behind) = (await recorder.readies, await recorder.catchingUp.last)
+        return readies == 2 && behind == false
+    }
+    let states = await recorder.states
+
+    // Now the old connection ends for good. That must not touch the new one.
+    await end.open()
+    await stopping.value
+    try? await Task.sleep(for: .milliseconds(200))
+    #expect(await host.dials == 2, "the end of the old connection closed the new one")
+    #expect(await recorder.states == states)
+    #expect(await recorder.catchingUp.last == false, "the stream of the new connection stays current")
+    await host.produce(bytes(" and after"))
+    await eventually("the new connection carries the terminal", seconds: 5) { await recorder.copy == bytes("before and after") }
+    await connection.sendInput(bytes("k"), to: terminalID)
+    await eventually("and its input", seconds: 5) { await host.inputs == [bytes("k")] }
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_stopReturnsWhenTheOldConnectionIsOver() async {
+    // After `stop`, nothing of the old connection is left to run: a `start` begins clean.
+    let host = FakeHost()
+    let (connection, recorder, pump) = connect(host, timing: patient)
+    for round in 1...50 {
+        await connection.start()
+        await eventually("ready, round \(round)") { await recorder.readies == round }
+        await connection.stop()
+        #expect(await host.liveLinks.isEmpty, "round \(round): stop left a connection open")
+    }
+    try? await Task.sleep(for: .milliseconds(100))
+    #expect(await host.dials == 50, "one dial for each start")
+    #expect(await recorder.states.last == .disconnected)
+    pump.cancel()
+}
+
+@Test func a04_aStartWhileARefusedConnectionClosesIsNotLost() async {
+    let host = FakeHost()
+    await host.set(reject: .revoked)
+    let close = Gate()
+    let (connection, recorder, pump) = connect(host, gates: Gates(close: close))
+    await connection.start()
+    await eventually("the close of the refused connection began") { await close.arrivals == 1 }
+
+    // The owner acts while that close is still on its way.
+    await host.set(reject: nil)
+    await connection.start()
+    await close.open()
+    await eventually("ready after the owner acted", seconds: 3) { await recorder.states.last == .ready }
+    #expect(await recorder.states.contains(.rejected(.revoked)))
+    #expect(await host.dials == 2)
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_theHandshakeTimeCoversASendThatDoesNotComplete() async {
+    // A host that takes the connection and then says nothing. On a WebSocket
+    // the send of `hello` itself waits then, and so does this one.
+    let host = FakeHost()
+    let send = Gate()
+    let quick = ConnectionTiming(pingInterval: 30, handshakeTimeout: 0.1, probeTimeout: 0.2, reconnectDelays: [0, 0.05])
+    let (connection, recorder, pump) = connect(host, timing: quick, gates: Gates(send: send))
+    await connection.start()
+    await eventually("a new try after the handshake time", seconds: 3) { await host.dials >= 3 }
+    #expect(await recorder.states.contains(.disconnected), "handshaking goes to disconnected after the handshake time (CONTRACTS.md section 4.4)")
+    #expect(await !recorder.states.contains(.ready))
+
+    // The sends complete at last: the next try gets its welcome.
+    await send.open()
+    await eventually("ready") { await recorder.states.last == .ready }
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_afterAGapLaterBytesTravelOneTime() async {
+    let host = FakeHost()
+    let (connection, recorder, pump) = connect(host)
+    await connection.start()
+    await connection.watchTerminal(terminalID)
+    await host.produce(bytes("0123456789"))
+    await eventually("the first bytes") { await recorder.copy.count == 10 }
+    await host.makeHole(4)
+    await host.produce(bytes("abcdefghij"))
+    await eventually("the copy is whole again") { await recorder.copy == bytes("0123456789abcdefghij") }
+
+    // The host sends on a handle until an `unsubscribe` ends it. Without one,
+    // each later byte travels one time for every subscribe that was ever made.
+    let handles = await host.subscribes.filter { $0.stream != "host" }.map(\.handle)
+    #expect(await host.unsubscribes == Array(handles.dropLast()), "the client ends the subscription that had the hole")
+    let before = await host.outputBytesSent
+    await host.produce(bytes("KLMNO"))
+    await eventually("the later bytes") { await recorder.copy == bytes("0123456789abcdefghijKLMNO") }
+    let sent = await host.outputBytesSent - before
+    #expect(sent == 5, "5 new bytes left the host as \(sent) bytes")
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_inputTypedAfterACutSnapshotNeverReachesANewProcess() async {
+    let host = FakeHost()
+    let (connection, recorder, pump) = connect(host, timing: patient)
+    await connection.start()
+    await connection.watchTerminal(terminalID)
+    await host.produce(Data(repeating: 65, count: 2_000))
+    await eventually("a whole copy of the first process") {
+        let (copy, behind) = (await recorder.copy, await recorder.catchingUp.last)
+        return copy.count == 2_000 && behind == false
+    }
+
+    // The host starts a new snapshot of the same process, and the connection breaks in the middle of it.
+    await host.set(accepting: false)
+    await host.resetThenCutInTheSnapshot()
+    await eventually("the reset, then the end of the connection") {
+        let (resets, state) = (await recorder.resets, await recorder.states.last)
+        return resets == 2 && state != .ready
+    }
+    // The person types. The engine comes back with a new process.
+    await host.newEpoch()
+    await connection.sendInput(bytes("rm -rf build\r"), to: terminalID)
+    await host.set(accepting: true)
+    await eventually("current on the new process") {
+        let (resets, behind) = (await recorder.resets, await recorder.catchingUp.last)
+        return resets == 3 && behind == false
+    }
+    let subscribes = await host.subscribes.filter { $0.stream != "host" }
+    #expect(subscribes.last?.hasPosition == false, "a snapshot that was cut is no copy: the client asks with no position")
+    try? await Task.sleep(for: .milliseconds(100))
+    let reached = await host.inputs
+    #expect(reached.isEmpty, "old input reached a new process: \(reached)")
+    #expect(await recorder.notices == ["1 key was not sent: the terminal has a new process."])
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_aKeyTypedWhileTheConnectionEndsWaits() async {
+    let host = FakeHost()
+    let close = Gate()
+    let (connection, recorder, pump) = connect(host, timing: patient, gates: Gates(close: close))
+    await connection.start()
+    await connection.watchTerminal(terminalID)
+    await eventually("current") { await recorder.catchingUp.last == false }
+
+    // The host is gone. The client sees the end and closes its side, and that close takes a while.
+    await host.cutAll()
+    await eventually("the close began") { await close.arrivals == 1 }
+    // A key that is typed now cannot be sent. It waits (CONTRACTS.md section 12).
+    await connection.sendInput(bytes("x"), to: terminalID)
+    await eventually("behind before the close is over", seconds: 3) { await recorder.catchingUp.last == true }
+    await close.open()
+    await eventually("the key arrives on the next connection", seconds: 3) { await host.inputs == [bytes("x")] }
+    #expect(await recorder.notices.isEmpty)
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_aHostThatClosesAfterWelcomeIsNotDialedInALoop() async {
+    let host = FakeHost()
+    await host.set(closesAfterWelcome: true)
+    // The waits: none, 0.2 seconds, then 1.5 seconds each time. A connection is a good one after 0.3 seconds.
+    let timing = ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0, 0.2, 1.5], stableAfter: 0.3)
+    let (connection, recorder, pump) = connect(host, timing: timing)
+    await connection.start()
+    try? await Task.sleep(for: .seconds(1))
+    // Dials at 0 and at 0.2 seconds. The third comes at 1.7 seconds.
+    let dials = await host.dials
+    #expect(dials <= 3, "a connection that drops at once goes on with the waits: \(dials) dials in 1 second")
+    #expect(dials >= 2)
+
+    // The host behaves. A connection that held for 0.3 seconds starts the waits again: the next dial comes at once.
+    await host.set(closesAfterWelcome: false)
+    await eventually("a connection that holds") { await recorder.states.last == .ready }
+    try? await Task.sleep(for: .milliseconds(600))
+    #expect(await recorder.states.last == .ready)
+    let before = await host.dials
+    let cutAt = ContinuousClock.now
+    await host.cutAll()
+    await eventually("the next dial") { await host.dials == before + 1 }
+    let waited = ContinuousClock.now - cutAt
+    #expect(waited < .seconds(1), "after a connection that held, the first wait is the first one again: \(waited)")
+    await connection.stop()
+    pump.cancel()
+}
+
+@Test func a04_aStreamThatEndsWithAnErrorIsNotAClosedTerminal() async {
+    let host = FakeHost()
+    let (connection, recorder, pump) = connect(host)
+    await connection.start()
+    await connection.watchTerminal(terminalID)
+    await host.produce(bytes("abc"))
+    await eventually("current") {
+        let (copy, behind) = (await recorder.copy, await recorder.catchingUp.last)
+        return copy == bytes("abc") && behind == false
+    }
+    let terminalSubscribes: @Sendable () async -> [PWSubscribe] = { await host.subscribes.filter { $0.stream != "host" } }
+
+    // The sender of the host fails. The terminal itself lives on.
+    await host.endTerminalStreams(.internal, "reading the terminal log")
+    await eventually("the app is told, with the code and the text", seconds: 3) {
+        let failures = await recorder.failures
+        return failures.map(\.code) == [.internal] && failures.map(\.message) == ["reading the terminal log"]
+    }
+    // The client subscribes again one time, with its position, and the stream is current again.
+    await eventually("current again", seconds: 3) { await recorder.catchingUp == [false, true, false] }
+    #expect(await recorder.closed.isEmpty, "only NOT_FOUND says that the terminal is gone")
+    var subscribes = await terminalSubscribes()
+    #expect(subscribes.count == 2 && subscribes.last?.position.at == 3 && subscribes.last?.position.epoch == 1)
+    await host.produce(bytes("def"))
+    await eventually("the bytes after the error", seconds: 3) { await recorder.copy == bytes("abcdef") }
+
+    // A host that fails every subscribe gets one new subscribe, not a loop of them.
+    await host.set(refusesTerminal: .internal)
+    await host.endTerminalStreams(.internal, "reading the terminal log")
+    await eventually("one new subscribe", seconds: 3) { await terminalSubscribes().count == 3 }
+    try? await Task.sleep(for: .milliseconds(300))
+    subscribes = await terminalSubscribes()
+    #expect(subscribes.count == 3, "the client subscribed \(subscribes.count - 2) times after one error")
+    #expect(await recorder.failures.count == 3, "each error is told to the app")
+    #expect(await recorder.closed.isEmpty)
+
+    // The terminal is still watched: the next connection subscribes again.
+    await host.set(refusesTerminal: nil)
+    await host.produce(bytes("ghi"))
+    await host.cutAll()
+    await eventually("the copy on the next connection", seconds: 3) { await recorder.copy == bytes("abcdefghi") }
+
+    // NOT_FOUND: the terminal is closed.
+    await host.endTerminalStreams(.notFound, "the terminal is closed")
+    await eventually("closed") { await recorder.closed == [terminalID] }
+    #expect(await recorder.failures.count == 3)
+    await connection.stop()
+    pump.cancel()
+}
+
+// MARK: - The real transports against a host that says nothing
+
+/// A real transport, and a host that takes the connection and never answers:
+/// the handshake time ends each attempt, and `stop` returns. `stop` waits for
+/// the old run loop, so a real `send` or `receive` must end when its
+/// transport is closed.
+private func checkASilentHost(_ dialer: any TransportDialer) async {
+    let quick = ConnectionTiming(pingInterval: 30, handshakeTimeout: 0.3, probeTimeout: 0.2, reconnectDelays: [0, 0.05])
+    let connection = Connection(dialer: dialer, credentials: credentials(), timing: quick)
+    let recorder = Recorder()
+    let pump = Task {
+        for await event in connection.events { await recorder.take(event) }
+    }
+    await connection.start()
+    await eventually("a second handshake after the time of the first", seconds: 5) { await recorder.states.filter { $0 == .handshaking }.count >= 2 }
+    #expect(await recorder.states.contains(.disconnected), "handshaking goes to disconnected after the handshake time (CONTRACTS.md section 4.4)")
+    #expect(await !recorder.states.contains(.ready))
+    await checkStopReturns(connection)
+    #expect(await recorder.states.last == .disconnected)
+    pump.cancel()
+}
+
+/// Calls `stop` and fails when it did not return after 5 seconds. A plain
+/// `await connection.stop()` would hold the whole test run for ever then.
+private func checkStopReturns(_ connection: Connection) async {
+    let stopped = Gate()
+    await stopped.open()
+    Task {
+        await connection.stop()
+        await stopped.pass()
+    }
+    await eventually("stop returns", seconds: 5) { await stopped.arrivals == 1 }
+}
+
+/// Binds a listening socket that never takes or answers a connection. The
+/// system completes each connection on its own.
+private func listenSilently<Address>(_ family: Int32, _ address: inout Address) throws -> Int32 {
+    let listener = socket(family, SOCK_STREAM, 0)
+    try #require(listener >= 0)
+    var length = socklen_t(MemoryLayout<Address>.size)
+    let ready = withUnsafeMutablePointer(to: &address) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listener, $0, length) == 0 && listen(listener, 16) == 0 && getsockname(listener, $0, &length) == 0 }
+    }
+    try #require(ready)
+    return listener
+}
+
+@Test func a04_aSilentLocalSocketEndsAtTheHandshakeTimeAndAtStop() async throws {
+    let path = "/tmp/pw-a04-\(UUID().uuidString.prefix(8)).sock"
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
+    let listener = try listenSilently(AF_UNIX, &address)
+    defer {
+        Darwin.close(listener)
+        unlink(path)
+    }
+    await checkASilentHost(LocalSocketDialer(path: path))
+}
+
+@Test func a04_aSilentWebSocketHostEndsAtTheHandshakeTimeAndAtStop() async throws {
+    // A TCP port that takes the connection and never answers the WebSocket
+    // request. The send of `hello` waits for an open that does not come.
+    var address = sockaddr_in()
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let listener = try listenSilently(AF_INET, &address)
+    defer { Darwin.close(listener) }
+    let url = try #require(URL(string: "ws://127.0.0.1:\(UInt16(bigEndian: address.sin_port))\(Limits.socketPath)"))
+    await checkASilentHost(WebSocketDialer(url: url))
+}
+
+/// A real transport, and a host that answers `hello` with `welcome` and then
+/// says nothing: the connection gets ready, and it waits in `receive` when
+/// `stop` comes. `stop` returns.
+private func checkReadyThenStop(_ dialer: any TransportDialer) async {
+    let connection = Connection(dialer: dialer, credentials: credentials(), timing: patient)
+    let recorder = Recorder()
+    let pump = Task {
+        for await event in connection.events { await recorder.take(event) }
+    }
+    await connection.start()
+    await eventually("ready on a real transport", seconds: 5) { await recorder.states.last == .ready }
+    await checkStopReturns(connection)
+    #expect(await recorder.states.last == .disconnected)
+    pump.cancel()
+}
+
+private func welcomeFrame() throws -> Data {
+    var message = PWHostMessage()
+    message.welcome.protocol = Limits.protocolVersion
+    return try FrameCodec.encode(message)
+}
+
+@Test func a04_aWebSocketConnectionGetsReadyAndEndsAtStop() async throws {
+    let parameters = NWParameters.tcp
+    parameters.defaultProtocolStack.applicationProtocols.insert(NWProtocolWebSocket.Options(), at: 0)
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    let welcome = try welcomeFrame()
+    listener.newConnectionHandler = { peer in
+        peer.start(queue: .global())
+        peer.receiveMessage { _, _, _, _ in
+            let binary = NWConnection.ContentContext(identifier: "welcome", metadata: [NWProtocolWebSocket.Metadata(opcode: .binary)])
+            peer.send(content: welcome, contentContext: binary, isComplete: true, completion: .idempotent)
+        }
+    }
+    listener.start(queue: .global())
+    defer { listener.cancel() }
+    await eventually("the port of the listener", seconds: 5) { (listener.port?.rawValue ?? 0) != 0 }
+    let port = try #require(listener.port?.rawValue)
+    let url = try #require(URL(string: "ws://127.0.0.1:\(port)\(Limits.socketPath)"))
+    await checkReadyThenStop(WebSocketDialer(url: url))
+}
+
+@Test func a04_aLocalSocketConnectionGetsReadyAndEndsAtStop() async throws {
+    let path = "/tmp/pw-a04-\(UUID().uuidString.prefix(8)).sock"
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .unix(path: path)
+    let listener = try NWListener(using: parameters)
+    let welcome = try RecordCodec.encode(try welcomeFrame())
+    listener.newConnectionHandler = { peer in
+        peer.start(queue: .global())
+        peer.receive(minimumIncompleteLength: 1, maximumLength: Limits.maxMessageFrame) { _, _, _, _ in
+            peer.send(content: welcome, completion: .idempotent)
+        }
+    }
+    listener.start(queue: .global())
+    defer {
+        listener.cancel()
+        unlink(path)
+    }
+    // The client dials until the socket is there.
+    await checkReadyThenStop(LocalSocketDialer(path: path))
 }

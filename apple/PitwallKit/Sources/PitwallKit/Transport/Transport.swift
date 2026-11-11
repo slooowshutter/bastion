@@ -139,12 +139,24 @@ private final class Once: Sendable {
 public struct WebSocketDialer: TransportDialer {
     private let url: URL
 
+    /// One session for every WebSocket. It uses no proxy of the system:
+    /// `hello` holds the token, and a proxy on this Mac would read it. It
+    /// also keeps nothing on disk.
+    private static let session: URLSession = {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.connectionProxyDictionary = [:]
+        return URLSession(configuration: configuration)
+    }()
+
     public init(url: URL) {
         self.url = url
     }
 
+    /// Returns at once, before the socket is open. A send or a receive on
+    /// the transport waits for the open, so the handshake time of the
+    /// connection covers it.
     public func dial() async throws -> any Transport {
-        let task = URLSession.shared.webSocketTask(with: url)
+        let task = Self.session.webSocketTask(with: url)
         task.maximumMessageSize = Limits.maxMessageFrame
         task.resume()
         return WebSocketTransport(task)

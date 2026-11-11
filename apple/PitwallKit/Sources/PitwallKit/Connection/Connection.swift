@@ -43,6 +43,12 @@ public enum ConnectionEvent: Sendable {
     case terminalCatchingUp(terminalID: String, Bool)
     /// The host closed this terminal. Nothing more will come for it.
     case terminalClosed(terminalID: String)
+    /// The host ended the stream of a terminal with an error that does not
+    /// say that the terminal is gone (any code but `NOT_FOUND`). The terminal
+    /// is still watched, and its stream is behind. The connection subscribes
+    /// again one time, and at each new connection. `message` is for people
+    /// and logs.
+    case terminalStreamFailed(terminalID: String, code: PWErrorCode, message: String)
     /// A notice for the person, for example dropped keys.
     case notice(terminalID: String?, text: String)
 }
@@ -54,16 +60,27 @@ public struct ConnectionTiming: Sendable {
     public var probeTimeout: TimeInterval
     /// Waits before each new connection attempt. The last one repeats.
     public var reconnectDelays: [TimeInterval]
+    /// A connection that stayed ready this long was a good one: the waits
+    /// start again from the first. One that ended sooner goes on with the
+    /// next wait, so a host that welcomes and then closes is not dialed in a
+    /// loop.
+    public var stableAfter: TimeInterval
 
     public static let standard = ConnectionTiming(
         pingInterval: Limits.pingInterval, handshakeTimeout: Limits.handshakeTimeout, probeTimeout: Limits.probeTimeout,
         reconnectDelays: Limits.reconnectDelays)
 
-    public init(pingInterval: TimeInterval, handshakeTimeout: TimeInterval, probeTimeout: TimeInterval, reconnectDelays: [TimeInterval]) {
+    // The 5 seconds of `stableAfter` came with the fix that added it. CONTRACTS.md
+    // section 5 and `Limits` do not hold this number yet: it belongs there.
+    public init(
+        pingInterval: TimeInterval, handshakeTimeout: TimeInterval, probeTimeout: TimeInterval, reconnectDelays: [TimeInterval],
+        stableAfter: TimeInterval = 5
+    ) {
         self.pingInterval = pingInterval
         self.handshakeTimeout = handshakeTimeout
         self.probeTimeout = probeTimeout
         self.reconnectDelays = reconnectDelays
+        self.stableAfter = stableAfter
     }
 }
 
@@ -81,9 +98,16 @@ public actor Connection {
     private struct Watch {
         /// `nil`: the app holds no copy, or a snapshot is on its way.
         var cursor: TermCursor?
-        /// The handle of this connection. `nil` while not connected.
+        /// The epoch of the last reset that this client saw. It stays when
+        /// the cursor goes, so input for an old process is known as old also
+        /// after a snapshot that was cut.
+        var lastEpoch: UInt32?
+        /// The handle of this connection. `nil` while the stream has no subscription.
         var handle: UInt16?
         var catchingUp = true
+        /// True after the host ended the stream with an error and one new
+        /// subscribe went out for it. False again when the stream is current.
+        var subscribedAfterFailure = false
         /// After `resume_delta`: current when the cursor reaches this offset.
         var deltaTo: UInt64?
         /// After `resume_reset`: the position that holds once all snapshot bytes arrived.
@@ -94,6 +118,9 @@ public actor Connection {
     }
 
     private struct PendingCommand {
+        /// Its place among all commands of this connection object. Commands
+        /// that wait are sent again in this order (CONTRACTS.md section 8.1).
+        var number: UInt64
         var body: PWCommand.OneOf_Body
         var waiter: CheckedContinuation<PWCommandResult, any Error>
     }
@@ -110,6 +137,11 @@ public actor Connection {
 
     private var state: ConnectionState = .disconnected
     private var runner: Task<Void, Never>?
+    /// Grows at each `start` and each `stop`. A run loop holds the number of
+    /// its start. With an older number it touches nothing that is shared:
+    /// a `stop` or a newer `start` owns that now.
+    private var runNumber = 0
+    /// The transport of the current run loop, from its dial to its end.
     private var transport: (any Transport)?
     /// Frames leave through one queue, so their order is the order of the calls.
     private var outbox: AsyncStream<Data>.Continuation?
@@ -125,6 +157,7 @@ public actor Connection {
     private var hostHandle: UInt16?
     private var hostSeq: SeqCursor?
     private var commands: [String: PendingCommand] = [:]
+    private var commandsMade: UInt64 = 0
     private var unansweredPings = 0
     private var pongCount = 0
 
@@ -141,15 +174,28 @@ public actor Connection {
     /// `rejected` state, it tries again.
     public func start() {
         guard runner == nil else { return }
-        runner = Task { await self.run() }
+        runNumber += 1
+        let mine = runNumber
+        runner = Task { await self.keepConnected(mine) }
     }
 
+    /// Ends the connection and the attempts. Commands that wait fail with
+    /// `stopped`. It returns when the run loop of the last `start` is over,
+    /// so nothing of the old connection is left to run.
     public func stop() async {
-        runner?.cancel()
+        let old = runner
         runner = nil
-        await tearDown()
+        runNumber += 1
+        old?.cancel()
+        let transport = endConnection()
         set(.disconnected)
         failCommands()
+        // A `receive` that waits does not end when its task is cancelled. Closing the transport ends it.
+        await transport?.close()
+        // ponytail: this also waits for a dial that is on its way. The local
+        // socket answers at once and the WebSocket dial returns at once. A
+        // dialer that can wait long needs a way to cancel its dial.
+        await old?.value
     }
 
     /// The wake probe of CONTRACTS.md section 4.3: one ping now. With no pong
@@ -161,7 +207,7 @@ public actor Connection {
         let wait = timing.probeTimeout
         Task {
             try? await Task.sleep(for: .seconds(wait))
-            await self.dropIfSilent(generation: current, pongsBefore: seen)
+            self.dropIfSilent(generation: current, pongsBefore: seen)
         }
     }
 
@@ -169,8 +215,10 @@ public actor Connection {
     /// over a reconnect, so the host runs it one time.
     public func run(_ command: PWCommand.OneOf_Body) async throws -> PWCommandResult {
         let id = PitwallID.make()
+        commandsMade += 1
+        let number = commandsMade
         return try await withCheckedThrowingContinuation { waiter in
-            commands[id] = PendingCommand(body: command, waiter: waiter)
+            commands[id] = PendingCommand(number: number, body: command, waiter: waiter)
             if state == .ready { sendCommand(id) }
         }
     }
@@ -186,9 +234,7 @@ public actor Connection {
         guard let watch = watches.removeValue(forKey: terminalID) else { return }
         if let handle = watch.handle {
             handles[handle] = nil
-            var message = PWClientMessage()
-            message.unsubscribe.handle = UInt32(handle)
-            send(message)
+            sendUnsubscribe(handle)
         }
     }
 
@@ -201,40 +247,54 @@ public actor Connection {
 
     // MARK: - The life of one connection
 
-    private func run() async {
+    /// The loop of one `start`: wait, dial, serve the connection to its end,
+    /// and again. `mine` is the number of that start. After each wait the
+    /// loop looks if it is still the current one (`runNumber`).
+    private func keepConnected(_ mine: Int) async {
         var attempt = 0
-        while !Task.isCancelled {
+        while mine == runNumber {
             let delay = timing.reconnectDelays.isEmpty ? 0 : timing.reconnectDelays[min(attempt, timing.reconnectDelays.count - 1)]
             if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
-            if Task.isCancelled { return }
+            guard mine == runNumber else { return }
             attempt += 1
             set(.connecting)
+            var dialed: (any Transport)?
+            var readySince: ContinuousClock.Instant?
+            var refusal: PWRejectCode?
             do {
                 let transport = try await dialer.dial()
-                if Task.isCancelled {
-                    await transport.close()
-                    return
-                }
+                dialed = transport
+                guard mine == runNumber else { throw ConnectionError.stopped }
                 self.transport = transport
                 set(.handshaking)
                 let welcome = try await handshake(on: transport)
-                attempt = 0
+                guard mine == runNumber else { throw ConnectionError.stopped }
                 becomeReady(on: transport, welcome: welcome)
-                while let frame = try await transport.receive() {
-                    handle(frame)
-                }
-            } catch let refusal as Refused {
-                await tearDown()
-                set(.rejected(refusal.code))
-                failCommands()
-                runner = nil
-                return
+                readySince = .now
+                while let frame = try await transport.receive(), mine == runNumber { handle(frame) }
+            } catch let refused as Refused {
+                refusal = refused.code
             } catch {
-                // A dead socket, a bad frame, a timeout: all end here, and the loop connects again.
+                // A dead socket, a bad frame, a timeout, a stop: all end here.
             }
-            await tearDown()
-            if Task.isCancelled { return }
+            guard mine == runNumber else {
+                // `stop` ended the connection already. Only the transport of this loop can still be open.
+                await dialed?.close()
+                return
+            }
+            endConnection()
+            if let refusal {
+                set(.rejected(refusal))
+                failCommands()
+                // From here a `start` makes a new run loop. This one only closes its transport.
+                runner = nil
+                await dialed?.close()
+                return
+            }
             set(.disconnected)
+            // Only a connection that held starts the waits again.
+            if let readySince, ContinuousClock.now - readySince >= .seconds(timing.stableAfter) { attempt = 0 }
+            await dialed?.close()
         }
     }
 
@@ -242,6 +302,8 @@ public actor Connection {
         var code: PWRejectCode
     }
 
+    /// Sends `hello` and waits for the answer. `handshakeTimeout` covers both
+    /// steps: on a WebSocket that is not open yet, the send itself waits.
     private func handshake(on transport: any Transport) async throws -> PWWelcome {
         var message = PWClientMessage()
         message.hello.protocol = Limits.protocolVersion
@@ -249,21 +311,39 @@ public actor Connection {
         message.hello.deviceID = credentials.deviceID
         message.hello.token = credentials.token
         message.hello.sessionID = sessionID
-        try await transport.send(try FrameCodec.encode(message))
+        let hello = try FrameCodec.encode(message)
 
-        let timeout = timing.handshakeTimeout
-        let first: Data? = try await withThrowingTaskGroup(of: Data?.self) { group in
-            group.addTask { try await transport.receive() }
-            group.addTask {
-                try await Task.sleep(for: .seconds(timeout))
-                // A receive that waits does not end when its task is cancelled. Closing the transport ends it.
-                await transport.close()
-                throw ConnectionError.handshakeTimeout
+        // The first result counts: the answer, an error of the transport, or the end of the time.
+        let (results, result) = AsyncStream<Result<Data?, any Error>>.makeStream()
+        // A send or a receive that waits does not end when its task is
+        // cancelled. So this function does not wait for it: the run loop
+        // closes the transport after an error, and that ends it.
+        // ponytail: a transport whose send ignores its close keeps this task
+        // for ever. Both transports of PitwallKit end a send at the close.
+        let exchange = Task {
+            do {
+                try await transport.send(hello)
+                result.yield(.success(try await transport.receive()))
+            } catch {
+                result.yield(.failure(error))
             }
-            defer { group.cancelAll() }
-            return try await group.next() ?? nil
         }
-        guard let first, case .message(let answer) = try FrameCodec.decodeFromHost(first) else { throw ConnectionError.badHandshake }
+        let timeout = timing.handshakeTimeout
+        let timer = Task {
+            try await Task.sleep(for: .seconds(timeout))
+            result.yield(.failure(ConnectionError.handshakeTimeout))
+        }
+        defer {
+            exchange.cancel()
+            timer.cancel()
+        }
+        // With no result at all, the task of the run loop was cancelled: `stop`.
+        var first: Result<Data?, any Error> = .failure(ConnectionError.stopped)
+        for await one in results {
+            first = one
+            break
+        }
+        guard let frame = try first.get(), case .message(let answer) = try FrameCodec.decodeFromHost(frame) else { throw ConnectionError.badHandshake }
         switch answer.body {
         case .welcome(let welcome): return welcome
         case .reject(let reject): throw Refused(code: reject.code)
@@ -300,38 +380,50 @@ public actor Connection {
         emit.yield(.welcome(welcome))
         subscribeHost()
         for terminalID in watches.keys.sorted() { subscribe(terminalID) }
-        for id in commands.keys.sorted() { sendCommand(id) }
+        for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
     }
 
-    /// The end of a connection: every stream is behind until its next resume answer.
-    private func tearDown() async {
+    /// The end of a connection, in one step with no wait in it, so that
+    /// nothing is sent into a connection that is half gone: every stream is
+    /// behind until its next resume answer. Returns the transport. The caller
+    /// closes it afterwards.
+    @discardableResult
+    private func endConnection() -> (any Transport)? {
         pinger?.cancel()
         pinger = nil
         outbox?.finish()
         outbox = nil
         writer?.cancel()
         writer = nil
-        if let transport {
-            self.transport = nil
-            await transport.close()
-        }
-        handles.removeAll()
         hostHandle = nil
         hostSeq = nil
         for terminalID in watches.keys.sorted() {
-            watches[terminalID]?.handle = nil
-            watches[terminalID]?.deltaTo = nil
-            // A snapshot that did not arrive whole is no copy at all.
-            if watches[terminalID]?.afterSnapshot != nil {
-                watches[terminalID]?.afterSnapshot = nil
-                watches[terminalID]?.snapshotLeft = 0
-                watches[terminalID]?.cursor = nil
-            }
-            if watches[terminalID]?.catchingUp == false {
-                watches[terminalID]?.catchingUp = true
-                emit.yield(.terminalCatchingUp(terminalID: terminalID, true))
-            }
+            streamEnded(terminalID)
+            watches[terminalID]?.subscribedAfterFailure = false
         }
+        handles.removeAll()
+        let ended = transport
+        transport = nil
+        return ended
+    }
+
+    /// The stream of a terminal ended, with its connection or alone. It has
+    /// no handle, and it is behind until its next resume answer.
+    private func streamEnded(_ terminalID: String) {
+        guard var watch = watches[terminalID] else { return }
+        if let handle = watch.handle { handles[handle] = nil }
+        watch.handle = nil
+        watch.deltaTo = nil
+        // A snapshot that did not arrive whole is no copy at all.
+        if watch.afterSnapshot != nil {
+            watch.afterSnapshot = nil
+            watch.snapshotLeft = 0
+            watch.cursor = nil
+        }
+        let wasCurrent = !watch.catchingUp
+        watch.catchingUp = true
+        watches[terminalID] = watch
+        if wasCurrent { emit.yield(.terminalCatchingUp(terminalID: terminalID, true)) }
     }
 
     private func set(_ new: ConnectionState) {
@@ -355,14 +447,28 @@ public actor Connection {
         if let frame = try? FrameCodec.encode(message) { send(frame) }
     }
 
+    /// Closes the transport of this connection. Its run loop then sees the
+    /// end and connects again. The transport is taken now: a later
+    /// connection is never the one that this closes.
+    private func closeTransport() {
+        guard let transport else { return }
+        Task { await transport.close() }
+    }
+
     private func takeHandle() -> UInt16? {
         // 65,535 subscriptions in one connection: start a new connection for more.
         guard nextHandle < UInt16.max else {
-            Task { await self.transport?.close() }
+            closeTransport()
             return nil
         }
         defer { nextHandle += 1 }
         return nextHandle
+    }
+
+    private func sendUnsubscribe(_ handle: UInt16) {
+        var message = PWClientMessage()
+        message.unsubscribe.handle = UInt32(handle)
+        send(message)
     }
 
     private func subscribeHost() {
@@ -375,9 +481,15 @@ public actor Connection {
         send(message)
     }
 
+    /// Subscribes a watched terminal with its position, on a new handle.
     private func subscribe(_ terminalID: String) {
         guard var watch = watches[terminalID], let handle = takeHandle() else { return }
-        if let old = watch.handle { handles[old] = nil }
+        if let old = watch.handle {
+            // The host sends on a handle until it is told to stop. Without
+            // this, every later byte would travel one more time (CONTRACTS.md section 6.3).
+            handles[old] = nil
+            sendUnsubscribe(old)
+        }
         watch.handle = handle
         watch.deltaTo = nil
         watch.afterSnapshot = nil
@@ -416,16 +528,16 @@ public actor Connection {
     private func pingTick(generation current: Int) {
         guard current == generation, state == .ready else { return }
         if unansweredPings >= 2 {
-            Task { await self.transport?.close() }
+            closeTransport()
             return
         }
         unansweredPings += 1
         sendPing()
     }
 
-    private func dropIfSilent(generation current: Int, pongsBefore: Int) async {
+    private func dropIfSilent(generation current: Int, pongsBefore: Int) {
         guard current == generation, state == .ready, pongCount == pongsBefore else { return }
-        await transport?.close()
+        closeTransport()
     }
 
     /// Sends what waits, when the stream is current. Old input is dropped with a notice.
@@ -445,6 +557,7 @@ public actor Connection {
         guard watches[terminalID]?.catchingUp == true else { return }
         watches[terminalID]?.catchingUp = false
         watches[terminalID]?.deltaTo = nil
+        watches[terminalID]?.subscribedAfterFailure = false
         emit.yield(.terminalCatchingUp(terminalID: terminalID, false))
         flushInput(terminalID)
     }
@@ -454,7 +567,7 @@ public actor Connection {
     private func handle(_ frame: Data) {
         guard let decoded = try? FrameCodec.decodeFromHost(frame) else {
             // A frame that does not decode: this host and this client do not match. Start again.
-            Task { await self.transport?.close() }
+            closeTransport()
             return
         }
         switch decoded {
@@ -531,24 +644,25 @@ public actor Connection {
                 break
             case .gap:
                 // An event is missing: a new subscribe gives a full snapshot.
-                if let handle = hostHandle {
-                    var unsubscribe = PWClientMessage()
-                    unsubscribe.unsubscribe.handle = UInt32(handle)
-                    send(unsubscribe)
-                }
+                if let handle = hostHandle { sendUnsubscribe(handle) }
                 subscribeHost()
             }
         case .streamError(let error):
             guard let terminalID = terminal(for: error.handle) else { return }
-            if error.ended {
+            if !error.ended {
+                if error.error.code == .staleEpoch {
+                    emit.yield(.notice(terminalID: terminalID, text: "Your input was not sent: the terminal has a new process."))
+                }
+            } else if error.error.code == .notFound {
+                // The terminal was closed, or it never was (CONTRACTS.md section 6.2).
                 if let handle = watches[terminalID]?.handle { handles[handle] = nil }
                 watches[terminalID] = nil
                 emit.yield(.terminalClosed(terminalID: terminalID))
-            } else if error.error.code == .staleEpoch {
-                emit.yield(.notice(terminalID: terminalID, text: "Your input was not sent: the terminal has a new process."))
+            } else {
+                streamFailed(terminalID, error.error)
             }
         case .goodbye:
-            Task { await self.transport?.close() }
+            closeTransport()
         case .welcome, .reject, nil:
             break
         }
@@ -558,17 +672,48 @@ public actor Connection {
         UInt16(exactly: handle).flatMap { handles[$0] }
     }
 
+    /// The host ended a terminal stream with an error that does not say that
+    /// the terminal is gone: a fault of its sender (`INTERNAL`), or a
+    /// subscribe that it refused (`INVALID_ARGUMENT`). The terminal stays
+    /// watched, the app is told, and one new subscribe goes out.
+    private func streamFailed(_ terminalID: String, _ error: PWError) {
+        streamEnded(terminalID)
+        emit.yield(.terminalStreamFailed(terminalID: terminalID, code: error.code, message: error.message))
+        // ponytail: one new subscribe for each time that the stream was
+        // current, so a host that fails every subscribe is not asked in a
+        // loop. A stream that fails two times in a row stays behind until the
+        // next connection. If hosts show faults that pass after a while, give
+        // a stream the waits of `reconnectDelays`, as the connection has.
+        guard watches[terminalID]?.subscribedAfterFailure == false else { return }
+        watches[terminalID]?.subscribedAfterFailure = true
+        let (current, wait) = (generation, timing.reconnectDelays.first ?? 0)
+        Task {
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            self.subscribeAfterFailure(terminalID, generation: current)
+        }
+    }
+
+    /// Only on the connection of the failure, and only when the terminal is
+    /// still watched and nothing subscribed it in the meantime.
+    private func subscribeAfterFailure(_ terminalID: String, generation current: Int) {
+        guard current == generation, state == .ready, let watch = watches[terminalID], watch.handle == nil else { return }
+        subscribe(terminalID)
+    }
+
     /// `resume_reset` for a terminal: the copy is dropped, and no position
     /// holds until every snapshot byte arrived (CONTRACTS.md section 6.3).
     private func terminalReset(_ terminalID: String, epoch: UInt32, _ terminal: PWTerminalReset) {
         guard var watch = watches[terminalID] else { return }
         // Input that was typed for the old process never reaches the new one.
-        if let old = watch.cursor?.epoch, old != epoch {
+        // The last epoch that this client saw counts, not the cursor: a
+        // snapshot that was cut leaves no cursor, and the keys are still old.
+        if let old = watch.lastEpoch, old != epoch {
             let dropped = watch.input.dropAll()
             if dropped > 0 {
                 emit.yield(.notice(terminalID: terminalID, text: "\(dropped == 1 ? "1 key was" : "\(dropped) keys were") not sent: the terminal has a new process."))
             }
         }
+        watch.lastEpoch = epoch
         watch.cursor = nil
         watch.deltaTo = nil
         watch.afterSnapshot = TermCursor(epoch: epoch, offset: terminal.offset)
