@@ -36,6 +36,19 @@ targets:
         LSMinimumSystemVersion: "14.0"
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
+        # A host is reached by ws:// on the tailnet: Tailscale encrypts it, and
+        # the host has no certificate. macOS refuses plain connections of an
+        # app bundle unless this says so (found in step I2: the app never
+        # reached the home Mac). Allowed: an IP address, a name with no dot,
+        # and a MagicDNS name. Nothing else.
+        # ponytail: a tailnet with its own domain name is not covered. Add the
+        # domain here when the owner has one.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+          NSExceptionDomains:
+            ts.net:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.mac

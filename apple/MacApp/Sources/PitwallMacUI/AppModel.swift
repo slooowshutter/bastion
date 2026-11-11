@@ -222,6 +222,9 @@ public final class AppModel {
         }
         hosts[id] = Host(record: record, connection: connection, listener: listener)
         await connection.start()
+        if !record.isLocal {
+            warnWhenUnreachable(id)
+        }
     }
 
     // MARK: - What a connection tells
@@ -403,6 +406,28 @@ public final class AppModel {
             throw AppError.host(error.message)
         default:
             throw AppError.host("an answer with no terminal")
+        }
+    }
+
+    /// How long a host on the tailnet may take until it is ready, before the
+    /// person is told. A test makes it short.
+    var unreachableNoticeAfter: TimeInterval = Limits.handshakeTimeout
+
+    /// One notice for a host on the tailnet that is not ready in time, with
+    /// what a person can check. Found in step I2: macOS blocked the app
+    /// bundle (the permission "Local Network"), and the app showed nothing.
+    private func warnWhenUnreachable(_ hostID: String) {
+        let wait = unreachableNoticeAfter
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(wait))
+            guard let self, !self.stopping, let host = self.hosts[hostID] else { return }
+            switch host.connectionState {
+            case .ready, .rejected: return
+            default: break
+            }
+            self.notice(
+                "\(host.record.name) does not answer. Check that Tailscale is connected on both Macs, and that Pitwall is on in System Settings > Privacy & Security > Local Network."
+            )
         }
     }
 
