@@ -315,3 +315,65 @@ async fn i2_a_host_on_another_machine_serves_a_terminal() {
     assert!(matches!(closed.result, Some(pb::command_result::Result::Done(_))), "{closed:?}");
     client.close().await;
 }
+
+/// The hour drill with no hands (test 3 of ARCHITECTURE.md section 16): a
+/// terminal of the host printed one line each second, "drill <n> <time>",
+/// with no viewer. A client that connects after it must get every line. It
+/// runs with the three variables above and `PITWALL_I2_DRILL` (the terminal
+/// ID) and `PITWALL_I2_DRILL_LINES` (how many lines).
+#[tokio::test]
+async fn i2_a_viewer_that_comes_after_an_hour_gets_the_whole_hour() {
+    use pitwall_net::client::Incoming;
+    use pitwall_protocol::ids::StreamName;
+    let var = |name: &str| std::env::var(name).ok();
+    let (Some(url), Some(build), Some(pair), Some(terminal), Some(lines)) = (
+        var("PITWALL_I2_URL"),
+        var("PITWALL_I2_BUILD"),
+        var("PITWALL_I2_PAIR"),
+        var("PITWALL_I2_DRILL"),
+        var("PITWALL_I2_DRILL_LINES"),
+    ) else {
+        eprintln!("i2: SKIPPED, no PITWALL_I2_DRILL");
+        return;
+    };
+    let lines: u32 = lines.parse().expect("a number of lines");
+    let pair = std::fs::read_to_string(pair).expect("the pair file");
+    let mut pair = pair.lines();
+    let credentials = Credentials {
+        device_id: pair
+            .next()
+            .and_then(|l| l.strip_prefix("device "))
+            .expect("device line")
+            .to_string(),
+        token: pair.next().and_then(|l| l.strip_prefix("token ")).expect("token line").to_string(),
+        build,
+    };
+    let mut client = Client::connect_ws(&url, &credentials)
+        .await
+        .unwrap_or_else(|error| panic!("{url}: {error}"));
+    client.subscribe(1, &StreamName::Terminal(terminal), None).await.expect("subscribe");
+    // Everything that the host sends in 10 seconds: the snapshot with its
+    // scrollback, then live output. (Not "until quiet": the job may still
+    // print, and a client that only reads sends no ping.)
+    let mut seen: Vec<u8> = Vec::new();
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    while let Ok(next) = tokio::time::timeout_at(end, client.next()).await {
+        match next.expect("no carrier error").expect("the host closed") {
+            Incoming::Output { payload, .. } => seen.extend_from_slice(&payload),
+            Incoming::Message(_) => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&seen);
+    let missing: Vec<u32> = (1..=lines).filter(|n| !text.contains(&format!("drill {n} "))).collect();
+    eprintln!(
+        "i2: {} bytes for the viewer, {} of {lines} lines found",
+        seen.len(),
+        lines as usize - missing.len()
+    );
+    assert!(
+        missing.is_empty(),
+        "lines that the viewer did not get: {:?}",
+        &missing[..missing.len().min(20)]
+    );
+    client.close().await;
+}
