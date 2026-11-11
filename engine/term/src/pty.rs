@@ -28,7 +28,8 @@ pub struct SpawnSpec {
     pub rows: u16,
 }
 
-/// A process is its ID plus its start time (`procinfo::start_time`).
+/// A process is its ID plus its start time (`procinfo::start_time`). The
+/// start time is 0 when the process ended before it could be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessIdentity {
     pub pid: u32,
@@ -108,7 +109,9 @@ impl Pty {
             .spawn(pts)
             .map_err(pty_error)?;
         let pid = child.id().ok_or_else(|| io::Error::other("the started process has no ID"))?;
-        let start_time = procinfo::start_time(pid)?;
+        // A process that ended already has no start time to read. Zero is never
+        // a real start time, so `stop` then never signals this ID.
+        let start_time = procinfo::start_time(pid).unwrap_or(0);
         Ok(Pty {
             pty,
             child,
