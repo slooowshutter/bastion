@@ -1,4 +1,6 @@
 import Foundation
+import Network
+import os
 
 /// Something that moves whole frames between this client and one host. Two
 /// exist: the WebSocket and the local socket. The connection uses any
@@ -19,25 +21,156 @@ public protocol TransportDialer: Sendable {
     func dial() async throws -> any Transport
 }
 
-/// Card A4 (lead). Dials the local socket of an engine: frames as records
-/// (CONTRACTS.md section 2.3).
+public enum TransportError: Error, Equatable {
+    /// The socket did not open. The text is the cause.
+    case notConnected(String)
+    /// The host sent something that is not a frame of CONTRACTS.md section 2.
+    case badFrame(String)
+}
+
+// Card A4 (lead). The local socket: frames as records (CONTRACTS.md section 2.3).
+
+/// Dials the local socket of an engine.
 public struct LocalSocketDialer: TransportDialer {
+    private let path: String
+
     public init(path: String) {
-        notBuilt("A4")
+        self.path = path
     }
 
     public func dial() async throws -> any Transport {
-        notBuilt("A4")
+        let connection = NWConnection(to: .unix(path: path), using: .tcp)
+        try await LocalSocketTransport.open(connection)
+        return LocalSocketTransport(connection)
     }
 }
 
-/// Card A4 (lead). Dials the WebSocket of a host.
+private actor LocalSocketTransport: Transport {
+    private let connection: NWConnection
+    private var decoder = RecordDecoder()
+
+    init(_ connection: NWConnection) {
+        self.connection = connection
+    }
+
+    /// Starts the connection and waits until it is ready, or fails.
+    static func open(_ connection: NWConnection) async throws {
+        let once = Once()
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
+            connection.stateUpdateHandler = { state in
+                switch state {
+                case .ready:
+                    if once.first() { waiter.resume() }
+                case .failed(let error), .waiting(let error):
+                    // `waiting` means that nothing listens on the socket: do not wait, the caller tries again later.
+                    if once.first() {
+                        connection.cancel()
+                        waiter.resume(throwing: TransportError.notConnected("\(error)"))
+                    }
+                case .cancelled:
+                    if once.first() { waiter.resume(throwing: TransportError.notConnected("cancelled")) }
+                default:
+                    break
+                }
+            }
+            connection.start(queue: .global(qos: .userInitiated))
+        }
+    }
+
+    func send(_ frame: Data) async throws {
+        let record = try RecordCodec.encode(frame)
+        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
+            connection.send(
+                content: record,
+                completion: .contentProcessed { error in
+                    if let error { waiter.resume(throwing: error) } else { waiter.resume() }
+                })
+        }
+    }
+
+    func receive() async throws -> Data? {
+        while true {
+            do {
+                if let frame = try decoder.next() { return Data(frame) }
+            } catch {
+                throw TransportError.badFrame("\(error)")
+            }
+            let chunk: Data? = try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Data?, any Error>) in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { data, _, isComplete, error in
+                    if let data, !data.isEmpty {
+                        waiter.resume(returning: data)
+                    } else if let error {
+                        waiter.resume(throwing: error)
+                    } else if isComplete {
+                        waiter.resume(returning: nil)
+                    } else {
+                        waiter.resume(returning: Data())
+                    }
+                }
+            }
+            guard let chunk else { return nil }
+            decoder.append(chunk)
+        }
+    }
+
+    func close() {
+        connection.cancel()
+    }
+}
+
+/// Lets exactly one caller through. The state handler of a connection can
+/// fire more than one time, and a continuation takes one answer.
+private final class Once: Sendable {
+    private let done = OSAllocatedUnfairLock(initialState: false)
+
+    func first() -> Bool {
+        done.withLock { done in
+            if done { return false }
+            done = true
+            return true
+        }
+    }
+}
+
+// Card A4 (lead). The WebSocket of a host on the tailnet: one frame is one
+// binary message.
+
+/// Dials the WebSocket of a host.
 public struct WebSocketDialer: TransportDialer {
+    private let url: URL
+
     public init(url: URL) {
-        notBuilt("A4")
+        self.url = url
     }
 
     public func dial() async throws -> any Transport {
-        notBuilt("A4")
+        let task = URLSession.shared.webSocketTask(with: url)
+        task.maximumMessageSize = Limits.maxMessageFrame
+        task.resume()
+        return WebSocketTransport(task)
+    }
+}
+
+private struct WebSocketTransport: Transport {
+    private let task: URLSessionWebSocketTask
+
+    init(_ task: URLSessionWebSocketTask) {
+        self.task = task
+    }
+
+    func send(_ frame: Data) async throws {
+        try await task.send(.data(frame))
+    }
+
+    func receive() async throws -> Data? {
+        switch try await task.receive() {
+        case .data(let frame): return frame
+        case .string: throw TransportError.badFrame("a WebSocket text message")
+        @unknown default: throw TransportError.badFrame("an unknown kind of WebSocket message")
+        }
+    }
+
+    func close() async {
+        task.cancel(with: .goingAway, reason: nil)
     }
 }
