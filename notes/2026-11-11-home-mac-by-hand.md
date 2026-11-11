@@ -6,6 +6,45 @@ Time: about 30 minutes at the home Mac (parts A and B), then about 20 minutes of
 
 Everything else is done by the lead: the build, the deploy, the device token, the host record of the app, the measurements and the report. No line of this list was tried on the home Mac: the lead has never seen that machine.
 
+## The short list: what is left for your hands (12 Nov, after step I2)
+
+The lead did the rest over SSH. The names: "14" is the home Mac, "16" is the laptop. Most blocking first.
+
+| # | Where | Do this | Why |
+|---|---|---|---|
+| 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14. Found in I2: the same app started outside its bundle reaches the 14 |
+| 2 | 16 | Add the 14 to the app, one command, then start the app again: see "Pair the app of the 16" below. If macOS asks for your password for the Keychain, type it and choose **Always Allow** | The token of the 14 goes into your Keychain. The lead never runs the app with your Keychain |
+| 3 | 14, in a Pitwall tab of the 14 | The two Claude logins, part D below (D2 and D3). `gh` and Codex are logged in already | A login made over SSH lands in a plaintext file. Test 4 needs both accounts from the engine |
+| 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. This is the "done when" of part 1 | The lead ran the same hour with no viewer and no lid: see the Progress table |
+| 5 | 14 | Drill E3: restart the 14 and log in. Automatic login is off, so the engine starts only after you log in. If a restart must work with nobody there: System Settings > Users & Groups > "Automatically log in as" | The time back to a working engine after a reboot |
+| 6 | 16 | Drill E5: NordVPN on, then tell the lead. With NordVPN on, Tailscale got no answer from the 14 (planning conversation, 11 Nov) | The two routes around NordVPN of test 2 |
+| 7 | Browser | Tailscale admin page: disable key expiry for the 14 (A4). It expires on 17 Apr 2027 | Not urgent |
+| 8 | 16 | E1: Shift+Enter in `claude`, a paste, and your dictation tool, in a Pitwall tab | Needs a person at the keyboard |
+
+Not needed any more: A1, A3, A5, A6, A9, B1, B2, B3 (all true, checked over SSH). A7: FileVault stays off by your decision, so E4 does not apply.
+
+### Pair the app of the 16 (item 2)
+
+The lead leaves one file on the 16 with a device token of the stable engine of the 14: `~/pitwall-build/i2/pair-14.txt` (mode 0600, two lines). Then:
+
+```
+/Applications/Pitwall.app/Contents/MacOS/Pitwall --add-host 14 --url ws://100.86.226.24:7433/v1/socket --pair ~/pitwall-build/i2/pair-14.txt
+rm ~/pitwall-build/i2/pair-14.txt
+```
+
+Use the path of the app that you start (the lead's build is `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace). The address is the Tailscale address of the 14: its MagicDNS name `charlot.tailf0af17.ts.net` did not resolve on the 16 on 12 Nov. The app and the engine of the 14 must be the same build: after a new deploy, the lead tells you.
+
+## What the lead changed on the 14, and how to undo it
+
+| What | Where | Undo |
+|---|---|---|
+| The stable engine: `pitwalld`, `pitwall`, its state (devices, logs, terminal logs) | `/opt/pitwall/bin`, `/opt/pitwall/state` | `deploy/deploy-host.sh --remove charlot-ts` from the workspace on the 16, then `ssh charlot-ts rm -rf /opt/pitwall/bin /opt/pitwall/state` |
+| Its LaunchAgent, loaded, port 7433 on the Tailscale addresses only | `~/Library/LaunchAgents/dev.pitwall.engine.plist` | The same `--remove` command |
+| The test engine and its LaunchAgent, port 7434 | `/opt/pitwall-test`, `~/Library/LaunchAgents/dev.pitwall.engine.test.plist` | `deploy/deploy-host.sh --test --remove charlot-ts`, then `ssh charlot-ts rm -rf /opt/pitwall-test/bin /opt/pitwall-test/state` |
+| Two device tokens for the 16 (one for each engine). Only their hash is on the 14 | `state/devices.json` of each root | `ssh charlot-ts /opt/pitwall/bin/pitwall --root /opt/pitwall token revoke <device id>` |
+
+Nothing else: no package, no setting, no login, no file in your home folder outside `~/Library/LaunchAgents`. The lead ran no `sudo` on the 14. The two folders in `/opt` were made by the planning conversation.
+
 ## A. At the home Mac, in its desktop session
 
 Sit at the home Mac, or use Screen Sharing. Stay logged in to the desktop at the end: the engine is a LaunchAgent of that session.
@@ -13,7 +52,7 @@ Sit at the home Mac, or use Screen Sharing. Stay logged in to the desktop at the
 | # | Do this | The lead checks after |
 |---|---|---|
 | A1 | Log in to the desktop with your normal user. In Terminal: `whoami`. It must print the same name as on the laptop (`whoami` there) | `ssh <home> whoami` |
-| A2 | System Settings > your name > iCloud > Drive > switch **Desktop & Documents Folders** off. If macOS asks, keep a local copy. This is a hard rule: projects live in `~/Documents/Code` | `ssh <home> 'ls -d ~/Library/Mobile\ Documents/com~apple~CloudDocs/Documents'` finds nothing |
+| A2 | System Settings > your name > iCloud > Drive > switch **Desktop & Documents Folders** off. If macOS asks, keep a local copy. This is a hard rule: projects live in `~/Documents/Code` | `ssh <home> 'defaults read com.apple.finder FXICloudDriveDocuments; defaults read com.apple.finder FXICloudDriveDesktop'` prints 0 two times. (The folder `~/Library/Mobile Documents/com~apple~CloudDocs/Documents` stays with the setting off, so it proves nothing) |
 | A3 | System Settings > General > Sharing > switch **Remote Login** on, for your user | `ssh <home> true` |
 | A4 | Open Tailscale and connect it, in the same tailnet as the laptop. Then on https://login.tailscale.com/admin/machines : the home Mac > "..." > **Disable key expiry** | `tailscale status` on the laptop shows the home Mac with no expiry |
 | A5 | In Terminal: `sudo mkdir -p /opt/pitwall /opt/pitwall-test && sudo chown $USER /opt/pitwall /opt/pitwall-test` | `ssh <home> 'stat -f %Su /opt/pitwall /opt/pitwall-test'` prints your name two times |
