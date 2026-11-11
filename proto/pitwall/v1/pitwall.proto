@@ -1,0 +1,361 @@
+// Pitwall protocol, part 1. The single schema source (ARCHITECTURE.md section 5).
+// CONTRACTS.md explains every rule that this file cannot express.
+//
+// Rules of this file:
+//   1. Changes are additive only. A field number is never used again.
+//   2. Fields are declared in ascending number order, and a oneof is the last
+//      member of its message. Reason: prost and swift-protobuf then write the
+//      same bytes, and the golden frames test (tests/fixtures/frames) holds.
+//   3. No map fields. Reason: their order on the wire is not fixed.
+//   4. No field carries an absolute host path, except `folder` (see OpenTerminal).
+
+syntax = "proto3";
+
+package pitwall.v1;
+
+option swift_prefix = "PW";
+
+// ---------------------------------------------------------------- envelopes
+
+// Every message from a client to a host.
+message ClientMessage {
+  oneof body {
+    Hello hello = 1;
+    Ping ping = 2;
+    Subscribe subscribe = 3;
+    Unsubscribe unsubscribe = 4;
+    Command command = 5;
+  }
+}
+
+// Every message from a host to a client.
+message HostMessage {
+  oneof body {
+    Welcome welcome = 1;
+    Reject reject = 2;
+    Pong pong = 3;
+    ResumeCurrent resume_current = 4;
+    ResumeDelta resume_delta = 5;
+    ResumeReset resume_reset = 6;
+    HostEvent host_event = 7;
+    CommandResult command_result = 8;
+    StreamError stream_error = 9;
+    Goodbye goodbye = 10;
+  }
+}
+
+// ---------------------------------------------------------------- handshake
+
+// The first message of a connection. The host answers `welcome` or `reject`.
+message Hello {
+  // PROTOCOL_VERSION of the client. Part 1: 1.
+  uint32 protocol = 1;
+  // Build string of the client's engine. Must equal the build of the host.
+  string build = 2;
+  // ID of the device, made once by the client (UUID v4, lower case).
+  string device_id = 3;
+  // The device token. The host stores only its SHA-256.
+  string token = 4;
+  // Random for each start of the app (UUID v4). For the host log only.
+  string session_id = 5;
+  // The host handles each entry as a `subscribe` that arrived right after
+  // `welcome`. The answers are the normal resume answers.
+  repeated Subscribe resume = 6;
+}
+
+message Welcome {
+  string host_id = 1;
+  string build = 2;
+  // "macos" or "linux".
+  string os = 3;
+  // "arm64" or "x86_64".
+  string arch = 4;
+  // Capabilities. Part 1: "terminals".
+  repeated string features = 5;
+  Limits limits = 6;
+  // Name of the host for people, for example "Home Mac".
+  string host_name = 7;
+  // Clock of the host, milliseconds since 1970 UTC.
+  uint64 host_time_ms = 8;
+  uint32 protocol = 9;
+}
+
+// The limits that the host applies. The values are in CONTRACTS.md section 5.
+message Limits {
+  uint32 max_terminal_frame_bytes = 1;
+  uint32 max_message_bytes = 2;
+  uint32 ping_interval_ms = 3;
+  uint64 resume_window_bytes = 4;
+  uint32 snapshot_lines = 5;
+  uint32 output_window_ms = 6;
+  uint32 input_max_age_ms = 7;
+}
+
+enum RejectCode {
+  REJECT_CODE_UNSPECIFIED = 0;
+  // No device with this ID, or the token is wrong. The two cases look the same.
+  REJECT_CODE_UNKNOWN_DEVICE = 1;
+  // The device was removed with `pitwall token revoke`.
+  REJECT_CODE_REVOKED = 2;
+  // `protocol` or `build` differs from the host.
+  REJECT_CODE_UPDATE_REQUIRED = 3;
+}
+
+// The host closes the connection after this message.
+message Reject {
+  RejectCode code = 1;
+  string message = 2;
+  // Set with REJECT_CODE_UPDATE_REQUIRED.
+  string host_build = 3;
+}
+
+// The client sends a ping every `ping_interval_ms`.
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+  uint64 host_time_ms = 2;
+}
+
+// The host says why it closes the connection.
+message Goodbye {
+  Error error = 1;
+}
+
+// ------------------------------------------------------------------ streams
+
+// A place in a log stream. `at` is a byte offset for `term:<id>` and a
+// sequence number for `host`.
+message Position {
+  uint32 epoch = 1;
+  uint64 at = 2;
+}
+
+// Stream names in part 1: "host" and "term:<terminal_id>".
+message Subscribe {
+  // Made by the client. 1 to 65535, used once in a connection at a time.
+  uint32 handle = 1;
+  string stream = 2;
+  // Not set: the client holds nothing. The answer is then `resume_reset`.
+  Position position = 3;
+}
+
+message Unsubscribe {
+  uint32 handle = 1;
+}
+
+// The client is current. Live data follows.
+message ResumeCurrent {
+  uint32 handle = 1;
+}
+
+// The host sends the bytes from `from` to `to` (not included), then live data.
+// The client is current when its position reaches `to`. Terminals only.
+message ResumeDelta {
+  uint32 handle = 1;
+  uint32 epoch = 2;
+  uint64 from = 3;
+  uint64 to = 4;
+}
+
+enum ResetReason {
+  RESET_REASON_UNSPECIFIED = 0;
+  // The subscribe had no position.
+  RESET_REASON_FIRST = 1;
+  // The epoch of the client is not the epoch of the host.
+  RESET_REASON_NEW_EPOCH = 2;
+  // The client is more than `resume_window_bytes` behind.
+  RESET_REASON_TOO_FAR_BEHIND = 3;
+  // The log has a gap between the client and the end.
+  RESET_REASON_GAP = 4;
+  // The position of the client is past the end of the log.
+  RESET_REASON_AHEAD = 5;
+  // The `host` stream: always a full snapshot (ARCHITECTURE.md 5.4, rule 6).
+  RESET_REASON_SNAPSHOT_ONLY = 6;
+}
+
+// The client drops its copy and takes this one. The host can also send it
+// with no subscribe before, when a viewer fell too far behind.
+message ResumeReset {
+  uint32 handle = 1;
+  uint32 epoch = 2;
+  ResetReason reason = 3;
+  oneof state {
+    TerminalReset terminal = 4;
+    HostReset host = 5;
+  }
+}
+
+// After this message the host sends `snapshot_bytes` bytes in terminal frames
+// with FLAG_SNAPSHOT, then normal terminal frames that start at `offset`.
+message TerminalReset {
+  uint64 offset = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  uint64 snapshot_bytes = 4;
+}
+
+// The next `host_event` has `seq + 1`.
+message HostReset {
+  uint64 seq = 1;
+  HostSnapshot snapshot = 2;
+}
+
+// A subscription failed, or one input was refused.
+message StreamError {
+  uint32 handle = 1;
+  Error error = 2;
+  // True: the subscription is over. False: a notice, the stream goes on.
+  bool ended = 3;
+}
+
+// ------------------------------------------------------------- host stream
+
+// The full state of the `host` stream. Part 1: the terminals.
+message HostSnapshot {
+  repeated TerminalInfo terminals = 1;
+}
+
+// One change of the `host` stream. `seq` grows by 1.
+message HostEvent {
+  uint32 handle = 1;
+  uint64 seq = 2;
+  oneof event {
+    TerminalInfo terminal_upserted = 3;
+    TerminalRemoved terminal_removed = 4;
+  }
+}
+
+message TerminalRemoved {
+  string terminal_id = 1;
+}
+
+// ---------------------------------------------------------------- terminals
+
+enum TerminalState {
+  TERMINAL_STATE_UNSPECIFIED = 0;
+  TERMINAL_STATE_STARTING = 1;
+  TERMINAL_STATE_RUNNING = 2;
+  TERMINAL_STATE_EXITED = 3;
+}
+
+message TerminalInfo {
+  // UUID v4, lower case, made by the host.
+  string terminal_id = 1;
+  // The title that the program set, or the name of the shell.
+  string title = 2;
+  // As given in `open_terminal`.
+  string folder = 3;
+  TerminalState state = 4;
+  uint32 epoch = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  uint64 created_ms = 8;
+  // Set when `state` is TERMINAL_STATE_EXITED.
+  ExitStatus exit = 9;
+  // Number of times the host started a new shell for this terminal after an
+  // engine start (ARCHITECTURE.md section 6, item 9).
+  uint32 restarts = 10;
+}
+
+message ExitStatus {
+  oneof how {
+    int32 code = 1;
+    // A signal name, for example "SIGKILL".
+    string signal = 2;
+    // The process ended while no engine watched it.
+    bool unknown = 3;
+  }
+}
+
+// ----------------------------------------------------------------- commands
+
+// A request that changes something or asks for a list. The client makes
+// `command_id` once (UUID v4). The host stores the result and returns the
+// same result for the same ID.
+message Command {
+  string command_id = 1;
+  oneof body {
+    OpenTerminal open_terminal = 2;
+    ResizeTerminal resize_terminal = 3;
+    CloseTerminal close_terminal = 4;
+    ListTerminals list_terminals = 5;
+  }
+}
+
+message CommandResult {
+  string command_id = 1;
+  oneof result {
+    Error error = 2;
+    // For open_terminal and resize_terminal.
+    TerminalInfo terminal = 3;
+    // For list_terminals.
+    TerminalList terminals = 4;
+    // For close_terminal.
+    Done done = 5;
+  }
+}
+
+// Starts the login shell of the host user.
+message OpenTerminal {
+  // What the owner typed or picked. Empty: the home folder of the host user.
+  // A leading "~" is the home folder. Part 2 replaces this field by a
+  // workspace ID or a folder token (ARCHITECTURE.md section 12, rule 1).
+  string folder = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+message ResizeTerminal {
+  string terminal_id = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+// Runs the stop sequence and removes the terminal from the list. The log
+// stays on disk.
+message CloseTerminal {
+  string terminal_id = 1;
+}
+
+message ListTerminals {}
+
+message TerminalList {
+  repeated TerminalInfo terminals = 1;
+}
+
+message Done {}
+
+// ------------------------------------------------------------------- errors
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // A field is missing or out of range.
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  // No such terminal or stream.
+  ERROR_CODE_NOT_FOUND = 2;
+  // Input for an epoch that is over. The bytes were dropped.
+  ERROR_CODE_STALE_EPOCH = 3;
+  // Input or resize for a terminal whose process ended.
+  ERROR_CODE_TERMINAL_EXITED = 4;
+  // A limit of CONTRACTS.md section 5.
+  ERROR_CODE_LIMIT_EXCEEDED = 5;
+  // The shell did not start.
+  ERROR_CODE_SPAWN_FAILED = 6;
+  // A frame that breaks CONTRACTS.md section 2.
+  ERROR_CODE_BAD_FRAME = 7;
+  // The engine stops.
+  ERROR_CODE_SHUTTING_DOWN = 8;
+  // No frame from the client for two ping intervals.
+  ERROR_CODE_PING_TIMEOUT = 9;
+  // A fault of the engine. The cause is in the engine log.
+  ERROR_CODE_INTERNAL = 10;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // For people and logs. Code never reads it.
+  string message = 2;
+}

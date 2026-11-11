@@ -1,0 +1,9 @@
+target/
+.build/
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+node_modules/
+.next/
+.DS_Store
+.context/
