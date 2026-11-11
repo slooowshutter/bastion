@@ -1,0 +1,252 @@
+# Pitwall: build steps
+
+Date: 11 Nov 2026. Companion to [PLAN.md](PLAN.md) (what and why) and [ARCHITECTURE.md](ARCHITECTURE.md) (how). This file says who builds what, in which order, and what proves each piece. No review agent checked it.
+
+A fast model writes most of the code. It is fast and it follows exact files well. It does not fill gaps well. So every piece of work gets exact files to follow, a test that exists before the code, and a list of the files that it may change.
+
+## 1. Order of truth
+
+When two files disagree, the higher one wins, and the builder stops and reports it.
+
+1. The contracts: `proto/`, `engine/migrations/`, the trait and protocol files, `CONTRACTS.md`.
+2. The card of the task, in `tasks/`.
+3. ARCHITECTURE.md.
+4. PLAN.md.
+
+The research and review reports are background. A builder never reads them as instructions.
+
+## 2. Who does what
+
+| Role | Who | Does |
+|---|---|---|
+| Lead | The assistant, on Fable 5.2 | Writes the contracts and the cards. Writes the hard parts. Reviews and merges every card. Runs the tests on real machines |
+| Builder | OpenCode with DeepSeek V4.1 Flash, one process for each card | Writes the code of one card, in its own worktree. Runs the gate |
+| Checker | A sub-agent on Fable 5.2, started by the lead | Reads a hard part that the lead wrote, with the code and the contract only. Nobody else reviews the lead |
+| Owner | Marc | Decides. Gives one hour on the home Mac. Tries each part |
+
+**The lead writes these and no builder touches them:** stream resume (section 5.4 of the architecture), the handshake and every security check (section 11), the terminal session (section 6), the Keeper (section 4.2), the agent process driver and the session manager (section 7.2), checkpoints (section 22.4), the account change (section 8), and the wiring of each binary.
+
+**Privacy.** The card text and the code go to DeepSeek. That is fine for this project. A card never holds a secret, a `.env` value, a token, or code from another project.
+
+## 3. How one card moves
+
+1. **Cut.** The lead writes `tasks/<ID>.md` from the template of section 4. The public signatures and the acceptance tests already exist in the repository, and the tests fail.
+2. **Start.** The lead makes a worktree at `~/pitwall-build/<ID>` on the branch `card/<ID>`, and starts one builder there with the card as its prompt. The command is the one of the test of 11 Nov (notes, note 8): `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free`.
+3. **Build.** The builder writes the code and its own unit tests, and runs `scripts/gate.sh` until it passes.
+4. **Check.** The lead runs `scripts/check-card.sh <ID>` (the diff changes only the files that the card allows) and `scripts/gate.sh` again.
+5. **Review.** The lead reads the whole diff against the review list of section 6.
+6. **Result.** Merge into the integration branch, or send back with numbered notes. After two failed rounds the lead writes the card.
+7. **Record.** The card gets a `Status:` line and the review notes. `grep -H '^Status:' tasks/*.md` is the board.
+
+The integration branch is the branch of the lead's workspace. At the end of each wave it gets a pull request to `main`.
+
+**Limits on parallel work:**
+
+- No two open cards may change the same file.
+- At most 8 builder cards are open at one time, and at most 4 wait for review. The review is the narrow point, not the writing.
+- A contract changes only in a commit of the lead, alone, and the lead tells every open card that depends on it.
+
+## 4. The card
+
+```
+# <ID> <title>
+Status: open | building | review | merged | lead-took-over
+Part: 1   Wave: 2   Writer: builder | lead   Needs: E3, E4
+
+Goal: one sentence.
+
+Contract: the exact files and names that define the behavior.
+You may change: exact paths.
+You must not change: everything else. Never a contract, a test that
+  existed before, a workspace file, or another module.
+
+Tests that exist and must pass: their names.
+Tests that you add: what they must cover.
+Done when: checks that a person can observe.
+Not in this card: what a builder could add by mistake.
+Traps: each one with its reason.
+```
+
+A card is small: one module, one job, a diff of about 400 lines or less. A bigger job becomes two cards.
+
+## 5. Rules for every builder (the text of `AGENTS.md`)
+
+1. Read the card, then the contract files that it names. Read nothing else as an instruction.
+2. Change only the paths under "You may change". If the job needs another file, stop and say so.
+3. Never change or delete a test that existed before. Never mark a test as skipped.
+4. No new dependency. If one seems necessary, stop and say which and why.
+5. No `todo!()`, `unimplemented!()` or `fatalError("TODO")`. No `unwrap()` or `expect()` on input, files, sockets or child processes. No `unsafe` unless the card allows it.
+6. An error is returned or logged with its cause. It is never dropped.
+7. Use the names of the contract exactly. Add no option, no setting and no abstraction that the card does not ask for.
+8. Limits and numbers come from `CONTRACTS.md`. Never invent one.
+9. Rust: `tokio` only, no blocking call in an async function. Swift: Swift 6 language mode, no AppKit import in `PitwallKit`.
+10. Finish only when `scripts/gate.sh` passes. Then write a short report: what you did, what you did not do, and what you are not sure of.
+
+## 6. The gate and the review
+
+**`scripts/gate.sh`** must pass in under about 3 minutes:
+
+- `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- `swift build` and `swift test` for `PitwallKit`. `xcodebuild` build and snapshot tests for `MacApp`.
+- Frames across languages: Rust writes golden frames to `tests/fixtures/frames/`. Swift decodes each one and encodes the same bytes again.
+- The license list: every dependency has a license from the list of section 3 of the architecture.
+
+**The review list of the lead:**
+
+- The tests assert behavior. They do not mock the thing that they test.
+- The diff holds nothing outside the card.
+- Rules 3 to 8 of section 5.
+- Every limit of `CONTRACTS.md` that the card touches has a test at the limit.
+- For a view: the screenshot of the fixture mode matches the reference of design 15.
+
+**A hard part of the lead** goes to a checker before it merges. The checker gets the code and the contract, not the lead's reasoning.
+
+## 7. Step 0: contracts and skeleton
+
+The lead does this alone, before any builder starts. Nothing here is delegated.
+
+| # | Output | Content |
+|---|---|---|
+| S0.1 | Skeleton | The folders of section 3 of the architecture. A Cargo workspace with the empty crates `protocol`, `core`, `term`, `net`, `cli`. The Swift package `PitwallKit` and the XcodeGen file of `MacApp`. Pinned Rust and Swift versions. Install `cargo-zigbuild` and `cargo-deny`, which this laptop does not have |
+| S0.2 | `proto/` for part 1 | `hello`, `welcome`, `reject`, ping, subscribe and the three resume answers, the terminal commands and events, the `host` snapshot, the command envelope with its ID and stored result, and the error codes |
+| S0.3 | Frame format | The 16-byte terminal header, field by field, and the framing of a message. Golden frames as files |
+| S0.4 | `CONTRACTS.md` | The state lists of a terminal and of a connection. The six stream rules of section 5.4 as numbered rules, each with the name of its test. Every limit: 64 KiB, 1 MiB, 32 MiB, 5,000 lines, 5 ms, 2 seconds, 10 seconds. The paths on disk. The error codes |
+| S0.5 | Signatures | Rust traits with their doc comments: PTY, byte log, screen model, carrier, terminal registry. Swift protocols: `TerminalSurface`, transport, the reducers. No bodies |
+| S0.6 | Acceptance tests | For each builder card of waves 1 to 3, the tests that must pass. They fail now |
+| S0.7 | Scripts and rules | `scripts/gate.sh`, `scripts/check-card.sh`, `AGENTS.md` |
+| S0.8 | Fixtures | Real byte recordings of `claude`, `codex`, vim and htop. Sample data for the fixture mode of the app |
+| S0.9 | Look | Reference screenshots of design 15 from `design/explorer/`, and one sheet of its sizes, colors and fonts, taken from `v15-focus-peek.tsx` |
+| S0.10 | Cards | `tasks/<ID>.md` for every card of waves 1 to 3 |
+
+Step 0 is done when a new clone passes `scripts/gate.sh` with every acceptance test marked as expected to fail, and a checker has read the contracts against sections 4 to 6 and 11 of the architecture.
+
+## 8. Step 1: the first wave is also the test of the builders
+
+Two things are not known (PLAN.md section 7): how many DeepSeek builders can run at the same time on the free tier, and how well this model writes AppKit. Wave 1 answers both, with real cards.
+
+- All 8 cards of wave 1 start at the same time.
+- Recorded for each card: time, rate limit errors, rounds until merge.
+- **If the free tier limits the rate:** the builders use `openrouter/deepseek/deepseek-v4.1-flash` through the owner's OpenRouter key, or fewer builders run at one time.
+- **If card A2 (the Focus shell) fails two rounds:** the cards of the app's views go to sub-agents on Fable 5.2, and DeepSeek keeps the engine and `PitwallKit`.
+
+## 9. Part 1: the cards
+
+Part 1 is terminal tabs with a target, on Local and on the home Mac. E is the engine, A is the app, I is integration. A card starts when its "Needs" are merged.
+
+**Wave 1.** Needs Step 0 only. All in parallel.
+
+| ID | Card | Writer | Proof |
+|---|---|---|---|
+| E1 | Frame codec: the terminal header and the message framing, with borrowed slices on the read path | Builder | Golden frames, both directions. 10,000 random frames |
+| E2 | Protocol crate: the types from `proto/`, helpers for command IDs and positions | Builder | Every message survives a round trip. An unknown field is kept |
+| E3 | PTY: start a shell in its own session and process group, read, write, resize, and the stop sequence (interrupt, terminate, kill after the grace time). A process is its ID plus its start time | Builder | Exit status. `stty size` after a resize. A child of a child dies at stop. macOS and Linux |
+| E4 | Byte log: append with an offset, read a range, the daily limit that keeps the start and the end, the gap mark, the epoch and the clean-stop marker | Builder | Offsets are exact after a reopen. A start with no marker makes a new epoch |
+| E5 | Screen model: the `vt100` crate with the engine's own mode tracking. Snapshot of 5,000 lines, both screens and the modes. Answers to terminal queries, and their removal from what viewers get | Lead. A builder drafts the mode tracker | For each recording: a snapshot plus the rest equals a straight replay |
+| A1 | `PitwallKit` codec: the generated types, the frame codec, positions | Builder | Decodes the Rust golden frames and writes the same bytes |
+| A2 | Focus shell: the window, the rail, the middle pane, the icon bar with one drawer, the tab bar, and the fixture mode | Builder | Screenshots match the references. Starts with `--fixture` |
+| A3 | Terminal view: `TerminalSurface`, its SwiftTerm version, fed from a recording. Resize, selection, copy | Builder | Screenshot of the vim recording. Shift+Enter and paste |
+
+**Wave 2.**
+
+| ID | Card | Writer | Needs | Proof |
+|---|---|---|---|---|
+| E6 | Terminal session: joins E3, E4 and E5. Reads at full speed, writes to the log before it sends, groups output in 5 ms windows, epochs, the exit event | Lead | E3 E4 E5 | `yes` stops on Ctrl-C in under 150 ms with a slow viewer. No byte is sent before it is logged |
+| E7 | Stream resume: subscribe with a position, attach the live feed first, then answer `current`, `delta` or `reset` | Lead | E1 E2 E6 | For any cut point, the resumed stream equals the straight one |
+| E8 | WebSocket carrier and handshake: listener on the tailnet addresses only, build match, ping, the Tailscale identity of the peer, the device token, the `Origin` and `Host` checks, the size limits | Lead | E1 E2 | The reject table. No listener on `0.0.0.0`. A request with `Origin` is refused |
+| E9 | Local socket carrier: the same messages on a Unix socket, with the token check | Builder | E1 E2 | The conformance suite of E8 passes on the socket |
+| E10 | Terminal registry and commands: open, input, resize, close, list. Stored results for command IDs. One state file | Builder | E2 E6 | A repeated command ID returns the first result. A restart reads the file |
+| A4 | Connection actor: one code path for both carriers, positions, resume, ping, the probe at wake, the "catching up" mark | Lead | A1 | A scripted server and 1,000 random cuts: nothing lost, repeated or out of order |
+| A5 | Stores and reducers: the `host` snapshot and the terminal list, as pure functions | Builder | A1 | Replay of recorded frames |
+| A6 | Input path: keys to bytes, paste, the drop of keys older than 2 seconds with a notice, no resend after a new epoch | Builder | A1 A3 | Tests of the drop and of the epoch rule |
+
+**Wave 3.**
+
+| ID | Card | Writer | Needs | Proof |
+|---|---|---|---|---|
+| E11 | `pitwalld`: the roles `host` and `local`, settings, logs, and the wiring of E6 to E10 | Lead | Wave 2 | The conformance suite, end to end, on Local |
+| E12 | `pitwall` tool: `term attach`, `frames --json`, the first checks of `doctor` | Builder | E11 | `attach` shows a live shell. `frames` prints the golden frames as JSON |
+| E13 | Service and deploy: the LaunchAgent file (section 4.3), the fixed path with replace by rename, `deploy-host.sh`, two engines on two ports, the device token made over SSH | Lead. A builder drafts the script | E11 | A dry run on the laptop under a test label |
+| E14 | Linux build: `cargo zigbuild`, a static arm64 binary, one terminal test in a Linux VM on the laptop | Builder | E11 | The test passes in the VM |
+| A7 | Hosts: the host records, the token in the Keychain, the Local engine as a child process of the app | Builder | A4 E11 | The app starts the Local engine and connects |
+| A8 | Terminal tabs: the "+" menu with the targets, the colored dot and machine name on each tab, the "paused" state of a Local tab, scrollback | Builder | A2 A3 A5 | Screenshots in fixture mode |
+| A9 | Wiring of the app: tabs to the connection, terminal bytes from the socket straight to the view | Lead | A4 to A8 | A real Local engine, end to end |
+
+**Wave 4: integration.** The lead, with the owner for I2.
+
+| ID | Step | Needs |
+|---|---|---|
+| I1 | Local, end to end: real `claude` and `codex` in a tab draw correctly, Shift+Enter, paste, the owner's dictation tool (tests 1 and 3 of section 16) | Wave 3 |
+| I2 | The home Mac: the inspection of section 13, the install, the logins | One hour of the owner, Tailscale on |
+| I3 | Drills: lid closed for 1 hour during a build, a reboot of the host, the two NordVPN routes, the key-to-echo delay (tests 2, 3 and 4) | I2 |
+| I4 | Report to the owner: the real time, the tokens, the share of builder cards that merged at the first round, what the lead wrote again | I3 |
+
+**Part 1 is done when** the owner closes the laptop for 1 hour during a build on the home Mac, opens it, sees the correct screen, and scrolls back through that hour (PLAN.md section 4).
+
+## 10. Tests beside part 1
+
+They decide the design of parts 2 and 3. None blocks part 1. The numbers are those of section 16 of the architecture.
+
+| ID | Test | Writer | Cost to the owner |
+|---|---|---|---|
+| D1 | The Claude stream (test 9): a harness that runs the real `claude` in stream mode and records every frame. The records become the fixtures of part 3 | A builder writes the harness. The lead runs it | A little usage of one account |
+| D2 | Chat list speed (test 12): the three versions of `research/03-client-stack.md`, on a chat of 5,000 messages | Three builders, one version each | None |
+| D3 | Account change on a long chat (test 10) | Lead | About 100,000 tokens of context, read one time on each of two accounts |
+| D4 | The limit probe (test 14) | Lead | None, if the test confirms it |
+| D5 | The Keeper under a LaunchAgent (first half of test 5) | Lead | None |
+
+## 11. Part 2: projects, workspaces and organizations
+
+Cut into cards at the end of part 1, because the numbers of part 1 can change a contract. The order is fixed.
+
+| # | Step | Writer |
+|---|---|---|
+| P2.0 | Contracts: the messages for projects, workspaces, organizations, GitHub logins, folder tokens and the `git:` stream. The first SQLite migration. The workspace states and the four `PITWALL_` variables. The acceptance tests | Lead |
+| P2.1 | The Keeper: put, take, drop, list. Its own LaunchAgent job. The adoption order. Test 5 | Lead, then a checker |
+| P2.2 | The SQLite store: hosts, projects, workspaces, chats, terminals. WAL mode, the bundled SQLite, the intent record | Builder |
+| P2.3 | Terminals move from the state file to the store, and are adopted through the Keeper | Lead |
+| P2.4 | Add a project: open with folder tokens, clone, create. A project with no git (section 22.1) | Three builders |
+| P2.5 | Create a workspace (section 22.2). One card for each step: the list of 250 cities and the name picker, the copy list, the shared links and the exclude file, `.context`, the port blocks, the Setup terminal. The lead writes the order of the steps and the intents | Builders, then the lead |
+| P2.6 | GitHub logins and organizations (section 22.7), and the order of the accounts | Builder. The lead reviews every environment variable |
+| P2.7 | The Local engine as its own background service | Lead |
+| P2.8 | The app, one card for each view: the rail and the full list by status and organization, the three "add a project" sheets with the folder picker of the host, the workspace header with its chip, the project settings, the organization settings | Builders |
+| P2.9 | Tests: workspace create (test 16), the leak test, the full set on Local, the home Mac and the Linux VM, and the check for orphans at start | Lead |
+
+**Part 2 is done when** the owner adds a project in each of the three ways on the home Mac and makes three workspaces at the same time. Each one has its files, its links, its own port and a finished setup. A restart of the engine stops no terminal.
+
+## 12. Part 3: the chat screen
+
+| # | Step | Writer |
+|---|---|---|
+| P3.0 | Contracts: the event model (`research/02`, section 2.8, with the changes of section 21), the `session:` stream, the two states of a prompt, the approval messages, the usage tables, the checkpoint refs, the start instruction, the hub. The frames of D1 as fixtures. The acceptance tests | Lead |
+| P3.1 | The journal: segment files and their index | Builder |
+| P3.2 | The Claude decoder: native frames to events. An unknown frame becomes `raw`. It never fails | Builder, from the fixtures |
+| P3.3 | The Claude process driver: the start flags, the control messages, permission prompts, interrupt, model change | Lead |
+| P3.4 | The session manager: one process for each chat, the idle stop, restart with `--resume` at a turn boundary, `accepted` and `delivered`, the queue | Lead, then a checker |
+| P3.5 | Checkpoints and restore (section 22.4). Test 17 | Lead, then a checker |
+| P3.6 | The usage tables from the events (section 21), and the limit probe. Test 15 | Builder for the tables. Lead for the probe |
+| P3.7 | The tool hub: an MCP server in the engine, and the one entry that the Claude adapter writes | Lead designs. Builder writes |
+| P3.8 | The start instruction (section 22.3) and the upload of attachments to `.context/attachments/` | Builder |
+| P3.9 | The app, one card for each view: the chat list in the version that won D2, the blocks (text, code, tool card, approval card, reasoning), the composer (draft, queue, model and effort, attachments), chat tabs, the state dots of the rail, "Restore to here" | Builders, or sub-agents on Fable 5.2 (section 8) |
+| P3.10 | Tests: 1,000 random socket cuts, the agent contract suite, 20 sessions for 24 hours (test 13) | Lead |
+
+**Part 3 is done when** the owner does one real task from start to end in the chat screen (PLAN.md section 4).
+
+## 13. Parts 4 to 8
+
+The owner chooses their order after part 3 (decision 7). Each one starts with a contracts step of the lead, like P2.0 and P3.0, and is cut into cards then.
+
+| Part | Main steps | The lead writes |
+|---|---|---|
+| 4. Tools | The tools panel. The hub as a client of outside MCP servers, with a protected store for their logins. The hub entry for each agent, with its test. The editor of sub-agents. "Run another agent". The device tool | The protected store. The device tool: pairing, the approval on the device, the allow list |
+| 5. More agents | The Codex adapter on `codex app-server`, with types from its schema. One ACP client for OpenCode. Their usage adapters. The list of agents and the OpenAI-compatible address. Test 11 | The two process drivers |
+| 6. Review | The file tree. The editor and the diff. PR and checks. "Behind by N" and the rebase button. Archive with its list, and restore (test 18). Notifications and "next unread". The account change and the usage dashboard. The port list and the forward (test 19). The Screen Sharing button. The move of the 52 workspaces, one pilot first | The account change. Archive and restore. The forward. The migration |
+| 7. iPhone | The app on `PitwallKit`. Device keys and pairing. Support for the protocol version before the current one, with recorded frames in both directions. Notifications. A second viewer for a terminal | Keys and pairing. The protocol versions |
+| 8. Other hosts | The SSH connector and the install on a new machine. Move and "take offline" (section 22.10). A VM that the app creates. A relay. Our own provider, after the vendor agreements | The move. The install |
+
+## 14. When to stop and change the method
+
+- A card fails two rounds: the lead writes it.
+- Less than half of the builder cards of a wave merge at the first round: the next wave gets smaller cards and more tests written first. If that does not help, the builders keep only the cards that the fixtures fully define.
+- The lead finds a wrong contract: every card that depends on it pauses until the contract commit is merged.
+- A test of section 10 fails: the design of that part changes before its contracts step, not during it.
+- One part is finished, with its "done when", before the next part starts.

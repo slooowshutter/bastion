@@ -103,3 +103,131 @@ Method agreed in principle (PLAN.md section 7): small tasks with a test, several
 > i like the focus the best
 
 Answer: design 15, "Focus", in `design/explorer/` (`/test/ide?v=v15`). Only the chat sits in the middle. Workspaces are a rail of state dots on the left that opens into the full list. Files, Changes, Checks and Terminal are icons on the right that slide one drawer over the chat. A file opens in a peek window over the chat (cmd-click follows names inside it, "Open full" fills the window). cmd-shift-F opens a Spotlight-style search sheet. The other 19 designs stay in the explorer for reference.
+
+## Note 9: is the plan complete before a weaker model writes the code?
+
+> Do we have the whole plan of of building this whole app from like making new folders, new project, having everything synchronized with Git, being able to run this on the computer locally versus running it locally but also on the other computer? Doing all the branching, the trees, the Git trees? Or the copy of the folder, the environments, handling all that stuff. Do you see anything that we haven't mentioned right now in this that we should be talking about before we implement the whole plan? Because the plan will be led by the smart agents. So it's going to be another smaller agent that's going to do all the code implementation that is much faster. But also a bit dumber. That's why I want to make sure that the architecture and everything in the plan is really  and perfect  for this. Do we have any question? Anything we need to decide? Like the way we do stuff? Or are we pretty clear on everything?
+
+Answer given (11 Nov, new workspace): not complete. The engine, protocol and terminals are specified. The project and git lifecycle is one short section (ARCHITECTURE.md section 9). Open decisions, each with a proposed default, waiting for the owner:
+
+1. Add a project: clone from GitHub, new empty project (`git init`, optional private GitHub repo), or adopt a folder already on the host.
+2. A folder with no git as a workspace (chat about files, no branch, no diff).
+3. The same project on two machines, and moving a task between machines: committed work through GitHub, uncommitted work, ignored files and the chat copied host to host by the engine. "Run locally" becomes "move the workspace to Local".
+4. Start of a workspace: from main, from an existing branch, from a PR, or stacked on another workspace.
+5. Staying current with main: a "behind by N" mark and one button that asks the agent to rebase and fix conflicts.
+6. Branch names and when a branch is pushed.
+7. Checkpoints: a snapshot of the code at each agent turn in a hidden local git ref (undo to a turn, crash backup, base of the move in 3).
+8. Master copy of `.env` files: one per project on the host, outside git.
+9. One optional setup command per project (for example `pnpm install`), run when a workspace is created.
+10. A port range per workspace (`PITWALL_PORT`), and the engine detects listening ports.
+11. `localhost` forwarding to the laptop, because `http://home-mac:3000` breaks login redirects and browser features that need a secure origin.
+12. GitHub login, git identity and SSH key per organization, on one host.
+13. Archive: snapshot uncommitted and unpushed work first, never delete a remote branch.
+14. The iOS Simulator on the home Mac: open macOS Screen Sharing.
+
+Doc errors found: repository ID as a hash of the origin URL (breaks with no remote); "organizations stay out" (PLAN.md section 4) against part 2; account switch "manual" in ARCHITECTURE.md sections 8 and 19 against the automatic decision; ARCHITECTURE.md section 10 layout is not design 15 "Focus"; cross-agent sub-agents "later work" against part 4.
+
+Method proposed: before the fast model writes code, the assistant writes the contracts (protocol schema, database schema, lifecycle states, module boundaries with signatures, test harness) and one task card with a test for each unit.
+
+## Note 10: usage dashboard and request log
+
+> Yeah, also one more thing is that I don't think I added, but it would be nice to see the usage of everything from like input, output, cache tokens and by provider. So if you use Claude, Codex, OpenCode, anything like this. It would be nice to have a little dashboard in place where we can see everything. Each token also by, by each token of authentication or like what which account also so we can see the breakdown. And then we should log all the requests and all those stuff also. All the everything
+
+Answer given:
+
+1. **Data source:** each agent reports tokens per turn, and the engine already journals every agent frame (ARCHITECTURE.md section 4.5). New: one usage table in SQLite, one row per turn, tagged with organization, account or API key name, agent, model, workspace and chat. New: a dashboard screen.
+2. **What each agent reports (research/02):** Claude Code gives input, output, cache read, cache write and cost for each model (`result.usage`, `modelUsage`, `total_cost_usd`; the totals are cumulative for the session, so the engine stores differences). Codex gives input, cached input, output and reasoning tokens (`thread/tokenUsage/updated`), no cost. OpenCode through ACP gives context size and cost only (`usage_update`); the token split needs OpenCode's own session files, not checked.
+3. **By account:** the engine knows the account folder or the API key of each turn. A key shows by name, never by value. Rows stay correct after an automatic account change, because the tag is per turn.
+4. **"Log all the requests", two levels:** level 1 is every prompt, answer, tool call, token count and timing: already in the journal, kept always. Level 2 is the raw network request to the model vendor: it needs a proxy between the agent and the vendor. For a subscription login this is forbidden (Anthropic Usage Policy of 12 Nov 2026: no proxy that routes requests through consumer subscriptions). It is possible for API keys and OpenAI-compatible addresses.
+5. **Build order:** recording with the chat in part 3, each further agent in part 5, the dashboard screen in part 6. The table can be rebuilt from the journal.
+
+New open decisions:
+
+15. Raw network logging: off (default), or on for API-key and OpenAI-compatible agents only.
+16. Agents that the owner runs by hand in a terminal tab: not counted (default), or counted from the agent's own transcript files.
+17. Dollar cost when the agent reports none (Codex): tokens only (default), or a price table.
+
+## Note 11: log every part, one standard format, and every limit over time
+
+> Okay, awesome, can we also report all the usage? Because, you know, like many of them are like, you know, of course token reasoning tools. We need to log everything, every single part. And we need to be sure of how we handle it also depending on the   harness that we use between OpenCode, Codex and Claude that might be all different. So we need to standardize them. And then we also need to pull on every message that we send, maybe not, yeah maybe message or something. The current usage. So you know the percentage of the weekly five hour. There's multiple limits for Claude, for Codex, all that stuff. There's like Fable limit I think also for Claude. So we need to log all of them. Also whenever we send or receive a message at the end. So we can log it and see across the week like when do we use the most usage and all that stuff. So we need to do that too. Please add it
+
+Added to the plan on 11 Nov:
+
+1. **PLAN.md section 4, "Usage and logs":** what is kept, the standard buckets, the limits at each send and each turn end, and the dashboard. Parts 3, 5 and 6 each name their share.
+2. **ARCHITECTURE.md section 21:** three tables (`usage_turn`, `tool_call`, `limit_sample`), seven rules for every adapter, the mapping table for Claude Code, Codex and OpenCode, the limit probe, and the dashboard queries. Tests 14 and 15 in section 16. Open items 16 to 18 in section 17.
+3. **Limits per agent:** Claude Code reports the 5-hour window, the weekly window and a weekly limit for each model family (`weekly_scoped`). Codex reports two windows. API keys and OpenCode report none.
+4. **Rule kept:** the limit numbers are for display only and never choose an account.
+5. **PLAN.md section 9:** the 17 decisions of the chat are now B1 to B17, so that they do not mix with decisions 1 to 15.
+
+Not tested: that the `/usage` check of Claude Code uses no usage, the Codex token subsets, and the token split of OpenCode.
+
+## Note 12: answers to decisions B1 to B14, a VS Code fork, and the `.context` folder
+
+> Yeah, also I think we need that we one thing that we need to decide is that since we'll have integration with VS Code, we should build a fork of VS Code and add our features and everything on top of it Do we agree on this? Or not? I'm looking at the decision to make for the engine protocol the part of MC asking about Reading all the fourteen points which one should we talk about right now?
+>
+>
+> 1. Um, okay, so how a project gets added? So there's there's multiple things. First of all, On whenever I create or add a new project or do whatever in conductor, it gets added in Conductor. And so now I have all my projects directly in Conductor. I can start. But they don't point to my Like, this stuff slash code file which is where everything lives. So I don't know how environment also was stored. I don't know like if we copy it from there normally. But then also what happens when we make a new workspace, a new project from conductor? I don't know how that happens. We need to talk about this. But when I do command new on conductor, I can do either select like a project that I already like worked or I can add a project. When I add a project, I can open a project. So this is like a browser, you know, like just choose like a folder on like computer. And then what I'm there I can create one. I can also open a GitHub project and I can do a quick start. And quick start just like a new project, just stores it in GitHub. And then in a in my files on my computer where I have like a documents slash code slash projects name, you know. That's typically how I do how a new project gets added. When you  please  me by point and put the numbers so we can like actually go today. Like, like we can easily talk through it
+>
+> 2. Then a folder with no git.  Technically I don't think there should ever happen I think if a project doesn't have git, maybe we can just leave it like this. We don't have to initialize anything. But yeah by default normally when we create a new project there should be git.  With it.
+>
+> 3.Yeah, so for number three send project on two machine and moving tasks between them. So committed to work goes through GitHub. The engineering copy is uncommitted work. Yeah exactly, the engine we just need to figure out how do we do the engine and how do we move the uncommitted work. The environment file, everything. I mean I don't know if we even need to change it. To be honest, to like stream, to move everything because technically like I just want to see on my local machine the change on the other machine. So I don't know how much we need to look into this. I don't know if we need to do some sort of like SSH I don't know man. I don't know for this. Because the thing is that the code runs on the other machine but I still my want to read it on my current machine. And I might want to change it also on my current machine. And I want to see all the change. I want to load the files and stuff like this. I don't know what's the best stack for that and the best way to do it. And I don't know if it is the difference between tailscale and SSH for that.
+>
+> 4.Yeah, exactly, also every workspace starts from main. In Conductor there's a nice settings which is that we can choose which branch do we start a project. So, for example the project is started, yes, but like we do we can still put the branch so that whenever we create a new workspace, a new conversation, that's where it's actually loaded from. You know what I mean? That's where Because sometimes you know, we have the code on main but then we just want to change the code on develop and then merge it to main. So that's what we do. We would do in this case.
+>
+> 5/6. Yeah, staying current with me, that's, that's fine. I'm fine with the, I'm fine with the those things. For the branch name  branch name what we could do is that I don't have a name for now. What conductor does is that it has LLM that rename, that create a name for the workspace based off the the conversation, based off the first message. I don't want to do this because then we need to make like separate request to with LLM to manage the app. Right now we can just like what conductor was doing at the beginning is choosing a random name of a city. So maybe we can make up like a list of like random cities in the world. You can do the top like 250 and then just pick a random one for me every time And then the branch name should be I don't know why we should have marc slash. I don't know what's that for. I'm not a big fan of this. Maybe suggest more ideas. Otherwise, yeah, that's fine. Whatever. It's not very important, you know.
+>
+> 7. .Yeah, I love this snapshot idea to checkpoint. Can you tell me a little bit more about this feature and what would you do, how would it work? What is it mean like undo return or something like this, like what do you mean by that?
+>
+> 8. Then so yeah, where the master environment file live? Once it per project on the host outside the Git edited in the app, you upload them once. Yeah, I think I agree. And so that's why I keep mentioning, I was mentioning before, you know, we have the code in in devlop, sorry in in documents slash code. That's where all my projects are. I think it would be great to store it in there. Directly. It would be a good thing  and then maybe also we should have, well I think about it because technically I also want to have it locally on my computer here. So whenever I start a new branch or something, you know, you always have to like initialize the Git, you have to make the work tree, the workspace, to copy of the code, whatever you have to do. It would be nice if this, the environment and so the files that are not inside the environment that are not inside the Git ignore, I mean the files that are inside Git ignore, they should be sent from the local Mac that is  you know like the, not the, they should be sent from the remote Mac to the local Mac. The local Mac should make a copy of what it received inside the documents Slash code, you know what I mean? Does that make sense? I don't know if that makes sense. This way even on my local Mac I have the latest version of the environment and those files that I can't fetch on Git. And also when I create a new workspace, my on my local machine it should change directly to No, actually I was going to say you should be, you should do a Git pull but actually no, I should just change the environment and the file that are not inside the That  inside  gecikn only thing is that what if this data this gigabyte of data I don't want to stream them. So I don't know exactly for that. This is a little bit tangled. I'm not sure exactly how to do everything for this
+>
+> 9.Yes, this is also something so for the nine, that's also something that conductor does is that, and that's what I was talking a little bit. My previous message right above number eight is that whenever you start a new workspace, yeah, you install the deps, you do pnpm install. And yeah, on a new workspace on every time you have to do everything. So, yeah. Those are the things that we totally have to do.
+>
+> 10/11Yeah, for the part that should be fine. Um the ports sorry, that should be fine. So yeah totally, yeah totally good. That should be all good. I don't have big opinion on this. And then I guess this goes with the eleven too. So we'll do yeah home Mac blah blah blah the app forward the ports. I think I agree for this.
+>
+> 12. Yeah, exactly. Each organization has its own GitHub login. And if, for example, I start a new organization, I can just choose the login or the token that I already use because each token and each GitHub login should have some sort of like name. And so when I create a new workspace, I should be able to click those ones already. You know? And I don't have to re-login because they already exist. 
+>
+>
+>
+>
+> Please just answer my, if there's a point to which I didn't answered or that means we agree on pretty much So yeah, just answer the points of my message that we just continued to talk about. And then you can put like a number, point like number one, answered. You can put like a check mark icon, you know, since it's done, we don't talk working. And then you can do status for which orange we still have to things to talk about. Red we disagree on something. Thank you.
+>
+> 13/14. Yeah, for archiving when work is uncommitted on and pushed yeah I agree we should just archive it. And also yeah, also one thing is that we should archive it but keep the archive so that we can come back to it. And then also like you know conductor has something that is really good is that he always create like a dot context file. And so any image that I paste in the chat, I think the conversation is sent in there. If there's any like files like there's many files. You can check also maybe inside the system prompt. But conductor has this like dot context folder which we can store anything related to that workspace. This is a great thing for the context. Maybe you can put, I don't know exactly how to store and how to tell the agent to do something in there. But I think it will be a great thing that if we can also use this. This would be really awesome. And then yeah iOS simulator would also run on there. Totally, totally. I think we agree for most of it. I think I'm pretty happy with, I'm pretty happy with where we are
+
+Outcome, also in PLAN.md section 9:
+
+- **Agreed:** B1 (three ways to add a project, as in Conductor), B2 (a folder with no git opens as it is, new projects get git), B3 (no copy is needed to read and edit host files; a move of a task is later), B4 (a base branch setting for each project), B5, B6 (a random city name from a list of 250, no LLM, no `marc/` prefix), B7 (checkpoints), B9 (setup command), B10, B11, B12 (GitHub logins have a name and are picked from a list), B13 (archive keeps everything and can be restored), B14.
+- **By his rule "no answer means we agree":** B15, B16 and B17 keep their defaults.
+- **Changed by him:** B8. The master `.env` files live in the main folder of the project (`~/Documents/Code/<project>`), as in Conductor, not in a separate store.
+- **New:** a `.context` folder for each workspace, and an instruction that tells each agent about it (B19). The plan had it as "scratch folder".
+- **Open:** B8, second half: a copy of the env files on the laptop. Question to him: does he still run projects on the laptop itself?
+- **Not agreed:** B18, a fork of VS Code. The assistant advised against it and proposed the stock VS Code server of the home Mac in a pane of the app.
+
+Checked on the laptop on 11 Nov: Conductor keeps this project at `~/Documents/Code/ide`, its workspaces as git worktrees in `~/conductor/workspaces/ide/<city>`, and it ignores `.context/` through `.git/info/exclude`. `code serve-web` exists in VS Code 1.112.
+
+## Note 13: VS Code or not, which laptop, checkpoint size, and where big data lives
+
+> Why so what can we do then  good, because it still want to use VS Code, you know should have just not use VS Code and build my own thing. And use Novius code at all? Also, the environment file, it's stored on the remote computer, not on the local one. Right?I and yeah, with run project of the laptop itself. Of my current of the local or remote? I don't know which laptop you're talking about.
+>
+> Yeah, I like the idea of the checkpoint. Um maybe a lot in my grow a lot. I depending on on the size of the project. And after a while I may be taking a lot of space on my computer. But yeah, why not? I I like that. We can have a settings also to remove the old ones or something so that we just keep everything by default. And in point three terascale versus SSH terascale is the private network between your devices, SSH is the program that runs over it. I understand. And point six the Mac prefix on your help lets repo, yeah I agree. So no need to do that. Also what if for example I, okay so let's say for example I store the new, tell me from the local remote from the branch, from the desktop slash code folder on every single computer. What if I start a new project right now? It's a data analysis. The data analysis downloads some data. Where does the data is stored? What happens when I archive a workspace and then start a new one? Where does this data lives? How does it move between files or and or computer or not? Because it's not going to go on Git because it's too big. So how does that all work together? Walk me through. That's I'm a little bit eh on this.
+
+Answers given, also in PLAN.md section 9:
+
+1. **VS Code (B18):** advice: his own app with no VS Code code inside. Own code view and diff, plus "Open in Cursor" for the full editor. A VS Code pane inside the app is optional later. Waiting for his OK.
+2. **Env files (B8):** yes, on the home Mac only. "The laptop" meant the Mac in front of him. Default: no copy there, because nothing runs there.
+3. **Checkpoints (B7):** keep all by default, a setting removes old ones, the settings show disk use. A checkpoint holds no ignored file and no file over 10 MB that is not in git.
+4. **Branch prefix (B6):** confirmed, none.
+5. **Big data (new, B20 and B21):** a list of shared folders for each project, stored one time in the main folder of the project on the host and linked into each workspace. Archive shows files that would be lost and asks.
+
+## Note 14: no VS Code, the plane, shared data, and "make the final plan"
+
+> Yeah, okay, I like the OpenAI editor. Well, add features evenually to add some features I like from VS Code directly to this app. So that's fine. I am okay with this to be closed for the VS Code. No VS Code. We'll just make the IDE easier clean this app. Do environmental I understand but what if for example I'm going to plane and I want to code myself on the plane? Can I do it? Conain now because I don't have the code and the environment file. How does that work?I'm сегодня   the two things from now shared mean shared so every time I an agent will change the data or make new data, it will always be in the main folder and not in in this one. Like not in the the workspace one. I guess the agent will just have to remember that. I guess yeah. Okay so I think we're almost of it. Can you make add this to the plan and then ask me last questions if you need them? Otherwise make a final state to the plan and then implementation with steps. Think about multiple sub-agents will work on this. They will implement some stuff. So just think about that also. And then yeah I think that's pretty good.
+
+Done on 11 Nov:
+
+1. **B18 closed:** no VS Code fork and no VS Code code. The app has its own editor, and features that he likes from VS Code are added to it over time.
+2. **The plane (new, B22):** "Take offline" moves one workspace to the Mac in front of him, and "Send back" returns it. Part 8. Design in ARCHITECTURE.md section 22.10.
+3. **Shared folders (B20) accepted.** Answer to "the agent will have to remember": no. The path stays the same in the workspace, and the engine tells each agent at start which folders are shared.
+4. **B21 accepted** by his rule (no objection).
+5. **Final state of the plan:** PLAN.md (parts, "Where things live", decisions), ARCHITECTURE.md (the stale parts fixed, new section 22), and a new file IMPLEMENTATION.md with Step 0, the cards of part 1 in four waves, the tests beside part 1, the steps of parts 2 and 3, and the outline of parts 4 to 8.
+
+Doc errors fixed in this pass: the project ID (random, not a hash of the origin URL), "organizations stay out", the account choice "manual", the old three-column layout, "2 to 4 variants", cross-agent sub-agents as "later work", and the repository location.

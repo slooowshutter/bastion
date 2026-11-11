@@ -1,6 +1,6 @@
 # Pitwall: technical design
 
-Companion to [PLAN.md](PLAN.md). Date: 10 Nov 2026. Status: design only. Nothing is built.
+Companion to [PLAN.md](PLAN.md). Date: 10 Nov 2026, changed on 11 Nov 2026 (sections 19 to 22, and the fixes that they need in the older sections). Status: design only. Nothing is built. The build steps are in [IMPLEMENTATION.md](IMPLEMENTATION.md).
 
 Names: `pitwalld` is the engine (host daemon). `pitwall` is its command-line tool. The "Keeper" is a helper that holds terminals open. "Pitwall" is a working name.
 
@@ -36,8 +36,10 @@ The order changed on 11 Nov 2026, twice. First: the owner does not want agents i
 | Keeper | No. Two engines: stable and test | Build, first item | | |
 | SQLite state on the host | No. A list of terminals in a file | Build | | |
 | Repositories, worktrees, sidebar with agent status from chat events | | Build | | |
+| Project and workspace life (section 22): add a project, create, copy list, shared folders, `.context`, ports, git logins | | Build in part 2. Checkpoints in part 3 | Archive list, restore, port forward | Move and take offline in part 8 |
 | File tree, diff, PR, checks, notifications, account switch, usage, dev server link | | | Build | |
 | Numbered chat events, agent adapter, chat screen | Tests | Build, Claude first | | Codex and OpenCode chat in part 5 |
+| Usage ledger: tokens, tool calls and limit samples (section 21) | Limit probe test | Build with the chat, Claude first | Dashboard | Codex and OpenCode adapters in part 5 |
 | Tool hub, tools panel, MCP for all agents, sub-agents, device tool | | The hub, in part 3 | | Part 4 |
 | Agent status from hooks, image upload to a terminal | | | | Only if the terminal fallback needs it |
 | iPhone app | | | | Part 7 |
@@ -50,7 +52,7 @@ The order changed on 11 Nov 2026, twice. First: the owner does not want agents i
 
 ## 3. Repository and tools
 
-One new private repository, outside Conductor and outside `~/Documents`.
+The code lives in this repository, beside the plan.
 
 ```
 proto/        .proto files, the single schema source
@@ -59,7 +61,10 @@ apple/
   PitwallKit/ Swift package: protocol codec, models, stores, transport, shared SwiftUI views
   MacApp/     AppKit shell and the heavy views
 tests/        conformance suite, terminal recordings, agent contract suite
-scripts/      deploy-host.sh, release
+scripts/      gate.sh, deploy-host.sh, release
+tasks/        one card for each unit of work (IMPLEMENTATION.md)
+CONTRACTS.md  state lists and rules that code cannot express
+AGENTS.md     rules for every builder agent
 ```
 
 | Tool | Choice |
@@ -117,22 +122,26 @@ Why not "replace the engine in place" (`execve` with open descriptors), which re
 
 ### 4.4 Disk layout
 
-One root for new work, the same on every host: `/opt/pitwall`, owned by the user. It needs one `sudo` command at install.
+Two places. The owner chooses the first one. The second one is fixed and the same on every host.
 
 ```
-/opt/pitwall/
+<projects folder>/<project>/   main clone, master .env files, shared folders
+                               the owner's Macs: ~/Documents/Code/<project>
+/opt/pitwall/                  owned by the user, one `sudo` command at install
   bin/pitwalld                 fixed path
-  repos/<repoID>/              one main clone for each new repository
-  w/<workspaceID>/             one worktree for each new workspace
-  state/                       database, terminal logs, chat journals, uploads
+  w/<workspaceID>/             one worktree for each workspace
+  state/                       database, terminal logs, chat journals, uploads,
+                               gh/<loginID>/, context/<workspaceID>/, archive/<workspaceID>/
 ```
 
-- `/opt` on macOS is on the data volume, needs no privacy permission, and Spotlight does not index it. Finder hides it, and Time Machine includes it.
-- For people: the engine sets each terminal title to the workspace name and keeps links at `~/pitwall/<repo>/<name>`.
-- New repositories cannot live inside `~/Documents`, `~/Desktop` or iCloud Drive. An adopted Conductor repository stays where it is and shows a warning until it moves.
+- Each host has one setting, the projects folder. Clone and quick start create `<projects folder>/<name>`. "Open a folder" takes any folder of the host.
+- The engine refuses a project folder that iCloud syncs, and a host with iCloud "Desktop & Documents" on. Reason: the incident of 10 Nov 2026. The check itself is not designed yet (section 17).
+- A LaunchAgent that reads `~/Documents` needs the macOS permission for that folder one time. `/opt` needs none.
+- Worktrees never live in `~/Documents`. `/opt` on macOS is on the data volume, and Spotlight does not index it. Finder hides it, and Time Machine includes it.
+- For people: the engine sets each terminal title to the workspace name and keeps links at `~/pitwall/<project>/<name>`.
 - Worktrees use relative links (`git worktree add --relative-paths`).
-- IDs for hosts, workspaces, chats and terminals are random. A repository ID is a hash of its normalized origin URL.
-- With the fixed root, Claude Code's session folder name is the same on every host, and all worktrees of a repository share one memory folder, as today. No special variable is necessary.
+- IDs for hosts, projects, workspaces, chats and terminals are random. The origin URL of a project is a field, not its ID, because a new project can have no origin. The engine matches a project on two hosts by its normalized origin URL, or by a choice of the owner when it has none.
+- With the fixed root, the session folder of Claude Code for a workspace has the same name on every host. All worktrees of a project share one memory folder, named after the path of the main clone. That path is the same on each of the owner's Macs when the user name is the same. On a Linux host it differs: part 8.
 - Fallback without `sudo`: `~/.pitwall`. A host on the fallback root cannot take a moved chat without stale paths.
 
 ### 4.5 Storage
@@ -144,10 +153,13 @@ One root for new work, the same on every host: `/opt/pitwall`, owned by the user
 | Chat history | The agent's own transcript files. They are the truth | Always. The engine sets the agent's cleanup period high |
 | Engine chat journal (part 3) | Raw agent frames in segment files, without the partial stream frames. An index in SQLite, no second copy of the content | Always |
 | Command dedupe table (part 3) | SQLite | 7 days |
+| Usage ledger (part 3): `usage_turn`, `tool_call`, `limit_sample` | SQLite. Derived from the journal, no content. See section 21 | Always |
+| Checkpoints (part 3) | Hidden refs in the git folder of the project: `refs/pitwall/cp/<workspaceID>/<n>`. See section 22 | Always by default. A setting removes old ones |
+| `.context` of an archived workspace, and files kept at archive | `state/context/<workspaceID>/`, `state/archive/<workspaceID>/` | Until the owner deletes the workspace |
 
 - **Terminal log limit:** 256 MiB for each terminal each day (owner decision 9). Above that the log keeps the start and the end of the day and writes a mark.
 - **Disk guard:** below 30 GB free, the engine stops terminal logs, refuses new workspaces and alerts. Below 10 GB, it pauses agents at the next turn boundary.
-- **Growth:** a review estimate from the owner's numbers is 220 to 300 GB each year before terminal logs. Most of it is agent transcripts and the scratch folders of archived workspaces.
+- **Growth:** a review estimate from the owner's numbers is 220 to 300 GB each year before terminal logs. Most of it is agent transcripts and the `.context` folders of archived workspaces.
 - **Purge:** `pitwall purge --terminal <id>` or `--chat <id>` removes logs after a typed confirmation. Logs keep every secret that reached a screen. This is the only delete in the product.
 - **SQLite:** the engine bundles SQLite 3.51.3 or later. The macOS system SQLite on 26.6.2 is 3.51.0, inside the range of a WAL bug (3.7.0 through 3.51.2).
 - **Build caches:** archive also removes the Xcode DerivedData folder that belongs to the archived worktree. It is a cache, not work.
@@ -269,7 +281,9 @@ The engine has its own event model (session, turn, item, approval, tasks, usage,
 
 **Codex:** stays in a terminal tab until part 5. The chat driver is then `codex app-server` over stdio, with types generated by `codex app-server generate-json-schema`. Known trap: the Codex sandbox makes the git folder of a linked worktree read-only, so `git commit` can need an approval.
 
-**Other agents:** they run in a terminal tab. A generic adapter is later work.
+**Other agents:** they run in a terminal tab until part 5. Part 5 adds one ACP client for OpenCode and others (section 19).
+
+**Start instruction:** each adapter gives the agent one short text at start, in the agent's own way. Section 22 has the content. Claude Code takes it with `--append-system-prompt`. The way for Codex and for OpenCode is not checked.
 
 **Composer and list (Musts from the owner's data):** a draft for each chat, a queue while the agent works, the model and effort picker, an automatic chat title, history that loads the newest part first, and text input from his dictation tool.
 
@@ -278,9 +292,9 @@ The engine has its own event model (session, turn, item, approval, tasks, usage,
 - The engine uses the owner's account folders as they are: `~/.claude` and `~/.claude-b`. Account b links its settings, instructions, skills, plugins, memory and session folder to account a. So every chat has his setup, and both accounts see the same sessions.
 - The home Mac gets the same layout. Each account logs in once, in an engine terminal, through the vendor's own command.
 - Status comes from `claude auth status` (logged in or not) and `codex login status`.
-- A chat belongs to one account, and the UI shows which one. The owner chooses the account for each new chat. The app shows usage beside the choice and remembers the last one.
+- A chat belongs to one account at a time, and the UI shows which one. A new chat starts on the first account in the order of its organization that has usage. The owner can pick another one.
 
-**At a limit**, the app shows the reset time and four choices: wait, usage credits, an API key (chat screen only), or "Continue on account B" with a confirmation.
+**At a limit, when the automatic change is off**, the app shows the reset time and four choices: wait, usage credits, an API key (chat screen only), or "Continue on account B" with a confirmation.
 
 **How the switch works:** at a turn boundary the engine stops the process and starts `claude --resume` under the other account. The documented forms are the absolute path of the transcript file, or a copy of the file into the other account's folder. The owner's shared session folder is his own setup and is not documented. One small test of it worked.
 
@@ -295,18 +309,19 @@ The engine has its own event model (session, turn, item, approval, tasks, usage,
 
 ## 9. Workspaces, files, git and review (parts 2 and 6)
 
-- **Workspace = one worktree on one branch**, made from the base branch of the repository after a fetch. The engine names the workspace and the branch.
-- The engine copies ignored files that the repository lists, with `.env*` as the default.
+Section 22 has the life of a project and of a workspace: add, create, copy list, shared folders, `.context`, checkpoints, archive, restore and move. This section has the rest.
+
+- **Workspace = one worktree on one branch.** The engine names the workspace and the branch.
 - The engine writes its intent first, then acts, then checks consistency at start. This avoids orphan worktrees after a crash.
 - Status groups: "in progress", "in review" and "done" come from the branch and PR state. "Backlog" and "canceled" are manual.
-- Archive removes the worktree and keeps the record, the chats and the scratch folder.
-- **Files:** read returns content and a revision (a hash). Write sends the base revision, and the host rejects it if the file changed. File events are "this changed" hints, never content.
+- **Files:** read returns content and a revision (a hash). A read can ask for a byte range, and the client shows only the first part of a big file. Write sends the base revision, and the host rejects it if the file changed. File events are "this changed" hints, never content.
 - **Search** runs inside the engine. The fuzzy file finder runs in the client on a path list.
-- **Git:** the engine shells out to `git` and `gh`. The host computes the diff against the merge base, and the client draws it. PR state and checks come from one batched GitHub query for each repository.
-- A PR is created only on the owner's click.
+- **Git:** the engine shells out to `git` and `gh`. The host computes the diff against the merge base, and the client draws it. PR state and checks come from one batched GitHub query for each project.
+- A PR is created only on the owner's click. It targets the base branch of the project.
 - A comment on a diff line goes to the agent as a message.
+- **The editor is the app's own** (owner decision B18). It starts with read, small edits and save. Features that the owner misses from VS Code are added one by one. No VS Code code is in the app.
 - **"Open in Cursor":** for a host workspace, the app opens Cursor in its SSH remote mode with the host's SSH alias and the workspace path. This is a named exception to seam rule 1. It is not tested.
-- **Dev servers (part 6):** everything runs on the host, so a web app is reached at the host's tailnet name and port. The app shows that link for each workspace. `tailscale serve` can give it HTTPS for the phone. Never a public address. A tunnel that keeps `localhost:3000` on the laptop is a later option.
+- **Dev servers (part 6):** everything runs on the host. The app shows a link for each listening port of a workspace, and it forwards the port to `localhost` on the client (section 22). `tailscale serve` can give HTTPS for the phone. Never a public address.
 
 ## 10. The Mac app
 
@@ -314,8 +329,9 @@ The engine has its own event model (session, turn, item, approval, tasks, usage,
 - **Heavy views are AppKit:** sidebar and file tree (`NSOutlineView`), code and diff (own `CodeView` on `NSTextView` with tree-sitter), terminal (SwiftTerm with Metal), and the chat list (`NSTableView` of blocks, one row for each paragraph, code block or tool card).
 - **Chat list risk:** only the last block changes while text streams, with one update for each display frame. A web view is the fallback for that pane if the test fails.
 - **State:** a connection actor owns the socket and the positions. Stores are small. Events apply through pure functions, so replay tests are simple. Terminal bytes go from the socket directly to the terminal.
-- **Layout:** workspaces on the left, the chat or the main terminal in the center, files, diff and terminals on the right. The terminal "+" menu lists targets.
-- **Look:** 2 to 4 real variants of the shell with sample data, built in the app at the start of part 2, in a fixed time. The owner picks one. No asset, text or name comes from Conductor.
+- **Layout:** design 15, "Focus", which the owner chose on 11 Nov 2026 from the 20 designs in `design/explorer/` (`/test/ide?v=v15`). Only the chat sits in the middle. In part 1 and part 2, before the chat exists, the middle shows the selected terminal. Workspaces are a rail of state dots on the left that opens into the full list. Files, Changes, Checks and Terminal are icons on the right, and each one slides a drawer over the chat. A file opens in a peek window over the chat: cmd-click follows a name inside it, and "Open full" fills the window. cmd-shift-F opens a search sheet. The terminal "+" menu lists targets.
+- **Look:** the explorer is a React mock. It is the reference for layout, sizes, colors and behavior. It is not code to reuse. No asset, text or name comes from Conductor.
+- **Where code runs:** option A of section 20, inside the Focus layout: a chip in the workspace header, and a colored dot with the machine name on each terminal tab.
 - **Notifications:** a macOS notification when an agent stops or asks, an unread mark on the row, and "next unread".
 - **Agents verify their own UI work** with a fixture launch mode, snapshot tests and screenshots.
 
@@ -361,7 +377,7 @@ Proof, in steps: part 1 builds the engine for Linux and runs one terminal test i
 | Stage | Added |
 |---|---|
 | Parts 1 to 7 | One Mac host plus Local. A deploy script over SSH |
-| Part 8, first | Any SSH machine by address. Workspace move. Capability routing |
+| Part 8, first | Any SSH machine by address. Workspace move and "take offline" (section 22). Capability routing |
 | Part 8, second | The app creates a Linux VM or a sandbox. Idle detach, so a sleeping sandbox can sleep. A relay route |
 | Part 8, third | Our own VM provider with a monthly fee. Vendor agreements first |
 
@@ -371,7 +387,7 @@ Mac work stays on a Mac. Cheapest cloud Mac found: about 149 EUR or USD each mon
 
 **Home Mac setup (before part 1, and in part 1):**
 
-1. iCloud "Desktop & Documents Folders" off.
+1. iCloud "Desktop & Documents Folders" off. This is a hard rule, because projects live in `~/Documents/Code` (section 4.4).
 2. Tailscale: key expiry off for this device. The Personal plan is "only suitable for non-commercial use". The owner decides if daily work on a commercial app needs the Standard plan.
 3. Power: no sleep on AC, restart after power loss. A closed lid needs power plus an external display or a dummy plug.
 4. FileVault on (owner decision 10). A reboot then needs an unlock and a desktop login. Planned restarts use `fdesetup authrestart`.
@@ -386,7 +402,7 @@ Mac work stays on a Mac. Cheapest cloud Mac found: about 149 EUR or USD each mon
 - Do not push branches as the method. The main repository is public.
 - One pilot workspace first. Checks: `git fsck`, the same branch list, the same `git status`, a real `claude --resume` and `codex resume`, and the memory loads.
 - The app imports from git, the folders and the agents' own files. It ships no reader for Conductor's database.
-- Claude Code names a repository's memory folder after the path of its main clone. When a repository later moves to `/opt/pitwall/repos/`, the engine links the old memory folder to the new name, so no memory is lost.
+- Claude Code names a repository's memory folder after the path of its main clone. A project keeps its main folder (section 4.4), so the memory folder keeps its name.
 - One owner for each workspace during the change.
 - Blocked until the code folder is back at its old path.
 
@@ -434,6 +450,12 @@ A reading of the terms on 10 Nov 2026, not legal advice. Quotes are in `research
 | 11 | Codex stream | Part 5 | Schema, thread, approval, interrupt, resume, `git commit` in a worktree |
 | 12 | Chat list speed | Beside part 1 | A 5,000-message chat opens in under 100 ms and streams with no dropped frame, in at least one of three versions |
 | 13 | 20 sessions on one account folder | Part 3 | 24 hours, across one login refresh, with no error |
+| 14 | Limit probe | Beside part 1 | `/usage` in a probe process returns every window for both accounts, with no model request and no change of a percent. The time to answer is recorded, for a one-shot process and for a long-lived one. It is recorded what the same prompt adds to the transcript of a chat process. `account/rateLimits/read` returns both Codex windows |
+| 15 | Usage buckets | Parts 3 and 5 | For a recorded chat of each agent, the sum of the standard buckets equals the agent's own total, for each turn |
+| 16 | Workspace create | Part 2 | A new workspace has the files of the copy list, a link for each shared folder, a `.context` folder and a clean `git status`. The setup command ran in a Setup tab. Two workspaces have different port ranges |
+| 17 | Checkpoint | Part 3 | In a repository of 50,000 files a checkpoint takes under 300 ms and leaves `git status`, the index and the branch unchanged. Restore gives the exact files back, with a deleted file and a new file. A 20 MiB file that is not in git is skipped and listed |
+| 18 | Archive and restore | Part 6 | A workspace with uncommitted work, a changed `.env` and a 1 GB file outside git is archived and restored. Nothing is lost without a question, and the shared folder is untouched |
+| 19 | Port forward | Part 6 | A dev server that listens only on `127.0.0.1` of the host opens at `localhost` on the client, with hot reload over a WebSocket |
 
 ## 17. What is not proven
 
@@ -452,6 +474,14 @@ A reading of the terms on 10 Nov 2026, not legal advice. Quotes are in `research
 13. The home Mac: user name, disk, tools, logins, lid and power state. The remote unlock after a reboot.
 14. All prices and provider facts for part 8.
 15. Remote Control for a chat that runs in stream mode.
+16. That `/usage` in stream mode uses no usage, that it works on an account with no model request today, and what it writes to a transcript.
+17. The exact fields of a `weekly_scoped` limit, and how it names the model family.
+18. That Codex counts `cached_input_tokens` inside `input_tokens` and `reasoning_output_tokens` inside `output_tokens`. The token split of OpenCode from its own session files.
+19. A check that tells if iCloud syncs a folder, from the engine. The macOS permission for `~/Documents` for a LaunchAgent.
+20. Two `GH_CONFIG_DIR` folders with two GitHub accounts on one Mac, with git over HTTPS and `GIT_CONFIG_GLOBAL`.
+21. The commands that cut a chat back to an earlier message: `--resume-session-at` and `rewind_files` of Claude Code, `thread/revert` of Codex.
+22. The start instruction for Codex and for OpenCode.
+23. A link to a shared folder inside a worktree, with the build tools of the owner's projects.
 
 ## 19. Swappable parts, organizations and device tools (added 11 Nov 2026)
 
@@ -462,12 +492,12 @@ The owner asked that every part can be exchanged. No review agent checked this s
 ```
 Organization = id + name + repositories + default host
              + one account folder for each agent (its own login)
-             + git identity + tool profile
+             + one named GitHub login (section 22) + git identity + tool profile
 Workspace    = ... + organizationID
 ```
 
 - A workspace belongs to one organization. A chat uses that organization's account by default, and the UI shows it.
-- This is the use that Anthropic's docs give for several accounts: work and personal. The choice of account stays manual.
+- This is the use that Anthropic's docs give for several accounts: work and personal. The change of account inside one organization follows section 8.
 - The data model has the organization from part 2, because it is cheap at the start and costly later.
 - Employer rules can forbid work code or work logins on a personal host. Then the work organization uses the work Mac as its host ("Local" on that Mac).
 
@@ -487,7 +517,7 @@ The app does not run its own model loop. An "OpenAI-compatible endpoint" is a se
 
 - Built-in tools on or off. Claude Code has `--tools`, `--allowedTools` and `--disallowedTools`. Web search in Claude Code is a built-in tool.
 - Own tools through MCP servers. Claude Code has `--mcp-config`, Codex has `codex mcp`, and OpenCode has `opencode mcp`. All three were checked in their help text on 11 Nov.
-- Sub-agents. Claude Code has `--agents`, a list of custom agents, and each one can name its model. A sub-agent of Claude Code runs a Claude model. A sub-agent on another vendor needs an MCP tool that starts that other agent, which is later work.
+- Sub-agents. Claude Code has `--agents`, a list of custom agents, and each one can name its model. A sub-agent of Claude Code runs a Claude model. A sub-agent on another vendor needs an MCP tool that starts that other agent. Part 4 builds it (see "A sub-agent on another agent" below).
 
 **The tool hub.** The engine is one MCP server for every agent, and one MCP client for every outside MCP server.
 
@@ -530,6 +560,211 @@ Three rendered options are in `design/where-it-runs/` (`option-A.png`, `option-B
 | C | The sidebar is grouped by machine | Real work runs on two or more machines every day |
 
 Each machine has one color and one short name everywhere in the app. A and C can be combined: the sidebar grouping is a view setting. The owner has not chosen yet. The look itself is not final: these pictures show the control, not the visual design.
+
+## 21. Usage ledger and limit history (added 11 Nov 2026)
+
+The owner asked for a record of all usage in one format for every agent, and for every limit of each account over time (notes 10 and 11). No review agent checked this section.
+
+**What is logged.** The chat journal (section 4.5) already holds every native frame: prompts, text, the reasoning blocks that the agent exposes, tool calls with input and output, approvals, retries, errors and sub-agent tasks. Three derived tables in SQLite make it possible to query this. They hold no content, and the engine can build them again from the journal.
+
+```
+usage_turn    one row for each turn and each model
+  ts, organization, host, workspace, chat, turn, agent, agentVersion,
+  account (alias, or the name of an API key), model, subagentOf?,
+  inputNew?, cacheRead?, cacheWrite?, output?, reasoning?      tokens
+  costReportedUsd?, serverToolCounts?, durationMs, firstTokenMs?, status, rawRef
+
+tool_call     one row for each tool call
+  ts, chat, turn, itemId, tool, source (builtin | hub:<server>),
+  durationMs, status, approval?, inputBytes, outputBytes
+
+limit_sample  one row for each window at each sample
+  ts, account, agent, window, usedPercent?, resetsAt?, status,
+  source, trigger (turn_start | turn_end | event | idle), chat?, turn?
+```
+
+**Rules for every adapter.** They exist because each agent counts in its own way.
+
+1. The five token buckets do not overlap. Their sum is the total of the turn.
+2. A value that the agent does not report is NULL, never 0. The UI shows "not reported".
+3. A row holds the amount of one turn, never a running total. `result.usage`, `result.modelUsage` and `total_cost_usd` of Claude Code are totals of the session, so the adapter stores the difference.
+4. Each row has `rawRef`, the place of its native frame in the journal.
+5. An unknown window kind or an unknown field is kept under its native name. The adapter never drops it.
+6. An account is an alias or the name of an API key. No table holds a token or a key value.
+7. Test 15 checks each adapter against a recorded chat.
+
+This section replaces two field lists in `research/02-agent-integration.md`, section 2.8. `usage.updated.turn` is `{inputNew, cacheRead, cacheWrite, output, reasoning}`. `ratelimit.updated.windows[]` also has `source`.
+
+| Standard | Claude Code | Codex | OpenCode through ACP |
+|---|---|---|---|
+| `inputNew` | `input_tokens` | `input_tokens` minus `cached_input_tokens` | Not reported |
+| `cacheRead` | `cache_read_input_tokens` | `cached_input_tokens` | Not reported |
+| `cacheWrite` | `cache_creation_input_tokens` | Not reported | Not reported |
+| `output` | `output_tokens` | `output_tokens` minus `reasoning_output_tokens` | Not reported |
+| `reasoning` | Not reported. It is inside `output` | `reasoning_output_tokens` | Not reported |
+| `costReportedUsd` | `total_cost_usd`, `modelUsage` | Not reported | The cost in `usage_update` |
+| Source frames | `assistant.message.usage`, `result.usage`, `result.modelUsage` | `thread/tokenUsage/updated`, `turn.completed.usage` | `usage_update` |
+| Limit windows | `rate_limit_event`, and the `/usage` report: `session`, `weekly_all`, `weekly_scoped` | `account/rateLimits/read` and `account/rateLimits/updated`: `primary`, `secondary` | None |
+
+- The two "minus" cells for Codex follow the OpenAI convention. Item 18 of section 17 is open until test 15 passes.
+- Claude Code counts reasoning inside `output`, and Codex gives it apart. So the dashboard compares agents on `output` plus `reasoning`, and shows the split only where an agent reports it.
+- OpenCode: its own session files can hold the token split. This is not checked. Until then its rows hold cost and context size.
+- A sub-agent of Claude Code appears in `modelUsage` by model. Its row has `subagentOf`. A run of "run another agent" (section 19) is a full session of that agent, with its own rows and a link to the parent turn.
+
+**Limit samples.**
+
+- **Passive.** Each `rate_limit_event` frame of Claude Code and each `account/rateLimits/updated` notification of Codex becomes a sample with the trigger `event`.
+- **Active.** At the start and at the end of each turn, the engine asks for every window of the account of that turn.
+  - **Claude Code:** the `/usage` prompt in stream mode. The answer holds `usage_report.rate_limits.limits[]` with `kind`, `percent`, `resets_at`, `severity`, `is_active` and `extra_usage`. A `weekly_scoped` entry is the limit of one model family. The docs mark this type as experimental.
+  - The engine sends `/usage` to a separate probe process for each account folder, never to the process of a chat. Reason: a slash command in a chat process probably adds its output to the transcript and the context of that chat. A probe also covers an account with no chat today. Test 14 decides between a one-shot probe and a long-lived one.
+  - **Codex:** `account/rateLimits/read` on the app-server. It is a protocol call and adds nothing to the thread.
+  - **API keys and OpenCode:** no windows exist. The engine writes no sample.
+- At most one probe every 30 seconds for each account. Turns inside that time share the sample. Reason: with 20 chats, the vendor program must not call its usage service many times each minute.
+- The probe runs beside the prompt. A prompt never waits for a sample.
+- The change of one turn is the sample at its end minus the sample at its start. If another turn on the same account ran in that time, the row is marked `shared`. Use on another device or on claude.ai also moves the percent.
+- Samples are for display and history only. They never choose an account. The sequential failover of section 8 keeps its own signal, the limit message in the stream. A choice of the account with the most room stays in the "must not" list of section 15.
+
+**Dashboard (part 6).** It only reads the three tables.
+
+- Tokens by day and by hour, split by agent, account, model, organization or workspace, stacked by bucket.
+- One line for each limit window of each account across the week, with reset marks.
+- A grid of hour by weekday for tokens and for the rise of each limit.
+- A row for each turn: tokens, cost, time, and the change of each limit.
+- Tools: calls, total time, failures and output size, by tool and by source.
+
+**Not logged.**
+
+- The raw network requests of an agent on a subscription login. It needs a proxy between the agent and the vendor, and section 15 forbids it. For an API key or an OpenAI-compatible address it is possible (owner decision B15, default off).
+- An agent that the owner starts by hand in a terminal tab (owner decision B16). The transcript files of Claude Code hold the usage of such a run, so it can be added.
+
+**Privacy.** The three tables hold numbers and names. The journal holds prompts and tool output, secrets included. `pitwall purge --chat` removes them (section 4.5).
+
+## 22. Projects, workspaces and files on disk (added 11 Nov 2026)
+
+Owner decisions B1 to B22 of PLAN.md section 9. No review agent checked this section.
+
+**Terms.** A project is one git repository, or one plain folder, on one host. Its main folder is the main clone, at the owner's place (section 4.4). A workspace is one worktree of a project, with its branch, its chats, its terminals and its `.context` folder.
+
+```
+Project   = id + name + organizationID + kind (git | folder) + originUrl?
+          + mainPath (on the host, never sent to a client)
+          + baseBranch + copyList[] (default [".env*"]) + sharedFolders[]
+          + setupCommand? + branchPrefix? + rebuildable[] (added to the default list)
+Workspace = id + projectID + hostID + name + branch + startRef + state + portBase
+          + checkpointSeq
+GitLogin  = id + name + hostID          the login itself stays inside `gh`
+```
+
+Workspace states: `creating`, `ready`, `archiving`, `archived`, `restoring`, `moved`, `failed {step}`. Every change of state is written as an intent first (section 9).
+
+### 22.1 Add a project (B1, B2)
+
+| Command | What the engine does |
+|---|---|
+| `project.open {folderToken}` | Registers a folder of the host. With a `.git` folder it is `kind: git`. With none it is `kind: folder`, and the engine adds no git |
+| `project.clone {gitLoginID, repo}` | `gh repo clone` into `<projects folder>/<name>`, with the login of the organization. The client fills the list from `gh repo list` |
+| `project.create {name, gitLoginID?, private}` | Makes `<projects folder>/<name>`, runs `git init -b main`, makes a first commit. With a login it also runs `gh repo create --source . --push` |
+
+- The folder picker shows folders of the host. The engine sends `{token, name, isProject}` for each entry, and the client sends a token back. No absolute path crosses the protocol (seam rule 1).
+- A project of `kind: folder` has one workspace, and its folder is the main folder. It has chats and terminals. It has no branch, no diff, no checkpoint and no archive.
+
+### 22.2 Create a workspace (B4, B6, B8, B9, B10, B19, B20)
+
+The steps run in this order. A failure stops at its step, and the state says which one.
+
+1. **Name.** A random entry of a list of 250 city names that ships with the engine. The list is written for this product, from public data. A name that the project used before gets `-2`, `-3`. The branch is `<branchPrefix><name>`. `branchPrefix` is empty by default. If the branch exists in the clone or on origin, the engine takes the next number. No LLM request names anything.
+2. **Worktree.** `git fetch origin <start>`, then `git worktree add --relative-paths -b <branch> /opt/pitwall/w/<id> <startRef>`. The start is the base branch of the project by default. At creation the owner can pick an existing branch, a PR (its head ref) or the branch of another workspace.
+3. **Copy list.** Each file of the main folder that matches `copyList` is copied to the same relative path. The copy never replaces a file that git tracks, and never follows a link out of the main folder.
+4. **Shared folders.** For each entry of `sharedFolders`, the engine makes the real folder in the main folder if it is missing, and a symbolic link at the same relative path in the worktree. It adds the path to the exclude file with no slash at the end, because git sees a link as a file. If git tracks that path, the engine refuses and reports it.
+5. **`.context`.** The engine makes `.context/` in the worktree. `.context/` is in `info/exclude` of the common git folder, written one time for each project. The `.gitignore` of the project is never touched.
+6. **Environment.** Every process that the engine starts in the workspace gets `PITWALL_PORT`, `PITWALL_WORKSPACE`, `PITWALL_PROJECT_ROOT` and `PITWALL_BASE_BRANCH`. `portBase` is the first free block of 10 ports from 41000 up, and `PITWALL_PORT` is its first port. These four names are a contract.
+7. **Setup command.** If the project has one, it runs in a terminal named "Setup" in the worktree. A failure shows in that tab. It does not block the chat.
+8. The state becomes `ready`.
+
+**The same `.env` for all workspaces:** the files in the main folder are the master. A workspace has its own copy. "Copy again" on a workspace replaces its copies with the master after a confirmation.
+
+### 22.3 What an agent is told at start (B19, B20)
+
+One short text, in this product's own words, given through the adapter of each agent (section 7.2). It says:
+
+- The folder is a git worktree on branch X, made from Y.
+- `.context/` is for notes, plans and files that must not be committed. Files that the owner attached are in `.context/attachments/`.
+- These paths are shared with every workspace of the project: the list. A change there is a change for all of them.
+- A dev server must listen on `$PITWALL_PORT`.
+
+**Attachments.** The client uploads a pasted image or file. The engine writes it to `.context/attachments/<id>/<name>`. The prompt carries the relative path, and also the image itself for an agent that takes images.
+
+The chat is not copied into `.context`. It is in the journal (section 4.5).
+
+### 22.4 Checkpoints (B7)
+
+A checkpoint is a commit that no branch points at. It is in the git folder of the project, under `refs/pitwall/cp/<workspaceID>/<n>`. It is never pushed.
+
+- **When:** before the engine gives a prompt to an agent, and at the end of each turn. Also before a restore, an archive and a move.
+- **How:** with a temporary index file, so the index, the branch and `git status` of the owner do not change.
+  1. `GIT_INDEX_FILE=<tmp> git read-tree HEAD`.
+  2. Add every change of a tracked file.
+  3. List the files that git does not track and does not ignore. Add those of 10 MiB or less. Record the others in the checkpoint as "skipped", with their size.
+  4. `git write-tree`, then `git commit-tree` with two parents: the current `HEAD`, and the checkpoint before this one. The message holds the branch name and the turn ID.
+  5. `git update-ref` on the new ref.
+- **Not inside:** ignored files, shared folders (their link is excluded), `.context`, and skipped big files. So data does not make checkpoints grow.
+- **Restore to checkpoint N.** First a new checkpoint of the present state, so a restore can be undone. Then the branch goes to the `HEAD` that N recorded, the index is reset to it, and the files become the tree of N. A file that the present checkpoint holds and N does not hold is removed. Ignored files and skipped files are not touched. Commits that the agent made after N stay reachable through the new checkpoint.
+- **The chat.** The capability `rewind` says if the agent can cut the chat back to that message. Claude Code and Codex have commands for it, and they are not tested (section 17). ACP has none. With no `rewind`, the code is restored and the chat gets one line: "Code restored to before this message".
+- **Diff of one turn:** `git diff` between two checkpoints.
+- **Space.** Git stores one checkpoint as the files that changed, compressed. All are kept by default. One setting removes the checkpoints of archived workspaces that are older than N days and keeps the last one of each workspace. The settings show the size of the git folder and the count of checkpoints for each project.
+- This is a hard part. The lead writes it (IMPLEMENTATION.md).
+
+### 22.5 Stay current with the base (B5)
+
+- The engine runs `git fetch` for a project when a workspace opens, and every 10 minutes while a client is connected. The `git:<workspace>` stream carries `behind` and `ahead` against `origin/<baseBranch>`.
+- The button sends one fixed prompt to the agent of the chat: rebase on the base branch and resolve the conflicts. It is a prompt, so a checkpoint comes first.
+
+### 22.6 Archive, restore and delete (B13, B21)
+
+**Archive:**
+
+1. The engine stops the agents of the workspace at a turn boundary, and its terminals, after one confirmation.
+2. It takes a checkpoint.
+3. It lists the files that would be lost: files of the worktree that are not in the checkpoint, not behind a shared link, not in `.context`, and not an unchanged copy of a master file. It leaves out the rebuildable folders. The default list is `node_modules`, `.venv`, `venv`, `target`, `.next`, `.turbo`, `DerivedData`, `__pycache__`, `.pytest_cache`, `.gradle` and `Pods`. A project can add names.
+4. If the list is not empty, the client shows it with sizes. For each entry the owner chooses: move to a shared folder (the engine adds it to `sharedFolders`), keep with the archive (`state/archive/<workspaceID>/`), or delete.
+5. `.context` moves to `state/context/<workspaceID>/`.
+6. `git worktree remove`. The branch stays. No remote branch is deleted.
+
+**Restore:** a new worktree on the same branch, the files of the last checkpoint, the copy list from the master, the shared links, `.context` and the kept files moved back, then the setup command. The chats resume with the resume command of their agent.
+
+**Delete** is a separate action with a typed confirmation. It removes the record, the chats, the checkpoints and the kept files. Nothing else in the product deletes work.
+
+### 22.7 GitHub logins (B12)
+
+- A `GitLogin` is a name plus one folder, `state/gh/<loginID>/`. The owner logs in one time, in an engine terminal, with `gh auth login` and `GH_CONFIG_DIR` set to that folder. It is the vendor's own flow. The engine reads no token.
+- An organization points at one `GitLogin`. A new organization can point at an existing one, so no new login is needed.
+- Every process of a workspace gets `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL`. The second one is a file in the same folder. It holds the name and email of the organization, `gh auth git-credential` as the credential helper, and an include of the owner's own `~/.gitconfig`.
+- A project with an SSH origin can have one key for each organization, through `GIT_SSH_COMMAND`.
+- A login belongs to one host. A second host needs its own login.
+- Not tested: section 17, item 20.
+
+### 22.8 Ports and `localhost` (B10, B11)
+
+- The engine lists the TCP ports that listen in the process trees that it started for a workspace. The `host` stream carries `{workspaceID, port, command}`.
+- **Forward.** The Local engine on the client's Mac listens on `127.0.0.1:<port>`. For each TCP connection that it accepts, it opens one more WebSocket to the host engine, `GET /fwd/<workspaceID>/<port>`, with the same device token. The host engine connects to `127.0.0.1:<port>` on the host and copies bytes both ways.
+- This is the first exception to "no extra sockets" (section 5.1). Reason: one socket for each TCP connection needs no multiplexing code, TCP gives the flow control, and a big download cannot slow a terminal.
+- A dev server that listens only on `127.0.0.1` of the host works, because the host engine is on the same machine.
+- If the port is taken on the client, the Local engine takes the next free one and the app shows it.
+- The phone has no forward. It uses the `tailscale serve` link (section 9).
+
+### 22.9 The iOS Simulator (B14)
+
+A button opens `vnc://<tailnet name of the host>` in macOS Screen Sharing. Screen Sharing must be on, on the home Mac. No viewer is built.
+
+### 22.10 Move and "take offline" (B3, B22, part 8)
+
+A workspace lives on one host at a time. This is a first design. Part 8 completes it.
+
+1. **Source:** stop the agents at a turn boundary, take a checkpoint.
+2. **What travels:** the checkpoint and its branch as a `git bundle` with only the objects that origin does not have, the files of the copy list, `.context`, and the transcript files of the chats. A shared folder travels only if the owner checks it, and the app shows its size first.
+3. **Target:** the project must exist there. The engine clones it from origin with the login of the organization, or makes it from the bundle when no origin exists. Then a worktree at the same `/opt/pitwall/w/<id>`, the files of the checkpoint, and the setup command.
+4. The workspace keeps its ID. On the source it has the state `moved` and is read-only until the owner removes it.
+5. **Take offline** is a move to the Local engine of the Mac in front of the owner. With no internet no agent runs. The owner edits in the app's editor and in Local terminals. **Send back** is the same move in the other direction.
 
 ## 18. Corrections to the research reports
 
