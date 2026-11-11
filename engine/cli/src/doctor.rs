@@ -1,7 +1,12 @@
 //! Card E12. `pitwall doctor`: the first checks (ARCHITECTURE.md section 13,
 //! item 7). CONTRACTS.md section 9.2 lists them.
 
-use pitwall_core::{Paths, not_built};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use pitwall_core::{Paths, limits};
+
+use crate::tool;
 
 /// The result of one check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +21,171 @@ pub struct Check {
 /// Runs every check of CONTRACTS.md section 9.2, in that order. A check that
 /// cannot run is a failed check with the cause in `detail`. It never panics.
 pub async fn run_checks(paths: &Paths) -> Vec<Check> {
-    let _ = paths;
-    not_built("E12")
+    vec![state_folder(paths), engine(paths).await, free_disk(paths), terminal_count().await]
+}
+
+fn check(name: &str, ok: bool, detail: String) -> Check {
+    Check {
+        name: name.to_string(),
+        ok,
+        detail,
+    }
+}
+
+fn failed(name: &str, cause: impl std::fmt::Display) -> Check {
+    check(name, false, cause.to_string())
+}
+
+/// `state/` exists, belongs to the user, and has mode 0700.
+fn state_folder(paths: &Paths) -> Check {
+    const NAME: &str = "state-folder";
+    let state = paths.state();
+    let meta = match std::fs::metadata(&state) {
+        Ok(meta) => meta,
+        Err(error) => return failed(NAME, format!("the state folder {}: {error}", state.display())),
+    };
+    let user = rustix::process::getuid();
+    if meta.uid() != user.as_raw() {
+        return failed(
+            NAME,
+            format!(
+                "the state folder {} belongs to user {} and not to {}",
+                state.display(),
+                meta.uid(),
+                user.as_raw()
+            ),
+        );
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o700 {
+        return failed(
+            NAME,
+            format!("the state folder {} has mode {mode:04o} and not 0700", state.display()),
+        );
+    }
+    check(
+        NAME,
+        true,
+        format!("the state folder {} is owned by the user with mode 0700", state.display()),
+    )
+}
+
+/// The local socket answers a handshake and a ping. The detail shows the build.
+async fn engine(paths: &Paths) -> Check {
+    const NAME: &str = "engine";
+    let mut client = match tool::connect(paths).await {
+        Ok(client) => client,
+        Err(error) => return failed(NAME, tool::text_of(error)),
+    };
+    let build = client.welcome().build.clone();
+    let result = client.ping().await;
+    client.close().await;
+    match result {
+        Ok(_) => check(NAME, true, format!("the engine answers a ping; build {build}")),
+        Err(error) => failed(NAME, format!("the engine did not answer a ping: {}", tool::text_of(error))),
+    }
+}
+
+/// The volume of the root has `limits::DISK_LOW_BYTES` free or more.
+fn free_disk(paths: &Paths) -> Check {
+    const NAME: &str = "free-disk";
+    let Some(volume) = nearest_existing(paths.root()) else {
+        return failed(NAME, format!("no folder of {} exists", paths.root().display()));
+    };
+    let free = match rustix::fs::statvfs(&volume) {
+        Ok(stat) => stat.f_bavail.saturating_mul(stat.f_frsize),
+        Err(error) => return failed(NAME, format!("the volume of {}: {error}", volume.display())),
+    };
+    let detail = format!("{free} bytes free on {} ({} needed)", volume.display(), limits::DISK_LOW_BYTES);
+    check(NAME, free >= limits::DISK_LOW_BYTES, detail)
+}
+
+/// The first folder of `path` itself or of a parent that exists.
+fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    let mut current = path.to_path_buf();
+    loop {
+        if current.exists() {
+            return Some(current);
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => return None,
+        }
+    }
+}
+
+/// The PTYs in use and the limit of the system (CONTRACTS.md section 9.2).
+async fn terminal_count() -> Check {
+    const NAME: &str = "terminal-count";
+    match terminal_usage().await {
+        Err(cause) => failed(NAME, format!("the limit of the system cannot be read: {cause}")),
+        Ok((used, limit)) => {
+            let percent = used.saturating_mul(100).checked_div(limit).unwrap_or(0);
+            let detail = format!("{used} of {limit} PTYs in use ({percent}%)");
+            check(NAME, used.saturating_mul(5) <= limit.saturating_mul(4), detail)
+        }
+    }
+}
+
+/// The PTYs in use and the limit. A failure over 80 percent is the caller's.
+async fn terminal_usage() -> Result<(u64, u64), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("sysctl")
+            .args(["-n", "kern.tty.ptmx_max"])
+            .output()
+            .await
+            .map_err(|error| format!("sysctl: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("sysctl ended with {}", output.status));
+        }
+        let text = String::from_utf8(output.stdout).map_err(|error| format!("sysctl printed: {error}"))?;
+        let limit = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("sysctl printed {text:?}: {error}"))?;
+        let mut used = 0u64;
+        let entries = std::fs::read_dir("/dev").map_err(|error| format!("/dev: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("/dev: {error}"))?;
+            if entry.file_name().to_string_lossy().starts_with("ttys") {
+                used += 1;
+            }
+        }
+        Ok((used, limit))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let used = std::fs::read_to_string("/proc/sys/kernel/pty/nr")
+            .map_err(|error| format!("pty/nr: {error}"))?
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("pty/nr: {error}"))?;
+        let limit = std::fs::read_to_string("/proc/sys/kernel/pty/max")
+            .map_err(|error| format!("pty/max: {error}"))?
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("pty/max: {error}"))?;
+        Ok((used, limit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e12_the_nearest_existing_folder_walks_up() {
+        let dir = std::env::temp_dir();
+        let missing = dir.join("pitwall-e12-no-such-folder/x/y");
+        assert_eq!(nearest_existing(&missing), Some(dir));
+    }
+
+    #[test]
+    fn e12_a_missing_state_folder_fails_with_a_cause() {
+        let paths = Paths::new("/pitwall-e12-no-such-root");
+        let found = state_folder(&paths);
+        assert!(!found.ok);
+        assert!(found.detail.contains("state"));
+    }
 }
