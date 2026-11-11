@@ -1,0 +1,1 @@
+goodbye { error { code: ERROR_CODE_SHUTTING_DOWN message: "the engine stops" } }

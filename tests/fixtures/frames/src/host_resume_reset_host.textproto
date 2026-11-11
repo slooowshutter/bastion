@@ -1,0 +1,14 @@
+resume_reset {
+  handle: 1
+  epoch: 12
+  reason: RESET_REASON_SNAPSHOT_ONLY
+  host {
+    seq: 41
+    snapshot {
+      terminals { terminal_id: "3f8a2b1c-4d5e-4f60-8a7b-9c0d1e2f3a4b" title: "zsh" folder: "~/Documents/Code/ide" state: TERMINAL_STATE_RUNNING epoch: 3 cols: 120 rows: 40 created_ms: 1794400000000 restarts: 2 }
+      terminals { terminal_id: "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d" title: "npm test" state: TERMINAL_STATE_EXITED epoch: 1 cols: 80 rows: 24 created_ms: 1794400500000 exit { code: 1 } }
+      terminals { terminal_id: "6b7c8d9e-0f1a-4b2c-9d3e-4f5a6b7c8d9e" title: "yes" folder: "~" state: TERMINAL_STATE_EXITED epoch: 1 cols: 80 rows: 24 created_ms: 1794400600000 exit { signal: "SIGKILL" } }
+      terminals { terminal_id: "7c8d9e0f-1a2b-4c3d-ae4f-5a6b7c8d9e0f" title: "" state: TERMINAL_STATE_EXITED epoch: 2 cols: 80 rows: 24 created_ms: 1794400700000 exit { unknown: true } }
+    }
+  }
+}

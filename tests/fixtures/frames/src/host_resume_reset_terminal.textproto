@@ -1,0 +1,1 @@
+resume_reset { handle: 7 epoch: 3 reason: RESET_REASON_NEW_EPOCH terminal { offset: 44000000 cols: 120 rows: 40 snapshot_bytes: 70000 } }

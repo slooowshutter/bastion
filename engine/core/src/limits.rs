@@ -56,6 +56,15 @@ pub const DEFAULT_ROWS: u16 = 24;
 /// long, so that a terminal query can be removed whole (section 7.5).
 pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
 
+/// An unfinished escape sequence is held back up to this many bytes.
+pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
+
+/// The pong of the wake probe must arrive this soon (client side).
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `pitwall doctor` warns below this much free disk space (30 GB).
+pub const DISK_LOW_BYTES: u64 = 30_000_000_000;
+
 /// The port of the stable engine on a host, and of the test engine.
 pub const PORT_STABLE: u16 = 7433;
 pub const PORT_TEST: u16 = 7434;
