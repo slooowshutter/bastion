@@ -30,7 +30,8 @@ run_builder() {  # run_builder <prompt> [extra opencode arguments...]
 make_folder() {
     # A clone of its own, not a git worktree: the sandbox cannot read the
     # repository of the lead, and a worktree keeps its git data there.
-    git clone -q "$root" "$tree"
+    # A clone can fail while git repacks the repository of the lead. Try twice.
+    git clone -q "$root" "$tree" || { rm -rf "$tree"; sleep 2; git clone -q "$root" "$tree"; }
     git -C "$tree" checkout -q -b "card/$id"
     git -C "$tree" remote remove origin
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
