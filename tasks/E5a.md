@@ -1,5 +1,5 @@
 # E5a Mode tracker
-Status: open
+Status: building
 Part: 1   Wave: 1   Writer: builder   Needs: Step 0
 
 Goal: Write the mode tracker: a small struct that remembers the terminal modes that the `vt100` crate forgets, and that can write the bytes that set them again.
