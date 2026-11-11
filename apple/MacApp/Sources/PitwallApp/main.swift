@@ -6,7 +6,7 @@ import PitwallMacUI
 //   PitwallApp                                 the app: it starts the Local engine and shows its terminals
 //   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: Contents/Helpers of the bundle, else beside this program)
 //   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try.
-//                                              There, `kill -USR1` writes <folder>/window.png and window.txt
+//   PitwallApp --root <folder> --window-dump   in a try: `kill -USR1` writes <folder>/window.png and window.txt (mode 0600)
 //   PitwallApp --background                    the window opens behind the other apps
 //   PitwallApp --fixture                       the window with sample data, no engine
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
@@ -137,11 +137,14 @@ guard arguments.contains("--fixture") else {
             tokensFile = config.localRoot.appendingPathComponent("app-tokens.json")
         }
         let model = AppModel(config: config, tokensFile: tokensFile)
-        // In a try (`--root`), the signal USR1 makes the app draw its window
-        // into `<root>/window.png`. A script can then see the window with no
-        // screenshot of the screen of the person.
+        // With `--root` and `--window-dump`, the signal USR1 makes the app
+        // write its window into `<root>/window.png` and the text of the
+        // selected terminal into `<root>/window.txt`. A script can then see
+        // the window with no screenshot of the screen of the person. The
+        // text of a terminal can hold secrets: the files are for the user
+        // only, and nothing is written without the flag.
         var pictures: DispatchSourceSignal?
-        if tokensFile != nil {
+        if tokensFile != nil, arguments.contains("--window-dump") {
             signal(SIGUSR1, SIG_IGN)
             let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
             let target = config.localRoot.appendingPathComponent("window.png")
@@ -149,12 +152,12 @@ guard arguments.contains("--fixture") else {
                 MainActor.assumeIsolated {
                     let size = model.shell.window?.contentLayoutRect.size ?? model.shell.bounds.size
                     do {
-                        try Snapshotter.png(of: model.shell, size: model.shell.bounds.size == .zero ? size : model.shell.bounds.size)
-                            .write(to: target, options: .atomic)
+                        try PrivateFile.write(
+                            Snapshotter.png(of: model.shell, size: model.shell.bounds.size == .zero ? size : model.shell.bounds.size), to: target)
                         // The text that the view of the selected terminal holds.
                         let lines = model.selectedTerminalID.flatMap { model.surface(of: $0) }?.screenLines() ?? []
-                        try Data(lines.joined(separator: "\n").utf8)
-                            .write(to: target.deletingPathExtension().appendingPathExtension("txt"), options: .atomic)
+                        try PrivateFile.write(
+                            Data(lines.joined(separator: "\n").utf8), to: target.deletingPathExtension().appendingPathExtension("txt"))
                     } catch {
                         NSLog("Pitwall: the picture of the window was not written: %@", "\(error)")
                     }

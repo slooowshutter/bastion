@@ -37,6 +37,31 @@ public struct AppConfig: Sendable {
     }
 }
 
+/// Writes a file that only the user can read, and that is never readable by
+/// anyone else, not even for a moment: a new file with mode 0600 beside the
+/// target, then a rename over it.
+public enum PrivateFile {
+    public static func write(_ data: Data, to url: URL) throws {
+        let folder = url.deletingLastPathComponent()
+        if !FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        let temp = folder.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let descriptor = open(temp.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try handle.write(contentsOf: data)
+            try handle.synchronize()
+            try handle.close()
+            guard rename(temp.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            throw error
+        }
+    }
+}
+
 /// Tokens in one file, for a try of the app with its own folder (`--root`).
 /// The app that people run keeps its tokens in the Keychain. A program built
 /// by hand has no stable signature, and the Keychain then asks the person
@@ -60,9 +85,7 @@ public struct FileTokenStore: TokenStore {
     public func setToken(_ token: String?, forHost hostID: String) throws {
         var tokens = try read()
         tokens[hostID] = token
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(tokens).write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PrivateFile.write(JSONEncoder().encode(tokens), to: url)
     }
 }
 

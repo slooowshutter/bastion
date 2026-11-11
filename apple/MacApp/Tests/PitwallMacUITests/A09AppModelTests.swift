@@ -165,3 +165,23 @@ private func screen(_ surface: SwiftTermSurface) -> String {
     #expect(try tokens.token(forHost: hostID) != oldToken)
     await second.stop()
 }
+
+@Test func a09_theTokenFileOfATryIsForTheUserOnly() throws {
+    let folder = URL(fileURLWithPath: "/tmp/pw-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let url = folder.appendingPathComponent("app-tokens.json")
+    let store = FileTokenStore(url: url)
+    #expect(try store.token(forHost: "a") == nil)
+    try store.setToken("secret-one", forHost: "a")
+    try store.setToken("secret-two", forHost: "b")
+    try store.setToken(nil, forHost: "a")
+    #expect(try store.token(forHost: "a") == nil)
+    #expect(try store.token(forHost: "b") == "secret-two")
+    let mode = try #require(try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber)
+    #expect(mode.intValue == 0o600)
+    let folderMode = try #require(try FileManager.default.attributesOfItem(atPath: folder.path)[.posixPermissions] as? NSNumber)
+    #expect(folderMode.intValue == 0o700)
+    // No temporary file is left beside it.
+    #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == ["app-tokens.json"])
+}
+
