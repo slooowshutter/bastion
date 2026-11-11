@@ -173,7 +173,36 @@ The goal: a Mac that becomes a server has what the agents need.
 
 **What the page does in its place.** A login list for each Mac: one row for each tool, "logged in" or "not", from the tool's own status command. One click opens the vendor's own login in a terminal on that Mac. It takes a few minutes, one time for each Mac. The owner does it before he needs the Mac, and "Ready as a server" then says yes.
 
-## 4. Still to do for this list
+## 4. An own model address for Codex and for Claude Code
+
+Asked by the owner on 11 Nov, in his words:
+
+> Et en also what about if someone wants to use the openAI compatible endpoint with Codex or with Claude Code? Can they change that also? put this in the to-do MD
+
+PLAN.md has this for OpenCode only (part 5). The question is the same setting for the two other agents.
+
+| Agent | An OpenAI-compatible address | How | Checked |
+|---|---|---|---|
+| OpenCode | Yes | A provider in its settings | In the plan, part 5 |
+| Codex | Yes | A custom provider in its settings: a name, a base address, a key and the wire format | Seen on the laptop on 11 Nov: the owner's own Codex settings hold such a provider for OpenRouter, with the format `responses`. Not checked: if Codex 0.153 still takes an address that speaks only the older "chat" format |
+| Claude Code | Not directly. It speaks Anthropic's format, not OpenAI's | It can use another address that speaks Anthropic's format. Some model providers offer one. An address that speaks only OpenAI's format needs a translator between the two | From the documentation of Claude Code. Not tested here |
+
+**Proposal.**
+
+- Each agent entry in the settings gets "Model address": the vendor with the owner's login (the default), or an own address with its key, its model names and its format.
+- The app writes it in the way of each agent: a provider in the settings of Codex and of OpenCode, and the address variables of Claude Code.
+- A chat shows which address it uses. The usage table already has a column for the account or the name of the key (ARCHITECTURE.md section 21).
+- A key of an own address is an API key. The engine keeps it in the protected store of part 4. It is not a subscription login.
+- No translator in the first version. For Claude Code, the owner gives an address that speaks Anthropic's format. A translator inside the engine is possible later, for API keys only. A subscription login never goes through it (PLAN.md section 6).
+
+**Two limits to tell the user.**
+
+- Claude Code and Codex are made for their own models. Another model can use their tools badly.
+- With an own address, the agent uses the key of that address. The subscription is not used and its limits do not count.
+
+**Where it goes:** part 5, beside the OpenAI-compatible address of OpenCode.
+
+## 5. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
