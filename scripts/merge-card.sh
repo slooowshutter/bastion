@@ -21,7 +21,13 @@ if ! git -C "$tree" diff --cached --quiet; then
     git -C "$tree" commit -q -m "card $id: builder work" -m "Co-Authored-By: DeepSeek V4.1 Flash (OpenCode builder) <noreply@openrouter.ai>"
 fi
 cd "$root"
-git merge -q --no-ff -m "Merge card $title" "card/$id"
+if [ -d "$tree/.git" ]; then
+    # A sandboxed card is a clone: take its branch from there.
+    git fetch -q "$tree" "card/$id"
+    git merge -q --no-ff -m "Merge card $title" FETCH_HEAD
+else
+    git merge -q --no-ff -m "Merge card $title" "card/$id"
+fi
 
 seconds="?"
 if [ -f "$logs/$id.started" ] && [ -f "$logs/$id.ended" ]; then

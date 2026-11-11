@@ -23,6 +23,16 @@ if [ -d /Applications/Xcode.app ]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 fi
 
+# Inside the sandbox of a builder (scripts/sandboxed.sh), SwiftPM and
+# xcodebuild cannot start their own sandbox: one sandbox cannot nest in
+# another. The outer one is the stricter one.
+swift_flags=()
+xcode_flags=()
+if [ "${PITWALL_SANDBOX:-}" = 1 ]; then
+    swift_flags=(--disable-sandbox)
+    xcode_flags=(-IDEPackageSupportDisableManifestSandbox=1 -IDEPackageSupportDisablePluginExecutionSandbox=1)
+fi
+
 only=""; report_xfail=0; cards=()
 for arg in "$@"; do
     case "$arg" in
@@ -89,11 +99,11 @@ if [ "$only" != "--rust" ]; then
         echo "skip  pitwall.pb.swift check (the plugin is not built here: scripts/gen-proto-swift.sh builds it)"
     fi
     step "swift licenses" python3 scripts/check-swift-licenses.py
-    step "PitwallKit build" swift build --package-path apple/PitwallKit
-    step "PitwallKit test"  swift test --package-path apple/PitwallKit "${swift_skip[@]:-}"
-    step "MacApp build"     swift build --package-path apple/MacApp
-    step "MacApp test"      swift test --package-path apple/MacApp "${swift_skip[@]:-}"
-    step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+    step "PitwallKit build" swift build ${swift_flags[@]+"${swift_flags[@]}"} --package-path apple/PitwallKit
+    step "PitwallKit test"  swift test ${swift_flags[@]+"${swift_flags[@]}"} --package-path apple/PitwallKit "${swift_skip[@]:-}"
+    step "MacApp build"     swift build ${swift_flags[@]+"${swift_flags[@]}"} --package-path apple/MacApp
+    step "MacApp test"      swift test ${swift_flags[@]+"${swift_flags[@]}"} --package-path apple/MacApp "${swift_skip[@]:-}"
+    step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation "$@" build -quiet' _ ${xcode_flags[@]+"${xcode_flags[@]}"}
 fi
 
 if [ "$report_xfail" = 1 ]; then

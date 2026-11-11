@@ -1,0 +1,77 @@
+;; The sandbox of a builder (IMPLEMENTATION.md section 3). macOS sandbox-exec.
+;;
+;;   sandbox-exec -D WORK=<folder of the card> -D HOME=<home folder> -f scripts/builder.sb <command>
+;;
+;; A later rule wins over an earlier one.
+(version 1)
+(allow default)
+
+;; ---- Writes: nowhere, except the folder of the card, build caches and temp folders.
+(deny file-write*)
+(allow file-write*
+    (subpath (param "WORK"))
+    (subpath "/private/tmp")
+    (subpath "/private/var/tmp")
+    (subpath "/private/var/folders")
+    (subpath "/dev")
+    ;; Build caches of cargo, SwiftPM, clang and Xcode.
+    (subpath (string-append (param "HOME") "/.cargo"))
+    (subpath (string-append (param "HOME") "/.cache"))
+    (subpath (string-append (param "HOME") "/.swiftpm"))
+    (subpath (string-append (param "HOME") "/Library/Caches"))
+    (subpath (string-append (param "HOME") "/Library/org.swift.swiftpm"))
+    (subpath (string-append (param "HOME") "/Library/Developer"))
+    (subpath (string-append (param "HOME") "/Library/Logs"))
+    ;; OpenCode keeps its sessions and its state here.
+    (subpath (string-append (param "HOME") "/.local/share/opencode"))
+    (subpath (string-append (param "HOME") "/.local/state/opencode")))
+
+;; ---- Reads and writes: these never. The first eight are the list of the owner (note 22).
+(deny file-read* file-write*
+    (subpath (string-append (param "HOME") "/.ssh"))
+    (subpath (string-append (param "HOME") "/Library/Keychains"))
+    (subpath (string-append (param "HOME") "/.claude"))
+    (subpath (string-append (param "HOME") "/.claude-b"))
+    (subpath (string-append (param "HOME") "/.config/gh"))
+    (subpath (string-append (param "HOME") "/.aws"))
+    (subpath (string-append (param "HOME") "/Documents"))
+    (subpath (string-append (param "HOME") "/conductor"))
+    ;; More of the same kind: other logins, mail, browsers, personal folders.
+    (regex (string-append "^" (param "HOME") "/\\.claude[^/]*\\.json"))
+    (subpath (string-append (param "HOME") "/.codex"))
+    (subpath (string-append (param "HOME") "/.gnupg"))
+    (subpath (string-append (param "HOME") "/.docker"))
+    (subpath (string-append (param "HOME") "/.kube"))
+    (subpath (string-append (param "HOME") "/.config/gcloud"))
+    (subpath (string-append (param "HOME") "/.config/op"))
+    (literal (string-append (param "HOME") "/.netrc"))
+    (literal (string-append (param "HOME") "/.npmrc"))
+    (literal (string-append (param "HOME") "/.zsh_history"))
+    (literal (string-append (param "HOME") "/.bash_history"))
+    (subpath (string-append (param "HOME") "/Library/Application Support/com.conductor.app"))
+    (subpath (string-append (param "HOME") "/Library/Application Support/Google"))
+    (subpath (string-append (param "HOME") "/Library/Application Support/Firefox"))
+    (subpath (string-append (param "HOME") "/Library/Cookies"))
+    (subpath (string-append (param "HOME") "/Library/Safari"))
+    (subpath (string-append (param "HOME") "/Library/Mail"))
+    (subpath (string-append (param "HOME") "/Library/Messages"))
+    (subpath (string-append (param "HOME") "/Library/Mobile Documents"))
+    (subpath (string-append (param "HOME") "/Desktop"))
+    (subpath (string-append (param "HOME") "/Downloads"))
+    (subpath (string-append (param "HOME") "/Pictures"))
+    (subpath (string-append (param "HOME") "/Movies"))
+    (subpath (string-append (param "HOME") "/Backups")))
+
+;; ---- Signals: only to processes that the builder started itself.
+(deny signal)
+(allow signal (target same-sandbox))
+
+;; `ps` is a setuid program, which a sandbox refuses to start. The stop
+;; sequence of a terminal lists processes with it (CONTRACTS.md section 7.2),
+;; so tests need it. It runs outside the sandbox and only lists processes.
+(allow process-exec (literal "/bin/ps") (with no-sandbox))
+
+;; ---- Network: not limited here. Rules for ports had no effect on this Mac
+;; when they were tried on 11 Nov 2026 (port 80 and 22 stayed open). What
+;; protects the owner is above: a builder cannot read a secret that it could
+;; send. opencode.json also denies curl, wget and web fetch.

@@ -14,7 +14,10 @@ root="$(git rev-parse --show-toplevel)"
 cd "$root"
 card="tasks/$id.md"
 [ -f "$card" ] || { echo "no card $card" >&2; exit 2; }
-base="$(git merge-base HEAD "$base_branch")" || { echo "no common commit with $base_branch" >&2; exit 2; }
+# A sandboxed card is a clone that knows the commit it started from. A card
+# from before the sandbox is a worktree: its base is the common commit.
+base="$(git config pitwall.base || true)"
+[ -n "$base" ] || base="$(git merge-base HEAD "$base_branch")" || { echo "no common commit with $base_branch" >&2; exit 2; }
 
 # The paths under "You may change:", one for each line that starts with "- ".
 allowed=()
