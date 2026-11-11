@@ -25,6 +25,12 @@ public enum Limits {
     /// A connection that stayed ready this long starts the reconnect waits
     /// again from the first one, in seconds.
     public static let stableAfter: TimeInterval = 5
+    /// Terminal output that a connection read and that no view took yet, in
+    /// bytes (4 MiB). Above it the connection stops reading its socket.
+    public static let clientOutputHeldBytes = 4_194_304
+    /// The app waits this long for the planned stop of its Local engine
+    /// before it kills it, in seconds.
+    public static let engineStopWait: TimeInterval = 12
     /// Scrollback of a terminal view in the app, in lines.
     public static let clientScrollbackLines = 50_000
     /// A terminal is at least this big and at most this big, in both directions.

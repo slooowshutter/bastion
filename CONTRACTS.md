@@ -171,6 +171,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `PORT_STABLE`, `PORT_TEST` | 7433, 7434 | The two engines of a host | L |
 | `MAX_SOCKET_PATH` | 103 bytes | The path of a Unix socket on macOS | macOS |
 | `DISK_LOW_BYTES` | 30 GB | `pitwall doctor` warns below this free space | A 4.5 |
+| `CLIENT_OUTPUT_HELD_BYTES` | 4,194,304 bytes (4 MiB) | Terminal output that a connection of the app read and that no view took yet. Above it the app stops reading that socket (section 12) (client only) | L |
+| `ENGINE_STOP_WAIT` | 12 seconds | The app waits this long for the planned stop of its Local engine before it kills it: the wait for `goodbye` (2 seconds), three steps of the stop sequence, and a margin (client only) | L |
 
 ## 6. Streams
 
@@ -519,6 +521,8 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 - **At most once.** Input that was written to a socket is never sent again.
 - **Frames.** Input is cut into frames of at most 65,520 bytes.
 - **Shift+Enter** sends `ESC CR` (`0x1b 0x0d`). Paste uses bracketed paste when the program asked for it.
+- **A slow view slows the socket.** The app counts the terminal output that a connection read and that its views did not take yet. Above `CLIENT_OUTPUT_HELD_BYTES` the connection stops reading the socket until the count is under the limit again. So the host sees a slow viewer and its own rules hold: the resume window of 6.2, and the close of a client that takes no frame (4.3). The app never drops output that it read: the position of the stream has moved past it.
+- **The size after a reconnect.** When a terminal stream is `current` again, the app sends `resize_terminal` with the size of its view. A view that changed its size while the connection was down would else keep a size that the host does not have.
 - **Host data is untrusted.** A title, a folder name and terminal bytes can hold anything. The app never passes them to a shell or a program on the Mac.
 - **Colors and names of machines.** Each host record has one color and one short name, used everywhere (ARCHITECTURE.md section 20).
 
