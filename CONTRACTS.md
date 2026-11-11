@@ -120,13 +120,14 @@ The checks of the WebSocket listener (an `Origin` header, a wrong `Host` header,
 |---|---|---|
 | `disconnected` | No carrier. Also the start state | `connecting` |
 | `connecting` | The carrier opens | `handshaking`, or `disconnected` on an error |
-| `handshaking` | `hello` is sent | `ready` on `welcome`, `rejected` on `reject`, `disconnected` on an error or 10 seconds |
+| `handshaking` | `hello` is sent, or on its way. The 10 seconds cover the send and the wait for the answer | `ready` on `welcome`, `rejected` on `reject`, `disconnected` on an error or 10 seconds |
 | `ready` | Messages travel. Each stream is `catching_up` or `current` | `disconnected` |
 | `rejected(code)` | The host refused. No retry until the owner acts | `connecting`, by the owner |
 
 A stream is `catching_up` from its `subscribe` until its resume answer is applied (section 6.3). The view shows a "catching up" mark for that time. A connected socket alone never means that a view is current.
 
 After `disconnected` the client connects again: at once, then after 1, 2 and 5 seconds, then every 5 seconds.
+The waits start again from the first one only after a connection stayed `ready` for 5 seconds (`STABLE_AFTER`). A connection that ends sooner goes on with the next wait, so a host that welcomes and then closes is not dialed in a loop.
 
 ### 4.5 States of a connection, host side
 
@@ -150,6 +151,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `HANDSHAKE_TIMEOUT` | 10 seconds | `hello` must arrive this soon | L |
 | `MAX_HELLO_BYTES` | 65,536 bytes | The first frame of a connection, before the token is checked | L |
 | `PROBE_TIMEOUT` | 2 seconds | The pong of the wake probe | L |
+| `STABLE_AFTER` | 5 seconds | A connection that stayed ready this long starts the reconnect waits again (client only) | L |
 | `LOG_DAY_LIMIT_BYTES` | 268,435,456 bytes (256 MiB) | Bytes of one UTC day in one terminal log | A 4.5 |
 | `LOG_SEGMENT_BYTES` | 8,388,608 bytes (8 MiB) | One segment file of a log | L |
 | `STOP_STEP_WAIT` | 2 seconds | The wait after each step of the stop sequence | L |
@@ -218,6 +220,10 @@ How the host keeps rules 1 and 2 for a terminal: a subscription has no queue. It
 | `resume_reset`, host | Replaces its whole state by the snapshot, and its position by `{epoch, seq}` | At once |
 
 For each output frame the client uses `TermCursor.accept` (rule 4): `Applied` feeds the bytes, `Duplicate` and `WrongEpoch` drop the frame, `Gap` makes the client unsubscribe and subscribe again with its position.
+
+`stream_error` with `ended = true`: with `NOT_FOUND` the terminal is gone, and the client stops watching it. With any other code (a sender of the host that failed ends its stream with `INTERNAL`) the client keeps its copy, tells the app, and subscribes again one time with its position, after the first reconnect wait that is not zero. A stream that fails again stays behind until the next connection.
+
+The client sends the commands that wait after a reconnect in the order in which they were made (section 8.1).
 
 ### 6.4 The `host` stream
 

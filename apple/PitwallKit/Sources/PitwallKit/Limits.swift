@@ -22,6 +22,9 @@ public enum Limits {
     public static let probeTimeout: TimeInterval = 2
     /// Waits before each new connection attempt, in seconds. The last one repeats.
     public static let reconnectDelays: [TimeInterval] = [0, 1, 2, 5]
+    /// A connection that stayed ready this long starts the reconnect waits
+    /// again from the first one, in seconds.
+    public static let stableAfter: TimeInterval = 5
     /// Scrollback of a terminal view in the app, in lines.
     public static let clientScrollbackLines = 50_000
     /// A terminal is at least this big and at most this big, in both directions.

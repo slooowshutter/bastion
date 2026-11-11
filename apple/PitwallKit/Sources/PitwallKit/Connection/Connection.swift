@@ -70,11 +70,9 @@ public struct ConnectionTiming: Sendable {
         pingInterval: Limits.pingInterval, handshakeTimeout: Limits.handshakeTimeout, probeTimeout: Limits.probeTimeout,
         reconnectDelays: Limits.reconnectDelays)
 
-    // The 5 seconds of `stableAfter` came with the fix that added it. CONTRACTS.md
-    // section 5 and `Limits` do not hold this number yet: it belongs there.
     public init(
         pingInterval: TimeInterval, handshakeTimeout: TimeInterval, probeTimeout: TimeInterval, reconnectDelays: [TimeInterval],
-        stableAfter: TimeInterval = 5
+        stableAfter: TimeInterval = Limits.stableAfter
     ) {
         self.pingInterval = pingInterval
         self.handshakeTimeout = handshakeTimeout

@@ -109,6 +109,15 @@ if [ "$only" != "--rust" ]; then
     step "swift licenses" python3 scripts/check-swift-licenses.py
     step "PitwallKit build" swift build --package-path apple/PitwallKit
     step "PitwallKit test"  swift test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
+    # SwiftPM does not always compile the tests of MacApp again when only
+    # PitwallKit changed. An old object then fails to link or crashes the
+    # test run (seen two times on 11 Nov). So the test sources count as
+    # changed whenever a source of PitwallKit is newer than the last run.
+    stamp=apple/MacApp/.build/.pitwallkit-seen
+    if [ ! -e "$stamp" ] || [ -n "$(find apple/PitwallKit/Sources -name '*.swift' -newer "$stamp" -print -quit)" ]; then
+        find apple/MacApp/Tests -name '*.swift' -exec touch {} +
+        mkdir -p apple/MacApp/.build && touch "$stamp"
+    fi
     step "MacApp build"     swift build --package-path apple/MacApp
     step "MacApp test"      swift test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
     if [ "$in_sandbox" = 1 ]; then
