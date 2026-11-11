@@ -2,8 +2,11 @@
 # Runs one terminal test with the Linux engine inside a Linux VM on this Mac
 # (card E14). `scripts/build-linux.sh` builds the two programs first.
 #
-#   scripts/test-linux-vm.sh          start the VM when needed, copy, test
-#   scripts/test-linux-vm.sh --stop   stop the VM and do nothing else
+#   scripts/test-linux-vm.sh                   start the VM when needed, copy, test
+#   scripts/test-linux-vm.sh --stop            stop the VM and do nothing else
+#   scripts/test-linux-vm.sh --docker <image>  the same test in a Linux container of
+#                                              a Docker that already runs, with an
+#                                              image that has `sh` (alpine, for one)
 #
 # The VM stays up at the end, so the next run is fast. To remove it:
 #   limactl delete -f pitwall-test
@@ -23,6 +26,17 @@ out="$root/engine/target/aarch64-unknown-linux-musl/release"
 for program in pitwalld pitwall; do
     [ -x "$out/$program" ] || { echo "test-linux-vm.sh: $out/$program is missing. Run scripts/build-linux.sh first" >&2; exit 1; }
 done
+
+if [ "${1:-}" = "--docker" ]; then
+    image="${2:?test-linux-vm.sh: --docker wants an image}"
+    stage="$(mktemp -d)"
+    cp "$out/pitwalld" "$out/pitwall" "$root/tests/linux/terminal-test.sh" "$stage/"
+    container="$(docker create --entrypoint sh "$image" -c 'cd /pw && chmod +x pitwalld pitwall && sh ./terminal-test.sh')"
+    trap 'docker rm -f "$container" > /dev/null; rm -rf "$stage"' EXIT
+    docker cp "$stage/." "$container:/pw"
+    docker start -a "$container"
+    exit "$(docker inspect -f '{{.State.ExitCode}}' "$container")"
+fi
 
 case "$(state)" in
     Running) ;;
