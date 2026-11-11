@@ -4,7 +4,6 @@
 #
 #   scripts/start-card.sh <ID>                 a new folder and a new builder
 #   scripts/start-card.sh <ID> --again <file>  a second round: the notes in <file> go to the same session
-#   scripts/start-card.sh <ID> --redo <old folder> <file>   a second round in a new folder, with the work of the old one
 #
 # The folder of the card is ~/pitwall-build/<ID>: a clone of this repository
 # on the branch card/<ID>. The builder runs through scripts/sandboxed.sh of
@@ -46,52 +45,6 @@ make_folder() {
     [ -d "$HOME/.cargo/registry" ] && cp -cR "$HOME/.cargo/registry" "$tree/.cargo-home/registry"
     return 0
 }
-
-if [ "${2:-}" = "--redo" ]; then
-    # A new round in a new folder: the work of the old folder is copied in,
-    # and the builder gets the card and the notes of the lead. For a card
-    # whose first round ran before the sandbox, or whose session is lost.
-    old="${3:?--redo needs the old folder}"; notes="${4:?--redo needs a file with the notes}"
-    card="$root/tasks/$id.md"
-    [ -e "$tree" ] && { echo "$tree exists already" >&2; exit 2; }
-    make_folder
-    # The old folder was writable by its builder. So: nothing may still run
-    # there (no file can change under this copy), and only the paths that the
-    # card allows are taken, as plain files, with no link followed. The card
-    # text is the copy of the lead.
-    if pgrep -f "$(realpath "$old")" > /dev/null; then
-        echo "a process still runs in $old. Wait for it, or stop it." >&2; exit 2
-    fi
-    allowed=()
-    while IFS= read -r line; do allowed+=("$line"); done < <(
-        awk '/^You may change:/{on=1; next} on && /^- /{sub(/^- /,""); sub(/ .*/,""); gsub(/`/,""); print; next} on && !/^- /{on=0}' "$card")
-    old_real="$(realpath "$old")"
-    for pattern in "${allowed[@]}"; do
-        case "$pattern" in *..*|/*) continue ;; esac
-        if [ -d "$old/$pattern" ] && [ ! -L "${old}/${pattern%/}" ]; then
-            files="$(cd "$old" && find "$pattern" -type f -not -name '.*')"
-        else
-            files="$pattern"
-        fi
-        printf '%s\n' "$files" | while IFS= read -r path; do
-            [ -n "$path" ] && [ -f "$old/$path" ] && [ ! -L "$old/$path" ] || continue
-            case "$(realpath "$old/$path")" in "$old_real"/*) ;; *) continue ;; esac
-            mkdir -p "$tree/$(dirname "$path")"
-            cp -P "$old/$path" "$tree/$path"
-        done
-    done
-    echo "--- redo $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox, work copied from $old" >> "$log"
-    [ -f "$build/logs/$id.started" ] || date +%s > "$build/logs/$id.started"
-    run_builder "$(cat "$card")
-
-# Round 2
-
-Your work of the first round is in this folder already: read your files first. The lead reviewed it and sends these notes. Fix every point, keep what is right, and finish again only when the gate of the card passes.
-
-$(cat "$notes")"
-    echo "$id: round 2 started in $tree (sandboxed), log $log"
-    exit 0
-fi
 
 if [ "${2:-}" = "--again" ]; then
     notes="${3:?--again needs a file with the notes}"
