@@ -77,6 +77,11 @@ fn e05a_keyboard_stack() {
     tracker.csi(&[0], b"<", 'u');
     assert_eq!(tracker.keyboard_flags(), 0, "a pop of 0 takes one entry");
 
+    // To remove bits from an empty stack leaves 0.
+    let mut empty = ModeTracker::new();
+    empty.csi(&[5, 3], b"=", 'u');
+    assert_eq!(empty.keyboard_flags(), 0);
+
     // The query `CSI ? u` changes nothing.
     tracker.csi(&[4], b">", 'u');
     tracker.csi(&[], b"?", 'u');

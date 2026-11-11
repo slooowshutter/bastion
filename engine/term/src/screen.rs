@@ -428,7 +428,7 @@ impl Screen {
             screen.cursor_position(),
             screen.hide_cursor(),
             screen.state_formatted(),
-            self.tracker,
+            String::from_utf8_lossy(&self.tracker.restore()),
             history,
         )
     }

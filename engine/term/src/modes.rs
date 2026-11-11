@@ -217,7 +217,8 @@ impl ModeTracker {
                 3 => *top &= !flags,
                 _ => *top = flags,
             },
-            None => self.keyboard_stack.push(flags),
+            // An empty stack is flags 0. To remove bits from 0 leaves 0.
+            None => self.keyboard_stack.push(if mode == 3 { 0 } else { flags }),
         }
     }
 
