@@ -124,6 +124,9 @@ if [ "$only" != "--rust" ]; then
         echo "skip  app bundle (xcodebuild): not inside the sandbox of a builder"
     else
         step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+        # The program of the bundle must be the app. (The tool `pitwall` once
+        # replaced `Pitwall` there, on a disk that does not tell the two apart.)
+        step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
     fi
 fi
 

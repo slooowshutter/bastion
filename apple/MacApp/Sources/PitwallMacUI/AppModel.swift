@@ -37,6 +37,35 @@ public struct AppConfig: Sendable {
     }
 }
 
+/// Tokens in one file, for a try of the app with its own folder (`--root`).
+/// The app that people run keeps its tokens in the Keychain. A program built
+/// by hand has no stable signature, and the Keychain then asks the person
+/// for a password at each new build.
+public struct FileTokenStore: TokenStore {
+    private let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    private func read() throws -> [String: String] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        return try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
+    }
+
+    public func token(forHost hostID: String) throws -> String? {
+        try read()[hostID]
+    }
+
+    public func setToken(_ token: String?, forHost hostID: String) throws {
+        var tokens = try read()
+        tokens[hostID] = token
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(tokens).write(to: url, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+}
+
 /// The app behind the window. It owns the shell view and changes its model.
 @MainActor
 public final class AppModel {
@@ -88,8 +117,13 @@ public final class AppModel {
     }
 
     /// The app as people run it: the tokens of its hosts are in the Keychain.
-    public convenience init(config: AppConfig) {
-        self.init(config: config, tokens: KeychainTokenStore(service: "dev.pitwall.hosts"))
+    /// With `tokensFile`, for a try: the tokens are in that file.
+    public convenience init(config: AppConfig, tokensFile: URL? = nil) {
+        if let tokensFile {
+            self.init(config: config, tokens: FileTokenStore(url: tokensFile))
+        } else {
+            self.init(config: config, tokens: KeychainTokenStore(service: "dev.pitwall.hosts"))
+        }
     }
 
     // MARK: - Start and stop
@@ -408,9 +442,16 @@ public final class AppModel {
     }
 
     /// Pastes the text of the pasteboard into the selected terminal.
-    public func paste() {
-        guard let id = selectedTabID, let text = NSPasteboard.general.string(forType: .string) else { return }
+    public func paste(from pasteboard: NSPasteboard = .general) {
+        guard let id = selectedTabID, let text = pasteboard.string(forType: .string) else { return }
         surface(of: id)?.paste(text)
+    }
+
+    /// Copies the selection of the selected terminal. False with no selection.
+    @discardableResult
+    public func copySelection(to pasteboard: NSPasteboard) -> Bool {
+        guard let id = selectedTabID else { return false }
+        return surface(of: id)?.copySelection(to: pasteboard) ?? false
     }
 
     public func selectAll() {

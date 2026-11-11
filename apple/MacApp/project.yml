@@ -46,7 +46,10 @@ targets:
         script: |
           set -e
           bin="${SRCROOT}/../../engine/target/release"
-          dest="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/MacOS"
+          # Not in MacOS: on a disk that does not tell upper case from lower
+          # case, the tool `pitwall` would replace the program `Pitwall`.
+          dest="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "$dest"
           for program in pitwalld pitwall; do
             if [ -x "$bin/$program" ]; then
               cp -f "$bin/$program" "$dest/$program"

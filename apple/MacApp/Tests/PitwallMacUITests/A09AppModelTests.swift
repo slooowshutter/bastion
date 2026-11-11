@@ -84,6 +84,20 @@ private func screen(_ surface: SwiftTermSurface) -> String {
     surface.onInput?(Data("echo app-$((40+2))\r".utf8))
     try await eventually("the output of the command is on the screen") { screen(surface).contains("app-42") }
 
+    // Paste and copy, with a pasteboard of this test only: the one of the
+    // person is not touched.
+    let board = NSPasteboard(name: NSPasteboard.Name("dev.pitwall.tests.\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    board.clearContents()
+    board.setString("echo pasted-$((5+5))\r", forType: .string)
+    app.paste(from: board)
+    try await eventually("the pasted command ran") { screen(surface).contains("pasted-10") }
+    board.clearContents()
+    #expect(!app.copySelection(to: board), "nothing is selected")
+    app.selectAll()
+    #expect(app.copySelection(to: board))
+    #expect(board.string(forType: .string)?.contains("pasted-10") == true)
+
     // The engine stops and starts again. The tab says "paused" in between,
     // then the same view shows the history, the notice and a new shell.
     statuses = []

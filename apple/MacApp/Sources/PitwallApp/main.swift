@@ -4,8 +4,10 @@ import PitwallMacUI
 // The program of the Mac app.
 //
 //   PitwallApp                                 the app: it starts the Local engine and shows its terminals
-//   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: beside this program)
-//   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try
+//   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: Contents/Helpers of the bundle, else beside this program)
+//   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try.
+//                                              There, `kill -USR1` writes <folder>/window.png and window.txt
+//   PitwallApp --background                    the window opens behind the other apps
 //   PitwallApp --fixture                       the window with sample data, no engine
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --drawer terminal     with one drawer open
@@ -118,16 +120,49 @@ final class Commands: NSObject, NSApplicationDelegate {
 
 guard arguments.contains("--fixture") else {
     MainActor.assumeIsolated {
+        // In the app bundle the two engine programs are in Contents/Helpers.
+        let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
         let bin =
             value(after: "--engine-bin").map { URL(fileURLWithPath: $0) }
+            ?? (FileManager.default.fileExists(atPath: helpers.path) ? helpers : nil)
             ?? Bundle.main.executableURL?.deletingLastPathComponent()
             ?? URL(fileURLWithPath: ".")
         var config = AppConfig.standard(bin: bin)
+        // With `--root` the app is a try: its tokens are in a file of that
+        // folder, and the Keychain is not used.
+        var tokensFile: URL?
         if let root = value(after: "--root") {
             config.localRoot = URL(fileURLWithPath: root)
             config.hostsFile = config.localRoot.appendingPathComponent("hosts.json")
+            tokensFile = config.localRoot.appendingPathComponent("app-tokens.json")
         }
-        let model = AppModel(config: config)
+        let model = AppModel(config: config, tokensFile: tokensFile)
+        // In a try (`--root`), the signal USR1 makes the app draw its window
+        // into `<root>/window.png`. A script can then see the window with no
+        // screenshot of the screen of the person.
+        var pictures: DispatchSourceSignal?
+        if tokensFile != nil {
+            signal(SIGUSR1, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+            let target = config.localRoot.appendingPathComponent("window.png")
+            source.setEventHandler {
+                MainActor.assumeIsolated {
+                    let size = model.shell.window?.contentLayoutRect.size ?? model.shell.bounds.size
+                    do {
+                        try Snapshotter.png(of: model.shell, size: model.shell.bounds.size == .zero ? size : model.shell.bounds.size)
+                            .write(to: target, options: .atomic)
+                        // The text that the view of the selected terminal holds.
+                        let lines = model.selectedTerminalID.flatMap { model.surface(of: $0) }?.screenLines() ?? []
+                        try Data(lines.joined(separator: "\n").utf8)
+                            .write(to: target.deletingPathExtension().appendingPathExtension("txt"), options: .atomic)
+                    } catch {
+                        NSLog("Pitwall: the picture of the window was not written: %@", "\(error)")
+                    }
+                }
+            }
+            source.resume()
+            pictures = source
+        }
         let commands = Commands(model: model)
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
@@ -136,8 +171,14 @@ guard arguments.contains("--fixture") else {
         NSWorkspace.shared.notificationCenter.addObserver(
             commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         let controller = FocusWindowController(shell: model.shell)
-        controller.showWindow(nil)
-        app.activate(ignoringOtherApps: true)
+        if arguments.contains("--background") {
+            // For a run by a script: the window opens behind the other apps
+            // and does not take the keyboard from the person.
+            controller.window?.orderBack(nil)
+        } else {
+            controller.showWindow(nil)
+            app.activate(ignoringOtherApps: true)
+        }
         Task {
             do {
                 try await model.start()
@@ -151,7 +192,7 @@ guard arguments.contains("--fixture") else {
             }
         }
         // The window and the commands live as long as the program.
-        withExtendedLifetime((controller, commands)) {
+        withExtendedLifetime((controller, commands, pictures)) {
             app.run()
         }
     }
