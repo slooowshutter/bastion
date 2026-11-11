@@ -368,3 +368,13 @@ Done: `docs/TODO.md`. Section 1 is the MCP page: one row for each MCP server, on
 > If the sandbox cannot be made to work, stop and tell me. Keep writing your own cards meanwhile.
 
 State when the message arrived: wave 1 was running. Eight builders had started with no sandbox: E1, E2, E3, E4, E5a (merged), A1 (ended, not reviewed), A2 and A3 (still running). The lead started no builder after the message.
+
+Done by the lead on 11 Nov, after the message:
+
+1. **Sandbox.** `scripts/builder.sb` and `scripts/sandboxed.sh`. A builder writes only in the folder of its card and in temp folders. Its build caches are inside that folder. It cannot read the eight folders of the message, and more of that kind. A first version had four holes, which an automated security review of the commit found: the wrapper ran from the folder of the card, the base commit and the card text were writable by the builder, the lead ran git and tests of a card outside the sandbox, and the network was open. All four are closed: the wrapper and the profile run from the lead's repository, control files in the folder of a card are read-only, the lead runs code of a card only inside the sandbox (`scripts/card-gate.sh`), and the network is closed except for a proxy on loopback that passes `openrouter.ai` only. A fifth point of the review (a copy that followed symlinks) is fixed too.
+2. **Permission rules.** `opencode.json` denies `git push`, `gh`, `sudo`, `curl`, `wget`, `ssh`, `security` and web fetch. A builder cannot change that file.
+3. **Test.** One Rust card (E9) and one Swift card (A5) ran inside the sandbox and are merged. SwiftPM needs `--disable-sandbox` inside ours, as the owner expected: a `swift` wrapper adds it. `xcodebuild` is not run inside the sandbox.
+4. **Rule written** into IMPLEMENTATION.md section 3 and AGENTS.md.
+5. **Audit of the eight cards built before the sandbox** (E1, E2, E3, E4, E5a, A1, A2, A3): each changed only files that its card allows. Their logs show no forbidden command and no read of a personal folder. Two scratch files in `/tmp` came from A2 and are removed.
+
+What the sandbox does not stop: a builder can read OpenCode's own key file (it cannot send it anywhere but to the model service), and it can reach services that listen on loopback of this Mac. Before the review fix, the lead had run the tests of E1 to E5a and A1 outside the sandbox.
