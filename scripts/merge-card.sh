@@ -46,6 +46,6 @@ text = re.sub(r"^Status: .*$", "Status: merged", text, count=1, flags=re.M)
 text = text.rstrip("\n") + f"\n\nReview: merged in round {rounds}. Builder time of the first round: {seconds} seconds. {notes}\n"
 open(path, "w").write(text)
 PY
-git add -A
+git add "tasks/$id.md" tasks/xfail.txt
 git commit -q -m "card $id merged: status and review notes" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
 echo "$id merged. Now run the gate."
