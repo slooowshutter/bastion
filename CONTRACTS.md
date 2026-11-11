@@ -325,7 +325,7 @@ At an engine start, a terminal that was `RUNNING` keeps its ID and its log. Its 
 
 1. Opens the log and begins a new epoch.
 2. Replays the end of the old log into the screen model: at most the last 32 MiB, and nothing before the last gap.
-3. Appends the restart notice to the log: sequences that leave the alternate screen, switch off the mouse, bracketed paste, cursor key, keypad, focus and keyboard protocol modes and the scroll region, reset the colors and show the cursor, then the line `[host restarted]` in dim text.
+3. Appends the restart notice to the log: sequences that leave the alternate screen, switch off the mouse, bracketed paste, cursor key, keypad, focus and keyboard protocol modes, the origin mode and the scroll region, switch line wrap on, select the ASCII character set, reset the colors and show the cursor, then the line `[host restarted]` in dim text. These sequences leave the cursor where it was: the notice comes on the line after the history and never over it. (Dropping the scroll region moves the cursor to the first line, so the host puts it back.)
 4. Starts the shell in the same folder.
 
 So a viewer sees the history, then the line, then the new shell (ARCHITECTURE.md section 6, item 9).

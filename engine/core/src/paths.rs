@@ -7,6 +7,7 @@
 //!   state/
 //!     engine.json              the state file: host ID, terminals, stored results
 //!     devices.json             device IDs and the SHA-256 of their tokens
+//!     cli.token                the token of the device `cli`, for the tool `pitwall`
 //!     pitwalld.sock            the local socket
 //!     pitwalld.log             the engine log
 //!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
@@ -39,6 +40,10 @@ impl Paths {
 
     pub fn devices_file(&self) -> PathBuf {
         self.state().join("devices.json")
+    }
+
+    pub fn cli_token(&self) -> PathBuf {
+        self.state().join("cli.token")
     }
 
     pub fn socket(&self) -> PathBuf {

@@ -53,6 +53,14 @@ struct Shared<I> {
 /// host that a `Host` header may hold, each with the port. It returns when a
 /// listener fails.
 pub async fn listen<I: PeerIdentity>(addresses: &[SocketAddr], names: Vec<String>, identity: I, host: Host) -> Result<(), EngineError> {
+    let listeners = bind(addresses).await?;
+    Err(serve(listeners, names, identity, host).await)
+}
+
+/// The first half of `listen`: checks the addresses and binds them. `pitwalld`
+/// does this before it loads any terminal, so an engine that cannot listen
+/// does not start (CONTRACTS.md section 11.1, check 1).
+pub async fn bind(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, EngineError> {
     if addresses.is_empty() {
         return Err(EngineError::invalid("no tailnet address to listen on"));
     }
@@ -68,6 +76,12 @@ pub async fn listen<I: PeerIdentity>(addresses: &[SocketAddr], names: Vec<String
             .map_err(|e| EngineError::internal(&format!("listening on {address}"), e))?;
         listeners.push(listener);
     }
+    Ok(listeners)
+}
+
+/// The second half of `listen`: serves the listeners of `bind`. It returns
+/// the error of the first listener that fails.
+pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<String>, identity: I, host: Host) -> EngineError {
     let shared = Arc::new(Shared {
         identity,
         host,
@@ -79,8 +93,8 @@ pub async fn listen<I: PeerIdentity>(addresses: &[SocketAddr], names: Vec<String
         tasks.spawn(run(listener, shared.clone()));
     }
     match tasks.join_next().await {
-        Some(Ok(Err(error))) => Err(EngineError::internal("a WebSocket listener failed", error)),
-        _ => Err(EngineError::internal("a WebSocket listener", "ended")),
+        Some(Ok(Err(error))) => EngineError::internal("a WebSocket listener failed", error),
+        _ => EngineError::internal("a WebSocket listener", "ended"),
     }
 }
 

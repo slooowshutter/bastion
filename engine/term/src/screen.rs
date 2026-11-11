@@ -410,6 +410,45 @@ impl Screen {
         }
     }
 
+    /// Puts this terminal back into a plain state before the restart notice
+    /// (CONTRACTS.md section 7.7), and returns the bytes that do the same in
+    /// a viewer: leave the alternate screen, switch off the mouse, bracketed
+    /// paste, application cursor keys, focus reports and the keypad mode,
+    /// empty the keyboard protocol stack, drop the origin mode and the scroll
+    /// region, wrap lines again, use the ASCII character set, reset the
+    /// colors, show the cursor.
+    ///
+    /// The cursor stays where it is, so the notice comes after the history
+    /// and never over it. Two things would move it:
+    /// - `ESC [ ? 1049 l` puts the cursor back to a saved place, also when
+    ///   the alternate screen is not in use. So it is sent only when it is.
+    /// - Dropping the origin mode or the scroll region moves the cursor to
+    ///   the first line. So the bytes end with the place of the cursor.
+    pub fn restart_reset(&mut self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        if self.parser.screen().alternate_screen() {
+            bytes.extend_from_slice(b"\x1b[?1049l");
+            self.process(&bytes);
+        }
+        // After the alternate screen is left: the cursor of the normal screen.
+        let (row, col) = self.parser.screen().cursor_position();
+        let rest = format!(
+            "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b[?1004l\x1b>\x1b[<99u\x1b[?6l\x1b[r\x1b[{};{}H\x1b[?7h\x1b(B\x0f\x1b[0m\x1b[?25h",
+            row + 1,
+            col + 1
+        );
+        self.process(rest.as_bytes());
+        bytes.extend_from_slice(rest.as_bytes());
+        bytes
+    }
+
+    /// The visible screen as plain text: one line for each row, with no
+    /// colors and no empty lines at the end. For `pitwall term read`.
+    pub fn text(&self) -> String {
+        let text = self.parser.screen().contents();
+        format!("{}\n", text.trim_end_matches('\n'))
+    }
+
     /// The window title that the program set.
     pub fn title(&self) -> &str {
         self.tracker.title()

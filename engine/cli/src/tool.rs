@@ -1,0 +1,231 @@
+//! Card E11 (lead). What the commands of the tool `pitwall` share: the root,
+//! the connection as the device `cli`, and the terminal commands.
+//! CONTRACTS.md section 9.3.
+
+use std::path::PathBuf;
+
+use pitwall_core::{BUILD, Paths};
+use pitwall_net::carrier::CarrierError;
+use pitwall_net::client::{Client, ClientError, Credentials, Incoming};
+use pitwall_net::devices::CLI_DEVICE_ID;
+use pitwall_protocol::frame::FLAG_SNAPSHOT;
+use pitwall_protocol::ids::StreamName;
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::command::Body;
+use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_protocol::pb::host_message::Body as FromHost;
+use pitwall_term::screen::Screen;
+
+/// The handle of the one subscription that a command of the tool makes.
+const HANDLE: u16 = 1;
+
+/// The root when `--root` is not given: `/opt/pitwall` when that folder
+/// exists, else `~/.pitwall`.
+pub fn default_root() -> PathBuf {
+    let stable = PathBuf::from("/opt/pitwall");
+    if stable.is_dir() {
+        return stable;
+    }
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pitwall")
+}
+
+/// Connects to the engine of a root on its local socket, as the device `cli`.
+/// The engine writes the token of that device to `state/cli.token` at its
+/// start.
+pub async fn connect(paths: &Paths) -> Result<Client, ClientError> {
+    let file = paths.cli_token();
+    let token = std::fs::read_to_string(&file).map_err(|error| {
+        CarrierError::Io(std::io::Error::new(
+            error.kind(),
+            format!(
+                "the token of the tool at {} cannot be read ({error}). Does an engine run on this root?",
+                file.display()
+            ),
+        ))
+    })?;
+    let credentials = Credentials {
+        device_id: CLI_DEVICE_ID.to_string(),
+        token: token.trim().to_string(),
+        build: BUILD.to_string(),
+    };
+    Client::connect_local(&paths.socket(), &credentials)
+        .await
+        .map_err(|error| match error {
+            ClientError::Carrier(CarrierError::Io(io))
+                if matches!(io.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused) =>
+            {
+                let text = format!("no engine runs on the root {} ({io})", paths.root().display());
+                ClientError::Carrier(CarrierError::Io(std::io::Error::new(io.kind(), text)))
+            }
+            other => other,
+        })
+}
+
+/// The terminal whose ID starts with `start`. An error when none fits, and
+/// an error that names every one that fits when more than one does.
+pub fn pick_terminal(terminals: &[pb::TerminalInfo], start: &str) -> Result<pb::TerminalInfo, String> {
+    let fits: Vec<&pb::TerminalInfo> = terminals.iter().filter(|t| t.terminal_id.starts_with(start)).collect();
+    match fits.as_slice() {
+        [] => Err(format!("no terminal starts with {start}")),
+        [one] => Ok((*one).clone()),
+        many => Err(format!(
+            "{start} fits {} terminals: {}",
+            many.len(),
+            many.iter().map(|t| t.terminal_id.as_str()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// Every terminal of the engine, oldest first.
+pub async fn terminals(client: &mut Client) -> Result<Vec<pb::TerminalInfo>, String> {
+    match run(client, Body::ListTerminals(pb::ListTerminals {})).await? {
+        Outcome::Terminals(list) => Ok(list.terminals),
+        other => Err(format!("the engine answered {other:?}")),
+    }
+}
+
+/// The terminal that `start` names.
+pub async fn find(client: &mut Client, start: &str) -> Result<pb::TerminalInfo, String> {
+    pick_terminal(&terminals(client).await?, start)
+}
+
+/// Opens a terminal in `folder` (the home folder when it is empty) with the
+/// default size.
+pub async fn open(client: &mut Client, folder: &str) -> Result<pb::TerminalInfo, String> {
+    let body = Body::OpenTerminal(pb::OpenTerminal {
+        folder: folder.to_string(),
+        cols: 0,
+        rows: 0,
+    });
+    match run(client, body).await? {
+        Outcome::Terminal(info) => Ok(info),
+        other => Err(format!("the engine answered {other:?}")),
+    }
+}
+
+/// Closes a terminal.
+pub async fn close(client: &mut Client, terminal_id: &str) -> Result<(), String> {
+    let body = Body::CloseTerminal(pb::CloseTerminal {
+        terminal_id: terminal_id.to_string(),
+    });
+    run(client, body).await.map(|_| ())
+}
+
+/// Sends `text` and a line end (the Return key, a carriage return) to a
+/// terminal. It returns when the engine has read the input.
+pub async fn input(client: &mut Client, terminal_id: &str, text: &str) -> Result<(), String> {
+    let (reset, _) = subscribe(client, terminal_id).await?;
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(b'\r');
+    client.input(HANDLE, reset.epoch, &bytes).await.map_err(text_of)?;
+    // The engine reads the frames of one connection in order, so the pong
+    // says that the input was read. A refused input arrives before the pong.
+    client.ping().await.map_err(text_of)?;
+    client.unsubscribe(HANDLE).await.map_err(text_of)?;
+    client.ping().await.map_err(text_of)?;
+    while let Ok(Some(incoming)) = tokio::time::timeout(std::time::Duration::ZERO, client.next())
+        .await
+        .unwrap_or(Ok(None))
+    {
+        if let Incoming::Message(pb::HostMessage {
+            body: Some(FromHost::StreamError(error)),
+        }) = incoming
+        {
+            let error = error.error.unwrap_or_default();
+            return Err(format!("the input was refused: {}", error.message));
+        }
+    }
+    Ok(())
+}
+
+/// The visible screen of a terminal as plain text.
+pub async fn read(client: &mut Client, terminal_id: &str) -> Result<String, String> {
+    let (_, snapshot) = subscribe(client, terminal_id).await?;
+    Ok(snapshot)
+}
+
+/// Subscribes to a terminal with no position and reads the reset and its
+/// snapshot. The second value is the screen of the snapshot as plain text.
+async fn subscribe(client: &mut Client, terminal_id: &str) -> Result<(pb::ResumeReset, String), String> {
+    client
+        .subscribe(HANDLE, &StreamName::Terminal(terminal_id.to_string()), None)
+        .await
+        .map_err(text_of)?;
+    let (reset, state) = loop {
+        match client.next().await.map_err(text_of)?.ok_or("the engine closed the connection")? {
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::ResumeReset(reset)),
+            }) if reset.handle == u32::from(HANDLE) => match reset.state.clone() {
+                Some(pb::resume_reset::State::Terminal(state)) => break (reset, state),
+                other => return Err(format!("the reset of a terminal stream holds {other:?}")),
+            },
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::StreamError(error)),
+            }) if error.handle == u32::from(HANDLE) => {
+                return Err(error.error.unwrap_or_default().message);
+            }
+            _ => {}
+        }
+    };
+    let size = |n: u32| {
+        u16::try_from(n)
+            .ok()
+            .filter(|n| *n > 0)
+            .ok_or(format!("the reset holds the size {n}"))
+    };
+    let mut screen = Screen::new(size(state.cols)?, size(state.rows)?);
+    let mut left = state.snapshot_bytes;
+    while left > 0 {
+        match client.next().await.map_err(text_of)?.ok_or("the engine closed the connection")? {
+            Incoming::Output { header, payload } if header.stream == HANDLE && header.flags & FLAG_SNAPSHOT != 0 => {
+                left = left.saturating_sub(payload.len() as u64);
+                screen.process(&payload);
+            }
+            Incoming::Output { header, .. } if header.stream == HANDLE => {
+                return Err("the engine sent output before the end of the snapshot".to_string());
+            }
+            _ => {}
+        }
+    }
+    Ok((reset, screen.text()))
+}
+
+/// Runs one command. An `error` result becomes the error text.
+async fn run(client: &mut Client, body: Body) -> Result<Outcome, String> {
+    match client.command(body).await.map_err(text_of)?.result {
+        Some(Outcome::Error(error)) => Err(error.message),
+        Some(outcome) => Ok(outcome),
+        None => Err("the engine sent a result with nothing in it".to_string()),
+    }
+}
+
+/// The text of a client error, for one line on stderr.
+pub fn text_of(error: ClientError) -> String {
+    match error {
+        ClientError::Rejected(reject) => format!("the engine refused the connection: {}", reject.message),
+        ClientError::Carrier(CarrierError::Io(error)) => error.to_string(),
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn terminal(id: &str) -> pb::TerminalInfo {
+        pb::TerminalInfo {
+            terminal_id: id.to_string(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn e11_a_terminal_is_found_by_the_start_of_its_id() {
+        let all = [terminal("aa11"), terminal("ab22"), terminal("cc33")];
+        assert_eq!(pick_terminal(&all, "c").expect("one fits").terminal_id, "cc33");
+        assert_eq!(pick_terminal(&all, "ab22").expect("the full ID").terminal_id, "ab22");
+        assert!(pick_terminal(&all, "d").expect_err("none fits").contains("no terminal"));
+        let two = pick_terminal(&all, "a").expect_err("two fit");
+        assert!(two.contains("aa11") && two.contains("ab22"), "the error names both: {two}");
+    }
+}

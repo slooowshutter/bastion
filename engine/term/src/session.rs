@@ -73,14 +73,6 @@ pub struct SnapshotAt {
     pub bytes: Vec<u8>,
 }
 
-/// The bytes that put a terminal back into a plain state before the restart
-/// notice (CONTRACTS.md section 7.7): leave the alternate screen, switch off
-/// the mouse, bracketed paste, application cursor keys, focus reports and
-/// the keypad mode, empty the keyboard protocol stack, drop the scroll
-/// region, reset the colors, show the cursor.
-const RESTART_RESET: &[u8] =
-    b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b[?1004l\x1b>\x1b[<99u\x1b[r\x1b[0m\x1b[?25h";
-
 enum Command {
     Input {
         epoch: u32,
@@ -150,9 +142,10 @@ impl TerminalSession {
                 log.begin_epoch().map_err(log_error)?;
             }
             replay(&log.reader(), &mut screen);
-            let mut bytes = RESTART_RESET.to_vec();
-            bytes.extend_from_slice(format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell")).as_bytes());
-            screen.process(&bytes);
+            let mut bytes = screen.restart_reset();
+            let line = format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell"));
+            screen.process(line.as_bytes());
+            bytes.extend_from_slice(line.as_bytes());
             log.append(&bytes, unix_seconds()).map_err(log_error)?;
         }
 

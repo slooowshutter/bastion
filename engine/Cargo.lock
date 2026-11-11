@@ -742,6 +742,7 @@ dependencies = [
  "pitwall-term",
  "prost",
  "rand 0.10.3",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

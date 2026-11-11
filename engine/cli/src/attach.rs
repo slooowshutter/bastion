@@ -18,7 +18,8 @@ pub const DETACH_KEY: u8 = 0x1d;
 ///   uses the new one.
 /// - Sends `resize_terminal` at the start and when the local terminal
 ///   changes its size.
-/// - `terminal_id` can be the start of an ID when only one terminal matches.
+/// - `terminal_id` is a full ID: the command line has found it already
+///   (`tool::find`).
 pub async fn attach(client: Client, terminal_id: &str) -> Result<(), ClientError> {
     let _ = (client, terminal_id);
     not_built("E12")

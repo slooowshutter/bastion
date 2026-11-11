@@ -311,3 +311,44 @@ async fn e06_yes_stops_on_ctrl_c_in_under_150_ms_with_a_slow_viewer() {
     }
     assert!(best < Duration::from_millis(150), "yes took {best:?} to stop after Ctrl-C");
 }
+
+/// The lines of a screen that hold text, from the top.
+fn lines_of(session_text: &str) -> Vec<String> {
+    session_text
+        .lines()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e06_the_restart_notice_comes_after_the_history_and_never_over_it() {
+    // Three cases of what the old process left: a plain screen, a scroll
+    // region, and a scroll region with the origin mode.
+    for old_process in [
+        "printf 'line-one\\nline-two\\nline-three\\n'; read x",
+        "printf '\\033[1;8rline-one\\nline-two\\nline-three\\n'; read x",
+        "printf '\\033[1;8r\\033[?6hline-one\\nline-two\\nline-three\\n'; read x",
+    ] {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let first = start(old_process, dir.path()).await;
+        wait_for(&first, "line-three").await;
+        first.stop().await;
+        drop(first);
+
+        let second = TerminalSession::start(sh("echo new-shell; read x"), dir.path(), Some("host restarted"), options())
+            .await
+            .expect("the second session");
+        wait_for(&second, "new-shell").await;
+        let snapshot = second.snapshot().await.expect("snapshot");
+        let mut viewer = Screen::new(snapshot.cols, snapshot.rows);
+        viewer.process(&snapshot.bytes);
+        viewer.process(&log_from(&second, snapshot.offset));
+        assert_eq!(
+            lines_of(&viewer.text()),
+            ["line-one", "line-two", "line-three", "[host restarted]", "new-shell"],
+            "after: {old_process}"
+        );
+        second.stop().await;
+    }
+}

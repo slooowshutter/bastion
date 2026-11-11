@@ -64,27 +64,53 @@ impl DeviceStore {
             return Err(EngineError::invalid(format!("not a device ID: {device_id}")));
         }
         let token = hex::encode(rand::random::<[u8; 32]>());
-        let mut file = self.read()?;
-        file.devices.retain(|d| d.device_id != device_id);
-        file.devices.push(Device {
-            device_id: device_id.to_string(),
-            name: name.to_string(),
-            token_sha256: digest(&token),
-            revoked: false,
-        });
-        self.write(&file)?;
+        self.change(|file| {
+            file.devices.retain(|d| d.device_id != device_id);
+            file.devices.push(Device {
+                device_id: device_id.to_string(),
+                name: name.to_string(),
+                token_sha256: digest(&token),
+                revoked: false,
+            });
+            Ok(())
+        })?;
         Ok(token)
     }
 
     /// Marks a device as revoked. `NOT_FOUND` for an unknown device.
     pub fn revoke(&self, device_id: &str) -> Result<(), EngineError> {
+        self.change(|file| {
+            let device = file
+                .devices
+                .iter_mut()
+                .find(|d| d.device_id == device_id)
+                .ok_or_else(|| EngineError::not_found(format!("no device {device_id}")))?;
+            device.revoked = true;
+            Ok(())
+        })
+    }
+
+    /// Reads the file, changes it and writes it, under a lock on
+    /// `devices.lock`. The engine and the tool `pitwall token` are two
+    /// processes that change this file: without the lock, one of two changes
+    /// at the same moment is lost.
+    fn change(&self, change: impl FnOnce(&mut File) -> Result<(), EngineError>) -> Result<(), EngineError> {
+        let io = |error: std::io::Error| EngineError::new(ErrorCode::Internal, format!("the device file cannot be locked: {error}"));
+        if let Some(folder) = self.file.parent() {
+            std::fs::create_dir_all(folder).map_err(io)?;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+        }
+        let lock = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(self.file.with_extension("lock"))
+            .map_err(io)?;
+        // The lock ends when `lock` closes, at the end of this function.
+        rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive).map_err(|e| io(e.into()))?;
         let mut file = self.read()?;
-        let device = file
-            .devices
-            .iter_mut()
-            .find(|d| d.device_id == device_id)
-            .ok_or_else(|| EngineError::not_found(format!("no device {device_id}")))?;
-        device.revoked = true;
+        change(&mut file)?;
         self.write(&file)
     }
 

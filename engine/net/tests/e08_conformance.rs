@@ -1,6 +1,10 @@
 //! The conformance suite of card E8 (lead): what a host must do on a
 //! connection, whatever the carrier. CONTRACTS.md sections 4, 6.2 and 11.
 //! Each case runs two times: on the local socket and on the WebSocket.
+//!
+//! With `PITWALL_ENGINE=<path of pitwalld>` the cases run against that binary
+//! (card E11), which the test starts with the role `local`. Only the cases
+//! of the local socket can run then: `cargo test ... local_socket::`.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -28,7 +32,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 
 const PATIENCE: Duration = Duration::from_secs(40);
-const BUILD: &str = "test-build";
+const BUILD: &str = pitwall_core::BUILD;
 
 /// The carrier of a case.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,9 +56,28 @@ struct TestHost {
     socket: PathBuf,
     ws: SocketAddr,
     devices: DeviceStore,
-    registry: Registry,
-    stopping: watch::Sender<bool>,
+    host_id: String,
+    engine: Engine,
     credentials: Credentials,
+}
+
+/// Where the engine of a test runs.
+enum Engine {
+    Inside {
+        registry: Registry,
+        stopping: watch::Sender<bool>,
+    },
+    /// The binary `pitwalld`, as a child process.
+    Binary(std::process::Child),
+}
+
+impl Drop for TestHost {
+    fn drop(&mut self) {
+        if let Engine::Binary(child) = &mut self.engine {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 impl TestHost {
@@ -65,6 +88,9 @@ impl TestHost {
     async fn start_with_owner(owner: bool) -> TestHost {
         let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir in /tmp");
         let paths = Paths::new(dir.path());
+        if let Some(binary) = std::env::var_os("PITWALL_ENGINE") {
+            return TestHost::start_binary(dir, paths, binary).await;
+        }
         let mut options = RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
         options.session.step_wait = Duration::from_millis(300);
@@ -97,13 +123,70 @@ impl TestHost {
             socket,
             ws,
             devices,
-            registry,
-            stopping,
+            host_id: registry.host_id(),
+            engine: Engine::Inside { registry, stopping },
             credentials: Credentials {
                 device_id,
                 token,
                 build: BUILD.into(),
             },
+        }
+    }
+
+    /// Starts the binary `pitwalld` on a new root and waits for its socket.
+    async fn start_binary(dir: tempfile::TempDir, paths: Paths, binary: std::ffi::OsString) -> TestHost {
+        let child = std::process::Command::new(&binary)
+            .args(["--role", "local", "--name", "Test Host", "--root"])
+            .arg(dir.path())
+            .env("SHELL", "/bin/sh")
+            // An engine that a failed test leaves behind must not hold the
+            // output of the test run open.
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap_or_else(|error| panic!("{binary:?} does not start: {error}"));
+        let socket = paths.socket();
+        let started = tokio::time::Instant::now();
+        // The state file is the last thing that a starting engine writes.
+        while !(socket.exists() && paths.state_file().exists()) {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "the engine was not ready in 10 seconds"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
+        let device_id = new_id();
+        let token = devices.issue(&device_id, "test device").expect("a token");
+        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(paths.state_file()).expect("the state file")).expect("JSON");
+        TestHost {
+            _dir: dir,
+            socket,
+            // No WebSocket: the role `local` has none.
+            ws: SocketAddr::from(([0, 0, 0, 0], 0)),
+            devices,
+            host_id: state["host_id"].as_str().expect("host_id").to_string(),
+            engine: Engine::Binary(child),
+            credentials: Credentials {
+                device_id,
+                token,
+                build: BUILD.into(),
+            },
+        }
+    }
+
+    /// Tells the engine to stop in the planned way.
+    fn stop(&self) {
+        match &self.engine {
+            Engine::Inside { stopping, .. } => stopping.send(true).expect("the engine stops"),
+            Engine::Binary(child) => {
+                let status = std::process::Command::new("kill")
+                    .args(["-TERM", &child.id().to_string()])
+                    .status()
+                    .expect("kill runs");
+                assert!(status.success());
+            }
         }
     }
 
@@ -292,7 +375,7 @@ mod cases {
         let client = host.connect(wire).await;
         let welcome = client.welcome();
         assert!(is_valid_id(&welcome.host_id));
-        assert_eq!(welcome.host_id, host.registry.host_id());
+        assert_eq!(welcome.host_id, host.host_id);
         assert_eq!(
             (welcome.build.as_str(), welcome.host_name.as_str(), welcome.protocol),
             (BUILD, "Test Host", 1)
@@ -695,7 +778,7 @@ mod cases {
         let host = TestHost::start().await;
         let mut client = host.connect(wire).await;
         client.ping().await.expect("pong");
-        host.stopping.send(true).expect("the engine stops");
+        host.stop();
         match next_message(&mut client).await {
             FromHost::Goodbye(goodbye) => assert_eq!(goodbye.error.expect("an error").code, ErrorCode::ShuttingDown as i32),
             other => panic!("not a goodbye: {other:?}"),
@@ -841,12 +924,15 @@ async fn e08_a_peer_that_is_not_the_owner_is_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e08_no_listener_outside_the_tailnet() {
     let host = TestHost::start().await;
+    let Engine::Inside { registry, stopping } = &host.engine else {
+        panic!("this test needs the engine inside the test");
+    };
     let make_host = || Host {
         name: "x".into(),
         build: BUILD.into(),
         devices: host.devices.clone(),
-        registry: host.registry.clone(),
-        stopping: host.stopping.subscribe(),
+        registry: registry.clone(),
+        stopping: stopping.subscribe(),
     };
     for address in ["0.0.0.0:0", "127.0.0.1:0", "[::]:0", "[::1]:0", "192.168.1.10:0", "100.128.0.1:0"] {
         let address: SocketAddr = address.parse().expect("an address");

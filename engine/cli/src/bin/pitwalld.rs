@@ -1,5 +1,266 @@
 //! Card E11 (lead). The engine: `pitwalld --role host|local --root <dir>`.
+//! CONTRACTS.md sections 9.3 and 11.
 
-fn main() {
-    pitwall_core::not_built("E11")
+use std::io::Write;
+use std::net::SocketAddr;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use clap::{Parser, ValueEnum};
+use pitwall_core::{BUILD, Paths, limits};
+use pitwall_net::conn::{self, Host, Via};
+use pitwall_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
+use pitwall_net::local::LocalListener;
+use pitwall_net::ws::{self, TailscaleIdentity};
+use pitwall_term::registry::{Registry, RegistryOptions};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::watch;
+
+/// The log moves to `pitwalld.log.1` at a start when it is larger than this.
+// ponytail: one old file and a check at the start only. A real rotation when
+// an engine runs for months and writes more than this.
+const LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
+/// How long the stop waits for the connections to send their `goodbye`.
+const GOODBYE_WAIT: Duration = Duration::from_secs(2);
+
+#[derive(Parser)]
+#[command(name = "pitwalld", about = "The Pitwall engine", disable_version_flag = true)]
+struct Args {
+    /// Prints the build string and ends.
+    #[arg(long)]
+    build: bool,
+    /// `host`: the local socket and the tailnet. `local`: the local socket only.
+    #[arg(long, value_enum, required_unless_present = "build")]
+    role: Option<Role>,
+    /// The folder of this engine. Its files are in `<root>/state`.
+    #[arg(long, required_unless_present = "build")]
+    root: Option<PathBuf>,
+    /// The port on the tailnet addresses, for the role `host`.
+    #[arg(long, default_value_t = limits::PORT_STABLE)]
+    port: u16,
+    /// The name of this host for people. Default: the name of the computer.
+    #[arg(long)]
+    name: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Role {
+    Host,
+    Local,
+}
+
+fn main() -> ExitCode {
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) if !error.use_stderr() => error.exit(),
+        Err(error) => return fail(&one_line(&error.to_string())),
+    };
+    if args.build {
+        println!("{BUILD}");
+        return ExitCode::SUCCESS;
+    }
+    let (Some(role), Some(root)) = (args.role, args.root.clone()) else {
+        return fail("--role and --root are needed");
+    };
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("the runtime did not start: {error}")),
+    };
+    let result = runtime.block_on(run(role, Paths::new(root), args.port, args.name));
+    // Tasks that still block (a terminal that reads) must not hold the exit.
+    runtime.shutdown_background();
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!(%error, "the engine ends with an error");
+            fail(&error)
+        }
+    }
+}
+
+fn fail(message: &str) -> ExitCode {
+    eprintln!("pitwalld: {message}");
+    ExitCode::FAILURE
+}
+
+/// The first line of a `clap` error, without its "error: " head.
+fn one_line(text: &str) -> String {
+    let line = text.lines().next().unwrap_or_default();
+    line.strip_prefix("error: ").unwrap_or(line).to_string()
+}
+
+async fn run(role: Role, paths: Paths, port: u16, name: Option<String>) -> Result<(), String> {
+    make_state_folder(&paths)?;
+    start_log(&paths)?;
+
+    // The role `host` needs its tailnet addresses before anything else: an
+    // engine that cannot listen there does not start (section 11.1, check 1).
+    let tailnet = match role {
+        Role::Local => None,
+        Role::Host => {
+            let me = TailscaleIdentity::load().await.map_err(|e| format!("Tailscale: {}", e.message))?;
+            let addresses: Vec<SocketAddr> = me.addresses.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+            let listeners = ws::bind(&addresses).await.map_err(|e| e.message)?;
+            let names: Vec<String> = me.names.iter().map(|name| format!("{name}:{port}")).collect();
+            Some((listeners, names, me.identity, addresses))
+        }
+    };
+
+    // The local socket also says that no other engine runs on this root, so
+    // it comes before the terminals.
+    let local = LocalListener::bind(&paths.socket()).map_err(|error| match error.kind() {
+        std::io::ErrorKind::AddrInUse => format!("another engine runs on the root {}", paths.root().display()),
+        _ => format!("the local socket: {error}"),
+    })?;
+
+    let devices = DeviceStore::open(&paths.devices_file()).map_err(|e| e.message)?;
+    make_cli_token(&paths, &devices)?;
+    let registry = Registry::load(RegistryOptions::new(paths.clone())).await.map_err(|e| e.message)?;
+
+    let (stopping, stopped) = watch::channel(false);
+    let host = Host {
+        name: name.filter(|name| !name.is_empty()).unwrap_or_else(computer_name),
+        build: BUILD.to_string(),
+        devices,
+        registry: registry.clone(),
+        stopping: stopped,
+    };
+    tracing::info!(build = BUILD, root = %paths.root().display(), host = %host.name, "the engine runs");
+
+    let local_task = tokio::spawn(accept_local(local, host.clone()));
+    let mut tailnet_task = match tailnet {
+        Some((listeners, names, identity, addresses)) => {
+            tracing::info!(?addresses, "listening on the tailnet");
+            tokio::spawn(ws::serve(listeners, names, identity, host))
+        }
+        None => {
+            drop(host);
+            // The role `local` has no tailnet listener: this never ends.
+            tokio::spawn(std::future::pending())
+        }
+    };
+
+    let mut terminate = signal(SignalKind::terminate()).map_err(|e| format!("signals: {e}"))?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| format!("signals: {e}"))?;
+    let mut hangup = signal(SignalKind::hangup()).map_err(|e| format!("signals: {e}"))?;
+    let result = tokio::select! {
+        _ = terminate.recv() => Ok(()),
+        _ = interrupt.recv() => Ok(()),
+        _ = hangup.recv() => Ok(()),
+        ended = &mut tailnet_task => Err(match ended {
+            Ok(error) => error.message,
+            Err(error) => format!("the tailnet listener: {error}"),
+        }),
+    };
+
+    // The planned stop (section 9.3): no new connection, `goodbye` to every
+    // client, every terminal stopped, the state file, then the socket.
+    tracing::info!("the engine stops");
+    tailnet_task.abort();
+    let _ = tailnet_task.await;
+    let _ = stopping.send(true);
+    let local = local_task.await;
+    // Each connection holds a receiver until it has sent its `goodbye`.
+    if tokio::time::timeout(GOODBYE_WAIT, stopping.closed()).await.is_err() {
+        tracing::warn!("a connection did not end in time");
+    }
+    registry.shutdown().await;
+    drop(local);
+    tracing::info!("the engine stopped");
+    result
+}
+
+/// Takes connections on the local socket until the engine stops. It gives the
+/// listener back, so the socket file stays until the very end of the stop.
+async fn accept_local(listener: LocalListener, host: Host) -> LocalListener {
+    let mut stopping = host.stopping.clone();
+    loop {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            // The guard of the watch value ends inside this block.
+            _ = async { let _ = stopping.wait_for(|stopping| *stopping).await; } => return listener,
+        };
+        match accepted {
+            Ok((rx, tx)) => {
+                tokio::spawn(conn::serve(rx, tx, "local socket".to_string(), Via::Local, host.clone()));
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the local socket did not take a connection");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+    }
+}
+
+fn make_state_folder(paths: &Paths) -> Result<(), String> {
+    let state = paths.state();
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&state)
+        .and_then(|()| std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)))
+        .map_err(|error| format!("the state folder {}: {error}", state.display()))
+}
+
+/// The log goes to `state/pitwalld.log`. `PITWALL_LOG` sets the level, for
+/// example `debug` or `pitwall_net=trace`.
+fn start_log(paths: &Paths) -> Result<(), String> {
+    let path = paths.log_file();
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_MAX_BYTES) {
+        let _ = std::fs::rename(&path, path.with_extension("log.1"));
+    }
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|error| format!("the log {}: {error}", path.display()))?;
+    let filter = tracing_subscriber::EnvFilter::try_from_env("PITWALL_LOG").unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_ansi(false)
+        .with_writer(Mutex::new(file))
+        .try_init()
+        .map_err(|error| format!("the log: {error}"))
+}
+
+/// Makes `state/cli.token` when the file is missing or its token is not the
+/// token of the device `cli` any more (section 9.1).
+fn make_cli_token(paths: &Paths, devices: &DeviceStore) -> Result<(), String> {
+    let file = paths.cli_token();
+    if let Ok(token) = std::fs::read_to_string(&file)
+        && devices.check(CLI_DEVICE_ID, token.trim()) == DeviceCheck::Ok
+    {
+        return Ok(());
+    }
+    let token = devices.issue(CLI_DEVICE_ID, "cli").map_err(|e| e.message)?;
+    let tmp = file.with_extension("token.tmp");
+    let write = || -> std::io::Result<()> {
+        let mut handle = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        writeln!(handle, "{token}")?;
+        handle.sync_all()?;
+        std::fs::rename(&tmp, &file)
+    };
+    write().map_err(|error| format!("the token of the tool {}: {error}", file.display()))
+}
+
+/// The name of this computer, without the `.local` of macOS.
+fn computer_name() -> String {
+    let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
+    let name = name.strip_suffix(".local").unwrap_or(&name);
+    if name.is_empty() {
+        "Pitwall host".to_string()
+    } else {
+        name.to_string()
+    }
 }
