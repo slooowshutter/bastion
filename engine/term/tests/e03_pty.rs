@@ -69,10 +69,7 @@ async fn gone(pid: u32) -> bool {
 }
 
 fn pid_after(text: &str, mark: &str) -> u32 {
-    let rest = &text[text
-        .find(mark)
-        .unwrap_or_else(|| panic!("no {mark} in {text:?}"))
-        + mark.len()..];
+    let rest = &text[text.find(mark).unwrap_or_else(|| panic!("no {mark} in {text:?}")) + mark.len()..];
     rest.chars()
         .take_while(char::is_ascii_digit)
         .collect::<String>()
@@ -84,10 +81,7 @@ fn pid_after(text: &str, mark: &str) -> u32 {
 async fn e03_exit_code() {
     let (mut reader, _writer, mut control) = Pty::spawn(&sh("exit 7")).expect("spawn").split();
     assert_eq!(
-        tokio::time::timeout(PATIENCE, control.wait())
-            .await
-            .expect("wait")
-            .expect("status"),
+        tokio::time::timeout(PATIENCE, control.wait()).await.expect("wait").expect("status"),
         ExitStatus::Code(7)
     );
     assert_eq!(
@@ -102,20 +96,14 @@ async fn e03_exit_code() {
 async fn e03_exit_by_signal_has_the_signal_name() {
     let (_reader, _writer, mut control) = Pty::spawn(&sh("kill -TERM $$")).expect("spawn").split();
     assert_eq!(
-        tokio::time::timeout(PATIENCE, control.wait())
-            .await
-            .expect("wait")
-            .expect("status"),
+        tokio::time::timeout(PATIENCE, control.wait()).await.expect("wait").expect("status"),
         ExitStatus::Signal("SIGTERM".into())
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_output_is_read_to_the_end() {
-    let (mut reader, _writer, mut control) =
-        Pty::spawn(&sh("printf 'hello %s\\n' pitwall; exit 0"))
-            .expect("spawn")
-            .split();
+    let (mut reader, _writer, mut control) = Pty::spawn(&sh("printf 'hello %s\\n' pitwall; exit 0")).expect("spawn").split();
     assert_eq!(
         read_all(&mut reader).await,
         "hello pitwall\r\n",
@@ -126,17 +114,12 @@ async fn e03_output_is_read_to_the_end() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_input_reaches_the_process() {
-    let (mut reader, mut writer, mut control) = Pty::spawn(&sh("read line; echo got:$line"))
-        .expect("spawn")
-        .split();
+    let (mut reader, mut writer, mut control) = Pty::spawn(&sh("read line; echo got:$line")).expect("spawn").split();
     writer.write_all(b"ping\n").await.expect("write");
     let mut seen = Vec::new();
     read_until(&mut reader, &mut seen, "got:ping").await;
     assert_eq!(
-        tokio::time::timeout(PATIENCE, control.wait())
-            .await
-            .expect("wait")
-            .expect("status"),
+        tokio::time::timeout(PATIENCE, control.wait()).await.expect("wait").expect("status"),
         ExitStatus::Code(0)
     );
 }
@@ -156,24 +139,15 @@ async fn e03_size_at_the_start_and_after_a_resize() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_own_session_group_and_controlling_terminal() {
-    let (mut reader, _writer, control) = Pty::spawn(&sh(
-        "echo pgid:$(ps -o pgid= -p $$ | tr -d ' '); echo tty:$(tty); read line",
-    ))
-    .expect("spawn")
-    .split();
+    let (mut reader, _writer, control) = Pty::spawn(&sh("echo pgid:$(ps -o pgid= -p $$ | tr -d ' '); echo tty:$(tty); read line"))
+        .expect("spawn")
+        .split();
     let mut seen = Vec::new();
     let text = read_until(&mut reader, &mut seen, "tty:").await;
     let text = read_until(&mut reader, &mut seen, "\n").await + &text;
     let identity = control.identity();
-    assert_eq!(
-        pid_after(&text, "pgid:"),
-        identity.pid,
-        "the process leads its own process group"
-    );
-    assert!(
-        text.contains("tty:/dev/"),
-        "the process has a controlling terminal: {text:?}"
-    );
+    assert_eq!(pid_after(&text, "pgid:"), identity.pid, "the process leads its own process group");
+    assert!(text.contains("tty:/dev/"), "the process has a controlling terminal: {text:?}");
     assert_eq!(
         identity.start_time,
         procinfo::start_time(identity.pid).expect("start time"),
@@ -195,14 +169,8 @@ async fn e03_environment_and_folder_are_exactly_the_spec() {
         "pwd is the folder of the spec: {text:?}"
     );
     assert!(text.contains("PITWALL_TEST=yes"));
-    assert!(
-        !text.contains("HOME="),
-        "the environment of the test process leaked in: {text:?}"
-    );
-    assert!(
-        !text.contains("CARGO"),
-        "the environment of the test process leaked in: {text:?}"
-    );
+    assert!(!text.contains("HOME="), "the environment of the test process leaked in: {text:?}");
+    assert!(!text.contains("CARGO"), "the environment of the test process leaked in: {text:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -213,10 +181,7 @@ async fn e03_spawn_errors_name_the_cause() {
 
     let mut missing = sh("exit 0");
     missing.argv = vec!["/nonexistent/pitwall-no-such-program".into()];
-    assert!(
-        Pty::spawn(&missing).is_err(),
-        "a program that does not exist"
-    );
+    assert!(Pty::spawn(&missing).is_err(), "a program that does not exist");
 
     let mut no_dir = sh("exit 0");
     no_dir.cwd = PathBuf::from("/nonexistent/pitwall-no-such-folder");
@@ -225,11 +190,9 @@ async fn e03_spawn_errors_name_the_cause() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_stop_ends_a_process_that_obeys_the_interrupt() {
-    let (mut reader, _writer, mut control) = Pty::spawn(&sh(
-        "trap 'exit 3' INT; echo ready; while :; do sleep 0.1; done",
-    ))
-    .expect("spawn")
-    .split();
+    let (mut reader, _writer, mut control) = Pty::spawn(&sh("trap 'exit 3' INT; echo ready; while :; do sleep 0.1; done"))
+        .expect("spawn")
+        .split();
     let mut seen = Vec::new();
     read_until(&mut reader, &mut seen, "ready").await;
     let started = Instant::now();
@@ -237,11 +200,7 @@ async fn e03_stop_ends_a_process_that_obeys_the_interrupt() {
         .await
         .expect("stop")
         .expect("status");
-    assert_eq!(
-        status,
-        ExitStatus::Code(3),
-        "the interrupt reached the process"
-    );
+    assert_eq!(status, ExitStatus::Code(3), "the interrupt reached the process");
     assert!(
         started.elapsed() < Duration::from_secs(8),
         "stop did not go on at once when the process ended: {:?}",
@@ -251,11 +210,9 @@ async fn e03_stop_ends_a_process_that_obeys_the_interrupt() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_stop_kills_a_process_that_ignores_every_signal() {
-    let (mut reader, _writer, mut control) = Pty::spawn(&sh(
-        "trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done",
-    ))
-    .expect("spawn")
-    .split();
+    let (mut reader, _writer, mut control) = Pty::spawn(&sh("trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done"))
+        .expect("spawn")
+        .split();
     let mut seen = Vec::new();
     read_until(&mut reader, &mut seen, "ready").await;
     let pid = control.identity().pid;
@@ -269,6 +226,11 @@ async fn e03_stop_kills_a_process_that_ignores_every_signal() {
     assert!(
         started.elapsed() >= step * 2,
         "kill came before the two waits: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < step * 3 + Duration::from_secs(10),
+        "stop has an upper bound of about three waits: {:?}",
         started.elapsed()
     );
     assert!(gone(pid).await, "the process is still there");
@@ -298,10 +260,7 @@ async fn e03_stop_ends_a_job_in_its_own_process_group() {
     // `set -m` is job control: the background job gets its own process
     // group, as in an interactive shell. A signal to the group of the shell
     // does not reach it.
-    let (mut reader, _writer, mut control) =
-        Pty::spawn(&sh("set -m; sleep 300 & echo job:$!; wait"))
-            .expect("spawn")
-            .split();
+    let (mut reader, _writer, mut control) = Pty::spawn(&sh("set -m; sleep 300 & echo job:$!; wait")).expect("spawn").split();
     let mut seen = Vec::new();
     let text = read_until(&mut reader, &mut seen, "job:").await;
     let text = read_until(&mut reader, &mut seen, "\n").await + &text;
@@ -310,27 +269,15 @@ async fn e03_stop_ends_a_job_in_its_own_process_group() {
         .await
         .expect("stop")
         .expect("status");
-    assert!(
-        gone(job).await,
-        "the job in its own process group is still there"
-    );
+    assert!(gone(job).await, "the job in its own process group is still there");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e03_stop_after_the_end_returns_the_status() {
     let (_reader, _writer, mut control) = Pty::spawn(&sh("exit 5")).expect("spawn").split();
     assert_eq!(
-        tokio::time::timeout(PATIENCE, control.wait())
-            .await
-            .expect("wait")
-            .expect("status"),
+        tokio::time::timeout(PATIENCE, control.wait()).await.expect("wait").expect("status"),
         ExitStatus::Code(5)
     );
-    assert_eq!(
-        control
-            .stop(Duration::from_millis(100))
-            .await
-            .expect("stop"),
-        ExitStatus::Code(5)
-    );
+    assert_eq!(control.stop(Duration::from_millis(100)).await.expect("stop"), ExitStatus::Code(5));
 }

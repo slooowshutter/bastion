@@ -180,3 +180,46 @@ private func surface(cols: Int, rows: Int) -> SwiftTermSurface {
     // The bottom right corner has no text: the background of the terminal is the black of the window.
     #expect(close(Snapshotter.color(in: png, at: NSPoint(x: view.frame.width - 4, y: view.frame.height - 4)), Theme.Color.bg))
 }
+
+@MainActor @Test func a03_fitTakesTheSizeOfTheFrameBackAfterAReset() {
+    _ = NSApplication.shared
+    let view = SwiftTermSurface(frame: NSRect(x: 0, y: 0, width: 800, height: 480))
+    _ = host(view, size: NSSize(width: 800, height: 480))
+    let own = (view.cols, view.rows)
+    #expect(own.0 > 10 && own.1 > 5)
+
+    var reported: [(Int, Int)] = []
+    view.onResize = { cols, rows in reported.append((cols, rows)) }
+
+    // A snapshot arrives for a host terminal of another size.
+    view.reset(cols: own.0 + 37, rows: own.1 + 11)
+    #expect(view.cols == own.0 + 37 && view.rows == own.1 + 11, "reset gives the size of the host, whatever the frame is")
+    view.feed(Data("from the snapshot".utf8))
+
+    view.fit()
+    #expect(view.cols == own.0 && view.rows == own.1, "fit takes the size back that the frame can show")
+    #expect(reported.last?.0 == own.0 && reported.last?.1 == own.1, "and tells the owner, who tells the host")
+    #expect(trimmed(view.screenLines()).first == "from the snapshot", "the text stays")
+
+    let count = reported.count
+    view.fit()
+    #expect(reported.count == count, "a fit that changes nothing reports nothing")
+}
+
+@MainActor @Test func a03_theScrollbackHoldsASnapshotOfTheLargestSize() {
+    // A snapshot holds up to 5,000 lines above the screen (CONTRACTS.md
+    // section 5). The default of the terminal library is far less.
+    #expect(Limits.clientScrollbackLines >= 5_000)
+    let view = surface(cols: 40, rows: 10)
+    var text = ""
+    for line in 1...6_000 { text += "line \(line)\r\n" }
+    view.feed(Data(text.utf8))
+    #expect(view.scrollbackLineCount >= 5_900, "only \(view.scrollbackLineCount) lines are kept above the screen")
+    #expect(view.scrollbackLineCount <= Limits.clientScrollbackLines)
+
+    // The limit holds after a reset too.
+    view.reset(cols: 40, rows: 10)
+    #expect(view.scrollbackLineCount == 0)
+    view.feed(Data(text.utf8))
+    #expect(view.scrollbackLineCount >= 5_900, "the scrollback limit was lost in reset")
+}

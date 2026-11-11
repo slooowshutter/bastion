@@ -4,13 +4,9 @@
 mod common;
 
 use common::{golden, manifest};
-use pitwall_protocol::frame::{
-    FLAG_INPUT, FLAG_SNAPSHOT, FrameError, MAX_MESSAGE_FRAME, TerminalHeader,
-};
+use pitwall_protocol::frame::{FLAG_INPUT, FLAG_SNAPSHOT, FrameError, MAX_MESSAGE_FRAME, TerminalHeader};
 use pitwall_protocol::ids::{StreamName, is_valid_id, new_id};
-use pitwall_protocol::message::{
-    ClientFrame, DecodeError, HostFrame, decode_client, decode_host, encode_client, encode_host,
-};
+use pitwall_protocol::message::{ClientFrame, DecodeError, HostFrame, decode_client, decode_host, encode_client, encode_host};
 use pitwall_protocol::pb;
 use pitwall_protocol::position::{Advance, SeqCursor, TermCursor};
 
@@ -25,16 +21,12 @@ fn e02_every_golden_message_survives_a_round_trip() {
         let bytes = golden(file);
         let again = if entry["direction"] == "client" {
             match decode_client(&bytes).unwrap_or_else(|e| panic!("{file}: {e}")) {
-                ClientFrame::Message(message) => {
-                    encode_client(&message).unwrap_or_else(|e| panic!("{file}: {e}"))
-                }
+                ClientFrame::Message(message) => encode_client(&message).unwrap_or_else(|e| panic!("{file}: {e}")),
                 other => panic!("{file}: not a message: {other:?}"),
             }
         } else {
             match decode_host(&bytes).unwrap_or_else(|e| panic!("{file}: {e}")) {
-                HostFrame::Message(message) => {
-                    encode_host(&message).unwrap_or_else(|e| panic!("{file}: {e}"))
-                }
+                HostFrame::Message(message) => encode_host(&message).unwrap_or_else(|e| panic!("{file}: {e}")),
                 other => panic!("{file}: not a message: {other:?}"),
             }
         };
@@ -67,10 +59,7 @@ fn e02_every_golden_message_survives_a_round_trip() {
         "stream_error",
         "goodbye",
     ] {
-        assert!(
-            bodies.contains(&format!("host:{body}")),
-            "no golden frame for host:{body}"
-        );
+        assert!(bodies.contains(&format!("host:{body}")), "no golden frame for host:{body}");
     }
 }
 
@@ -84,13 +73,7 @@ fn e02_decoded_values_are_the_golden_values() {
             assert_eq!(hello.device_id, "0b9f1c5e-6a1d-4c58-9d0e-2f6f3a7b8c91");
             assert_eq!(hello.resume.len(), 2);
             assert_eq!(hello.resume[0].position, None);
-            assert_eq!(
-                hello.resume[1].position,
-                Some(pb::Position {
-                    epoch: 3,
-                    at: 123_456_789
-                })
-            );
+            assert_eq!(hello.resume[1].position, Some(pb::Position { epoch: 3, at: 123_456_789 }));
         }
         other => panic!("not hello: {other:?}"),
     }
@@ -163,10 +146,7 @@ fn e02_terminal_frames_have_a_direction() {
         matches!(decode_client(&snapshot), Err(DecodeError::WrongDirection)),
         "a snapshot part at a host"
     );
-    assert!(
-        matches!(decode_host(&input), Err(DecodeError::WrongDirection)),
-        "input at a client"
-    );
+    assert!(matches!(decode_host(&input), Err(DecodeError::WrongDirection)), "input at a client");
 }
 
 #[test]
@@ -181,10 +161,7 @@ fn e02_an_unknown_field_is_skipped_and_an_unknown_enum_number_is_kept() {
         HostFrame::Message(pb::HostMessage {
             body: Some(pb::host_message::Body::Reject(reject)),
         }) => {
-            assert_eq!(
-                reject.code, 77,
-                "the unknown enum number is kept as a number"
-            );
+            assert_eq!(reject.code, 77, "the unknown enum number is kept as a number");
             assert_eq!(reject.message, "x");
         }
         other => panic!("not reject: {other:?}"),
@@ -193,19 +170,13 @@ fn e02_an_unknown_field_is_skipped_and_an_unknown_enum_number_is_kept() {
 
 #[test]
 fn e02_bad_messages() {
-    assert!(
-        matches!(decode_host(&[0x01]), Err(DecodeError::NoBody)),
-        "an envelope with no body"
-    );
+    assert!(matches!(decode_host(&[0x01]), Err(DecodeError::NoBody)), "an envelope with no body");
     assert!(matches!(decode_client(&[0x01]), Err(DecodeError::NoBody)));
     assert!(
         matches!(decode_host(&[0x01, 0xff, 0xff]), Err(DecodeError::Proto(_))),
         "bytes that are not protobuf"
     );
-    assert!(matches!(
-        decode_host(&[]),
-        Err(DecodeError::Frame(FrameError::Empty))
-    ));
+    assert!(matches!(decode_host(&[]), Err(DecodeError::Frame(FrameError::Empty))));
     assert!(matches!(
         decode_client(&[0x09]),
         Err(DecodeError::Frame(FrameError::UnknownKind(9)))
@@ -221,10 +192,7 @@ fn e02_a_message_over_the_limit_is_refused() {
             host_build: String::new(),
         })),
     };
-    assert!(matches!(
-        encode_host(&big),
-        Err(FrameError::TooLarge { .. })
-    ));
+    assert!(matches!(encode_host(&big), Err(FrameError::TooLarge { .. })));
 }
 
 #[test]
@@ -256,15 +224,9 @@ fn e02_ids() {
 fn e02_stream_names() {
     let id = "3f8a2b1c-4d5e-4f60-8a7b-9c0d1e2f3a4b";
     assert_eq!(StreamName::parse("host"), Some(StreamName::Host));
-    assert_eq!(
-        StreamName::parse(&format!("term:{id}")),
-        Some(StreamName::Terminal(id.to_string()))
-    );
+    assert_eq!(StreamName::parse(&format!("term:{id}")), Some(StreamName::Terminal(id.to_string())));
     assert_eq!(StreamName::Host.to_string(), "host");
-    assert_eq!(
-        StreamName::Terminal(id.to_string()).to_string(),
-        format!("term:{id}")
-    );
+    assert_eq!(StreamName::Terminal(id.to_string()).to_string(), format!("term:{id}"));
     for bad in [
         "",
         "Host",
@@ -288,50 +250,22 @@ fn e02_cursor_rules() {
         epoch,
         offset,
     };
-    let mut cursor = TermCursor {
-        epoch: 2,
-        offset: 100,
-    };
+    let mut cursor = TermCursor { epoch: 2, offset: 100 };
 
     assert_eq!(cursor.accept(&header(2, 100), 10), Advance::Applied);
-    assert_eq!(
-        cursor,
-        TermCursor {
-            epoch: 2,
-            offset: 110
-        }
-    );
+    assert_eq!(cursor, TermCursor { epoch: 2, offset: 110 });
 
-    assert_eq!(
-        cursor.accept(&header(2, 100), 10),
-        Advance::Duplicate,
-        "the same frame again"
-    );
+    assert_eq!(cursor.accept(&header(2, 100), 10), Advance::Duplicate, "the same frame again");
     assert_eq!(
         cursor.accept(&header(2, 50), 60),
         Advance::Duplicate,
         "a frame that ends exactly at the cursor"
     );
-    assert_eq!(
-        cursor.accept(&header(2, 105), 10),
-        Advance::Gap,
-        "a frame that overlaps the cursor"
-    );
-    assert_eq!(
-        cursor.accept(&header(2, 111), 10),
-        Advance::Gap,
-        "a frame after a hole"
-    );
+    assert_eq!(cursor.accept(&header(2, 105), 10), Advance::Gap, "a frame that overlaps the cursor");
+    assert_eq!(cursor.accept(&header(2, 111), 10), Advance::Gap, "a frame after a hole");
     assert_eq!(cursor.accept(&header(1, 110), 10), Advance::WrongEpoch);
     assert_eq!(cursor.accept(&header(3, 110), 10), Advance::WrongEpoch);
-    assert_eq!(
-        cursor,
-        TermCursor {
-            epoch: 2,
-            offset: 110
-        },
-        "only Applied moves the cursor"
-    );
+    assert_eq!(cursor, TermCursor { epoch: 2, offset: 110 }, "only Applied moves the cursor");
 
     assert_eq!(cursor.accept(&header(2, 110), 65_520), Advance::Applied);
     assert_eq!(cursor.offset, 110 + 65_520);

@@ -78,7 +78,8 @@ pub struct SnapshotAt {
 /// the mouse, bracketed paste, application cursor keys, focus reports and
 /// the keypad mode, empty the keyboard protocol stack, drop the scroll
 /// region, reset the colors, show the cursor.
-const RESTART_RESET: &[u8] = b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b[?1004l\x1b>\x1b[<99u\x1b[r\x1b[0m\x1b[?25h";
+const RESTART_RESET: &[u8] =
+    b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b[?1004l\x1b>\x1b[<99u\x1b[r\x1b[0m\x1b[?25h";
 
 enum Command {
     Input {
@@ -111,6 +112,7 @@ struct Inner {
     commands: mpsc::UnboundedSender<Command>,
     status: watch::Receiver<Status>,
     end: watch::Receiver<u64>,
+    closed: watch::Receiver<bool>,
     reader: LogReader,
 }
 
@@ -149,19 +151,13 @@ impl TerminalSession {
             }
             replay(&log.reader(), &mut screen);
             let mut bytes = RESTART_RESET.to_vec();
-            bytes.extend_from_slice(
-                format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell")).as_bytes(),
-            );
+            bytes.extend_from_slice(format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell")).as_bytes());
             screen.process(&bytes);
             log.append(&bytes, unix_seconds()).map_err(log_error)?;
         }
 
-        let pty = Pty::spawn(&spec).map_err(|e| {
-            EngineError::new(
-                ErrorCode::SpawnFailed,
-                format!("{} did not start: {e}", spec.argv.join(" ")),
-            )
-        })?;
+        let pty = Pty::spawn(&spec)
+            .map_err(|e| EngineError::new(ErrorCode::SpawnFailed, format!("{} did not start: {e}", spec.argv.join(" "))))?;
         let (reader, writer, mut control) = pty.split();
 
         let status = Status {
@@ -174,6 +170,7 @@ impl TerminalSession {
         };
         let (status_tx, status_rx) = watch::channel(status);
         let (end_tx, end_rx) = watch::channel(log.end());
+        let (closed_tx, closed_rx) = watch::channel(false);
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (writer_tx, writer_rx) = mpsc::unbounded_channel();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
@@ -204,6 +201,7 @@ impl TerminalSession {
             options,
             status: status_tx,
             end: end_tx,
+            closed: closed_tx,
             writer: writer_tx,
             stop: Some(stop_tx),
             stop_waiters: Vec::new(),
@@ -217,6 +215,7 @@ impl TerminalSession {
                 commands: command_tx,
                 status: status_rx,
                 end: end_rx,
+                closed: closed_rx,
                 reader: log_reader,
             }),
         })
@@ -248,8 +247,7 @@ impl TerminalSession {
     /// `MAX_TERMINAL_SIZE`, `TERMINAL_EXITED` when the process ended.
     pub async fn resize(&self, cols: u16, rows: u16) -> Result<(), EngineError> {
         let (reply, answer) = oneshot::channel();
-        self.ask(Command::Resize { cols, rows, reply }, answer)
-            .await?
+        self.ask(Command::Resize { cols, rows, reply }, answer).await?
     }
 
     /// A reader of the log.
@@ -261,6 +259,12 @@ impl TerminalSession {
     /// waits on it and then reads the log (stream rule 2).
     pub fn end(&self) -> watch::Receiver<u64> {
         self.inner.end.clone()
+    }
+
+    /// Turns true after `stop`: the log is closed and no byte will follow.
+    /// A sender that sent everything up to the end then ends its stream.
+    pub fn closed(&self) -> watch::Receiver<bool> {
+        self.inner.closed.clone()
     }
 
     /// A snapshot of the screen, with the log offset where a viewer goes on.
@@ -280,16 +284,10 @@ impl TerminalSession {
     /// process ended. A second call returns the same status.
     pub async fn stop(&self) -> ExitStatus {
         let (reply, answer) = oneshot::channel();
-        self.ask(Command::Stop { reply }, answer)
-            .await
-            .unwrap_or(ExitStatus::Unknown)
+        self.ask(Command::Stop { reply }, answer).await.unwrap_or(ExitStatus::Unknown)
     }
 
-    async fn ask<T>(
-        &self,
-        command: Command,
-        answer: oneshot::Receiver<T>,
-    ) -> Result<T, EngineError> {
+    async fn ask<T>(&self, command: Command, answer: oneshot::Receiver<T>) -> Result<T, EngineError> {
         let gone = || EngineError::new(ErrorCode::Internal, "the terminal session is gone");
         self.inner.commands.send(command).map_err(|_| gone())?;
         answer.await.map_err(|_| gone())
@@ -308,6 +306,7 @@ struct Core {
     options: SessionOptions,
     status: watch::Sender<Status>,
     end: watch::Sender<u64>,
+    closed: watch::Sender<bool>,
     writer: mpsc::UnboundedSender<ToWriter>,
     stop: Option<oneshot::Sender<()>>,
     stop_waiters: Vec<oneshot::Sender<ExitStatus>>,
@@ -317,12 +316,7 @@ struct Core {
 }
 
 impl Core {
-    async fn run(
-        mut self,
-        mut reader: PtyReader,
-        mut commands: mpsc::UnboundedReceiver<Command>,
-        mut exit: oneshot::Receiver<ExitStatus>,
-    ) {
+    async fn run(mut self, mut reader: PtyReader, mut commands: mpsc::UnboundedReceiver<Command>, mut exit: oneshot::Receiver<ExitStatus>) {
         let mut buf = vec![0u8; 64 * 1024];
         let mut reading = true;
         let mut exited = false;
@@ -337,15 +331,10 @@ impl Core {
             {
                 self.close().await;
             }
-            let flush_at =
-                (!self.pending.is_empty()).then(|| self.last_flush + self.options.output_window);
-            let hold_at = self
-                .screen
-                .holds()
-                .then(|| self.last_output + self.options.sequence_hold);
+            let flush_at = (!self.pending.is_empty()).then(|| self.last_flush + self.options.output_window);
+            let hold_at = self.screen.holds().then(|| self.last_output + self.options.sequence_hold);
             // The give-up time counts only while a stop waits for the end of the output.
-            let close_at = give_up
-                .filter(|_| self.stopped.is_none() && !self.stop_waiters.is_empty() && reading);
+            let close_at = give_up.filter(|_| self.stopped.is_none() && !self.stop_waiters.is_empty() && reading);
             let timer = [flush_at, hold_at, close_at].into_iter().flatten().min();
             tokio::select! {
                 read = reader.read(&mut buf), if reading => match read {
@@ -445,18 +434,9 @@ impl Core {
 
     fn command(&mut self, command: Command) {
         let exited = self.status.borrow().state == State::Exited;
-        let ended = || {
-            EngineError::new(
-                ErrorCode::TerminalExited,
-                "the process of this terminal ended",
-            )
-        };
+        let ended = || EngineError::new(ErrorCode::TerminalExited, "the process of this terminal ended");
         match command {
-            Command::Input {
-                epoch,
-                bytes,
-                reply,
-            } => {
+            Command::Input { epoch, bytes, reply } => {
                 let current = self.status.borrow().epoch;
                 let result = if epoch != current {
                     Err(EngineError::new(
@@ -466,18 +446,14 @@ impl Core {
                 } else if exited {
                     Err(ended())
                 } else {
-                    self.writer
-                        .send(ToWriter::Bytes(bytes))
-                        .map_err(|_| ended())
+                    self.writer.send(ToWriter::Bytes(bytes)).map_err(|_| ended())
                 };
                 let _ = reply.send(result);
             }
             Command::Resize { cols, rows, reply } => {
                 let range = limits::MIN_TERMINAL_SIZE..=limits::MAX_TERMINAL_SIZE;
                 let result = if !range.contains(&cols) || !range.contains(&rows) {
-                    Err(EngineError::invalid(format!(
-                        "a terminal of {cols} by {rows} is outside {range:?}"
-                    )))
+                    Err(EngineError::invalid(format!("a terminal of {cols} by {rows} is outside {range:?}")))
                 } else if exited {
                     Err(ended())
                 } else {
@@ -487,9 +463,7 @@ impl Core {
                         (s.cols, s.rows) = (cols, rows);
                         changed
                     });
-                    self.writer
-                        .send(ToWriter::Resize(cols, rows))
-                        .map_err(|_| ended())
+                    self.writer.send(ToWriter::Resize(cols, rows)).map_err(|_| ended())
                 };
                 let _ = reply.send(result);
             }
@@ -542,16 +516,12 @@ impl Core {
                 }
             }
         }
-        let status = self
-            .status
-            .borrow()
-            .exit
-            .clone()
-            .unwrap_or(ExitStatus::Unknown);
+        let status = self.status.borrow().exit.clone().unwrap_or(ExitStatus::Unknown);
         for waiter in self.stop_waiters.drain(..) {
             let _ = waiter.send(status.clone());
         }
         self.stopped = Some(status);
+        self.closed.send_replace(true);
     }
 }
 
@@ -593,11 +563,7 @@ async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<To
             ToWriter::Bytes(bytes) => writer.write_all(&bytes).await,
             ToWriter::Resize(cols, rows) => writer.resize(cols, rows),
             ToWriter::Redraw(cols, rows) => {
-                let other = if rows > limits::MIN_TERMINAL_SIZE {
-                    rows - 1
-                } else {
-                    rows + 1
-                };
+                let other = if rows > limits::MIN_TERMINAL_SIZE { rows - 1 } else { rows + 1 };
                 let first = writer.resize(cols, other);
                 tokio::time::sleep(limits::REDRAW_PAUSE).await;
                 first.and(writer.resize(cols, rows))
@@ -618,8 +584,5 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }

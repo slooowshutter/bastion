@@ -3,9 +3,7 @@
 
 use std::time::Duration;
 
-pub use pitwall_protocol::frame::{
-    HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD,
-};
+pub use pitwall_protocol::frame::{HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD};
 
 /// A viewer that is at most this far behind gets the exact bytes (32 MiB).
 /// Farther behind, it gets a snapshot.
@@ -24,8 +22,9 @@ pub const INPUT_MAX_AGE: Duration = Duration::from_secs(2);
 /// A client sends a ping this often.
 pub const PING_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Two missed pings: a side that got no frame for this long closes.
-pub const PING_TIMEOUT: Duration = Duration::from_secs(20);
+/// Two missed pings, plus half an interval for the third one to arrive: a
+/// host that got no frame for this long closes.
+pub const PING_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// `hello` must arrive this soon after the connection opens.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,6 +57,10 @@ pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
 
 /// An unfinished escape sequence is held back up to this many bytes.
 pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
+
+/// The title of a terminal is at most this long. A longer one is cut at a
+/// character border.
+pub const TITLE_MAX_BYTES: usize = 256;
 
 /// The pause between the two size changes that make a program draw again.
 pub const REDRAW_PAUSE: Duration = Duration::from_millis(30);

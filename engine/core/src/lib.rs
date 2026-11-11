@@ -19,15 +19,7 @@ pub const BUILD: &str = match option_env!("PITWALL_BUILD") {
 };
 
 /// "macos" or "linux", for `welcome.os`.
-pub const OS: &str = if cfg!(target_os = "macos") {
-    "macos"
-} else {
-    "linux"
-};
+pub const OS: &str = if cfg!(target_os = "macos") { "macos" } else { "linux" };
 
 /// "arm64" or "x86_64", for `welcome.arch`.
-pub const ARCH: &str = if cfg!(target_arch = "aarch64") {
-    "arm64"
-} else {
-    "x86_64"
-};
+pub const ARCH: &str = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };

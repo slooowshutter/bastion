@@ -284,3 +284,15 @@ import Testing
     #expect(Limits.maxTerminalPayload == 65_520)
     #expect(Limits.maxMessageFrame == 1_048_576)
 }
+
+@Test func a01_aRecordOfExactlyTheLimitRoundTrips() throws {
+    let frame = Data(repeating: 1, count: Limits.maxMessageFrame)
+    let record = try RecordCodec.encode(frame)
+    #expect(record.count == 4 + Limits.maxMessageFrame)
+    var decoder = RecordDecoder()
+    decoder.append(record.dropLast())
+    #expect(try decoder.next() == nil, "one byte is missing")
+    decoder.append(record.suffix(1))
+    #expect(try decoder.next() == frame)
+    #expect(try decoder.next() == nil)
+}

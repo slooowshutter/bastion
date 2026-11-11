@@ -2,7 +2,7 @@
 //! the handshake, the pings, the subscriptions and the commands.
 //! CONTRACTS.md section 4.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
-use crate::devices::{DeviceCheck, DeviceStore};
+use crate::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
 
 /// What every connection of one engine shares.
 #[derive(Clone)]
@@ -33,6 +33,25 @@ pub struct Host {
     pub registry: Registry,
     /// Turns true when the engine stops. Each connection then says goodbye.
     pub stopping: watch::Receiver<bool>,
+}
+
+/// The carrier of a connection. Some rules differ.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    /// The local socket.
+    Local,
+    /// The WebSocket on the tailnet. The device `cli` is refused here.
+    Tailnet,
+}
+
+/// The subscriptions of one connection.
+#[derive(Default)]
+struct Subscriptions {
+    live: HashMap<u16, Subscription>,
+    /// Every handle that this connection ever used. A handle is used one
+    /// time, so that late frames of an old subscription cannot be taken for
+    /// frames of a new one (CONTRACTS.md section 6.2).
+    used: HashSet<u16>,
 }
 
 /// Frames that wait for the carrier. A sender that waits here slows only its
@@ -48,13 +67,13 @@ struct Subscription {
 /// Serves one connection until it ends: waits for `hello`, answers `welcome`
 /// or `reject`, then handles pings, subscribes, commands and input frames.
 /// `peer` names the other side in the log.
-pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, host: Host) {
+pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, via: Via, host: Host) {
     let (outbox, queue) = mpsc::channel::<Bytes>(64);
     let writer = tokio::spawn(write_loop(tx, queue));
-    let mut subscriptions: HashMap<u16, Subscription> = HashMap::new();
+    let mut subscriptions = Subscriptions::default();
 
-    let end = run(&mut rx, &outbox, &peer, host, &mut subscriptions).await;
-    for (_, subscription) in subscriptions.drain() {
+    let end = run(&mut rx, &outbox, &peer, via, host, &mut subscriptions).await;
+    for (_, subscription) in subscriptions.live.drain() {
         subscription.task.abort();
     }
     match end {
@@ -90,8 +109,9 @@ async fn run<R: CarrierRx>(
     rx: &mut R,
     outbox: &Outbox,
     peer: &str,
+    via: Via,
     mut host: Host,
-    subscriptions: &mut HashMap<u16, Subscription>,
+    subscriptions: &mut Subscriptions,
 ) -> Result<&'static str, EngineError> {
     // The handshake (CONTRACTS.md sections 4.1 and 4.2).
     let first = match tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, rx.recv()).await {
@@ -126,35 +146,23 @@ async fn run<R: CarrierRx>(
         .await;
         return Ok("rejected: update required");
     }
-    match host.devices.check(&hello.device_id, &hello.token) {
+    let check = if via == Via::Tailnet && hello.device_id == CLI_DEVICE_ID {
+        DeviceCheck::Unknown
+    } else {
+        host.devices.check(&hello.device_id, &hello.token)
+    };
+    match check {
         DeviceCheck::Ok => {}
         DeviceCheck::Unknown => {
-            let _ = send(
-                outbox,
-                reject(
-                    pb::RejectCode::UnknownDevice,
-                    "unknown device or wrong token",
-                    "",
-                ),
-            )
-            .await;
+            let _ = send(outbox, reject(pb::RejectCode::UnknownDevice, "unknown device or wrong token", "")).await;
             return Ok("rejected: unknown device");
         }
         DeviceCheck::Revoked => {
-            let _ = send(
-                outbox,
-                reject(pb::RejectCode::Revoked, "this device was revoked", ""),
-            )
-            .await;
+            let _ = send(outbox, reject(pb::RejectCode::Revoked, "this device was revoked", "")).await;
             return Ok("rejected: revoked");
         }
     }
-    tracing::info!(
-        peer,
-        device = hello.device_id,
-        session = hello.session_id,
-        "connection ready"
-    );
+    tracing::info!(peer, device = hello.device_id, session = hello.session_id, "connection ready");
     send(outbox, FromHost::Welcome(welcome(&host))).await?;
     for subscribe in hello.resume {
         subscribe_to(subscribe, &host, outbox, subscriptions).await?;
@@ -177,10 +185,7 @@ async fn run<R: CarrierRx>(
         };
         match decode_client(&frame).map_err(bad_frame)? {
             ClientFrame::Input { header, payload } => {
-                let Some(session) = subscriptions
-                    .get(&header.stream)
-                    .and_then(|s| s.session.clone())
-                else {
+                let Some(session) = subscriptions.live.get(&header.stream).and_then(|s| s.session.clone()) else {
                     tracing::debug!(
                         peer,
                         handle = header.stream,
@@ -208,14 +213,9 @@ async fn run<R: CarrierRx>(
                     )
                     .await?
                 }
-                Some(FromClient::Subscribe(subscribe)) => {
-                    subscribe_to(subscribe, &host, outbox, subscriptions).await?
-                }
+                Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, &host, outbox, subscriptions).await?,
                 Some(FromClient::Unsubscribe(unsubscribe)) => {
-                    if let Some(subscription) = u16::try_from(unsubscribe.handle)
-                        .ok()
-                        .and_then(|h| subscriptions.remove(&h))
-                    {
+                    if let Some(subscription) = u16::try_from(unsubscribe.handle).ok().and_then(|h| subscriptions.live.remove(&h)) {
                         subscription.task.abort();
                     }
                 }
@@ -239,7 +239,7 @@ async fn subscribe_to(
     subscribe: pb::Subscribe,
     host: &Host,
     outbox: &Outbox,
-    subscriptions: &mut HashMap<u16, Subscription>,
+    subscriptions: &mut Subscriptions,
 ) -> Result<(), EngineError> {
     let refuse = |error: EngineError| {
         FromHost::StreamError(pb::StreamError {
@@ -251,30 +251,20 @@ async fn subscribe_to(
     let handle = match u16::try_from(subscribe.handle) {
         Ok(handle) if handle != 0 => handle,
         _ => {
-            return send(
-                outbox,
-                refuse(EngineError::invalid("a handle is 1 to 65535")),
-            )
-            .await;
+            return send(outbox, refuse(EngineError::invalid("a handle is 1 to 65535"))).await;
         }
     };
-    if subscriptions
-        .get(&handle)
-        .is_some_and(|s| !s.task.is_finished())
-    {
+    if !subscriptions.used.insert(handle) {
         return send(
             outbox,
-            refuse(EngineError::invalid("this handle is in use")),
+            refuse(EngineError::invalid("this handle was used before in this connection")),
         )
         .await;
     }
     let Some(stream) = StreamName::parse(&subscribe.stream) else {
         return send(
             outbox,
-            refuse(EngineError::invalid(format!(
-                "not a stream name: {}",
-                subscribe.stream
-            ))),
+            refuse(EngineError::invalid(format!("not a stream name: {}", subscribe.stream))),
         )
         .await;
     };
@@ -285,31 +275,28 @@ async fn subscribe_to(
         },
         StreamName::Terminal(id) => {
             let Some(session) = host.registry.session(&id) else {
-                return send(
-                    outbox,
-                    refuse(EngineError::not_found(format!("no terminal {id}"))),
-                )
-                .await;
+                return send(outbox, refuse(EngineError::not_found(format!("no terminal {id}")))).await;
             };
             let (served, outbox) = (session.clone(), outbox.clone());
             let task = tokio::spawn(async move {
                 let frames = outbox.clone();
-                let result =
-                    resume::serve(served, handle, subscribe.position, move |frame: Vec<u8>| {
-                        let frames = frames.clone();
-                        async move { frames.send(Bytes::from(frame)).await.map_err(|_| closed()) }
-                    })
-                    .await;
-                if let Err(error) = result
-                    && error != closed()
-                {
-                    let ended = pb::StreamError {
-                        handle: u32::from(handle),
-                        error: Some(error.to_pb()),
-                        ended: true,
-                    };
-                    let _ = send(&outbox, FromHost::StreamError(ended)).await;
-                }
+                let result = resume::serve(served, handle, subscribe.position, move |frame: Vec<u8>| {
+                    let frames = frames.clone();
+                    async move { frames.send(Bytes::from(frame)).await.map_err(|_| closed()) }
+                })
+                .await;
+                // `Ok`: the terminal was closed, and every byte of its log was sent.
+                let error = match result {
+                    Ok(()) => EngineError::not_found("the terminal is closed"),
+                    Err(error) if error == closed() => return,
+                    Err(error) => error,
+                };
+                let ended = pb::StreamError {
+                    handle: u32::from(handle),
+                    error: Some(error.to_pb()),
+                    ended: true,
+                };
+                let _ = send(&outbox, FromHost::StreamError(ended)).await;
             });
             Subscription {
                 task,
@@ -317,7 +304,7 @@ async fn subscribe_to(
             }
         }
     };
-    subscriptions.insert(handle, subscription);
+    subscriptions.live.insert(handle, subscription);
     Ok(())
 }
 
@@ -388,8 +375,7 @@ fn welcome(host: &Host) -> pb::Welcome {
 }
 
 async fn send(outbox: &Outbox, body: FromHost) -> Result<(), EngineError> {
-    let frame = encode_host(&pb::HostMessage { body: Some(body) })
-        .map_err(|e| EngineError::internal("encoding a message", e))?;
+    let frame = encode_host(&pb::HostMessage { body: Some(body) }).map_err(|e| EngineError::internal("encoding a message", e))?;
     outbox.send(Bytes::from(frame)).await.map_err(|_| closed())
 }
 

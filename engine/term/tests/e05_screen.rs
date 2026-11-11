@@ -4,11 +4,8 @@ use pitwall_core::limits::SEQUENCE_HOLD_BYTES;
 use pitwall_term::screen::Screen;
 
 fn recording(name: &str) -> (Vec<u8>, u16, u16) {
-    let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/recordings");
-    let meta: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(dir.join(format!("{name}.json"))).expect("meta"))
-            .expect("JSON");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/recordings");
+    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join(format!("{name}.json"))).expect("meta")).expect("JSON");
     let bytes = std::fs::read(dir.join(format!("{name}.bin"))).expect("recording");
     (
         bytes,
@@ -145,13 +142,26 @@ fn e05_every_query_of_the_contract_is_blanked_and_answered() {
     check(b"", b"\x1b[=c", b"");
     check(b"", b"\x1b[>q", b"\x1bP>|Pitwall\x1b\\");
     check(b"", b"\x1b[>0q", b"\x1bP>|Pitwall\x1b\\");
-    check(b"", b"\x1b[?2026$p", b"\x1b[?2026;0$y");
+    check(b"", b"\x1b[?2026$p", b"\x1b[?2026;2$y");
+    check(b"\x1b[?2026h", b"\x1b[?2026$p", b"\x1b[?2026;1$y");
+    check(b"", b"\x1b[?25$p", b"\x1b[?25;1$y");
+    check(b"\x1b[?25l", b"\x1b[?25$p", b"\x1b[?25;2$y");
+    check(b"", b"\x1b[?7$p", b"\x1b[?7;1$y");
+    check(b"", b"\x1b[?9999$p", b"\x1b[?9999;0$y");
+    check(b"\x1b[?9999h", b"\x1b[?9999$p", b"\x1b[?9999;0$y");
+    check(b"", b"\x1b[4$p", b"");
+    check(b"", b"\x1b[15t", b"");
+    check(b"", b"\x1b[19t", b"");
+    check(b"", b"\x1b[21t", b"");
+    check(b"", b"\x1b[?996n", b"");
+    check(b"", b"\x1b[?15n", b"");
+    check(b"", b"\x1bZ", b"");
+    check(b"", b"\x1b[1;1;1;5;5*y", b"");
+    check(b"", b"\x1b]7501;?\x1b\\", b"");
+    check(b"", b"\x1b]52;c;?\x07", b"");
+    check(b"", b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\", b"");
     check(b"\x1b[?2004h", b"\x1b[?2004$p", b"\x1b[?2004;1$y");
-    check(
-        b"\x1b[?2004h\x1b[?2004l",
-        b"\x1b[?2004$p",
-        b"\x1b[?2004;2$y",
-    );
+    check(b"\x1b[?2004h\x1b[?2004l", b"\x1b[?2004$p", b"\x1b[?2004;2$y");
     check(b"", b"\x1b[?u", b"");
     check(b"", b"\x1b[18t", b"\x1b[8;24;80t");
     check(b"", b"\x1b[14t", b"");
@@ -191,36 +201,23 @@ fn e05_other_sequences_pass_with_no_change() {
         "caf\u{e9} \u{4e2d}\u{6587} \u{1f680}".as_bytes(),
         b"\x1b]10;#ffffff\x07",
         b"\x1b[4n\x1b[2c\x1b[22t",
+        b"\x1b_Gf=24,s=1,v=1;AAAA\x1b\\",
+        b"\x1b]52;c;aGVsbG8=\x07",
     ] {
         let out = screen.process(plain);
-        assert_eq!(
-            String::from_utf8_lossy(&out.log),
-            String::from_utf8_lossy(plain)
-        );
-        assert!(
-            out.replies.is_empty(),
-            "{:?} is not a query",
-            String::from_utf8_lossy(plain)
-        );
+        assert_eq!(String::from_utf8_lossy(&out.log), String::from_utf8_lossy(plain));
+        assert!(out.replies.is_empty(), "{:?} is not a query", String::from_utf8_lossy(plain));
     }
     assert_eq!(screen.title(), "a title");
 }
 
 #[test]
 fn e05_a_query_that_is_cut_by_a_read_is_still_blanked() {
-    for query in [
-        &b"\x1b[6n"[..],
-        b"\x1b]11;?\x1b\\",
-        b"\x1bP+q544e\x1b\\",
-        b"\x1b[?2026$p",
-    ] {
+    for query in [&b"\x1b[6n"[..], b"\x1b]11;?\x1b\\", b"\x1bP+q544e\x1b\\", b"\x1b[?2026$p"] {
         for cut in 1..query.len() {
             let mut screen = Screen::new(80, 24);
             let first = screen.process(&query[..cut]);
-            assert!(
-                first.log.is_empty(),
-                "the head of an unfinished sequence is held back"
-            );
+            assert!(first.log.is_empty(), "the head of an unfinished sequence is held back");
             assert!(first.replies.is_empty());
             assert!(screen.holds());
             let second = screen.process(&query[cut..]);
@@ -250,20 +247,13 @@ fn e05_a_query_whose_head_was_released_passes_whole_and_is_not_answered() {
     // 50 ms passed with no more output: the session lets the held bytes go.
     assert_eq!(screen.release_held(), b"\x1b[6");
     assert!(!screen.holds());
-    assert_eq!(
-        screen.snapshot().behind,
-        3,
-        "a viewer of a snapshot must get the head again"
-    );
+    assert_eq!(screen.snapshot().behind, 3, "a viewer of a snapshot must get the head again");
     let out = screen.process(b"n");
     assert_eq!(
         out.log, b"n",
         "the rest is not blanked: a half blanked sequence would break the viewer"
     );
-    assert!(
-        out.replies.is_empty(),
-        "the viewer answers this one, so the host stays silent"
-    );
+    assert!(out.replies.is_empty(), "the viewer answers this one, so the host stays silent");
     assert_eq!(screen.snapshot().behind, 0);
 }
 
@@ -353,12 +343,6 @@ fn e05_snapshot_holds_at_most_the_scrollback_of_the_contract() {
     viewer.process(&snapshot.bytes);
     assert_eq!(viewer.fingerprint(), host.fingerprint());
     let text = String::from_utf8_lossy(&snapshot.bytes).to_string();
-    assert!(
-        !text.contains("\r\n900\r\n"),
-        "line 900 is more than 5,000 lines above the screen"
-    );
-    assert!(
-        text.contains("\r\n1100\r\n"),
-        "line 1100 is inside the last 5,000 lines"
-    );
+    assert!(!text.contains("\r\n900\r\n"), "line 900 is more than 5,000 lines above the screen");
+    assert!(text.contains("\r\n1100\r\n"), "line 1100 is inside the last 5,000 lines");
 }

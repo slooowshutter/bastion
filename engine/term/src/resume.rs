@@ -34,10 +34,7 @@ pub enum ResumePlan {
 
 /// Decides the answer for a viewer at `position`, by the table of
 /// CONTRACTS.md section 6.2.
-pub async fn plan(
-    session: &TerminalSession,
-    position: Option<pb::Position>,
-) -> Result<ResumePlan, EngineError> {
+pub async fn plan(session: &TerminalSession, position: Option<pb::Position>) -> Result<ResumePlan, EngineError> {
     let reader = session.log();
     let epoch = reader.epoch();
     let end = reader.end();
@@ -59,10 +56,7 @@ pub async fn plan(
     reset(session, reason).await
 }
 
-async fn reset(
-    session: &TerminalSession,
-    reason: pb::ResetReason,
-) -> Result<ResumePlan, EngineError> {
+async fn reset(session: &TerminalSession, reason: pb::ResetReason) -> Result<ResumePlan, EngineError> {
     let snapshot = session.snapshot().await?;
     Ok(ResumePlan::Reset {
         reason,
@@ -74,22 +68,19 @@ async fn reset(
     })
 }
 
-/// Serves one subscription until `send` fails or the session ends: first the
+/// Serves one subscription until `send` fails or the terminal is stopped (it
+/// then returns `Ok` after the last byte of the log): first the
 /// resume answer, then the bytes of the log as terminal frames, in order, as
 /// they are written. `send` gets whole frames (CONTRACTS.md section 2). When
 /// the viewer falls out of the resume window, it gets a new `resume_reset`.
-pub async fn serve<S, F>(
-    session: TerminalSession,
-    handle: u16,
-    position: Option<pb::Position>,
-    mut send: S,
-) -> Result<(), EngineError>
+pub async fn serve<S, F>(session: TerminalSession, handle: u16, position: Option<pb::Position>, mut send: S) -> Result<(), EngineError>
 where
     S: FnMut(Vec<u8>) -> F + Send,
     F: Future<Output = Result<(), EngineError>> + Send,
 {
     let reader = session.log();
     let mut end_changes = session.end();
+    let mut closed = session.closed();
     let mut next = plan(&session, position).await?;
     let mut buf = vec![0u8; MAX_TERMINAL_PAYLOAD];
     loop {
@@ -122,9 +113,17 @@ where
                     }
                 }
             }
-            if end_changes.changed().await.is_err() {
-                // The session is gone. Nothing more will come.
+            // Everything up to `end` is sent. After a stop, nothing more will come.
+            if *closed.borrow_and_update() && *end_changes.borrow() == end {
                 return Ok(());
+            }
+            tokio::select! {
+                changed = end_changes.changed() => if changed.is_err() {
+                    return Ok(());
+                },
+                changed = closed.changed() => if changed.is_err() {
+                    return Ok(());
+                },
             }
         };
         next = reset(&session, reason).await?;
@@ -133,12 +132,7 @@ where
 
 /// Sends the resume answer of `plan`, and the snapshot when it has one.
 /// Returns the epoch and the offset where the log bytes go on.
-async fn announce<S, F>(
-    session: &TerminalSession,
-    handle: u16,
-    plan: ResumePlan,
-    send: &mut S,
-) -> Result<(u32, u64), EngineError>
+async fn announce<S, F>(session: &TerminalSession, handle: u16, plan: ResumePlan, send: &mut S) -> Result<(u32, u64), EngineError>
 where
     S: FnMut(Vec<u8>) -> F + Send,
     F: Future<Output = Result<(), EngineError>> + Send,
@@ -146,21 +140,19 @@ where
     let handle32 = u32::from(handle);
     match plan {
         ResumePlan::Current { epoch, offset } => {
-            send(host_frame(pb::host_message::Body::ResumeCurrent(
-                pb::ResumeCurrent { handle: handle32 },
-            ))?)
+            send(host_frame(pb::host_message::Body::ResumeCurrent(pb::ResumeCurrent {
+                handle: handle32,
+            }))?)
             .await?;
             Ok((epoch, offset))
         }
         ResumePlan::Delta { epoch, from, to } => {
-            send(host_frame(pb::host_message::Body::ResumeDelta(
-                pb::ResumeDelta {
-                    handle: handle32,
-                    epoch,
-                    from,
-                    to,
-                },
-            ))?)
+            send(host_frame(pb::host_message::Body::ResumeDelta(pb::ResumeDelta {
+                handle: handle32,
+                epoch,
+                from,
+                to,
+            }))?)
             .await?;
             Ok((epoch, from))
         }
@@ -205,13 +197,11 @@ where
 }
 
 fn host_frame(body: pb::host_message::Body) -> Result<Vec<u8>, EngineError> {
-    message::encode_host(&pb::HostMessage { body: Some(body) })
-        .map_err(|e| EngineError::internal("encoding a resume answer", e))
+    message::encode_host(&pb::HostMessage { body: Some(body) }).map_err(|e| EngineError::internal("encoding a resume answer", e))
 }
 
 fn terminal_frame(header: TerminalHeader, payload: &[u8]) -> Result<Vec<u8>, EngineError> {
     let mut out = Vec::with_capacity(frame::HEADER_LEN + payload.len());
-    frame::encode_terminal(header, payload, &mut out)
-        .map_err(|e| EngineError::internal("encoding a terminal frame", e))?;
+    frame::encode_terminal(header, payload, &mut out).map_err(|e| EngineError::internal("encoding a terminal frame", e))?;
     Ok(out)
 }

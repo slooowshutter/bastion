@@ -16,10 +16,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 
 /// A short folder for sockets. The temp folder of macOS is too long for some tests.
 fn short_dir() -> tempfile::TempDir {
-    tempfile::Builder::new()
-        .prefix("pw")
-        .tempdir_in("/tmp")
-        .expect("temp dir in /tmp")
+    tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir in /tmp")
 }
 
 fn socket_in(dir: &tempfile::TempDir) -> PathBuf {
@@ -50,18 +47,9 @@ async fn e09_frames_travel_both_ways_in_order() {
         client_tx.send(frame.clone()).await.expect("send");
     }
     for frame in &frames {
-        assert_eq!(
-            patient("recv", server_rx.recv())
-                .await
-                .expect("recv")
-                .as_ref(),
-            Some(frame)
-        );
+        assert_eq!(patient("recv", server_rx.recv()).await.expect("recv").as_ref(), Some(frame));
     }
-    server_tx
-        .send(Bytes::from_static(b"\x01back"))
-        .await
-        .expect("send back");
+    server_tx.send(Bytes::from_static(b"\x01back")).await.expect("send back");
     assert_eq!(
         patient("recv", client_rx.recv()).await.expect("recv"),
         Some(Bytes::from_static(b"\x01back"))
@@ -79,31 +67,20 @@ async fn e09_the_largest_frame_passes_and_a_larger_one_is_refused() {
 
     let largest = Bytes::from(vec![0x01; MAX_MESSAGE_FRAME]);
     let sender = tokio::spawn(async move {
-        client_tx
-            .send(largest)
-            .await
-            .expect("the largest frame is sent");
-        let refused = client_tx
-            .send(Bytes::from(vec![0x01; MAX_MESSAGE_FRAME + 1]))
-            .await;
+        client_tx.send(largest).await.expect("the largest frame is sent");
+        let refused = client_tx.send(Bytes::from(vec![0x01; MAX_MESSAGE_FRAME + 1])).await;
         assert!(
             matches!(refused, Err(CarrierError::BadFrame(_))),
             "send must refuse a frame over the limit: {refused:?}"
         );
         assert!(
-            matches!(
-                client_tx.send(Bytes::new()).await,
-                Err(CarrierError::BadFrame(_))
-            ),
+            matches!(client_tx.send(Bytes::new()).await, Err(CarrierError::BadFrame(_))),
             "send must refuse an empty frame"
         );
         client_tx
     });
     assert_eq!(
-        patient("recv", server_rx.recv())
-            .await
-            .expect("recv")
-            .map(|f| f.len()),
+        patient("recv", server_rx.recv()).await.expect("recv").map(|f| f.len()),
         Some(MAX_MESSAGE_FRAME)
     );
     patient("sender", sender).await.expect("sender task");
@@ -141,33 +118,21 @@ async fn e09_the_end_between_records_is_a_normal_close_and_inside_a_record_an_er
     let (accepted, raw) = tokio::join!(listener.accept(), UnixStream::connect(&path));
     let (mut server_rx, _server_tx) = accepted.expect("accept");
     let mut raw = raw.expect("raw connect");
-    raw.write_all(&[2, 0, 0, 0, 0x01, 0x07])
-        .await
-        .expect("write");
+    raw.write_all(&[2, 0, 0, 0, 0x01, 0x07]).await.expect("write");
     drop(raw);
     assert_eq!(
         patient("recv", server_rx.recv()).await.expect("recv"),
         Some(Bytes::from_static(&[0x01, 0x07]))
     );
-    assert_eq!(
-        patient("recv", server_rx.recv())
-            .await
-            .expect("the end between two records"),
-        None
-    );
+    assert_eq!(patient("recv", server_rx.recv()).await.expect("the end between two records"), None);
 
     let (accepted, raw) = tokio::join!(listener.accept(), UnixStream::connect(&path));
     let (mut server_rx, _server_tx) = accepted.expect("accept");
     let mut raw = raw.expect("raw connect");
-    raw.write_all(&[9, 0, 0, 0, 0x01, 0x07])
-        .await
-        .expect("write");
+    raw.write_all(&[9, 0, 0, 0, 0x01, 0x07]).await.expect("write");
     drop(raw);
     assert!(
-        matches!(
-            patient("recv", server_rx.recv()).await,
-            Err(CarrierError::Io(_))
-        ),
+        matches!(patient("recv", server_rx.recv()).await, Err(CarrierError::Io(_))),
         "the end inside a record is an error"
     );
 }
@@ -200,11 +165,7 @@ async fn e09_recv_can_be_dropped_and_called_again() {
             Err(_) => continue,
         }
     }
-    assert_eq!(
-        frame,
-        Some(Bytes::from_static(b"\x01abcde")),
-        "a dropped recv lost bytes"
-    );
+    assert_eq!(frame, Some(Bytes::from_static(b"\x01abcde")), "a dropped recv lost bytes");
     writer.await.expect("writer task");
 }
 
@@ -217,10 +178,7 @@ async fn e09_close_then_send_fails() {
     let (mut server_rx, _server_tx) = accepted.expect("accept");
     let (_client_rx, mut client_tx) = connected.expect("connect");
 
-    client_tx
-        .send(Bytes::from_static(b"\x01last"))
-        .await
-        .expect("send");
+    client_tx.send(Bytes::from_static(b"\x01last")).await.expect("send");
     client_tx.close().await;
     assert!(matches!(
         client_tx.send(Bytes::from_static(b"\x01more")).await,
@@ -244,11 +202,7 @@ async fn e09_the_socket_and_its_folder_are_private() {
         .permissions()
         .mode()
         & 0o777;
-    let socket = std::fs::metadata(&path)
-        .expect("socket")
-        .permissions()
-        .mode()
-        & 0o777;
+    let socket = std::fs::metadata(&path).expect("socket").permissions().mode() & 0o777;
     assert_eq!(folder, 0o700, "the folder of the socket");
     assert_eq!(socket, 0o600, "the socket file");
 }
@@ -270,10 +224,7 @@ async fn e09_a_stale_file_is_replaced_and_a_live_socket_is_not() {
         Some(std::io::ErrorKind::AddrInUse),
         "a second engine on the same socket"
     );
-    assert!(
-        path.exists(),
-        "the failed bind must not remove the socket of the first engine"
-    );
+    assert!(path.exists(), "the failed bind must not remove the socket of the first engine");
     let (accepted, connected) = tokio::join!(listener.accept(), local::connect(&path));
     accepted.expect("the first listener still works");
     connected.expect("connect");
@@ -285,18 +236,10 @@ async fn e09_a_stale_file_is_replaced_and_a_live_socket_is_not() {
 #[tokio::test]
 async fn e09_a_path_that_is_too_long_is_refused_with_its_cause() {
     let dir = short_dir();
-    let long = dir
-        .path()
-        .join("x".repeat(MAX_SOCKET_PATH))
-        .join("pitwalld.sock");
-    let error = LocalListener::bind(&long)
-        .err()
-        .expect("a path over the limit");
+    let long = dir.path().join("x".repeat(MAX_SOCKET_PATH)).join("pitwalld.sock");
+    let error = LocalListener::bind(&long).err().expect("a path over the limit");
     let text = error.to_string();
-    assert!(
-        text.contains(&MAX_SOCKET_PATH.to_string()),
-        "the error names the limit: {text}"
-    );
+    assert!(text.contains(&MAX_SOCKET_PATH.to_string()), "the error names the limit: {text}");
     assert!(
         !long.parent().expect("parent").exists(),
         "nothing is made for a path that is refused"

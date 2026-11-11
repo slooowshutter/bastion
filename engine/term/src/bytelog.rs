@@ -23,6 +23,18 @@
 //! A stop is clean only when `clean` is the last line and its offset is the
 //! real end. `ByteLog::open` then keeps the epoch. In every other case of an
 //! old log, `open` starts a new epoch with the word `crash`.
+//!
+//! What must be on disk, and when:
+//!
+//! - `open` and `begin_epoch` flush `meta` to disk (`sync_all`) before they
+//!   return. The record `open` takes the clean-stop marker away, and that
+//!   must be on disk before a byte of the new run is.
+//! - A `gap` record is written before its segment files are deleted.
+//! - Segment files are flushed to disk only by `close_clean`.
+//!
+//! A last line of `meta` with no line end is a write that a crash cut off.
+//! `open` cuts the file back to the end of its last whole line. Any other
+//! line that does not parse is damage: `open` returns `LogError::Corrupt`.
 
 use std::io;
 use std::path::Path;
@@ -91,7 +103,7 @@ impl ByteLog {
     ///
     /// The end of an old log is the start offset of its last segment plus the
     /// length of that file. `open` appends the record `open`, so a later
-    /// crash is seen.
+    /// crash is seen, and flushes `meta` to disk before it returns.
     pub fn open(dir: &Path, limits: LogLimits) -> Result<Opened, LogError> {
         let _ = (dir, limits);
         not_built("E4")
@@ -108,7 +120,8 @@ impl ByteLog {
     }
 
     /// Starts a new epoch at the end, with the record `epoch <n> <end> new`,
-    /// and returns it. For a new process on an old terminal.
+    /// and returns it. For a new process on an old terminal. It flushes
+    /// `meta` to disk before it returns.
     pub fn begin_epoch(&mut self) -> Result<u32, LogError> {
         not_built("E4")
     }

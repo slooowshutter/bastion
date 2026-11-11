@@ -74,9 +74,10 @@ impl Registry {
         not_built("E10")
     }
 
-    /// Runs a command and returns its result. A command ID that was seen
-    /// before returns the stored result and does nothing else. The table of
-    /// commands, results and errors is CONTRACTS.md section 8.2.
+    /// Runs a command and returns its result. A command ID with a stored
+    /// result returns that result and does nothing else. Only the results of
+    /// `open_terminal` and `close_terminal` are stored (CONTRACTS.md section
+    /// 8.1). The table of commands, results and errors is section 8.2.
     pub async fn execute(&self, command: pb::Command) -> pb::CommandResult {
         let _ = command;
         not_built("E10")

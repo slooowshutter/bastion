@@ -94,11 +94,7 @@ pub fn encode_message(body: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> 
 /// Appends a terminal frame to `out`: the header, then `payload`.
 /// `EmptyPayload` for 0 bytes, `TooLarge` for more than
 /// `MAX_TERMINAL_PAYLOAD` bytes. `out` is then unchanged.
-pub fn encode_terminal(
-    header: TerminalHeader,
-    payload: &[u8],
-    out: &mut Vec<u8>,
-) -> Result<(), FrameError> {
+pub fn encode_terminal(header: TerminalHeader, payload: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
     let _ = (header, payload, out);
     crate::not_built("E1")
 }

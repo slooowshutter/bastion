@@ -5,9 +5,8 @@ mod common;
 
 use common::{Rng, golden, manifest};
 use pitwall_protocol::frame::{
-    FLAG_INPUT, FLAG_SNAPSHOT, Frame, FrameError, HEADER_LEN, KIND_MESSAGE, KIND_TERMINAL,
-    MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD, TerminalHeader, decode,
-    encode_message, encode_terminal,
+    FLAG_INPUT, FLAG_SNAPSHOT, Frame, FrameError, HEADER_LEN, KIND_MESSAGE, KIND_TERMINAL, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME,
+    MAX_TERMINAL_PAYLOAD, TerminalHeader, decode, encode_message, encode_terminal,
 };
 use pitwall_protocol::record::{RECORD_PREFIX_LEN, decode_record, encode_record};
 
@@ -25,11 +24,7 @@ fn e01_constants_are_the_contract() {
 #[test]
 fn e01_golden_frames_decode_and_encode_again() {
     let entries = manifest();
-    assert!(
-        entries.len() >= 34,
-        "the manifest has only {} entries",
-        entries.len()
-    );
+    assert!(entries.len() >= 34, "the manifest has only {} entries", entries.len());
     for entry in entries {
         let file = entry["file"].as_str().expect("file");
         let bytes = golden(file);
@@ -42,21 +37,13 @@ fn e01_golden_frames_decode_and_encode_again() {
             }
             Frame::Terminal { header, payload } => {
                 assert_eq!(entry["kind"], "terminal", "{file}");
-                assert_eq!(
-                    u64::from(header.flags),
-                    entry["flags"].as_u64().expect("flags"),
-                    "{file}: flags"
-                );
+                assert_eq!(u64::from(header.flags), entry["flags"].as_u64().expect("flags"), "{file}: flags");
                 assert_eq!(
                     u64::from(header.stream),
                     entry["stream"].as_u64().expect("stream"),
                     "{file}: stream"
                 );
-                assert_eq!(
-                    u64::from(header.epoch),
-                    entry["epoch"].as_u64().expect("epoch"),
-                    "{file}: epoch"
-                );
+                assert_eq!(u64::from(header.epoch), entry["epoch"].as_u64().expect("epoch"), "{file}: epoch");
                 assert_eq!(
                     header.offset.to_string(),
                     entry["offset"].as_str().expect("offset"),
@@ -68,8 +55,7 @@ fn e01_golden_frames_decode_and_encode_again() {
                     "{file}: payload length"
                 );
                 assert_eq!(payload, &bytes[HEADER_LEN..], "{file}: payload");
-                encode_terminal(header, payload, &mut again)
-                    .unwrap_or_else(|e| panic!("{file}: {e}"));
+                encode_terminal(header, payload, &mut again).unwrap_or_else(|e| panic!("{file}: {e}"));
             }
         }
         assert_eq!(again, bytes, "{file}: the encoder wrote other bytes");
@@ -88,10 +74,7 @@ fn e01_decode_borrows_and_does_not_copy() {
     }
     let bytes = golden("host_welcome.bin");
     match decode(&bytes).expect("decodes") {
-        Frame::Message(body) => assert!(
-            std::ptr::eq(body.as_ptr(), bytes[1..].as_ptr()),
-            "the body was copied"
-        ),
+        Frame::Message(body) => assert!(std::ptr::eq(body.as_ptr(), bytes[1..].as_ptr()), "the body was copied"),
         other => panic!("not a message frame: {other:?}"),
     }
 }
@@ -109,8 +92,7 @@ fn e01_header_layout_is_little_endian() {
     assert_eq!(
         out,
         [
-            0x02, 0x02, 0x34, 0x12, 0x08, 0x07, 0x06, 0x05, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13,
-            0x12, 0x11, b'z'
+            0x02, 0x02, 0x34, 0x12, 0x08, 0x07, 0x06, 0x05, 0x18, 0x17, 0x16, 0x15, 0x14, 0x13, 0x12, 0x11, b'z'
         ]
     );
 }
@@ -150,10 +132,7 @@ fn e01_decode_errors() {
 #[test]
 fn e01_limits_at_the_edge() {
     let mut message = vec![KIND_MESSAGE; MAX_MESSAGE_FRAME];
-    assert!(
-        decode(&message).is_ok(),
-        "a message frame of exactly 1 MiB is valid"
-    );
+    assert!(decode(&message).is_ok(), "a message frame of exactly 1 MiB is valid");
     message.push(0);
     assert_eq!(
         decode(&message),
@@ -165,10 +144,7 @@ fn e01_limits_at_the_edge() {
 
     let mut terminal = vec![0u8; MAX_TERMINAL_FRAME];
     terminal[0] = KIND_TERMINAL;
-    assert!(
-        decode(&terminal).is_ok(),
-        "a terminal frame of exactly 64 KiB is valid"
-    );
+    assert!(decode(&terminal).is_ok(), "a terminal frame of exactly 64 KiB is valid");
     terminal.push(0);
     assert_eq!(
         decode(&terminal),
@@ -189,10 +165,7 @@ fn e01_encode_refuses_and_leaves_out_unchanged() {
     };
     let mut out = b"keep".to_vec();
 
-    assert_eq!(
-        encode_terminal(header, &[], &mut out),
-        Err(FrameError::EmptyPayload)
-    );
+    assert_eq!(encode_terminal(header, &[], &mut out), Err(FrameError::EmptyPayload));
     assert_eq!(
         encode_terminal(header, &vec![0u8; MAX_TERMINAL_PAYLOAD + 1], &mut out),
         Err(FrameError::TooLarge {
@@ -209,13 +182,8 @@ fn e01_encode_refuses_and_leaves_out_unchanged() {
     );
     assert_eq!(out, b"keep", "a refused encode changed the buffer");
 
-    encode_terminal(header, &vec![7u8; MAX_TERMINAL_PAYLOAD], &mut out)
-        .expect("the largest payload");
-    assert_eq!(
-        out.len(),
-        4 + MAX_TERMINAL_FRAME,
-        "encode appends and keeps what was there"
-    );
+    encode_terminal(header, &vec![7u8; MAX_TERMINAL_PAYLOAD], &mut out).expect("the largest payload");
+    assert_eq!(out.len(), 4 + MAX_TERMINAL_FRAME, "encode appends and keeps what was there");
     out.clear();
     encode_message(&vec![7u8; MAX_MESSAGE_FRAME - 1], &mut out).expect("the largest body");
     assert_eq!(out.len(), MAX_MESSAGE_FRAME);
@@ -248,14 +216,7 @@ fn e01_ten_thousand_random_frames_round_trip() {
             let payload = rng.bytes(len);
             encode_terminal(header, &payload, &mut out).expect("encodes");
             assert_eq!(out.len(), HEADER_LEN + len, "round {round}");
-            assert_eq!(
-                decode(&out),
-                Ok(Frame::Terminal {
-                    header,
-                    payload: &payload
-                }),
-                "round {round}"
-            );
+            assert_eq!(decode(&out), Ok(Frame::Terminal { header, payload: &payload }), "round {round}");
         }
     }
 }
@@ -296,11 +257,7 @@ fn e01_records_round_trip_at_every_split() {
 fn e01_record_needs_more_bytes() {
     assert_eq!(decode_record(&[]), Ok(None));
     assert_eq!(decode_record(&[5, 0, 0]), Ok(None), "3 bytes of the prefix");
-    assert_eq!(
-        decode_record(&[5, 0, 0, 0, 1, 2, 3, 4]),
-        Ok(None),
-        "4 of 5 bytes of the frame"
-    );
+    assert_eq!(decode_record(&[5, 0, 0, 0, 1, 2, 3, 4]), Ok(None), "4 of 5 bytes of the frame");
     let whole = [5u8, 0, 0, 0, 1, 2, 3, 4, 5, 99];
     assert_eq!(
         decode_record(&whole),
@@ -321,11 +278,7 @@ fn e01_record_errors_are_known_after_the_prefix() {
         })
     );
     let edge = (MAX_MESSAGE_FRAME as u32).to_le_bytes();
-    assert_eq!(
-        decode_record(&edge),
-        Ok(None),
-        "a length of exactly 1 MiB is valid"
-    );
+    assert_eq!(decode_record(&edge), Ok(None), "a length of exactly 1 MiB is valid");
     assert_eq!(
         decode_record(&[0xff, 0xff, 0xff, 0xff]),
         Err(FrameError::TooLarge {
@@ -344,4 +297,14 @@ fn e01_record_errors_are_known_after_the_prefix() {
         })
     );
     assert_eq!(out, b"keep");
+}
+
+#[test]
+fn e01_a_record_of_exactly_the_limit_round_trips() {
+    let frame = vec![KIND_MESSAGE; MAX_MESSAGE_FRAME];
+    let mut record = Vec::new();
+    encode_record(&frame, &mut record).expect("a frame of exactly 1 MiB is valid");
+    assert_eq!(record.len(), RECORD_PREFIX_LEN + MAX_MESSAGE_FRAME);
+    assert_eq!(decode_record(&record[..record.len() - 1]), Ok(None), "one byte is missing");
+    assert_eq!(decode_record(&record), Ok(Some((&frame[..], record.len()))));
 }

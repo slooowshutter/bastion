@@ -135,7 +135,8 @@ message Position {
 
 // Stream names in part 1: "host" and "term:<terminal_id>".
 message Subscribe {
-  // Made by the client. 1 to 65535, used once in a connection at a time.
+  // Made by the client. 1 to 65535. Used one time in a connection, also
+  // after an unsubscribe (CONTRACTS.md section 6.2).
   uint32 handle = 1;
   string stream = 2;
   // Not set: the client holds nothing. The answer is then `resume_reset`.

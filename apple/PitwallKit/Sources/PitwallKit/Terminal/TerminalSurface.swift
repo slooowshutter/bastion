@@ -14,6 +14,13 @@ public protocol TerminalSurface: AnyObject {
     /// (CONTRACTS.md section 6.3).
     func reset(cols: Int, rows: Int)
 
+    /// Sets the size in cells to what the frame of the view can show with
+    /// its font. When that changes the size, `onResize` is called. The step
+    /// after a snapshot: `reset` gave the view the size of the host, the
+    /// snapshot was fed at that size, and now the view takes its own size
+    /// back and the app tells the host (CONTRACTS.md section 6.3).
+    func fit()
+
     /// Draws output bytes: a part of a snapshot, or bytes of the log.
     func feed(_ bytes: Data)
 

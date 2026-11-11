@@ -39,7 +39,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.29", features = ["v4"] }
 vt100 = "0.18.1"
-vte = "0.15"
+# No default features: without `std` the parser keeps at most 1,024 bytes of an
+# OSC sequence, so a program cannot make it grow without end.
+vte = { version = "0.15", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

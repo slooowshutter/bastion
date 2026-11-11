@@ -110,7 +110,7 @@ The checks of the WebSocket listener (an `Origin` header, a wrong `Host` header,
 
 - The client sends `ping` every 10 seconds. The host answers `pong` with the same `nonce` at once.
 - The client closes when two pings in a row got no pong: at the third tick with both still open.
-- The host closes when it got no frame at all for 20 seconds, with `goodbye` `PING_TIMEOUT`.
+- The host closes when it got no frame at all for 25 seconds, with `goodbye` `PING_TIMEOUT`. That is two missed pings, and half an interval for the third one to arrive.
 - The client also sends one ping when the Mac wakes or the app becomes active. No pong in 2 seconds: the client closes the socket and connects again.
 
 ### 4.4 States of a connection, client side
@@ -145,7 +145,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `OUTPUT_WINDOW` | 5 ms | Output is grouped in windows of this length | A 6 |
 | `INPUT_MAX_AGE` | 2 seconds | A client drops input that waited longer | A 6 |
 | `PING_INTERVAL` | 10 seconds | Time between pings | A 5.3 |
-| `PING_TIMEOUT` | 20 seconds | Two missed pings | A 5.3 |
+| `PING_TIMEOUT` | 25 seconds | Two missed pings, plus half an interval | A 5.3 |
 | `HANDSHAKE_TIMEOUT` | 10 seconds | `hello` must arrive this soon | L |
 | `PROBE_TIMEOUT` | 2 seconds | The pong of the wake probe | L |
 | `LOG_DAY_LIMIT_BYTES` | 268,435,456 bytes (256 MiB) | Bytes of one UTC day in one terminal log | A 4.5 |
@@ -153,6 +153,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `STOP_STEP_WAIT` | 2 seconds | The wait after each step of the stop sequence | L |
 | `SEQUENCE_HOLD` | 50 ms | An unfinished escape sequence is held back this long | L |
 | `SEQUENCE_HOLD_BYTES` | 4,096 bytes | An unfinished escape sequence is held back up to this size | L |
+| `TITLE_MAX_BYTES` | 256 bytes | The title of a terminal. A longer one is cut at a character border | L |
 | `REDRAW_PAUSE` | 30 ms | Between the two size changes that make a program draw again | L |
 | `KEYBOARD_STACK_MAX` | 16 entries | The keyboard protocol stack of a terminal | L |
 | `COMMAND_RESULT_TTL` | 7 days | A stored command result is kept this long | A 4.5 |
@@ -197,7 +198,9 @@ How the host keeps rules 1 and 2 for a terminal: a subscription has no queue. It
 - After `resume_current` and `resume_delta`, terminal frames follow, in order, from the position of the client.
 - After `resume_reset` for a terminal: `snapshot_bytes` bytes in frames with `FLAG_SNAPSHOT`, then terminal frames from `offset`. `offset` is at a place between two escape sequences. After it sent the snapshot, the host changes the PTY size by one row and back, so a full-screen program draws again.
 - The host can send `resume_reset` at any time with no subscribe before. It does so when a viewer falls over 32 MiB behind, or into a gap. The client handles it in the same way.
-- Errors of a subscribe, as `stream_error` with `ended = true`: `INVALID_ARGUMENT` for a handle of 0, over 65535 or in use, and for a stream name that does not parse. `NOT_FOUND` for a terminal that does not exist.
+- Errors of a subscribe, as `stream_error` with `ended = true`: `INVALID_ARGUMENT` for a handle of 0, over 65535 or used before in this connection, and for a stream name that does not parse. `NOT_FOUND` for a terminal that does not exist.
+- A handle is used one time in a connection, also after an `unsubscribe`. Reason: frames of the old subscription can still be on their way, and with a new handle the client can tell them apart. A client drops every frame and every message for a handle that it does not hold.
+- When a terminal is closed, each of its subscriptions gets the rest of the log, then `stream_error` with `NOT_FOUND` and `ended = true`.
 
 ### 6.3 What the client does
 
@@ -205,7 +208,7 @@ How the host keeps rules 1 and 2 for a terminal: a subscription has no queue. It
 |---|---|---|
 | `resume_current` | Keeps its copy | At once |
 | `resume_delta` | Keeps its copy and applies the frames | When its offset reaches `to` |
-| `resume_reset`, terminal | Resets the terminal view to `cols` by `rows`, feeds the snapshot bytes, sets its position to `{epoch, offset}`, then applies the frames. Then it sends its own size with `resize_terminal` | When all snapshot bytes are fed |
+| `resume_reset`, terminal | Resets the terminal view to `cols` by `rows` and feeds the snapshot bytes. It holds no position until all `snapshot_bytes` arrived: a connection that breaks before that subscribes again with no position. Then its position is `{epoch, offset}`, and it applies the frames. Then it fits the view to its frame again and sends that size with `resize_terminal` | When all snapshot bytes are fed |
 | `resume_reset`, host | Replaces its whole state by the snapshot, and its position by `{epoch, seq}` | At once |
 
 For each output frame the client uses `TermCursor.accept` (rule 4): `Applied` feeds the bytes, `Duplicate` and `WrongEpoch` drop the frame, `Gap` makes the client unsubscribe and subscribe again with its position.
@@ -237,19 +240,25 @@ For each output frame the client uses `TermCursor.accept` (rule 4): `Applied` fe
 - The environment is the environment of the engine, with `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=Pitwall`, and `LANG=en_US.UTF-8` when `LANG` is not set.
 - The process is the leader of its own session and process group. The PTY is its controlling terminal.
 - A process is its ID plus its start time. The engine checks both before it sends a signal to it.
-- The stop sequence, with a wait of at most `STOP_STEP_WAIT` after each step. It goes on at once when no process is left on the terminal.
+- The stop sequence, with a wait of at most `STOP_STEP_WAIT` after each step. It goes on at once when no process of the terminal is left.
+  0. Before any signal: list the processes of the terminal, each as its ID plus its start time. This list is "the recorded processes".
   1. Interrupt: `SIGINT` to the foreground process group of the terminal.
-  2. Terminate: `SIGHUP` and `SIGTERM` to every process whose controlling terminal is this PTY.
-  3. Kill: `SIGKILL` to every process whose controlling terminal is this PTY.
+  2. Terminate: `SIGHUP` and `SIGTERM` to every recorded process that still runs, and to every process that the terminal shows now.
+  3. Kill: `SIGKILL` to the same set.
+- "No process is left" means: no recorded process runs any more, and the terminal shows none.
 - Why `SIGHUP` in step 2: an interactive shell ignores `SIGTERM`, and it passes `SIGHUP` to its jobs.
 - The processes of a terminal are found by the name of its device: `ps -o pid= -t <tty name>`. This also finds a job that the shell put in its own process group.
+- Why the list of step 0: when the shell ends, the system takes the terminal away from every other process of its session. After that, `ps -t` shows nothing, and a job would live on unseen. A recorded process is signalled only while its start time is still the recorded one.
 
 ### 7.3 The byte log
 
 The file format is in the head of `engine/term/src/bytelog.rs`: a folder with `meta` (text records) and segment files of plain bytes.
 
 - The log holds what `Screen::process` gives (7.5): the raw output with each terminal query blanked. Its length is the raw length, so offsets count raw bytes.
-- A byte is "written" when `append` returned. The files are flushed to disk at a clean stop. After a crash of the machine the marker is missing, so the next start makes a new epoch and no client trusts its old copy.
+- A byte is "written" when `append` returned. The segment files are flushed to disk at a clean stop. After a crash of the machine the marker is missing, so the next start makes a new epoch and no client trusts its old copy.
+- `meta` is flushed to disk each time `open` or a new epoch adds a record, before the call returns. Reason: the record `open` takes the clean-stop marker away, and that must be on disk before a byte of the new run is.
+- A last line of `meta` with no line end is a write that a crash cut. `open` removes it. Any other line that does not parse is damage, and stops `open`.
+- The `gap` record is written before its segment files are deleted.
 - The daily limit: over 256 MiB in one UTC day, the first 128 MiB and the last 128 MiB of that day stay, and whole segments in the middle go. One `gap` record covers them.
 - The clean-stop marker is the record `clean <end>` as the last line of `meta`.
 
@@ -260,6 +269,7 @@ The file format is in the head of `engine/term/src/bytelog.rs`: a folder with `m
 3. Bytes for the log wait in a buffer. The first bytes after an idle time are appended at once. After that, appends happen at most every 5 ms.
 4. After each append the end offset changes, and each sender wakes, reads the log and sends.
 5. An unfinished escape sequence at the end of the output is held back, so that a query is never cut. It is released when it is finished, when it passes 4,096 bytes, or after 50 ms with no new output.
+6. Before a snapshot is taken, the buffer of step 3 is appended. So the offset of a snapshot is the end of the log, minus the bytes of an unfinished sequence that are in the log already.
 
 ### 7.5 Terminal queries
 
@@ -274,17 +284,24 @@ A program asks the terminal questions. Only the host answers, because a viewer c
 | Second device attributes | `CSI > c`, `CSI > 0 c` | `CSI > 1 ; 10 ; 0 c` |
 | Third device attributes | `CSI = c`, `CSI = 0 c` | None |
 | Terminal name and version | `CSI > q`, `CSI > 0 q` | `DCS > \| Pitwall ST` |
-| State of a private mode | `CSI ? Ps $ p` | `CSI ? Ps ; v $ y`. `v` is 1 when the mode was last set, 2 when it was last reset, 0 when no sequence ever named it |
+| State of a private mode | `CSI ? Ps $ p` | `CSI ? Ps ; v $ y`. For a mode of the list below: `v` is 1 when the mode is set and 2 when it is reset. For any other mode: 0 |
+| State of an ANSI mode | `CSI Ps $ p` | None |
 | Keyboard protocol flags | `CSI ? u` | None. The host does not announce this protocol in part 1 |
 | Text area size | `CSI 18 t` | `CSI 8 ; rows ; cols t` |
-| Window and cell size in pixels | `CSI 14 t`, `CSI 16 t` | None |
+| Other window reports | `CSI Ps t` with `Ps` 14, 15, 16, 19, 20 or 21 | None |
+| Other status reports | `CSI ? Ps n` with `Ps` 15, 25, 26 or 996 | None |
+| Terminal ID | `ESC Z` | None |
+| Checksum of an area | `CSI ... * y` | None |
 | Foreground, background, cursor color | `OSC 10 ; ?`, `OSC 11 ; ?`, `OSC 12 ; ?` | `OSC 10 ; rgb:f4f4/f4f4/f5f5`, `OSC 11 ; rgb:0000/0000/0000`, `OSC 12 ; rgb:f4f4/f4f4/f5f5`, with the end mark (BEL or ST) of the query |
-| Palette color | `OSC 4 ; n ; ?` | None |
+| Any other OSC whose last part is `?`, for example `OSC 4 ; n ; ?` and `OSC 52 ; c ; ?` | | None |
+| Graphics protocol query | `APC G ... ST` with `a=q` in its head | None |
 | Capability | `DCS + q ... ST` | `DCS 0 + r ST` |
 | Setting | `DCS $ q ... ST` | `DCS 0 $ r ST` |
 | Answerback | `ENQ` (`0x05`) | None |
 
 Every other sequence passes with no change.
+
+The private modes that the host reports as known: 1, 6, 7, 12, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1047, 1048, 1049, 2004 and 2026. Modes 7 and 25 are set at the start. The others are reset at the start.
 
 ### 7.6 The snapshot
 
@@ -297,7 +314,10 @@ A snapshot is for a terminal view in its start state, with the size `cols` by `r
 5. The modes that the engine tracks itself (`ModeTracker::restore`): every other private mode that a program named, the keyboard protocol flags, the scroll region, the title.
 6. The cursor: shown or hidden, its position, and the current text attributes.
 
-The proof (card E5): for each recording in `tests/fixtures/recordings/` and for many cut points, a fresh screen that gets the snapshot of the first part and then the rest of the bytes ends in the same state as a screen that got all bytes.
+The proof has two halves:
+
+- Host (card E5): for each recording in `tests/fixtures/recordings/` and for many cut points, a fresh screen model that gets the snapshot of the first part and then the rest of the bytes ends in the same state as one that got all bytes.
+- App (card A9): the host writes snapshots at cut points into `tests/fixtures/snapshots/`. The terminal view of the app that gets a snapshot and then the rest shows the same screen as one that got all bytes. The two emulators are different programs, so the first half alone proves nothing about the app.
 
 ### 7.7 A new process on an old terminal
 
@@ -305,7 +325,7 @@ At an engine start, a terminal that was `RUNNING` keeps its ID and its log. Its 
 
 1. Opens the log and begins a new epoch.
 2. Replays the end of the old log into the screen model: at most the last 32 MiB, and nothing before the last gap.
-3. Appends the restart notice to the log: sequences that leave the alternate screen and switch off the mouse, bracketed paste, cursor key, keypad, focus and keyboard protocol modes and the scroll region, then the line `[host restarted]` in dim text.
+3. Appends the restart notice to the log: sequences that leave the alternate screen, switch off the mouse, bracketed paste, cursor key, keypad, focus and keyboard protocol modes and the scroll region, reset the colors and show the cursor, then the line `[host restarted]` in dim text.
 4. Starts the shell in the same folder.
 
 So a viewer sees the history, then the line, then the new shell (ARCHITECTURE.md section 6, item 9).
@@ -324,9 +344,9 @@ So a viewer sees the history, then the line, then the new shell (ARCHITECTURE.md
 ### 8.1 IDs and stored results
 
 - The client makes `command_id` once and keeps it when it sends the command again.
-- The host stores the result of each command with a valid ID, errors included, in the state file, for 7 days.
-- A command with a stored ID returns that result and does nothing else.
-- Not stored: a command with an ID that is not valid (answer `INVALID_ARGUMENT`), and a command that arrives while the engine stops (answer `SHUTTING_DOWN`).
+- The host stores the result of each `open_terminal` and `close_terminal` with a valid ID, errors included, in the state file, for 7 days. These two change the list, and a second run would do harm.
+- A command with a stored ID returns that result and does nothing else, whatever its body is.
+- Not stored: `resize_terminal` and `list_terminals` (a second run does no harm), a command with no body, a command with an ID that is not valid (answer `INVALID_ARGUMENT`), and a command that arrives while the engine stops (answer `SHUTTING_DOWN`).
 
 ### 8.2 The commands
 
@@ -427,7 +447,7 @@ The codes are the `ErrorCode` enum of the schema. `message` is for people and lo
 | `SPAWN_FAILED` | The shell did not start. The message holds the cause |
 | `BAD_FRAME` | A frame that breaks section 2 |
 | `SHUTTING_DOWN` | The engine stops |
-| `PING_TIMEOUT` | No frame from the client for 20 seconds |
+| `PING_TIMEOUT` | No frame from the client for 25 seconds |
 | `INTERNAL` | A fault of the engine. The message holds the cause |
 
 ## 11. Security
@@ -446,6 +466,9 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 | 5 | Tailscale says that the peer belongs to the same user as this host (`tailscale whois`), and the device has no tag | HTTP 403 |
 | 6 | The handshake of section 4, with the device token | `reject` |
 
+- The addresses of check 1 come from Tailscale itself (`tailscale status`), not from a scan of the network interfaces. Reason: another VPN can hold an address in the same range.
+- When `tailscale whois` fails, the peer is refused.
+- The device `cli` (section 9.1) is refused on the WebSocket, as an unknown device. It works on the local socket only.
 - The WebSocket layer refuses a message over 1 MiB before it holds it.
 - Tests cannot use a tailnet. `ws.rs` has one more entry for tests that listens on loopback with a fake `PeerIdentity`. `pitwalld` never calls it.
 
@@ -455,7 +478,7 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 - `pitwall token new <name>` runs on the host, over SSH. It prints the device ID and the token one time.
 - The app keeps the token in the Keychain. No token is ever in a card, a log, a command line or the repository.
 - The check compares in constant time.
-- `pitwall token revoke <device_id>` marks the device. Its next handshake gets `REVOKED`.
+- `pitwall token revoke <device_id>` marks the device. Its next handshake gets `REVOKED`. A connection that is open stays open until it ends. A restart of the engine ends it at once.
 
 ### 11.3 The local socket
 
@@ -488,5 +511,7 @@ ARCHITECTURE.md left these open. The owner can change any of them. Each change i
 9. **`open_terminal.folder` is a path that the owner typed.** It is the one host path in a typed field, until part 2 has workspaces and folder tokens.
 10. **A terminal whose process ended is removed at the next engine start.**
 11. **The numbers with the mark L in section 5.**
-12. **The tool `pitwall` uses the device `cli`,** whose token is in `state/cli.token`.
+12. **The tool `pitwall` uses the device `cli`,** whose token is in `state/cli.token`, and only on the local socket. Known risk: with `pitwall term input` and `pitwall term attach`, any process of the user can type into any terminal with one command. ARCHITECTURE.md section 11 wants that path closed for agents. Part 1 has no agent and no approval. Before part 3 adds them, the settings of each agent must deny reads of `state/`, as section 11 says.
 13. **The app uses the system fonts** (SF Pro and SF Mono) where design 15 uses Inter and JetBrains Mono. No font file is bundled.
+14. **Not in part 1, against ARCHITECTURE.md:** the disk guard of section 4.5 (stop logs and refuse work below 30 GB) is only a warning of `pitwall doctor`. The one cap on the memory of all terminals of section 6, item 3, does not exist: each terminal holds one screen model with at most 5,000 lines of scrollback.
+15. **A terminal log that cannot be written** (a full disk): the engine writes the cause to its log one time. The program keeps running, and its output is lost for viewers from that point.

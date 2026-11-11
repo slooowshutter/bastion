@@ -8,8 +8,10 @@ import PitwallKit
 /// knows nothing about a connection.
 @MainActor
 public final class SwiftTermSurface: NSView, TerminalSurface {
-    /// An empty terminal of 80 by 24 with the colors and the font of
-    /// `Theme`, and a scrollback of `Limits.clientScrollbackLines` lines.
+    /// An empty terminal with the colors and the font of `Theme`, and a
+    /// scrollback of `Limits.clientScrollbackLines` lines. Its size in cells
+    /// is what `frame` can show. The scrollback limit holds after every
+    /// `reset` too.
     public override init(frame: NSRect) {
         notBuilt("A3")
     }
@@ -23,6 +25,10 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     public var rows: Int { notBuilt("A3") }
 
     public func reset(cols: Int, rows: Int) {
+        notBuilt("A3")
+    }
+
+    public func fit() {
         notBuilt("A3")
     }
 

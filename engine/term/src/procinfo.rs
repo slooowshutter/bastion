@@ -11,15 +11,7 @@ pub fn start_time(pid: u32) -> io::Result<u64> {
     let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::zeroed();
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
     // SAFETY: `info` is a valid buffer of `size` bytes, and the call writes at most `size` bytes.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            pid as libc::c_int,
-            libc::PROC_PIDTBSDINFO,
-            0,
-            info.as_mut_ptr().cast(),
-            size,
-        )
-    };
+    let written = unsafe { libc::proc_pidinfo(pid as libc::c_int, libc::PROC_PIDTBSDINFO, 0, info.as_mut_ptr().cast(), size) };
     if written != size {
         return Err(io::Error::last_os_error());
     }
@@ -40,12 +32,7 @@ pub fn start_time(pid: u32) -> io::Result<u64> {
         .split_whitespace()
         .nth(19)
         .and_then(|field| field.parse().ok())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("no start time in /proc/{pid}/stat"),
-            )
-        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("no start time in /proc/{pid}/stat")))
 }
 
 #[cfg(test)]

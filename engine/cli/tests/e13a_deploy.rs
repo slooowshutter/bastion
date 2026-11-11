@@ -36,12 +36,7 @@ fn plist_json(plist: &str) -> serde_json::Value {
         .stderr(Stdio::piped())
         .spawn()
         .expect("plutil runs");
-    child
-        .stdin
-        .take()
-        .expect("stdin")
-        .write_all(plist.as_bytes())
-        .expect("write");
+    child.stdin.take().expect("stdin").write_all(plist.as_bytes()).expect("write");
     let output = child.wait_with_output().expect("plutil ends");
     assert!(
         output.status.success(),
@@ -62,15 +57,7 @@ fn e13a_the_plist_of_the_test_engine() {
     assert_eq!(json["Label"], "dev.pitwall.engine.test");
     assert_eq!(
         json["ProgramArguments"],
-        serde_json::json!([
-            format!("{root}/bin/pitwalld"),
-            "--role",
-            "host",
-            "--root",
-            root,
-            "--port",
-            "7434"
-        ]),
+        serde_json::json!([format!("{root}/bin/pitwalld"), "--role", "host", "--root", root, "--port", "7434"]),
         "absolute paths, and the fixed path of the binary"
     );
     assert_eq!(json["RunAtLoad"], true);
@@ -93,14 +80,8 @@ fn e13a_the_plist_of_the_test_engine() {
             .contains("/opt/homebrew/bin")
     );
     assert_eq!(json["EnvironmentVariables"]["LANG"], "en_US.UTF-8");
-    assert_eq!(
-        json["StandardOutPath"],
-        format!("{root}/state/pitwalld.out.log").as_str()
-    );
-    assert_eq!(
-        json["StandardErrorPath"],
-        format!("{root}/state/pitwalld.err.log").as_str()
-    );
+    assert_eq!(json["StandardOutPath"], format!("{root}/state/pitwalld.out.log").as_str());
+    assert_eq!(json["StandardErrorPath"], format!("{root}/state/pitwalld.err.log").as_str());
     assert!(json.get("EnablePressuredExit").is_none());
 }
 
@@ -171,21 +152,12 @@ fn e13a_a_dry_run_prints_every_step_and_changes_nothing() {
         steps[bootstrap]
     );
     assert!(steps[bootstrap].contains("dev.pitwall.engine.test.plist"));
-    assert!(
-        position("pitwall.new") > build,
-        "the tool is replaced in the same way"
-    );
+    assert!(position("pitwall.new") > build, "the tool is replaced in the same way");
     assert!(!out.contains("sudo"), "--local needs no sudo");
 
-    assert_eq!(
-        agent.exists(),
-        existed,
-        "a dry run wrote the LaunchAgent file"
-    );
+    assert_eq!(agent.exists(), existed, "a dry run wrote the LaunchAgent file");
     assert!(
-        !PathBuf::from(&home)
-            .join(".pitwall-test/bin/pitwalld.new")
-            .exists(),
+        !PathBuf::from(&home).join(".pitwall-test/bin/pitwalld.new").exists(),
         "a dry run copied a binary"
     );
 }

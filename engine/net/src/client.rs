@@ -63,10 +63,7 @@ pub struct Client {
 
 impl Client {
     /// Connects to the local socket of an engine and does the handshake.
-    pub async fn connect_local(
-        socket: &Path,
-        credentials: &Credentials,
-    ) -> Result<Client, ClientError> {
+    pub async fn connect_local(socket: &Path, credentials: &Credentials) -> Result<Client, ClientError> {
         let (rx, tx) = local::connect(socket).await.map_err(CarrierError::Io)?;
         Client::over(rx, tx, credentials).await
     }
@@ -81,11 +78,7 @@ impl Client {
     }
 
     /// Does the handshake on a carrier that is open.
-    pub async fn over<R: CarrierRx, T: CarrierTx>(
-        rx: R,
-        tx: T,
-        credentials: &Credentials,
-    ) -> Result<Client, ClientError> {
+    pub async fn over<R: CarrierRx, T: CarrierTx>(rx: R, tx: T, credentials: &Credentials) -> Result<Client, ClientError> {
         let (incoming, outgoing) = pump(rx, tx);
         let mut client = Client {
             welcome: pb::Welcome::default(),
@@ -116,9 +109,7 @@ impl Client {
             Some(Incoming::Message(pb::HostMessage {
                 body: Some(FromHost::Reject(reject)),
             })) => Err(ClientError::Rejected(reject)),
-            Some(other) => Err(ClientError::Protocol(format!(
-                "the answer to hello was {other:?}"
-            ))),
+            Some(other) => Err(ClientError::Protocol(format!("the answer to hello was {other:?}"))),
             None => Err(ClientError::Closed),
         }
     }
@@ -130,10 +121,7 @@ impl Client {
 
     /// Sends a command with a new ID and waits for its result. Everything
     /// else that arrives in between is kept for `next`.
-    pub async fn command(
-        &mut self,
-        body: pb::command::Body,
-    ) -> Result<pb::CommandResult, ClientError> {
+    pub async fn command(&mut self, body: pb::command::Body) -> Result<pb::CommandResult, ClientError> {
         let command_id = new_id();
         self.send(FromClient::Command(pb::Command {
             command_id: command_id.clone(),
@@ -153,12 +141,7 @@ impl Client {
     }
 
     /// Sends `subscribe`. The answer comes through `next`.
-    pub async fn subscribe(
-        &mut self,
-        handle: u16,
-        stream: &StreamName,
-        position: Option<pb::Position>,
-    ) -> Result<(), ClientError> {
+    pub async fn subscribe(&mut self, handle: u16, stream: &StreamName, position: Option<pb::Position>) -> Result<(), ClientError> {
         self.send(FromClient::Subscribe(pb::Subscribe {
             handle: u32::from(handle),
             stream: stream.to_string(),
@@ -169,20 +152,13 @@ impl Client {
 
     /// Sends `unsubscribe`.
     pub async fn unsubscribe(&mut self, handle: u16) -> Result<(), ClientError> {
-        self.send(FromClient::Unsubscribe(pb::Unsubscribe {
-            handle: u32::from(handle),
-        }))
-        .await
+        self.send(FromClient::Unsubscribe(pb::Unsubscribe { handle: u32::from(handle) }))
+            .await
     }
 
     /// Sends input for a terminal stream, in frames of at most
     /// `MAX_TERMINAL_PAYLOAD` bytes.
-    pub async fn input(
-        &mut self,
-        handle: u16,
-        epoch: u32,
-        bytes: &[u8],
-    ) -> Result<(), ClientError> {
+    pub async fn input(&mut self, handle: u16, epoch: u32, bytes: &[u8]) -> Result<(), ClientError> {
         for chunk in bytes.chunks(frame::MAX_TERMINAL_PAYLOAD) {
             let mut out = Vec::with_capacity(frame::HEADER_LEN + chunk.len());
             frame::encode_terminal(
@@ -226,10 +202,7 @@ impl Client {
 
     /// Sends any frame as it is. For tests that send a bad one.
     pub async fn send_frame(&mut self, frame: Vec<u8>) -> Result<(), ClientError> {
-        self.outgoing
-            .send(Bytes::from(frame))
-            .await
-            .map_err(|_| ClientError::Closed)
+        self.outgoing.send(Bytes::from(frame)).await.map_err(|_| ClientError::Closed)
     }
 
     /// Closes the connection.
@@ -239,8 +212,7 @@ impl Client {
     }
 
     async fn send(&mut self, body: FromClient) -> Result<(), ClientError> {
-        let frame = encode_client(&pb::ClientMessage { body: Some(body) })
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let frame = encode_client(&pb::ClientMessage { body: Some(body) }).map_err(|e| ClientError::Protocol(e.to_string()))?;
         self.send_frame(frame).await
     }
 
@@ -259,13 +231,7 @@ impl Client {
 }
 
 /// Runs a carrier in two tasks, so that `Client` needs no type parameter.
-fn pump<R: CarrierRx, T: CarrierTx>(
-    mut rx: R,
-    mut tx: T,
-) -> (
-    mpsc::Receiver<Result<Bytes, CarrierError>>,
-    mpsc::Sender<Bytes>,
-) {
+fn pump<R: CarrierRx, T: CarrierTx>(mut rx: R, mut tx: T) -> (mpsc::Receiver<Result<Bytes, CarrierError>>, mpsc::Sender<Bytes>) {
     let (in_tx, in_rx) = mpsc::channel(64);
     let (out_tx, mut out_rx) = mpsc::channel::<Bytes>(64);
     tokio::spawn(async move {
@@ -292,8 +258,7 @@ fn pump<R: CarrierRx, T: CarrierTx>(
     (in_rx, out_tx)
 }
 
-type ClientSocket =
-    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+type ClientSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 struct WsClientRx {
     stream: futures_util::stream::SplitStream<ClientSocket>,
@@ -310,9 +275,7 @@ impl CarrierRx for WsClientRx {
                 None | Some(Ok(Message::Close(_))) => return Ok(None),
                 Some(Ok(Message::Binary(frame))) => return Ok(Some(frame)),
                 Some(Ok(Message::Text(_))) => {
-                    return Err(CarrierError::BadFrame(
-                        "a WebSocket text message".to_string(),
-                    ));
+                    return Err(CarrierError::BadFrame("a WebSocket text message".to_string()));
                 }
                 Some(Ok(_)) => {}
                 Some(Err(error)) => return Err(CarrierError::Io(std::io::Error::other(error))),

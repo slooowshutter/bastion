@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+/// The device of the tool `pitwall` (CONTRACTS.md section 9.1). It works on
+/// the local socket only.
+pub const CLI_DEVICE_ID: &str = "00000000-0000-4000-8000-00000000c11d";
+
 /// The result of a token check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceCheck {
@@ -46,9 +50,7 @@ impl DeviceStore {
     /// Opens the store. A missing file is an empty store. A file that does
     /// not parse is an error.
     pub fn open(file: &Path) -> Result<DeviceStore, EngineError> {
-        let store = DeviceStore {
-            file: file.to_path_buf(),
-        };
+        let store = DeviceStore { file: file.to_path_buf() };
         store.read()?;
         Ok(store)
     }
@@ -59,9 +61,7 @@ impl DeviceStore {
     /// visible.
     pub fn issue(&self, device_id: &str, name: &str) -> Result<String, EngineError> {
         if !pitwall_protocol::ids::is_valid_id(device_id) {
-            return Err(EngineError::invalid(format!(
-                "not a device ID: {device_id}"
-            )));
+            return Err(EngineError::invalid(format!("not a device ID: {device_id}")));
         }
         let token = hex::encode(rand::random::<[u8; 32]>());
         let mut file = self.read()?;
@@ -120,34 +120,24 @@ impl DeviceStore {
 
     fn read(&self) -> Result<File, EngineError> {
         match std::fs::read(&self.file) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|e| EngineError::internal("the device file does not parse", e)),
+            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| EngineError::internal("the device file does not parse", e)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(File {
                 version: 1,
                 devices: Vec::new(),
             }),
-            Err(error) => Err(EngineError::internal(
-                "the device file cannot be read",
-                error,
-            )),
+            Err(error) => Err(EngineError::internal("the device file cannot be read", error)),
         }
     }
 
     /// Writes a new file with mode 0600 beside the old one and renames it.
     fn write(&self, file: &File) -> Result<(), EngineError> {
-        let io = |error: std::io::Error| {
-            EngineError::new(
-                ErrorCode::Internal,
-                format!("the device file cannot be written: {error}"),
-            )
-        };
+        let io = |error: std::io::Error| EngineError::new(ErrorCode::Internal, format!("the device file cannot be written: {error}"));
         if let Some(folder) = self.file.parent() {
             std::fs::create_dir_all(folder).map_err(io)?;
             std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
         }
         let temp = self.file.with_extension("json.tmp");
-        let bytes = serde_json::to_vec_pretty(file)
-            .map_err(|e| EngineError::internal("the device file cannot be encoded", e))?;
+        let bytes = serde_json::to_vec_pretty(file).map_err(|e| EngineError::internal("the device file cannot be encoded", e))?;
         let mut handle = std::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -177,11 +167,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("state/devices.json");
         let store = DeviceStore::open(&file).expect("open");
-        assert_eq!(
-            store.check(DEVICE, "anything"),
-            DeviceCheck::Unknown,
-            "an empty store knows nobody"
-        );
+        assert_eq!(store.check(DEVICE, "anything"), DeviceCheck::Unknown, "an empty store knows nobody");
 
         let token = store.issue(DEVICE, "laptop").expect("issue");
         assert_eq!(token.len(), 64);
@@ -196,18 +182,8 @@ mod tests {
         );
 
         let text = std::fs::read_to_string(&file).expect("the file");
-        assert!(
-            !text.contains(&token),
-            "the token itself must not be on disk"
-        );
-        assert_eq!(
-            std::fs::metadata(&file)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert!(!text.contains(&token), "the token itself must not be on disk");
+        assert_eq!(std::fs::metadata(&file).expect("metadata").permissions().mode() & 0o777, 0o600);
         assert_eq!(
             std::fs::metadata(file.parent().expect("parent"))
                 .expect("metadata")
@@ -228,10 +204,7 @@ mod tests {
             DeviceCheck::Revoked,
             "a revoked device is revoked with any token"
         );
-        assert_eq!(
-            store.revoke(OTHER).expect_err("unknown device").code,
-            ErrorCode::NotFound
-        );
+        assert_eq!(store.revoke(OTHER).expect_err("unknown device").code, ErrorCode::NotFound);
 
         // A new token brings the device back, and the old token is dead.
         let fresh = store.issue(DEVICE, "laptop").expect("issue again");
@@ -245,20 +218,10 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let file = dir.path().join("devices.json");
         std::fs::write(&file, b"{ not json").expect("write");
-        assert!(
-            DeviceStore::open(&file).is_err(),
-            "a file that does not parse is an error"
-        );
-        assert_eq!(
-            std::fs::read(&file).expect("read"),
-            b"{ not json",
-            "and it is not replaced"
-        );
+        assert!(DeviceStore::open(&file).is_err(), "a file that does not parse is an error");
+        assert_eq!(std::fs::read(&file).expect("read"), b"{ not json", "and it is not replaced");
 
         let store = DeviceStore::open(&dir.path().join("other.json")).expect("open");
-        assert_eq!(
-            store.issue("not-an-id", "x").expect_err("bad ID").code,
-            ErrorCode::InvalidArgument
-        );
+        assert_eq!(store.issue("not-an-id", "x").expect_err("bad ID").code, ErrorCode::InvalidArgument);
     }
 }

@@ -24,6 +24,9 @@ public enum Limits {
     public static let reconnectDelays: [TimeInterval] = [0, 1, 2, 5]
     /// Scrollback of a terminal view in the app, in lines.
     public static let clientScrollbackLines = 50_000
+    /// A terminal is at least this big and at most this big, in both directions.
+    public static let minTerminalSize = 2
+    public static let maxTerminalSize = 1_000
     /// The protocol version of `hello`.
     public static let protocolVersion: UInt32 = 1
     /// The path of the WebSocket on a host.

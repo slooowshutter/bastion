@@ -147,6 +147,8 @@ Two things are not known (PLAN.md section 7): how many DeepSeek builders can run
 
 Part 1 is terminal tabs with a target, on Local and on the home Mac. E is the engine, A is the app, I is integration. A card starts when its "Needs" are merged.
 
+Changed in Step 0: card E5 has the builder card E5a (the mode tracker). Card E13 has the builder card E13a (the deploy script). Card E2 needs E1, because its typed frames call the frame codec. Cards E9, A5 and A6 need only E1 or A1. Card E12 needs E11, which holds the command line of the tool.
+
 **Wave 1.** Needs Step 0 only. All in parallel.
 
 | ID | Card | Writer | Proof |
@@ -284,4 +286,5 @@ Every message of the owner about the project goes into `notes/`, word for word (
 | Date | Done | Not verified | Next |
 |---|---|---|---|
 | 11 Nov 2026 | The plan is final and committed. No code | Everything in section 17 of the architecture | Step 0 |
+| 11 Nov 2026 | **Step 0.** The skeleton, `proto/`, `CONTRACTS.md`, the signature files in Rust and Swift, 34 golden frames, the acceptance tests of 16 builder cards, `scripts/gate.sh`, `check-card.sh`, `start-card.sh`, `AGENTS.md`, 5 terminal recordings, the reference screenshots and the sheet of design 15, and 25 cards in `tasks/`. A checker on Fable 5.2 read the contracts: 1 blocker, 7 major and 10 minor findings, all fixed (commit "Step 0: fixes after the checker"). Lead code for wave 2 is written ahead and compiles: screen model, session, resume, connection loop, WebSocket listener, client, device store | The lead code of wave 2 has run no test yet: its tests wait in `tasks/xfail.txt`. The Tailscale identity check needs a tailnet (I2). The `codex` recording is of 0.153.4 and ends in a model error of the owner's Codex settings. The gate in a new clone skips the check of the generated Swift file | Wave 1: start the 8 builders |
 

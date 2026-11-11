@@ -16,7 +16,7 @@ use pitwall_core::limits::MAX_MESSAGE_FRAME;
 use tokio::net::TcpListener;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
-use crate::conn::{self, Host};
+use crate::conn::{self, Host, Via};
 
 /// The path of the WebSocket on a host.
 pub const SOCKET_PATH: &str = "/v1/socket";
@@ -52,12 +52,7 @@ struct Shared<I> {
 /// `INVALID_ARGUMENT` before anything listens. `names` are the names of this
 /// host that a `Host` header may hold, each with the port. It returns when a
 /// listener fails.
-pub async fn listen<I: PeerIdentity>(
-    addresses: &[SocketAddr],
-    names: Vec<String>,
-    identity: I,
-    host: Host,
-) -> Result<(), EngineError> {
+pub async fn listen<I: PeerIdentity>(addresses: &[SocketAddr], names: Vec<String>, identity: I, host: Host) -> Result<(), EngineError> {
     if addresses.is_empty() {
         return Err(EngineError::invalid("no tailnet address to listen on"));
     }
@@ -93,10 +88,7 @@ pub async fn listen<I: PeerIdentity>(
 /// tailnet check of the peer. The other checks stay. `pitwalld` never calls
 /// it (CONTRACTS.md section 11.1).
 #[doc(hidden)]
-pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(
-    identity: I,
-    host: Host,
-) -> std::io::Result<SocketAddr> {
+pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(identity: I, host: Host) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let address = listener.local_addr()?;
     let shared = Arc::new(Shared {
@@ -113,18 +105,11 @@ pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(
     Ok(address)
 }
 
-async fn run<I: PeerIdentity>(
-    listener: TcpListener,
-    shared: Arc<Shared<I>>,
-) -> std::io::Result<()> {
+async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> std::io::Result<()> {
     let app = axum::Router::new()
         .route(SOCKET_PATH, axum::routing::get(upgrade::<I>))
         .with_state(shared);
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
 }
 
 /// The checks of CONTRACTS.md section 11.1, numbers 2 to 6, then the upgrade.
@@ -145,10 +130,7 @@ async fn upgrade<I: PeerIdentity>(
     if headers.contains_key(header::ORIGIN) {
         return refuse("the request has an Origin header");
     }
-    let named = headers
-        .get(header::HOST)
-        .and_then(|h| h.to_str().ok())
-        .map(str::to_ascii_lowercase);
+    let named = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
     if !named.is_some_and(|name| shared.names.contains(&name)) {
         return refuse("the Host header does not name this host");
     }
@@ -165,16 +147,7 @@ async fn upgrade<I: PeerIdentity>(
         .max_frame_size(MAX_MESSAGE_FRAME)
         .on_upgrade(move |socket: WebSocket| async move {
             let (sink, stream) = socket.split();
-            conn::serve(
-                WsRx { stream },
-                WsTx {
-                    sink,
-                    closed: false,
-                },
-                peer.to_string(),
-                host,
-            )
-            .await;
+            conn::serve(WsRx { stream }, WsTx { sink, closed: false }, peer.to_string(), Via::Tailnet, host).await;
         })
 }
 
@@ -198,9 +171,7 @@ impl CarrierRx for WsRx {
                 None | Some(Ok(Message::Close(_))) => return Ok(None),
                 Some(Ok(Message::Binary(frame))) => return Ok(Some(frame)),
                 Some(Ok(Message::Text(_))) => {
-                    return Err(CarrierError::BadFrame(
-                        "a WebSocket text message".to_string(),
-                    ));
+                    return Err(CarrierError::BadFrame("a WebSocket text message".to_string()));
                 }
                 // The WebSocket layer answers a ping itself.
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -260,9 +231,9 @@ impl TailscaleIdentity {
             match json_of(program, &["status", "--json"]).await {
                 Ok(status) => {
                     let me = &status["Self"];
-                    let user_id = me["UserID"].as_i64().ok_or_else(|| {
-                        EngineError::internal("tailscale status", "no Self.UserID")
-                    })?;
+                    let user_id = me["UserID"]
+                        .as_i64()
+                        .ok_or_else(|| EngineError::internal("tailscale status", "no Self.UserID"))?;
                     let addresses: Vec<IpAddr> = me["TailscaleIPs"]
                         .as_array()
                         .into_iter()
@@ -271,13 +242,7 @@ impl TailscaleIdentity {
                         .collect();
                     let mut names: Vec<String> = addresses
                         .iter()
-                        .map(|a| {
-                            if a.is_ipv6() {
-                                format!("[{a}]")
-                            } else {
-                                a.to_string()
-                            }
-                        })
+                        .map(|a| if a.is_ipv6() { format!("[{a}]") } else { a.to_string() })
                         .collect();
                     names.extend(
                         me["DNSName"]
@@ -285,12 +250,7 @@ impl TailscaleIdentity {
                             .map(|n| n.trim_end_matches('.').to_string())
                             .filter(|n| !n.is_empty()),
                     );
-                    names.extend(
-                        me["HostName"]
-                            .as_str()
-                            .map(str::to_string)
-                            .filter(|n| !n.is_empty()),
-                    );
+                    names.extend(me["HostName"].as_str().map(str::to_string).filter(|n| !n.is_empty()));
                     return Ok(TailnetSelf {
                         identity: TailscaleIdentity {
                             program: program.to_string(),
@@ -313,9 +273,7 @@ impl PeerIdentity for TailscaleIdentity {
             // A device with a tag belongs to no user, so it is never the owner.
             Ok(whois) => {
                 whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
-                    && whois["Node"]["Tags"]
-                        .as_array()
-                        .is_none_or(|tags| tags.is_empty())
+                    && whois["Node"]["Tags"].as_array().is_none_or(|tags| tags.is_empty())
             }
             Err(error) => {
                 tracing::warn!(%peer, %error, "tailscale whois failed, the peer is refused");
@@ -338,8 +296,7 @@ async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value,
             String::from_utf8_lossy(&output.stderr).trim(),
         ));
     }
-    serde_json::from_slice(&output.stdout)
-        .map_err(|e| EngineError::internal(&format!("the output of {program}"), e))
+    serde_json::from_slice(&output.stdout).map_err(|e| EngineError::internal(&format!("the output of {program}"), e))
 }
 
 #[cfg(test)]
@@ -356,10 +313,7 @@ mod tests {
             "fd7a:115c:a1e0::1",
             "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240",
         ] {
-            assert!(
-                is_tailnet_address(inside.parse().expect("an address")),
-                "{inside}"
-            );
+            assert!(is_tailnet_address(inside.parse().expect("an address")), "{inside}");
         }
         for outside in [
             "0.0.0.0",
@@ -374,10 +328,7 @@ mod tests {
             "fd7a:115c:a1e1::1",
             "fe80::1",
         ] {
-            assert!(
-                !is_tailnet_address(outside.parse().expect("an address")),
-                "{outside}"
-            );
+            assert!(!is_tailnet_address(outside.parse().expect("an address")), "{outside}");
         }
     }
 }

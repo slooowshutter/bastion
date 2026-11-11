@@ -28,7 +28,8 @@ Traps:
 - `intermediates` holds the private marker first. So `CSI ? 1004 h` arrives as `csi(&[1004], b"?", 'h')`, and a plain `CSI 4 h` arrives with empty `intermediates`: ignore it.
 - `CSI ? Pm $ p` is a query (intermediates `?$`), not a mode change. Ignore it.
 - `restore` writes escape sequences as bytes: `CSI` is `ESC [` (`0x1b 0x5b`), `OSC` is `ESC ]`, `BEL` is `0x07`. Numbers are decimal with no padding.
-- `restore` leaves out the modes 1, 6, 9, 25, 47, 1000, 1002, 1003, 1005, 1006, 1049, 2004 and 2026. They are still remembered and `private_mode` still returns them.
+- `restore` leaves out the modes 1, 9, 25, 47, 1000, 1002, 1003, 1005, 1006, 1049, 2004 and 2026. Mode 6 is written. They are still remembered and `private_mode` still returns them.
 - The keyboard stack holds at most `pitwall_core::limits::KEYBOARD_STACK_MAX` entries. A push on a full stack removes the oldest entry first.
-- The title is text. Read the bytes with `String::from_utf8_lossy`.
+- The title is text. Join the parts after the first with `;`, read the bytes with `String::from_utf8_lossy`, then cut to `pitwall_core::limits::TITLE_MAX_BYTES` bytes at a character border (`str::is_char_boundary`).
+- A scroll region with a top of 2 or more and no bottom is kept as `(top, 0)`, and `restore` writes it as `CSI top r`.
 - The soft reset `CSI ! p` arrives as `csi(&[], b"!", 'p')`. It clears everything except the title. `ESC c` arrives as `esc(b"", b'c')` and clears everything.

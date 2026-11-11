@@ -83,11 +83,7 @@ impl vte::Perform for Collector {
     }
 
     fn execute(&mut self, byte: u8) {
-        self.events.push(if byte == 0x05 {
-            Event::Enq
-        } else {
-            Event::Plain
-        });
+        self.events.push(if byte == 0x05 { Event::Enq } else { Event::Plain });
     }
 
     fn hook(&mut self, _params: &vte::Params, intermediates: &[u8], _ignore: bool, action: char) {
@@ -112,17 +108,8 @@ impl vte::Perform for Collector {
         });
     }
 
-    fn csi_dispatch(
-        &mut self,
-        params: &vte::Params,
-        intermediates: &[u8],
-        _ignore: bool,
-        action: char,
-    ) {
-        let params = params
-            .iter()
-            .map(|sub| sub.first().copied().unwrap_or(0))
-            .collect();
+    fn csi_dispatch(&mut self, params: &vte::Params, intermediates: &[u8], _ignore: bool, action: char) {
+        let params = params.iter().map(|sub| sub.first().copied().unwrap_or(0)).collect();
         self.events.push(Event::Csi {
             params,
             intermediates: intermediates.to_vec(),
@@ -200,9 +187,7 @@ impl Screen {
             self.held.push(byte);
 
             // The screen must be saved before `vt100` switches to the other one.
-            if !self.parser.screen().alternate_screen()
-                && events.iter().any(enters_alternate_screen)
-            {
+            if !self.parser.screen().alternate_screen() && events.iter().any(enters_alternate_screen) {
                 self.saved_normal = Some(self.normal_capture());
             }
             self.parser.process(&[byte]);
@@ -212,9 +197,7 @@ impl Screen {
 
             if let Some(verdict) = self.judge(byte, events) {
                 self.finish(verdict, &mut out);
-            } else if self.held.len() > SEQUENCE_HOLD_BYTES
-                || (self.released > 0 && !self.held.is_empty())
-            {
+            } else if self.held.len() > SEQUENCE_HOLD_BYTES || (self.released > 0 && !self.held.is_empty()) {
                 // Too long to be a query, or its head is out already: let it flow.
                 self.released += self.held.len();
                 out.log.append(&mut self.held);
@@ -257,12 +240,14 @@ impl Screen {
                         }
                     });
                 }
-                Event::Esc {
-                    intermediates,
-                    byte,
-                } => {
-                    self.tracker.esc(&intermediates, byte);
-                    verdict = Some(Verdict::Pass);
+                Event::Esc { intermediates, byte } => {
+                    verdict = Some(if intermediates.is_empty() && byte == b'Z' || self.holds_graphics_query() {
+                        // The terminal ID query, and the end of a graphics query.
+                        Verdict::Query(Vec::new())
+                    } else {
+                        self.tracker.esc(&intermediates, byte);
+                        Verdict::Pass
+                    });
                 }
                 Event::Osc { params, bell } => {
                     let found = match osc_query(&params, bell) {
@@ -279,10 +264,7 @@ impl Screen {
                         verdict = Some(found);
                     }
                 }
-                Event::Hook {
-                    intermediates,
-                    action,
-                } => {
+                Event::Hook { intermediates, action } => {
                     self.dcs = Some(match (intermediates.as_slice(), action) {
                         (b"+", 'q') => Verdict::Query(b"\x1bP0+r\x1b\\".to_vec()),
                         (b"$", 'q') => Verdict::Query(b"\x1bP0$r\x1b\\".to_vec()),
@@ -318,6 +300,16 @@ impl Screen {
         self.released = std::mem::take(&mut self.carry);
     }
 
+    /// True when the held bytes are a graphics protocol query: `APC G`, with
+    /// `a=q` in the part before the first `;`. The parser reports nothing for
+    /// an APC sequence, so its bytes are read here.
+    fn holds_graphics_query(&self) -> bool {
+        self.held.strip_prefix(b"\x1b_G").is_some_and(|body| {
+            let head = body.split(|b| *b == b';' || *b == 0x1b).next().unwrap_or(&[]);
+            head.split(|b| *b == b',').any(|part| part == b"a=q")
+        })
+    }
+
     /// The answer to a CSI query of CONTRACTS.md section 7.5, or `None` when
     /// the sequence is not a query.
     fn csi_query(&self, params: &[u16], intermediates: &[u8], action: char) -> Option<Vec<u8>> {
@@ -334,16 +326,26 @@ impl Screen {
             (b"=", 'c') if alone && first == 0 => String::new(),
             (b">", 'q') if alone && first == 0 => "\x1bP>|Pitwall\x1b\\".to_string(),
             (b"?$", 'p') if alone => {
-                let value = match self.tracker.private_mode(first) {
-                    Some(true) => 1,
-                    Some(false) => 2,
-                    None => 0,
+                let value = match (KNOWN_MODES.contains(&first), self.tracker.private_mode(first)) {
+                    (false, _) => 0,
+                    (true, Some(true)) => 1,
+                    (true, Some(false)) => 2,
+                    (true, None) => {
+                        if MODES_SET_AT_START.contains(&first) {
+                            1
+                        } else {
+                            2
+                        }
+                    }
                 };
                 format!("\x1b[?{first};{value}$y")
             }
+            (b"$", 'p') => String::new(),
             (b"?", 'u') if alone && first == 0 => String::new(),
             (b"", 't') if alone && first == 18 => format!("\x1b[8;{};{}t", self.rows, self.cols),
-            (b"", 't') if alone && (first == 14 || first == 16) => String::new(),
+            (b"", 't') if alone && [14, 15, 16, 19, 20, 21].contains(&first) => String::new(),
+            (b"?", 'n') if alone && [15, 25, 26, 996].contains(&first) => String::new(),
+            (b"*", 'y') => String::new(),
             _ => return None,
         };
         Some(reply.into_bytes())
@@ -364,9 +366,7 @@ impl Screen {
 
     pub fn resize(&mut self, cols: u16, rows: u16) {
         (self.cols, self.rows) = (cols.max(1), rows.max(1));
-        self.parser
-            .screen_mut()
-            .set_size(nonzero(self.rows), nonzero(self.cols));
+        self.parser.screen_mut().set_size(nonzero(self.rows), nonzero(self.cols));
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -381,10 +381,7 @@ impl Screen {
         let mut text = String::new();
         let mut state = BasicFormattedCaptureState::new();
         // Writing to a String cannot fail.
-        let _ = screen.write_contents_formatted_basic(
-            &mut text,
-            BasicFormattedCaptureRange::Full(&mut state),
-        );
+        let _ = screen.write_contents_formatted_basic(&mut text, BasicFormattedCaptureRange::Full(&mut state));
         let mut bytes = text.replace('\n', "\r\n").into_bytes();
         bytes.extend_from_slice(screen.contents_formatted().as_bytes());
         bytes
@@ -424,10 +421,7 @@ impl Screen {
         let screen = self.parser.screen();
         let mut history = String::new();
         let mut state = BasicFormattedCaptureState::new();
-        let _ = screen.write_contents_formatted_basic(
-            &mut history,
-            BasicFormattedCaptureRange::Full(&mut state),
-        );
+        let _ = screen.write_contents_formatted_basic(&mut history, BasicFormattedCaptureRange::Full(&mut state));
         format!(
             "alt={} cursor={:?} hidden={}\nstate={:?}\nmodes={:?}\nhistory={:?}",
             screen.alternate_screen(),
@@ -439,6 +433,13 @@ impl Screen {
         )
     }
 }
+
+/// The private modes that the host reports as known (CONTRACTS.md section 7.5).
+const KNOWN_MODES: [u16; 17] = [
+    1, 6, 7, 12, 25, 47, 1000, 1002, 1003, 1004, 1005, 1006, 1047, 1048, 1049, 2004, 2026,
+];
+/// The known modes that are set when a terminal starts.
+const MODES_SET_AT_START: [u16; 2] = [7, 25];
 
 fn nonzero(value: u16) -> NonZeroU16 {
     NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
@@ -453,13 +454,15 @@ fn enters_alternate_screen(event: &Event) -> bool {
 /// The answer to an OSC query of CONTRACTS.md section 7.5, or `None` when the
 /// sequence is not a query. The answer ends as the query ended.
 fn osc_query(params: &[Vec<u8>], bell: bool) -> Option<Vec<u8>> {
-    let name = params.first()?.as_slice();
-    let asks = |index: usize| params.get(index).is_some_and(|p| p.as_slice() == b"?");
+    // Every OSC whose last part is `?` asks something.
+    if params.len() < 2 || params.last().is_none_or(|last| last.as_slice() != b"?") {
+        return None;
+    }
+    let name = params[0].as_slice();
     let color = match name {
-        b"10" | b"12" if asks(1) => "rgb:f4f4/f4f4/f5f5",
-        b"11" if asks(1) => "rgb:0000/0000/0000",
-        b"4" if asks(2) => return Some(Vec::new()),
-        _ => return None,
+        b"10" | b"12" if params.len() == 2 => "rgb:f4f4/f4f4/f5f5",
+        b"11" if params.len() == 2 => "rgb:0000/0000/0000",
+        _ => return Some(Vec::new()),
     };
     let mut reply = b"\x1b]".to_vec();
     reply.extend_from_slice(name);

@@ -122,16 +122,22 @@ impl PtyControl {
     /// The stop sequence of CONTRACTS.md section 7.2. Returns the status of
     /// the process that `spawn` started.
     ///
+    /// 0. Before any signal: list the processes of the terminal, each as its
+    ///    ID plus its start time. These are the recorded processes.
     /// 1. Interrupt: `SIGINT` to the foreground process group of the terminal.
-    /// 2. Terminate: `SIGHUP` and `SIGTERM` to every process whose controlling
-    ///    terminal is this one.
-    /// 3. Kill: `SIGKILL` to every process whose controlling terminal is this
-    ///    one.
+    /// 2. Terminate: `SIGHUP` and `SIGTERM` to every recorded process that
+    ///    still runs, and to every process that the terminal shows now.
+    /// 3. Kill: `SIGKILL` to the same set.
     ///
     /// After each step it waits at most `step_wait` and goes on at once when
-    /// no process is left on the terminal. It returns when none is left.
-    /// Before a signal to the first process, it checks the identity, so a
-    /// reused process ID is never signalled.
+    /// no process is left: no recorded process runs, and the terminal shows
+    /// none. It returns when none is left, and at the latest about three
+    /// times `step_wait` after it started.
+    ///
+    /// Why step 0: when the shell ends, the system takes the terminal away
+    /// from the other processes of its session, and the terminal shows them
+    /// no more. A recorded process is signalled only while its start time is
+    /// still the recorded one, so a reused process ID is never signalled.
     pub async fn stop(&mut self, step_wait: Duration) -> io::Result<ExitStatus> {
         let _ = step_wait;
         not_built("E3")

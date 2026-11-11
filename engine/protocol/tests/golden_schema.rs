@@ -12,10 +12,8 @@ fn frames_dir() -> std::path::PathBuf {
 
 #[test]
 fn prost_writes_the_bytes_of_every_golden_message() {
-    let manifest: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(frames_dir().join("manifest.json")).expect("manifest"),
-    )
-    .expect("manifest is JSON");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(frames_dir().join("manifest.json")).expect("manifest")).expect("manifest is JSON");
     let mut checked = 0;
     for entry in manifest.as_array().expect("manifest is a list") {
         if entry["kind"] != "message" {
@@ -37,8 +35,5 @@ fn prost_writes_the_bytes_of_every_golden_message() {
         assert_eq!(again, body, "{file}: prost wrote other bytes");
         checked += 1;
     }
-    assert!(
-        checked >= 29,
-        "only {checked} message frames in the manifest"
-    );
+    assert!(checked >= 29, "only {checked} message frames in the manifest");
 }

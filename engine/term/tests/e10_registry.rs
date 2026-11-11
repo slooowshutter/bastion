@@ -71,16 +71,11 @@ async fn e10_open_list_resize_close() {
     let registry = Registry::load(options(dir.path())).await.expect("load");
     assert!(is_valid_id(&registry.host_id()));
 
-    let opened = registry
-        .execute(command(open(dir.path().to_str().expect("utf-8"))))
-        .await;
+    let opened = registry.execute(command(open(dir.path().to_str().expect("utf-8")))).await;
     let info = terminal_of(&opened);
     assert!(is_valid_id(&info.terminal_id));
     assert_eq!(info.state, pb::TerminalState::Running as i32);
-    assert_eq!(
-        (info.cols, info.rows, info.epoch, info.restarts),
-        (100, 30, 1, 0)
-    );
+    assert_eq!((info.cols, info.rows, info.epoch, info.restarts), (100, 30, 1, 0));
     assert_eq!(
         info.folder,
         dir.path().to_str().expect("utf-8"),
@@ -89,19 +84,11 @@ async fn e10_open_list_resize_close() {
     assert!(info.created_ms > 1_700_000_000_000);
     assert!(registry.session(&info.terminal_id).is_some());
     assert!(
-        dir.path()
-            .join("state/terminals")
-            .join(&info.terminal_id)
-            .join("meta")
-            .exists(),
+        dir.path().join("state/terminals").join(&info.terminal_id).join("meta").exists(),
         "the log is in the folder of CONTRACTS.md section 9"
     );
 
-    let listed = list(
-        &registry
-            .execute(command(Body::ListTerminals(pb::ListTerminals {})))
-            .await,
-    );
+    let listed = list(&registry.execute(command(Body::ListTerminals(pb::ListTerminals {}))).await);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].terminal_id, info.terminal_id);
 
@@ -121,25 +108,11 @@ async fn e10_open_list_resize_close() {
             terminal_id: info.terminal_id.clone(),
         })))
         .await;
-    assert!(
-        matches!(closed.result, Some(Outcome::Done(_))),
-        "{closed:?}"
-    );
+    assert!(matches!(closed.result, Some(Outcome::Done(_))), "{closed:?}");
     assert!(registry.session(&info.terminal_id).is_none());
+    assert!(list(&registry.execute(command(Body::ListTerminals(pb::ListTerminals {}))).await).is_empty());
     assert!(
-        list(
-            &registry
-                .execute(command(Body::ListTerminals(pb::ListTerminals {})))
-                .await
-        )
-        .is_empty()
-    );
-    assert!(
-        dir.path()
-            .join("state/terminals")
-            .join(&info.terminal_id)
-            .join("meta")
-            .exists(),
+        dir.path().join("state/terminals").join(&info.terminal_id).join("meta").exists(),
         "close keeps the log on disk"
     );
     registry.shutdown().await;
@@ -156,12 +129,7 @@ async fn e10_a_repeated_command_id_returns_the_first_result() {
     let two = registry.execute(again.clone()).await;
     assert_eq!(one, two, "the same ID gives the same result");
     assert_eq!(
-        list(
-            &registry
-                .execute(command(Body::ListTerminals(pb::ListTerminals {})))
-                .await
-        )
-        .len(),
+        list(&registry.execute(command(Body::ListTerminals(pb::ListTerminals {}))).await).len(),
         1,
         "and starts no second terminal"
     );
@@ -174,9 +142,7 @@ async fn e10_a_repeated_command_id_returns_the_first_result() {
     assert_eq!(registry.execute(other).await, one);
 
     // An error is stored too.
-    let bad = command(Body::CloseTerminal(pb::CloseTerminal {
-        terminal_id: new_id(),
-    }));
+    let bad = command(Body::CloseTerminal(pb::CloseTerminal { terminal_id: new_id() }));
     let refused = registry.execute(bad.clone()).await;
     assert_eq!(error_of(&refused), pb::ErrorCode::NotFound);
     assert_eq!(registry.execute(bad).await, refused);
@@ -247,9 +213,7 @@ async fn e10_errors_of_the_commands() {
             pb::ErrorCode::NotFound,
         ),
         (
-            Body::CloseTerminal(pb::CloseTerminal {
-                terminal_id: unknown,
-            }),
+            Body::CloseTerminal(pb::CloseTerminal { terminal_id: unknown }),
             pb::ErrorCode::NotFound,
         ),
     ];
@@ -267,10 +231,7 @@ async fn e10_errors_of_the_commands() {
         })
         .await;
     assert_eq!(error_of(&no_body), pb::ErrorCode::InvalidArgument);
-    assert_eq!(
-        no_body.command_id, id,
-        "the result carries the ID of the command"
-    );
+    assert_eq!(no_body.command_id, id, "the result carries the ID of the command");
     let bad_id = registry
         .execute(pb::Command {
             command_id: "not-an-id".into(),
@@ -279,12 +240,7 @@ async fn e10_errors_of_the_commands() {
         .await;
     assert_eq!(error_of(&bad_id), pb::ErrorCode::InvalidArgument);
     assert!(
-        list(
-            &registry
-                .execute(command(Body::ListTerminals(pb::ListTerminals {})))
-                .await
-        )
-        .is_empty(),
+        list(&registry.execute(command(Body::ListTerminals(pb::ListTerminals {}))).await).is_empty(),
         "a refused open starts nothing"
     );
 
@@ -295,10 +251,7 @@ async fn e10_errors_of_the_commands() {
         cols: 1_001,
         rows: 24,
     });
-    assert_eq!(
-        error_of(&registry.execute(command(too_big)).await),
-        pb::ErrorCode::InvalidArgument
-    );
+    assert_eq!(error_of(&registry.execute(command(too_big)).await), pb::ErrorCode::InvalidArgument);
     // The sizes at the limits are fine.
     for (cols, rows) in [(2, 2), (1_000, 1_000)] {
         let edge = Body::ResizeTerminal(pb::ResizeTerminal {
@@ -306,10 +259,7 @@ async fn e10_errors_of_the_commands() {
             cols,
             rows,
         });
-        assert_eq!(
-            terminal_of(&registry.execute(command(edge)).await).cols,
-            cols
-        );
+        assert_eq!(terminal_of(&registry.execute(command(edge)).await).cols, cols);
     }
     registry.shutdown().await;
 }
@@ -318,11 +268,7 @@ async fn e10_errors_of_the_commands() {
 async fn e10_open_with_no_size_and_no_folder_uses_the_defaults() {
     let dir = tempfile::tempdir().expect("temp dir");
     let registry = Registry::load(options(dir.path())).await.expect("load");
-    let info = terminal_of(
-        &registry
-            .execute(command(Body::OpenTerminal(pb::OpenTerminal::default())))
-            .await,
-    );
+    let info = terminal_of(&registry.execute(command(Body::OpenTerminal(pb::OpenTerminal::default()))).await);
     assert_eq!((info.cols, info.rows), (80, 24));
     assert_eq!(info.folder, "");
     let home = terminal_of(&registry.execute(command(open("~"))).await);
@@ -337,15 +283,9 @@ async fn e10_host_stream_snapshot_then_events() {
     let first = terminal_of(&registry.execute(command(open(""))).await);
 
     let mut subscription = registry.subscribe_host();
-    assert_eq!(
-        subscription.epoch, 1,
-        "the epoch of the host stream is the start count"
-    );
+    assert_eq!(subscription.epoch, 1, "the epoch of the host stream is the start count");
     assert_eq!(subscription.snapshot.terminals.len(), 1);
-    assert_eq!(
-        subscription.snapshot.terminals[0].terminal_id,
-        first.terminal_id
-    );
+    assert_eq!(subscription.snapshot.terminals[0].terminal_id, first.terminal_id);
     let mut seq = subscription.seq;
 
     let second = terminal_of(&registry.execute(command(open(""))).await);
@@ -371,8 +311,7 @@ async fn e10_host_stream_snapshot_then_events() {
         let (number, event) = next_event(&mut subscription).await;
         assert_eq!(number, seq + 1);
         seq = number;
-        if matches!(&event, Event::TerminalUpserted(info) if info.terminal_id == second.terminal_id && info.cols == 90 && info.rows == 33)
-        {
+        if matches!(&event, Event::TerminalUpserted(info) if info.terminal_id == second.terminal_id && info.cols == 90 && info.rows == 33) {
             break;
         }
     }
@@ -386,8 +325,7 @@ async fn e10_host_stream_snapshot_then_events() {
         let (number, event) = next_event(&mut subscription).await;
         assert_eq!(number, seq + 1);
         seq = number;
-        if matches!(&event, Event::TerminalRemoved(removed) if removed.terminal_id == first.terminal_id)
-        {
+        if matches!(&event, Event::TerminalRemoved(removed) if removed.terminal_id == first.terminal_id) {
             break;
         }
     }
@@ -434,21 +372,13 @@ async fn e10_an_exit_shows_on_the_host_stream() {
             && now.terminal_id == info.terminal_id
             && now.state == pb::TerminalState::Exited as i32
         {
-            assert_eq!(
-                now.exit.and_then(|e| e.how),
-                Some(pb::exit_status::How::Code(4))
-            );
+            assert_eq!(now.exit.and_then(|e| e.how), Some(pb::exit_status::How::Code(4)));
             break;
         }
     }
     // An ended terminal stays in the list until it is closed, and refuses a resize.
     assert_eq!(
-        list(
-            &registry
-                .execute(command(Body::ListTerminals(pb::ListTerminals {})))
-                .await
-        )
-        .len(),
+        list(&registry.execute(command(Body::ListTerminals(pb::ListTerminals {}))).await).len(),
         1
     );
     let resize = Body::ResizeTerminal(pb::ResizeTerminal {
@@ -456,10 +386,7 @@ async fn e10_an_exit_shows_on_the_host_stream() {
         cols: 90,
         rows: 33,
     });
-    assert_eq!(
-        error_of(&registry.execute(command(resize)).await),
-        pb::ErrorCode::TerminalExited
-    );
+    assert_eq!(error_of(&registry.execute(command(resize)).await), pb::ErrorCode::TerminalExited);
     registry.shutdown().await;
 }
 
@@ -493,10 +420,8 @@ async fn e10_a_restart_reads_the_state_file() {
     }
 
     // The state file has the form of CONTRACTS.md section 8.3.
-    let state: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(dir.path().join("state/engine.json")).expect("the state file"),
-    )
-    .expect("JSON");
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("state/engine.json")).expect("the state file")).expect("JSON");
     assert_eq!(state["version"], 1);
     assert_eq!(state["host_id"], host_id.as_str());
     assert_eq!(state["starts"], 1);
@@ -508,27 +433,14 @@ async fn e10_a_restart_reads_the_state_file() {
             .any(|t| t["terminal_id"] == running.terminal_id.as_str() && t["state"] == "running")
     );
 
-    let registry = Registry::load(options(dir.path()))
-        .await
-        .expect("load again");
+    let registry = Registry::load(options(dir.path())).await.expect("load again");
     assert_eq!(registry.host_id(), host_id, "the host ID is made once");
     let subscription = registry.subscribe_host();
     assert_eq!(subscription.epoch, 2, "the start count grew");
-    assert_eq!(
-        subscription.snapshot.terminals.len(),
-        1,
-        "the terminal that had ended is removed"
-    );
+    assert_eq!(subscription.snapshot.terminals.len(), 1, "the terminal that had ended is removed");
     let again = &subscription.snapshot.terminals[0];
-    assert_eq!(
-        again.terminal_id, running.terminal_id,
-        "the running terminal keeps its ID"
-    );
-    assert_eq!(
-        again.state,
-        pb::TerminalState::Running as i32,
-        "and has a new shell"
-    );
+    assert_eq!(again.terminal_id, running.terminal_id, "the running terminal keeps its ID");
+    assert_eq!(again.state, pb::TerminalState::Running as i32, "and has a new shell");
     assert_eq!(again.restarts, 1);
     assert_eq!(again.epoch, 2, "a new process is a new epoch");
     assert_eq!((again.cols, again.rows), (100, 30));
@@ -566,13 +478,10 @@ async fn e10_old_results_are_dropped_and_a_bad_state_file_stops_the_load() {
     let eight_days_ms = 8 * 24 * 60 * 60 * 1000;
     let b64 = |bytes: Vec<u8>| -> String {
         // Standard base64 with padding, written out here so the test needs no extra crate.
-        const TABLE: &[u8; 64] =
-            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::new();
         for chunk in bytes.chunks(3) {
-            let n = u32::from(chunk[0]) << 16
-                | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
-                | u32::from(*chunk.get(2).unwrap_or(&0));
+            let n = u32::from(chunk[0]) << 16 | u32::from(*chunk.get(1).unwrap_or(&0)) << 8 | u32::from(*chunk.get(2).unwrap_or(&0));
             out.push(TABLE[(n >> 18) as usize & 63] as char);
             out.push(TABLE[(n >> 12) as usize & 63] as char);
             out.push(if chunk.len() > 1 {
@@ -580,11 +489,7 @@ async fn e10_old_results_are_dropped_and_a_bad_state_file_stops_the_load() {
             } else {
                 '='
             });
-            out.push(if chunk.len() > 2 {
-                TABLE[n as usize & 63] as char
-            } else {
-                '='
-            });
+            out.push(if chunk.len() > 2 { TABLE[n as usize & 63] as char } else { '=' });
         }
         out
     };
@@ -598,11 +503,7 @@ async fn e10_old_results_are_dropped_and_a_bad_state_file_stops_the_load() {
             { "command_id": fresh_id, "at_ms": now_ms - 1000, "result": b64(fresh.encode_to_vec()) },
         ],
     });
-    std::fs::write(
-        &state_file,
-        serde_json::to_vec_pretty(&state).expect("JSON"),
-    )
-    .expect("write");
+    std::fs::write(&state_file, serde_json::to_vec_pretty(&state).expect("JSON")).expect("write");
 
     let registry = Registry::load(options(dir.path())).await.expect("load");
     assert_eq!(registry.subscribe_host().epoch, 5);
@@ -616,10 +517,7 @@ async fn e10_old_results_are_dropped_and_a_bad_state_file_stops_the_load() {
         command_id: old_id,
         body: Some(Body::ListTerminals(pb::ListTerminals {})),
     };
-    assert!(matches!(
-        registry.execute(reuse_old).await.result,
-        Some(Outcome::Terminals(_))
-    ));
+    assert!(matches!(registry.execute(reuse_old).await.result, Some(Outcome::Terminals(_))));
     registry.shutdown().await;
 
     std::fs::write(&state_file, b"{ this is not JSON").expect("write");

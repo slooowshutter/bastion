@@ -632,7 +632,8 @@ public nonisolated struct PWSubscribe: Sendable {
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  /// Made by the client. 1 to 65535, used once in a connection at a time.
+  /// Made by the client. 1 to 65535. Used one time in a connection, also
+  /// after an unsubscribe (CONTRACTS.md section 6.2).
   public var handle: UInt32 = 0
 
   public var stream: String = String()
