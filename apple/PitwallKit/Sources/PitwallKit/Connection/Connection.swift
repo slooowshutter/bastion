@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // Card A4 (lead). One connection to one host, on any transport: the
 // handshake, the pings, the positions, resume and the "catching up" mark.
@@ -129,9 +130,13 @@ public actor Connection {
     /// Random for each start of the app, for the host log.
     private let sessionID = PitwallID.make()
 
-    /// Everything that happens, in order. One reader.
+    /// Everything that happens, in order. One reader. The reader takes the
+    /// bytes of a `terminalOutput` event when it asks for the event after
+    /// it. While it does not ask, the connection stops reading its socket at
+    /// `Limits.clientOutputHeldBytes` (CONTRACTS.md section 12).
     public nonisolated let events: AsyncStream<ConnectionEvent>
     private let emit: AsyncStream<ConnectionEvent>.Continuation
+    private let hold = OutputHold()
 
     private var state: ConnectionState = .disconnected
     private var runner: Task<Void, Never>?
@@ -158,12 +163,20 @@ public actor Connection {
     private var commandsMade: UInt64 = 0
     private var unansweredPings = 0
     private var pongCount = 0
+    /// The pauses of the read loop that the last ping tick knew of.
+    private var readPausesAtLastTick = 0
 
     public init(dialer: any TransportDialer, credentials: Credentials, timing: ConnectionTiming = .standard) {
         self.dialer = dialer
         self.credentials = credentials
         self.timing = timing
-        (events, emit) = AsyncStream<ConnectionEvent>.makeStream()
+        let (queued, emit) = AsyncStream<ConnectionEvent>.makeStream()
+        self.emit = emit
+        // The reader pulls each event through the taker, so the connection
+        // knows what the reader took. The queue itself has no limit: the
+        // read loop stops before it grows.
+        let taker = EventTaker(queued, hold: hold)
+        events = AsyncStream { await taker.next() }
     }
 
     // MARK: - What the app calls
@@ -188,6 +201,8 @@ public actor Connection {
         let transport = endConnection()
         set(.disconnected)
         failCommands()
+        // A run loop that waits for the app to take output must end too.
+        hold.release()
         // A `receive` that waits does not end when its task is cancelled. Closing the transport ends it.
         await transport?.close()
         // ponytail: this also waits for a dial that is on its way. The local
@@ -200,12 +215,12 @@ public actor Connection {
     /// in `probeTimeout`, the socket is taken for dead.
     public func probe() {
         guard state == .ready else { return }
-        let (current, seen) = (generation, pongCount)
+        let (current, seen, pauses) = (generation, pongCount, hold.pauses)
         sendPing()
         let wait = timing.probeTimeout
         Task {
             try? await Task.sleep(for: .seconds(wait))
-            self.dropIfSilent(generation: current, pongsBefore: seen)
+            self.dropIfSilent(generation: current, pongsBefore: seen, pausesBefore: pauses)
         }
     }
 
@@ -269,7 +284,12 @@ public actor Connection {
                 guard mine == runNumber else { throw ConnectionError.stopped }
                 becomeReady(on: transport, welcome: welcome)
                 readySince = .now
-                while let frame = try await transport.receive(), mine == runNumber { handle(frame) }
+                while mine == runNumber {
+                    // A slow view slows the socket: nothing is read while too much output waits for the app.
+                    await hold.untilUnderLimit()
+                    guard mine == runNumber, let frame = try await transport.receive(), mine == runNumber else { break }
+                    handle(frame)
+                }
             } catch let refused as Refused {
                 refusal = refused.code
             } catch {
@@ -298,6 +318,12 @@ public actor Connection {
 
     private struct Refused: Error {
         var code: PWRejectCode
+    }
+
+    /// Output for the app. It is counted until the reader of `events` took it.
+    private func emitOutput(_ terminalID: String, _ payload: Data) {
+        hold.add(payload.count)
+        emit.yield(.terminalOutput(terminalID: terminalID, bytes: Data(payload)))
     }
 
     /// Sends `hello` and waits for the answer. `handshakeTimeout` covers both
@@ -525,6 +551,18 @@ public actor Connection {
     /// Two pings in a row with no pong: the socket is dead (CONTRACTS.md section 4.3).
     private func pingTick(generation current: Int) {
         guard current == generation, state == .ready else { return }
+        // A reader that paused since the last tick did not look for a pong:
+        // the pong waits behind the output in the socket. The silence is the
+        // work of this client, so no ping counts as missed. A host that is
+        // really gone is found when the reader reads again. A view that never
+        // comes back is closed by the host (CONTRACTS.md section 4.3).
+        let pauses = hold.pauses
+        if hold.isPaused || pauses != readPausesAtLastTick {
+            readPausesAtLastTick = pauses
+            unansweredPings = 0
+            sendPing()
+            return
+        }
         if unansweredPings >= 2 {
             closeTransport()
             return
@@ -533,8 +571,13 @@ public actor Connection {
         sendPing()
     }
 
-    private func dropIfSilent(generation current: Int, pongsBefore: Int) {
+    private func dropIfSilent(generation current: Int, pongsBefore: Int, pausesBefore: Int) {
         guard current == generation, state == .ready, pongCount == pongsBefore else { return }
+        // ponytail: a probe while the reader pauses proves nothing, so it is
+        // dropped. The ping timer finds a dead socket later. If a wake with a
+        // flooded view shows a dead socket for too long, probe again when
+        // the reader starts again.
+        guard !hold.isPaused, hold.pauses == pausesBefore else { return }
         closeTransport()
     }
 
@@ -590,7 +633,7 @@ public actor Connection {
                 watch.afterSnapshot = nil
             }
             watches[terminalID] = watch
-            emit.yield(.terminalOutput(terminalID: terminalID, bytes: Data(payload)))
+            emitOutput(terminalID, payload)
             if whole { becameCurrent(terminalID) }
             return
         }
@@ -599,7 +642,7 @@ public actor Connection {
         case .applied:
             watch.cursor = cursor
             watches[terminalID] = watch
-            emit.yield(.terminalOutput(terminalID: terminalID, bytes: Data(payload)))
+            emitOutput(terminalID, payload)
             if let to = watch.deltaTo, cursor.offset >= to { becameCurrent(terminalID) }
         case .duplicate, .wrongEpoch:
             break
@@ -734,5 +777,89 @@ public actor Connection {
     /// A clock in seconds that never goes back.
     private static func now() -> TimeInterval {
         ProcessInfo.processInfo.systemUptime
+    }
+}
+
+/// The count of the terminal output that a connection read and that the
+/// reader of its events did not take yet, and the place where the read loop
+/// waits while that count is over `Limits.clientOutputHeldBytes`.
+private final class OutputHold: Sendable {
+    private struct State {
+        var held = 0
+        var pauses = 0
+        var waiter: CheckedContinuation<Void, Never>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func add(_ count: Int) {
+        state.withLock { $0.held += count }
+    }
+
+    func taken(_ count: Int) {
+        let waiter = state.withLock { state -> CheckedContinuation<Void, Never>? in
+            state.held -= count
+            guard state.held <= Limits.clientOutputHeldBytes else { return nil }
+            defer { state.waiter = nil }
+            return state.waiter
+        }
+        waiter?.resume()
+    }
+
+    /// Returns at once while the count is at or under the limit. Above it,
+    /// returns when the reader took enough, or at `release`. The read loop
+    /// reads one frame between two calls, so the count is never more than
+    /// the limit plus one frame.
+    func untilUnderLimit() async {
+        await withCheckedContinuation { (waiter: CheckedContinuation<Void, Never>) in
+            let wait = state.withLock { state -> Bool in
+                guard state.held > Limits.clientOutputHeldBytes else { return false }
+                state.pauses += 1
+                state.waiter = waiter
+                return true
+            }
+            if !wait { waiter.resume() }
+        }
+    }
+
+    /// Lets a read loop that waits go on, whatever the count is: `stop`.
+    func release() {
+        state.withLock { state -> CheckedContinuation<Void, Never>? in
+            defer { state.waiter = nil }
+            return state.waiter
+        }?.resume()
+    }
+
+    /// True while the read loop waits.
+    var isPaused: Bool { state.withLock { $0.waiter != nil } }
+
+    /// How many times the read loop had to wait. A ping timer compares two
+    /// values: a read loop that waited in between cannot have seen the pong.
+    var pauses: Int { state.withLock { $0.pauses } }
+}
+
+/// Hands the events to their one reader. When the reader asks for the next
+/// event, it is done with the one before: its bytes are taken.
+///
+/// Unchecked: `events` has one reader, and only the task of that reader
+/// comes here, one call after the other.
+private final class EventTaker: @unchecked Sendable {
+    private var iterator: AsyncStream<ConnectionEvent>.Iterator
+    private let hold: OutputHold
+    private var lastOutput = 0
+
+    init(_ events: AsyncStream<ConnectionEvent>, hold: OutputHold) {
+        iterator = events.makeAsyncIterator()
+        self.hold = hold
+    }
+
+    func next() async -> ConnectionEvent? {
+        if lastOutput > 0 {
+            hold.taken(lastOutput)
+            lastOutput = 0
+        }
+        let event = await iterator.next()
+        if case .terminalOutput(_, let bytes) = event { lastOutput = bytes.count }
+        return event
     }
 }
