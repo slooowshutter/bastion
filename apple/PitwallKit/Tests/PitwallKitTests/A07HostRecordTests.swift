@@ -49,7 +49,10 @@ private func record(_ name: String, _ endpoint: HostRecord.Endpoint) -> HostReco
     #expect(!text.lowercased().contains("token"), "a host record has no field for a token")
 }
 
-@Test func a07_tokensLiveInTheKeychain() throws {
+// The sandbox of a builder cannot reach the Keychain (IMPLEMENTATION.md
+// section 3). There the test is left out, and the lead runs it.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["PITWALL_SANDBOX"] != "1"))
+func a07_tokensLiveInTheKeychain() throws {
     let store = KeychainTokenStore(service: "dev.pitwall.tests.\(UUID().uuidString)")
     let host = PitwallID.make()
     let other = PitwallID.make()
