@@ -312,8 +312,16 @@ Received on 11 Nov 2026 in the workspace `caracas-v1`, branch `caracas-v1/repo-c
 
 Answer given: the reading is done and no code exists yet. Note 19 is recorded and committed. Step 0 is in progress: the contracts first, then the skeleton, the acceptance tests, the fixtures and the cards. Missing on the laptop and being installed: `zig`, `cargo-zigbuild`, `cargo-deny`, `htop`.
 
-## Note 19: which language
+## Note 21: which language
 
 > What language is used for this app? Is it Rust? Or is it Swift native?
 
 Answer given: both. The app is native Swift (AppKit for the window and the heavy views, SwiftUI for the small parts). The engine is Rust. PLAN.md section 5 has the reasons.
+
+## Note 22: how long will everything take
+
+> هنا sounds good. I give the prompt and everything to do. There's another agent working on it and I guess it's maybe managing other sub-agents. Can you give me an estimate of how long everything will  take for the whole implementation?
+
+(Notes 21 and 22 come from the planning conversation, while the build conversation ran in the same workspace.)
+
+Answer given: an estimate, not a measurement. Part 1: 2 to 4 days. Parts 1 to 3 (a real task in the chat screen): 2 to 3 weeks. Parts 1, 2, 3 and 6 plus one week of use (Conductor no longer needed): 3 to 5 weeks. All 8 parts: 6 weeks to 3 months, and the own VM provider also waits for vendor agreements. The estimate can be wrong by a factor of 2. The report at the end of part 1 gives the first real number.
