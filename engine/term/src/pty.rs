@@ -83,7 +83,9 @@ impl Pty {
 impl PtyReader {
     /// Reads output into `buf`. `Ok(0)` means the end: every process that
     /// had the terminal open is gone. Linux reports that end as the error
-    /// `EIO`. This function turns it into `Ok(0)`.
+    /// `EIO`. This function turns it into `Ok(0)`. The call is cancel safe:
+    /// when its future is dropped before it is done, no byte is lost, and the
+    /// next call reads on.
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let _ = buf;
         not_built("E3")

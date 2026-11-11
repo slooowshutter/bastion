@@ -2,18 +2,31 @@
 //! CONTRACTS.md section 11.1.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
-use pitwall_core::{EngineError, not_built};
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use bytes::Bytes;
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use pitwall_core::EngineError;
+use pitwall_core::limits::MAX_MESSAGE_FRAME;
+use tokio::net::TcpListener;
 
-use crate::conn::Host;
+use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
+use crate::conn::{self, Host};
 
 /// The path of the WebSocket on a host.
 pub const SOCKET_PATH: &str = "/v1/socket";
 
 /// True for an address of a tailnet: `100.64.0.0/10` or `fd7a:115c:a1e0::/48`.
 pub fn is_tailnet_address(address: IpAddr) -> bool {
-    let _ = address;
-    not_built("E8")
+    match address {
+        IpAddr::V4(v4) => v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 64,
+        IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
 }
 
 /// Who a peer is, as Tailscale says it.
@@ -23,16 +36,348 @@ pub trait PeerIdentity: Send + Sync + 'static {
     fn is_owner(&self, peer: SocketAddr) -> impl Future<Output = bool> + Send;
 }
 
+struct Shared<I> {
+    identity: I,
+    host: Host,
+    /// The values of the `Host` header that name this host, in lower case,
+    /// each with its port.
+    names: Vec<String>,
+    /// False only in tests, which have no tailnet.
+    peers_must_be_tailnet: bool,
+}
+
 /// Listens for WebSocket connections on `addresses` and serves each one with
 /// `conn::serve`. Every address must pass `is_tailnet_address`: any other
 /// address, `0.0.0.0` and loopback included, is refused with
-/// `INVALID_ARGUMENT` before anything listens. It returns when a listener
-/// fails.
+/// `INVALID_ARGUMENT` before anything listens. `names` are the names of this
+/// host that a `Host` header may hold, each with the port. It returns when a
+/// listener fails.
 pub async fn listen<I: PeerIdentity>(
     addresses: &[SocketAddr],
+    names: Vec<String>,
     identity: I,
     host: Host,
 ) -> Result<(), EngineError> {
-    let _ = (addresses, identity, host);
-    not_built("E8")
+    if addresses.is_empty() {
+        return Err(EngineError::invalid("no tailnet address to listen on"));
+    }
+    if let Some(bad) = addresses.iter().find(|a| !is_tailnet_address(a.ip())) {
+        return Err(EngineError::invalid(format!(
+            "{bad} is not an address of the tailnet. The engine never listens anywhere else"
+        )));
+    }
+    let mut listeners = Vec::new();
+    for address in addresses {
+        let listener = TcpListener::bind(address)
+            .await
+            .map_err(|e| EngineError::internal(&format!("listening on {address}"), e))?;
+        listeners.push(listener);
+    }
+    let shared = Arc::new(Shared {
+        identity,
+        host,
+        names: lower(names),
+        peers_must_be_tailnet: true,
+    });
+    let mut tasks = tokio::task::JoinSet::new();
+    for listener in listeners {
+        tasks.spawn(run(listener, shared.clone()));
+    }
+    match tasks.join_next().await {
+        Some(Ok(Err(error))) => Err(EngineError::internal("a WebSocket listener failed", error)),
+        _ => Err(EngineError::internal("a WebSocket listener", "ended")),
+    }
+}
+
+/// For tests only: listens on a loopback port that the system picks, with no
+/// tailnet check of the peer. The other checks stay. `pitwalld` never calls
+/// it (CONTRACTS.md section 11.1).
+#[doc(hidden)]
+pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(
+    identity: I,
+    host: Host,
+) -> std::io::Result<SocketAddr> {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let address = listener.local_addr()?;
+    let shared = Arc::new(Shared {
+        identity,
+        host,
+        names: vec![address.to_string()],
+        peers_must_be_tailnet: false,
+    });
+    tokio::spawn(async move {
+        if let Err(error) = run(listener, shared).await {
+            tracing::error!(%error, "the test listener failed");
+        }
+    });
+    Ok(address)
+}
+
+async fn run<I: PeerIdentity>(
+    listener: TcpListener,
+    shared: Arc<Shared<I>>,
+) -> std::io::Result<()> {
+    let app = axum::Router::new()
+        .route(SOCKET_PATH, axum::routing::get(upgrade::<I>))
+        .with_state(shared);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+}
+
+/// The checks of CONTRACTS.md section 11.1, numbers 2 to 6, then the upgrade.
+/// A path other than `/v1/socket` never comes here: the router answers 404.
+async fn upgrade<I: PeerIdentity>(
+    State(shared): State<Arc<Shared<I>>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
+) -> Response {
+    let refuse = |why: &str| {
+        tracing::warn!(%peer, why, "WebSocket request refused");
+        StatusCode::FORBIDDEN.into_response()
+    };
+    if shared.peers_must_be_tailnet && !is_tailnet_address(peer.ip()) {
+        return refuse("the peer is not in the tailnet");
+    }
+    if headers.contains_key(header::ORIGIN) {
+        return refuse("the request has an Origin header");
+    }
+    let named = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(str::to_ascii_lowercase);
+    if !named.is_some_and(|name| shared.names.contains(&name)) {
+        return refuse("the Host header does not name this host");
+    }
+    if !shared.identity.is_owner(peer).await {
+        return refuse("the peer is not a device of the owner");
+    }
+    let upgrade = match upgrade {
+        Ok(upgrade) => upgrade,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let host = shared.host.clone();
+    upgrade
+        .max_message_size(MAX_MESSAGE_FRAME)
+        .max_frame_size(MAX_MESSAGE_FRAME)
+        .on_upgrade(move |socket: WebSocket| async move {
+            let (sink, stream) = socket.split();
+            conn::serve(
+                WsRx { stream },
+                WsTx {
+                    sink,
+                    closed: false,
+                },
+                peer.to_string(),
+                host,
+            )
+            .await;
+        })
+}
+
+fn lower(names: Vec<String>) -> Vec<String> {
+    names.into_iter().map(|n| n.to_ascii_lowercase()).collect()
+}
+
+struct WsRx {
+    stream: SplitStream<WebSocket>,
+}
+
+struct WsTx {
+    sink: SplitSink<WebSocket, Message>,
+    closed: bool,
+}
+
+impl CarrierRx for WsRx {
+    async fn recv(&mut self) -> Result<Option<Bytes>, CarrierError> {
+        loop {
+            match self.stream.next().await {
+                None | Some(Ok(Message::Close(_))) => return Ok(None),
+                Some(Ok(Message::Binary(frame))) => return Ok(Some(frame)),
+                Some(Ok(Message::Text(_))) => {
+                    return Err(CarrierError::BadFrame(
+                        "a WebSocket text message".to_string(),
+                    ));
+                }
+                // The WebSocket layer answers a ping itself.
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                // A message over the limit ends here too: the layer refused it before it held it.
+                Some(Err(error)) => return Err(CarrierError::Io(std::io::Error::other(error))),
+            }
+        }
+    }
+}
+
+impl CarrierTx for WsTx {
+    async fn send(&mut self, frame: Bytes) -> Result<(), CarrierError> {
+        if self.closed {
+            return Err(CarrierError::Closed);
+        }
+        self.sink
+            .send(Message::Binary(frame))
+            .await
+            .map_err(|e| CarrierError::Io(std::io::Error::other(e)))
+    }
+
+    async fn close(&mut self) {
+        if !self.closed {
+            self.closed = true;
+            // The peer can be gone already. Then there is nobody to close for.
+            let _ = self.sink.close().await;
+        }
+    }
+}
+
+/// The identity check with the `tailscale` program of this host.
+// Not tested on a tailnet yet: that needs the home Mac (IMPLEMENTATION.md, I2).
+pub struct TailscaleIdentity {
+    program: String,
+    /// The Tailscale user of this host.
+    user_id: i64,
+}
+
+/// What `tailscale status` says about this host.
+pub struct TailnetSelf {
+    pub identity: TailscaleIdentity,
+    /// The tailnet addresses of this host.
+    pub addresses: Vec<IpAddr>,
+    /// Its names, without a port: each address, the DNS name and the short name.
+    pub names: Vec<String>,
+}
+
+impl TailscaleIdentity {
+    /// Asks Tailscale who this host is. An error when Tailscale does not run.
+    pub async fn load() -> Result<TailnetSelf, EngineError> {
+        let mut last = EngineError::not_found("the tailscale program was not found");
+        for program in [
+            "tailscale",
+            "/usr/local/bin/tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+        ] {
+            match json_of(program, &["status", "--json"]).await {
+                Ok(status) => {
+                    let me = &status["Self"];
+                    let user_id = me["UserID"].as_i64().ok_or_else(|| {
+                        EngineError::internal("tailscale status", "no Self.UserID")
+                    })?;
+                    let addresses: Vec<IpAddr> = me["TailscaleIPs"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|ip| ip.as_str()?.parse().ok())
+                        .collect();
+                    let mut names: Vec<String> = addresses
+                        .iter()
+                        .map(|a| {
+                            if a.is_ipv6() {
+                                format!("[{a}]")
+                            } else {
+                                a.to_string()
+                            }
+                        })
+                        .collect();
+                    names.extend(
+                        me["DNSName"]
+                            .as_str()
+                            .map(|n| n.trim_end_matches('.').to_string())
+                            .filter(|n| !n.is_empty()),
+                    );
+                    names.extend(
+                        me["HostName"]
+                            .as_str()
+                            .map(str::to_string)
+                            .filter(|n| !n.is_empty()),
+                    );
+                    return Ok(TailnetSelf {
+                        identity: TailscaleIdentity {
+                            program: program.to_string(),
+                            user_id,
+                        },
+                        addresses,
+                        names,
+                    });
+                }
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
+    }
+}
+
+impl PeerIdentity for TailscaleIdentity {
+    async fn is_owner(&self, peer: SocketAddr) -> bool {
+        match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
+            // A device with a tag belongs to no user, so it is never the owner.
+            Ok(whois) => {
+                whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
+                    && whois["Node"]["Tags"]
+                        .as_array()
+                        .is_none_or(|tags| tags.is_empty())
+            }
+            Err(error) => {
+                tracing::warn!(%peer, %error, "tailscale whois failed, the peer is refused");
+                false
+            }
+        }
+    }
+}
+
+async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value, EngineError> {
+    let output = tokio::process::Command::new(program)
+        .args(arguments)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await
+        .map_err(|e| EngineError::internal(&format!("running {program}"), e))?;
+    if !output.status.success() {
+        return Err(EngineError::internal(
+            &format!("{program} {}", arguments.join(" ")),
+            String::from_utf8_lossy(&output.stderr).trim(),
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|e| EngineError::internal(&format!("the output of {program}"), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_tailnet_address;
+
+    #[test]
+    fn e08_tailnet_addresses() {
+        for inside in [
+            "100.64.0.0",
+            "100.64.0.1",
+            "100.100.50.3",
+            "100.127.255.255",
+            "fd7a:115c:a1e0::1",
+            "fd7a:115c:a1e0:ab12:4843:cd96:6258:b240",
+        ] {
+            assert!(
+                is_tailnet_address(inside.parse().expect("an address")),
+                "{inside}"
+            );
+        }
+        for outside in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "100.63.255.255",
+            "100.128.0.0",
+            "192.168.1.5",
+            "10.0.0.1",
+            "101.64.0.1",
+            "::",
+            "::1",
+            "fd7a:115c:a1e1::1",
+            "fe80::1",
+        ] {
+            assert!(
+                !is_tailnet_address(outside.parse().expect("an address")),
+                "{outside}"
+            );
+        }
+    }
 }

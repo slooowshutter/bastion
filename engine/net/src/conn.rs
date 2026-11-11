@@ -2,11 +2,25 @@
 //! the handshake, the pings, the subscriptions and the commands.
 //! CONTRACTS.md section 4.
 
-use pitwall_core::not_built;
-use pitwall_term::registry::Registry;
+use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::carrier::{CarrierRx, CarrierTx};
-use crate::devices::DeviceStore;
+use bytes::Bytes;
+use pitwall_core::{EngineError, limits};
+use pitwall_protocol::ids::StreamName;
+use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
+use pitwall_protocol::pb::client_message::Body as FromClient;
+use pitwall_protocol::pb::host_message::Body as FromHost;
+use pitwall_protocol::pb::{self, ErrorCode};
+use pitwall_protocol::{PROTOCOL_VERSION, frame};
+use pitwall_term::registry::Registry;
+use pitwall_term::resume;
+use pitwall_term::session::TerminalSession;
+use tokio::sync::{broadcast, mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
+use crate::devices::{DeviceCheck, DeviceStore};
 
 /// What every connection of one engine shares.
 #[derive(Clone)]
@@ -17,12 +31,388 @@ pub struct Host {
     pub build: String,
     pub devices: DeviceStore,
     pub registry: Registry,
+    /// Turns true when the engine stops. Each connection then says goodbye.
+    pub stopping: watch::Receiver<bool>,
+}
+
+/// Frames that wait for the carrier. A sender that waits here slows only its
+/// own connection.
+type Outbox = mpsc::Sender<Bytes>;
+
+struct Subscription {
+    task: JoinHandle<()>,
+    /// Set for a `term:` stream: where input of this handle goes.
+    session: Option<TerminalSession>,
 }
 
 /// Serves one connection until it ends: waits for `hello`, answers `welcome`
 /// or `reject`, then handles pings, subscribes, commands and input frames.
 /// `peer` names the other side in the log.
-pub async fn serve<R: CarrierRx, T: CarrierTx>(rx: R, tx: T, peer: String, host: Host) {
-    let _ = (rx, tx, peer, host);
-    not_built("E8")
+pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, host: Host) {
+    let (outbox, queue) = mpsc::channel::<Bytes>(64);
+    let writer = tokio::spawn(write_loop(tx, queue));
+    let mut subscriptions: HashMap<u16, Subscription> = HashMap::new();
+
+    let end = run(&mut rx, &outbox, &peer, host, &mut subscriptions).await;
+    for (_, subscription) in subscriptions.drain() {
+        subscription.task.abort();
+    }
+    match end {
+        Ok(reason) => tracing::info!(peer, reason, "connection closed"),
+        Err(error) => {
+            tracing::info!(peer, %error, "connection closed by the host");
+            let _ = send(
+                &outbox,
+                FromHost::Goodbye(pb::Goodbye {
+                    error: Some(error.to_pb()),
+                }),
+            )
+            .await;
+        }
+    }
+    // The writer sends what is still in the queue, then closes the carrier.
+    drop(outbox);
+    let _ = writer.await;
+}
+
+async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
+    while let Some(frame) = queue.recv().await {
+        if tx.send(frame).await.is_err() {
+            break;
+        }
+    }
+    tx.close().await;
+}
+
+/// `Ok` with a reason for the log: the connection ends with no goodbye.
+/// `Err`: the host ends it, and says why in a `goodbye`.
+async fn run<R: CarrierRx>(
+    rx: &mut R,
+    outbox: &Outbox,
+    peer: &str,
+    mut host: Host,
+    subscriptions: &mut HashMap<u16, Subscription>,
+) -> Result<&'static str, EngineError> {
+    // The handshake (CONTRACTS.md sections 4.1 and 4.2).
+    let first = match tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, rx.recv()).await {
+        Err(_) => return Ok("no hello in time"),
+        Ok(Ok(None)) => return Ok("closed before hello"),
+        Ok(Ok(Some(frame))) => frame,
+        Ok(Err(error)) => return received_error(error),
+    };
+    let hello = match decode_client(&first) {
+        Ok(ClientFrame::Message(pb::ClientMessage {
+            body: Some(FromClient::Hello(hello)),
+        })) => hello,
+        Ok(_) => return Err(bad_frame("the first frame must be hello")),
+        Err(error) => return Err(bad_frame(error)),
+    };
+    let reject = |code: pb::RejectCode, message: &str, host_build: &str| {
+        FromHost::Reject(pb::Reject {
+            code: code as i32,
+            message: message.to_string(),
+            host_build: host_build.to_string(),
+        })
+    };
+    if hello.protocol != PROTOCOL_VERSION || hello.build != host.build {
+        let _ = send(
+            outbox,
+            reject(
+                pb::RejectCode::UpdateRequired,
+                "the client and the host are not the same build",
+                &host.build,
+            ),
+        )
+        .await;
+        return Ok("rejected: update required");
+    }
+    match host.devices.check(&hello.device_id, &hello.token) {
+        DeviceCheck::Ok => {}
+        DeviceCheck::Unknown => {
+            let _ = send(
+                outbox,
+                reject(
+                    pb::RejectCode::UnknownDevice,
+                    "unknown device or wrong token",
+                    "",
+                ),
+            )
+            .await;
+            return Ok("rejected: unknown device");
+        }
+        DeviceCheck::Revoked => {
+            let _ = send(
+                outbox,
+                reject(pb::RejectCode::Revoked, "this device was revoked", ""),
+            )
+            .await;
+            return Ok("rejected: revoked");
+        }
+    }
+    tracing::info!(
+        peer,
+        device = hello.device_id,
+        session = hello.session_id,
+        "connection ready"
+    );
+    send(outbox, FromHost::Welcome(welcome(&host))).await?;
+    for subscribe in hello.resume {
+        subscribe_to(subscribe, &host, outbox, subscriptions).await?;
+    }
+
+    loop {
+        let frame = tokio::select! {
+            received = tokio::time::timeout(limits::PING_TIMEOUT, rx.recv()) => match received {
+                Err(_) => return Err(EngineError::new(ErrorCode::PingTimeout, "no frame for two ping intervals")),
+                Ok(Ok(None)) => return Ok("closed by the client"),
+                Ok(Ok(Some(frame))) => frame,
+                Ok(Err(error)) => return received_error(error),
+            },
+            changed = host.stopping.changed() => {
+                if changed.is_err() || *host.stopping.borrow() {
+                    return Err(EngineError::new(ErrorCode::ShuttingDown, "the engine stops"));
+                }
+                continue;
+            }
+        };
+        match decode_client(&frame).map_err(bad_frame)? {
+            ClientFrame::Input { header, payload } => {
+                let Some(session) = subscriptions
+                    .get(&header.stream)
+                    .and_then(|s| s.session.clone())
+                else {
+                    tracing::debug!(
+                        peer,
+                        handle = header.stream,
+                        "input for a handle with no terminal subscription, dropped"
+                    );
+                    continue;
+                };
+                if let Err(error) = session.input(header.epoch, payload).await {
+                    let notice = pb::StreamError {
+                        handle: u32::from(header.stream),
+                        error: Some(error.to_pb()),
+                        ended: false,
+                    };
+                    send(outbox, FromHost::StreamError(notice)).await?;
+                }
+            }
+            ClientFrame::Message(message) => match message.body {
+                Some(FromClient::Ping(ping)) => {
+                    send(
+                        outbox,
+                        FromHost::Pong(pb::Pong {
+                            nonce: ping.nonce,
+                            host_time_ms: now_ms(),
+                        }),
+                    )
+                    .await?
+                }
+                Some(FromClient::Subscribe(subscribe)) => {
+                    subscribe_to(subscribe, &host, outbox, subscriptions).await?
+                }
+                Some(FromClient::Unsubscribe(unsubscribe)) => {
+                    if let Some(subscription) = u16::try_from(unsubscribe.handle)
+                        .ok()
+                        .and_then(|h| subscriptions.remove(&h))
+                    {
+                        subscription.task.abort();
+                    }
+                }
+                Some(FromClient::Command(command)) => {
+                    // In its own task: a slow command must not hold up the pings.
+                    let (registry, outbox) = (host.registry.clone(), outbox.clone());
+                    tokio::spawn(async move {
+                        let result = registry.execute(command).await;
+                        let _ = send(&outbox, FromHost::CommandResult(result)).await;
+                    });
+                }
+                Some(FromClient::Hello(_)) => return Err(bad_frame("a second hello")),
+                None => return Err(bad_frame("a message with no body")),
+            },
+        }
+    }
+}
+
+/// Handles one `subscribe` (CONTRACTS.md sections 6.2 and 6.4).
+async fn subscribe_to(
+    subscribe: pb::Subscribe,
+    host: &Host,
+    outbox: &Outbox,
+    subscriptions: &mut HashMap<u16, Subscription>,
+) -> Result<(), EngineError> {
+    let refuse = |error: EngineError| {
+        FromHost::StreamError(pb::StreamError {
+            handle: subscribe.handle,
+            error: Some(error.to_pb()),
+            ended: true,
+        })
+    };
+    let handle = match u16::try_from(subscribe.handle) {
+        Ok(handle) if handle != 0 => handle,
+        _ => {
+            return send(
+                outbox,
+                refuse(EngineError::invalid("a handle is 1 to 65535")),
+            )
+            .await;
+        }
+    };
+    if subscriptions
+        .get(&handle)
+        .is_some_and(|s| !s.task.is_finished())
+    {
+        return send(
+            outbox,
+            refuse(EngineError::invalid("this handle is in use")),
+        )
+        .await;
+    }
+    let Some(stream) = StreamName::parse(&subscribe.stream) else {
+        return send(
+            outbox,
+            refuse(EngineError::invalid(format!(
+                "not a stream name: {}",
+                subscribe.stream
+            ))),
+        )
+        .await;
+    };
+    let subscription = match stream {
+        StreamName::Host => Subscription {
+            task: tokio::spawn(host_stream(host.registry.clone(), handle, outbox.clone())),
+            session: None,
+        },
+        StreamName::Terminal(id) => {
+            let Some(session) = host.registry.session(&id) else {
+                return send(
+                    outbox,
+                    refuse(EngineError::not_found(format!("no terminal {id}"))),
+                )
+                .await;
+            };
+            let (served, outbox) = (session.clone(), outbox.clone());
+            let task = tokio::spawn(async move {
+                let frames = outbox.clone();
+                let result =
+                    resume::serve(served, handle, subscribe.position, move |frame: Vec<u8>| {
+                        let frames = frames.clone();
+                        async move { frames.send(Bytes::from(frame)).await.map_err(|_| closed()) }
+                    })
+                    .await;
+                if let Err(error) = result
+                    && error != closed()
+                {
+                    let ended = pb::StreamError {
+                        handle: u32::from(handle),
+                        error: Some(error.to_pb()),
+                        ended: true,
+                    };
+                    let _ = send(&outbox, FromHost::StreamError(ended)).await;
+                }
+            });
+            Subscription {
+                task,
+                session: Some(session),
+            }
+        }
+    };
+    subscriptions.insert(handle, subscription);
+    Ok(())
+}
+
+/// The `host` stream of one subscriber: a full snapshot, then each event.
+async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    loop {
+        let mut subscription = registry.subscribe_host();
+        let reset = pb::ResumeReset {
+            handle,
+            epoch: subscription.epoch,
+            reason: pb::ResetReason::SnapshotOnly as i32,
+            state: Some(pb::resume_reset::State::Host(pb::HostReset {
+                seq: subscription.seq,
+                snapshot: Some(subscription.snapshot),
+            })),
+        };
+        if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
+            return;
+        }
+        loop {
+            match subscription.events.recv().await {
+                // An event that the snapshot already holds.
+                Ok((seq, _)) if seq <= subscription.seq => {}
+                Ok((seq, event)) => {
+                    if send(
+                        &outbox,
+                        FromHost::HostEvent(pb::HostEvent {
+                            handle,
+                            seq,
+                            event: Some(event),
+                        }),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return;
+                    }
+                }
+                // This subscriber read too slowly and events are gone: start again from a snapshot.
+                Err(broadcast::error::RecvError::Lagged(_)) => break,
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+}
+
+fn welcome(host: &Host) -> pb::Welcome {
+    pb::Welcome {
+        host_id: host.registry.host_id(),
+        build: host.build.clone(),
+        os: pitwall_core::OS.to_string(),
+        arch: pitwall_core::ARCH.to_string(),
+        features: vec!["terminals".to_string()],
+        limits: Some(pb::Limits {
+            max_terminal_frame_bytes: frame::MAX_TERMINAL_FRAME as u32,
+            max_message_bytes: frame::MAX_MESSAGE_FRAME as u32,
+            ping_interval_ms: limits::PING_INTERVAL.as_millis() as u32,
+            resume_window_bytes: limits::RESUME_WINDOW_BYTES,
+            snapshot_lines: limits::SNAPSHOT_LINES as u32,
+            output_window_ms: limits::OUTPUT_WINDOW.as_millis() as u32,
+            input_max_age_ms: limits::INPUT_MAX_AGE.as_millis() as u32,
+        }),
+        host_name: host.name.clone(),
+        host_time_ms: now_ms(),
+        protocol: PROTOCOL_VERSION,
+    }
+}
+
+async fn send(outbox: &Outbox, body: FromHost) -> Result<(), EngineError> {
+    let frame = encode_host(&pb::HostMessage { body: Some(body) })
+        .map_err(|e| EngineError::internal("encoding a message", e))?;
+    outbox.send(Bytes::from(frame)).await.map_err(|_| closed())
+}
+
+/// The carrier is gone. Nobody is left to tell.
+fn closed() -> EngineError {
+    EngineError::new(ErrorCode::Internal, "the connection is closed")
+}
+
+fn bad_frame(cause: impl std::fmt::Display) -> EngineError {
+    EngineError::new(ErrorCode::BadFrame, cause.to_string())
+}
+
+/// A carrier error on receive: a bad frame gets a goodbye, a dead carrier does not.
+fn received_error(error: CarrierError) -> Result<&'static str, EngineError> {
+    match error {
+        CarrierError::BadFrame(cause) => Err(bad_frame(cause)),
+        CarrierError::Io(_) | CarrierError::Closed => Ok("the carrier failed"),
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }

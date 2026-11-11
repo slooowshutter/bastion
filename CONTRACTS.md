@@ -153,6 +153,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `STOP_STEP_WAIT` | 2 seconds | The wait after each step of the stop sequence | L |
 | `SEQUENCE_HOLD` | 50 ms | An unfinished escape sequence is held back this long | L |
 | `SEQUENCE_HOLD_BYTES` | 4,096 bytes | An unfinished escape sequence is held back up to this size | L |
+| `REDRAW_PAUSE` | 30 ms | Between the two size changes that make a program draw again | L |
 | `KEYBOARD_STACK_MAX` | 16 entries | The keyboard protocol stack of a terminal | L |
 | `COMMAND_RESULT_TTL` | 7 days | A stored command result is kept this long | A 4.5 |
 | `MIN_TERMINAL_SIZE`, `MAX_TERMINAL_SIZE` | 2, 1,000 | Columns and rows of a terminal | L |
@@ -438,12 +439,12 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 | # | Check | When it fails |
 |---|---|---|
 | 1 | The engine listens only on addresses of the tailnet: `100.64.0.0/10` and `fd7a:115c:a1e0::/48`. Never `0.0.0.0`, never loopback | The engine does not start |
-| 2 | The address of the peer is in the tailnet | The connection is dropped |
+| 1b | The path is `/v1/socket` | HTTP 404 |
+| 2 | The address of the peer is in the tailnet | HTTP 403 |
 | 3 | The request has no `Origin` header | HTTP 403 |
 | 4 | The `Host` header is one of the names of this host: a tailnet address, the tailnet DNS name or the short name, each with the port | HTTP 403 |
-| 5 | The path is `/v1/socket` | HTTP 404 |
-| 6 | Tailscale says that the peer belongs to the same user as this host (`tailscale whois`) | HTTP 403 |
-| 7 | The handshake of section 4, with the device token | `reject` |
+| 5 | Tailscale says that the peer belongs to the same user as this host (`tailscale whois`), and the device has no tag | HTTP 403 |
+| 6 | The handshake of section 4, with the device token | `reject` |
 
 - The WebSocket layer refuses a message over 1 MiB before it holds it.
 - Tests cannot use a tailnet. `ws.rs` has one more entry for tests that listens on loopback with a fake `PeerIdentity`. `pitwalld` never calls it.

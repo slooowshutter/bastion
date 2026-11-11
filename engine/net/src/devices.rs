@@ -1,9 +1,15 @@
 //! Card E8 (lead). The devices that may connect, and their tokens.
 //! CONTRACTS.md section 11.2.
 
-use std::path::Path;
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
 
-use pitwall_core::{EngineError, not_built};
+use pitwall_core::EngineError;
+use pitwall_protocol::pb::ErrorCode;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
 
 /// The result of a token check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -14,38 +20,245 @@ pub enum DeviceCheck {
     Revoked,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct File {
+    version: u32,
+    devices: Vec<Device>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Device {
+    device_id: String,
+    name: String,
+    /// Lower-case hex of the SHA-256 of the token.
+    token_sha256: String,
+    revoked: bool,
+}
+
 /// The file `state/devices.json`: for each device its ID, its name, the
 /// SHA-256 of its token and a revoked mark. The token itself is never stored.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct DeviceStore {
-    _private: (),
+    file: PathBuf,
 }
 
 impl DeviceStore {
-    /// Opens the store. A missing file is an empty store.
+    /// Opens the store. A missing file is an empty store. A file that does
+    /// not parse is an error.
     pub fn open(file: &Path) -> Result<DeviceStore, EngineError> {
-        let _ = file;
-        not_built("E8")
+        let store = DeviceStore {
+            file: file.to_path_buf(),
+        };
+        store.read()?;
+        Ok(store)
     }
 
-    /// Adds a device, or gives a new token to a device that exists, and
-    /// returns the new token: 32 random bytes as 64 hex characters. This is
-    /// the only moment when the token is visible.
+    /// Adds a device, or gives a new token to a device that exists (which
+    /// also takes a revoked mark away), and returns the new token: 32 random
+    /// bytes as 64 hex characters. This is the only moment when the token is
+    /// visible.
     pub fn issue(&self, device_id: &str, name: &str) -> Result<String, EngineError> {
-        let _ = (device_id, name);
-        not_built("E8")
+        if !pitwall_protocol::ids::is_valid_id(device_id) {
+            return Err(EngineError::invalid(format!(
+                "not a device ID: {device_id}"
+            )));
+        }
+        let token = hex::encode(rand::random::<[u8; 32]>());
+        let mut file = self.read()?;
+        file.devices.retain(|d| d.device_id != device_id);
+        file.devices.push(Device {
+            device_id: device_id.to_string(),
+            name: name.to_string(),
+            token_sha256: digest(&token),
+            revoked: false,
+        });
+        self.write(&file)?;
+        Ok(token)
     }
 
     /// Marks a device as revoked. `NOT_FOUND` for an unknown device.
     pub fn revoke(&self, device_id: &str) -> Result<(), EngineError> {
-        let _ = device_id;
-        not_built("E8")
+        let mut file = self.read()?;
+        let device = file
+            .devices
+            .iter_mut()
+            .find(|d| d.device_id == device_id)
+            .ok_or_else(|| EngineError::not_found(format!("no device {device_id}")))?;
+        device.revoked = true;
+        self.write(&file)
     }
 
-    /// Checks a token in constant time. It reads the file again when the
-    /// file changed, so `pitwall token` works on a running engine.
+    /// Checks a token in constant time. It reads the file at each call, so
+    /// `pitwall token` works on a running engine. A file that cannot be read
+    /// refuses every device, and the cause goes to the log.
+    // ponytail: one small file read for each handshake. Cache it by its
+    // change time when handshakes become frequent.
     pub fn check(&self, device_id: &str, token: &str) -> DeviceCheck {
-        let _ = (device_id, token);
-        not_built("E8")
+        let file = match self.read() {
+            Ok(file) => file,
+            Err(error) => {
+                tracing::error!(%error, "the device file cannot be read, every device is refused");
+                return DeviceCheck::Unknown;
+            }
+        };
+        let given = digest(token);
+        // Compare against every device, so the time does not show which ID exists.
+        let mut result = DeviceCheck::Unknown;
+        for device in &file.devices {
+            let same_id = device.device_id.as_bytes().ct_eq(device_id.as_bytes());
+            let same_token = device.token_sha256.as_bytes().ct_eq(given.as_bytes());
+            if bool::from(same_id) {
+                if device.revoked {
+                    result = DeviceCheck::Revoked;
+                } else if bool::from(same_token) {
+                    result = DeviceCheck::Ok;
+                }
+            }
+        }
+        result
+    }
+
+    fn read(&self) -> Result<File, EngineError> {
+        match std::fs::read(&self.file) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map_err(|e| EngineError::internal("the device file does not parse", e)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(File {
+                version: 1,
+                devices: Vec::new(),
+            }),
+            Err(error) => Err(EngineError::internal(
+                "the device file cannot be read",
+                error,
+            )),
+        }
+    }
+
+    /// Writes a new file with mode 0600 beside the old one and renames it.
+    fn write(&self, file: &File) -> Result<(), EngineError> {
+        let io = |error: std::io::Error| {
+            EngineError::new(
+                ErrorCode::Internal,
+                format!("the device file cannot be written: {error}"),
+            )
+        };
+        if let Some(folder) = self.file.parent() {
+            std::fs::create_dir_all(folder).map_err(io)?;
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).map_err(io)?;
+        }
+        let temp = self.file.with_extension("json.tmp");
+        let bytes = serde_json::to_vec_pretty(file)
+            .map_err(|e| EngineError::internal("the device file cannot be encoded", e))?;
+        let mut handle = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&temp)
+            .map_err(io)?;
+        handle.write_all(&bytes).map_err(io)?;
+        handle.sync_all().map_err(io)?;
+        std::fs::rename(&temp, &self.file).map_err(io)
+    }
+}
+
+fn digest(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DEVICE: &str = "0b9f1c5e-6a1d-4c58-9d0e-2f6f3a7b8c91";
+    const OTHER: &str = "7c2e9a4d-3b1f-4e6a-8c5d-9f0a1b2c3d4e";
+
+    #[test]
+    fn e08_issue_check_revoke() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("state/devices.json");
+        let store = DeviceStore::open(&file).expect("open");
+        assert_eq!(
+            store.check(DEVICE, "anything"),
+            DeviceCheck::Unknown,
+            "an empty store knows nobody"
+        );
+
+        let token = store.issue(DEVICE, "laptop").expect("issue");
+        assert_eq!(token.len(), 64);
+        assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert_eq!(store.check(DEVICE, &token), DeviceCheck::Ok);
+        assert_eq!(store.check(DEVICE, "wrong"), DeviceCheck::Unknown);
+        assert_eq!(store.check(DEVICE, ""), DeviceCheck::Unknown);
+        assert_eq!(
+            store.check(OTHER, &token),
+            DeviceCheck::Unknown,
+            "the right token of another device"
+        );
+
+        let text = std::fs::read_to_string(&file).expect("the file");
+        assert!(
+            !text.contains(&token),
+            "the token itself must not be on disk"
+        );
+        assert_eq!(
+            std::fs::metadata(&file)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(file.parent().expect("parent"))
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+
+        // A second store on the same file sees the device: a running engine sees `pitwall token new`.
+        let second = DeviceStore::open(&file).expect("open again");
+        assert_eq!(second.check(DEVICE, &token), DeviceCheck::Ok);
+
+        store.revoke(DEVICE).expect("revoke");
+        assert_eq!(second.check(DEVICE, &token), DeviceCheck::Revoked);
+        assert_eq!(
+            second.check(DEVICE, "wrong"),
+            DeviceCheck::Revoked,
+            "a revoked device is revoked with any token"
+        );
+        assert_eq!(
+            store.revoke(OTHER).expect_err("unknown device").code,
+            ErrorCode::NotFound
+        );
+
+        // A new token brings the device back, and the old token is dead.
+        let fresh = store.issue(DEVICE, "laptop").expect("issue again");
+        assert_ne!(fresh, token);
+        assert_eq!(store.check(DEVICE, &fresh), DeviceCheck::Ok);
+        assert_eq!(store.check(DEVICE, &token), DeviceCheck::Unknown);
+    }
+
+    #[test]
+    fn e08_bad_device_file_and_bad_id() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("devices.json");
+        std::fs::write(&file, b"{ not json").expect("write");
+        assert!(
+            DeviceStore::open(&file).is_err(),
+            "a file that does not parse is an error"
+        );
+        assert_eq!(
+            std::fs::read(&file).expect("read"),
+            b"{ not json",
+            "and it is not replaced"
+        );
+
+        let store = DeviceStore::open(&dir.path().join("other.json")).expect("open");
+        assert_eq!(
+            store.issue("not-an-id", "x").expect_err("bad ID").code,
+            ErrorCode::InvalidArgument
+        );
     }
 }

@@ -59,6 +59,9 @@ pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
 /// An unfinished escape sequence is held back up to this many bytes.
 pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
 
+/// The pause between the two size changes that make a program draw again.
+pub const REDRAW_PAUSE: Duration = Duration::from_millis(30);
+
 /// The keyboard protocol stack of a terminal holds at most this many entries.
 pub const KEYBOARD_STACK_MAX: usize = 16;
 
