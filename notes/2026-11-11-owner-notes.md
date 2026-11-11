@@ -269,3 +269,39 @@ Done and tested on the laptop on 11 Nov:
 2. **His own setting:** his global OpenCode settings already send the plain model name to one provider, Baseten, with no fallback. The nitro name does not use that setting. One request of about 3,000 tokens took 15 seconds on each route, and most of that time is the start of OpenCode. So this test does not show which route is faster.
 3. **A trap found:** `opencode run` waits for input and never ends when it starts from a script, unless the command ends with `< /dev/null`.
 4. **OpenCode:** yes. OpenCode is the program that reads files, edits them and runs the tests. OpenRouter only delivers the answers of the model.
+
+## Note 19: the start of the build of part 1
+
+> You are the lead for the Pitwall build. The plan is final and committed in this repo.
+>
+> Read first, in this order:
+> 1. IMPLEMENTATION.md, all of it. Section 15 says how a conversation starts and ends.
+> 2. PLAN.md sections 1, 4 and 9.
+> 3. ARCHITECTURE.md sections 3 to 6, 10, 11, 14, 16 and 17.
+>
+> Then build part 1 in one run, without waiting for me:
+> 1. Step 0 (section 7), alone. A checker on Fable 5.2 reads the contracts. Fix what it finds.
+> 2. Waves 1, 2 and 3 (section 9), with DeepSeek builders as section 3 describes.
+> 3. I1: the end-to-end test on Local.
+> 4. Beside the waves: tests D1, D2, D4 and D5 (section 10).
+>
+> Stop only for these:
+> - I2 and I3 need the home Mac and one hour of mine. Stop there and tell me.
+> - D3 costs about 100,000 tokens on each of my two Claude accounts. Ask me first.
+> - Anything that the plan does not decide. Ask, with a default.
+>
+> Rules:
+> - Work in this workspace, on its current branch. Do not rename the branch.
+> - Builders: the exact command of IMPLEMENTATION.md section 3, each in its own folder
+>   under ~/pitwall-build. Never a secret in a card.
+> - Commit each finished output and each merged card. Do not push.
+> - Sub-agents of yours only on Fable 5.2.
+> - Verify every claim yourself by running it. A report is a claim, not a fact.
+>   In each report to me, say what you ran, what the result was, and what you did not run.
+> - Record every message I send about the project in notes/, word for word.
+> - You may install cargo-zigbuild and cargo-deny.
+> - You may spend a little usage of one Claude account and of Codex for the
+>   terminal recordings (S0.8) and for test D1.
+> - Update the Progress table and commit at the end of Step 0 and of each wave.
+
+Received on 11 Nov 2026 in the workspace `caracas-v1`, branch `caracas-v1/repo-clean-build`. The lead started Step 0.
