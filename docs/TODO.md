@@ -202,6 +202,38 @@ PLAN.md has this for OpenCode only (part 5). The question is the same setting fo
 
 **Where it goes:** part 5, beside the OpenAI-compatible address of OpenCode.
 
+### 4.1 Any endpoint and any model, on any agent, at the same time
+
+The owner's answer of 11 Nov, in his words:
+
+> what is a model address? Yeah, we should be able to change any model  of any, if we can any endpoint and any model of any partner at the same time. You know what I mean?
+
+"Model address" in this section means the endpoint: the web address that an agent sends its requests to, for example the one of OpenRouter. From here on this file says "endpoint".
+
+**What he wants.** Every agent can use every endpoint and every model, and several of them at the same time. Example: one chat with Claude Code on Opus through his subscription, a second chat with Claude Code on a DeepSeek model through OpenRouter, and a third with Codex on a model of another provider.
+
+**Design.**
+
+- The settings hold a list of endpoints. An endpoint is a name, an address, a key and the format that it speaks. The owner adds one a single time. This is the same idea as the tool hub for MCP servers.
+- Each agent can use each endpoint whose format it speaks.
+- The model picker under the text box shows every model of every endpoint that the agent of the chat can use, grouped by endpoint. The choice is for one chat, so two chats can use two endpoints at the same time.
+- The usage table tags each turn with its endpoint and its model.
+
+**Which agent speaks which format.**
+
+| Agent | Speaks | Reaches with no extra part |
+|---|---|---|
+| OpenCode | Many formats | Almost every endpoint |
+| Codex | OpenAI's "responses" format | OpenAI, OpenRouter (seen in the owner's settings) and other endpoints with that format |
+| Claude Code | Anthropic's format | Anthropic, and endpoints that offer Anthropic's format |
+
+**To reach "any endpoint on any agent", two steps.**
+
+1. **First: OpenRouter as the bridge.** OpenRouter has almost every model of every provider behind one key. It speaks the format of Codex. If it also offers Anthropic's format for Claude Code, all three agents reach every model with no translator of ours. This last point is not checked.
+2. **Then: a translator in the engine**, for an endpoint that speaks only the plain OpenAI "chat" format, for example a model that the owner hosts himself. It is for API keys only. A subscription login never goes through it.
+
+**Limit to tell the user.** A model that is not made for an agent can use that agent's tools badly. The picker can mark such a pair as "not tested".
+
 ## 5. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
