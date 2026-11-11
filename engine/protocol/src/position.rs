@@ -34,8 +34,17 @@ impl TermCursor {
     /// - `header.offset + payload_len <= self.offset`: `Duplicate`
     /// - anything else: `Gap`
     pub fn accept(&mut self, header: &TerminalHeader, payload_len: usize) -> Advance {
-        let _ = (header, payload_len);
-        crate::not_built("E2")
+        if header.epoch != self.epoch {
+            return Advance::WrongEpoch;
+        }
+        if header.offset == self.offset {
+            self.offset = self.offset.saturating_add(payload_len as u64);
+            return Advance::Applied;
+        }
+        if header.offset.checked_add(payload_len as u64).is_some_and(|end| end <= self.offset) {
+            return Advance::Duplicate;
+        }
+        Advance::Gap
     }
 }
 
@@ -51,7 +60,61 @@ impl SeqCursor {
     /// the cursor moves), a lower or equal number is `Duplicate`, a higher
     /// number is `Gap`.
     pub fn accept(&mut self, seq: u64) -> Advance {
-        let _ = seq;
-        crate::not_built("E2")
+        if self.seq.checked_add(1) == Some(seq) {
+            self.seq = seq;
+            Advance::Applied
+        } else if seq <= self.seq {
+            Advance::Duplicate
+        } else {
+            Advance::Gap
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(epoch: u32, offset: u64) -> TerminalHeader {
+        TerminalHeader {
+            flags: 0,
+            stream: 1,
+            epoch,
+            offset,
+        }
+    }
+
+    #[test]
+    fn e02_term_cursor_at_the_u64_top_does_not_overflow() {
+        let mut cursor = TermCursor {
+            epoch: 1,
+            offset: u64::MAX - 5,
+        };
+        assert_eq!(cursor.accept(&header(1, u64::MAX - 5), 100), Advance::Applied);
+        assert_eq!(cursor.offset, u64::MAX, "saturates, never wraps");
+        assert_eq!(
+            cursor.accept(&header(1, u64::MAX - 100), 50),
+            Advance::Duplicate,
+            "a frame that ends below the saturated cursor"
+        );
+        assert_eq!(cursor.offset, u64::MAX, "Duplicate does not move the cursor");
+    }
+
+    #[test]
+    fn e02_term_cursor_duplicate_addition_does_not_overflow() {
+        let mut cursor = TermCursor { epoch: 1, offset: 5 };
+        assert_eq!(
+            cursor.accept(&header(1, u64::MAX - 1), 100),
+            Advance::Gap,
+            "an offset near the top with a payload is not a duplicate"
+        );
+        assert_eq!(cursor.offset, 5);
+    }
+
+    #[test]
+    fn e02_seq_cursor_at_the_u64_top_is_not_applied() {
+        let mut cursor = SeqCursor { seq: u64::MAX };
+        assert_eq!(cursor.accept(u64::MAX), Advance::Duplicate);
+        assert_eq!(cursor.seq, u64::MAX);
     }
 }
