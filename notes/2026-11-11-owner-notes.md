@@ -378,3 +378,40 @@ Done by the lead on 11 Nov, after the message:
 5. **Audit of the eight cards built before the sandbox** (E1, E2, E3, E4, E5a, A1, A2, A3): each changed only files that its card allows. Their logs show no forbidden command and no read of a personal folder. Two scratch files in `/tmp` came from A2 and are removed.
 
 What the sandbox does not stop: a builder can read OpenCode's own key file (it cannot send it anywhere but to the model service), and it can reach services that listen on loopback of this Mac. Before the review fix, the lead had run the tests of E1 to E5a and A1 outside the sandbox.
+
+## Note 37: next steps after part 1: finish part 1, the home Mac, and start part 2 (build order)
+
+> Next steps. Work through this list without waiting for me, and never sit idle:
+> if one item is blocked on me, go on with the next one.
+>
+> 1. Finish the open items of part 1 that do not need me:
+>    - A Fable 5.2 checker for A9, E11, E13 and E14. Fix what it finds, each with a test.
+>    - Test D5 (the Keeper under a LaunchAgent) and test D2 (chat list speed, three builders).
+>    - The two known snapshot gaps: fix them, or write why they can wait.
+>
+> 2. The home Mac (I2 and I3). Tailscale is off on this laptop right now.
+>    Check `tailscale status` each time you finish an item. When it is up, do I2 and I3.
+>    Before you need me, write ONE list of everything I must do by hand
+>    (logins, settings on the home Mac, anything physical), so I do it in one sitting.
+>
+> 3. Start part 2 now, in parallel with 1 and 2 (IMPLEMENTATION.md section 11).
+>    I accept the risk that the home Mac test changes something in part 1.
+>    - P2.0 first: the contracts, then a Fable 5.2 checker on them, as in Step 0.
+>    - Then the Keeper, then the cards, with builders in the sandbox.
+>    - Design: ARCHITECTURE.md section 22 and decisions B1 to B22 in PLAN.md section 9.
+>    - One addition to decide in P2.0: a project's settings (base branch, copy list,
+>      shared folders, setup command) also live in one file committed in the project,
+>      and the app edits it. Private settings stay in the engine.
+>    - docs/TODO.md holds ideas only. Build none of them unless I say so.
+>
+> Rules, same as before:
+> - Verify every claim by running it. In each report, say what you ran,
+>   what the result was, and what you did not run.
+> - Commit only files you changed. Do not push.
+> - Test D3 costs usage on my two Claude accounts. Ask me before you run it.
+> - Update the Progress table and commit at the end of each step.
+>
+> Stop only when part 2 meets its "done when", or when everything left needs me.
+> When you stop, give me the list of what you need from me, most blocking first.
+
+Outcome: see the Progress table of `IMPLEMENTATION.md`.
