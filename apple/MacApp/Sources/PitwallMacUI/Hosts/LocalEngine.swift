@@ -1,5 +1,7 @@
+import Darwin
 import Foundation
 import PitwallKit
+import os
 
 // Card A7. The Local engine as a child process of the app
 // (ARCHITECTURE.md section 2: "Local engine: child process of the app").
@@ -37,8 +39,17 @@ public enum LocalEngineError: Error, Equatable {
 
 /// Starts and stops the Local engine, and makes its host record.
 public actor LocalEngine {
+    private let config: LocalEngineConfig
+    private let tokens: any TokenStore
+
+    private var process: Process?
+    private var errorPipe: Pipe?
+    private var buildString: String?
+    private var currentRecord: HostRecord?
+
     public init(config: LocalEngineConfig, tokens: any TokenStore) {
-        notBuilt("A7")
+        self.config = config
+        self.tokens = tokens
     }
 
     /// Starts `pitwalld --role local --root <root>` as a child process and
@@ -53,23 +64,204 @@ public actor LocalEngine {
     /// Returns the record: name "This Mac", short name "This", color
     /// "#60a5fa", the local endpoint.
     public func start(record: HostRecord?) async throws -> HostRecord {
-        notBuilt("A7")
+        // A second start while the engine runs: the same record, and nothing
+        // is started (CONTRACTS.md section 12).
+        if let process, process.isRunning, let currentRecord {
+            return currentRecord
+        }
+
+        guard FileManager.default.isExecutableFile(atPath: config.enginePath.path) else {
+            throw LocalEngineError.notRunnable(config.enginePath.path)
+        }
+        guard FileManager.default.isExecutableFile(atPath: config.toolPath.path) else {
+            throw LocalEngineError.notRunnable(config.toolPath.path)
+        }
+
+        let buildOutput = try run(config.enginePath, ["--build"])
+        var build = buildOutput.stdout
+        if build.hasSuffix("\n") { build.removeLast() }
+        self.buildString = build
+
+        let record = record ?? HostRecord(
+            id: PitwallID.make(),
+            name: "This Mac",
+            shortName: "This",
+            colorHex: "#60a5fa",
+            endpoint: .local(socketPath: config.socketPath),
+            deviceID: PitwallID.make())
+
+        if try tokens.token(forHost: record.id) == nil {
+            let newToken = try run(config.toolPath, [
+                "--root", config.root.path, "token", "new", "This Mac", "--device", record.deviceID,
+            ])
+            guard newToken.status == 0, let token = tokenFrom(newToken.stdout) else {
+                // The token is on stdout: an error carries stderr only.
+                throw LocalEngineError.noToken(newToken.stderr)
+            }
+            try tokens.setToken(token, forHost: record.id)
+        }
+
+        let engineProcess = Process()
+        engineProcess.executableURL = config.enginePath
+        engineProcess.arguments = ["--role", "local", "--root", config.root.path]
+        engineProcess.standardOutput = FileHandle.nullDevice
+        let pipe = Pipe()
+        engineProcess.standardError = pipe
+        do {
+            try engineProcess.run()
+        } catch {
+            throw LocalEngineError.notRunnable(config.enginePath.path)
+        }
+        self.process = engineProcess
+        self.errorPipe = pipe
+
+        let ready = await socketBecomesReady(engineProcess)
+        if !ready {
+            let text = await terminateEngine()
+            throw LocalEngineError.didNotStart(text)
+        }
+        self.currentRecord = record
+        return record
     }
 
     /// The build string of the engine: what `pitwalld --build` prints. `nil`
     /// before the first `start`. The app sends it in `hello`.
     public var build: String? {
-        notBuilt("A7")
+        buildString
     }
 
     /// True while the child process runs.
     public var isRunning: Bool {
-        notBuilt("A7")
+        process?.isRunning ?? false
     }
 
     /// Stops the engine: SIGTERM, and SIGKILL after 5 seconds. Returns when
     /// the process is gone.
     public func stop() async {
-        notBuilt("A7")
+        _ = await terminateEngine()
+    }
+
+    // MARK: - Private
+
+    /// The second line of `pitwall token new`: "token <token>".
+    private func tokenFrom(_ text: String) -> String? {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+        guard lines.count >= 2 else { return nil }
+        let prefix = "token "
+        guard lines[1].hasPrefix(prefix) else { return nil }
+        return String(lines[1].dropFirst(prefix.count))
+    }
+
+    private struct CommandOutput {
+        let status: Int32
+        let stdout: String
+        let stderr: String
+    }
+
+    /// Runs a program to its end and captures both streams. A pipe is read to
+    /// its end before the process is waited for (AGENTS.md: no blocked pipe).
+    private func run(_ program: URL, _ arguments: [String]) throws -> CommandOutput {
+        let process = Process()
+        process.executableURL = program
+        process.arguments = arguments
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        do {
+            try process.run()
+        } catch {
+            throw LocalEngineError.notRunnable(program.path)
+        }
+        let outData = out.fileHandleForReading.readDataToEndOfFile()
+        let errData = err.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return CommandOutput(
+            status: process.terminationStatus,
+            stdout: String(decoding: outData, as: UTF8.self),
+            stderr: String(decoding: errData, as: UTF8.self))
+    }
+
+    /// Tries a plain connect to the socket every 100 ms for at most 10
+    /// seconds. False when the process ends first, or the time is over.
+    private func socketBecomesReady(_ process: Process) async -> Bool {
+        let deadline = Date().addingTimeInterval(Limits.handshakeTimeout)
+        while Date() < deadline {
+            if !process.isRunning { return false }
+            if socketReachable(config.socketPath) { return true }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return process.isRunning && socketReachable(config.socketPath)
+    }
+
+    /// A plain `socket`, `connect` and `close`: enough to know that the
+    /// engine listens.
+    private func socketReachable(_ path: String) -> Bool {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        let capacity = MemoryLayout.size(ofValue: address.sun_path)
+        guard path.utf8.count < capacity else { return false }
+        withUnsafeMutablePointer(to: &address.sun_path) { pointer in
+            pointer.withMemoryRebound(to: CChar.self, capacity: capacity) { chars in
+                path.withCString { source in
+                    for index in 0..<capacity { chars[index] = source[index] }
+                }
+            }
+        }
+        let result = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { socketAddress in
+                connect(fd, socketAddress, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        return result == 0
+    }
+
+    /// SIGTERM, then SIGKILL after 5 seconds, then the pipe to its end. The
+    /// stderr is kept: the caller may put it in `didNotStart`.
+    private func terminateEngine() async -> String {
+        guard let process else { return "" }
+        if process.isRunning {
+            let pid = process.processIdentifier
+            process.terminate()
+            if await !waitForTermination(process, seconds: 5) {
+                kill(pid, SIGKILL)
+                _ = await waitForTermination(process, seconds: 5)
+            }
+        }
+        let text = errorPipe.map {
+            String(decoding: $0.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        } ?? ""
+        self.process = nil
+        self.errorPipe = nil
+        return text
+    }
+
+    /// Waits for the end without blocking the actor: `terminationHandler`
+    /// with a continuation, and a timeout that resumes it too.
+    private func waitForTermination(_ process: Process, seconds: TimeInterval) async -> Bool {
+        if !process.isRunning { return true }
+        let resumed = OSAllocatedUnfairLock(initialState: false)
+        return await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            process.terminationHandler = { _ in
+                let first = resumed.withLock { state -> Bool in
+                    if state { return false }
+                    state = true
+                    return true
+                }
+                if first { continuation.resume(returning: true) }
+            }
+            Task {
+                try? await Task.sleep(for: .seconds(seconds))
+                let first = resumed.withLock { state -> Bool in
+                    if state { return false }
+                    state = true
+                    return true
+                }
+                if first { continuation.resume(returning: false) }
+            }
+        }
     }
 }
