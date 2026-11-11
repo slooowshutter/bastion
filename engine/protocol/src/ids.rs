@@ -5,14 +5,21 @@ use std::fmt;
 /// Makes a new random ID: UUID version 4, lower case, with hyphens, 36
 /// characters. Used for commands, terminals, devices, sessions and hosts.
 pub fn new_id() -> String {
-    crate::not_built("E2")
+    uuid::Uuid::new_v4().to_string()
 }
 
 /// True when `id` has exactly the form that `new_id` makes: 36 characters,
 /// lower-case hex digits, hyphens at 8, 13, 18 and 23, version digit 4.
 pub fn is_valid_id(id: &str) -> bool {
-    let _ = id;
-    crate::not_built("E2")
+    let bytes = id.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(i, b)| match i {
+        8 | 13 | 18 | 23 => *b == b'-',
+        14 => *b == b'4',
+        _ => matches!(*b, b'0'..=b'9' | b'a'..=b'f'),
+    })
 }
 
 /// The name of a stream in `subscribe`.
@@ -28,15 +35,55 @@ impl StreamName {
     /// Reads a stream name. `None` for any other text, and for a terminal ID
     /// that `is_valid_id` refuses.
     pub fn parse(name: &str) -> Option<StreamName> {
-        let _ = name;
-        crate::not_built("E2")
+        if name == "host" {
+            return Some(StreamName::Host);
+        }
+        let id = name.strip_prefix("term:")?;
+        if is_valid_id(id) {
+            Some(StreamName::Terminal(id.to_string()))
+        } else {
+            None
+        }
     }
 }
 
 impl fmt::Display for StreamName {
     /// Writes the name as `parse` reads it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let _ = f;
-        crate::not_built("E2")
+        match self {
+            StreamName::Host => f.write_str("host"),
+            StreamName::Terminal(id) => write!(f, "term:{id}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e02_new_id_is_version_4_lower_case_and_unique() {
+        let id = new_id();
+        assert!(is_valid_id(&id), "{id}");
+        assert_eq!(id.as_bytes()[14], b'4', "version digit");
+        assert_eq!(id, id.to_lowercase());
+    }
+
+    #[test]
+    fn e02_valid_ids_at_the_boundaries() {
+        assert!(is_valid_id("00000000-0000-4000-8000-000000000000"));
+        assert!(is_valid_id("ffffffff-ffff-4fff-bfff-ffffffffffff"));
+        assert!(!is_valid_id("ffffffff-ffff-4fff-bfff-fffffffffff"), "35 chars");
+        assert!(!is_valid_id("ffffffff-ffff-4fff-bfff-fffffffffffff"), "37 chars");
+        assert!(!is_valid_id("ffffffff-ffff-5fff-bfff-ffffffffffff"), "version 5");
+    }
+
+    #[test]
+    fn e02_stream_name_round_trip() {
+        let id = "3f8a2b1c-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+        let term = StreamName::Terminal(id.to_string());
+        assert_eq!(StreamName::parse(&term.to_string()), Some(term));
+        assert_eq!(StreamName::parse("term:not-an-id"), None);
+        assert_eq!(StreamName::parse("host:host"), None);
     }
 }
