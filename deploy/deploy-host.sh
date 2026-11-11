@@ -1,9 +1,18 @@
 #!/bin/bash
-# E13a: deploy the engine to a host and start its LaunchAgent again.
+# Deploys the engine to a host and starts its LaunchAgent again (cards E13a
+# and E13, ARCHITECTURE.md section 4.3, CONTRACTS.md sections 9.1 and 9.3).
 #
 #   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] (--local | <ssh host>)
+#   deploy/deploy-host.sh [--dry-run] [--test] --remove (--local | <ssh host>)
+#   deploy/deploy-host.sh [--test] --token <device name> (--local | <ssh host>)
 #
-# See tasks/E13a.md, ARCHITECTURE.md 4.3, CONTRACTS.md 9.1 and 9.3.
+#   --test         the test engine: its own label, root and port, beside the stable one
+#   --remove       stops the job and removes its LaunchAgent file. The root stays
+#   --token NAME   makes a device token on the host and prints "device <id>" and
+#                  "token <token>": what a client needs to pair. Nothing is deployed
+#
+# The role `host` listens on the tailnet only, so Tailscale must be connected on
+# the host. With no tailnet the engine does not start, and `doctor` says so.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
@@ -13,17 +22,27 @@ template="$script_dir/launchagent.plist.template"
 dry=0
 print_plist=0
 test_engine=0
+remove=0
+token_name=""
+want_token_name=0
 target_set=0
 local_target=0
 host=""
 
 usage() {
-    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] (--local | <ssh host>)\n' >&2
+    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] [--remove | --token <device name>] (--local | <ssh host>)\n' >&2
 }
 
 for arg in "$@"; do
+    if [ "$want_token_name" = 1 ]; then
+        token_name="$arg"
+        want_token_name=0
+        continue
+    fi
     case "$arg" in
         --dry-run) dry=1 ;;
+        --remove) remove=1 ;;
+        --token) want_token_name=1 ;;
         --print-plist) print_plist=1 ;;
         --test) test_engine=1 ;;
         --local)
@@ -43,7 +62,7 @@ for arg in "$@"; do
     esac
 done
 
-if [ "$target_set" != 1 ]; then
+if [ "$target_set" != 1 ] || [ "$want_token_name" = 1 ]; then
     usage
     exit 2
 fi
@@ -61,13 +80,22 @@ fi
 if [ "$local_target" = 1 ]; then
     root="$HOME/.pitwall$suffix"
     home="$HOME"
+    uid="$(id -u)"
+elif [ "$dry" = 1 ] || [ "$print_plist" = 1 ]; then
+    root="/opt/pitwall$suffix"
+    # Nothing may touch the host here: the name and the ID of this Mac stand in.
+    home="/Users/$(id -un)"
+    uid="$(id -u)"
 else
     root="/opt/pitwall$suffix"
-    # The home folder and the user id of a remote Mac are not known here. The
-    # owner's Macs use the same user name, so use the local name and id.
-    home="/Users/$(id -un)"
+    # The home folder and the user ID of the host, asked from the host itself.
+    home="$(ssh "$host" 'printf %s "$HOME"')"
+    uid="$(ssh "$host" id -u)"
+    case "$home$uid" in
+        /*[0-9]) ;;
+        *) printf 'deploy-host.sh: %s did not say its home folder and user ID\n' "$host" >&2; exit 1 ;;
+    esac
 fi
-uid="$(id -u)"
 
 plist="$home/Library/LaunchAgents/$label.plist"
 
@@ -86,7 +114,9 @@ on_target() {
     if [ "$local_target" = 1 ]; then
         run "$@"
     else
-        run ssh "$host" "$@"
+        # The shell of the host splits the command again: each word is quoted
+        # for it, so a device name with a space stays one word.
+        run ssh "$host" "$(printf '%q ' "$@")"
     fi
 }
 
@@ -100,6 +130,19 @@ render_plist() {
 
 if [ "$print_plist" = 1 ]; then
     render_plist
+    exit 0
+fi
+
+# A device token, made on the host: the token never leaves through a file.
+if [ -n "$token_name" ]; then
+    on_target "$root/bin/pitwall" --root "$root" token new "$token_name"
+    exit 0
+fi
+
+# The job goes away. Its root, with the terminals and the devices, stays.
+if [ "$remove" = 1 ]; then
+    on_target launchctl bootout "gui/$uid/$label" || true
+    on_target rm -f "$plist"
     exit 0
 fi
 

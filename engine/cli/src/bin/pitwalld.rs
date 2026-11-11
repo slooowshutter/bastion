@@ -107,7 +107,7 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     let tailnet = match role {
         Role::Local => None,
         Role::Host => {
-            let me = TailscaleIdentity::load().await.map_err(|e| format!("Tailscale: {}", e.message))?;
+            let me = TailscaleIdentity::load().await.map_err(|e| e.message)?;
             let addresses: Vec<SocketAddr> = me.addresses.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
             let listeners = ws::bind(&addresses).await.map_err(|e| e.message)?;
             let names: Vec<String> = me.names.iter().map(|name| format!("{name}:{port}")).collect();

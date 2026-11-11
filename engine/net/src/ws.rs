@@ -271,6 +271,17 @@ impl TailscaleIdentity {
         ] {
             match json_of(program, &["status", "--json"]).await {
                 Ok(status) => {
+                    // The addresses stay in the status of a tailnet that is
+                    // switched off, but nothing can listen on them.
+                    let state = status["BackendState"].as_str().unwrap_or("unknown");
+                    if state != "Running" {
+                        return Err(EngineError::new(
+                            pitwall_protocol::pb::ErrorCode::Internal,
+                            format!(
+                                "Tailscale is not connected on this host (its state is {state}). The role host listens on the tailnet only"
+                            ),
+                        ));
+                    }
                     let me = &status["Self"];
                     let user_id = me["UserID"]
                         .as_i64()
