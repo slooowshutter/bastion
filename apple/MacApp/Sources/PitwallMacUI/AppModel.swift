@@ -259,14 +259,20 @@ public final class AppModel {
         case .terminalCatchingUp(let terminalID, let behind):
             if behind {
                 host.catchingUp.insert(terminalID)
+                hosts[hostID] = host
             } else {
-                host.catchingUp.remove(terminalID)
-            }
-            hosts[hostID] = host
-            if !behind {
                 // The snapshot was drawn at the size of the host. Now the
-                // view takes the size of its frame, and tells the host.
-                views.surface(for: terminalID).fit()
+                // view takes the size of its frame. It does that while the
+                // terminal still counts as behind, so its own report is not
+                // sent: the size goes out one time, below.
+                let surface = views.surface(for: terminalID)
+                surface.fit()
+                host.catchingUp.remove(terminalID)
+                hosts[hostID] = host
+                // Always, not only when the view saw a change: the view may
+                // have changed its size while the connection was down
+                // (CONTRACTS.md section 12).
+                resize(terminalID, cols: surface.cols, rows: surface.rows)
             }
         case .terminalClosed(let terminalID):
             host.watched.remove(terminalID)
