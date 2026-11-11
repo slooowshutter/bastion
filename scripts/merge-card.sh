@@ -1,0 +1,42 @@
+#!/bin/bash
+# Merges a card that passed the review into the workspace of the lead
+# (IMPLEMENTATION.md section 3, steps 6 and 7).
+#
+#   scripts/merge-card.sh <ID> "<review notes>" [rounds]
+#
+# It commits the work in the worktree of the card, merges the branch
+# card/<ID>, takes the card out of tasks/xfail.txt, and writes the status and
+# the review notes into the card. The lead runs the gate after it.
+set -euo pipefail
+id="${1:?usage: scripts/merge-card.sh <ID> \"<review notes>\" [rounds]}"
+notes="${2:?the review notes are missing}"
+rounds="${3:-1}"
+root="$(cd "$(dirname "$0")/.." && pwd)"
+tree="$HOME/pitwall-build/$id"
+logs="$HOME/pitwall-build/logs"
+title="$(head -1 "$root/tasks/$id.md" | sed 's/^# //')"
+
+git -C "$tree" add -A
+if ! git -C "$tree" diff --cached --quiet; then
+    git -C "$tree" commit -q -m "card $id: builder work" -m "Co-Authored-By: DeepSeek V4.1 Flash (OpenCode builder) <noreply@openrouter.ai>"
+fi
+cd "$root"
+git merge -q --no-ff -m "Merge card $title" "card/$id"
+
+seconds="?"
+if [ -f "$logs/$id.started" ] && [ -f "$logs/$id.ended" ]; then
+    seconds="$(( $(cat "$logs/$id.ended") - $(cat "$logs/$id.started") ))"
+fi
+grep -v -x "$id" tasks/xfail.txt > tasks/xfail.txt.new && mv tasks/xfail.txt.new tasks/xfail.txt
+python3 - "$id" "$notes" "$rounds" "$seconds" <<'PY'
+import re, sys
+card, notes, rounds, seconds = sys.argv[1:5]
+path = f"tasks/{card}.md"
+text = open(path).read()
+text = re.sub(r"^Status: .*$", "Status: merged", text, count=1, flags=re.M)
+text = text.rstrip("\n") + f"\n\nReview: merged in round {rounds}. Builder time of the first round: {seconds} seconds. {notes}\n"
+open(path, "w").write(text)
+PY
+git add -A
+git commit -q -m "card $id merged: status and review notes" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+echo "$id merged. Now run the gate."
