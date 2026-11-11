@@ -1,5 +1,5 @@
 # D2a Chat list, candidate A: a table of blocks in AppKit
-Status: open
+Status: merged
 Part: beside part 1   Wave: tests   Writer: builder   Needs: nothing
 
 Goal: Write one version of the chat list for test D2: a view that opens a chat of 5,000 messages in under 100 ms and shows a stream of 100 events each second with no dropped frame. Two other builders write two other versions. The lead measures all three with the same program.
@@ -53,3 +53,5 @@ Traps:
 - When the width changes, every cached height is wrong: the key holds the width, and the visible rows are measured again.
 
 Your report ends with **Done**, **Not done**, **Not sure**, and says which of the two commands you ran and what each printed at the end.
+
+Review: merged in round 1. Builder time of the first round: 127 seconds. merged in round 1. Builder time: 127 seconds. The lead scanned the code for the pasteboard, the network, files and timers (none), and its acceptance test passes inside the sandbox. The speed is measured by the lead with chatbench (see the Progress table).
