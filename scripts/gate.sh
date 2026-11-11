@@ -93,7 +93,7 @@ if [ "$only" != "--rust" ]; then
     step "PitwallKit test"  swift test --package-path apple/PitwallKit "${swift_skip[@]:-}"
     step "MacApp build"     swift build --package-path apple/MacApp
     step "MacApp test"      swift test --package-path apple/MacApp "${swift_skip[@]:-}"
-    step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode build -quiet'
+    step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
 fi
 
 if [ "$report_xfail" = 1 ]; then

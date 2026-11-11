@@ -13,7 +13,7 @@ You build one card of Pitwall. The card is your prompt. It is also in `tasks/<ID
 7. Use the names of the contract exactly. Add no option, no setting and no abstraction that the card does not ask for.
 8. Limits and numbers come from `CONTRACTS.md`, through `engine/core/src/limits.rs` and `apple/PitwallKit/Sources/PitwallKit/Limits.swift`. Never invent one, and never write one a second time.
 9. Rust: `tokio` only, and no blocking call in an async function. Swift: Swift 6 language mode, and no AppKit import in `PitwallKit`.
-10. Finish only when `scripts/gate.sh <ID>` passes. Then write a short report: what you did, what you did not do, and what you are not sure of.
+10. Finish only when the gate passes, in the form that your card names under "Done when": `scripts/gate.sh <ID> --rust` for a card that touches only `engine/`, `scripts/gate.sh <ID> --swift` for a card that touches only `apple/`. The lead runs the full gate before the merge. Then write a short report: what you did, what you did not do, and what you are not sure of.
 
 ## What "the contract" is
 
@@ -35,9 +35,9 @@ The files in `research/`, `review/`, `notes/`, `conversation/` and `design/explo
 ## Commands
 
 ```
-scripts/gate.sh <ID>            the full gate. It must pass before you finish
-scripts/gate.sh <ID> --rust     only the Rust steps, while you work
-scripts/gate.sh <ID> --swift    only the Swift steps, while you work
+scripts/gate.sh <ID> --rust     the gate of a card in engine/
+scripts/gate.sh <ID> --swift    the gate of a card in apple/
+scripts/gate.sh <ID>            the full gate. The lead runs it before the merge
 ```
 
 Rust, in `engine/`:

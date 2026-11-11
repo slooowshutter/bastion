@@ -52,7 +52,7 @@ fn plist_json(plist: &str) -> serde_json::Value {
 }
 
 #[test]
-fn e13_the_plist_of_the_test_engine() {
+fn e13a_the_plist_of_the_test_engine() {
     let (ok, plist, stderr) = deploy(&["--print-plist", "--test", "--local"]);
     assert!(ok, "stderr: {stderr}");
     let json = plist_json(&plist);
@@ -105,7 +105,7 @@ fn e13_the_plist_of_the_test_engine() {
 }
 
 #[test]
-fn e13_the_plist_of_the_stable_engine() {
+fn e13a_the_plist_of_the_stable_engine() {
     let (ok, plist, stderr) = deploy(&["--print-plist", "--local"]);
     assert!(ok, "stderr: {stderr}");
     let json = plist_json(&plist);
@@ -129,7 +129,7 @@ fn e13_the_plist_of_the_stable_engine() {
 }
 
 #[test]
-fn e13_a_dry_run_prints_every_step_and_changes_nothing() {
+fn e13a_a_dry_run_prints_every_step_and_changes_nothing() {
     let home = std::env::var("HOME").expect("HOME");
     let agent = PathBuf::from(&home).join("Library/LaunchAgents/dev.pitwall.engine.test.plist");
     let existed = agent.exists();
@@ -191,7 +191,7 @@ fn e13_a_dry_run_prints_every_step_and_changes_nothing() {
 }
 
 #[test]
-fn e13_bad_arguments_are_refused() {
+fn e13a_bad_arguments_are_refused() {
     let (ok, _, stderr) = deploy(&["--dry-run"]);
     assert!(!ok, "no target");
     assert!(!stderr.is_empty());

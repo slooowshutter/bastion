@@ -95,6 +95,31 @@ fn e05a_keyboard_stack() {
 }
 
 #[test]
+fn e05a_keyboard_stack_is_bounded() {
+    let max = pitwall_core::limits::KEYBOARD_STACK_MAX;
+    assert_eq!(max, 16);
+    let mut tracker = ModeTracker::new();
+    for flags in 1..=(max as u16 + 3) {
+        tracker.csi(&[flags], b">", 'u');
+    }
+    assert_eq!(
+        tracker.keyboard_flags(),
+        max as u16 + 3,
+        "the newest entry is on top"
+    );
+    let pushes = tracker
+        .restore()
+        .split(|b| *b == b'u')
+        .filter(|part| !part.is_empty())
+        .count();
+    assert_eq!(pushes, max, "a full stack drops its oldest entry");
+    assert!(
+        tracker.restore().starts_with(b"\x1b[>4u"),
+        "entries 1, 2 and 3 were dropped"
+    );
+}
+
+#[test]
 fn e05a_scroll_region() {
     let mut tracker = ModeTracker::new();
     tracker.csi(&[2, 20], b"", 'r');

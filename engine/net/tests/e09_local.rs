@@ -184,11 +184,7 @@ async fn e09_recv_can_be_dropped_and_called_again() {
     // One record of 6 bytes, written in three parts with a pause after each.
     // The reader gives up on each recv after a short time and calls it again.
     let writer = tokio::spawn(async move {
-        for part in [
-            &[6u8, 0][..],
-            &[0, 0, 0x01, b'a'][..],
-            &[b'b', b'c', b'd', b'e'][..],
-        ] {
+        for part in [&[6u8, 0][..], &[0, 0, 0x01, 0x61][..], b"bcde"] {
             raw.write_all(part).await.expect("write");
             tokio::time::sleep(Duration::from_millis(120)).await;
         }

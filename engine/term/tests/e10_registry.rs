@@ -353,12 +353,11 @@ async fn e10_host_stream_snapshot_then_events() {
         let (number, event) = next_event(&mut subscription).await;
         assert_eq!(number, seq + 1, "sequence numbers grow by 1");
         seq = number;
-        if let Event::TerminalUpserted(info) = event {
-            if info.terminal_id == second.terminal_id
-                && info.state == pb::TerminalState::Running as i32
-            {
-                break;
-            }
+        if let Event::TerminalUpserted(info) = event
+            && info.terminal_id == second.terminal_id
+            && info.state == pb::TerminalState::Running as i32
+        {
+            break;
         }
     }
 
@@ -431,15 +430,15 @@ async fn e10_an_exit_shows_on_the_host_stream() {
     session.input(info.epoch, b"exit 4\n").await.expect("input");
     loop {
         let (_, event) = next_event(&mut subscription).await;
-        if let Event::TerminalUpserted(now) = event {
-            if now.terminal_id == info.terminal_id && now.state == pb::TerminalState::Exited as i32
-            {
-                assert_eq!(
-                    now.exit.and_then(|e| e.how),
-                    Some(pb::exit_status::How::Code(4))
-                );
-                break;
-            }
+        if let Event::TerminalUpserted(now) = event
+            && now.terminal_id == info.terminal_id
+            && now.state == pb::TerminalState::Exited as i32
+        {
+            assert_eq!(
+                now.exit.and_then(|e| e.how),
+                Some(pb::exit_status::How::Code(4))
+            );
+            break;
         }
     }
     // An ended terminal stays in the list until it is closed, and refuses a resize.

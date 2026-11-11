@@ -168,32 +168,33 @@ fn e04_start_without_marker_makes_new_epoch() {
         log.append(&pattern(0, 130), NOW).expect("append");
         // No clean stop: the log is dropped, as in a crash.
     }
-    let opened = ByteLog::open(dir.path(), small()).expect("open again");
-    assert!(!opened.clean);
-    assert!(!opened.created);
-    let mut log = opened.log;
-    assert_eq!(log.epoch(), 2);
-    assert_eq!(log.end(), 130, "the end is what the files hold");
-    assert!(
-        meta(dir.path()).lines().any(|l| l == "epoch 2 130 crash"),
-        "meta: {:?}",
-        meta(dir.path())
-    );
-    assert_eq!(
-        log.append(b"x", NOW).expect("append"),
-        130,
-        "offsets go on, they never start again"
-    );
-    assert_eq!(log.reader().epoch(), 2);
-    assert_eq!(
-        read_range(&log.reader(), 0, 131)
-            .expect("the old bytes stay readable")
-            .len(),
-        131
-    );
+    {
+        let opened = ByteLog::open(dir.path(), small()).expect("open again");
+        assert!(!opened.clean);
+        assert!(!opened.created);
+        let mut log = opened.log;
+        assert_eq!(log.epoch(), 2);
+        assert_eq!(log.end(), 130, "the end is what the files hold");
+        assert!(
+            meta(dir.path()).lines().any(|l| l == "epoch 2 130 crash"),
+            "meta: {:?}",
+            meta(dir.path())
+        );
+        assert_eq!(
+            log.append(b"x", NOW).expect("append"),
+            130,
+            "offsets go on, they never start again"
+        );
+        assert_eq!(log.reader().epoch(), 2);
+        assert_eq!(
+            read_range(&log.reader(), 0, 131)
+                .expect("the old bytes stay readable")
+                .len(),
+            131
+        );
+    }
 
     // Twice in a row.
-    drop(log);
     assert_eq!(
         ByteLog::open(dir.path(), small())
             .expect("open")

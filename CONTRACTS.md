@@ -153,6 +153,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `STOP_STEP_WAIT` | 2 seconds | The wait after each step of the stop sequence | L |
 | `SEQUENCE_HOLD` | 50 ms | An unfinished escape sequence is held back this long | L |
 | `SEQUENCE_HOLD_BYTES` | 4,096 bytes | An unfinished escape sequence is held back up to this size | L |
+| `KEYBOARD_STACK_MAX` | 16 entries | The keyboard protocol stack of a terminal | L |
 | `COMMAND_RESULT_TTL` | 7 days | A stored command result is kept this long | A 4.5 |
 | `MIN_TERMINAL_SIZE`, `MAX_TERMINAL_SIZE` | 2, 1,000 | Columns and rows of a terminal | L |
 | `DEFAULT_COLS`, `DEFAULT_ROWS` | 80, 24 | The size when `open_terminal` gives 0 and 0 | L |
@@ -385,6 +386,31 @@ The layout is in the head of `engine/core/src/paths.rs`. `pitwalld` takes the ro
 | `terminal-count` | The detail shows the PTYs in use and the limit of the system. It fails over 80 percent |
 
 The checks of the Keychain, the logins and the power settings come with the home Mac (I2).
+
+### 9.3 The command lines
+
+```
+pitwalld --build                                          prints the build string and ends
+pitwalld --role host|local --root <dir> [--port <n>] [--name <text>]
+
+pitwall [--root <dir>] doctor
+pitwall [--root <dir>] frames --json --from client|host <file>...
+pitwall [--root <dir>] token new <name> [--device <id>]   prints two lines: "device <id>" and "token <token>"
+pitwall [--root <dir>] token revoke <device id>
+pitwall [--root <dir>] term list
+pitwall [--root <dir>] term open [--folder <folder>]      prints the ID of the new terminal
+pitwall [--root <dir>] term input <id> <text>             sends the text and a line end
+pitwall [--root <dir>] term read <id>                     prints the text of the screen and ends
+pitwall [--root <dir>] term close <id>
+pitwall [--root <dir>] term attach <id>                   a live terminal. Ctrl-] ends it
+```
+
+- `pitwalld --role local` listens on the local socket only. `--role host` also listens on the tailnet addresses, on `--port` (default 7433).
+- `pitwalld` stops in the planned way on SIGTERM and SIGINT: it sends `goodbye` `SHUTTING_DOWN`, stops every terminal, writes the clean-stop markers and the state file, removes its socket, and ends with status 0.
+- `--root` of `pitwall` defaults to `/opt/pitwall` when that folder exists, else `~/.pitwall`.
+- `pitwall token` works on `state/devices.json` and needs no running engine. Every other `pitwall` command except `frames` talks to the engine on its local socket, as the device `cli`.
+- An ID can be given by its start, when only one terminal fits.
+- An error is one line on stderr that starts with `pitwall: ` or `pitwalld: `, and the exit status is not 0.
 
 ## 10. Error codes
 

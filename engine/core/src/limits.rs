@@ -59,6 +59,9 @@ pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
 /// An unfinished escape sequence is held back up to this many bytes.
 pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
 
+/// The keyboard protocol stack of a terminal holds at most this many entries.
+pub const KEYBOARD_STACK_MAX: usize = 16;
+
 /// The pong of the wake probe must arrive this soon (client side).
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 

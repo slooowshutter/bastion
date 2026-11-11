@@ -33,7 +33,9 @@ impl ModeTracker {
     /// The tracker reacts to these and ignores every other sequence:
     ///
     /// - `CSI ? Pm h` and `CSI ? Pm l`: each mode number is now on or off.
-    /// - `CSI > flags u`: push `flags` on the keyboard stack.
+    /// - `CSI > flags u`: push `flags` on the keyboard stack. The stack holds
+    ///   at most `limits::KEYBOARD_STACK_MAX` entries: a push on a full stack
+    ///   drops the entry at the bottom first.
     /// - `CSI < n u`: pop `n` entries (no parameter or 0: one entry).
     /// - `CSI = flags ; mode u`: change the top entry. Mode 1 or none: set to
     ///   `flags`. Mode 2: add the bits. Mode 3: remove the bits. With an empty
