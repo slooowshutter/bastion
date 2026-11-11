@@ -72,39 +72,136 @@ public enum FrameCodec {
     /// `tooLarge`, `tooShort` (fewer than 16 bytes) and `emptyPayload`
     /// (exactly 16 bytes).
     public static func decode(_ frame: Data) throws(FrameError) -> Frame {
-        notBuilt("A1")
+        guard !frame.isEmpty else { throw .empty }
+        let base = frame.startIndex
+        let kind = frame[base]
+        switch kind {
+        case kindMessage:
+            guard frame.count <= Limits.maxMessageFrame else {
+                throw .tooLarge(length: frame.count, max: Limits.maxMessageFrame)
+            }
+            return .message(frame.dropFirst())
+        case kindTerminal:
+            guard frame.count <= Limits.maxTerminalFrame else {
+                throw .tooLarge(length: frame.count, max: Limits.maxTerminalFrame)
+            }
+            guard frame.count >= Limits.headerLength else { throw .tooShort }
+            guard frame.count > Limits.headerLength else { throw .emptyPayload }
+            let flags = frame[base + 1]
+            let stream = readLE(frame, base + 2, 2, as: UInt16.self)
+            let epoch = readLE(frame, base + 4, 4, as: UInt32.self)
+            let offset = readLE(frame, base + 8, 8, as: UInt64.self)
+            let header = TerminalHeader(flags: flags, stream: stream, epoch: epoch, offset: offset)
+            return .terminal(header, payload: frame.dropFirst(Limits.headerLength))
+        default:
+            throw .unknownKind(kind)
+        }
     }
 
     /// Makes a message frame: the kind byte, then `body`. `tooLarge` when the
     /// frame would pass `Limits.maxMessageFrame`.
     public static func encodeMessage(_ body: Data) throws(FrameError) -> Data {
-        notBuilt("A1")
+        let length = 1 + body.count
+        guard length <= Limits.maxMessageFrame else {
+            throw .tooLarge(length: length, max: Limits.maxMessageFrame)
+        }
+        var out = Data(capacity: length)
+        out.append(kindMessage)
+        out.append(body)
+        return out
     }
 
     /// Makes a terminal frame. `emptyPayload` for 0 bytes, `tooLarge` for
     /// more than `Limits.maxTerminalPayload` bytes.
     public static func encodeTerminal(_ header: TerminalHeader, payload: Data) throws(FrameError) -> Data {
-        notBuilt("A1")
+        guard !payload.isEmpty else { throw .emptyPayload }
+        let length = Limits.headerLength + payload.count
+        guard length <= Limits.maxTerminalFrame else {
+            throw .tooLarge(length: length, max: Limits.maxTerminalFrame)
+        }
+        var out = Data(capacity: length)
+        out.append(kindTerminal)
+        out.append(header.flags)
+        appendLE(UInt64(header.stream), bytes: 2, to: &out)
+        appendLE(UInt64(header.epoch), bytes: 4, to: &out)
+        appendLE(header.offset, bytes: 8, to: &out)
+        out.append(payload)
+        return out
     }
 
     /// Makes the message frame of `message`.
     public static func encode(_ message: PWClientMessage) throws(FrameError) -> Data {
-        notBuilt("A1")
+        let body: Data
+        do {
+            body = try message.serializedData()
+        } catch {
+            throw .badProtobuf(String(describing: error))
+        }
+        return try encodeMessage(body)
     }
 
     /// Makes the message frame of `message`. For test servers.
     public static func encode(_ message: PWHostMessage) throws(FrameError) -> Data {
-        notBuilt("A1")
+        let body: Data
+        do {
+            body = try message.serializedData()
+        } catch {
+            throw .badProtobuf(String(describing: error))
+        }
+        return try encodeMessage(body)
     }
 
     /// Reads a frame that a host sent. An unknown protobuf field is kept. An
     /// unknown enum number is kept.
     public static func decodeFromHost(_ frame: Data) throws(FrameError) -> HostFrame {
-        notBuilt("A1")
+        switch try decode(frame) {
+        case .message(let body):
+            let message: PWHostMessage
+            do {
+                message = try PWHostMessage(serializedBytes: body)
+            } catch {
+                throw .badProtobuf(String(describing: error))
+            }
+            guard message.body != nil else { throw .noBody }
+            return .message(message)
+        case .terminal(let header, let payload):
+            guard header.flags & flagInput == 0 else { throw .wrongDirection }
+            return .output(header, payload: payload)
+        }
     }
 
     /// Reads a frame that a client sent. For test servers.
     public static func decodeFromClient(_ frame: Data) throws(FrameError) -> ClientFrame {
-        notBuilt("A1")
+        switch try decode(frame) {
+        case .message(let body):
+            let message: PWClientMessage
+            do {
+                message = try PWClientMessage(serializedBytes: body)
+            } catch {
+                throw .badProtobuf(String(describing: error))
+            }
+            guard message.body != nil else { throw .noBody }
+            return .message(message)
+        case .terminal(let header, let payload):
+            guard header.flags & flagInput != 0 else { throw .wrongDirection }
+            return .input(header, payload: payload)
+        }
+    }
+
+    /// Reads a little-endian unsigned integer of `count` bytes at `start`.
+    /// Built with shifts, so no alignment is needed and a slice works.
+    private static func readLE<T: FixedWidthInteger>(_ data: Data, _ start: Data.Index, _ count: Int, as type: T.Type) -> T {
+        var value: T = 0
+        for i in 0..<count {
+            value |= T(data[start + i]) << (8 * i)
+        }
+        return value
+    }
+
+    /// Appends `value` as `bytes` little-endian bytes.
+    private static func appendLE(_ value: UInt64, bytes: Int, to out: inout Data) {
+        for i in 0..<bytes {
+            out.append(UInt8(truncatingIfNeeded: value >> (8 * i)))
+        }
     }
 }

@@ -5,13 +5,26 @@ import Foundation
 public enum PitwallID {
     /// A new random ID: UUID version 4, lower case, with hyphens.
     public static func make() -> String {
-        notBuilt("A1")
+        UUID().uuidString.lowercased()
     }
 
     /// True when `id` has exactly the form that `make` gives: 36 characters,
     /// lower-case hex digits, hyphens at 8, 13, 18 and 23, version digit 4.
     public static func isValid(_ id: String) -> Bool {
-        notBuilt("A1")
+        let chars = Array(id.utf8)
+        guard chars.count == 36 else { return false }
+        let hyphen = UInt8(ascii: "-")
+        for (index, char) in chars.enumerated() {
+            switch index {
+            case 8, 13, 18, 23:
+                guard char == hyphen else { return false }
+            default:
+                let digit = char >= UInt8(ascii: "0") && char <= UInt8(ascii: "9")
+                let hex = char >= UInt8(ascii: "a") && char <= UInt8(ascii: "f")
+                guard digit || hex else { return false }
+            }
+        }
+        return chars[14] == UInt8(ascii: "4")
     }
 }
 
@@ -25,11 +38,22 @@ public enum StreamName: Equatable, Hashable, Sendable {
     /// Reads a stream name. `nil` for any other text, and for a terminal ID
     /// that `PitwallID.isValid` refuses.
     public init?(_ name: String) {
-        notBuilt("A1")
+        if name == "host" {
+            self = .host
+            return
+        }
+        let prefix = "term:"
+        guard name.hasPrefix(prefix) else { return nil }
+        let id = String(name.dropFirst(prefix.count))
+        guard PitwallID.isValid(id) else { return nil }
+        self = .terminal(id)
     }
 
     /// The name as `init` reads it.
     public var name: String {
-        notBuilt("A1")
+        switch self {
+        case .host: return "host"
+        case .terminal(let id): return "term:\(id)"
+        }
     }
 }
