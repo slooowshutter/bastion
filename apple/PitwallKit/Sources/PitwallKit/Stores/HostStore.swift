@@ -44,7 +44,35 @@ public struct TerminalRecord: Equatable, Sendable, Identifiable {
     /// `TERMINAL_STATE_UNSPECIFIED`, read as `.starting`. An `EXITED` state
     /// with no `exit` reads as `.exited(.unknown)`.
     public init(_ info: PWTerminalInfo) {
-        notBuilt("A5")
+        self.id = info.terminalID
+        self.title = info.title
+        self.folder = info.folder
+        self.state = TerminalRecord.runState(info)
+        self.epoch = info.epoch
+        self.cols = Int(info.cols)
+        self.rows = Int(info.rows)
+        self.createdMs = info.createdMs
+        self.restarts = Int(info.restarts)
+    }
+
+    /// A state that this build does not know, and `UNSPECIFIED`, read as
+    /// `.starting`.
+    private static func runState(_ info: PWTerminalInfo) -> TerminalRunState {
+        switch info.state {
+        case .running:
+            return .running
+        case .exited:
+            switch info.exit.how {
+            case .code(let value):
+                return .exited(.code(value))
+            case .signal(let name):
+                return .exited(.signal(name))
+            case .unknown, .none:
+                return .exited(.unknown)
+            }
+        case .starting, .unspecified, .UNRECOGNIZED:
+            return .starting
+        }
     }
 }
 
@@ -81,6 +109,60 @@ public enum HostStore {
     /// - A `host_event` before the first snapshot returns `.subscribeAgain`.
     /// - Any other message changes nothing.
     public static func reduce(_ state: inout HostState, _ message: PWHostMessage) -> HostEffect {
-        notBuilt("A5")
+        switch message.body {
+        case .resumeReset(let reset):
+            // Only a host reset takes the whole state. A terminal reset here
+            // belongs to the terminal stream and changes nothing.
+            guard case .host(let host) = reset.state else { return .none }
+            var terminals = host.snapshot.terminals.map(TerminalRecord.init)
+            sort(&terminals)
+            state.epoch = reset.epoch
+            state.seq = host.seq
+            state.terminals = terminals
+            return .none
+
+        case .hostEvent(let event):
+            // Events mean nothing before the first snapshot.
+            guard state.epoch != nil else { return .subscribeAgain }
+            var cursor = SeqCursor(seq: state.seq)
+            switch cursor.accept(event.seq) {
+            case .applied:
+                apply(&state.terminals, event)
+                state.seq = cursor.seq
+                return .none
+            case .duplicate:
+                return .none
+            case .gap, .wrongEpoch:
+                return .subscribeAgain
+            }
+
+        default:
+            return .none
+        }
+    }
+
+    /// The list is always in the order of `createdMs`, then of `id`.
+    private static func sort(_ terminals: inout [TerminalRecord]) {
+        terminals.sort { left, right in
+            left.createdMs == right.createdMs ? left.id < right.id : left.createdMs < right.createdMs
+        }
+    }
+
+    private static func apply(_ terminals: inout [TerminalRecord], _ event: PWHostEvent) {
+        switch event.event {
+        case .terminalUpserted(let info):
+            let record = TerminalRecord(info)
+            if let index = terminals.firstIndex(where: { $0.id == record.id }) {
+                terminals[index] = record
+            } else {
+                terminals.append(record)
+            }
+            sort(&terminals)
+        case .terminalRemoved(let removed):
+            // A removal of a terminal that is not there is no error.
+            terminals.removeAll { $0.id == removed.terminalID }
+        case .none:
+            break
+        }
     }
 }
