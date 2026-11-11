@@ -246,3 +246,9 @@ Decisions and answers:
 2. **Where to work:** the same workspace, in a new conversation. The state is in the repository (IMPLEMENTATION.md sections 15 and 16).
 3. **Where the code appears:** a builder writes in its own folder. After the review the lead merges the card into this workspace, and he sees it in Conductor.
 4. **Verification:** a report is a claim, not a fact. The lead runs each check itself and says what it ran and what it did not run (IMPLEMENTATION.md section 3).
+
+## Note 16: why the start prompt covers only Step 0
+
+> Um,  question why do you say to only implement some stuff and not all the points? I mean I haven't read those so that's why I don't know, but just why do you say this? And not everything?
+
+Answer given: nothing of the plan is left out. The prompt covers one step, because every later step builds on the contracts of Step 0, because one conversation cannot hold the whole build, and because an error in the contracts would be copied into every card. The sections to read are the ones that Step 0 needs. The other sections are read when their step comes (IMPLEMENTATION.md section 15).
