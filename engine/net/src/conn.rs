@@ -3,7 +3,7 @@
 //! CONTRACTS.md section 4.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use pitwall_core::{EngineError, limits};
@@ -52,6 +52,9 @@ struct Subscriptions {
     /// time, so that late frames of an old subscription cannot be taken for
     /// frames of a new one (CONTRACTS.md section 6.2).
     used: HashSet<u16>,
+    /// Input came for a handle with no terminal subscription, and the log
+    /// has its line about it.
+    stray_input: bool,
 }
 
 /// Frames that wait for the carrier. A sender that waits here slows only its
@@ -69,38 +72,64 @@ struct Subscription {
 /// `peer` names the other side in the log.
 pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, via: Via, host: Host) {
     let (outbox, queue) = mpsc::channel::<Bytes>(64);
-    let writer = tokio::spawn(write_loop(tx, queue));
+    let mut writer = tokio::spawn(write_loop(tx, queue));
     let mut subscriptions = Subscriptions::default();
+    // Commands run one at a time, in the order of their arrival, in a task of
+    // their own: a slow command holds up neither the pings nor the order.
+    let (commands, waiting) = mpsc::channel::<pb::Command>(COMMAND_QUEUE);
+    tokio::spawn(command_loop(host.registry.clone(), waiting, outbox.clone()));
 
-    let end = run(&mut rx, &outbox, &peer, via, host, &mut subscriptions).await;
+    let end = run(&mut rx, &outbox, &commands, &peer, via, host, &mut subscriptions).await;
     for (_, subscription) in subscriptions.live.drain() {
         subscription.task.abort();
     }
+    // The commands that wait still run, but nobody waits for their results.
+    drop(commands);
     match end {
         Ok(reason) => tracing::info!(peer, reason, "connection closed"),
         Err(error) => {
             tracing::info!(peer, %error, "connection closed by the host");
-            let _ = send(
-                &outbox,
-                FromHost::Goodbye(pb::Goodbye {
-                    error: Some(error.to_pb()),
-                }),
-            )
-            .await;
+            let goodbye = FromHost::Goodbye(pb::Goodbye {
+                error: Some(error.to_pb()),
+            });
+            // A peer that does not read keeps the queue full. It gets no goodbye.
+            let _ = tokio::time::timeout(LAST_WORDS, send(&outbox, goodbye)).await;
         }
     }
     // The writer sends what is still in the queue, then closes the carrier.
+    // A peer that does not read is cut off: dropping the carrier closes it.
     drop(outbox);
-    let _ = writer.await;
+    if tokio::time::timeout(LAST_WORDS, &mut writer).await.is_err() {
+        writer.abort();
+        tracing::info!(peer, "the peer did not read, the connection is cut");
+    }
 }
+
+/// How long the end of a connection waits for a peer that does not read.
+const LAST_WORDS: Duration = Duration::from_secs(2);
+
+/// How many commands of one connection may wait for the one that runs.
+const COMMAND_QUEUE: usize = 256;
 
 async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
     while let Some(frame) = queue.recv().await {
-        if tx.send(frame).await.is_err() {
-            break;
+        // A peer that takes no frame for the time of the ping timeout does
+        // not read any more. Ending here closes the queue, and that ends the
+        // connection, also when its loop waits for room in the queue.
+        match tokio::time::timeout(limits::PING_TIMEOUT, tx.send(frame)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => break,
         }
     }
-    tx.close().await;
+    let _ = tokio::time::timeout(LAST_WORDS, tx.close()).await;
+}
+
+/// Runs the commands of one connection in the order of their arrival.
+async fn command_loop(registry: Registry, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
+    while let Some(command) = waiting.recv().await {
+        let result = registry.execute(command).await;
+        let _ = send(&outbox, FromHost::CommandResult(result)).await;
+    }
 }
 
 /// `Ok` with a reason for the log: the connection ends with no goodbye.
@@ -108,6 +137,7 @@ async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
 async fn run<R: CarrierRx>(
     rx: &mut R,
     outbox: &Outbox,
+    commands: &mpsc::Sender<pb::Command>,
     peer: &str,
     via: Via,
     mut host: Host,
@@ -120,6 +150,11 @@ async fn run<R: CarrierRx>(
         Ok(Ok(Some(frame))) => frame,
         Ok(Err(error)) => return received_error(error),
     };
+    // Before the token is checked, a peer gets little memory: a real hello
+    // is a few hundred bytes.
+    if first.len() > limits::MAX_HELLO_BYTES {
+        return Err(bad_frame("the first frame is too large for a hello"));
+    }
     let hello = match decode_client(&first) {
         Ok(ClientFrame::Message(pb::ClientMessage {
             body: Some(FromClient::Hello(hello)),
@@ -183,14 +218,20 @@ async fn run<R: CarrierRx>(
                 continue;
             }
         };
+        // A subscription whose sender ended (the terminal was closed) must
+        // not keep the terminal alive for as long as this connection lives.
+        subscriptions.live.retain(|_, subscription| !subscription.task.is_finished());
         match decode_client(&frame).map_err(bad_frame)? {
             ClientFrame::Input { header, payload } => {
                 let Some(session) = subscriptions.live.get(&header.stream).and_then(|s| s.session.clone()) else {
-                    tracing::debug!(
-                        peer,
-                        handle = header.stream,
-                        "input for a handle with no terminal subscription, dropped"
-                    );
+                    // One line for each connection, not one for each key.
+                    if !std::mem::replace(&mut subscriptions.stray_input, true) {
+                        tracing::info!(
+                            peer,
+                            handle = header.stream,
+                            "input for a handle with no terminal subscription, dropped"
+                        );
+                    }
                     continue;
                 };
                 if let Err(error) = session.input(header.epoch, payload).await {
@@ -220,12 +261,9 @@ async fn run<R: CarrierRx>(
                     }
                 }
                 Some(FromClient::Command(command)) => {
-                    // In its own task: a slow command must not hold up the pings.
-                    let (registry, outbox) = (host.registry.clone(), outbox.clone());
-                    tokio::spawn(async move {
-                        let result = registry.execute(command).await;
-                        let _ = send(&outbox, FromHost::CommandResult(result)).await;
-                    });
+                    if commands.try_send(command).is_err() {
+                        return Err(bad_frame("too many commands wait on this connection"));
+                    }
                 }
                 Some(FromClient::Hello(_)) => return Err(bad_frame("a second hello")),
                 None => return Err(bad_frame("a message with no body")),

@@ -16,6 +16,9 @@ pitwall-term = { path = "term" }
 pitwall-net = { path = "net" }
 
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+hyper = { version = "1.12", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+tower = { version = "0.5.3", features = ["util"] }
 bytes = "1.12"
 clap = { version = "4.6", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }

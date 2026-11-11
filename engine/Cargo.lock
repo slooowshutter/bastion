@@ -737,6 +737,8 @@ dependencies = [
  "bytes",
  "futures-util",
  "hex",
+ "hyper",
+ "hyper-util",
  "pitwall-core",
  "pitwall-protocol",
  "pitwall-term",
@@ -751,6 +753,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-tungstenite 0.30.0",
+ "tower",
  "tracing",
 ]
 

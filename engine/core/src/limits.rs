@@ -29,6 +29,11 @@ pub const PING_TIMEOUT: Duration = Duration::from_secs(25);
 /// `hello` must arrive this soon after the connection opens.
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// The first frame of a connection is at most this large (64 KiB). A real
+/// `hello` is a few hundred bytes, and a peer that has shown no token yet
+/// gets little memory.
+pub const MAX_HELLO_BYTES: usize = 64 * 1024;
+
 /// The log of one terminal keeps at most this many bytes of one UTC day
 /// (256 MiB, owner decision 9). Above it, the start and the end of the day
 /// stay and the middle goes.

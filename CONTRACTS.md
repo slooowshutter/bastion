@@ -96,7 +96,7 @@ Each line has a test in the conformance suite (`engine/net/tests/common/`), with
 | Case | What the client did | Answer of the host |
 |---|---|---|
 | `silent` | No frame for 10 seconds | Close. No message |
-| `not_hello` | A first frame that is not `hello` | `goodbye` with `BAD_FRAME`, close |
+| `not_hello` | A first frame that is not `hello`, or that is over `MAX_HELLO_BYTES` | `goodbye` with `BAD_FRAME`, close |
 | `protocol` | `hello.protocol` is not 1 | `reject` `UPDATE_REQUIRED`, with `host_build` |
 | `build` | `hello.build` is not the build of the host | `reject` `UPDATE_REQUIRED`, with `host_build` |
 | `unknown_device` | A device ID that the host does not know | `reject` `UNKNOWN_DEVICE` |
@@ -111,6 +111,7 @@ The checks of the WebSocket listener (an `Origin` header, a wrong `Host` header,
 - The client sends `ping` every 10 seconds. The host answers `pong` with the same `nonce` at once.
 - The client closes when two pings in a row got no pong: at the third tick with both still open.
 - The host closes when it got no frame at all for 25 seconds, with `goodbye` `PING_TIMEOUT`. That is two missed pings, and half an interval for the third one to arrive.
+- The host also closes when the client takes no frame for 25 seconds: a client that sends pings but does not read is gone too. Such a client gets no `goodbye`, because it would not read it. The end of a connection never waits more than 2 seconds for a client that does not read.
 - The client also sends one ping when the Mac wakes or the app becomes active. No pong in 2 seconds: the client closes the socket and connects again.
 
 ### 4.4 States of a connection, client side
@@ -147,6 +148,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `PING_INTERVAL` | 10 seconds | Time between pings | A 5.3 |
 | `PING_TIMEOUT` | 25 seconds | Two missed pings, plus half an interval | A 5.3 |
 | `HANDSHAKE_TIMEOUT` | 10 seconds | `hello` must arrive this soon | L |
+| `MAX_HELLO_BYTES` | 65,536 bytes | The first frame of a connection, before the token is checked | L |
 | `PROBE_TIMEOUT` | 2 seconds | The pong of the wake probe | L |
 | `LOG_DAY_LIMIT_BYTES` | 268,435,456 bytes (256 MiB) | Bytes of one UTC day in one terminal log | A 4.5 |
 | `LOG_SEGMENT_BYTES` | 8,388,608 bytes (8 MiB) | One segment file of a log | L |
@@ -346,6 +348,8 @@ So a viewer sees the history, then the line, then the new shell (ARCHITECTURE.md
 - The client makes `command_id` once and keeps it when it sends the command again.
 - The host stores the result of each `open_terminal` and `close_terminal` with a valid ID, errors included, in the state file, for 7 days. These two change the list, and a second run would do harm.
 - A command with a stored ID returns that result and does nothing else, whatever its body is.
+- The host runs the commands of one connection one at a time, in the order of their arrival. Two `resize_terminal` in a row end with the size of the second. The client sends the commands that wait in the order in which they were made.
+- At most 256 commands of one connection wait. One more is a bad frame.
 - Not stored: `resize_terminal` and `list_terminals` (a second run does no harm), a command with no body, a command with an ID that is not valid (answer `INVALID_ARGUMENT`), and a command that arrives while the engine stops (answer `SHUTTING_DOWN`).
 
 ### 8.2 The commands

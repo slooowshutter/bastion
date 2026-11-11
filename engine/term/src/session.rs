@@ -213,6 +213,12 @@ impl TerminalSession {
         })
     }
 
+    /// How many handles of this session exist. A closed terminal that is
+    /// still held somewhere keeps its files open: tests look for that.
+    pub fn holders(&self) -> usize {
+        Arc::strong_count(&self.inner)
+    }
+
     /// The status. It changes when the state, the epoch, the size or the
     /// title changes.
     pub fn status(&self) -> watch::Receiver<Status> {

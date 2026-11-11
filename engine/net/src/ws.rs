@@ -1,8 +1,10 @@
 //! Card E8 (lead). The WebSocket carrier and its listener.
 //! CONTRACTS.md section 11.1.
 
+use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
@@ -11,9 +13,11 @@ use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use hyper_util::rt::{TokioIo, TokioTimer};
 use pitwall_core::EngineError;
-use pitwall_core::limits::MAX_MESSAGE_FRAME;
+use pitwall_core::limits::{self, MAX_MESSAGE_FRAME};
 use tokio::net::TcpListener;
+use tower::ServiceExt;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
 use crate::conn::{self, Host, Via};
@@ -123,7 +127,28 @@ async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> 
     let app = axum::Router::new()
         .route(SOCKET_PATH, axum::routing::get(upgrade::<I>))
         .with_state(shared);
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await
+    // Not `axum::serve`: it has no timeout for the request head, so a peer
+    // that opens a connection and sends nothing would hold it for ever,
+    // before any check has run.
+    loop {
+        let (stream, peer) = listener.accept().await?;
+        let app = app.clone();
+        tokio::spawn(async move {
+            let service = hyper::service::service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
+                request.extensions_mut().insert(ConnectInfo(peer));
+                app.clone().oneshot(request)
+            });
+            let served = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(limits::HANDSHAKE_TIMEOUT)
+                .serve_connection(TokioIo::new(stream), service)
+                .with_upgrades()
+                .await;
+            if let Err(error) = served {
+                tracing::debug!(%peer, %error, "an HTTP connection ended with an error");
+            }
+        });
+    }
 }
 
 /// The checks of CONTRACTS.md section 11.1, numbers 2 to 6, then the upgrade.
@@ -222,6 +247,8 @@ pub struct TailscaleIdentity {
     program: String,
     /// The Tailscale user of this host.
     user_id: i64,
+    /// What `whois` said about a peer address, and when.
+    answers: std::sync::Mutex<HashMap<IpAddr, (Instant, bool)>>,
 }
 
 /// What `tailscale status` says about this host.
@@ -254,21 +281,12 @@ impl TailscaleIdentity {
                         .flatten()
                         .filter_map(|ip| ip.as_str()?.parse().ok())
                         .collect();
-                    let mut names: Vec<String> = addresses
-                        .iter()
-                        .map(|a| if a.is_ipv6() { format!("[{a}]") } else { a.to_string() })
-                        .collect();
-                    names.extend(
-                        me["DNSName"]
-                            .as_str()
-                            .map(|n| n.trim_end_matches('.').to_string())
-                            .filter(|n| !n.is_empty()),
-                    );
-                    names.extend(me["HostName"].as_str().map(str::to_string).filter(|n| !n.is_empty()));
+                    let names = names_of(me, &addresses);
                     return Ok(TailnetSelf {
                         identity: TailscaleIdentity {
                             program: program.to_string(),
                             user_id,
+                            answers: Default::default(),
                         },
                         addresses,
                         names,
@@ -283,7 +301,17 @@ impl TailscaleIdentity {
 
 impl PeerIdentity for TailscaleIdentity {
     async fn is_owner(&self, peer: SocketAddr) -> bool {
-        match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
+        // One answer of Tailscale counts for a short time, so a peer that
+        // asks without end does not start a process for each request.
+        let known = self
+            .lock()
+            .get(&peer.ip())
+            .filter(|(at, _)| at.elapsed() < WHOIS_KEPT)
+            .map(|(_, owner)| *owner);
+        if let Some(owner) = known {
+            return owner;
+        }
+        let owner = match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
             // A device with a tag belongs to no user, so it is never the owner.
             Ok(whois) => {
                 whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
@@ -293,16 +321,52 @@ impl PeerIdentity for TailscaleIdentity {
                 tracing::warn!(%peer, %error, "tailscale whois failed, the peer is refused");
                 false
             }
-        }
+        };
+        let mut answers = self.lock();
+        answers.retain(|_, (at, _)| at.elapsed() < WHOIS_KEPT);
+        answers.insert(peer.ip(), (Instant::now(), owner));
+        owner
     }
 }
 
+impl TailscaleIdentity {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, (Instant, bool)>> {
+        self.answers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// The names of this host that a `Host` header may hold, without the port:
+/// each tailnet address, the DNS name of the tailnet, and its short name.
+/// The short name is the first label of the DNS name. (`Self.HostName` is the
+/// name of the computer, which can hold spaces and is no DNS name.)
+fn names_of(me: &serde_json::Value, addresses: &[IpAddr]) -> Vec<String> {
+    let mut names: Vec<String> = addresses
+        .iter()
+        .map(|a| if a.is_ipv6() { format!("[{a}]") } else { a.to_string() })
+        .collect();
+    let dns = me["DNSName"].as_str().unwrap_or_default().trim_end_matches('.');
+    if !dns.is_empty() {
+        names.push(dns.to_string());
+        names.extend(dns.split('.').next().filter(|short| *short != dns).map(str::to_string));
+    }
+    names
+}
+
+/// How long one answer of `tailscale whois` counts.
+const WHOIS_KEPT: Duration = Duration::from_secs(30);
+
+/// How long a run of the `tailscale` program may take.
+const TAILSCALE_WAIT: Duration = Duration::from_secs(5);
+
 async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value, EngineError> {
-    let output = tokio::process::Command::new(program)
+    let run = tokio::process::Command::new(program)
         .args(arguments)
         .stdin(std::process::Stdio::null())
-        .output()
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(TAILSCALE_WAIT, run)
         .await
+        .map_err(|_| EngineError::internal(&format!("running {program}"), "no answer in 5 seconds"))?
         .map_err(|e| EngineError::internal(&format!("running {program}"), e))?;
     if !output.status.success() {
         return Err(EngineError::internal(
@@ -315,7 +379,30 @@ async fn json_of(program: &str, arguments: &[&str]) -> Result<serde_json::Value,
 
 #[cfg(test)]
 mod tests {
-    use super::is_tailnet_address;
+    use super::{is_tailnet_address, names_of};
+
+    #[test]
+    fn e08_the_names_of_this_host_come_from_its_dns_name() {
+        let me = serde_json::json!({
+            "HostName": "Marc's Mac mini",
+            "DNSName": "marcs-mac-mini.tail1234.ts.net.",
+        });
+        let addresses = ["100.101.102.103".parse().expect("v4"), "fd7a:115c:a1e0::1".parse().expect("v6")];
+        assert_eq!(
+            names_of(&me, &addresses),
+            [
+                "100.101.102.103",
+                "[fd7a:115c:a1e0::1]",
+                "marcs-mac-mini.tail1234.ts.net",
+                "marcs-mac-mini"
+            ]
+        );
+        // No DNS name: the addresses only. The name of the computer is never a name here.
+        assert_eq!(
+            names_of(&serde_json::json!({ "HostName": "x" }), &addresses[..1]),
+            ["100.101.102.103"]
+        );
+    }
 
     #[test]
     fn e08_tailnet_addresses() {

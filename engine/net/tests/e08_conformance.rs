@@ -792,6 +792,110 @@ mod cases {
         );
     }
 
+    pub async fn reject_a_large_first_frame(wire: Wire) {
+        // A hello with 100 KiB of text: a valid message, over MAX_HELLO_BYTES.
+        let host = TestHost::start().await;
+        let mut raw = host.raw(wire).await;
+        raw.send_message(FromClient::Hello(pb::Hello {
+            protocol: 1,
+            build: BUILD.into(),
+            device_id: host.credentials.device_id.clone(),
+            token: host.credentials.token.clone(),
+            session_id: "x".repeat(100 * 1024),
+            resume: Vec::new(),
+        }))
+        .await;
+        match raw.message(PATIENCE).await {
+            Some(FromHost::Goodbye(goodbye)) => assert_eq!(goodbye.error.expect("an error").code, ErrorCode::BadFrame as i32),
+            other => panic!("not a goodbye: {other:?}"),
+        }
+        assert!(raw.message(PATIENCE).await.is_none(), "the host closes");
+    }
+
+    pub async fn a_client_that_does_not_read_is_cut_off(wire: Wire) {
+        let host = TestHost::start().await;
+        let mut client = host.connect(wire).await;
+        let terminal = open(&mut client).await;
+        client
+            .subscribe(5, &StreamName::Terminal(terminal.terminal_id.clone()), None)
+            .await
+            .expect("subscribe");
+        let mut stream = Stream::default();
+        stream.read(&mut client, 5, |s| s.epoch != 0).await;
+        // Output without end.
+        client.input(5, stream.epoch, b"yes\r").await.expect("input");
+
+        // The client now reads nothing, but it still sends its pings: the
+        // 25 seconds without a frame never come.
+        let ping = || {
+            encode_client(&pb::ClientMessage {
+                body: Some(FromClient::Ping(pb::Ping { nonce: 7 })),
+            })
+            .expect("encodes")
+        };
+        let quiet = limits::PING_TIMEOUT + Duration::from_secs(6);
+        let started = std::time::Instant::now();
+        while started.elapsed() < quiet {
+            // A send fails when the host has cut the connection: that is fine.
+            let _ = tokio::time::timeout(Duration::from_secs(1), client.send_frame(ping())).await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+
+        // The host has cut the connection: what waits in the buffers has an
+        // end. With a host that still sent, this would never end.
+        let ended = tokio::time::timeout(Duration::from_secs(20), async { while let Ok(Some(_)) = client.next().await {} }).await;
+        assert!(ended.is_ok(), "the host still sends to a client that did not read for {quiet:?}");
+
+        // The engine itself is fine: a new connection works and closes the terminal.
+        let mut second = host.connect(wire).await;
+        second
+            .command(Command::CloseTerminal(pb::CloseTerminal {
+                terminal_id: terminal.terminal_id,
+            }))
+            .await
+            .expect("close");
+    }
+
+    pub async fn commands_run_in_the_order_of_their_arrival(wire: Wire) {
+        let host = TestHost::start().await;
+        let mut client = host.connect(wire).await;
+        let terminal = open(&mut client).await;
+        let resize = |cols: u32, rows: u32| {
+            encode_client(&pb::ClientMessage {
+                body: Some(FromClient::Command(pb::Command {
+                    command_id: new_id(),
+                    body: Some(Command::ResizeTerminal(pb::ResizeTerminal {
+                        terminal_id: terminal.terminal_id.clone(),
+                        cols,
+                        rows,
+                    })),
+                })),
+            })
+            .expect("encodes")
+        };
+        for round in 0..40u32 {
+            // Two commands back to back, with no wait for the first result.
+            let last = (100 + round, 30 + round % 10);
+            client.send_frame(resize(90, 25)).await.expect("send");
+            client.send_frame(resize(last.0, last.1)).await.expect("send");
+            let listed = client.command(Command::ListTerminals(pb::ListTerminals {})).await.expect("list");
+            let Some(Outcome::Terminals(list)) = listed.result else {
+                panic!("not a list: {listed:?}");
+            };
+            assert_eq!(
+                (list.terminals[0].cols, list.terminals[0].rows),
+                last,
+                "round {round}: the size of the second resize stays"
+            );
+        }
+        client
+            .command(Command::CloseTerminal(pb::CloseTerminal {
+                terminal_id: terminal.terminal_id.clone(),
+            }))
+            .await
+            .expect("close");
+    }
+
     pub async fn the_cli_device_works_on_the_local_socket_only(wire: Wire) {
         let host = TestHost::start().await;
         let token = host.devices.issue(CLI_DEVICE_ID, "cli").expect("a token");
@@ -837,6 +941,66 @@ on_both_carriers! {
     conf_host_stream_and_commands => host_stream_and_commands,
     conf_goodbye_when_the_engine_stops => goodbye_when_the_engine_stops,
     conf_the_cli_device_works_on_the_local_socket_only => the_cli_device_works_on_the_local_socket_only,
+    conf_reject_a_large_first_frame => reject_a_large_first_frame,
+    conf_a_client_that_does_not_read_is_cut_off => a_client_that_does_not_read_is_cut_off,
+    conf_commands_run_in_the_order_of_their_arrival => commands_run_in_the_order_of_their_arrival,
+}
+
+/// A terminal that was closed is let go, also when a connection that watched
+/// it stays open and never says `unsubscribe`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e08_a_closed_terminal_is_not_held_by_the_connection_that_watched_it() {
+    let host = TestHost::start().await;
+    let Engine::Inside { registry, .. } = &host.engine else {
+        panic!("this test needs the engine inside the test");
+    };
+    let mut client = host.connect(Wire::Local).await;
+    let terminal = open(&mut client).await;
+    client
+        .subscribe(3, &StreamName::Terminal(terminal.terminal_id.clone()), None)
+        .await
+        .expect("subscribe");
+    let mut stream = Stream::default();
+    stream.read(&mut client, 3, |s| s.epoch != 0).await;
+    let session = registry.session(&terminal.terminal_id).expect("the session");
+    client
+        .command(Command::CloseTerminal(pb::CloseTerminal {
+            terminal_id: terminal.terminal_id.clone(),
+        }))
+        .await
+        .expect("close");
+    stream.read(&mut client, 3, |s| s.errors.iter().any(|(_, ended)| *ended)).await;
+    // The connection lives on. Only this test still holds the session.
+    let started = std::time::Instant::now();
+    while session.holders() > 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{} handles of a closed terminal are left",
+            session.holders()
+        );
+        client.ping().await.expect("pong");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// A peer that opens a TCP connection and sends nothing, or half a request,
+/// is closed after the time of the handshake. No check has run for it yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn e08_a_silent_tcp_peer_is_closed() {
+    let host = TestHost::start().await;
+    for first_bytes in ["", "GET /v1/socket HTT"] {
+        let mut stream = tokio::net::TcpStream::connect(host.ws).await.expect("connect");
+        stream.write_all(first_bytes.as_bytes()).await.expect("write");
+        let started = std::time::Instant::now();
+        let mut rest = Vec::new();
+        let closed = tokio::time::timeout(limits::HANDSHAKE_TIMEOUT + Duration::from_secs(8), stream.read_to_end(&mut rest)).await;
+        assert!(closed.is_ok(), "the host keeps a peer that sent {first_bytes:?} and then nothing");
+        assert!(
+            started.elapsed() >= limits::HANDSHAKE_TIMEOUT - Duration::from_secs(1),
+            "closed too early: {:?}",
+            started.elapsed()
+        );
+    }
 }
 
 // ---- The checks of the WebSocket listener (CONTRACTS.md section 11.1).
