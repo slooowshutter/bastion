@@ -1,10 +1,17 @@
 //! Card E3. One process on a pseudo terminal. CONTRACTS.md section 7.2.
 
 use std::io;
+use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
+use std::process::Stdio;
 use std::time::Duration;
 
-use pitwall_core::not_built;
+use rustix::process::{Pid, Signal, kill_process, kill_process_group};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::Child;
+
+use crate::procinfo;
 
 /// What to start. A process starts from an argument list, never from a shell
 /// string (ARCHITECTURE.md section 12, rule 2).
@@ -40,22 +47,34 @@ pub enum ExitStatus {
 
 /// A started process with its pseudo terminal.
 pub struct Pty {
-    _private: (),
+    pty: pty_process::Pty,
+    child: Child,
+    /// The name of the terminal device, without the `/dev/` head, for `ps -t`.
+    tty: String,
+    /// A second handle on the terminal, so that `stop` can ask for its
+    /// foreground process group after the halves are gone.
+    tty_fd: OwnedFd,
+    identity: ProcessIdentity,
 }
 
 /// The output of the process.
 pub struct PtyReader {
-    _private: (),
+    reader: pty_process::OwnedReadPty,
 }
 
 /// The input of the process, and the size of the terminal.
 pub struct PtyWriter {
-    _private: (),
+    writer: pty_process::OwnedWritePty,
 }
 
 /// The process itself: its identity, its end and the stop sequence.
 pub struct PtyControl {
-    _private: (),
+    child: Child,
+    tty: String,
+    tty_fd: OwnedFd,
+    identity: ProcessIdentity,
+    /// The first status is kept, so that `wait` and `stop` agree.
+    status: Option<ExitStatus>,
 }
 
 impl Pty {
@@ -70,13 +89,53 @@ impl Pty {
     /// Errors: an empty `argv`, a `cwd` that is not a folder, a program that
     /// does not exist. The error names the cause.
     pub fn spawn(spec: &SpawnSpec) -> io::Result<Pty> {
-        let _ = spec;
-        not_built("E3")
+        let program = spec
+            .argv
+            .first()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the argument list of a process is empty"))?;
+        let (pty, pts) = pty_process::open().map_err(pty_error)?;
+        // The size is set before the process runs, so it never sees another one.
+        pty.resize(pty_process::Size::new(spec.rows, spec.cols)).map_err(pty_error)?;
+        let tty_path = rustix::termios::ttyname(&pts, Vec::new()).map_err(io::Error::from)?;
+        let tty_path = tty_path.to_string_lossy();
+        let tty = tty_path.strip_prefix("/dev/").unwrap_or(&tty_path).to_string();
+        let tty_fd = pty.as_fd().try_clone_to_owned()?;
+        let child = pty_process::Command::new(program)
+            .args(&spec.argv[1..])
+            .env_clear()
+            .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+            .current_dir(&spec.cwd)
+            .spawn(pts)
+            .map_err(pty_error)?;
+        let pid = child.id().ok_or_else(|| io::Error::other("the started process has no ID"))?;
+        let start_time = procinfo::start_time(pid)?;
+        Ok(Pty {
+            pty,
+            child,
+            tty,
+            tty_fd,
+            identity: ProcessIdentity { pid, start_time },
+        })
     }
 
     /// The three parts, so that one task can read while another writes.
     pub fn split(self) -> (PtyReader, PtyWriter, PtyControl) {
-        not_built("E3")
+        let Pty {
+            pty,
+            child,
+            tty,
+            tty_fd,
+            identity,
+        } = self;
+        let (reader, writer) = pty.into_split();
+        let control = PtyControl {
+            child,
+            tty,
+            tty_fd,
+            identity,
+            status: None,
+        };
+        (PtyReader { reader }, PtyWriter { writer }, control)
     }
 }
 
@@ -87,36 +146,42 @@ impl PtyReader {
     /// when its future is dropped before it is done, no byte is lost, and the
     /// next call reads on.
     pub async fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let _ = buf;
-        not_built("E3")
+        match self.reader.read(buf).await {
+            Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(0),
+            result => result,
+        }
     }
 }
 
 impl PtyWriter {
     /// Writes all of `bytes` as input of the process.
     pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let _ = bytes;
-        not_built("E3")
+        self.writer.write_all(bytes).await
     }
 
     /// Changes the size of the terminal. The foreground process group gets
     /// `SIGWINCH` from the system.
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        let _ = (cols, rows);
-        not_built("E3")
+        self.writer.resize(pty_process::Size::new(rows, cols)).map_err(pty_error)
     }
 }
 
 impl PtyControl {
     /// The ID and the start time of the process that `spawn` started.
     pub fn identity(&self) -> ProcessIdentity {
-        not_built("E3")
+        self.identity
     }
 
     /// Waits for the end of the process and returns how it ended. A second
     /// call returns the same status again.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
-        not_built("E3")
+        if let Some(status) = &self.status {
+            return Ok(status.clone());
+        }
+        let raw = self.child.wait().await?;
+        let status = exit_status(raw);
+        self.status = Some(status.clone());
+        Ok(status)
     }
 
     /// The stop sequence of CONTRACTS.md section 7.2. Returns the status of
@@ -139,7 +204,237 @@ impl PtyControl {
     /// no more. A recorded process is signalled only while its start time is
     /// still the recorded one, so a reused process ID is never signalled.
     pub async fn stop(&mut self, step_wait: Duration) -> io::Result<ExitStatus> {
-        let _ = step_wait;
-        not_built("E3")
+        if let Some(status) = self.try_end().await? {
+            return Ok(status);
+        }
+        // Step 0: recorded before any signal, while the terminal still shows
+        // the whole session.
+        let recorded = self.terminal_processes().await;
+
+        // Step 1: interrupt the foreground process group.
+        self.interrupt().await;
+        self.poll_until(step_wait, &recorded).await;
+        if self.none_left(&recorded).await {
+            return self.finish().await;
+        }
+
+        // Step 2: terminate.
+        self.signal(&recorded, &[Signal::HUP, Signal::TERM]).await;
+        self.poll_until(step_wait, &recorded).await;
+        if self.none_left(&recorded).await {
+            return self.finish().await;
+        }
+
+        // Step 3: kill.
+        self.signal(&recorded, &[Signal::KILL]).await;
+        self.poll_until(step_wait, &recorded).await;
+
+        if !self.none_left(&recorded).await {
+            tracing::warn!(
+                pid = self.identity.pid,
+                "a process of the terminal is still there after the stop sequence"
+            );
+        }
+        self.finish().await
+    }
+
+    /// The status, when the process already ended. Reaps it too.
+    async fn try_end(&mut self) -> io::Result<Option<ExitStatus>> {
+        if let Some(status) = &self.status {
+            return Ok(Some(status.clone()));
+        }
+        if let Some(raw) = self.child.try_wait()? {
+            let status = exit_status(raw);
+            self.status = Some(status.clone());
+            return Ok(Some(status));
+        }
+        Ok(None)
+    }
+
+    /// Waits for the status, reaping the child so that it is not a zombie.
+    async fn finish(&mut self) -> io::Result<ExitStatus> {
+        if let Some(status) = &self.status {
+            return Ok(status.clone());
+        }
+        self.wait().await
+    }
+
+    /// The process IDs that the terminal shows now.
+    async fn terminal_pids(&self) -> Vec<u32> {
+        let output = tokio::process::Command::new("ps")
+            .args(["-o", "pid=", "-t", &self.tty])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .output()
+            .await;
+        match output {
+            // `ps` prints nothing and exits 1 when no process is left. That is
+            // "no process", not an error, so the status is not checked.
+            Ok(output) => String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .filter_map(|field| field.parse::<u32>().ok())
+                .collect(),
+            Err(error) => {
+                tracing::warn!(%error, "the processes of the terminal could not be listed");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Step 0: the processes of the terminal, each with its start time.
+    async fn terminal_processes(&self) -> Vec<ProcessIdentity> {
+        let mut recorded = Vec::new();
+        for pid in self.terminal_pids().await {
+            if let Ok(start_time) = procinfo::start_time(pid) {
+                recorded.push(ProcessIdentity { pid, start_time });
+            }
+        }
+        recorded
+    }
+
+    /// `SIGINT` to the foreground process group of the terminal.
+    async fn interrupt(&self) {
+        match rustix::termios::tcgetpgrp(&self.tty_fd) {
+            Ok(group) => report_kill(kill_process_group(group, Signal::INT), "the interrupt"),
+            Err(error) => {
+                tracing::warn!(%error, "the foreground process group of the terminal could not be read");
+            }
+        }
+    }
+
+    /// Sends `signals` to every recorded process that still runs with its
+    /// recorded start time, and to every process the terminal shows now.
+    async fn signal(&self, recorded: &[ProcessIdentity], signals: &[Signal]) {
+        let mut targets: Vec<u32> = Vec::new();
+        for item in recorded {
+            // A start time that does not match means the system gave the ID to
+            // another process. That one is never signalled.
+            if procinfo::start_time(item.pid).ok() == Some(item.start_time) {
+                targets.push(item.pid);
+            }
+        }
+        for pid in self.terminal_pids().await {
+            if !targets.contains(&pid) {
+                targets.push(pid);
+            }
+        }
+        for pid in targets {
+            let Some(pid) = Pid::from_raw(pid as i32) else {
+                continue;
+            };
+            for &signal in signals {
+                report_kill(kill_process(pid, signal), "a signal");
+            }
+        }
+    }
+
+    /// True when the first process ended, no recorded process runs with its
+    /// recorded start time, and the terminal shows nothing.
+    async fn none_left(&mut self, recorded: &[ProcessIdentity]) -> bool {
+        match self.try_end().await {
+            Ok(Some(_)) => {}
+            Ok(None) => return false,
+            Err(error) => {
+                tracing::warn!(%error, "the end of the terminal process could not be read");
+                return false;
+            }
+        }
+        for item in recorded {
+            if procinfo::start_time(item.pid).ok() == Some(item.start_time) {
+                return false;
+            }
+        }
+        self.terminal_pids().await.is_empty()
+    }
+
+    /// Polls every 20 ms until `wait` passed or no process is left.
+    async fn poll_until(&mut self, wait: Duration, recorded: &[ProcessIdentity]) {
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            if self.none_left(recorded).await {
+                return;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return;
+            }
+            let left = deadline - now;
+            tokio::time::sleep(left.min(Duration::from_millis(20))).await;
+        }
+    }
+}
+
+/// A signal that found no process is not an error: the process ended already.
+fn report_kill(result: Result<(), rustix::io::Errno>, what: &str) {
+    if let Err(error) = result
+        && error != rustix::io::Errno::SRCH
+    {
+        tracing::warn!(%error, %what, "a signal of the stop sequence failed");
+    }
+}
+
+/// The cause of a `pty-process` error, as an `io::Error`.
+fn pty_error(error: pty_process::Error) -> io::Error {
+    io::Error::other(error)
+}
+
+/// How a finished process ended.
+fn exit_status(status: std::process::ExitStatus) -> ExitStatus {
+    if let Some(code) = status.code() {
+        ExitStatus::Code(code)
+    } else if let Some(signal) = status.signal() {
+        ExitStatus::Signal(signal_name(signal))
+    } else {
+        ExitStatus::Unknown
+    }
+}
+
+/// The name of a signal number. A name outside the list is `SIG` plus the
+/// number.
+fn signal_name(signal: i32) -> String {
+    match signal {
+        libc::SIGHUP => "SIGHUP".into(),
+        libc::SIGINT => "SIGINT".into(),
+        libc::SIGQUIT => "SIGQUIT".into(),
+        libc::SIGABRT => "SIGABRT".into(),
+        libc::SIGKILL => "SIGKILL".into(),
+        libc::SIGSEGV => "SIGSEGV".into(),
+        libc::SIGPIPE => "SIGPIPE".into(),
+        libc::SIGTERM => "SIGTERM".into(),
+        other => format!("SIG{other}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ExitStatus, exit_status, signal_name};
+    use std::process::Command;
+
+    #[test]
+    fn e03_signal_name_names_a_known_signal() {
+        assert_eq!(signal_name(libc::SIGHUP), "SIGHUP");
+        assert_eq!(signal_name(libc::SIGINT), "SIGINT");
+        assert_eq!(signal_name(libc::SIGQUIT), "SIGQUIT");
+        assert_eq!(signal_name(libc::SIGABRT), "SIGABRT");
+        assert_eq!(signal_name(libc::SIGKILL), "SIGKILL");
+        assert_eq!(signal_name(libc::SIGSEGV), "SIGSEGV");
+        assert_eq!(signal_name(libc::SIGPIPE), "SIGPIPE");
+        assert_eq!(signal_name(libc::SIGTERM), "SIGTERM");
+    }
+
+    #[test]
+    fn e03_signal_name_names_an_unknown_signal_by_its_number() {
+        // 64 is not in the list on either macOS or Linux.
+        assert_eq!(signal_name(64), "SIG64");
+    }
+
+    #[test]
+    fn e03_exit_status_maps_a_code_and_a_signal() {
+        let code = Command::new("/bin/sh").args(["-c", "exit 7"]).status().expect("run");
+        assert_eq!(exit_status(code), ExitStatus::Code(7));
+
+        let signal = Command::new("/bin/sh").args(["-c", "kill -KILL $$"]).status().expect("run");
+        assert_eq!(exit_status(signal), ExitStatus::Signal("SIGKILL".into()));
     }
 }
