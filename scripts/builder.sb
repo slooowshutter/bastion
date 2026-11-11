@@ -1,12 +1,17 @@
 ;; The sandbox of a builder (IMPLEMENTATION.md section 3). macOS sandbox-exec.
+;; scripts/sandboxed.sh is the only caller. A later rule wins over an earlier one.
 ;;
-;;   sandbox-exec -D WORK=<folder of the card> -D HOME=<home folder> -f scripts/builder.sb <command>
-;;
-;; A later rule wins over an earlier one.
+;; In short: a builder writes only in the folder of its card and in temp
+;; folders, cannot change what controls it, cannot read the owner's secrets
+;; and personal folders, cannot signal other processes, and reaches the
+;; internet only through scripts/egress-proxy.py.
 (version 1)
 (allow default)
 
-;; ---- Writes: nowhere, except the folder of the card, build caches and temp folders.
+;; ---- Writes: nowhere, except the folder of the card and temp folders.
+;; Build caches are inside the folder of the card: scripts/sandboxed.sh points
+;; cargo and SwiftPM there. A shared cache that a builder could write would be
+;; a way to change what the lead builds later.
 (deny file-write*)
 (allow file-write*
     (subpath (param "WORK"))
@@ -14,17 +19,24 @@
     (subpath "/private/var/tmp")
     (subpath "/private/var/folders")
     (subpath "/dev")
-    ;; Build caches of cargo, SwiftPM, clang and Xcode.
-    (subpath (string-append (param "HOME") "/.cargo"))
-    (subpath (string-append (param "HOME") "/.cache"))
-    (subpath (string-append (param "HOME") "/.swiftpm"))
-    (subpath (string-append (param "HOME") "/Library/Caches"))
-    (subpath (string-append (param "HOME") "/Library/org.swift.swiftpm"))
-    (subpath (string-append (param "HOME") "/Library/Developer"))
-    (subpath (string-append (param "HOME") "/Library/Logs"))
-    ;; OpenCode keeps its sessions and its state here.
+    ;; OpenCode keeps its sessions, its state and its cache here.
     (subpath (string-append (param "HOME") "/.local/share/opencode"))
-    (subpath (string-append (param "HOME") "/.local/state/opencode")))
+    (subpath (string-append (param "HOME") "/.local/state/opencode"))
+    (subpath (string-append (param "HOME") "/.cache/opencode")))
+
+;; ---- Inside the folder of the card, what controls the builder is read-only:
+;; the git data (hooks, config), the scripts that the lead runs, the cards,
+;; the permission rules and the rules for builders.
+(deny file-write*
+    (subpath (string-append (param "WORK") "/.git"))
+    (subpath (string-append (param "WORK") "/scripts"))
+    (subpath (string-append (param "WORK") "/tasks"))
+    (literal (string-append (param "WORK") "/opencode.json"))
+    (literal (string-append (param "WORK") "/AGENTS.md"))
+    (literal (string-append (param "WORK") "/.gitignore"))
+    (literal (string-append (param "WORK") "/.gitattributes"))
+    ;; The key of the model service: OpenCode reads it, nobody writes it.
+    (literal (string-append (param "HOME") "/.local/share/opencode/auth.json")))
 
 ;; ---- Reads and writes: these never. The first eight are the list of the owner (note 22).
 (deny file-read* file-write*
@@ -71,7 +83,14 @@
 ;; so tests need it. It runs outside the sandbox and only lists processes.
 (allow process-exec (literal "/bin/ps") (with no-sandbox))
 
-;; ---- Network: not limited here. Rules for ports had no effect on this Mac
-;; when they were tried on 11 Nov 2026 (port 80 and 22 stayed open). What
-;; protects the owner is above: a builder cannot read a secret that it could
-;; send. opencode.json also denies curl, wget and web fetch.
+;; ---- Network: this machine only. The internet is reached through
+;; scripts/egress-proxy.py on loopback, which passes the model service and
+;; nothing else. Tests use loopback ports and Unix sockets in temp folders.
+;; Note: `(local ip "localhost:*")` on outbound would allow every address, so
+;; outbound has only the `remote` form.
+(deny network*)
+(allow network-outbound (remote ip "localhost:*"))
+(allow network-bind network-inbound (local ip "localhost:*"))
+(allow network-bind network-outbound network-inbound
+    (regex #"^/private/tmp/")
+    (regex #"^/private/var/folders/"))

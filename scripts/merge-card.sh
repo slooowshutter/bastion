@@ -16,17 +16,20 @@ tree="$HOME/pitwall-build/$id"
 logs="$HOME/pitwall-build/logs"
 title="$(head -1 "$root/tasks/$id.md" | sed 's/^# //')"
 
-git -C "$tree" add -A
-if ! git -C "$tree" diff --cached --quiet; then
-    git -C "$tree" commit -q -m "card $id: builder work" -m "Co-Authored-By: DeepSeek V4.1 Flash (OpenCode builder) <noreply@openrouter.ai>"
+# Git in the folder of a card runs with hooks and helpers off: nothing that a
+# builder left there may run as the lead.
+g() { git -C "$tree" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external= "$@"; }
+g add -A
+if ! g diff --cached --quiet; then
+    g commit -q --no-verify -m "card $id: builder work" -m "Co-Authored-By: DeepSeek V4.1 Flash (OpenCode builder) <noreply@openrouter.ai>"
 fi
 cd "$root"
 if [ -d "$tree/.git" ]; then
     # A sandboxed card is a clone: take its branch from there.
-    git fetch -q "$tree" "card/$id"
-    git merge -q --no-ff -m "Merge card $title" FETCH_HEAD
+    git -c core.hooksPath=/dev/null fetch -q "$tree" "card/$id"
+    git -c core.hooksPath=/dev/null merge -q --no-ff -m "Merge card $title" FETCH_HEAD
 else
-    git merge -q --no-ff -m "Merge card $title" "card/$id"
+    git -c core.hooksPath=/dev/null merge -q --no-ff -m "Merge card $title" "card/$id"
 fi
 
 seconds="?"

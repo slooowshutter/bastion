@@ -1,23 +1,32 @@
 #!/bin/bash
 # Checks the work of one card before the review (IMPLEMENTATION.md section 3,
-# step 4). Run it in the worktree of the card.
+# step 4). The lead runs it from its own repository:
 #
-#   scripts/check-card.sh <ID> [base branch]
+#   scripts/check-card.sh <ID>
 #
 # It fails when the card changed a path outside "You may change", left a
 # `not_built` call of its own, or added something that rule 3, 4 or 5 of
-# AGENTS.md forbids. It does not run the tests: scripts/gate.sh <ID> does.
+# AGENTS.md forbids. It runs no code of the card: scripts/card-gate.sh does
+# that, inside the sandbox.
+#
+# What it trusts comes from the lead: the card text is the copy in this
+# repository, and the base commit is in ~/pitwall-build/logs, where a builder
+# cannot write. Git runs in the folder of the card with hooks and helpers off.
 set -uo pipefail
-id="${1:?usage: scripts/check-card.sh <ID> [base branch]}"
-base_branch="${2:-caracas-v1/repo-clean-build}"
-root="$(git rev-parse --show-toplevel)"
-cd "$root"
-card="tasks/$id.md"
+id="${1:?usage: scripts/check-card.sh <ID>}"
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+tree="$HOME/pitwall-build/$id"
+card="$root/tasks/$id.md"
 [ -f "$card" ] || { echo "no card $card" >&2; exit 2; }
-# A sandboxed card is a clone that knows the commit it started from. A card
-# from before the sandbox is a worktree: its base is the common commit.
-base="$(git config pitwall.base || true)"
-[ -n "$base" ] || base="$(git merge-base HEAD "$base_branch")" || { echo "no common commit with $base_branch" >&2; exit 2; }
+[ -d "$tree" ] || { echo "no folder $tree" >&2; exit 2; }
+g() { git -C "$tree" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external= "$@"; }
+
+if [ -f "$HOME/pitwall-build/logs/$id.base" ]; then
+    base="$(cat "$HOME/pitwall-build/logs/$id.base")"
+else
+    # A card from before the sandbox is a worktree of this repository.
+    base="$(g merge-base HEAD "$(git -C "$root" rev-parse HEAD)")" || { echo "no common commit" >&2; exit 2; }
+fi
 
 # The paths under "You may change:", one for each line that starts with "- ".
 allowed=()
@@ -27,24 +36,23 @@ while IFS= read -r line; do allowed+=("$line"); done < <(
 
 changed=()
 while IFS= read -r line; do [ -n "$line" ] && changed+=("$line"); done < <(
-    { git diff --name-only "$base"; git ls-files --others --exclude-standard; } | sort -u)
+    { g diff --no-ext-diff --no-textconv --name-only "$base"; g ls-files --others --exclude-standard; } | sort -u)
 
 problems=0
 say() { echo "PROBLEM: $*"; problems=$((problems + 1)); }
 
-is_allowed() {  # a path, or a folder that ends with "/", or a glob
+is_allowed() {  # a path, or a folder that ends with "/"
     local path="$1" pattern
     for pattern in "${allowed[@]}"; do
         case "$pattern" in
             */) [ "${path#"$pattern"}" != "$path" ] && return 0 ;;
-            *) # shellcheck disable=SC2254
-               case "$path" in $pattern) return 0 ;; esac ;;
+            *) [ "$path" = "$pattern" ] && return 0 ;;
         esac
     done
     return 1
 }
 
-echo "card $id: ${#changed[@]} changed paths, base $(git rev-parse --short "$base")"
+echo "card $id: ${#changed[@]} changed paths, base $(printf '%s' "$base" | cut -c1-7)"
 for path in "${changed[@]:-}"; do
     [ -z "$path" ] && continue
     if is_allowed "$path"; then echo "  ok   $path"; else say "$path is not under 'You may change'"; fi
@@ -52,12 +60,14 @@ done
 [ "${#changed[@]}" -eq 0 ] && say "the card changed nothing"
 
 # Bodies of this card that are still stubs.
-left="$(grep -rnE "not_built\(\"$id\"\)|notBuilt\(\"$id\"\)" engine apple --include='*.rs' --include='*.swift' 2>/dev/null | grep -v '/.build/' | grep -v '/target/')"
+left="$(cd "$tree" && grep -rnE "not_built\(\"$id\"\)|notBuilt\(\"$id\"\)" engine apple --include='*.rs' --include='*.swift' 2>/dev/null | grep -v '/.build/' | grep -v '/target/')"
 [ -n "$left" ] && say "stubs of this card are left:"$'\n'"$left"
 
 # What the diff adds.
-added="$(git diff "$base" -- . ':(exclude)tasks' | grep -E '^\+' | grep -vE '^\+\+\+')"
-for file in $(git ls-files --others --exclude-standard); do added+=$'\n'"$(sed 's/^/+/' "$file" 2>/dev/null)"; done
+added="$(g diff --no-ext-diff --no-textconv "$base" -- . | grep -E '^\+' | grep -vE '^\+\+\+')"
+while IFS= read -r file; do
+    [ -n "$file" ] && added+=$'\n'"$(sed 's/^/+/' "$tree/$file" 2>/dev/null)"
+done < <(g ls-files --others --exclude-standard)
 check_added() {  # check_added <regex> <message>
     local hits; hits="$(printf '%s\n' "$added" | grep -nE "$1" | head -5)"
     [ -n "$hits" ] && say "$2:"$'\n'"$hits"
@@ -73,11 +83,10 @@ fi
 for path in "${changed[@]:-}"; do
     case "$path" in
         engine/*/src/*.rs)
-            hits="$(git diff "$base" -- "$path" 2>/dev/null | grep -E '^\+' | grep -nE '\.unwrap\(\)|\.expect\(' | head -8)"
-            [ -z "$hits" ] && [ -z "$(git ls-files "$path")" ] && hits="$(grep -nE '\.unwrap\(\)|\.expect\(' "$path" | head -8)"
-            [ -n "$hits" ] && echo "REVIEW: unwrap or expect in $path (fine in a test module, not on input, files, sockets or processes):"$'\n'"$hits" ;;
+            hits="$(g diff --no-ext-diff --no-textconv "$base" -- "$path" 2>/dev/null | grep -E '^\+' | grep -cE '\.unwrap\(\)|\.expect\(')"
+            [ "${hits:-0}" -gt 0 ] && echo "REVIEW: $hits lines with unwrap or expect in $path (fine in a test module, not on input, files, sockets or processes)" ;;
         apple/*/Sources/*.swift)
-            hits="$(git diff "$base" -- "$path" 2>/dev/null | grep -E '^\+' | grep -nE 'try!|[A-Za-z0-9_)\]]![^=]|as!' | head -8)"
+            hits="$(g diff --no-ext-diff --no-textconv "$base" -- "$path" 2>/dev/null | grep -E '^\+' | grep -nE 'try!|[A-Za-z0-9_)\]]![^=]|as!' | head -8)"
             [ -n "$hits" ] && echo "REVIEW: force unwrap or try! in $path:"$'\n'"$hits" ;;
     esac
 done

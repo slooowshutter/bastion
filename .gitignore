@@ -7,3 +7,5 @@ node_modules/
 .next/
 .DS_Store
 .context/
+.cargo-home/
+.swiftpm-home/
