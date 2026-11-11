@@ -311,3 +311,9 @@ Received on 11 Nov 2026 in the workspace `caracas-v1`, branch `caracas-v1/repo-c
 > status?
 
 Answer given: the reading is done and no code exists yet. Note 19 is recorded and committed. Step 0 is in progress: the contracts first, then the skeleton, the acceptance tests, the fixtures and the cards. Missing on the laptop and being installed: `zig`, `cargo-zigbuild`, `cargo-deny`, `htop`.
+
+## Note 19: which language
+
+> What language is used for this app? Is it Rust? Or is it Swift native?
+
+Answer given: both. The app is native Swift (AppKit for the window and the heavy views, SwiftUI for the small parts). The engine is Rust. PLAN.md section 5 has the reasons.
