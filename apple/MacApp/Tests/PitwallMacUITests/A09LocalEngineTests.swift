@@ -140,3 +140,70 @@ private func processRuns(_ pid: pid_t) -> Bool {
     #expect(log.contains("the engine stopped"), "the engine reached the end of its planned stop")
     _ = await eventually("the process that ignores INT, HUP and TERM is gone", seconds: 2) { !processRuns(stubborn) }
 }
+
+/// The engines that run on a root, by their command line.
+private func enginesOn(_ root: URL) -> Int {
+    guard let found = try? run("/usr/bin/pgrep", ["-f", "pitwalld --role local .*--root \(root.path)"]) else { return 0 }
+    return found.output.split(separator: "\n").count
+}
+
+@Test func a09_aStartOnARootWhereAnotherEngineAnswersFailsWithTheCause() async throws {
+    let config = try engineConfig()
+    // Another engine holds the root, as the engine of a second app would.
+    let other = Process()
+    other.executableURL = config.enginePath
+    other.arguments = ["--role", "local", "--root", config.root.path]
+    other.standardOutput = FileHandle.nullDevice
+    other.standardError = FileHandle.nullDevice
+    try other.run()
+    defer {
+        other.terminate()
+        other.waitUntilExit()
+        _ = try? run("/usr/bin/pkill", ["-KILL", "-f", "pitwalld --role local .*--root \(config.root.path)"])
+        try? FileManager.default.removeItem(at: config.root)
+    }
+    _ = await eventually("the other engine listens") {
+        let fd = connectSocket(config.socketPath)
+        if fd >= 0 { close(fd) }
+        return fd >= 0
+    }
+
+    let engine = LocalEngine(config: config, tokens: MemoryTokens())
+    do {
+        let record = try await engine.start(record: nil)
+        Issue.record("start returned the record \(record.id): the socket of the other engine was taken for its own")
+    } catch let error as LocalEngineError {
+        guard case .didNotStart(let text) = error else {
+            Issue.record("the wrong error: \(error)")
+            return
+        }
+        #expect(text.contains("another engine"), "the error holds what the engine wrote: \(text)")
+    }
+    #expect(await !engine.isRunning, "the actor holds no process")
+    #expect(other.isRunning, "the other engine goes on")
+    #expect(enginesOn(config.root) == 1)
+
+    // The other engine ends. Now the same actor starts its own.
+    other.terminate()
+    other.waitUntilExit()
+    _ = try await engine.start(record: nil)
+    #expect(await engine.isRunning)
+    await engine.stop()
+}
+
+@Test func a09_twoStartsAtTheSameTimeStartOneEngine() async throws {
+    let config = try engineConfig()
+    defer {
+        _ = try? run("/usr/bin/pkill", ["-KILL", "-f", "pitwalld --role local .*--root \(config.root.path)"])
+        try? FileManager.default.removeItem(at: config.root)
+    }
+    let engine = LocalEngine(config: config, tokens: MemoryTokens())
+    async let first = engine.start(record: nil)
+    async let second = engine.start(record: nil)
+    let records = try await [first, second]
+    #expect(records[0].id == records[1].id, "both calls got the record of the one engine")
+    #expect(await engine.isRunning, "the actor holds the engine that runs")
+    #expect(enginesOn(config.root) == 1)
+    await engine.stop()
+    _ = await eventually("no engine is left on the root", seconds: 5) { enginesOn(config.root) == 0 }
+}

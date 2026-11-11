@@ -31,7 +31,8 @@ public enum LocalEngineError: Error, Equatable {
     /// The program is missing or cannot run. The text is the path.
     case notRunnable(String)
     /// The engine ended at once, or the socket did not answer in 10
-    /// seconds. The text holds what the engine wrote.
+    /// seconds. The text holds what the engine wrote. An engine that found
+    /// another engine on its root ends at once, and says so.
     case didNotStart(String)
     /// `pitwall token new` failed. The text holds what it wrote.
     case noToken(String)
@@ -48,6 +49,8 @@ public actor LocalEngine {
     private var inputPipe: Pipe?
     private var buildString: String?
     private var currentRecord: HostRecord?
+    /// The start that is on its way. A second call waits for the same one.
+    private var starting: Task<HostRecord, any Error>?
 
     public init(config: LocalEngineConfig, tokens: any TokenStore) {
         self.config = config
@@ -66,6 +69,17 @@ public actor LocalEngine {
     /// Returns the record: name "This Mac", short name "This", color
     /// "#60a5fa", the local endpoint.
     public func start(record: HostRecord?) async throws -> HostRecord {
+        // This function waits, and the actor takes other calls in that
+        // time. A second start then must not make a second engine: it gets
+        // the result of the first.
+        if let starting { return try await starting.value }
+        let task = Task { try await self.startEngine(record: record) }
+        starting = task
+        defer { starting = nil }
+        return try await task.value
+    }
+
+    private func startEngine(record: HostRecord?) async throws -> HostRecord {
         // A second start while the engine runs: the same record, and nothing
         // is started (CONTRACTS.md section 12).
         if let process, process.isRunning, let currentRecord {
@@ -103,6 +117,10 @@ public actor LocalEngine {
             try tokens.setToken(token, forHost: record.id)
         }
 
+        // An answer on the socket before the engine exists is the answer of
+        // another engine. It says nothing about the one that starts now.
+        let answeredBefore = socketReachable(config.socketPath)
+
         let engineProcess = Process()
         engineProcess.executableURL = config.enginePath
         // `--with-parent`: the engine ends when its standard input closes.
@@ -123,7 +141,7 @@ public actor LocalEngine {
         self.errorPipe = pipe
         self.inputPipe = input
 
-        let ready = await socketBecomesReady(engineProcess)
+        let ready = await socketBecomesReady(engineProcess, answeredBefore: answeredBefore)
         if !ready {
             let text = await terminateEngine()
             throw LocalEngineError.didNotStart(text)
@@ -191,15 +209,24 @@ public actor LocalEngine {
     }
 
     /// Tries a plain connect to the socket every 100 ms for at most 10
-    /// seconds. False when the process ends first, or the time is over.
-    private func socketBecomesReady(_ process: Process) async -> Bool {
+    /// seconds. True when the socket answers and the process that this call
+    /// started still runs. False when the process ends first, or the time
+    /// is over.
+    ///
+    /// `answeredBefore`: the socket answered before the process existed, so
+    /// another engine holds the root. The new engine ends by itself when it
+    /// sees that. An answer of the socket proves nothing then, so this only
+    /// waits for that end.
+    private func socketBecomesReady(_ process: Process, answeredBefore: Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(Limits.handshakeTimeout)
         while Date() < deadline {
             if !process.isRunning { return false }
-            if socketReachable(config.socketPath) { return true }
+            // The process is asked again after the answer: an engine that
+            // ended between the two looks did not give that answer.
+            if !answeredBefore, socketReachable(config.socketPath), process.isRunning { return true }
             try? await Task.sleep(for: .milliseconds(100))
         }
-        return process.isRunning && socketReachable(config.socketPath)
+        return false
     }
 
     /// A plain `socket`, `connect` and `close`: enough to know that the
