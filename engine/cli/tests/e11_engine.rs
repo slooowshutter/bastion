@@ -358,3 +358,61 @@ fn e11_with_parent_the_engine_ends_when_its_standard_input_closes() {
     assert_eq!(status.code(), Some(0));
     assert!(!paths.socket().exists(), "the socket is removed");
 }
+
+/// `term attach` on a real pseudo terminal: the shell is live, and the
+/// detach key ends the tool at once, with no further key.
+#[tokio::test(flavor = "multi_thread")]
+async fn e11_attach_shows_a_live_terminal_and_ends_on_the_detach_key() {
+    use pitwall_term::pty::{ExitStatus, Pty, SpawnSpec};
+
+    let engine = Engine::start();
+    let id = engine.ok(&["term", "open", "--folder", "/tmp"]).trim().to_string();
+    let spec = SpawnSpec {
+        argv: vec![
+            TOOL.to_string(),
+            "--root".to_string(),
+            engine.root.path().display().to_string(),
+            "term".to_string(),
+            "attach".to_string(),
+            id[..8].to_string(),
+        ],
+        cwd: "/tmp".into(),
+        env: vec![("TERM".to_string(), "xterm-256color".to_string())],
+        cols: 100,
+        rows: 30,
+    };
+    let (mut reader, mut writer, mut control) = Pty::spawn(&spec).expect("the tool starts on a terminal").split();
+
+    // Reads what the tool shows until `text` is there.
+    async fn until(reader: &mut pitwall_term::pty::PtyReader, seen: &mut String, text: &str) {
+        let mut buf = [0u8; 4096];
+        let read = async {
+            while !seen.contains(text) {
+                let n = reader.read(&mut buf).await.expect("read");
+                assert!(n > 0, "the tool ended before {text:?}: {seen}");
+                seen.push_str(&String::from_utf8_lossy(&buf[..n]));
+            }
+        };
+        if tokio::time::timeout(Duration::from_secs(10), read).await.is_err() {
+            panic!("no {text:?} in 10 seconds: {seen}");
+        }
+    }
+
+    let mut seen = String::new();
+    // The prompt of the shell, from the snapshot.
+    until(&mut reader, &mut seen, "$").await;
+    writer.write_all(b"echo attach-$((20+22))\r").await.expect("keys");
+    until(&mut reader, &mut seen, "attach-42").await;
+    // The terminal of the engine took the size of this one.
+    let listed = engine.ok(&["term", "list"]);
+    assert!(listed.contains("100x30"), "{listed}");
+
+    writer.write_all(&[pitwall_cli::attach::DETACH_KEY]).await.expect("the detach key");
+    let status = tokio::time::timeout(Duration::from_secs(5), control.wait())
+        .await
+        .expect("the tool ends in 5 seconds after the detach key, with no further key")
+        .expect("status");
+    assert_eq!(status, ExitStatus::Code(0));
+    // The terminal lives on in the engine.
+    assert!(engine.ok(&["term", "list"]).contains("running"));
+}

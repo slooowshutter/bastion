@@ -90,8 +90,19 @@ enum TermCommand {
     Attach { id: String },
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => return fail(&format!("the runtime did not start: {error}")),
+    };
+    let code = runtime.block_on(run());
+    // `term attach` reads the keyboard on a thread that waits for the next
+    // key. The end of the tool must not wait for that key.
+    runtime.shutdown_background();
+    code
+}
+
+async fn run() -> ExitCode {
     let args = match Args::try_parse() {
         Ok(args) => args,
         Err(error) if !error.use_stderr() => error.exit(),

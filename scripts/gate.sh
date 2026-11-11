@@ -86,7 +86,7 @@ if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
-    step "cargo test"   bash -c 'cd engine && cargo test --workspace -- "$@"' _ "${rust_skip[@]:-}"
+    step "cargo test"   bash -c 'cd engine && cargo test --workspace -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
     # The conformance cases again, against the real binary on its local socket
     # (card E11). The cases of the WebSocket need a tailnet: test I2.
     step "conformance on pitwalld" bash -c 'cd engine && cargo build -q -p pitwall-cli && PITWALL_ENGINE="$PWD/target/debug/pitwalld" cargo test -q -p pitwall-net --test e08_conformance local_socket::'
@@ -106,9 +106,9 @@ if [ "$only" != "--rust" ]; then
     fi
     step "swift licenses" python3 scripts/check-swift-licenses.py
     step "PitwallKit build" swift build --package-path apple/PitwallKit
-    step "PitwallKit test"  swift test --package-path apple/PitwallKit "${swift_skip[@]:-}"
+    step "PitwallKit test"  swift test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
     step "MacApp build"     swift build --package-path apple/MacApp
-    step "MacApp test"      swift test --package-path apple/MacApp "${swift_skip[@]:-}"
+    step "MacApp test"      swift test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
     if [ "$in_sandbox" = 1 ]; then
         echo "skip  app bundle (xcodebuild): not inside the sandbox of a builder"
     else
