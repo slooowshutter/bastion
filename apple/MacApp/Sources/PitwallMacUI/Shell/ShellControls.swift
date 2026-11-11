@@ -1,0 +1,343 @@
+import AppKit
+import QuartzCore
+
+// Card A2. The pieces that the Focus shell draws with: the base button, the
+// rail row, the tool button, the terminal tab, a label button, an icon button
+// and the drawer. Every one takes its numbers from `Theme`.
+
+/// A view whose y grows from the top, as the sheet reads.
+@MainActor
+class FlippedView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// A text field with the font and the color of the sheet.
+@MainActor
+func shellLabel(_ text: String, font: NSFont, color: NSColor) -> NSTextField {
+    let field = NSTextField(labelWithString: text)
+    field.font = font
+    field.textColor = color
+    field.lineBreakMode = .byTruncatingTail
+    field.maximumNumberOfLines = 1
+    return field
+}
+
+/// The size of `string` in `font`, rounded up as the sheet rounds text.
+@MainActor
+func shellTextSize(_ string: String, font: NSFont) -> NSSize {
+    let size = (string as NSString).size(withAttributes: [.font: font])
+    return NSSize(width: ceil(size.width), height: ceil(size.height))
+}
+
+/// The size that `field` needs for its own text and font. The cell adds its
+/// insets, so this is the width at which the field stops showing "…".
+@MainActor
+func fittedSize(_ field: NSTextField) -> NSSize {
+    if let cell = field.cell {
+        let size = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100))
+        return NSSize(width: ceil(size.width), height: ceil(size.height))
+    }
+    return shellTextSize(field.stringValue, font: field.font ?? Theme.Font.ui(Theme.Metric.headerMetaSize))
+}
+
+/// A 1-point line in the color of the sheet.
+@MainActor
+func shellLine() -> NSView {
+    let view = NSView()
+    view.wantsLayer = true
+    view.layer?.backgroundColor = Theme.Color.line.cgColor
+    return view
+}
+
+/// A view with no title and no border that reports a click. A click never
+/// changes `state`: the owner sets it from the model.
+@MainActor
+class ShellButton: NSButton {
+    var onClick: (@MainActor () -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        isBordered = false
+        title = ""
+        setButtonType(.momentaryChange)
+        wantsLayer = true
+        focusRingType = .none
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ShellButton is made in code")
+    }
+
+    override var isFlipped: Bool { true }
+
+    /// A subview never takes the click: the button does.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    /// Puts an SF Symbol of `size` on the button, tinted with `color`.
+    func setSymbol(_ name: String, size: CGFloat, color: NSColor) {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        self.image = image
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        contentTintColor = color
+    }
+
+    @objc private func fire() {
+        onClick?()
+    }
+}
+
+/// One row of the rail: a dot, and the white mark of the selected row.
+@MainActor
+final class RailRowButton: ShellButton {
+    private let dotView = NSView()
+    private let markView = NSView()
+
+    func configure(item: RailItem) {
+        identifier = NSUserInterfaceItemIdentifier(ShellID.railItem(item.id))
+        toolTip = item.label
+
+        let color = NSColor(hexString: item.colorHex) ?? Theme.Color.mute
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = color.cgColor
+        dotView.layer?.cornerRadius = Theme.Metric.railDot / 2
+        if dotView.superview == nil { addSubview(dotView) }
+
+        if item.selected {
+            markView.wantsLayer = true
+            markView.layer?.backgroundColor = Theme.Color.text.cgColor
+            markView.layer?.cornerRadius = Theme.Metric.railMarkWidth / 2
+            markView.layer?.maskedCorners = [.layerMaxXMinYCorner, .layerMaxXMaxYCorner]
+            if markView.superview == nil { addSubview(markView) }
+        } else {
+            markView.removeFromSuperview()
+        }
+
+        if item.pulses {
+            pulse()
+        }
+    }
+
+    /// The working dot fades between full and 35 percent, 1.6 seconds a round.
+    private func pulse() {
+        guard let layer = dotView.layer, layer.animation(forKey: "pulse") == nil else { return }
+        let animation = CABasicAnimation(keyPath: "opacity")
+        animation.fromValue = 1.0
+        animation.toValue = 0.35
+        animation.duration = 0.8
+        animation.autoreverses = true
+        animation.repeatCount = .infinity
+        layer.add(animation, forKey: "pulse")
+    }
+
+    override func layout() {
+        super.layout()
+        let height = bounds.height
+        dotView.frame = NSRect(
+            x: (bounds.width - Theme.Metric.railDot) / 2,
+            y: (height - Theme.Metric.railDot) / 2,
+            width: Theme.Metric.railDot,
+            height: Theme.Metric.railDot
+        )
+        markView.frame = NSRect(
+            x: 0,
+            y: (height - Theme.Metric.railMarkHeight) / 2,
+            width: Theme.Metric.railMarkWidth,
+            height: Theme.Metric.railMarkHeight
+        )
+    }
+}
+
+/// One button of the icon bar. The open drawer is pressed.
+@MainActor
+final class ToolButton: ShellButton {
+    func configure(kind: DrawerKind, isOpen: Bool) {
+        identifier = NSUserInterfaceItemIdentifier(ShellID.tool(kind))
+        toolTip = kind.title
+        setSymbol(kind.symbolName, size: Theme.Metric.toolIcon, color: isOpen ? Theme.Color.text : Theme.Color.mute)
+        layer?.cornerRadius = Theme.Metric.toolButtonRadius
+        layer?.backgroundColor = isOpen ? Theme.Color.hover.cgColor : nil
+        state = isOpen ? .on : .off
+    }
+}
+
+/// A button that only shows an SF Symbol.
+@MainActor
+final class IconButton: ShellButton {
+    func configure(symbol: String, size: CGFloat, color: NSColor) {
+        setSymbol(symbol, size: size, color: color)
+    }
+}
+
+/// A button that only shows a short label, as the button of the rail.
+@MainActor
+final class TextButton: ShellButton {
+    private let label = NSTextField(labelWithString: "")
+
+    func configure(text: String) {
+        label.stringValue = text
+        label.font = Theme.Font.ui(11, .semibold)
+        label.textColor = Theme.Color.text
+        label.isEditable = false
+        label.isSelectable = false
+        label.drawsBackground = false
+        label.isBezeled = false
+        if label.superview == nil { addSubview(label) }
+        layer?.cornerRadius = Theme.Metric.railButtonRadius
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let size = fittedSize(label)
+        label.frame = NSRect(
+            x: (bounds.width - size.width) / 2,
+            y: (bounds.height - size.height) / 2,
+            width: size.width,
+            height: size.height
+        )
+    }
+}
+
+/// One terminal tab: the dot and the name of its machine, its title, and its
+/// status word when the status is not live.
+@MainActor
+final class TabButton: ShellButton {
+    private let dotView = NSView()
+    private let titleField = shellLabel("", font: Theme.Font.mono(Theme.Metric.tabTitleSize), color: Theme.Color.text)
+    private let hostField = shellLabel("", font: Theme.Font.ui(Theme.Metric.tabHostSize), color: Theme.Color.mute)
+    private let statusField = shellLabel("", font: Theme.Font.ui(Theme.Metric.tabHostSize), color: Theme.Color.mute)
+
+    func configure(tab: TerminalTab, host: HostChip, selected: Bool) {
+        identifier = NSUserInterfaceItemIdentifier(ShellID.tab(tab.id))
+        toolTip = "\(tab.title) on \(host.name)"
+        state = selected ? .on : .off
+
+        layer?.cornerRadius = Theme.Metric.tabRadius
+        layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
+
+        let hostColor = NSColor(hexString: host.colorHex) ?? Theme.Color.mute
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = hostColor.cgColor
+        dotView.layer?.cornerRadius = Theme.Metric.tabDot / 2
+        if dotView.superview == nil { addSubview(dotView) }
+
+        titleField.stringValue = tab.title
+        titleField.textColor = selected ? Theme.Color.text : Theme.Color.mute
+        if titleField.superview == nil { addSubview(titleField) }
+
+        hostField.stringValue = host.name
+        hostField.textColor = hostColor
+        if hostField.superview == nil { addSubview(hostField) }
+
+        let dimmed = tab.status == .paused || tab.status == .offline || tab.status == .ended
+        dotView.alphaValue = dimmed ? 0.45 : 1
+        hostField.alphaValue = dimmed ? 0.45 : 1
+
+        if let word = TabButton.statusWord(tab.status) {
+            statusField.stringValue = word
+            statusField.identifier = NSUserInterfaceItemIdentifier(ShellID.tabStatus(tab.id))
+            if statusField.superview == nil { addSubview(statusField) }
+        } else {
+            statusField.removeFromSuperview()
+        }
+    }
+
+    static func statusWord(_ status: TerminalTab.Status) -> String? {
+        switch status {
+        case .live: nil
+        case .catchingUp: "catching up"
+        case .paused: "paused"
+        case .offline: "offline"
+        case .ended: "ended"
+        }
+    }
+
+    /// The width of a tab: the sum of its paddings and its parts.
+    func measuredWidth() -> CGFloat {
+        let titleWidth = fittedSize(titleField).width
+        let hostWidth = fittedSize(hostField).width
+        var width = Theme.Metric.tabPaddingX + Theme.Metric.tabDot + Theme.Metric.tabInnerGap + titleWidth
+            + Theme.Metric.tabInnerGap + hostWidth
+        if statusField.superview != nil {
+            width += Theme.Metric.tabInnerGap + fittedSize(statusField).width
+        }
+        return width + Theme.Metric.tabPaddingX
+    }
+
+    override func layout() {
+        super.layout()
+        let dotSize = Theme.Metric.tabDot
+        dotView.frame = NSRect(x: Theme.Metric.tabPaddingX, y: (bounds.height - dotSize) / 2, width: dotSize, height: dotSize)
+        var x = Theme.Metric.tabPaddingX + dotSize + Theme.Metric.tabInnerGap
+        place(titleField, at: &x)
+        place(hostField, at: &x)
+        if statusField.superview != nil {
+            place(statusField, at: &x)
+        }
+    }
+
+    private func place(_ field: NSTextField, at x: inout CGFloat) {
+        let size = fittedSize(field)
+        field.frame = NSRect(x: x, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        x += size.width + Theme.Metric.tabInnerGap
+    }
+}
+
+/// The drawer that lies over the middle pane. It shows a title, one line of
+/// text and a close button.
+@MainActor
+final class DrawerPanel: FlippedView {
+    var onClose: (@MainActor () -> Void)?
+
+    private let titleField = shellLabel("", font: Theme.Font.ui(Theme.Metric.drawerTitleSize, .semibold), color: Theme.Color.text)
+    private let emptyField = shellLabel("", font: Theme.Font.ui(13), color: Theme.Color.mute)
+    private let closeButton = IconButton(frame: .zero)
+
+    func configure(kind: DrawerKind) {
+        identifier = NSUserInterfaceItemIdentifier(ShellID.drawer)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        layer?.borderColor = Theme.Color.lineStrong.cgColor
+        layer?.borderWidth = 1
+        layer?.cornerRadius = Theme.Metric.drawerRadius
+        layer?.masksToBounds = true
+
+        titleField.stringValue = kind.title
+        titleField.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerTitle)
+        if titleField.superview == nil { addSubview(titleField) }
+
+        emptyField.stringValue = kind.emptyText
+        emptyField.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerEmptyText)
+        if emptyField.superview == nil { addSubview(emptyField) }
+
+        closeButton.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerClose)
+        closeButton.configure(symbol: "xmark", size: Theme.Metric.toolIcon, color: Theme.Color.mute)
+        closeButton.onClick = { [weak self] in self?.onClose?() }
+        if closeButton.superview == nil { addSubview(closeButton) }
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        let head = Theme.Metric.drawerHeaderHeight
+        let closeSide: CGFloat = 28
+
+        let titleSize = fittedSize(titleField)
+        titleField.frame = NSRect(x: Theme.Metric.drawerTitleLeft, y: (head - titleSize.height) / 2, width: titleSize.width, height: titleSize.height)
+
+        closeButton.frame = NSRect(x: width - 10 - closeSide, y: (head - closeSide) / 2, width: closeSide, height: closeSide)
+
+        let emptySize = fittedSize(emptyField)
+        let bodyHeight = height - head
+        emptyField.frame = NSRect(x: (width - emptySize.width) / 2, y: head + (bodyHeight - emptySize.height) / 2, width: emptySize.width, height: emptySize.height)
+    }
+}
