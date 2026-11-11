@@ -56,6 +56,12 @@ public actor LocalEngine {
         notBuilt("A7")
     }
 
+    /// The build string of the engine: what `pitwalld --build` prints. `nil`
+    /// before the first `start`. The app sends it in `hello`.
+    public var build: String? {
+        notBuilt("A7")
+    }
+
     /// True while the child process runs.
     public var isRunning: Bool {
         notBuilt("A7")

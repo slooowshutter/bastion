@@ -38,11 +38,16 @@ impl CarrierRx for LocalRx {
 }
 
 impl CarrierTx for LocalTx {
+    /// Writes one record. An empty frame and a frame over `MAX_MESSAGE_FRAME`
+    /// are `BadFrame`, and nothing is written for them. After `close`, the
+    /// error is `Closed`.
     async fn send(&mut self, frame: Bytes) -> Result<(), CarrierError> {
         let _ = frame;
         not_built("E9")
     }
 
+    /// Flushes, then shuts down the writing side, so that the peer reads the
+    /// end of the stream after the last record.
     async fn close(&mut self) {
         not_built("E9")
     }
