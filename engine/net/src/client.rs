@@ -70,11 +70,8 @@ impl Client {
 
     /// Connects to `ws://<host>:<port>/v1/socket` and does the handshake.
     pub async fn connect_ws(url: &str, credentials: &Credentials) -> Result<Client, ClientError> {
-        let (socket, _) = tokio_tungstenite::connect_async(url)
-            .await
-            .map_err(|e| CarrierError::Io(std::io::Error::other(e)))?;
-        let (sink, stream) = socket.split();
-        Client::over(WsClientRx { stream }, WsClientTx { sink }, credentials).await
+        let (rx, tx) = dial_ws(url).await?;
+        Client::over(rx, tx, credentials).await
     }
 
     /// Does the handshake on a carrier that is open.
@@ -260,12 +257,24 @@ fn pump<R: CarrierRx, T: CarrierTx>(mut rx: R, mut tx: T) -> (mpsc::Receiver<Res
 
 type ClientSocket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-struct WsClientRx {
+/// The receiving half of a WebSocket to a host.
+pub struct WsClientRx {
     stream: futures_util::stream::SplitStream<ClientSocket>,
 }
 
-struct WsClientTx {
+/// The sending half of a WebSocket to a host.
+pub struct WsClientTx {
     sink: futures_util::stream::SplitSink<ClientSocket, Message>,
+}
+
+/// Opens the WebSocket of a host with no handshake. `Client::connect_ws` and
+/// the conformance tests use it.
+pub async fn dial_ws(url: &str) -> Result<(WsClientRx, WsClientTx), CarrierError> {
+    let (socket, _) = tokio_tungstenite::connect_async(url)
+        .await
+        .map_err(|e| CarrierError::Io(std::io::Error::other(e)))?;
+    let (sink, stream) = socket.split();
+    Ok((WsClientRx { stream }, WsClientTx { sink }))
 }
 
 impl CarrierRx for WsClientRx {
