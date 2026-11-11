@@ -242,7 +242,8 @@ impl CarrierTx for WsTx {
 }
 
 /// The identity check with the `tailscale` program of this host.
-// Not tested on a tailnet yet: that needs the home Mac (IMPLEMENTATION.md, I2).
+// Tested on the own tailnet address of the laptop (`i2_host_role.rs`). A peer
+// on another machine waits for the home Mac (IMPLEMENTATION.md, I2).
 pub struct TailscaleIdentity {
     program: String,
     /// The Tailscale user of this host.
