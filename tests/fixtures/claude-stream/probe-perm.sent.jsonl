@@ -1,2 +1,0 @@
-{"t":0.002,"step":1,"line":"{\"type\":\"control_request\",\"request_id\":\"req-init\",\"request\":{\"subtype\":\"initialize\"}}"}
-{"t":2.576,"step":3,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Use the Write tool to create the file allowed.txt with the text: permission test. Then stop.\"}]}}"}
