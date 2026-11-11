@@ -34,7 +34,16 @@ pub struct LocalTx {
 /// Makes the two halves of a connected socket. Both sides use it.
 pub fn split(stream: UnixStream) -> (LocalRx, LocalTx) {
     let (read, write) = stream.into_split();
-    (LocalRx { stream: read, buf: BytesMut::new() }, LocalTx { stream: write, closed: false })
+    (
+        LocalRx {
+            stream: read,
+            buf: BytesMut::new(),
+        },
+        LocalTx {
+            stream: write,
+            closed: false,
+        },
+    )
 }
 
 impl CarrierRx for LocalRx {
@@ -131,13 +140,17 @@ impl LocalListener {
         if len > MAX_SOCKET_PATH {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("the socket path {} is {len} bytes, over the limit of {MAX_SOCKET_PATH}", path.display()),
+                format!(
+                    "the socket path {} is {len} bytes, over the limit of {MAX_SOCKET_PATH}",
+                    path.display()
+                ),
             ));
         }
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+            && !parent.exists()
+        {
+            DirBuilder::new().recursive(true).mode(0o700).create(parent)?;
         }
         if path.exists() {
             match std::os::unix::net::UnixStream::connect(path) {
@@ -155,7 +168,10 @@ impl LocalListener {
         }
         let listener = UnixListener::bind(path)?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(LocalListener { listener, path: path.to_path_buf() })
+        Ok(LocalListener {
+            listener,
+            path: path.to_path_buf(),
+        })
     }
 
     /// Waits for the next connection.
