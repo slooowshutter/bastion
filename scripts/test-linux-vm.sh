@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs one terminal test with the Linux engine inside a Linux VM on this Mac
-# (card E14). `scripts/build-linux.sh` builds the two programs first.
+# (card E14). It runs `scripts/build-linux.sh` first.
 #
 #   scripts/test-linux-vm.sh                   start the VM when needed, copy, test
 #   scripts/test-linux-vm.sh --stop            stop the VM and do nothing else
@@ -13,19 +13,20 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 vm=pitwall-test
-command -v limactl > /dev/null || { echo "test-linux-vm.sh: limactl is not installed" >&2; exit 1; }
+need_lima() { command -v limactl > /dev/null || { echo "test-linux-vm.sh: limactl is not installed" >&2; exit 1; }; }
 
 state() { limactl list --format '{{.Name}} {{.Status}}' 2> /dev/null | awk -v vm="$vm" '$1 == vm { print $2 }'; }
 
 if [ "${1:-}" = "--stop" ]; then
+    need_lima
     [ "$(state)" = Running ] && limactl stop "$vm"
     exit 0
 fi
 
+# Always build first: programs of an older commit would pass for the new code.
+# Cargo does nothing when they are current.
+"$root/scripts/build-linux.sh"
 out="$root/engine/target/aarch64-unknown-linux-musl/release"
-for program in pitwalld pitwall; do
-    [ -x "$out/$program" ] || { echo "test-linux-vm.sh: $out/$program is missing. Run scripts/build-linux.sh first" >&2; exit 1; }
-done
 
 if [ "${1:-}" = "--docker" ]; then
     image="${2:?test-linux-vm.sh: --docker wants an image}"
@@ -38,6 +39,7 @@ if [ "${1:-}" = "--docker" ]; then
     exit "$(docker inspect -f '{{.State.ExitCode}}' "$container")"
 fi
 
+need_lima
 case "$(state)" in
     Running) ;;
     "")

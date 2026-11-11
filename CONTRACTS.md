@@ -257,7 +257,7 @@ The client sends the commands that wait after a reconnect in the order in which 
 - The stop sequence, with a wait of at most `STOP_STEP_WAIT` after each step. It goes on at once when no process of the terminal is left.
   0. Before any signal: list the processes of the terminal, each as its ID plus its start time. This list is "the recorded processes". The process that the engine started is on it in every case, also when the list cannot be read.
   1. Interrupt: `SIGINT` to the foreground process group of the terminal.
-  2. Terminate: `SIGHUP` and `SIGTERM` to every recorded process that still runs, and to every process that the terminal shows now.
+  2. Terminate: `SIGHUP` and `SIGTERM` to every recorded process that still runs, and to every process that the terminal shows now. Before steps 2 and 3, every process that the terminal shows now joins the recorded processes: one that started after step 0 would else live on after the shell ends.
   3. Kill: `SIGKILL` to the same set.
 - "No process is left" means: no recorded process runs any more, and the terminal shows none.
 - Why `SIGHUP` in step 2: an interactive shell ignores `SIGTERM`, and it passes `SIGHUP` to its jobs.

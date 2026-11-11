@@ -156,7 +156,13 @@ if [ "$local_target" = 0 ] && [ "$dry" = 0 ]; then
     fi
 fi
 
-# 1. Build the engine with the commit in its build string.
+# 1. Build the engine with the commit in its build string. A host takes only
+# a client of its own build, so two different programs must never carry the
+# same string: engine code that is not committed is refused.
+if [ "$dry" = 0 ] && [ -n "$(git -C "$repo" status --porcelain -- engine proto)" ]; then
+    printf 'deploy-host.sh: engine/ or proto/ has changes that are not committed. Commit first: the build string names the commit\n' >&2
+    exit 1
+fi
 build_sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
 ( cd "$repo/engine" && run env "PITWALL_BUILD=$build_sha" cargo build --release -p pitwall-cli )
 
@@ -182,7 +188,8 @@ on_target codesign --force --sign - "$root/bin/pitwall.new"
 on_target mv -f "$root/bin/pitwalld.new" "$root/bin/pitwalld"
 on_target mv -f "$root/bin/pitwall.new" "$root/bin/pitwall"
 
-# 6. Write the LaunchAgent file on the target.
+# 6. Write the LaunchAgent file on the target. A new account has no such folder.
+on_target mkdir -p "$home/Library/LaunchAgents"
 plist_tmp="$(mktemp)"
 trap 'rm -f "$plist_tmp"' EXIT
 render_plist > "$plist_tmp"
@@ -194,9 +201,17 @@ fi
 
 # 7. Stop the old job. It fails when the job is not loaded: that is fine.
 on_target launchctl bootout "gui/$uid/$label" || true
+# `bootout` returns while the engine still stops its terminals, and a
+# `bootstrap` of a label that is still there fails with "Input/output error".
+# Wait until launchd forgot the job: at most 40 seconds, more than the
+# ExitTimeOut of the LaunchAgent file.
+# shellcheck disable=SC2016
+on_target /bin/sh -c 'i=0; while launchctl print "$1" > /dev/null 2>&1; do i=$((i+1)); [ "$i" -gt 400 ] && { echo "deploy-host.sh: the old job did not stop in 40 seconds" >&2; exit 1; }; sleep 0.1; done' sh "gui/$uid/$label"
 
 # 8. Start the job again.
 on_target launchctl bootstrap "gui/$uid" "$plist"
 
-# 9. Check the engine.
-on_target "$root/bin/pitwall" --root "$root" doctor
+# 9. Check the engine. It needs a moment to open its socket (the role `host`
+# asks Tailscale first): quiet tries for at most 15 seconds, then the real one.
+# shellcheck disable=SC2016
+on_target /bin/sh -c 'i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; exec "$1" --root "$2" doctor' sh "$root/bin/pitwall" "$root"

@@ -267,7 +267,7 @@ impl PtyControl {
         }
         // Step 0: recorded before any signal, while the terminal still shows
         // the whole session.
-        let recorded = self.terminal_processes().await;
+        let mut recorded = self.terminal_processes().await;
 
         // Step 1: interrupt the foreground process group.
         self.interrupt().await;
@@ -276,7 +276,11 @@ impl PtyControl {
             return self.finish().await;
         }
 
-        // Step 2: terminate.
+        // Step 2: terminate. A process that started after step 0 (a shell
+        // that was still starting, or one that answers the interrupt with a
+        // new process) is recorded now, while the terminal still shows it:
+        // after the shell ends it would be seen no more and live on.
+        self.record_more(&mut recorded).await;
         self.signal(&recorded, &[Signal::HUP, Signal::TERM]).await;
         self.poll_until(step_wait, &recorded).await;
         if self.none_left(&recorded).await {
@@ -284,6 +288,7 @@ impl PtyControl {
         }
 
         // Step 3: kill.
+        self.record_more(&mut recorded).await;
         self.signal(&recorded, &[Signal::KILL]).await;
         self.poll_until(step_wait, &recorded).await;
 
@@ -372,6 +377,19 @@ impl PtyControl {
             }
         }
         recorded
+    }
+
+    /// Adds the processes that the terminal shows now and that are not
+    /// recorded yet.
+    async fn record_more(&self, recorded: &mut Vec<ProcessIdentity>) {
+        for pid in self.terminal_pids().await {
+            if recorded.iter().any(|item| item.pid == pid) {
+                continue;
+            }
+            if let Ok(start_time) = procinfo::start_time(pid) {
+                recorded.push(ProcessIdentity { pid, start_time });
+            }
+        }
     }
 
     /// `SIGINT` to the foreground process group of the terminal.
@@ -508,6 +526,65 @@ fn signal_name(signal: i32) -> String {
 mod tests {
     use super::{ExitStatus, exit_status, signal_name};
     use std::process::Command;
+
+    /// Found by the checker of wave 3: a process that starts after step 0 of
+    /// the stop sequence and ignores HUP and TERM was not recorded. When the
+    /// shell ended, the terminal showed it no more, and it lived on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e03_stop_ends_a_stubborn_process_that_started_after_the_first_step() {
+        use super::{Pty, SpawnSpec};
+        use crate::procinfo;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (late, pid_file) = (dir.path().join("late.sh"), dir.path().join("pid"));
+        std::fs::write(
+            &late,
+            format!("trap '' INT HUP TERM; echo $$ > '{}'; exec sleep 300\n", pid_file.display()),
+        )
+        .expect("write");
+        // The shell answers the interrupt of step 1 with a new process.
+        let script = format!("trap 'sh {} &' INT; echo ready; while :; do sleep 0.1; done", late.display());
+        let spec = SpawnSpec {
+            argv: vec!["/bin/sh".into(), "-c".into(), script],
+            cwd: std::env::temp_dir(),
+            env: vec![("PATH".into(), "/usr/bin:/bin:/usr/sbin:/sbin".into())],
+            cols: 80,
+            rows: 24,
+        };
+        let (mut reader, _writer, mut control) = Pty::spawn(&spec).expect("spawn").split();
+        let mut seen = Vec::new();
+        let mut buf = [0u8; 256];
+        while !String::from_utf8_lossy(&seen).contains("ready") {
+            let n = tokio::time::timeout(Duration::from_secs(30), reader.read(&mut buf))
+                .await
+                .expect("ready in time")
+                .expect("read");
+            assert!(n > 0, "the output ended before ready");
+            seen.extend_from_slice(&buf[..n]);
+        }
+        tokio::time::timeout(Duration::from_secs(30), control.stop(Duration::from_millis(500)))
+            .await
+            .expect("stop")
+            .expect("status");
+        let pid: u32 = std::fs::read_to_string(&pid_file)
+            .expect("the late process started")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let mut gone = false;
+        for _ in 0..100 {
+            if procinfo::start_time(pid).is_err() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        if !gone {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+        }
+        assert!(gone, "the process {pid} that started after step 0 lived on after the stop");
+    }
 
     #[test]
     fn e03_signal_name_names_a_known_signal() {
