@@ -35,12 +35,12 @@ make_folder() {
     git -C "$tree" remote remove origin
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
     # Build caches inside the folder of the card, cloned in an instant on APFS.
-    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build; do
+    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build tests/chatlist/.build; do
         [ -d "$root/$cache" ] && cp -cR "$root/$cache" "$tree/$cache" 2>/dev/null || true
     done
     # The module caches of Swift hold paths of the repository of the lead,
     # which the sandbox cannot read. Swift makes them again.
-    find "$tree/apple" -type d -name 'ModuleCache*' -prune -exec rm -rf {} + 2>/dev/null || true
+    find "$tree/apple" "$tree/tests/chatlist" -type d -name 'ModuleCache*' -prune -exec rm -rf {} + 2>/dev/null || true
     mkdir -p "$tree/.cargo-home"
     [ -d "$HOME/.cargo/registry" ] && cp -cR "$HOME/.cargo/registry" "$tree/.cargo-home/registry"
     return 0
