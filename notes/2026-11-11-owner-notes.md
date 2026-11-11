@@ -325,3 +325,11 @@ Answer given: both. The app is native Swift (AppKit for the window and the heavy
 (Notes 21 and 22 come from the planning conversation, while the build conversation ran in the same workspace.)
 
 Answer given: an estimate, not a measurement. Part 1: 2 to 4 days. Parts 1 to 3 (a real task in the chat screen): 2 to 3 weeks. Parts 1, 2, 3 and 6 plus one week of use (Conductor no longer needed): 3 to 5 weeks. All 8 parts: 6 weeks to 3 months, and the own VM provider also waits for vendor agreements. The estimate can be wrong by a factor of 2. The report at the end of part 1 gives the first real number.
+
+## Note 23: it will take less than a week
+
+> No, no wait, come on, you know there's multiple subagents that work on it at the same time. You would take less than a week, but just how long before a week? Like everything will be done like this week. It's just code to write, you know, like it's chill.
+
+(From the planning conversation.)
+
+Answer given, with one measurement: the build conversation made 3 of the 10 outputs of Step 0 in about 20 minutes (41 files, about 4,000 lines, commit `95055b2` at 17:46). That is faster than the estimate of note 22 assumed. Revised best case, if this pace holds and no part needs a new design: the code of part 1 in about one day, parts 1 to 3 in 3 to 5 days, parts 1, 2, 3 and 6 in about one week, and all 8 parts in 7 to 10 days only if parts 4 to 8 run at the same time in separate workspaces after part 3. The first 20 minutes are the easy part: new files, with no integration. The next measurement is the end of wave 1.
