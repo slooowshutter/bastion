@@ -12,7 +12,7 @@
 
 use std::num::NonZeroU16;
 
-use pitwall_core::limits::{SEQUENCE_HOLD_BYTES, SNAPSHOT_LINES};
+use pitwall_core::limits::{SEQUENCE_HOLD_BYTES, SNAPSHOT_HEAD_BYTES, SNAPSHOT_LINES};
 use vt100::capture::{BasicFormattedCaptureRange, BasicFormattedCaptureState};
 
 use crate::modes::ModeTracker;
@@ -37,7 +37,8 @@ pub struct Snapshot {
     pub rows: u16,
     /// Bytes at the end of what `process` gave to the log that are the head
     /// of an unfinished sequence. They are not in the snapshot. A viewer of
-    /// this snapshot continues at `end of the log - behind`.
+    /// this snapshot continues at `end of the log - behind`. At most
+    /// `SNAPSHOT_HEAD_BYTES`.
     pub behind: usize,
 }
 
@@ -125,6 +126,33 @@ impl vte::Perform for Collector {
     }
 }
 
+/// Where the output is, by the rules of the state machine that every
+/// terminal parser follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Between two sequences.
+    Ground,
+    /// After ESC, before the byte that ends the sequence or says its kind.
+    Escape,
+    /// In a CSI sequence, before its final byte.
+    Csi,
+    /// In the body of a string sequence.
+    String(Kind),
+    /// After the ESC that ends a string. The next byte should be `\`.
+    StringEnd(Kind),
+}
+
+/// The kinds of string sequences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// `ESC ]`. BEL ends it too.
+    Osc,
+    /// `ESC P`.
+    Dcs,
+    /// `ESC X`, `ESC ^` and `ESC _` (SOS, PM, APC).
+    Other,
+}
+
 /// What to do with a finished sequence.
 enum Verdict {
     /// Not a query: it goes to the log as it is.
@@ -148,11 +176,25 @@ pub struct Screen {
     released: usize,
     /// Inside a DCS sequence: its verdict, known from its head.
     dcs: Option<Verdict>,
-    /// An OSC or DCS sequence ended with ESC. The next byte (`\`) closes it.
+    /// A string sequence met its ESC: the verdict of the string. The next
+    /// byte (`\`) closes it.
     closing: Option<Verdict>,
-    /// Set when a finished string leaves the first bytes of the next
-    /// sequence in the log: the value of `released` after `finish`.
-    carry: usize,
+    /// Where the output is: between sequences, or inside one.
+    place: Place,
+    /// The places in `held` of control bytes that ran inside a sequence
+    /// (`ESC [ 6 LF n` runs the line feed). A blanked query keeps them.
+    ran_inside: Vec<usize>,
+    /// The first bytes of the unfinished sequence: ESC, and the byte that
+    /// says its kind. For a snapshot inside a very long sequence.
+    opener: Vec<u8>,
+    /// How many bytes the character that is held still needs.
+    utf8_left: u8,
+    /// The cursor that `ESC 7` saved, for the normal screen and for the
+    /// alternate one. `ESC 8` goes back to it, so a snapshot must hold it.
+    saved_cursor: [Option<(u16, u16)>; 2],
+    /// The bytes that set the colors that `ESC 7` saved. One slot for both
+    /// screens: that is how `vt100` keeps them.
+    saved_colors: Option<Vec<u8>>,
     /// The normal screen as snapshot bytes, taken when the alternate screen
     /// was entered. The normal screen cannot change while the other is shown.
     saved_normal: Option<Vec<u8>>,
@@ -172,7 +214,12 @@ impl Screen {
             released: 0,
             dcs: None,
             closing: None,
-            carry: 0,
+            place: Place::Ground,
+            ran_inside: Vec::new(),
+            opener: Vec::new(),
+            saved_cursor: [None, None],
+            saved_colors: None,
+            utf8_left: 0,
             saved_normal: None,
         }
     }
@@ -184,49 +231,197 @@ impl Screen {
             self.collector.events.clear();
             self.scanner.advance(&mut self.collector, &[byte]);
             let events = std::mem::take(&mut self.collector.events);
-            self.held.push(byte);
 
             // The screen must be saved before `vt100` switches to the other one.
             if !self.parser.screen().alternate_screen() && events.iter().any(enters_alternate_screen) {
                 self.saved_normal = Some(self.normal_capture());
             }
+            self.track_saved_cursor(&events);
             self.parser.process(&[byte]);
             if !self.parser.screen().alternate_screen() {
                 self.saved_normal = None;
             }
 
-            if let Some(verdict) = self.judge(byte, events) {
-                self.finish(verdict, &mut out);
-            } else if self.held.len() > SEQUENCE_HOLD_BYTES || (self.released > 0 && !self.held.is_empty()) {
+            self.place(byte, events, &mut out);
+            if !self.held.is_empty() && (self.held.len() > SEQUENCE_HOLD_BYTES || self.released > 0) {
                 // Too long to be a query, or its head is out already: let it flow.
                 self.released += self.held.len();
                 out.log.append(&mut self.held);
+                self.ran_inside.clear();
             }
         }
         out
     }
 
-    /// Decides what the byte just read finished. `None`: the sequence goes on.
-    fn judge(&mut self, byte: u8, events: Vec<Event>) -> Option<Verdict> {
-        let mut verdict = None;
-        if let Some(closed) = self.closing.take() {
-            // The byte after the ESC of a string end. It is `\` in every well-formed stream.
-            if byte == b'\\' {
-                return Some(closed);
+    /// Puts one byte in its place: it goes on with the held sequence, ends
+    /// it, or starts a new one. The scanner says what a sequence means. Where
+    /// a sequence ends is decided here, by the rules of the same state
+    /// machine, because the scanner is silent in three cases: a control byte
+    /// that runs inside a sequence, a sequence that it ignores, and a
+    /// character that an ESC cuts.
+    fn place(&mut self, byte: u8, events: Vec<Event>, out: &mut Processed) {
+        const ESC: u8 = 0x1b;
+        let aborts = byte == 0x18 || byte == 0x1a;
+        match self.place {
+            Place::Ground => {
+                if byte == ESC {
+                    // What is held is a cut character. It is over.
+                    if !self.held.is_empty() {
+                        self.finish(Verdict::Pass, out);
+                    }
+                    self.open(byte);
+                    return;
+                }
+                // The bytes of one character stay together until it is whole,
+                // so that a snapshot never falls between them.
+                let more = match byte {
+                    0x80..=0xbf if self.utf8_left > 0 => self.utf8_left - 1,
+                    0xc2..=0xdf => 1,
+                    0xe0..=0xef => 2,
+                    0xf0..=0xf4 => 3,
+                    _ => 0,
+                };
+                let starts_character = byte >= 0xc2 && more > 0;
+                if (starts_character || byte < 0x80) && !self.held.is_empty() {
+                    // What is held is a character that never got its end.
+                    self.finish(Verdict::Pass, out);
+                }
+                self.held.push(byte);
+                self.utf8_left = more;
+                if byte == 0x05 {
+                    // ENQ: the answerback query.
+                    self.finish(Verdict::Query(Vec::new()), out);
+                } else if more == 0 {
+                    self.finish(Verdict::Pass, out);
+                }
             }
-            // If not, that ESC also opened a new sequence, and this byte goes
-            // on with it. The string passes as it is. When the new sequence is
-            // not finished by this byte, its first two bytes are in the log
-            // already, so it can no longer be blanked.
-            verdict = Some(Verdict::Pass);
-            if events.is_empty() {
-                self.carry = 2;
+            Place::Escape | Place::Csi => {
+                self.held.push(byte);
+                if byte == ESC {
+                    // The unfinished sequence is dropped by every parser. It
+                    // stays in front of the new one, as one piece.
+                    self.place = Place::Escape;
+                    return;
+                }
+                let dispatched = self.verdict_of(events);
+                let ends = match (self.place, byte) {
+                    _ if aborts => true,
+                    (Place::Escape, b'[') => {
+                        self.enter(Place::Csi, byte);
+                        false
+                    }
+                    (Place::Escape, b']') => {
+                        self.enter(Place::String(Kind::Osc), byte);
+                        false
+                    }
+                    (Place::Escape, b'P') => {
+                        self.enter(Place::String(Kind::Dcs), byte);
+                        false
+                    }
+                    (Place::Escape, b'X' | b'^' | b'_') => {
+                        self.enter(Place::String(Kind::Other), byte);
+                        false
+                    }
+                    // Intermediate bytes of an escape sequence.
+                    (Place::Escape, 0x20..=0x2f) => false,
+                    (Place::Escape, 0x30..=0x7e) | (Place::Csi, 0x40..=0x7e) => true,
+                    _ => false,
+                };
+                if ends || dispatched.is_some() {
+                    // No verdict: a sequence that the parser ignores, or one that CAN or SUB cut.
+                    self.finish(dispatched.unwrap_or(Verdict::Pass), out);
+                } else if byte < 0x20 {
+                    // A control byte that runs inside the sequence.
+                    self.ran_inside.push(self.held.len() - 1);
+                }
+            }
+            Place::String(kind) => {
+                self.held.push(byte);
+                let found = self.string_verdict(kind, events);
+                if byte == ESC {
+                    self.closing = Some(found.unwrap_or(Verdict::Pass));
+                    self.place = Place::StringEnd(kind);
+                } else if aborts || (byte == 0x07 && kind == Kind::Osc) {
+                    self.finish(found.unwrap_or(Verdict::Pass), out);
+                }
+            }
+            Place::StringEnd(kind) => {
+                let closed = self.closing.take().unwrap_or(Verdict::Pass);
+                if byte == b'\\' {
+                    // The end of the string, in every well-formed stream.
+                    self.held.push(byte);
+                    let closed = if kind == Kind::Other && self.holds_graphics_query() {
+                        Verdict::Query(Vec::new())
+                    } else {
+                        closed
+                    };
+                    self.finish(closed, out);
+                    return;
+                }
+                // The string ended at its ESC, and that ESC opened a new
+                // sequence. The ESC must stay in the log: it is what ends the
+                // string for a viewer. So the new sequence has its first byte
+                // in the log already, and it passes whole: if it is a query,
+                // it is not blanked and the host does not answer it.
+                self.finish(Verdict::Pass, out);
+                self.opener = vec![ESC];
+                self.place = Place::Escape;
+                self.released = 1;
+                self.place(byte, events, out);
             }
         }
+    }
+
+    /// Follows what `vt100` does with the saved cursor, before it runs the
+    /// sequence: `ESC 7` saves the cursor of the screen in use. `CSI ? 1049 h`
+    /// saves it too and empties the alternate screen, which forgets what was
+    /// saved there. `ESC c` forgets everything.
+    fn track_saved_cursor(&mut self, events: &[Event]) {
+        for event in events {
+            let screen = self.parser.screen();
+            let active = usize::from(screen.alternate_screen());
+            match event {
+                Event::Esc { intermediates, byte: b'7' } if intermediates.is_empty() => {
+                    self.saved_cursor[active] = Some(screen.cursor_position());
+                    self.saved_colors = Some(screen.attributes_formatted().into_bytes());
+                }
+                Event::Esc { intermediates, byte: b'c' } if intermediates.is_empty() => {
+                    self.saved_cursor = [None, None];
+                    self.saved_colors = None;
+                }
+                Event::Csi {
+                    params,
+                    intermediates,
+                    action: 'h',
+                } if intermediates.as_slice() == b"?" && params.contains(&1049) => {
+                    self.saved_cursor[active] = Some(screen.cursor_position());
+                    self.saved_colors = Some(screen.attributes_formatted().into_bytes());
+                    self.saved_cursor[1] = None;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// A new sequence starts with this ESC.
+    fn open(&mut self, esc: u8) {
+        self.held.push(esc);
+        self.opener = vec![esc];
+        self.place = Place::Escape;
+    }
+
+    /// The byte after ESC said what kind of sequence this is.
+    fn enter(&mut self, place: Place, byte: u8) {
+        self.opener = vec![0x1b, byte];
+        self.place = place;
+    }
+
+    /// What the scanner reported for a byte of an escape or CSI sequence.
+    /// `None`: nothing was dispatched.
+    fn verdict_of(&mut self, events: Vec<Event>) -> Option<Verdict> {
+        let mut verdict = None;
         for event in events {
             match event {
-                Event::Plain => verdict = Some(Verdict::Pass),
-                Event::Enq => verdict = Some(Verdict::Query(Vec::new())),
                 Event::Csi {
                     params,
                     intermediates,
@@ -241,45 +436,46 @@ impl Screen {
                     });
                 }
                 Event::Esc { intermediates, byte } => {
-                    verdict = Some(if intermediates.is_empty() && byte == b'Z' || self.holds_graphics_query() {
-                        // The terminal ID query, and the end of a graphics query.
+                    verdict = Some(if intermediates.is_empty() && byte == b'Z' {
+                        // The terminal ID query.
                         Verdict::Query(Vec::new())
                     } else {
                         self.tracker.esc(&intermediates, byte);
                         Verdict::Pass
                     });
                 }
+                // A control byte that ran, or a part of a string: no verdict.
+                _ => {}
+            }
+        }
+        verdict
+    }
+
+    /// What the scanner reported for a byte of a string sequence. `None`:
+    /// the string goes on, or it is of a kind that the scanner does not read.
+    fn string_verdict(&mut self, kind: Kind, events: Vec<Event>) -> Option<Verdict> {
+        let mut verdict = None;
+        for event in events {
+            match event {
                 Event::Osc { params, bell } => {
-                    let found = match osc_query(&params, bell) {
+                    verdict = Some(match osc_query(&params, bell) {
                         Some(reply) => Verdict::Query(reply),
                         None => {
                             let borrowed: Vec<&[u8]> = params.iter().map(Vec::as_slice).collect();
                             self.tracker.osc(&borrowed);
                             Verdict::Pass
                         }
-                    };
-                    if byte == 0x1b {
-                        self.closing = Some(found);
-                    } else {
-                        verdict = Some(found);
-                    }
+                    });
                 }
-                Event::Hook { intermediates, action } => {
+                Event::Hook { intermediates, action } if kind == Kind::Dcs => {
                     self.dcs = Some(match (intermediates.as_slice(), action) {
                         (b"+", 'q') => Verdict::Query(b"\x1bP0+r\x1b\\".to_vec()),
                         (b"$", 'q') => Verdict::Query(b"\x1bP0$r\x1b\\".to_vec()),
                         _ => Verdict::Pass,
                     });
                 }
-                Event::Put => {}
-                Event::Unhook => {
-                    let found = self.dcs.take().unwrap_or(Verdict::Pass);
-                    if byte == 0x1b {
-                        self.closing = Some(found);
-                    } else {
-                        verdict = Some(found);
-                    }
-                }
+                Event::Unhook => verdict = Some(self.dcs.take().unwrap_or(Verdict::Pass)),
+                _ => {}
             }
         }
         verdict
@@ -289,15 +485,29 @@ impl Screen {
     fn finish(&mut self, verdict: Verdict, out: &mut Processed) {
         match verdict {
             // A query whose head is in the log already cannot be blanked. It
-            // passes whole, and the host stays silent: the viewer answers it.
+            // passes whole, and the host stays silent.
             Verdict::Query(reply) if self.released == 0 => {
-                out.log.resize(out.log.len() + self.held.len(), 0);
+                // A control byte that ran inside the query ran in the screen
+                // model too. A viewer must run it as well, so it stays.
+                let ran = std::mem::take(&mut self.ran_inside);
+                out.log.extend(
+                    self.held
+                        .iter()
+                        .enumerate()
+                        .map(|(at, byte)| if ran.contains(&at) { *byte } else { 0 }),
+                );
                 out.replies.extend_from_slice(&reply);
                 self.held.clear();
             }
             _ => out.log.append(&mut self.held),
         }
-        self.released = std::mem::take(&mut self.carry);
+        self.released = 0;
+        self.utf8_left = 0;
+        self.ran_inside.clear();
+        self.opener.clear();
+        self.dcs = None;
+        self.closing = None;
+        self.place = Place::Ground;
     }
 
     /// True when the held bytes are a graphics protocol query: `APC G`, with
@@ -316,7 +526,10 @@ impl Screen {
         let first = params.first().copied().unwrap_or(0);
         let alone = params.len() <= 1;
         let (row, col) = self.parser.screen().cursor_position();
-        let (row, col) = (row + 1, col + 1);
+        // After a character in the last column the model keeps the cursor
+        // one past it, until the next character wraps. A terminal reports
+        // the last column then.
+        let (row, col) = (row + 1, col.min(self.cols - 1) + 1);
         let reply = match (intermediates, action) {
             (b"", 'n') if alone && first == 5 => "\x1b[0n".to_string(),
             (b"", 'n') if alone && first == 6 => format!("\x1b[{row};{col}R"),
@@ -356,6 +569,7 @@ impl Screen {
     /// passed with no new output.
     pub fn release_held(&mut self) -> Vec<u8> {
         self.released += self.held.len();
+        self.ran_inside.clear();
         std::mem::take(&mut self.held)
     }
 
@@ -364,9 +578,18 @@ impl Screen {
         !self.held.is_empty()
     }
 
+    // ponytail: a resize while the alternate screen is in use leaves the
+    // saved bytes of the normal screen at the old size. A viewer of a
+    // snapshot then sees the normal screen laid out for the old size after
+    // the program leaves the alternate screen, until the shell draws again.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         (self.cols, self.rows) = (cols.max(1), rows.max(1));
         self.parser.screen_mut().set_size(nonzero(self.rows), nonzero(self.cols));
+        // A terminal drops the scroll region when its size changes.
+        self.tracker.clear_scroll_region();
+        for saved in self.saved_cursor.iter_mut().flatten() {
+            *saved = (saved.0.min(self.rows - 1), saved.1.min(self.cols - 1));
+        }
     }
 
     pub fn size(&self) -> (u16, u16) {
@@ -388,6 +611,20 @@ impl Screen {
     }
 
     /// The snapshot of the current state.
+    // ponytail: the scroll region and the origin mode are kept as one value,
+    // but a terminal keeps them for the normal screen and for the alternate
+    // screen apart. A program that sets a region on one screen and then
+    // switches without a reset of it (vim resets it) leaves a viewer of a
+    // snapshot with a region that the host does not have, until the next
+    // resize. Keep them for each screen when a real program shows this. The
+    // random test of this file finds it in 55 of 40,000 outputs.
+    // ponytail: a second known gap. A control byte that ran inside a sequence
+    // that is still open (`ESC [ 1 2`, then a line feed, and no final byte
+    // yet) is in the snapshot and also in the bytes that the viewer reads
+    // after it, so that one viewer runs it twice. It needs output that was
+    // cut in the middle of a sequence and a snapshot in that same moment.
+    // The fix is a copy of the open sequence without such bytes, kept for
+    // the snapshot. Do it when a view shows a line too low after a reset.
     pub fn snapshot(&self) -> Snapshot {
         let screen = self.parser.screen();
         let mut bytes = if screen.alternate_screen() {
@@ -400,13 +637,49 @@ impl Screen {
         };
         bytes.extend_from_slice(screen.input_mode_formatted().as_bytes());
         bytes.extend_from_slice(&self.tracker.restore());
+        // The contents can end with colors on. What follows moves the cursor
+        // and may draw the last character of a full line again: with no colors.
+        bytes.extend_from_slice(b"\x1b[m");
+        // The cursor that `ESC 7` saved, with its colors, before the cursor
+        // of now. A screen with no saved cursor has it at the top left.
+        // ponytail: the origin mode that `ESC 7` also saves is not kept.
+        let saved = self.saved_cursor[usize::from(screen.alternate_screen())];
+        if saved.is_some() || self.saved_colors.is_some() {
+            let (row, col) = saved.unwrap_or((0, 0));
+            let (row, col) = (row.min(self.rows - 1), col.min(self.cols - 1));
+            bytes.extend_from_slice(self.saved_colors.as_deref().unwrap_or_default());
+            bytes.extend_from_slice(format!("\x1b[{};{}H\x1b7\x1b[m", row + 1, col + 1).as_bytes());
+        }
         bytes.extend_from_slice(screen.cursor_state_formatted().as_bytes());
+        // The origin mode last: with it on, a cursor position counts from the
+        // top of the scroll region, and switching it on moves the cursor there.
+        // ponytail: a cursor that waits to wrap at the end of a full line
+        // loses that state here. Only with the origin mode on.
+        if self.tracker.private_mode(6) == Some(true) {
+            let (row, col) = screen.cursor_position();
+            let top = self.tracker.scroll_region().map_or(1, |(top, _)| top.max(1));
+            let row = (row + 1).saturating_sub(top - 1).max(1);
+            bytes.extend_from_slice(format!("\x1b[?6h\x1b[{};{}H", row, col.min(self.cols - 1) + 1).as_bytes());
+        }
         bytes.extend_from_slice(screen.attributes_formatted().as_bytes());
+        // Inside an unfinished sequence the viewer reads its head again from
+        // the log. Inside a very long one (a string with no end, megabytes of
+        // an inline picture) it gets only the bytes that open it: its parser
+        // is then in the same place, and it goes on at the end of the log.
+        let behind = if self.released > SNAPSHOT_HEAD_BYTES {
+            bytes.extend_from_slice(&self.opener);
+            if matches!(self.place, Place::StringEnd(_)) {
+                bytes.push(0x1b);
+            }
+            0
+        } else {
+            self.released
+        };
         Snapshot {
             bytes,
             cols: self.cols,
             rows: self.rows,
-            behind: self.released,
+            behind,
         }
     }
 

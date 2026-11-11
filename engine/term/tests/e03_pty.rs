@@ -281,3 +281,24 @@ async fn e03_stop_after_the_end_returns_the_status() {
     );
     assert_eq!(control.stop(Duration::from_millis(100)).await.expect("stop"), ExitStatus::Code(5));
 }
+
+/// The stop sequence must end the process and return also when the list of
+/// the terminal cannot be read: the process that `spawn` started is always
+/// one of the recorded processes (CONTRACTS.md section 7.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn e03_stop_returns_when_the_process_list_cannot_be_read() {
+    let (mut reader, _writer, mut control) = Pty::spawn(&sh("trap '' INT TERM HUP; echo ready; while :; do sleep 0.1; done"))
+        .expect("spawn")
+        .split();
+    let mut seen = Vec::new();
+    read_until(&mut reader, &mut seen, "ready").await;
+    let pid = control.identity().pid;
+    control.use_ps_program("/nonexistent/ps");
+    let step = Duration::from_millis(300);
+    let status = tokio::time::timeout(step * 3 + Duration::from_secs(8), control.stop(step))
+        .await
+        .expect("stop returns with no list of the terminal")
+        .expect("status");
+    assert_eq!(status, ExitStatus::Signal("SIGKILL".into()));
+    assert!(gone(pid).await, "the process is still there");
+}

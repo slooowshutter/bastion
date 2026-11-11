@@ -41,9 +41,11 @@ tokio-tungstenite = "0.30"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.29", features = ["v4"] }
-vt100 = "0.18.1"
-# No default features: without `std` the parser keeps at most 1,024 bytes of an
-# OSC sequence, so a program cannot make it grow without end.
+# No default features, for both: without `std` the parser `vte` keeps at most
+# 1,024 bytes of an OSC sequence, so a program cannot make it grow without end.
+# `vt100` turns `vte/std` on with its own default features, and Cargo joins the
+# features of a crate. `scripts/gate.sh` checks that `vte/std` stays off.
+vt100 = { version = "0.18.1", default-features = false }
 vte = { version = "0.15", default-features = false }
 
 [workspace.lints.rust]

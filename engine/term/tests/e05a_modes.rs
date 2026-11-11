@@ -39,9 +39,11 @@ fn e05a_restore_writes_modes_in_rising_order_and_leaves_some_out() {
     tracker.csi(&[2026, 1000, 1002, 1003, 1005, 1006, 9, 6, 47], b"?", 'h');
     tracker.csi(&[12], b"?", 'h');
     // 1, 9, 25, 47, 1000, 1002, 1003, 1005, 1006, 1049 and 2004 belong to
-    // vt100. 2026 holds only while a program draws. Mode 6 (origin mode) is
-    // written here, because vt100 keeps it and does not write it.
-    assert_eq!(tracker.restore(), b"\x1b[?6h\x1b[?7l\x1b[?12h\x1b[?1004h");
+    // vt100. 2026 holds only while a program draws. Mode 6 (origin mode)
+    // changes what a cursor position means, so the screen model writes it
+    // itself, after the cursor (`Screen::snapshot`).
+    assert_eq!(tracker.restore(), b"\x1b[?7l\x1b[?12h\x1b[?1004h");
+    assert_eq!(tracker.private_mode(6), Some(true));
 }
 
 #[test]

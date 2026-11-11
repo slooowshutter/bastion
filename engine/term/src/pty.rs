@@ -76,7 +76,18 @@ pub struct PtyControl {
     identity: ProcessIdentity,
     /// The first status is kept, so that `wait` and `stop` agree.
     status: Option<ExitStatus>,
+    /// The program that lists the processes of a terminal.
+    ps: &'static str,
 }
+
+/// `ps` by its full path, so that the stop sequence does not depend on the
+/// `PATH` of the engine.
+const PS: &str = "/bin/ps";
+
+/// How long `stop` waits for the status of the first process after the last
+/// step. A process that got `SIGKILL` ends at once: this is for the case
+/// that no signal could be sent at all.
+const STATUS_WAIT: Duration = Duration::from_secs(2);
 
 impl Pty {
     /// Starts the process.
@@ -139,6 +150,7 @@ impl Pty {
             tty_fd,
             identity,
             status: None,
+            ps: PS,
         };
         (PtyReader { reader }, PtyWriter { writer }, control)
     }
@@ -259,16 +271,30 @@ impl PtyControl {
     }
 
     /// Waits for the status, reaping the child so that it is not a zombie.
+    /// `stop` must return in every case (CONTRACTS.md section 7.2), so the
+    /// wait has a limit: after it the status is `Unknown`.
     async fn finish(&mut self) -> io::Result<ExitStatus> {
         if let Some(status) = &self.status {
             return Ok(status.clone());
         }
-        self.wait().await
+        match tokio::time::timeout(STATUS_WAIT, self.wait()).await {
+            Ok(status) => status,
+            Err(_) => {
+                tracing::error!(pid = self.identity.pid, "the terminal process did not end after the stop sequence");
+                Ok(ExitStatus::Unknown)
+            }
+        }
+    }
+
+    /// For a test: the stop sequence with a `ps` that cannot run.
+    #[doc(hidden)]
+    pub fn use_ps_program(&mut self, program: &'static str) {
+        self.ps = program;
     }
 
     /// The process IDs that the terminal shows now.
     async fn terminal_pids(&self) -> Vec<u32> {
-        let output = tokio::process::Command::new("ps")
+        let output = tokio::process::Command::new(self.ps)
             .args(["-o", "pid=", "-t", &self.tty])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -291,8 +317,17 @@ impl PtyControl {
 
     /// Step 0: the processes of the terminal, each with its start time.
     async fn terminal_processes(&self) -> Vec<ProcessIdentity> {
+        // The process that `spawn` started is recorded in every case, also
+        // when the list of the terminal cannot be read. Its start time is 0
+        // when it ended before it could be read: then it is not recorded.
         let mut recorded = Vec::new();
+        if self.identity.start_time != 0 {
+            recorded.push(self.identity);
+        }
         for pid in self.terminal_pids().await {
+            if pid == self.identity.pid {
+                continue;
+            }
             if let Ok(start_time) = procinfo::start_time(pid) {
                 recorded.push(ProcessIdentity { pid, start_time });
             }

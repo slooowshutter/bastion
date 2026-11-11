@@ -73,6 +73,14 @@ pub enum LogError {
     Corrupt(String),
 }
 
+/// The epoch after `epoch`. A `meta` file with the largest number is damage:
+/// no terminal starts four thousand million processes.
+fn next_epoch(epoch: u32) -> Result<u32, LogError> {
+    epoch
+        .checked_add(1)
+        .ok_or_else(|| LogError::Corrupt("the epoch number is at its limit".to_string()))
+}
+
 /// The result of `ByteLog::open`.
 pub struct Opened {
     pub log: ByteLog,
@@ -260,7 +268,7 @@ impl ByteLog {
         } else if clean {
             epoch_n.max(1)
         } else {
-            epoch_n + 1
+            next_epoch(epoch_n)?
         };
 
         if !existed {
@@ -329,7 +337,7 @@ impl ByteLog {
     /// and returns it. For a new process on an old terminal. It flushes
     /// `meta` to disk before it returns.
     pub fn begin_epoch(&mut self) -> Result<u32, LogError> {
-        let epoch = lock(&self.shared)?.epoch + 1;
+        let epoch = next_epoch(lock(&self.shared)?.epoch)?;
         write_meta_line(&mut self.meta, &format!("epoch {epoch} {} new", self.end))?;
         self.meta.sync_all()?;
         lock(&self.shared)?.epoch = epoch;

@@ -12,9 +12,11 @@ use std::collections::BTreeMap;
 
 use pitwall_core::limits;
 
-/// Private modes that `restore` does not write: `vt100` keeps them itself, and
-/// 2026 holds only while a program draws.
-const RESTORE_SKIP: [u16; 12] = [1, 9, 25, 47, 1000, 1002, 1003, 1005, 1006, 1049, 2004, 2026];
+/// Private modes that `restore` does not write: `vt100` keeps them itself,
+/// 2026 holds only while a program draws, and 6 (the origin mode) changes
+/// what a cursor position means, so the screen model writes it itself, after
+/// the cursor is in its place.
+const RESTORE_SKIP: [u16; 13] = [1, 6, 9, 25, 47, 1000, 1002, 1003, 1005, 1006, 1049, 2004, 2026];
 
 /// The modes of one terminal that a snapshot must set again.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -148,6 +150,11 @@ impl ModeTracker {
         self.scroll_region
     }
 
+    /// Forgets the scroll region. A terminal drops it when its size changes.
+    pub fn clear_scroll_region(&mut self) {
+        self.scroll_region = None;
+    }
+
     /// The window title.
     pub fn title(&self) -> &str {
         &self.title
@@ -159,6 +166,7 @@ impl ModeTracker {
     /// 1. For each private mode that was ever named, in rising number order:
     ///    `CSI ? n h` or `CSI ? n l`. Left out, because `vt100` writes them
     ///    itself: 1, 9, 25, 47, 1000, 1002, 1003, 1005, 1006, 1049, 2004.
+    ///    Left out, because the screen model writes it after the cursor: 6.
     ///    Left out, because it holds only while a program draws: 2026.
     /// 2. For each entry of the keyboard stack, from the bottom:
     ///    `CSI > flags u`.

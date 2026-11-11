@@ -84,6 +84,8 @@ step() {  # step <name> <command...>
 
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    # With `vte/std` the parser keeps an OSC sequence of any length in memory.
+    step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
     step "cargo test"   bash -c 'cd engine && cargo test --workspace -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}

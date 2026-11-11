@@ -531,3 +531,92 @@ async fn e10_old_results_are_dropped_and_a_bad_state_file_stops_the_load() {
         "and it is never replaced"
     );
 }
+
+/// A close runs the stop sequence, which takes seconds for a process that
+/// ignores the signals. The other commands of the engine do not wait for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn e10_other_commands_do_not_wait_for_a_close() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut options = options(dir.path());
+    // A shell that ignores every signal but the last one: two full waits.
+    options.shell = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "trap '' INT TERM HUP; while :; do sleep 0.1; done".into(),
+    ];
+    options.session.step_wait = Duration::from_secs(1);
+    let registry = Registry::load(options).await.expect("load");
+    let stubborn = terminal_of(&registry.execute(command(open("/tmp"))).await);
+    let other = terminal_of(&registry.execute(command(open("/tmp"))).await);
+
+    let closing = {
+        let (registry, id) = (registry.clone(), stubborn.terminal_id.clone());
+        tokio::spawn(async move {
+            let started = std::time::Instant::now();
+            let result = registry
+                .execute(command(Body::CloseTerminal(pb::CloseTerminal { terminal_id: id })))
+                .await;
+            (result, started.elapsed())
+        })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    let listed = list(&registry.execute(command(Body::ListTerminals(pb::ListTerminals {}))).await);
+    let resized = registry
+        .execute(command(Body::ResizeTerminal(pb::ResizeTerminal {
+            terminal_id: other.terminal_id.clone(),
+            cols: 90,
+            rows: 20,
+        })))
+        .await;
+    let waited = started.elapsed();
+    assert!(matches!(resized.result, Some(Outcome::Terminal(_))), "{resized:?}");
+    assert_eq!(listed.len(), 2, "the terminal that closes is still in the list until it is gone");
+    assert!(
+        waited < Duration::from_millis(700),
+        "a list and a resize waited {waited:?} for the close of another terminal"
+    );
+
+    let (result, took) = tokio::time::timeout(PATIENCE, closing)
+        .await
+        .expect("the close ends")
+        .expect("no panic");
+    assert!(matches!(result.result, Some(Outcome::Done(_))), "{result:?}");
+    assert!(took >= Duration::from_secs(2), "the stubborn shell got both waits: {took:?}");
+    registry.shutdown().await;
+}
+
+/// The planned stop ends every terminal at the same time.
+#[tokio::test(flavor = "multi_thread")]
+async fn e10_shutdown_stops_the_terminals_at_the_same_time() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let mut options = options(dir.path());
+    options.shell = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "trap '' INT TERM HUP; while :; do sleep 0.1; done".into(),
+    ];
+    options.session.step_wait = Duration::from_millis(500);
+    let registry = Registry::load(options).await.expect("load");
+    for _ in 0..6 {
+        terminal_of(&registry.execute(command(open("/tmp"))).await);
+    }
+    let started = std::time::Instant::now();
+    tokio::time::timeout(PATIENCE, registry.shutdown())
+        .await
+        .expect("the shutdown ends");
+    let took = started.elapsed();
+    // One stop sequence is two waits of 500 ms here. Six in a row are 6 seconds.
+    assert!(took < Duration::from_secs(3), "six terminals took {took:?} to stop");
+
+    // The state file still names them as running: they come back at the next start.
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(Paths::new(dir.path()).state_file()).expect("state file")).expect("JSON");
+    let running = state["terminals"]
+        .as_array()
+        .expect("terminals")
+        .iter()
+        .filter(|t| t["state"] == "running")
+        .count();
+    assert_eq!(running, 6);
+}

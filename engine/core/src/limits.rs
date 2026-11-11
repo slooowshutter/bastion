@@ -63,6 +63,12 @@ pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
 /// An unfinished escape sequence is held back up to this many bytes.
 pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
 
+/// A snapshot that is taken inside an unfinished sequence lets the viewer
+/// read the head of that sequence again from the log, up to this many bytes
+/// (64 KiB). Inside a longer one the snapshot holds only the two bytes that
+/// open it, and the viewer goes on at the end of the log.
+pub const SNAPSHOT_HEAD_BYTES: usize = 64 * 1024;
+
 /// The title of a terminal is at most this long. A longer one is cut at a
 /// character border.
 pub const TITLE_MAX_BYTES: usize = 256;

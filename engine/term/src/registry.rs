@@ -133,6 +133,14 @@ impl Registry {
             Ok(raw) => {
                 let data: StateFileData =
                     serde_json::from_slice(&raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
+                // A file of a newer engine is never read by guesswork, and
+                // never written over.
+                if data.version != 1 {
+                    return Err(EngineError::internal(
+                        "the state file",
+                        format!("it has version {}, and this engine reads version 1", data.version),
+                    ));
+                }
                 (data, true)
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (StateFileData::empty(), false),
@@ -192,6 +200,13 @@ impl Registry {
             if record.state != "running" {
                 continue;
             }
+            // The file is from this engine, but a damaged one must not make
+            // a terminal with no ID or of 0 by 0.
+            let size = limits::MIN_TERMINAL_SIZE..=limits::MAX_TERMINAL_SIZE;
+            if !is_valid_id(&record.terminal_id) || !size.contains(&record.cols) || !size.contains(&record.rows) {
+                tracing::warn!(terminal_id = %record.terminal_id, "a terminal of the old state has a bad ID or size and is removed");
+                continue;
+            }
             if let Err(error) = registry.restart_terminal(&record).await {
                 tracing::warn!(terminal_id = %record.terminal_id, %error, "a terminal of the old state did not start and is removed");
             }
@@ -211,16 +226,20 @@ impl Registry {
     /// `open_terminal` and `close_terminal` are stored (CONTRACTS.md section
     /// 8.1). The table of commands, results and errors is section 8.2.
     pub async fn execute(&self, command: pb::Command) -> pb::CommandResult {
-        let _gate = self.inner.gate.lock().await;
+        let gate = self.inner.gate.lock().await;
         let command_id = command.command_id.clone();
         if !is_valid_id(&command_id) {
             return error_result(command_id, EngineError::invalid("the command ID is not a UUID v4"));
         }
         {
-            let state = self.lock_state();
+            let mut state = self.lock_state();
             if state.shutting_down {
                 return error_result(command_id, EngineError::new(pb::ErrorCode::ShuttingDown, "the engine stops"));
             }
+            // A result lives for `result_ttl` (CONTRACTS.md section 8.1).
+            let ttl = self.inner.options.result_ttl.as_millis() as u64;
+            let now = now_ms();
+            state.results.retain(|_, stored| now.saturating_sub(stored.at_ms) <= ttl);
             if let Some(stored) = state.results.get(&command_id) {
                 return stored.result.clone();
             }
@@ -232,7 +251,14 @@ impl Registry {
         let result = match body {
             Body::OpenTerminal(open) => self.open_terminal(command_id.clone(), open).await,
             Body::ResizeTerminal(resize) => self.resize_terminal(command_id.clone(), resize).await,
-            Body::CloseTerminal(close) => self.close_terminal(command_id.clone(), close).await,
+            Body::CloseTerminal(close) => {
+                // The stop sequence of a terminal can take seconds. The other
+                // commands of the engine do not wait for it. A second close
+                // of the same terminal in that time finds it, stops it again
+                // (which waits for the same end) and also answers `done`.
+                drop(gate);
+                self.close_terminal(command_id.clone(), close).await
+            }
             Body::ListTerminals(_) => self.list_terminals(command_id.clone()),
         };
         if stored {
@@ -284,10 +310,17 @@ impl Registry {
             let sessions: Vec<TerminalSession> = state.terminals.values().map(|terminal| terminal.session.clone()).collect();
             (sessions, collect(&state))
         };
+        // All at the same time: ten idle shells take one stop sequence, not ten.
+        let mut stops = tokio::task::JoinSet::new();
         for session in sessions {
-            session.stop().await;
+            stops.spawn(async move {
+                session.stop().await;
+            });
         }
-        self.persist(data).await;
+        while stops.join_next().await.is_some() {}
+        // The state from before the stop: a terminal that ran then gets a
+        // new process at the next start.
+        self.write(Some(data)).await;
     }
 
     async fn open_terminal(&self, command_id: String, open: pb::OpenTerminal) -> pb::CommandResult {
@@ -317,7 +350,18 @@ impl Registry {
             rows,
         };
         let log_dir = self.inner.options.paths.terminal(&id);
-        let session = TerminalSession::start(spec, &log_dir, None, self.inner.options.session.clone()).await?;
+        let session = match TerminalSession::start(spec, &log_dir, None, self.inner.options.session.clone()).await {
+            Ok(session) => session,
+            Err(error) => {
+                // The log folder of a terminal that never ran has no owner.
+                if let Err(io) = tokio::fs::remove_dir_all(&log_dir).await
+                    && io.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%io, "the log folder of a terminal that did not start cannot be removed");
+                }
+                return Err(error);
+            }
+        };
         let status = session.status().borrow().clone();
         let info = info_from(&id, &open.folder, created_ms, 0, &status);
         {
@@ -489,16 +533,19 @@ impl Registry {
         }
     }
 
+    /// Writes the state file. The state is read after the write lock is
+    /// taken, so two writers can never store the older state last.
     async fn write_state(&self) {
-        let data = {
-            let state = self.lock_state();
-            collect(&state)
-        };
-        self.persist(data).await;
+        self.write(None).await;
     }
 
-    async fn persist(&self, data: StateFileData) {
+    /// Writes `data`, or the state of this moment when there is none.
+    async fn write(&self, data: Option<StateFileData>) {
         let _writing = self.inner.write_lock.lock().await;
+        let data = data.unwrap_or_else(|| {
+            let state = self.lock_state();
+            collect(&state)
+        });
         let bytes = match serde_json::to_vec_pretty(&data) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -516,7 +563,6 @@ impl Registry {
         }
     }
 
-    /// The program of a new terminal (CONTRACTS.md section 7.2).
     fn program(&self) -> Vec<String> {
         if !self.inner.options.shell.is_empty() {
             return self.inner.options.shell.clone();

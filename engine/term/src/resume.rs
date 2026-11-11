@@ -85,6 +85,7 @@ where
     let mut buf = vec![0u8; MAX_TERMINAL_PAYLOAD];
     loop {
         let (epoch, mut at) = announce(&session, handle, next, &mut send).await?;
+        let announced_at = at;
         // Follow the log from `at`.
         let reason = 'follow: loop {
             let end = *end_changes.borrow_and_update();
@@ -126,6 +127,16 @@ where
                 },
             }
         };
+        // A reset whose own offset cannot be followed would bring the next
+        // reset at once, without end. A snapshot is never that far behind
+        // (`SNAPSHOT_HEAD_BYTES`), so this is a fault of the engine: the
+        // stream ends with it, and the viewer hears why.
+        if at == announced_at {
+            return Err(EngineError::internal(
+                "the stream of a terminal",
+                "a snapshot is behind the part of the log that can be read",
+            ));
+        }
         next = reset(&session, reason).await?;
     }
 }

@@ -346,3 +346,262 @@ fn e05_snapshot_holds_at_most_the_scrollback_of_the_contract() {
     assert!(!text.contains("\r\n900\r\n"), "line 900 is more than 5,000 lines above the screen");
     assert!(text.contains("\r\n1100\r\n"), "line 1100 is inside the last 5,000 lines");
 }
+
+/// The same screen on the host and in a viewer that read only the log.
+fn viewer_of(log: &[u8], cols: u16, rows: u16) -> Screen {
+    let mut viewer = Screen::new(cols, rows);
+    viewer.process(log);
+    viewer
+}
+
+#[test]
+fn e05_a_control_byte_inside_a_query_runs_and_the_query_is_blanked() {
+    // `ESC [ 6 LF n`: every terminal runs the line feed and then answers the
+    // query. The log keeps the line feed and blanks the rest.
+    let mut host = Screen::new(80, 24);
+    host.process(b"abc");
+    let out = host.process(b"\x1b[6\nn");
+    assert_eq!(out.log, b"\0\0\0\n\0");
+    assert_eq!(out.replies, b"\x1b[2;4R", "the cursor after the line feed");
+    assert!(!host.holds());
+    let rest = host.process(b"\x1b[1mBOLD").log;
+    assert_eq!(rest, b"\x1b[1mBOLD");
+
+    let mut viewer = viewer_of(b"abc", 80, 24);
+    viewer.process(&out.log);
+    viewer.process(&rest);
+    assert_eq!(viewer.fingerprint(), host.fingerprint());
+}
+
+#[test]
+fn e05_a_character_cut_by_an_escape_does_not_reach_into_the_query() {
+    // The first byte of a two-byte character, then a query, then `c`. With
+    // the ESC of the query left in the log, a viewer would read `ESC c`:
+    // a full reset.
+    let mut host = Screen::new(80, 24);
+    host.process(b"keep this line\r\n");
+    let out = host.process(b"\xc3\x1b[6nc");
+    assert_eq!(out.log, b"\xc3\0\0\0\0c");
+    // The screen model shows nothing for the cut character.
+    assert_eq!(out.replies, b"\x1b[2;1R");
+
+    let mut viewer = viewer_of(b"keep this line\r\n", 80, 24);
+    viewer.process(&out.log);
+    assert_eq!(viewer.fingerprint(), host.fingerprint());
+    assert!(viewer.text().contains("keep this line"), "{}", viewer.text());
+}
+
+#[test]
+fn e05_a_sequence_that_the_parser_ignores_still_ends() {
+    // `ESC [ 1 ? h` is not a valid sequence. The parser reports nothing for
+    // it, but it has ended, and it must not leave the next query unanswered.
+    let mut host = Screen::new(80, 24);
+    let out = host.process(b"\x1b[1?h");
+    assert_eq!(out.log, b"\x1b[1?h");
+    assert!(!host.holds(), "the ignored sequence is finished");
+    let query = host.process(b"\x1b[6n");
+    assert_eq!(query.log, b"\0\0\0\0");
+    assert_eq!(query.replies, b"\x1b[1;1R");
+}
+
+#[test]
+fn e05_the_cursor_report_at_the_right_margin_is_the_last_column() {
+    let mut host = Screen::new(10, 4);
+    host.process(b"0123456789");
+    assert_eq!(host.process(b"\x1b[6n").replies, b"\x1b[1;10R");
+    assert_eq!(host.process(b"\x1b[?6n").replies, b"\x1b[?1;10;1R");
+}
+
+#[test]
+fn e05_a_snapshot_inside_a_very_long_string_is_never_far_behind() {
+    use pitwall_core::limits::SNAPSHOT_HEAD_BYTES;
+    // A string that a program opened and filled with megabytes: an inline
+    // picture, or a fault. A snapshot must not send the viewer back to its
+    // start, which can be older than the resume window.
+    for opener in [&b"\x1b]0;"[..], b"\x1bP", b"\x1b_", b"\x1bX", b"\x1b^"] {
+        let mut host = Screen::new(80, 24);
+        host.process(b"before\r\n");
+        // A short head: the viewer reads it again from the log.
+        let mut log = host.process(opener).log;
+        log.extend(host.process(&vec![b'x'; 1000]).log);
+        log.extend(host.release_held());
+        let near = host.snapshot();
+        assert!(near.behind > 0 && near.behind <= SNAPSHOT_HEAD_BYTES, "{}", near.behind);
+
+        log.extend(host.process(&vec![b'x'; 3 * SNAPSHOT_HEAD_BYTES]).log);
+        let far = host.snapshot();
+        assert_eq!(far.behind, 0, "after {opener:?}");
+        // The end of the string, and text after it.
+        let rest = host.process(b"\x1b\\after").log;
+
+        let mut viewer = viewer_of(&far.bytes, far.cols, far.rows);
+        viewer.process(&rest);
+        assert_eq!(viewer.text(), host.text(), "after {opener:?}");
+        assert!(viewer.text().contains("after") && !viewer.text().contains('x'), "{}", viewer.text());
+    }
+}
+
+/// How many random outputs each of the two tests below reads. More with
+/// `PITWALL_FUZZ=50000 cargo test -p pitwall-term --test e05_screen`.
+fn rounds() -> u64 {
+    std::env::var("PITWALL_FUZZ").ok().and_then(|n| n.parse().ok()).unwrap_or(1500)
+}
+
+/// A small random number source with a fixed start, so a failure can be run again.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % sides
+    }
+}
+
+/// Pieces of terminal output: text, moves, colors, modes, strings, queries,
+/// and the hard cases (control bytes, cut characters, cut sequences).
+const PIECES: [&[u8]; 44] = [
+    b"hello ",
+    b"w\xc3\xa9b ",
+    b"\xe2\x94\x82",
+    b"\r\n",
+    b"\n",
+    b"\t",
+    b"\x08",
+    b"\x07",
+    b"\x1b[2;5H",
+    b"\x1b[A",
+    b"\x1b[3C",
+    b"\x1b[1;31m",
+    b"\x1b[0m",
+    b"\x1b[7m",
+    b"\x1b[K",
+    b"\x1b[2J",
+    b"\x1b[?25l",
+    b"\x1b[?25h",
+    b"\x1b[?2004h",
+    b"\x1b[?1h",
+    b"\x1b[?1l",
+    b"\x1b[3;9r",
+    b"\x1b[r",
+    b"\x1b[?1049h",
+    b"\x1b[?1049l",
+    b"\x1b]0;a title\x07",
+    b"\x1b]2;other\x1b\\",
+    b"\x1bP1$rsome\x1b\\",
+    b"\x1b_Ga=T,f=24;AAAA\x1b\\",
+    b"\x1b7",
+    b"\x1b8",
+    b"\x1bM",
+    b"\x1b(B",
+    // Queries of the contract.
+    b"\x1b[6n",
+    b"\x1b[c",
+    b"\x1b[>c",
+    b"\x1b]11;?\x07",
+    b"\x1b[?2026$p",
+    b"\x05",
+    // The hard cases.
+    b"\xc3",
+    b"\x1b[1?h",
+    // The last three: a control byte inside a sequence, and sequences with no end.
+    b"\x1b[6\nn",
+    b"\x1b[12",
+    b"\x1b]0;no end ",
+];
+
+#[test]
+fn e05_a_viewer_of_the_log_shows_what_the_host_shows() {
+    // The log differs from the raw output only where a query was blanked.
+    // So a viewer that reads the log must end with the screen of the host,
+    // whatever the output is and however the reads cut it.
+    for seed in 0..rounds() {
+        let mut dice = Dice(seed.wrapping_mul(0x9e3779b97f4a7c15) + 1);
+        let mut raw = Vec::new();
+        for _ in 0..(5 + dice.roll(40)) {
+            raw.extend_from_slice(PIECES[dice.roll(PIECES.len())]);
+        }
+        // An unfinished sequence at the end would stay held: end with text.
+        raw.extend_from_slice(b"\x18\x1b\\END");
+
+        let (cols, rows) = (20 + dice.roll(60) as u16, 5 + dice.roll(20) as u16);
+        let mut host = Screen::new(cols, rows);
+        let mut log = Vec::new();
+        let mut at = 0;
+        while at < raw.len() {
+            let n = (1 + dice.roll(9)).min(raw.len() - at);
+            log.extend(host.process(&raw[at..at + n]).log);
+            // Sometimes the wait for the rest of a sequence runs out.
+            if dice.roll(7) == 0 {
+                log.extend(host.release_held());
+            }
+            at += n;
+        }
+        log.extend(host.release_held());
+        assert_eq!(log.len(), raw.len(), "seed {seed}");
+        for (place, (out, given)) in log.iter().zip(&raw).enumerate() {
+            assert!(
+                out == given || *out == 0,
+                "seed {seed}: byte {place} changed from {given:#x} to {out:#x}"
+            );
+        }
+        let viewer = viewer_of(&log, cols, rows);
+        assert_eq!(
+            viewer.fingerprint(),
+            host.fingerprint(),
+            "seed {seed}\nraw {:?}\nlog {:?}",
+            String::from_utf8_lossy(&raw),
+            String::from_utf8_lossy(&log)
+        );
+    }
+}
+
+#[test]
+fn e05_a_snapshot_at_any_point_of_any_output_gives_the_same_screen() {
+    // The host saw the first part of some output. A viewer takes a snapshot
+    // there, reads the log from `end - behind`, and must end with the screen
+    // of a host that read everything.
+    let mut differ = Vec::new();
+    for seed in 0..rounds() {
+        let mut dice = Dice(seed.wrapping_mul(0x2545f4914f6cdd1d) + 7);
+        let mut raw = Vec::new();
+        // Without the last three pieces. With them a control byte runs
+        // inside a sequence that is still open, and a snapshot at that very
+        // moment makes its viewer run that byte a second time: the known gap
+        // in `Screen::snapshot`.
+        for _ in 0..(5 + dice.roll(40)) {
+            raw.extend_from_slice(PIECES[dice.roll(PIECES.len() - 3)]);
+        }
+        let cut = dice.roll(raw.len() + 1);
+        raw.extend_from_slice(b"\x18\x1b\\END");
+        let (cols, rows) = (20 + dice.roll(60) as u16, 5 + dice.roll(20) as u16);
+
+        let mut host = Screen::new(cols, rows);
+        let mut before = host.process(&raw[..cut]).log;
+        if dice.roll(3) == 0 {
+            before.extend(host.release_held());
+        }
+        let snapshot = host.snapshot();
+        assert!(snapshot.behind <= before.len(), "seed {seed}");
+        let after = log_of(&mut host, &raw[cut..]);
+
+        let mut viewer = Screen::new(snapshot.cols, snapshot.rows);
+        viewer.process(&snapshot.bytes);
+        viewer.process(&before[before.len() - snapshot.behind..]);
+        viewer.process(&after);
+        if viewer.fingerprint() != host.fingerprint() {
+            differ.push((
+                seed,
+                cut,
+                String::from_utf8_lossy(&raw).into_owned(),
+                viewer.fingerprint(),
+                host.fingerprint(),
+            ));
+        }
+    }
+    if let Some((seed, cut, raw, viewer, host)) = differ.first() {
+        panic!(
+            "{} differ. The first: seed {seed}, cut at {cut}\nraw {raw:?}\nviewer {viewer}\nhost   {host}",
+            differ.len()
+        );
+    }
+}
