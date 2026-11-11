@@ -79,22 +79,159 @@ pub enum FrameError {
 /// terminal frame `TooLarge` (more than `MAX_TERMINAL_FRAME` bytes),
 /// `TooShort` (fewer than 16 bytes) and `EmptyPayload` (exactly 16 bytes).
 pub fn decode(frame: &[u8]) -> Result<Frame<'_>, FrameError> {
-    let _ = frame;
-    crate::not_built("E1")
+    let kind = match frame.first() {
+        Some(kind) => *kind,
+        None => return Err(FrameError::Empty),
+    };
+    match kind {
+        KIND_MESSAGE => {
+            if frame.len() > MAX_MESSAGE_FRAME {
+                return Err(FrameError::TooLarge {
+                    len: frame.len(),
+                    max: MAX_MESSAGE_FRAME,
+                });
+            }
+            Ok(Frame::Message(&frame[1..]))
+        }
+        KIND_TERMINAL => {
+            if frame.len() > MAX_TERMINAL_FRAME {
+                return Err(FrameError::TooLarge {
+                    len: frame.len(),
+                    max: MAX_TERMINAL_FRAME,
+                });
+            }
+            if frame.len() < HEADER_LEN {
+                return Err(FrameError::TooShort);
+            }
+            if frame.len() == HEADER_LEN {
+                return Err(FrameError::EmptyPayload);
+            }
+            let header = TerminalHeader {
+                flags: frame[1],
+                stream: u16::from_le_bytes([frame[2], frame[3]]),
+                epoch: u32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]),
+                offset: u64::from_le_bytes([frame[8], frame[9], frame[10], frame[11], frame[12], frame[13], frame[14], frame[15]]),
+            };
+            Ok(Frame::Terminal {
+                header,
+                payload: &frame[HEADER_LEN..],
+            })
+        }
+        other => Err(FrameError::UnknownKind(other)),
+    }
 }
 
 /// Appends a message frame to `out`: the kind byte, then `body`.
 /// `TooLarge` when the frame would pass `MAX_MESSAGE_FRAME`. `out` is then
 /// unchanged.
 pub fn encode_message(body: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
-    let _ = (body, out);
-    crate::not_built("E1")
+    let len = 1 + body.len();
+    if len > MAX_MESSAGE_FRAME {
+        return Err(FrameError::TooLarge {
+            len,
+            max: MAX_MESSAGE_FRAME,
+        });
+    }
+    out.push(KIND_MESSAGE);
+    out.extend_from_slice(body);
+    Ok(())
 }
 
 /// Appends a terminal frame to `out`: the header, then `payload`.
 /// `EmptyPayload` for 0 bytes, `TooLarge` for more than
 /// `MAX_TERMINAL_PAYLOAD` bytes. `out` is then unchanged.
 pub fn encode_terminal(header: TerminalHeader, payload: &[u8], out: &mut Vec<u8>) -> Result<(), FrameError> {
-    let _ = (header, payload, out);
-    crate::not_built("E1")
+    if payload.is_empty() {
+        return Err(FrameError::EmptyPayload);
+    }
+    let len = HEADER_LEN + payload.len();
+    if payload.len() > MAX_TERMINAL_PAYLOAD {
+        return Err(FrameError::TooLarge {
+            len,
+            max: MAX_TERMINAL_FRAME,
+        });
+    }
+    out.push(KIND_TERMINAL);
+    out.push(header.flags);
+    out.extend_from_slice(&header.stream.to_le_bytes());
+    out.extend_from_slice(&header.epoch.to_le_bytes());
+    out.extend_from_slice(&header.offset.to_le_bytes());
+    out.extend_from_slice(payload);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(flags: u8) -> TerminalHeader {
+        TerminalHeader {
+            flags,
+            stream: 7,
+            epoch: 3,
+            offset: 1_000,
+        }
+    }
+
+    #[test]
+    fn e01_decode_reports_the_first_bad_thing() {
+        assert_eq!(decode(&[]), Err(FrameError::Empty));
+        assert_eq!(decode(&[0xff]), Err(FrameError::UnknownKind(0xff)));
+        let mut terminal = vec![KIND_TERMINAL; HEADER_LEN];
+        assert_eq!(decode(&terminal), Err(FrameError::EmptyPayload));
+        terminal.pop();
+        assert_eq!(decode(&terminal), Err(FrameError::TooShort));
+    }
+
+    #[test]
+    fn e01_message_frame_keeps_all_body_bytes() {
+        let mut out = Vec::new();
+        encode_message(&[0, 1, 2, 3, 4], &mut out).expect("encodes");
+        assert_eq!(out, [KIND_MESSAGE, 0, 1, 2, 3, 4]);
+        assert_eq!(decode(&out), Ok(Frame::Message(&[0, 1, 2, 3, 4])));
+    }
+
+    #[test]
+    fn e01_unknown_flag_bits_survive_a_round_trip() {
+        let header = header(0b1111_1111);
+        let mut out = Vec::new();
+        encode_terminal(header, b"body", &mut out).expect("encodes");
+        match decode(&out).expect("decodes") {
+            Frame::Terminal { header: got, payload } => {
+                assert_eq!(got, header);
+                assert_eq!(payload, b"body");
+            }
+            other => panic!("not a terminal frame: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn e01_encoders_append_and_never_clear() {
+        let mut out = b"pre".to_vec();
+        encode_message(b"x", &mut out).expect("encodes");
+        encode_message(b"y", &mut out).expect("encodes");
+        assert_eq!(out, [b'p', b'r', b'e', KIND_MESSAGE, b'x', KIND_MESSAGE, b'y']);
+    }
+
+    #[test]
+    fn e01_refused_terminal_encode_leaves_out_untouched() {
+        let mut out = b"keep".to_vec();
+        assert_eq!(encode_terminal(header(0), &[], &mut out), Err(FrameError::EmptyPayload));
+        assert_eq!(out, b"keep");
+    }
+
+    #[test]
+    fn e01_largest_terminal_payload_is_valid() {
+        let payload = vec![9u8; MAX_TERMINAL_PAYLOAD];
+        let mut out = Vec::new();
+        encode_terminal(header(FLAG_INPUT), &payload, &mut out).expect("the largest payload");
+        assert_eq!(out.len(), MAX_TERMINAL_FRAME);
+        assert_eq!(
+            decode(&out),
+            Ok(Frame::Terminal {
+                header: header(FLAG_INPUT),
+                payload: &payload
+            })
+        );
+    }
 }
