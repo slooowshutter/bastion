@@ -32,7 +32,15 @@ public struct TermCursor: Equatable, Sendable {
     /// is `applied`, and `offset` grows. A frame that ends at or before
     /// `offset` is `duplicate`. Anything else is `gap`.
     public mutating func accept(_ header: TerminalHeader, payloadLength: Int) -> Advance {
-        notBuilt("A1")
+        guard header.epoch == epoch else { return .wrongEpoch }
+        if header.offset == offset {
+            let (next, overflow) = offset.addingReportingOverflow(UInt64(max(0, payloadLength)))
+            offset = overflow ? UInt64.max : next
+            return .applied
+        }
+        let (end, overflow) = header.offset.addingReportingOverflow(UInt64(max(0, payloadLength)))
+        if !overflow && end <= offset { return .duplicate }
+        return .gap
     }
 }
 
@@ -48,6 +56,12 @@ public struct SeqCursor: Equatable, Sendable {
     /// `seq + 1` is `applied` (and the cursor moves), a lower or equal
     /// number is `duplicate`, a higher number is `gap`.
     public mutating func accept(_ seq: UInt64) -> Advance {
-        notBuilt("A1")
+        if seq <= self.seq { return .duplicate }
+        let (next, overflow) = self.seq.addingReportingOverflow(1)
+        if !overflow && seq == next {
+            self.seq = seq
+            return .applied
+        }
+        return .gap
     }
 }
