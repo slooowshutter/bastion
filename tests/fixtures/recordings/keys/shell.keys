@@ -1,0 +1,15 @@
+text echo hello from the shell
+keys Enter
+sleep 0.5
+text seq 1 60
+keys Enter
+sleep 0.5
+text printf '\033[1;32mgreen bold\033[0m \033[38;5;208morange\033[0m \033[4munderline\033[0m\n'
+keys Enter
+sleep 0.5
+text printf 'wide: \344\270\255\346\226\207 \360\237\232\200 done\n'
+keys Enter
+sleep 0.5
+text echo this line is long enough to wrap around the edge of an eighty column terminal for sure, yes it is
+keys Enter
+sleep 0.5

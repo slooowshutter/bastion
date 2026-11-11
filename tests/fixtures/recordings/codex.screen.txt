@@ -1,0 +1,30 @@
+  Tip: New Use /fast to enable our fastest inference with increased plan usage.
+
+⚠ Configured service tier `priority` is not advertised as supported for model `gpt-6-sol` and will
+  be omitted from requests.
+
+⚠ MCP client for `example_analytics` failed to start: MCP startup failed: handshaking with MCP
+  server failed: connection closed: initialize response
+
+• You have 2 usage limit resets available. Run /usage to use one.
+
+⚠ The extras MCP server requires OAuth reauthentication. Run `codex mcp login extras`.
+
+⚠ The server MCP server requires OAuth reauthentication. Run `codex mcp login server`.
+
+⚠ MCP startup incomplete (failed: example_analytics, server, extras)
+
+
+› Reply with the single word: ready
+
+
+⚠ Model metadata for `gpt-6-sol` not found. Defaulting to fallback metadata; this can degrade
+  performance and cause issues.
+
+■ {"type":"error","status":400,"error":{"type":"invalid_request_error","message":"The 'gpt-6-sol'
+model is not supported when using Codex with a ChatGPT account.","code":"model_not_found"}}
+To continue this session, run:
+  codex resume 01a1cb93-09e4-7131-85ed-c5c9f55b552a
+Or run codex resume and select Reply ready.
+$
+$

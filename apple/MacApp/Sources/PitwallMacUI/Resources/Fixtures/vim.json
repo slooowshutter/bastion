@@ -1,0 +1,11 @@
+{
+  "cols": 100,
+  "rows": 30,
+  "checkpoints": [
+    {
+      "name": "in-vim",
+      "bytes": 7010,
+      "screen": "vim.in-vim.screen.txt"
+    }
+  ]
+}

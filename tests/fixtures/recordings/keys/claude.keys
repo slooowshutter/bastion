@@ -1,0 +1,15 @@
+text claude
+keys Enter
+sleep 8
+keys Down
+sleep 0.5
+keys Enter
+sleep 8
+text Reply with the single word: ready
+sleep 1
+keys Enter
+sleep 30
+text /exit
+sleep 1
+keys Enter
+sleep 3
