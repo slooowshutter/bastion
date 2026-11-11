@@ -231,3 +231,18 @@ Done on 11 Nov:
 5. **Final state of the plan:** PLAN.md (parts, "Where things live", decisions), ARCHITECTURE.md (the stale parts fixed, new section 22), and a new file IMPLEMENTATION.md with Step 0, the cards of part 1 in four waves, the tests beside part 1, the steps of parts 2 and 3, and the outline of parts 4 to 8.
 
 Doc errors fixed in this pass: the project ID (random, not a hash of the origin URL), "organizations stay out", the account choice "manual", the old three-column layout, "2 to 4 variants", cross-agent sub-agents as "later work", and the repository location.
+
+## Note 15: the model for the builders, and how to start
+
+> Why are you using Flash 3? What, what is this?
+
+> falsh free*
+
+> Yeah, we should definitely use the mine with the open router, by the way.So what is next? Do I need to create a new workspace and then do everything? Can I just start a new conversation and do everything here? Like what do you think is right? Also just to make sure but the agent will like the sub-agent will write all the code in this workspace, right? So that I can see the change in conductor. Is that right? And then yeah like let me know how I am supposed to start it. Give me even the prompt and I'll just run it. With you, with another conversation Also make sure that you as a model verify the claims also, like once things are done. You know
+
+Decisions and answers:
+
+1. **Model for the builders:** `openrouter/deepseek/deepseek-v4.1-flash`, through his OpenRouter key. Not the free model of OpenCode.
+2. **Where to work:** the same workspace, in a new conversation. The state is in the repository (IMPLEMENTATION.md sections 15 and 16).
+3. **Where the code appears:** a builder writes in its own folder. After the review the lead merges the card into this workspace, and he sees it in Conductor.
+4. **Verification:** a report is a claim, not a fact. The lead runs each check itself and says what it ran and what it did not run (IMPLEMENTATION.md section 3).

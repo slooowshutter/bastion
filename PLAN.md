@@ -310,10 +310,10 @@ This is my reading of the current terms. It is not legal advice.
 - **Before any code:** Step 0. I write the contracts and the skeleton, so that a fast model has exact files to follow. The code lives in this repository.
 - **Then part 1.** Beside it, separate agents run the tests that decide the chat design. They are the Claude JSON stream and the chat list speed in three versions. They also test an account switch with a long chat, and the Keeper as a background service.
 - **At the end of part 1,** I report the real time it took. You then choose the order of parts 4 to 8.
-- **Who writes the code (your idea of 11 Nov).** A fast model writes, and I review. I split the work into small tasks, each with a clear description and a test. Several OpenCode agents with DeepSeek V4.1 Flash write them at the same time, each in its own copy of the code. Each one must pass the build and the tests. Then I read each change, run the tests myself, and send it back or fix it.
+- **Who writes the code (your idea of 11 Nov).** A fast model writes, and I review. I split the work into small tasks, each with a clear description and a test. Several OpenCode agents with DeepSeek V4.1 Flash write them at the same time, each in its own copy of the code. They use your OpenRouter key (your choice of 11 Nov). Each one must pass the build and the tests. Then I read each change, run the tests myself, and send it back or fix it.
 - **A first test of this passed on 11 Nov.** DeepSeek wrote a small Rust library with 4 tests in 25 seconds, through OpenCode. I ran the tests again and read the code: it was correct.
 - **What I keep for myself:** the hard parts, where a small error costs days. They are the Keeper, the catch-up protocol, the security checks and the terminal resume.
-- **Limits:** the code and the task text go to DeepSeek. That is fine for this project, not for work code, and never with a secret in it. The free tier can have a rate limit, so I test 5 to 10 agents at the same time before I depend on it.
+- **Limits:** the code and the task text go to DeepSeek. That is fine for this project, not for work code, and never with a secret in it. OpenRouter can limit the rate, so the first wave of cards is also the test of 8 agents at the same time.
 - **Every message that you send about this project** goes into `notes/` word for word, and into this plan.
 
 ## 8. Main risks

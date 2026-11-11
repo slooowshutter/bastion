@@ -20,7 +20,7 @@ The research and review reports are background. A builder never reads them as in
 | Role | Who | Does |
 |---|---|---|
 | Lead | The assistant, on Fable 5.2 | Writes the contracts and the cards. Writes the hard parts. Reviews and merges every card. Runs the tests on real machines |
-| Builder | OpenCode with DeepSeek V4.1 Flash, one process for each card | Writes the code of one card, in its own worktree. Runs the gate |
+| Builder | OpenCode with DeepSeek V4.1 Flash through the owner's OpenRouter key, one process for each card | Writes the code of one card, in its own worktree. Runs the gate |
 | Checker | A sub-agent on Fable 5.2, started by the lead | Reads a hard part that the lead wrote, with the code and the contract only. Nobody else reviews the lead |
 | Owner | Marc | Decides. Gives one hour on the home Mac. Tries each part |
 
@@ -31,12 +31,16 @@ The research and review reports are background. A builder never reads them as in
 ## 3. How one card moves
 
 1. **Cut.** The lead writes `tasks/<ID>.md` from the template of section 4. The public signatures and the acceptance tests already exist in the repository, and the tests fail.
-2. **Start.** The lead makes a worktree at `~/pitwall-build/<ID>` on the branch `card/<ID>`, and starts one builder there with the card as its prompt. The command is the one of the test of 11 Nov (notes, note 8): `opencode run --pure --auto -m opencode/deepseek-v4.1-flash-free`.
+2. **Start.** The lead makes a worktree at `~/pitwall-build/<ID>` on the branch `card/<ID>`, and starts one builder there with the card as its prompt. The command: `opencode run --pure --auto -m openrouter/deepseek/deepseek-v4.1-flash --dir ~/pitwall-build/<ID> "<the card text>"`. The model is the owner's choice of 11 Nov (notes, note 15). A second round goes to the same session with `--session <id>`.
 3. **Build.** The builder writes the code and its own unit tests, and runs `scripts/gate.sh` until it passes.
 4. **Check.** The lead runs `scripts/check-card.sh <ID>` (the diff changes only the files that the card allows) and `scripts/gate.sh` again.
 5. **Review.** The lead reads the whole diff against the review list of section 6.
 6. **Result.** Merge into the integration branch, or send back with numbered notes. After two failed rounds the lead writes the card.
 7. **Record.** The card gets a `Status:` line and the review notes. `grep -H '^Status:' tasks/*.md` is the board.
+
+**A report is a claim, not a fact.** This holds for a builder, for a checker and for the lead. The lead confirms each "Done when" by running it. In each report to the owner, the lead says what it ran, what the result was, and what it did not run.
+
+**Where the owner sees the code.** A builder writes in its own folder, outside the lead's workspace. A card that passed the review is merged into the lead's workspace, and the owner then sees it in the diff of that workspace in Conductor. A card that is not merged is not there.
 
 The integration branch is the branch of the lead's workspace. At the end of each wave it gets a pull request to `main`.
 
@@ -122,11 +126,11 @@ Step 0 is done when a new clone passes `scripts/gate.sh` with every acceptance t
 
 ## 8. Step 1: the first wave is also the test of the builders
 
-Two things are not known (PLAN.md section 7): how many DeepSeek builders can run at the same time on the free tier, and how well this model writes AppKit. Wave 1 answers both, with real cards.
+Two things are not known (PLAN.md section 7): how many DeepSeek builders can run at the same time on the owner's OpenRouter key, and how well this model writes AppKit. Wave 1 answers both, with real cards.
 
 - All 8 cards of wave 1 start at the same time.
 - Recorded for each card: time, rate limit errors, rounds until merge.
-- **If the free tier limits the rate:** the builders use `openrouter/deepseek/deepseek-v4.1-flash` through the owner's OpenRouter key, or fewer builders run at one time.
+- **If OpenRouter limits the rate:** fewer builders run at one time.
 - **If card A2 (the Focus shell) fails two rounds:** the cards of the app's views go to sub-agents on Fable 5.2, and DeepSeek keeps the engine and `PitwallKit`.
 
 ## 9. Part 1: the cards
@@ -250,3 +254,24 @@ The owner chooses their order after part 3 (decision 7). Each one starts with a 
 - The lead finds a wrong contract: every card that depends on it pauses until the contract commit is merged.
 - A test of section 10 fails: the design of that part changes before its contracts step, not during it.
 - One part is finished, with its "done when", before the next part starts.
+
+## 15. A new conversation
+
+The work takes many conversations. Each one starts with no memory of the others, so the state is in the repository.
+
+A new conversation of the lead does this first:
+
+1. Read this file, then "Progress" below, then the cards with `Status: building` or `Status: review`.
+2. Read the sections of ARCHITECTURE.md that the next step names.
+3. Run `scripts/gate.sh`, when it exists, to know the real state. Do not trust "Progress" for facts that a command can check.
+
+At its end, a conversation writes one entry in "Progress": what is merged, what is open, what was not verified, and the next step. It commits. It does not push without a word of the owner.
+
+Every message of the owner about the project goes into `notes/`, word for word (PLAN.md section 7).
+
+## 16. Progress
+
+| Date | Done | Not verified | Next |
+|---|---|---|---|
+| 11 Nov 2026 | The plan is final and committed. No code | Everything in section 17 of the architecture | Step 0 |
+
