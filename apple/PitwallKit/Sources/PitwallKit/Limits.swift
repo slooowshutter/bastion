@@ -1,0 +1,31 @@
+import Foundation
+
+/// Every number of CONTRACTS.md section 5 that the client needs. Code never
+/// writes one of these numbers a second time. The Rust copy is
+/// `engine/core/src/limits.rs`.
+public enum Limits {
+    /// Length of the terminal header.
+    public static let headerLength = 16
+    /// Largest terminal frame, header included (64 KiB).
+    public static let maxTerminalFrame = 65_536
+    /// Largest payload of a terminal frame.
+    public static let maxTerminalPayload = maxTerminalFrame - headerLength
+    /// Largest message frame, kind byte included, and largest record (1 MiB).
+    public static let maxMessageFrame = 1_048_576
+    /// A client drops input that waited longer than this, in seconds.
+    public static let inputMaxAge: TimeInterval = 2
+    /// A client sends a ping this often, in seconds.
+    public static let pingInterval: TimeInterval = 10
+    /// `welcome` must arrive this soon after `hello`, in seconds.
+    public static let handshakeTimeout: TimeInterval = 10
+    /// The pong of the wake probe must arrive this soon, in seconds.
+    public static let probeTimeout: TimeInterval = 2
+    /// Waits before each new connection attempt, in seconds. The last one repeats.
+    public static let reconnectDelays: [TimeInterval] = [0, 1, 2, 5]
+    /// Scrollback of a terminal view in the app, in lines.
+    public static let clientScrollbackLines = 50_000
+    /// The protocol version of `hello`.
+    public static let protocolVersion: UInt32 = 1
+    /// The path of the WebSocket on a host.
+    public static let socketPath = "/v1/socket"
+}

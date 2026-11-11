@@ -1,0 +1,30 @@
+{
+  "title": "standings-tie-break",
+  "subtitle": "~/Documents/Code/fitfight",
+  "hosts": [
+    { "id": "home", "name": "Home Mac", "shortName": "Home", "colorHex": "#4ade80" },
+    { "id": "this", "name": "This Mac", "shortName": "This", "colorHex": "#60a5fa" }
+  ],
+  "headerHostID": "home",
+  "rail": [
+    { "items": [
+      { "id": "w1", "label": "standings-tie-break, working", "colorHex": "#f0b545", "selected": true, "pulses": true },
+      { "id": "w2", "label": "invite-links, needs you", "colorHex": "#f5894d", "selected": false, "pulses": false },
+      { "id": "w3", "label": "push-tokens, unread", "colorHex": "#6ea8ff", "selected": false, "pulses": false }
+    ] },
+    { "items": [
+      { "id": "w4", "label": "apple-health-sync, idle", "colorHex": "#3f3f45", "selected": false, "pulses": false },
+      { "id": "w5", "label": "streak-rules, idle", "colorHex": "#3f3f45", "selected": false, "pulses": false },
+      { "id": "w6", "label": "ci-cache, failed", "colorHex": "#f0766b", "selected": false, "pulses": false }
+    ] }
+  ],
+  "railButtonLabel": "P",
+  "tabs": [
+    { "id": "t1", "title": "vim", "hostID": "home", "status": "live", "recording": "vim" },
+    { "id": "t2", "title": "htop", "hostID": "home", "status": "catchingUp", "recording": "htop" },
+    { "id": "t3", "title": "zsh", "hostID": "this", "status": "paused", "recording": "shell" },
+    { "id": "t4", "title": "npm test", "hostID": "home", "status": "ended", "recording": "shell" }
+  ],
+  "selectedTabID": "t1",
+  "drawer": null
+}

@@ -1,0 +1,62 @@
+# XcodeGen file of the Mac app (ARCHITECTURE.md section 3). The code is in
+# the Swift package beside it. This file only wraps the program in an app
+# bundle and puts the two engine programs inside.
+#   xcodegen generate && xcodebuild -scheme Pitwall build
+name: Pitwall
+options:
+  bundleIdPrefix: dev.pitwall
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  MacApp:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    ENABLE_HARDENED_RUNTIME: NO
+targets:
+  Pitwall:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/PitwallApp
+    dependencies:
+      - package: MacApp
+        product: PitwallMacUI
+    info:
+      path: Info.plist
+      properties:
+        CFBundleName: Pitwall
+        CFBundleDisplayName: Pitwall
+        LSMinimumSystemVersion: "14.0"
+        NSHighResolutionCapable: true
+        NSPrincipalClass: NSApplication
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.mac
+        PRODUCT_NAME: Pitwall
+    postBuildScripts:
+      - name: Copy the engine programs
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          bin="${SRCROOT}/../../engine/target/release"
+          dest="${BUILT_PRODUCTS_DIR}/${CONTENTS_FOLDER_PATH}/MacOS"
+          for program in pitwalld pitwall; do
+            if [ -x "$bin/$program" ]; then
+              cp -f "$bin/$program" "$dest/$program"
+              codesign --force --sign - "$dest/$program"
+            else
+              echo "warning: $bin/$program is not built. Local terminals need it: cargo build --release"
+            fi
+          done
+schemes:
+  Pitwall:
+    build:
+      targets:
+        Pitwall: all
