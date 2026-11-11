@@ -1,0 +1,8 @@
+{
+  "name": "example",
+  "argv": ["python3", "tests/claude-stream/fake_agent.py"],
+  "steps": [
+    {"send": {"type": "user", "text": "hello"}},
+    {"wait_for": {"where": {"type": "result"}, "timeout": 5}}
+  ]
+}
