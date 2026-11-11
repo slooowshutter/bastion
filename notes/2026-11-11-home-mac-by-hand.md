@@ -43,7 +43,10 @@ Use the path of the app that you start (the lead's build is `apple/MacApp/.build
 | The test engine and its LaunchAgent, port 7434 | `/opt/pitwall-test`, `~/Library/LaunchAgents/dev.pitwall.engine.test.plist` | `deploy/deploy-host.sh --test --remove charlot-ts`, then `ssh charlot-ts rm -rf /opt/pitwall-test/bin /opt/pitwall-test/state` |
 | Two device tokens for the 16 (one for each engine). Only their hash is on the 14 | `state/devices.json` of each root | `ssh charlot-ts /opt/pitwall/bin/pitwall --root /opt/pitwall token revoke <device id>` |
 
-Nothing else: no package, no setting, no login, no file in your home folder outside `~/Library/LaunchAgents`. The lead ran no `sudo` on the 14. The two folders in `/opt` were made by the planning conversation.
+| Your Claude setup, copied from the 16 on 12 Nov (night order, item 5): `settings.json`, `CLAUDE.md`, the folders `plugins` (without `plugins/data`) and `skills`. 3,858 files, 62 MB. No login file, no `.claude.json`, no transcript, no `projects`, no history. Files that were there already were not replaced. Links to `~/.agents` were not copied | `~/.claude/` on the 14. The list of every file is on the 16: `~/pitwall-build/i2/claude-copy-to-14.list` | `ssh charlot-ts 'cd ~/.claude && rm -rf settings.json CLAUDE.md plugins'`, and for `skills` remove the entries of the list (one skill, `omnisocials`, was there before) |
+| The folder of the second account, with four links into `~/.claude` (`settings.json`, `CLAUDE.md`, `plugins`, `skills`), as on the 16 | `~/.claude-b/` on the 14 | `ssh charlot-ts rm -rf ~/.claude-b` (before you log in there) |
+
+Nothing else: no package, no system setting, no login. In your home folder: only `~/Library/LaunchAgents`, `~/.claude` and `~/.claude-b`, as listed. The lead ran no `sudo` on the 14. The two folders in `/opt` were made by the planning conversation.
 
 ## A. At the home Mac, in its desktop session
 
