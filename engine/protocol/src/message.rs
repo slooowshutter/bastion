@@ -20,6 +20,9 @@ pub enum DecodeError {
     WrongDirection,
 }
 
+// A decoded frame lives for one step of a loop. A box for each message would
+// cost more than the bytes that it saves.
+#[allow(clippy::large_enum_variant)]
 /// What a host reads from a client.
 #[derive(Debug, PartialEq)]
 pub enum ClientFrame<'a> {
@@ -31,6 +34,9 @@ pub enum ClientFrame<'a> {
     },
 }
 
+// A decoded frame lives for one step of a loop. A box for each message would
+// cost more than the bytes that it saves.
+#[allow(clippy::large_enum_variant)]
 /// What a client reads from a host.
 #[derive(Debug, PartialEq)]
 pub enum HostFrame<'a> {

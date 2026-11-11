@@ -294,6 +294,7 @@ async fn open(client: &mut Client) -> pb::TerminalInfo {
                 folder: "/tmp".into(),
                 cols: 80,
                 rows: 24,
+                ..Default::default()
             }))
             .await
             .expect("open"),
@@ -708,6 +709,7 @@ mod cases {
                 folder: "/tmp".into(),
                 cols: 90,
                 rows: 30,
+                ..Default::default()
             })),
         };
         let frame = encode_client(&pb::ClientMessage {

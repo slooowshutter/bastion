@@ -34,6 +34,7 @@ fn open(folder: &str) -> Body {
         folder: folder.into(),
         cols: 100,
         rows: 30,
+        ..Default::default()
     })
 }
 
@@ -161,6 +162,7 @@ async fn e10_errors_of_the_commands() {
                 folder: String::new(),
                 cols: 1,
                 rows: 24,
+                ..Default::default()
             }),
             pb::ErrorCode::InvalidArgument,
         ),
@@ -169,6 +171,7 @@ async fn e10_errors_of_the_commands() {
                 folder: String::new(),
                 cols: 80,
                 rows: 1_001,
+                ..Default::default()
             }),
             pb::ErrorCode::InvalidArgument,
         ),
@@ -177,6 +180,7 @@ async fn e10_errors_of_the_commands() {
                 folder: String::new(),
                 cols: 80,
                 rows: 0,
+                ..Default::default()
             }),
             pb::ErrorCode::InvalidArgument,
         ),
@@ -185,6 +189,7 @@ async fn e10_errors_of_the_commands() {
                 folder: "relative/folder".into(),
                 cols: 80,
                 rows: 24,
+                ..Default::default()
             }),
             pb::ErrorCode::InvalidArgument,
         ),
@@ -193,6 +198,7 @@ async fn e10_errors_of_the_commands() {
                 folder: "/nonexistent/pitwall-nope".into(),
                 cols: 80,
                 rows: 24,
+                ..Default::default()
             }),
             pb::ErrorCode::NotFound,
         ),
@@ -201,6 +207,7 @@ async fn e10_errors_of_the_commands() {
                 folder: "~/pitwall-no-such-folder-in-home".into(),
                 cols: 80,
                 rows: 24,
+                ..Default::default()
             }),
             pb::ErrorCode::NotFound,
         ),

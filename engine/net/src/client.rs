@@ -42,6 +42,8 @@ pub enum ClientError {
 }
 
 /// One thing that a host sent.
+// As for `HostFrame`: it lives for one step, so no box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, PartialEq)]
 pub enum Incoming {
     Message(pb::HostMessage),

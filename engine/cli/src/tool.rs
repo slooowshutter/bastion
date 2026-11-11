@@ -96,6 +96,7 @@ pub async fn open(client: &mut Client, folder: &str) -> Result<pb::TerminalInfo,
         folder: folder.to_string(),
         cols: 0,
         rows: 0,
+        ..Default::default()
     });
     match run(client, body).await? {
         Outcome::Terminal(info) => Ok(info),

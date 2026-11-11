@@ -232,6 +232,7 @@ async fn i2_a_host_on_another_machine_serves_a_terminal() {
             folder: String::new(),
             cols: 80,
             rows: 24,
+            ..Default::default()
         }))
         .await
         .expect("a result");

@@ -260,6 +260,13 @@ impl Registry {
                 self.close_terminal(command_id.clone(), close).await
             }
             Body::ListTerminals(_) => self.list_terminals(command_id.clone()),
+            // The commands of part 2 belong to the engine above the registry
+            // (CONTRACTS-2.md section 5). One that reaches this place came to
+            // an engine that has no store.
+            _ => error_result(
+                command_id.clone(),
+                EngineError::invalid("this engine has no projects and workspaces"),
+            ),
         };
         if stored {
             {
@@ -293,6 +300,7 @@ impl Registry {
             seq: state.host_seq,
             snapshot: pb::HostSnapshot {
                 terminals: state.host_terminals.clone(),
+                ..Default::default()
             },
             // Subscribed while the lock is held, so no event can pass unseen.
             events: state.host_tx.subscribe(),
@@ -655,6 +663,7 @@ fn info_from(id: &str, folder: &str, created_ms: u64, restarts: u32, status: &St
         created_ms,
         exit: status.exit.clone().map(exit_pb),
         restarts,
+        ..Default::default()
     }
 }
 
@@ -1005,6 +1014,7 @@ mod tests {
                 folder: String::new(),
                 cols: 80,
                 rows: 24,
+                ..Default::default()
             })),
         };
 

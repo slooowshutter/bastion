@@ -1,5 +1,6 @@
-// Pitwall protocol, part 1. The single schema source (ARCHITECTURE.md section 5).
-// CONTRACTS.md explains every rule that this file cannot express.
+// Pitwall protocol, parts 1 and 2. The single schema source (ARCHITECTURE.md
+// section 5). CONTRACTS.md (part 1) and CONTRACTS-2.md (part 2) explain every
+// rule that this file cannot express.
 //
 // Rules of this file:
 //   1. Changes are additive only. A field number is never used again.
@@ -8,6 +9,7 @@
 //      same bytes, and the golden frames test (tests/fixtures/frames) holds.
 //   3. No map fields. Reason: their order on the wire is not fixed.
 //   4. No field carries an absolute host path, except `folder` (see OpenTerminal).
+//      A folder outside a workspace travels as a folder token (see ListFolder).
 
 syntax = "proto3";
 
@@ -41,6 +43,7 @@ message HostMessage {
     CommandResult command_result = 8;
     StreamError stream_error = 9;
     Goodbye goodbye = 10;
+    GitEvent git_event = 11;
   }
 }
 
@@ -70,7 +73,8 @@ message Welcome {
   string os = 3;
   // "arm64" or "x86_64".
   string arch = 4;
-  // Capabilities. Part 1: "terminals".
+  // Capabilities. Part 1: "terminals". Part 2 adds "workspaces", and "keeper"
+  // when a Keeper holds the terminals of this engine.
   repeated string features = 5;
   Limits limits = 6;
   // Name of the host for people, for example "Home Mac".
@@ -133,7 +137,7 @@ message Position {
   uint64 at = 2;
 }
 
-// Stream names in part 1: "host" and "term:<terminal_id>".
+// Stream names: "host", "term:<terminal_id>" and, from part 2, "git:<workspace_id>".
 message Subscribe {
   // Made by the client. 1 to 65535. Used one time in a connection, also
   // after an unsubscribe (CONTRACTS.md section 6.2).
@@ -186,6 +190,8 @@ message ResumeReset {
   oneof state {
     TerminalReset terminal = 4;
     HostReset host = 5;
+    // For a `git:<workspace_id>` stream.
+    GitReset git = 6;
   }
 }
 
@@ -214,9 +220,14 @@ message StreamError {
 
 // ------------------------------------------------------------- host stream
 
-// The full state of the `host` stream. Part 1: the terminals.
+// The full state of the `host` stream. Part 1: the terminals. Part 2: also
+// the organizations, the GitHub logins, the projects and the workspaces.
 message HostSnapshot {
   repeated TerminalInfo terminals = 1;
+  repeated Organization organizations = 2;
+  repeated GitLogin git_logins = 3;
+  repeated Project projects = 4;
+  repeated Workspace workspaces = 5;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -226,6 +237,12 @@ message HostEvent {
   oneof event {
     TerminalInfo terminal_upserted = 3;
     TerminalRemoved terminal_removed = 4;
+    Organization organization_upserted = 5;
+    GitLogin git_login_upserted = 6;
+    Project project_upserted = 7;
+    Removed project_removed = 8;
+    Workspace workspace_upserted = 9;
+    Removed workspace_removed = 10;
   }
 }
 
@@ -259,6 +276,10 @@ message TerminalInfo {
   // Number of times the host started a new shell for this terminal after an
   // engine start (ARCHITECTURE.md section 6, item 9).
   uint32 restarts = 10;
+  // The workspace of this terminal. Empty: a terminal of no workspace.
+  string workspace_id = 11;
+  // A name that the engine gave, for example "Setup". Empty: the tab shows `title`.
+  string name = 12;
 }
 
 message ExitStatus {
@@ -283,6 +304,22 @@ message Command {
     ResizeTerminal resize_terminal = 3;
     CloseTerminal close_terminal = 4;
     ListTerminals list_terminals = 5;
+    // Part 2 (CONTRACTS-2.md section 5).
+    ListFolder list_folder = 6;
+    OpenProject open_project = 7;
+    ListRepos list_repos = 8;
+    CloneProject clone_project = 9;
+    CreateProject create_project = 10;
+    UpdateProject update_project = 11;
+    RemoveProject remove_project = 12;
+    CreateWorkspace create_workspace = 13;
+    RetryWorkspace retry_workspace = 14;
+    DiscardWorkspace discard_workspace = 15;
+    CopyAgain copy_again = 16;
+    CreateOrganization create_organization = 17;
+    UpdateOrganization update_organization = 18;
+    CreateGitLogin create_git_login = 19;
+    CheckGitLogin check_git_login = 20;
   }
 }
 
@@ -294,8 +331,20 @@ message CommandResult {
     TerminalInfo terminal = 3;
     // For list_terminals.
     TerminalList terminals = 4;
-    // For close_terminal.
+    // For close_terminal, remove_project and discard_workspace.
     Done done = 5;
+    // For list_folder.
+    FolderList folder = 6;
+    // For open_project, clone_project, create_project and update_project.
+    Project project = 7;
+    // For list_repos.
+    RepoList repos = 8;
+    // For create_workspace, retry_workspace and copy_again.
+    Workspace workspace = 9;
+    // For create_organization and update_organization.
+    Organization organization = 10;
+    // For create_git_login and check_git_login.
+    GitLogin git_login = 11;
   }
 }
 
@@ -307,6 +356,12 @@ message OpenTerminal {
   string folder = 1;
   uint32 cols = 2;
   uint32 rows = 3;
+  // Part 2: the terminal starts in the folder of this workspace, with the
+  // environment of the workspace. At most one of `folder`, `workspace_id`
+  // and `folder_token` is set.
+  string workspace_id = 4;
+  // Part 2: a folder of the host, from `list_folder`.
+  string folder_token = 5;
 }
 
 message ResizeTerminal {
@@ -353,10 +408,352 @@ enum ErrorCode {
   ERROR_CODE_PING_TIMEOUT = 9;
   // A fault of the engine. The cause is in the engine log.
   ERROR_CODE_INTERNAL = 10;
+  // Part 2. A name, a folder or a repository that exists already.
+  ERROR_CODE_ALREADY_EXISTS = 11;
+  // Part 2. The state does not allow the command: a workspace that is not
+  // `failed`, a project that still has workspaces, a login that is not
+  // logged in, a path that git tracks.
+  ERROR_CODE_FAILED_PRECONDITION = 12;
+  // Part 2. `git` or `gh` ended with an error. The message holds the end of
+  // what the tool printed.
+  ERROR_CODE_TOOL_FAILED = 13;
 }
 
 message Error {
   ErrorCode code = 1;
   // For people and logs. Code never reads it.
   string message = 2;
+}
+
+// ====================================================================== part 2
+// Projects, workspaces, organizations and GitHub logins. CONTRACTS-2.md.
+
+message Removed {
+  string id = 1;
+}
+
+// ------------------------------------------------------------ organizations
+
+// A named group, for example "Work" and "Personal" (ARCHITECTURE.md section 19).
+message Organization {
+  // UUID v4, made by the client in `create_organization`. The same
+  // organization has the same ID on every host.
+  string organization_id = 1;
+  string name = 2;
+  // The GitHub login of this organization on this host. Empty: none.
+  string git_login_id = 3;
+  // The git identity of commits in the workspaces of this organization.
+  // Empty: the identity of the host user.
+  string git_name = 4;
+  string git_email = 5;
+  // The accounts of each agent, in the order in which they are used.
+  repeated AgentAccount accounts = 6;
+  uint64 created_ms = 7;
+}
+
+// One login of one agent, for example the second Claude account. Part 2
+// stores the list and its order. Part 3 uses it.
+message AgentAccount {
+  // UUID v4, made by the client.
+  string account_id = 1;
+  // "claude", "codex" or "acp".
+  string agent = 2;
+  // For people, for example "Claude b".
+  string name = 3;
+}
+
+message CreateOrganization {
+  string organization_id = 1;
+  string name = 2;
+}
+
+// Replaces every field of the organization except its ID and `created_ms`.
+message UpdateOrganization {
+  Organization organization = 1;
+}
+
+// ------------------------------------------------------------ GitHub logins
+
+enum GitLoginState {
+  GIT_LOGIN_STATE_UNSPECIFIED = 0;
+  // The folder exists. `gh` has no login in it yet.
+  GIT_LOGIN_STATE_LOGGED_OUT = 1;
+  GIT_LOGIN_STATE_LOGGED_IN = 2;
+}
+
+// A name plus one folder of `gh` on this host (ARCHITECTURE.md section 22.7).
+// The engine reads no token.
+message GitLogin {
+  // UUID v4, made by the host.
+  string git_login_id = 1;
+  string name = 2;
+  GitLoginState state = 3;
+  // The GitHub user name that `gh` reports. Empty when logged out.
+  string account = 4;
+  // The terminal where the owner types `gh auth login`. Empty when none runs.
+  string terminal_id = 5;
+}
+
+// Makes the folder and opens a terminal in it, named "GitHub login", with
+// `GH_CONFIG_DIR` set. The owner runs `gh auth login` there.
+message CreateGitLogin {
+  string name = 1;
+}
+
+// Asks `gh` again if the login works, and sends `git_login_upserted`.
+message CheckGitLogin {
+  string git_login_id = 1;
+}
+
+// ----------------------------------------------------------------- folders
+
+// Lists the folders inside a folder of the host, for the folder picker.
+message ListFolder {
+  // Empty: the home folder of the host user.
+  string folder_token = 1;
+}
+
+message FolderList {
+  // The names from the top of the disk down to this folder, for people.
+  // Never joined into a path by a client.
+  repeated string crumbs = 1;
+  // The folder above this one. Empty at the top of the disk.
+  string parent_token = 2;
+  // The token of this folder itself.
+  string folder_token = 3;
+  repeated FolderEntry entries = 4;
+}
+
+message FolderEntry {
+  // Opaque. Only the engine that made it can read it (CONTRACTS-2.md 5.2).
+  string folder_token = 1;
+  string name = 2;
+  // True when the folder holds a `.git` entry.
+  bool is_git = 3;
+  // True when a project of this host has this folder as its main folder.
+  bool is_project = 4;
+}
+
+// ---------------------------------------------------------------- projects
+
+enum ProjectKind {
+  PROJECT_KIND_UNSPECIFIED = 0;
+  // A git repository. It has workspaces.
+  PROJECT_KIND_GIT = 1;
+  // A plain folder. One workspace, which is the folder itself. No branch.
+  PROJECT_KIND_FOLDER = 2;
+}
+
+// Where the settings of a project came from at the last read.
+enum SettingsSource {
+  SETTINGS_SOURCE_UNSPECIFIED = 0;
+  // No `pitwall.json` in the main folder: the values of the engine.
+  SETTINGS_SOURCE_ENGINE = 1;
+  // `pitwall.json` of the main folder, and git has it as it is.
+  SETTINGS_SOURCE_FILE = 2;
+  // `pitwall.json` of the main folder, with changes that are not committed.
+  SETTINGS_SOURCE_FILE_CHANGED = 3;
+  // `pitwall.json` exists and cannot be read. The values are the last good
+  // ones, and `settings_error` says why.
+  SETTINGS_SOURCE_FILE_BROKEN = 4;
+}
+
+// The settings that live in `pitwall.json` of the project (CONTRACTS-2.md
+// section 4). Shared with everyone who has the repository.
+message ProjectSettings {
+  // A new workspace starts from this branch, and its PR targets it.
+  string base_branch = 1;
+  // Patterns of files of the main folder that a new workspace gets as a copy.
+  repeated string copy_list = 2;
+  // Folders that live one time in the main folder. A workspace gets a link.
+  repeated string shared_folders = 3;
+  // Runs in the "Setup" terminal of a new workspace. Empty: none.
+  string setup_command = 4;
+  // Folder names that a command can build again, added to the default list.
+  repeated string rebuildable = 5;
+}
+
+message Project {
+  // UUID v4, made by the host.
+  string project_id = 1;
+  string name = 2;
+  string organization_id = 3;
+  ProjectKind kind = 4;
+  // Empty when the repository has no origin.
+  string origin_url = 5;
+  ProjectSettings settings = 6;
+  SettingsSource settings_source = 7;
+  string settings_error = 8;
+  // Private, kept in the engine: put before the name of each new branch.
+  string branch_prefix = 9;
+  uint64 created_ms = 10;
+  // The name of the main folder, without the folders above it.
+  string folder_name = 11;
+}
+
+// Registers a folder of the host as a project.
+message OpenProject {
+  string folder_token = 1;
+  // Empty: the first organization of the host.
+  string organization_id = 2;
+}
+
+// The repositories that the login can clone, from `gh repo list`.
+message ListRepos {
+  string git_login_id = 1;
+}
+
+message RepoList {
+  repeated Repo repos = 1;
+}
+
+message Repo {
+  // "owner/name".
+  string name_with_owner = 1;
+  string description = 2;
+  bool private = 3;
+  // True when a project of this host has this repository as its origin.
+  bool is_project = 4;
+}
+
+// `gh repo clone` into `<projects folder>/<name>`.
+message CloneProject {
+  string git_login_id = 1;
+  // "owner/name".
+  string repo = 2;
+  string organization_id = 3;
+}
+
+// A new folder `<projects folder>/<name>` with git and a first commit. With
+// a login: also a GitHub repository, and a push.
+message CreateProject {
+  string name = 1;
+  // Empty: no GitHub repository.
+  string git_login_id = 2;
+  bool private = 3;
+  string organization_id = 4;
+}
+
+// Replaces the settings, the name, the organization and the branch prefix.
+// The settings are written to `pitwall.json` of the main folder.
+message UpdateProject {
+  string project_id = 1;
+  string name = 2;
+  string organization_id = 3;
+  ProjectSettings settings = 4;
+  string branch_prefix = 5;
+}
+
+// Removes the record of a project that has no workspace. No file is touched.
+message RemoveProject {
+  string project_id = 1;
+}
+
+// -------------------------------------------------------------- workspaces
+
+enum WorkspaceState {
+  WORKSPACE_STATE_UNSPECIFIED = 0;
+  WORKSPACE_STATE_CREATING = 1;
+  WORKSPACE_STATE_READY = 2;
+  // Parts 6 and 8. No command of part 2 leads to these four.
+  WORKSPACE_STATE_ARCHIVING = 3;
+  WORKSPACE_STATE_ARCHIVED = 4;
+  WORKSPACE_STATE_RESTORING = 5;
+  WORKSPACE_STATE_MOVED = 6;
+  // `step` says where it stopped, and `error` why.
+  WORKSPACE_STATE_FAILED = 7;
+}
+
+// The steps of `create_workspace`, in their order (CONTRACTS-2.md section 6).
+enum WorkspaceStep {
+  WORKSPACE_STEP_UNSPECIFIED = 0;
+  WORKSPACE_STEP_NAME = 1;
+  WORKSPACE_STEP_WORKTREE = 2;
+  WORKSPACE_STEP_COPY = 3;
+  WORKSPACE_STEP_SHARED = 4;
+  WORKSPACE_STEP_CONTEXT = 5;
+  WORKSPACE_STEP_PORTS = 6;
+  WORKSPACE_STEP_SETUP = 7;
+}
+
+message Workspace {
+  // UUID v4, made by the host.
+  string workspace_id = 1;
+  string project_id = 2;
+  // A city name, for example "caracas" or "caracas-2". Empty until the step
+  // NAME is done.
+  string name = 3;
+  // Empty for a project of kind FOLDER.
+  string branch = 4;
+  // What the worktree was made from, for example "origin/main".
+  string start_ref = 5;
+  WorkspaceState state = 6;
+  // While CREATING: the step that runs. When FAILED: the step that failed.
+  WorkspaceStep step = 7;
+  // Set when FAILED.
+  Error error = 8;
+  // The first port of the block of this workspace. 0 until the step PORTS.
+  uint32 port_base = 9;
+  // The terminal "Setup". Empty when the project has no setup command.
+  string setup_terminal_id = 10;
+  uint64 created_ms = 11;
+}
+
+// Makes a workspace. The result comes at once, in the state CREATING. The
+// steps then run, and each change comes as `workspace_upserted`.
+message CreateWorkspace {
+  string project_id = 1;
+  // What the workspace starts from. None set: the base branch of the project.
+  oneof start {
+    // A branch of origin, by its name.
+    string branch = 2;
+    // A pull request of origin, by its number: its head.
+    uint32 pull_request = 3;
+    // The branch of another workspace of the same project.
+    string workspace_id = 4;
+  }
+}
+
+// Runs the steps again from the step that failed.
+message RetryWorkspace {
+  string workspace_id = 1;
+}
+
+// Removes a workspace in the state FAILED: its worktree folder when it
+// exists, and its record. Its branch stays.
+message DiscardWorkspace {
+  string workspace_id = 1;
+}
+
+// Replaces the copies of the copy list in the workspace by the files of the
+// main folder. The client asks the owner first.
+message CopyAgain {
+  string workspace_id = 1;
+}
+
+// --------------------------------------------------------------- git stream
+
+// The state of the `git:<workspace_id>` stream. Always sent whole.
+message GitState {
+  string branch = 1;
+  // Commits of `origin/<base branch>` that the branch does not have.
+  uint32 behind = 2;
+  // Commits of the branch that `origin/<base branch>` does not have.
+  uint32 ahead = 3;
+  // When the engine last fetched the project, on the clock of the host. 0: never.
+  uint64 fetched_ms = 4;
+  // Why the last fetch failed. Empty when it worked.
+  string fetch_error = 5;
+}
+
+// The next `git_event` has `seq + 1`.
+message GitReset {
+  uint64 seq = 1;
+  GitState state = 2;
+}
+
+message GitEvent {
+  uint32 handle = 1;
+  uint64 seq = 2;
+  GitState state = 3;
 }

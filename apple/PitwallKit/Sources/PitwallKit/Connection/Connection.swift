@@ -672,7 +672,7 @@ public actor Connection {
             case .terminal(let terminal)?:
                 guard let terminalID = self.terminal(for: reset.handle) else { return }
                 terminalReset(terminalID, epoch: reset.epoch, terminal)
-            case nil:
+            case .git?, nil:
                 break
             }
         case .hostEvent(let event):
@@ -704,7 +704,9 @@ public actor Connection {
             }
         case .goodbye:
             closeTransport()
-        case .welcome, .reject, nil:
+        // ponytail: the `git:` stream of part 2 has no reader in the app yet
+        // (card A16 wires it). Its events are dropped here.
+        case .welcome, .reject, .gitEvent, nil:
             break
         }
     }
