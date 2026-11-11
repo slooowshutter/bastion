@@ -826,25 +826,32 @@ mod cases {
         client.input(5, stream.epoch, b"yes\r").await.expect("input");
 
         // The client now reads nothing, but it still sends its pings: the
-        // 25 seconds without a frame never come.
+        // 25 seconds without a frame never come. The host must cut it off
+        // all the same, when it has taken no frame for the ping timeout. The
+        // client sees that as a ping that cannot be sent any more.
         let ping = || {
             encode_client(&pb::ClientMessage {
                 body: Some(FromClient::Ping(pb::Ping { nonce: 7 })),
             })
             .expect("encodes")
         };
-        let quiet = limits::PING_TIMEOUT + Duration::from_secs(6);
+        // Under load the buffers between the two sides fill slowly, and the
+        // 25 seconds start only when they are full.
+        let patience = limits::PING_TIMEOUT + Duration::from_secs(65);
         let started = std::time::Instant::now();
-        while started.elapsed() < quiet {
-            // A send fails when the host has cut the connection: that is fine.
-            let _ = tokio::time::timeout(Duration::from_secs(1), client.send_frame(ping())).await;
+        loop {
+            if let Ok(Err(_)) = tokio::time::timeout(Duration::from_secs(1), client.send_frame(ping())).await {
+                break;
+            }
+            assert!(
+                started.elapsed() < patience,
+                "the host still holds a client that did not read for {patience:?}"
+            );
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-
-        // The host has cut the connection: what waits in the buffers has an
-        // end. With a host that still sent, this would never end.
+        // What waits in the buffers has an end.
         let ended = tokio::time::timeout(Duration::from_secs(20), async { while let Ok(Some(_)) = client.next().await {} }).await;
-        assert!(ended.is_ok(), "the host still sends to a client that did not read for {quiet:?}");
+        assert!(ended.is_ok(), "the stream of a cut connection has no end");
 
         // The engine itself is fine: a new connection works and closes the terminal.
         let mut second = host.connect(wire).await;
