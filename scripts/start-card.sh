@@ -58,9 +58,13 @@ if [ "${2:-}" = "--redo" ]; then
     g() { git -C "$old" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
     old_base="$(g merge-base HEAD "$(git -C "$root" rev-parse HEAD)")"
     { g diff --no-ext-diff --name-only "$old_base"; g ls-files --others --exclude-standard; } | sort -u | while IFS= read -r path; do
-        [ -f "$old/$path" ] || continue
+        # Only plain files that really are inside the old folder. A link
+        # could point at a file of the owner, and this copy runs as the lead.
+        [ -f "$old/$path" ] && [ ! -L "$old/$path" ] || continue
+        case "$(realpath "$old/$path")" in "$(realpath "$old")"/*) ;; *) continue ;; esac
+        case "$path" in *..*|.git/*|scripts/*|tasks/*|opencode.json|AGENTS.md) continue ;; esac
         mkdir -p "$tree/$(dirname "$path")"
-        cp "$old/$path" "$tree/$path"
+        cp -P "$old/$path" "$tree/$path"
     done
     echo "--- redo $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox, work copied from $old" >> "$log"
     [ -f "$build/logs/$id.started" ] || date +%s > "$build/logs/$id.started"

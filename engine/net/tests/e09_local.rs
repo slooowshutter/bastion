@@ -43,12 +43,19 @@ async fn e09_frames_travel_both_ways_in_order() {
         Bytes::from(vec![0x02; 65_536]),
         Bytes::from_static(b"\x01hello"),
     ];
-    for frame in &frames {
-        client_tx.send(frame.clone()).await.expect("send");
-    }
+    // The sender runs beside the reader: a frame of 64 KiB is larger than the
+    // buffer of a Unix socket, so a send only ends when the other side reads.
+    let to_send = frames.clone();
+    let sender = tokio::spawn(async move {
+        for frame in to_send {
+            client_tx.send(frame).await.expect("send");
+        }
+        client_tx
+    });
     for frame in &frames {
         assert_eq!(patient("recv", server_rx.recv()).await.expect("recv").as_ref(), Some(frame));
     }
+    let _client_tx = patient("sender", sender).await.expect("sender task");
     server_tx.send(Bytes::from_static(b"\x01back")).await.expect("send back");
     assert_eq!(
         patient("recv", client_rx.recv()).await.expect("recv"),
