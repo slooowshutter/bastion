@@ -1,0 +1,53 @@
+$ codex -c mcp_servers={}
+
+[2m╭─────────────────────────────────────────────────╮
+│ [36;1m✨ Update available![m [1m0.153.4 -> 0.167.1[2m         │
+│ [mRun [36mnpm install -g @openai/codex[m to update.[2m     │
+│                                                 │
+│ [mSee full release notes:[2m                         │
+│ [36;22;4mhttps://github.com/openai/codex/releases/latest[39;2;24m │
+╰─────────────────────────────────────────────────╯
+
+╭───────────────────────────────────────────────────────╮
+│ >_ [1mOpenAI Codex[2m (v0.153.4)                            │
+│                                                       │
+│ model:     [mgpt-6-sol xhigh[2m   [36;22m/model[39;2m to change         │
+│ directory: [m/private/var/folders/yy/…/T/tmp.ICNbHGAEM7[2m │
+╰───────────────────────────────────────────────────────╯
+
+[m  [1mTip:[m [3mNew[m Use [1m/fast[m to enable our fastest inference with increased plan usage.
+
+[33m⚠ Configured service tier `priority` is not advertised as supported for model `gpt-6-sol` and will
+[m  [33mbe omitted from requests.
+
+⚠ MCP client for `example_analytics` failed to start: MCP startup failed: handshaking with MCP
+[m  [33mserver failed: connection closed: initialize response
+
+[39;2m• [mYou have 2 usage limit resets available. Run /usage to use one.
+
+[33m⚠ The extras MCP server requires OAuth reauthentication. Run `codex mcp login extras`.
+
+⚠ The server MCP server requires OAuth reauthentication. Run `codex mcp login server`.
+
+⚠ MCP startup incomplete (failed: example_analytics, server, extras)
+
+
+[39;2m› [mReply with the single word: ready
+
+
+[33m⚠ Model metadata for `gpt-6-sol` not found. Defaulting to fallback metadata; this can degrade
+[m  
+ 
+ 
+[1m›[m [2mAsk Codex to do anything
+[m 
+  [38;2;246;226;183mgpt-6-sol xhigh[39;2m · [38;2;171;223;167;22m/private/var/folders/yy/hcnf0lh92qz8x42_01634j980000gn/T/tmp.ICNbHGAEM7[?25h[m[H[J[2m│ directory: [m/private/var/folders/yy/…/T/tmp.ICNbHGAEM7[2m │
+╰───────────────────────────────────────────────────────╯[4;1H[m  [1mTip:[m [3mNew[m Use [1m/fast[m to enable our fastest inference with increased plan usage.[6;1H[33m⚠ Configured service tier `priority` is not advertised as supported for model `gpt-6-sol` and will
+[m  [33mbe omitted from requests.[9;1H⚠ MCP client for `example_analytics` failed to start: MCP startup failed: handshaking with MCP
+[m  [33mserver failed: connection closed: initialize response[12;1H[39;2m• [mYou have 2 usage limit resets available. Run /usage to use one.[14;1H[33m⚠ The extras MCP server requires OAuth reauthentication. Run `codex mcp login extras`.[16;1H⚠ The server MCP server requires OAuth reauthentication. Run `codex mcp login server`.[18;1H⚠ MCP startup incomplete (failed: example_analytics, server, extras)[21;1H[39;2m› [mReply with the single word: ready[24;1H[33m⚠ Model metadata for `gpt-6-sol` not found. Defaulting to fallback metadata; this can degrade
+[m  
+ 
+ 
+[1m›[m [2mAsk Codex to do anything
+[m 
+  [38;2;246;226;183mgpt-6-sol xhigh[39;2m · [38;2;171;223;167;22m/private/var/folders/yy/hcnf0lh92qz8x42_01634j980000gn/T/tmp.ICNbHGAEM7[25;3H[m>[?1l[?2004h[?1004h[>7u[1;25r]2;tmp.ICNbHGAEM7[m[?25h[25;3H[m

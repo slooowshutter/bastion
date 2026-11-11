@@ -1,0 +1,162 @@
+[
+  {
+    "cols": 100,
+    "cuts": [
+      {
+        "file": "shell.1.snap",
+        "offset": 247
+      },
+      {
+        "file": "shell.2.snap",
+        "offset": 494
+      },
+      {
+        "file": "shell.3.snap",
+        "offset": 741
+      },
+      {
+        "file": "shell.4.snap",
+        "offset": 988
+      },
+      {
+        "file": "shell.5.snap",
+        "offset": 1235
+      },
+      {
+        "file": "shell.6.snap",
+        "offset": 1482
+      }
+    ],
+    "log": "shell.log",
+    "recording": "shell",
+    "rows": 30
+  },
+  {
+    "cols": 100,
+    "cuts": [
+      {
+        "file": "vim.1.snap",
+        "offset": 1050
+      },
+      {
+        "file": "vim.2.snap",
+        "offset": 2108
+      },
+      {
+        "file": "vim.3.snap",
+        "offset": 3162
+      },
+      {
+        "file": "vim.4.snap",
+        "offset": 4216
+      },
+      {
+        "file": "vim.5.snap",
+        "offset": 5270
+      },
+      {
+        "file": "vim.6.snap",
+        "offset": 6324
+      }
+    ],
+    "log": "vim.log",
+    "recording": "vim",
+    "rows": 30
+  },
+  {
+    "cols": 100,
+    "cuts": [
+      {
+        "file": "htop.1.snap",
+        "offset": 605
+      },
+      {
+        "file": "htop.2.snap",
+        "offset": 1213
+      },
+      {
+        "file": "htop.3.snap",
+        "offset": 1821
+      },
+      {
+        "file": "htop.4.snap",
+        "offset": 2422
+      },
+      {
+        "file": "htop.5.snap",
+        "offset": 3032
+      },
+      {
+        "file": "htop.6.snap",
+        "offset": 3641
+      }
+    ],
+    "log": "htop.log",
+    "recording": "htop",
+    "rows": 30
+  },
+  {
+    "cols": 100,
+    "cuts": [
+      {
+        "file": "claude.1.snap",
+        "offset": 1421
+      },
+      {
+        "file": "claude.2.snap",
+        "offset": 2893
+      },
+      {
+        "file": "claude.3.snap",
+        "offset": 4339
+      },
+      {
+        "file": "claude.4.snap",
+        "offset": 5783
+      },
+      {
+        "file": "claude.5.snap",
+        "offset": 7227
+      },
+      {
+        "file": "claude.6.snap",
+        "offset": 8675
+      }
+    ],
+    "log": "claude.log",
+    "recording": "claude",
+    "rows": 30
+  },
+  {
+    "cols": 100,
+    "cuts": [
+      {
+        "file": "codex.1.snap",
+        "offset": 4129
+      },
+      {
+        "file": "codex.2.snap",
+        "offset": 8260
+      },
+      {
+        "file": "codex.3.snap",
+        "offset": 12387
+      },
+      {
+        "file": "codex.4.snap",
+        "offset": 16520
+      },
+      {
+        "file": "codex.5.snap",
+        "offset": 20642
+      },
+      {
+        "file": "codex.6.snap",
+        "offset": 24779
+      }
+    ],
+    "log": "codex.log",
+    "recording": "codex",
+    "rows": 30
+  }
+]

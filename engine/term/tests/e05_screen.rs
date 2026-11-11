@@ -633,3 +633,54 @@ fn e05_switching_between_the_screens_many_times_is_cheap() {
     assert_eq!(viewer.fingerprint(), host.fingerprint());
     assert!(viewer.text().contains("changed"), "{}", viewer.text());
 }
+
+/// The second half of the snapshot proof (CONTRACTS.md section 7.6) runs in
+/// the app, with its own terminal emulator. This test writes what that half
+/// needs into `tests/fixtures/snapshots/`: for each recording its whole log,
+/// and snapshots at six cut points, each with the offset where a viewer goes
+/// on in the log. It fails when the files are not what the code makes now:
+/// run it with `PITWALL_WRITE_FIXTURES=1` to write them again, and run the
+/// tests of the app after that.
+#[test]
+fn e05_the_snapshot_fixtures_for_the_app_are_current() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/snapshots");
+    let write = std::env::var_os("PITWALL_WRITE_FIXTURES").is_some();
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut manifest = Vec::new();
+    for name in RECORDINGS {
+        let (raw, cols, rows) = recording(name);
+        let mut whole = Screen::new(cols, rows);
+        let log = log_of(&mut whole, &raw);
+        files.push((format!("{name}.log"), log.clone()));
+        let mut cuts = Vec::new();
+        for part in 1..=6usize {
+            let cut = raw.len() * part / 7;
+            let mut host = Screen::new(cols, rows);
+            let before = host.process(&raw[..cut]).log;
+            let snapshot = host.snapshot();
+            let file = format!("{name}.{part}.snap");
+            files.push((file.clone(), snapshot.bytes));
+            cuts.push(serde_json::json!({ "file": file, "offset": before.len() - snapshot.behind }));
+        }
+        manifest.push(serde_json::json!({ "recording": name, "cols": cols, "rows": rows, "log": format!("{name}.log"), "cuts": cuts }));
+    }
+    let mut text = serde_json::to_string_pretty(&manifest).expect("JSON");
+    text.push('\n');
+    files.push(("manifest.json".to_string(), text.into_bytes()));
+
+    if write {
+        std::fs::create_dir_all(&dir).expect("the folder");
+    }
+    for (name, bytes) in files {
+        let path = dir.join(&name);
+        if write {
+            std::fs::write(&path, &bytes).expect("write");
+        } else {
+            let on_disk = std::fs::read(&path).unwrap_or_default();
+            assert!(
+                on_disk == bytes,
+                "{name} in tests/fixtures/snapshots is not what the screen model makes now. Run this test with PITWALL_WRITE_FIXTURES=1, then the tests of the app"
+            );
+        }
+    }
+}

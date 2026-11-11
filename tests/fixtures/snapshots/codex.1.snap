@@ -1,0 +1,41 @@
+$ codex -c mcp_servers={}
+[2m╭───────────────────────────────────────────────────────╮
+│ >_ [1mOpenAI Codex[2m (v0.153.4)                            │
+│                                                       │
+│ model:     [3mloading[23m   [36;22m/model[39;2m to change                 │
+│ directory: [m/private/var/folders/yy/…/T/tmp.ICNbHGAEM7[2m │
+╰───────────────────────────────────────────────────────╯
+[m 
+ 
+[1m›[m [2mAsk Codex to do anything
+[m 
+  [2m? for shortcuts
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[?25h[m[H[J[2m╭───────────────────────────────────────────────────────╮
+│ >_ [1mOpenAI Codex[2m (v0.153.4)                            │
+│                                                       │
+│ model:     [3mloading[23m   [36;22m/model[39;2m to change                 │
+│ directory: [m/private/var/folders/yy/…/T/tmp.ICNbHGAEM7[2m │
+╰───────────────────────────────────────────────────────╯
+[m 
+ 
+[1m›[m [2mAsk Codex to do anything
+[m 
+  [2m? for shortcuts[9;3H[m>[?1l[?2004h[?1004h[>7u[m[?25h[9;3H[m
