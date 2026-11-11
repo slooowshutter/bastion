@@ -246,6 +246,20 @@ private func makeShell(drawer: DrawerKind? = nil) throws -> (FocusShellView, NSW
     try Snapshotter.png(of: plain, size: size).write(to: shotsDir.appendingPathComponent("a02-shell.png"))
 }
 
+@MainActor @Test func a02_noLabelIsCutOff() throws {
+    // At the reference size every text of the fixture fits. A text field that is narrower than its text shows "…".
+    let (shell, _) = try makeShell(drawer: .terminal)
+    func labels(_ view: NSView) -> [NSTextField] {
+        (view as? NSTextField).map { [$0] } ?? [] + view.subviews.flatMap(labels)
+    }
+    let all = labels(shell).filter { !$0.stringValue.isEmpty && !$0.isHidden }
+    #expect(all.count >= 12, "the shell has at least a title, a subtitle, a chip, tab texts and the drawer texts")
+    for label in all {
+        let needed = label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 100)).width ?? 0
+        #expect(label.frame.width >= needed - 0.5, "the text \"\(label.stringValue)\" needs \(needed) points and has \(label.frame.width)")
+    }
+}
+
 @MainActor @Test func a02_theWindowIsTheWindowOfTheSheet() throws {
     _ = NSApplication.shared
     let shell = FocusShellView(model: try Fixture.shellModel())

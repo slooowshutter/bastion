@@ -61,6 +61,8 @@ func host(_ view: NSView, size: NSSize) -> NSWindow {
 /// True when the two colors differ by at most `tolerance` in each of red, green and blue (0 to 255).
 func close(_ a: NSColor?, _ b: NSColor, tolerance: CGFloat = 3) -> Bool {
     guard let a = a?.usingColorSpace(.sRGB), let b = b.usingColorSpace(.sRGB) else { return false }
+    // A pixel that nothing drew is transparent. It is no color at all.
+    guard a.alphaComponent > 0.99 else { return false }
     return abs(a.redComponent - b.redComponent) * 255 <= tolerance
         && abs(a.greenComponent - b.greenComponent) * 255 <= tolerance
         && abs(a.blueComponent - b.blueComponent) * 255 <= tolerance
@@ -80,4 +82,24 @@ func trimmed(_ rows: [String]) -> [String] {
     }
     while out.last == "" { out.removeLast() }
     return out
+}
+
+/// The share of the pixels of `png` that are opaque and differ from `background` by more than 12 in a
+/// color channel (0 to 255). Text on a plain background gives a few percent. A view that drew nothing gives 0.
+func inkShare(of png: Data, background: NSColor) -> Double {
+    guard let bitmap = NSBitmapImageRep(data: png), let back = background.usingColorSpace(.sRGB) else { return 0 }
+    var ink = 0
+    var seen = 0
+    // Every fourth pixel in both directions is enough, and fast.
+    for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
+        for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
+            seen += 1
+            guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.99 else { continue }
+            let far = abs(color.redComponent - back.redComponent) * 255 > 12
+                || abs(color.greenComponent - back.greenComponent) * 255 > 12
+                || abs(color.blueComponent - back.blueComponent) * 255 > 12
+            if far { ink += 1 }
+        }
+    }
+    return seen == 0 ? 0 : Double(ink) / Double(seen)
 }

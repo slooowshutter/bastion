@@ -50,7 +50,12 @@ private func surface(cols: Int, rows: Int) -> SwiftTermSurface {
     // Inside vim: the alternate screen.
     view.feed(bytes.prefix(checkpoint.bytes))
     #expect(trimmed(view.screenLines()) == trimmed(try lines(of: checkpoint.screen)), "the screen inside vim")
-    try Snapshotter.png(of: view, size: view.frame.size).write(to: shotsDir.appendingPathComponent("a03-vim.png"))
+    let png = try Snapshotter.png(of: view, size: view.frame.size)
+    try png.write(to: shotsDir.appendingPathComponent("a03-vim.png"))
+    // The screenshot must show the text: the fixture mode of the app and the review of the lead depend on it.
+    let ink = inkShare(of: png, background: Theme.Color.bg)
+    #expect(ink > 0.005 && ink < 0.5, "the screenshot of vim shows no text: \(ink) of its pixels differ from the background")
+    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: view.frame.width - 3, y: 3)), Theme.Color.bg), "the background is drawn, and it is the black of the sheet")
 
     // After vim: the earlier screen is back (ARCHITECTURE.md section 16, test 3).
     view.feed(bytes.dropFirst(checkpoint.bytes))
