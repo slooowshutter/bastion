@@ -31,8 +31,11 @@
     (subpath (string-append (param "WORK") "/.git"))
     (subpath (string-append (param "WORK") "/scripts"))
     (subpath (string-append (param "WORK") "/tasks"))
-    (literal (string-append (param "WORK") "/opencode.json"))
-    (literal (string-append (param "WORK") "/AGENTS.md"))
+    ;; OpenCode reads its project settings from these names, in any letter case
+    ;; (the disk does not tell upper case from lower case).
+    (regex (string-append "^" (param "WORK") "/[oO][pP][eE][nN][cC][oO][dD][eE]\\.[jJ][sS][oO][nN][cC]?$"))
+    (regex (string-append "^" (param "WORK") "/\\.[oO][pP][eE][nN][cC][oO][dD][eE](/|$)"))
+    (regex (string-append "^" (param "WORK") "/[aA][gG][eE][nN][tT][sS]\\.[mM][dD]$"))
     (literal (string-append (param "WORK") "/.gitignore"))
     (literal (string-append (param "WORK") "/.gitattributes"))
     ;; The key of the model service: OpenCode reads it, nobody writes it.

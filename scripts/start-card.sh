@@ -55,16 +55,30 @@ if [ "${2:-}" = "--redo" ]; then
     card="$root/tasks/$id.md"
     [ -e "$tree" ] && { echo "$tree exists already" >&2; exit 2; }
     make_folder
-    g() { git -C "$old" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
-    old_base="$(g merge-base HEAD "$(git -C "$root" rev-parse HEAD)")"
-    { g diff --no-ext-diff --name-only "$old_base"; g ls-files --others --exclude-standard; } | sort -u | while IFS= read -r path; do
-        # Only plain files that really are inside the old folder. A link
-        # could point at a file of the owner, and this copy runs as the lead.
-        [ -f "$old/$path" ] && [ ! -L "$old/$path" ] || continue
-        case "$(realpath "$old/$path")" in "$(realpath "$old")"/*) ;; *) continue ;; esac
-        case "$path" in *..*|.git/*|scripts/*|tasks/*|opencode.json|AGENTS.md) continue ;; esac
-        mkdir -p "$tree/$(dirname "$path")"
-        cp -P "$old/$path" "$tree/$path"
+    # The old folder was writable by its builder. So: nothing may still run
+    # there (no file can change under this copy), and only the paths that the
+    # card allows are taken, as plain files, with no link followed. The card
+    # text is the copy of the lead.
+    if pgrep -f "$(realpath "$old")" > /dev/null; then
+        echo "a process still runs in $old. Wait for it, or stop it." >&2; exit 2
+    fi
+    allowed=()
+    while IFS= read -r line; do allowed+=("$line"); done < <(
+        awk '/^You may change:/{on=1; next} on && /^- /{sub(/^- /,""); sub(/ .*/,""); gsub(/`/,""); print; next} on && !/^- /{on=0}' "$card")
+    old_real="$(realpath "$old")"
+    for pattern in "${allowed[@]}"; do
+        case "$pattern" in *..*|/*) continue ;; esac
+        if [ -d "$old/$pattern" ] && [ ! -L "${old}/${pattern%/}" ]; then
+            files="$(cd "$old" && find "$pattern" -type f -not -name '.*')"
+        else
+            files="$pattern"
+        fi
+        printf '%s\n' "$files" | while IFS= read -r path; do
+            [ -n "$path" ] && [ -f "$old/$path" ] && [ ! -L "$old/$path" ] || continue
+            case "$(realpath "$old/$path")" in "$old_real"/*) ;; *) continue ;; esac
+            mkdir -p "$tree/$(dirname "$path")"
+            cp -P "$old/$path" "$tree/$path"
+        done
     done
     echo "--- redo $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox, work copied from $old" >> "$log"
     [ -f "$build/logs/$id.started" ] || date +%s > "$build/logs/$id.started"
