@@ -66,3 +66,26 @@ The lead prepares each one and measures. You do the physical part.
 2. "Logins done" (after D).
 3. For A8: MacBook or desktop Mac, and what display is on it.
 4. One decision, not blocking: the Tailscale Personal plan is "only suitable for non-commercial use". Stay on it, or move to Standard.
+
+## State of the home Mac on 11 Nov at 23:52
+
+Written by the planning conversation, which checked each line over SSH from the laptop. The owner calls the home Mac "14" and the laptop "16".
+
+| Item | State |
+|---|---|
+| SSH name of the 14 (B3) | `charlot-ts`, the Tailscale address 100.86.226.24. `ssh -o BatchMode=yes charlot-ts true` works. The name `charlot` in `~/.ssh/config` is a public address and does not answer |
+| NordVPN on the 16 | Off. With it on, Tailscale sent packets to the 14 and got none back: its tunnel had 100.87.179.24 with a /10 mask and the default route |
+| Tailscale | Both Macs logged in. A Tailscale ping answers in 32 ms, direct on the home network (192.168.1.x). Reach from another network is not tested. The health line of the 16 still says that it cannot reach the coordination server |
+| A1, user name | `marclamy` on both |
+| A2, iCloud "Desktop & Documents Folders" | Off, switched off by the owner at 23:49. `defaults read com.apple.finder FXICloudDriveDocuments` and `FXICloudDriveDesktop` both print 0. The check of row A2 is wrong: the folder `~/Library/Mobile Documents/com~apple~CloudDocs/Documents` still exists with the setting off |
+| A3, Remote Login | On |
+| A4, key expiry | Not disabled yet. The key of the 14 expires on 17 Apr 2027 |
+| A5, folders | `/opt/pitwall` and `/opt/pitwall-test` exist and belong to `marclamy` |
+| A6, power | `sleep 0`, `disksleep 0`, `womp 1`. `autorestart` is not listed: the 14 is a MacBook Pro (MacBookPro18,4) |
+| A7, FileVault | Off, and the owner decided that it stays off (decision 10 of PLAN.md). Automatic login is not set, so after a restart the engine starts only when someone logs in. Drill E4 (`fdesetup authrestart`) does not apply |
+| A8, lid | Open at 23:45, with the built-in display. The normal state is not known |
+| A9, tools | Claude Code 2.1.322 (installed today), Codex 0.167.1 (a standalone install, updated today with `codex update`), gh 2.97.0, git 2.50.1, Node 22.23.2. 1.5 TB free |
+| `sudo` on the 14 | Works with no password over SSH |
+| Logins on the 14 | `gh`: logged in. Codex: logged in with ChatGPT. Claude: not logged in. `~/.claude` exists, `~/.claude-b` does not |
+
+Still for the owner: the two Claude logins (part D), automatic login if he wants a restart with nobody there, key expiry (A4), and the drills of part E.
