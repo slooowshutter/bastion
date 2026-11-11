@@ -305,3 +305,9 @@ Done and tested on the laptop on 11 Nov:
 > - Update the Progress table and commit at the end of Step 0 and of each wave.
 
 Received on 11 Nov 2026 in the workspace `caracas-v1`, branch `caracas-v1/repo-clean-build`. The lead started Step 0.
+
+## Note 20: a status question during Step 0
+
+> status?
+
+Answer given: the reading is done and no code exists yet. Note 19 is recorded and committed. Step 0 is in progress: the contracts first, then the skeleton, the acceptance tests, the fixtures and the cards. Missing on the laptop and being installed: `zig`, `cargo-zigbuild`, `cargo-deny`, `htop`.
