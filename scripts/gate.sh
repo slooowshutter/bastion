@@ -1,0 +1,124 @@
+#!/bin/bash
+# The gate (IMPLEMENTATION.md section 6). Everything here must pass before a
+# card is done.
+#
+#   scripts/gate.sh            the tests of every card in tasks/xfail.txt are left out
+#   scripts/gate.sh E1         as above, but the tests of card E1 must pass
+#   scripts/gate.sh E1 --rust  only the Rust steps (for work in progress)
+#   scripts/gate.sh A1 --swift only the Swift steps (for work in progress)
+#   scripts/gate.sh --xfail    also runs the left-out tests and reports each
+#                              card whose tests pass already (never fails for it)
+#
+# A card is finished only when the full form passes: scripts/gate.sh <ID>
+#
+# How a test belongs to a card: its name starts with the card ID in lower
+# case with two digits, then "_". E1 is "e01_", E10 is "e10_", E5a is
+# "e05a_", A2 is "a02_", D2a is "d02a_".
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+# SwiftTerm does not build with the Xcode 27 beta. Use the release Xcode.
+if [ -d /Applications/Xcode.app ]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
+only=""; report_xfail=0; cards=()
+for arg in "$@"; do
+    case "$arg" in
+        --rust|--swift) only="$arg" ;;
+        --xfail) report_xfail=1 ;;
+        -*) echo "unknown option $arg" >&2; exit 2 ;;
+        *) cards+=("$arg") ;;
+    esac
+done
+
+prefix_of() {  # E1 -> e01_   E10 -> e10_   E5a -> e05a_
+    local id letter rest number suffix
+    id="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    letter="${id:0:1}"; rest="${id:1}"
+    number="${rest%%[a-z]*}"; suffix="${rest#"$number"}"
+    printf '%s%02d%s_' "$letter" "$number" "$suffix"
+}
+
+xfail=()
+while IFS= read -r line; do
+    line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    [ -z "$line" ] && continue
+    keep=1
+    for card in "${cards[@]:-}"; do [ "$card" = "$line" ] && keep=0; done
+    [ "$keep" = 1 ] && xfail+=("$line")
+done < tasks/xfail.txt
+
+rust_skip=(); swift_skip=()
+for card in "${xfail[@]:-}"; do
+    [ -z "$card" ] && continue
+    rust_skip+=(--skip "$(prefix_of "$card")")
+    swift_skip+=(--skip "$(prefix_of "$card")")
+done
+
+failed=()
+started=$SECONDS
+step() {  # step <name> <command...>
+    local name="$1"; shift
+    local log; log="$(mktemp)"
+    local t=$SECONDS
+    if "$@" > "$log" 2>&1; then
+        printf 'ok    %-34s %3ss\n' "$name" "$((SECONDS - t))"
+    else
+        printf 'FAIL  %-34s %3ss\n' "$name" "$((SECONDS - t))"
+        tail -n 60 "$log" | sed 's/^/      /'
+        failed+=("$name")
+    fi
+    rm -f "$log"
+}
+
+if [ "$only" != "--swift" ]; then
+    step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
+    step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
+    step "cargo test"   bash -c 'cd engine && cargo test --workspace -- "$@"' _ "${rust_skip[@]:-}"
+    step "rust licenses" bash -c 'cd engine && PATH="$HOME/.cargo/bin:$PATH" cargo deny check licenses'
+fi
+
+if [ "$only" != "--rust" ]; then
+    step "app fixtures match" scripts/sync-app-fixtures.sh --check
+    if [ -x apple/PitwallKit/.build/checkouts/swift-protobuf/.build/release/protoc-gen-swift ]; then
+        step "pitwall.pb.swift matches the schema" scripts/gen-proto-swift.sh --check
+    else
+        echo "skip  pitwall.pb.swift check (the plugin is not built here: scripts/gen-proto-swift.sh builds it)"
+    fi
+    step "swift licenses" python3 scripts/check-swift-licenses.py
+    step "PitwallKit build" swift build --package-path apple/PitwallKit
+    step "PitwallKit test"  swift test --package-path apple/PitwallKit "${swift_skip[@]:-}"
+    step "MacApp build"     swift build --package-path apple/MacApp
+    step "MacApp test"      swift test --package-path apple/MacApp "${swift_skip[@]:-}"
+    step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode build -quiet'
+fi
+
+if [ "$report_xfail" = 1 ]; then
+    echo "--- cards in tasks/xfail.txt: do their tests fail, as expected?"
+    for card in "${xfail[@]:-}"; do
+        [ -z "$card" ] && continue
+        p="$(prefix_of "$card")"
+        if [ "${p:0:1}" = "e" ] || [ "${p:0:1}" = "d" ]; then
+            out="$(cd engine && cargo test --workspace -- "$p" 2>&1)"
+            ran="$(printf '%s\n' "$out" | grep -E '^test .* \.\.\. ' | wc -l | tr -d ' ')"
+            bad="$(printf '%s\n' "$out" | grep -E '^test .* \.\.\. FAILED' | wc -l | tr -d ' ')"
+        else
+            out="$(swift test --package-path apple/PitwallKit --filter "$p" 2>&1; swift test --package-path apple/MacApp --filter "$p" 2>&1)"
+            ran="$(printf '%s\n' "$out" | grep -E 'Test .*"?'"$p"'.* (passed|failed)|Test "?'"$p"'|◇ Test '"$p"'' | wc -l | tr -d ' ')"
+            bad="$(printf '%s\n' "$out" | grep -E '✘ Test .* failed|error: Exited with|Fatal error' | wc -l | tr -d ' ')"
+        fi
+        if [ "$ran" = 0 ]; then echo "  $card: NO TESTS FOUND for prefix $p"
+        elif [ "$bad" = 0 ]; then echo "  $card: all $ran tests PASS already. Remove it from tasks/xfail.txt"
+        else echo "  $card: fails as expected ($bad signs of failure, $ran test lines)"; fi
+    done
+fi
+
+echo "--- gate: $((SECONDS - started))s, left out: ${xfail[*]:-none}"
+if [ "${#failed[@]}" -gt 0 ]; then
+    echo "GATE FAILED: ${failed[*]}"
+    exit 1
+fi
+echo "GATE PASSED"

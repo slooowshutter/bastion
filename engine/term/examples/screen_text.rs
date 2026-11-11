@@ -10,9 +10,13 @@ use std::num::NonZeroU16;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
-    let path = std::path::PathBuf::from(args.next().ok_or("usage: screen_text <recording.bin> [bytes]")?);
+    let path = std::path::PathBuf::from(
+        args.next()
+            .ok_or("usage: screen_text <recording.bin> [bytes]")?,
+    );
     let limit: Option<usize> = args.next().map(|n| n.parse()).transpose()?;
-    let meta: serde_json::Value = serde_json::from_slice(&std::fs::read(path.with_extension("json"))?)?;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.with_extension("json"))?)?;
     let cols = NonZeroU16::new(meta["cols"].as_u64().ok_or("cols")? as u16).ok_or("cols is 0")?;
     let rows = NonZeroU16::new(meta["rows"].as_u64().ok_or("rows")? as u16).ok_or("rows is 0")?;
     let bytes = std::fs::read(&path)?;
