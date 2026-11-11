@@ -145,7 +145,7 @@ public final class AppModel {
         if let tokensFile {
             self.init(config: config, tokens: FileTokenStore(url: tokensFile))
         } else {
-            self.init(config: config, tokens: KeychainTokenStore(service: "dev.pitwall.hosts"))
+            self.init(config: config, tokens: KeychainTokenStore(service: AppModel.keychainService))
         }
     }
 
@@ -404,6 +404,23 @@ public final class AppModel {
         default:
             throw AppError.host("an answer with no terminal")
         }
+    }
+
+    /// The Keychain service of the tokens of the hosts.
+    public static let keychainService = "dev.pitwall.hosts"
+
+    /// For a try by a script: waits until the host of that name is ready (at
+    /// most 15 seconds) and opens a terminal there.
+    @discardableResult
+    public func openTerminal(onHostNamed name: String) async throws -> String {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while ContinuousClock.now < deadline {
+            if let host = hosts.values.first(where: { $0.record.name == name }), host.connectionState == .ready, host.state.epoch != nil {
+                return try await newTerminal(onHost: host.record.id)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw AppError.host("\(name) was not ready in 15 seconds")
     }
 
     /// At the start of the app: one terminal on the Local engine when no

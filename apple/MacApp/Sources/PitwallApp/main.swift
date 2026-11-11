@@ -1,4 +1,5 @@
 import AppKit
+import PitwallKit
 import PitwallMacUI
 
 // The program of the Mac app.
@@ -8,6 +9,10 @@ import PitwallMacUI
 //   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try.
 //   PitwallApp --root <folder> --window-dump   in a try: `kill -USR1` writes <folder>/window.png and window.txt (mode 0600)
 //   PitwallApp --background                    the window opens behind the other apps
+//   PitwallApp --add-host <name> --url ws://<tailnet name>:<port>/v1/socket --pair <file>
+//                                              adds a host and ends. <file> holds the two lines that
+//                                              `pitwall token new` printed on that host. With --root: into that folder
+//   PitwallApp --root <folder> --open-on <name>  in a try: opens one terminal on that host at the start
 //   PitwallApp --fixture                       the window with sample data, no engine
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --drawer terminal     with one drawer open
@@ -136,6 +141,20 @@ guard arguments.contains("--fixture") else {
             config.hostsFile = config.localRoot.appendingPathComponent("hosts.json")
             tokensFile = config.localRoot.appendingPathComponent("app-tokens.json")
         }
+        if let name = value(after: "--add-host") {
+            guard let url = value(after: "--url").flatMap(URL.init(string:)), let pairFile = value(after: "--pair") else {
+                fail("--add-host needs --url and --pair")
+            }
+            let tokens: any TokenStore = tokensFile.map { FileTokenStore(url: $0) } ?? KeychainTokenStore(service: AppModel.keychainService)
+            do {
+                let pair = try String(contentsOfFile: pairFile, encoding: .utf8)
+                let record = try Pairing.addHost(name: name, url: url, pair: pair, hostsFile: config.hostsFile, tokens: tokens)
+                print("added the host \(record.name) (\(record.id))")
+                exit(0)
+            } catch {
+                fail("the host was not added: \(error)")
+            }
+        }
         let model = AppModel(config: config, tokensFile: tokensFile)
         // With `--root` and `--window-dump`, the signal USR1 makes the app
         // write its window into `<root>/window.png` and the text of the
@@ -186,6 +205,13 @@ guard arguments.contains("--fixture") else {
             do {
                 try await model.start()
                 await model.openFirstTerminal()
+                if tokensFile != nil, let name = value(after: "--open-on") {
+                    do {
+                        try await model.openTerminal(onHostNamed: name)
+                    } catch {
+                        NSLog("Pitwall: no terminal on %@: %@", name, "\(error)")
+                    }
+                }
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Pitwall could not start its engine"

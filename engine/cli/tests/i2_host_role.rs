@@ -162,3 +162,156 @@ async fn i2_the_role_host_serves_the_owner_on_the_tailnet_and_nobody_on_loopback
     let status = engine.wait().expect("wait");
     assert!(status.success(), "the planned stop of the role host: {status}");
 }
+
+/// A host on another machine (the home Mac), from this one. It runs only with
+/// `PITWALL_I2_URL` (ws://<tailnet address>:<port>/v1/socket), `PITWALL_I2_BUILD`
+/// (the build string of that host) and `PITWALL_I2_PAIR` (a file with the two
+/// lines that `pitwall token new` printed). It opens a terminal there, types
+/// into `cat`, and prints the key-to-echo delay (test 2 of ARCHITECTURE.md
+/// section 16).
+#[tokio::test]
+async fn i2_a_host_on_another_machine_serves_a_terminal() {
+    use pitwall_net::client::Incoming;
+    use pitwall_protocol::ids::StreamName;
+    let (Ok(url), Ok(build), Ok(pair)) = (
+        std::env::var("PITWALL_I2_URL"),
+        std::env::var("PITWALL_I2_BUILD"),
+        std::env::var("PITWALL_I2_PAIR"),
+    ) else {
+        eprintln!("i2: SKIPPED, no PITWALL_I2_URL, PITWALL_I2_BUILD and PITWALL_I2_PAIR");
+        return;
+    };
+    let pair = std::fs::read_to_string(pair).expect("the pair file");
+    let mut lines = pair.lines();
+    let device = lines.next().and_then(|l| l.strip_prefix("device ")).expect("device line");
+    let token = lines.next().and_then(|l| l.strip_prefix("token ")).expect("token line");
+    let credentials = Credentials {
+        device_id: device.to_string(),
+        token: token.to_string(),
+        build,
+    };
+
+    // The checks of the handshake hold across two machines.
+    let wrong = Credentials {
+        token: "0".repeat(token.len()),
+        ..credentials.clone()
+    };
+    assert!(matches!(
+        Client::connect_ws(&url, &wrong).await,
+        Err(ClientError::Rejected(reject)) if reject.code == RejectCode::UnknownDevice as i32
+    ));
+    let other_build = Credentials {
+        build: "not-the-build".into(),
+        ..credentials.clone()
+    };
+    assert!(matches!(
+        Client::connect_ws(&url, &other_build).await,
+        Err(ClientError::Rejected(reject)) if reject.code == RejectCode::UpdateRequired as i32
+    ));
+
+    let dial = Instant::now();
+    let mut client = Client::connect_ws(&url, &credentials)
+        .await
+        .unwrap_or_else(|error| panic!("{url}: {error}"));
+    eprintln!(
+        "i2: connected and welcomed in {:?}, host {:?}",
+        dial.elapsed(),
+        client.welcome().host_name
+    );
+    let mut pings: Vec<Duration> = Vec::new();
+    for _ in 0..20 {
+        let at = Instant::now();
+        client.ping().await.expect("pong");
+        pings.push(at.elapsed());
+    }
+    pings.sort();
+    eprintln!("i2: ping, 20 times: median {:?}, longest {:?}", pings[10], pings[19]);
+
+    let opened = client
+        .command(pb::command::Body::OpenTerminal(pb::OpenTerminal {
+            folder: String::new(),
+            cols: 80,
+            rows: 24,
+        }))
+        .await
+        .expect("a result");
+    let Some(pb::command_result::Result::Terminal(terminal)) = opened.result else {
+        panic!("open_terminal: {opened:?}")
+    };
+    client
+        .subscribe(1, &StreamName::Terminal(terminal.terminal_id.clone()), None)
+        .await
+        .expect("subscribe");
+
+    // Reads output until `needle` shows, and gives the time it took. `None`
+    // after `limit`.
+    async fn until(client: &mut Client, needle: &[u8], limit: Duration) -> Option<Duration> {
+        let at = Instant::now();
+        let mut seen: Vec<u8> = Vec::new();
+        loop {
+            let left = limit.checked_sub(at.elapsed())?;
+            let next = tokio::time::timeout(left, client.next()).await.ok()?.expect("no carrier error");
+            match next.expect("the host closed") {
+                Incoming::Output { payload, .. } => {
+                    seen.extend_from_slice(&payload);
+                    if seen.windows(needle.len()).any(|window| window == needle) {
+                        return Some(at.elapsed());
+                    }
+                }
+                Incoming::Message(_) => {}
+            }
+        }
+    }
+    // `cat` reads lines, and the terminal itself echoes each key. The login
+    // shell of a person can ask a question at its start and eat the first
+    // keys (oh-my-zsh did, on the home Mac), so this tries until `cat` runs:
+    // then a line comes back two times, from the terminal and from `cat`.
+    let limit = Duration::from_secs(20);
+    let mut cat_runs = false;
+    for round in 0..5 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        client.input(1, terminal.epoch, b"\nexec cat\n").await.expect("input");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let line = format!("ready-{round}");
+        client
+            .input(1, terminal.epoch, format!("{line}\n").as_bytes())
+            .await
+            .expect("input");
+        if until(&mut client, format!("{line}\r\n{line}").as_bytes(), Duration::from_secs(3))
+            .await
+            .is_some()
+        {
+            cat_runs = true;
+            break;
+        }
+    }
+    assert!(cat_runs, "cat did not start in the terminal");
+
+    let mut delays: Vec<Duration> = Vec::new();
+    for round in 0..200u32 {
+        let key = [b'a' + (round % 26) as u8, b'0' + (round % 10) as u8, b'#'];
+        client.input(1, terminal.epoch, &key).await.expect("input");
+        delays.push(until(&mut client, &key, limit).await.expect("the echo of a key"));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    delays.sort();
+    eprintln!(
+        "i2: key to echo, 200 keys: median {:?}, 95th {:?}, longest {:?}",
+        delays[100], delays[190], delays[199]
+    );
+    // The 5 ms output window of the host is inside this number.
+    assert!(
+        delays[100] < Duration::from_millis(250),
+        "the median key-to-echo delay is {:?}",
+        delays[100]
+    );
+
+    let closed = client
+        .command(pb::command::Body::CloseTerminal(pb::CloseTerminal {
+            terminal_id: terminal.terminal_id,
+        }))
+        .await
+        .expect("a result");
+    assert!(matches!(closed.result, Some(pb::command_result::Result::Done(_))), "{closed:?}");
+    client.close().await;
+}
