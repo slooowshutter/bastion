@@ -111,7 +111,9 @@ pub struct ByteLog {
     /// The offset of the last `day` record.
     day_start: u64,
     /// The `to` of the current day's gap, once the daily limit removed bytes.
-    day_gap_to: Option<u64>,
+    /// The gap of the current day: whole segments, from its first byte to
+    /// the byte after its last.
+    day_gap: Option<(u64, u64)>,
 }
 
 /// A reader of one log. Cheap to clone. Sees every byte once `append`
@@ -270,12 +272,12 @@ impl ByteLog {
         write_meta_line(&mut meta, "open")?;
         meta.sync_all()?;
 
-        let half = limits.day_limit_bytes / 2;
         let (day, day_start) = day_rec.unwrap_or((u64::MAX, 0));
-        let day_gap_to = if day != u64::MAX && limits.day_limit_bytes > 0 {
-            gaps.iter().find(|g| g.0 == day_start + half).map(|g| g.1)
-        } else {
+        // The gap of the current day is the last one that starts in it.
+        let day_gap = if day == u64::MAX {
             None
+        } else {
+            gaps.iter().rfind(|g| g.0 >= day_start).copied()
         };
 
         let seg = limits.segment_bytes;
@@ -304,7 +306,7 @@ impl ByteLog {
             seg_start,
             day,
             day_start,
-            day_gap_to,
+            day_gap,
         };
         Ok(Opened {
             log,
@@ -353,7 +355,7 @@ impl ByteLog {
             write_meta_line(&mut self.meta, &format!("day {day} {}", self.end))?;
             self.day = day;
             self.day_start = self.end;
-            self.day_gap_to = None;
+            self.day_gap = None;
         }
 
         self.write_bytes(bytes)?;
@@ -421,39 +423,38 @@ impl ByteLog {
 
     /// Removes whole segment files in the middle of the day, keeping the
     /// first and the last half of `day_limit_bytes`, and records the gap.
+    /// Over the daily limit, whole segments between the first half and the
+    /// last half of the limit go. The gap is exactly those segments, so its
+    /// record is written one time for each segment that goes, and a reader
+    /// finds every byte outside the gap on disk.
     fn enforce_day_limit(&mut self) -> Result<(), LogError> {
         let limit = self.limits.day_limit_bytes;
-        if limit == 0 || self.day == u64::MAX || self.end - self.day_start <= limit {
+        let seg = self.limits.segment_bytes;
+        if limit == 0 || seg == 0 || self.end - self.day_start <= limit {
             return Ok(());
         }
         let half = limit / 2;
-        let from = self.day_start + half;
-        let to = self.end - half;
-        if to <= from {
+        // The first segment that starts at or after the end of the first half.
+        let first = (self.day_start + half).div_ceil(seg) * seg;
+        // Segments that end at or before the start of the last half can go.
+        let keep_from = ((self.end - half) / seg) * seg;
+        let (from, done) = self.day_gap.unwrap_or((first, first));
+        if keep_from <= done {
             return Ok(());
         }
-
-        let grew = match self.day_gap_to {
-            Some(prev) => to > prev,
-            None => true,
-        };
-        if grew {
-            write_meta_line(&mut self.meta, &format!("gap {from} {to}"))?;
-            self.meta.sync_all()?;
-            set_gap(&mut lock(&self.shared)?.gaps, from, to);
-            self.day_gap_to = Some(to);
-        }
-
-        for start in segment_starts(&self.dir)? {
-            if start == self.seg_start {
-                continue;
+        // The record first, on disk, then the files.
+        write_meta_line(&mut self.meta, &format!("gap {from} {keep_from}"))?;
+        self.meta.sync_all()?;
+        set_gap(&mut lock(&self.shared)?.gaps, from, keep_from);
+        self.day_gap = Some((from, keep_from));
+        let mut start = done;
+        while start < keep_from {
+            match fs::remove_file(seg_path(&self.dir, start)) {
+                Ok(()) => tracing::debug!(start, "log segment removed by the daily limit"),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
             }
-            let path = seg_path(&self.dir, start);
-            let len = fs::metadata(&path)?.len();
-            if start >= from && start + len <= to {
-                fs::remove_file(&path)?;
-                tracing::debug!(start, len, "log segment removed by the daily limit");
-            }
+            start += seg;
         }
         Ok(())
     }
@@ -475,30 +476,40 @@ impl LogReader {
     /// segment and before a gap. `Ok(0)` when `from` is the end or past it.
     /// `LogError::Gap` when the byte at `from` was removed.
     pub fn read(&self, from: u64, buf: &mut [u8]) -> Result<usize, LogError> {
-        let shared = lock(&self.shared)?;
-        if from >= shared.end {
-            return Ok(0);
-        }
-        if let Some(gap) = shared.gaps.iter().find(|g| g.0 <= from && from < g.1) {
-            return Err(LogError::Gap { resume_at: gap.1 });
-        }
-
-        let seg = shared.limits.segment_bytes;
-        let seg_end = (from / seg + 1) * seg;
-        let mut limit = buf.len() as u64;
-        limit = limit.min(shared.end - from);
-        limit = limit.min(seg_end - from);
-        if let Some(gap) = shared.gaps.iter().find(|g| g.0 > from) {
-            limit = limit.min(gap.0 - from);
-        }
-        let n = limit as usize;
+        // Decide under the lock, read the file without it: a slow disk must
+        // not hold up the writer.
+        let (path, at, n) = {
+            let shared = lock(&self.shared)?;
+            if from >= shared.end {
+                return Ok(0);
+            }
+            if let Some(gap) = shared.gaps.iter().find(|g| g.0 <= from && from < g.1) {
+                return Err(LogError::Gap { resume_at: gap.1 });
+            }
+            let seg = shared.limits.segment_bytes;
+            let seg_start = (from / seg) * seg;
+            let mut limit = (buf.len() as u64).min(shared.end - from).min(seg_start + seg - from);
+            if let Some(gap) = shared.gaps.iter().find(|g| g.0 > from) {
+                limit = limit.min(gap.0 - from);
+            }
+            (seg_path(&shared.dir, seg_start), from - seg_start, limit as usize)
+        };
         if n == 0 {
             return Ok(0);
         }
-
-        let seg_start = (from / seg) * seg;
-        let mut file = File::open(seg_path(&shared.dir, seg_start))?;
-        file.seek(SeekFrom::Start(from - seg_start))?;
+        let mut file = match File::open(&path) {
+            Ok(file) => file,
+            // The daily limit removed the segment between the check and now.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let shared = lock(&self.shared)?;
+                return match shared.gaps.iter().find(|g| g.0 <= from && from < g.1) {
+                    Some(gap) => Err(LogError::Gap { resume_at: gap.1 }),
+                    None => Err(error.into()),
+                };
+            }
+            Err(error) => return Err(error.into()),
+        };
+        file.seek(SeekFrom::Start(at))?;
         let mut total = 0;
         while total < n {
             let got = file.read(&mut buf[total..n])?;

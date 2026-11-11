@@ -349,3 +349,22 @@ Checked by the lead right after the message: the `codex` that the shell finds is
 (From the planning conversation.)
 
 Done: `docs/TODO.md`. Section 1 is the MCP page: one row for each MCP server, one column for each agent and editor, and one single block when a server is on everywhere. Section 2 lists the 49 settings of Conductor's public reference, plus 3 that only the owner's settings file shows, each with "you use it", "in Pitwall today" and a proposal. Not done: the settings that only Conductor's settings window shows. The reference marks none as experimental.
+
+## Note 22: sandbox the builders
+
+> Security fix, now. Builders are running with --auto and no isolation.
+>
+> Let the builders that are running finish. Start no new builder until this is done:
+>
+> 1. Run each builder inside a macOS sandbox-exec profile. It may write only inside its own
+>    worktree, the build caches and temp folders. It may not read ~/.ssh, ~/Library/Keychains,
+>    ~/.claude, ~/.claude-b, ~/.config/gh, ~/.aws, ~/Documents or ~/conductor.
+> 2. Add permission rules to opencode.json that deny git push, gh, sudo, curl, wget and web fetch.
+> 3. Test the sandbox with one Rust card and one Swift card.
+>    SwiftPM has its own sandbox, so it may need --disable-sandbox inside ours.
+> 4. Write the rule into IMPLEMENTATION.md section 3 and AGENTS.md.
+> 5. Look at the diff of every card built before the sandbox for anything outside its allowed files.
+>
+> If the sandbox cannot be made to work, stop and tell me. Keep writing your own cards meanwhile.
+
+State when the message arrived: wave 1 was running. Eight builders had started with no sandbox: E1, E2, E3, E4, E5a (merged), A1 (ended, not reviewed), A2 and A3 (still running). The lead started no builder after the message.

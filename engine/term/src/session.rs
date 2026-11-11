@@ -206,7 +206,6 @@ impl TerminalSession {
             stop: Some(stop_tx),
             stop_waiters: Vec::new(),
             stopped: None,
-            log_broken: false,
         };
         tokio::spawn(core.run(reader, command_rx, exit_rx));
 
@@ -312,7 +311,6 @@ struct Core {
     stop_waiters: Vec<oneshot::Sender<ExitStatus>>,
     /// Set by the clean stop.
     stopped: Option<ExitStatus>,
-    log_broken: bool,
 }
 
 impl Core {
@@ -416,11 +414,11 @@ impl Core {
             Ok(_) => {
                 self.end.send_replace(log.end());
             }
-            Err(error) if !self.log_broken => {
-                self.log_broken = true;
+            Err(error) => {
+                // A half-written append would shift every later offset. So the log ends here.
                 tracing::error!(%error, "the terminal log cannot be written. Output of this terminal is lost from here");
+                self.log = None;
             }
-            Err(_) => {}
         }
         self.pending.clear();
     }
