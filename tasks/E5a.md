@@ -1,5 +1,5 @@
 # E5a Mode tracker
-Status: building
+Status: merged
 Part: 1   Wave: 1   Writer: builder   Needs: Step 0
 
 Goal: Write the mode tracker: a small struct that remembers the terminal modes that the `vt100` crate forgets, and that can write the bytes that set them again.
@@ -33,3 +33,5 @@ Traps:
 - The title is text. Join the parts after the first with `;`, read the bytes with `String::from_utf8_lossy`, then cut to `pitwall_core::limits::TITLE_MAX_BYTES` bytes at a character border (`str::is_char_boundary`).
 - A scroll region with a top of 2 or more and no bottom is kept as `(top, 0)`, and `restore` writes it as `CSI top r`.
 - The soft reset `CSI ! p` arrives as `csi(&[], b"!", 'p')`. It clears everything except the title. `ESC c` arrives as `esc(b"", b'c')` and clears everything.
+
+Review: merged in round 1. Builder time of the first round: 61 seconds. The lead ran check-card, the Rust gate and the e05a tests, and read the file. One note, fixed by the lead after the merge: a change with mode 3 (remove bits) on an empty keyboard stack pushed the flags instead of 0.
