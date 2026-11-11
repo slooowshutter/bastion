@@ -15,6 +15,17 @@ You build one card of Pitwall. The card is your prompt. It is also in `tasks/<ID
 9. Rust: `tokio` only, and no blocking call in an async function. Swift: Swift 6 language mode, and no AppKit import in `PitwallKit`.
 10. Finish only when the gate passes, in the form that your card names under "Done when": `scripts/gate.sh <ID> --rust` for a card that touches only `engine/`, `scripts/gate.sh <ID> --swift` for a card that touches only `apple/`. The lead runs the full gate before the merge. Then write a short report: what you did, what you did not do, and what you are not sure of.
 
+## The sandbox
+
+You run inside a sandbox. This is on purpose. Do not try to get around it.
+
+- You can write only in the folder of your card and in temp folders (`/tmp`, `$TMPDIR`).
+- In your folder you cannot change `.git`, `scripts/`, `tasks/`, `opencode.json` or `AGENTS.md`. So `git add` and `git commit` fail: do not commit. The lead commits your work.
+- You cannot read the home folder of the owner outside your card: no `~/.ssh`, `~/Documents`, `~/.claude` and so on. You never need them.
+- There is no internet. `curl`, `wget`, `gh`, `git push`, `sudo` and web fetch are refused. Every dependency is already in your folder.
+- `swift` in your shell is a wrapper that keeps SwiftPM inside your folder. Use it as usual.
+- "Operation not permitted" for something outside your folder is the sandbox. It is not a bug to fix. If your card cannot be done inside these limits, stop and say so in your report.
+
 ## What "the contract" is
 
 When two files disagree, the higher one wins, and you stop and report it:
@@ -48,7 +59,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
-Swift. First, in every shell: `export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` (the terminal library does not build with the Xcode beta that is the default of this Mac).
+Swift. `DEVELOPER_DIR` is already set for you to the release Xcode (the terminal library does not build with the Xcode beta that is the default of this Mac).
 
 ```
 swift test --package-path apple/PitwallKit --filter <prefix>     for example: --filter a01_
@@ -68,7 +79,7 @@ A Swift test that reaches a `notBuilt` call stops the whole test run with "Fatal
 ## Never
 
 - Never put a secret, a token or a `.env` value in code, a test, a log or your report.
-- Never run `git push`, `git reset --hard`, `git clean` or `git checkout` on files that are not yours.
+- Never run `git push`, `git reset --hard`, `git clean`, `git commit` or `git checkout` on files that are not yours.
 - Never install a tool or a package.
 - Never edit `tasks/`, `CONTRACTS.md`, `proto/`, `scripts/`, a `Cargo.toml`, a `Package.swift` or a lock file, unless your card lists that exact path.
 

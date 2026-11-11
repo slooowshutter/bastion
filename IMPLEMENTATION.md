@@ -31,7 +31,7 @@ The research and review reports are background. A builder never reads them as in
 ## 3. How one card moves
 
 1. **Cut.** The lead writes `tasks/<ID>.md` from the template of section 4. The public signatures and the acceptance tests already exist in the repository, and the tests fail.
-2. **Start.** The lead makes a worktree at `~/pitwall-build/<ID>` on the branch `card/<ID>`, and starts one builder there with the card as its prompt. The command:
+2. **Start.** The lead runs `scripts/start-card.sh <ID>`. It makes the folder `~/pitwall-build/<ID>`, a clone of the repository on the branch `card/<ID>`, and starts one builder there with the card as its prompt, inside the sandbox. The command of the builder:
 
    ```
    opencode run --pure --auto -m openrouter/deepseek/deepseek-v4.1-flash:nitro --dir ~/pitwall-build/<ID> "<the card text>" < /dev/null
@@ -40,12 +40,21 @@ The research and review reports are background. A builder never reads them as in
    - The model is the owner's choice of 11 Nov (notes, notes 15 and 18): DeepSeek V4.1 Flash through his OpenRouter key, with `:nitro`. Nitro makes OpenRouter pick the provider with the highest speed for each request.
    - OpenCode knows the `:nitro` name only because `opencode.json` at the root of this repository declares it. Without that file the run fails with a server error.
    - `< /dev/null` is required. Without it the run waits for input and never ends. Both points were tested on the laptop on 11 Nov.
-   - A second round goes to the same session with `--session <id>`.
-   - Not checked: OpenCode reads the owner's skill folders at each start, which takes about 15 seconds. Wave 1 shows if they disturb a builder.
+   - A second round goes to the same session with `--session <id>`: `scripts/start-card.sh <ID> --again <notes file>`.
+
+   **The sandbox (owner note 22, 11 Nov).** `--auto` lets the builder run any command. So every builder runs inside a macOS `sandbox-exec` profile, `scripts/builder.sb`, through `scripts/sandboxed.sh`. No builder ever starts without it.
+
+   - **Writes:** only the folder of its card and temp folders. The build caches of cargo and SwiftPM are inside the folder of the card. Inside that folder, what controls the builder is read-only: `.git`, `scripts/`, `tasks/`, `opencode.json`, `AGENTS.md`.
+   - **Reads that are refused:** `~/.ssh`, `~/Library/Keychains`, `~/.claude`, `~/.claude-b`, `~/.config/gh`, `~/.aws`, `~/Documents`, `~/conductor`, and more of that kind (other logins, browsers, mail, personal folders). The profile has the list.
+   - **Network:** only this machine. The model service is reached through `scripts/egress-proxy.py` on loopback, which passes `openrouter.ai` and nothing else.
+   - **Signals:** only to processes that the builder started.
+   - **Second line:** `opencode.json` denies `git push`, `gh`, `sudo`, `curl`, `wget`, `ssh`, `security` and web fetch. This is a list of patterns. It does not replace the sandbox.
+   - **The lead follows the same rule.** The wrapper and the profile run from the lead's repository, never from the folder of a card. The lead runs code of a card (the gate, a test) only with `scripts/card-gate.sh <ID>`, inside the same sandbox, until the card is reviewed and merged. `scripts/check-card.sh` and `scripts/merge-card.sh` run no code of the card, and run git there with hooks off.
+   - **What the sandbox does not stop:** a builder can read OpenCode's own key file, because OpenCode runs in the same sandbox. It cannot send it anywhere but to the model service. A builder can reach services that listen on loopback of this Mac. The code and the card text go to DeepSeek, as before.
 3. **Build.** The builder writes the code and its own unit tests, and runs `scripts/gate.sh` until it passes.
-4. **Check.** The lead runs `scripts/check-card.sh <ID>` (the diff changes only the files that the card allows) and `scripts/gate.sh` again.
+4. **Check.** The lead runs `scripts/check-card.sh <ID>` (the diff changes only the files that the card allows) and the gate again with `scripts/card-gate.sh <ID>`, inside the sandbox.
 5. **Review.** The lead reads the whole diff against the review list of section 6.
-6. **Result.** Merge into the integration branch, or send back with numbered notes. After two failed rounds the lead writes the card.
+6. **Result.** Merge into the integration branch with `scripts/merge-card.sh`, then run the full gate, or send back with numbered notes. After two failed rounds the lead writes the card.
 7. **Record.** The card gets a `Status:` line and the review notes. `grep -H '^Status:' tasks/*.md` is the board.
 
 **A report is a claim, not a fact.** This holds for a builder, for a checker and for the lead. The lead confirms each "Done when" by running it. In each report to the owner, the lead says what it ran, what the result was, and what it did not run.
