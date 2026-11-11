@@ -61,7 +61,8 @@ apple/
   PitwallKit/ Swift package: protocol codec, models, stores, transport, shared SwiftUI views
   MacApp/     AppKit shell and the heavy views
 tests/        conformance suite, terminal recordings, agent contract suite
-scripts/      gate.sh, deploy-host.sh, release
+scripts/      gate.sh and the tools of the build
+deploy/       deploy-host.sh and the LaunchAgent file
 tasks/        one card for each unit of work (IMPLEMENTATION.md)
 CONTRACTS.md  state lists and rules that code cannot express
 AGENTS.md     rules for every builder agent

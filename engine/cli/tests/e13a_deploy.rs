@@ -1,4 +1,4 @@
-//! Acceptance tests of card E13a: the draft of `scripts/deploy-host.sh` and
+//! Acceptance tests of card E13a: the draft of `deploy/deploy-host.sh` and
 //! the LaunchAgent file. ARCHITECTURE.md section 4.3. The real run on a Mac
 //! is the work of the lead (card E13).
 #![cfg(target_os = "macos")]
@@ -16,7 +16,7 @@ fn repo() -> PathBuf {
 
 fn deploy(args: &[&str]) -> (bool, String, String) {
     let output = Command::new("/bin/bash")
-        .arg(repo().join("scripts/deploy-host.sh"))
+        .arg(repo().join("deploy/deploy-host.sh"))
         .args(args)
         .output()
         .expect("bash runs");
