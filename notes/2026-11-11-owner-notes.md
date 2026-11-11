@@ -258,3 +258,14 @@ Answer given: nothing of the plan is left out. The prompt covers one step, becau
 > i think we should do it all at once no?
 
 Answer given: yes for all of part 1 in one run, with no stop for him: Step 0, the check of the contracts by a second agent, waves 1 to 3, and the test on Local. The run stops only for the home Mac (I2, I3), for the test that costs usage on two accounts (D3), and for a point that the plan does not decide. Parts 2 and 3 start after that, because the home Mac drills and the side tests of part 1 decide parts of their design.
+
+## Note 18: nitro
+
+> Hygiene  him to use the nitro mode to go the fastest possible. We need the fastest model on OpenRouter, the fastest version of it. We need Nitro in it. And you said to use OpenCode also?
+
+Done and tested on the laptop on 11 Nov:
+
+1. **Nitro:** the builders use `openrouter/deepseek/deepseek-v4.1-flash:nitro`. OpenCode refused that name at first. It works after `opencode.json` at the root of the repository declares it.
+2. **His own setting:** his global OpenCode settings already send the plain model name to one provider, Baseten, with no fallback. The nitro name does not use that setting. One request of about 3,000 tokens took 15 seconds on each route, and most of that time is the start of OpenCode. So this test does not show which route is faster.
+3. **A trap found:** `opencode run` waits for input and never ends when it starts from a script, unless the command ends with `< /dev/null`.
+4. **OpenCode:** yes. OpenCode is the program that reads files, edits them and runs the tests. OpenRouter only delivers the answers of the model.

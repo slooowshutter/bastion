@@ -31,7 +31,17 @@ The research and review reports are background. A builder never reads them as in
 ## 3. How one card moves
 
 1. **Cut.** The lead writes `tasks/<ID>.md` from the template of section 4. The public signatures and the acceptance tests already exist in the repository, and the tests fail.
-2. **Start.** The lead makes a worktree at `~/pitwall-build/<ID>` on the branch `card/<ID>`, and starts one builder there with the card as its prompt. The command: `opencode run --pure --auto -m openrouter/deepseek/deepseek-v4.1-flash --dir ~/pitwall-build/<ID> "<the card text>"`. The model is the owner's choice of 11 Nov (notes, note 15). A second round goes to the same session with `--session <id>`.
+2. **Start.** The lead makes a worktree at `~/pitwall-build/<ID>` on the branch `card/<ID>`, and starts one builder there with the card as its prompt. The command:
+
+   ```
+   opencode run --pure --auto -m openrouter/deepseek/deepseek-v4.1-flash:nitro --dir ~/pitwall-build/<ID> "<the card text>" < /dev/null
+   ```
+
+   - The model is the owner's choice of 11 Nov (notes, notes 15 and 18): DeepSeek V4.1 Flash through his OpenRouter key, with `:nitro`. Nitro makes OpenRouter pick the provider with the highest speed for each request.
+   - OpenCode knows the `:nitro` name only because `opencode.json` at the root of this repository declares it. Without that file the run fails with a server error.
+   - `< /dev/null` is required. Without it the run waits for input and never ends. Both points were tested on the laptop on 11 Nov.
+   - A second round goes to the same session with `--session <id>`.
+   - Not checked: OpenCode reads the owner's skill folders at each start, which takes about 15 seconds. Wave 1 shows if they disturb a builder.
 3. **Build.** The builder writes the code and its own unit tests, and runs `scripts/gate.sh` until it passes.
 4. **Check.** The lead runs `scripts/check-card.sh <ID>` (the diff changes only the files that the card allows) and `scripts/gate.sh` again.
 5. **Review.** The lead reads the whole diff against the review list of section 6.
