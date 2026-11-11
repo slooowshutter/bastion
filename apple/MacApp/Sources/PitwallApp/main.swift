@@ -1,8 +1,11 @@
 import AppKit
 import PitwallMacUI
 
-// The program of the Mac app. Card A9 (lead) adds the real mode.
+// The program of the Mac app.
 //
+//   PitwallApp                                 the app: it starts the Local engine and shows its terminals
+//   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: beside this program)
+//   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try
 //   PitwallApp --fixture                       the window with sample data, no engine
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --drawer terminal     with one drawer open
@@ -20,8 +23,139 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
+/// The menu items call this object. A menu holds its target weakly, so the
+/// program keeps it.
+@MainActor
+final class Commands: NSObject, NSApplicationDelegate {
+    let model: AppModel
+
+    init(model: AppModel) {
+        self.model = model
+    }
+
+    @objc func newTerminal(_ sender: Any?) { model.addTab() }
+    @objc func closeTerminal(_ sender: Any?) {
+        guard let id = model.selectedTerminalID else { return }
+        Task { await model.closeTerminal(id) }
+    }
+    @objc func copySelection(_ sender: Any?) { model.copySelection() }
+    @objc func pasteText(_ sender: Any?) { model.paste() }
+    @objc func selectEverything(_ sender: Any?) { model.selectAll() }
+    @objc func nextTab(_ sender: Any?) { model.selectNeighbor(1) }
+    @objc func previousTab(_ sender: Any?) { model.selectNeighbor(-1) }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        model.probeConnections()
+    }
+
+    @objc func didWake(_ notification: Notification) {
+        model.probeConnections()
+    }
+
+    /// The Local engine stops in the planned way before the app ends, so its
+    /// terminals write their clean-stop markers.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        Task {
+            await model.stop()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
+    func mainMenu() -> NSMenu {
+        func item(_ title: String, _ action: Selector?, _ key: String, _ modifiers: NSEvent.ModifierFlags = .command, target: Bool = true) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+            item.keyEquivalentModifierMask = modifiers
+            if target { item.target = self }
+            return item
+        }
+        func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+            let menu = NSMenu(title: title)
+            items.forEach(menu.addItem)
+            let holder = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+            holder.submenu = menu
+            return holder
+        }
+        let main = NSMenu()
+        main.addItem(
+            menu(
+                "Pitwall",
+                [
+                    item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h", target: false),
+                    .separator(),
+                    item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q", target: false),
+                ]))
+        main.addItem(
+            menu(
+                "Shell",
+                [
+                    item("New Terminal", #selector(newTerminal(_:)), "t"),
+                    item("Close Terminal", #selector(closeTerminal(_:)), "w"),
+                ]))
+        main.addItem(
+            menu(
+                "Edit",
+                [
+                    item("Copy", #selector(copySelection(_:)), "c"),
+                    item("Paste", #selector(pasteText(_:)), "v"),
+                    item("Select All", #selector(selectEverything(_:)), "a"),
+                ]))
+        let window = menu(
+            "Window",
+            [
+                item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m", target: false),
+                .separator(),
+                item("Next Terminal", #selector(nextTab(_:)), "]", [.command, .shift]),
+                item("Previous Terminal", #selector(previousTab(_:)), "[", [.command, .shift]),
+            ])
+        main.addItem(window)
+        NSApplication.shared.windowsMenu = window.submenu
+        return main
+    }
+}
+
 guard arguments.contains("--fixture") else {
-    fail("only --fixture works until card A9")
+    MainActor.assumeIsolated {
+        let bin =
+            value(after: "--engine-bin").map { URL(fileURLWithPath: $0) }
+            ?? Bundle.main.executableURL?.deletingLastPathComponent()
+            ?? URL(fileURLWithPath: ".")
+        var config = AppConfig.standard(bin: bin)
+        if let root = value(after: "--root") {
+            config.localRoot = URL(fileURLWithPath: root)
+            config.hostsFile = config.localRoot.appendingPathComponent("hosts.json")
+        }
+        let model = AppModel(config: config)
+        let commands = Commands(model: model)
+        let app = NSApplication.shared
+        app.setActivationPolicy(.regular)
+        app.delegate = commands
+        app.mainMenu = commands.mainMenu()
+        NSWorkspace.shared.notificationCenter.addObserver(
+            commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
+        let controller = FocusWindowController(shell: model.shell)
+        controller.showWindow(nil)
+        app.activate(ignoringOtherApps: true)
+        Task {
+            do {
+                try await model.start()
+                await model.openFirstTerminal()
+            } catch {
+                let alert = NSAlert()
+                alert.messageText = "Pitwall could not start its engine"
+                alert.informativeText = "\(error)"
+                alert.runModal()
+                app.terminate(nil)
+            }
+        }
+        // The window and the commands live as long as the program.
+        withExtendedLifetime((controller, commands)) {
+            app.run()
+        }
+    }
+    exit(0)
 }
 
 MainActor.assumeIsolated {

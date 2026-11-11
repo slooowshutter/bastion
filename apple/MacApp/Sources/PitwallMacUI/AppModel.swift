@@ -1,0 +1,533 @@
+import AppKit
+import PitwallKit
+
+// Card A9 (lead). The real mode of the app: the hosts and their connections,
+// the stores, the tabs, and the terminal bytes from the socket to the view
+// (ARCHITECTURE.md section 10).
+
+/// Where the app finds its programs and keeps its files.
+public struct AppConfig: Sendable {
+    /// The program `pitwalld`.
+    public var enginePath: URL
+    /// The program `pitwall`.
+    public var toolPath: URL
+    /// The file of host records.
+    public var hostsFile: URL
+    /// The root of the Local engine. The path of its socket is at most 103
+    /// bytes long, so this folder cannot be deep.
+    public var localRoot: URL
+
+    public init(enginePath: URL, toolPath: URL, hostsFile: URL, localRoot: URL) {
+        self.enginePath = enginePath
+        self.toolPath = toolPath
+        self.hostsFile = hostsFile
+        self.localRoot = localRoot
+    }
+
+    /// The places of the installed app: `~/Library/Application Support/Pitwall`
+    /// (CONTRACTS.md section 9.1), with the two programs in `bin`.
+    public static func standard(bin: URL) -> AppConfig {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Pitwall")
+        return AppConfig(
+            enginePath: bin.appendingPathComponent("pitwalld"),
+            toolPath: bin.appendingPathComponent("pitwall"),
+            hostsFile: support.appendingPathComponent("hosts.json"),
+            localRoot: support.appendingPathComponent("local"))
+    }
+}
+
+/// The app behind the window. It owns the shell view and changes its model.
+@MainActor
+public final class AppModel {
+    /// What the app holds for one host.
+    private struct Host {
+        var record: HostRecord
+        var connection: Connection
+        var listener: Task<Void, Never>
+        var connectionState = ConnectionState.disconnected
+        var state = HostState()
+        /// The terminals whose stream is behind.
+        var catchingUp: Set<String> = []
+        /// The terminals that this connection watches.
+        var watched: Set<String> = []
+        /// True after one new token was made for a host that refused the old one.
+        var tokenRenewed = false
+    }
+
+    public let shell: FocusShellView
+    private let config: AppConfig
+    private let tokens: any TokenStore
+    private let engine: LocalEngine
+    private let views = TerminalViews()
+    private var hosts: [String: Host] = [:]
+    /// The host IDs in the order of the host file.
+    private var order: [String] = []
+    private var selectedTabID: String?
+    /// A terminal that this app just opened, until its tab exists.
+    private var openedTabID: String?
+    private var drawer: DrawerKind?
+    /// True from the start of `stop`: nothing starts the engine again.
+    private var stopping = false
+    private var reviving = false
+    private var lastRevival = ContinuousClock.now - .seconds(60)
+    /// The last notice for the person, for the log and for tests.
+    public private(set) var lastNotice: String?
+
+    public init(config: AppConfig, tokens: any TokenStore) {
+        self.config = config
+        self.tokens = tokens
+        self.engine = LocalEngine(
+            config: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot),
+            tokens: tokens)
+        self.shell = FocusShellView(
+            model: ShellModel(
+                title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [],
+                selectedTabID: nil, drawer: nil))
+        shell.onAction = { [weak self] action in self?.handle(action) }
+    }
+
+    /// The app as people run it: the tokens of its hosts are in the Keychain.
+    public convenience init(config: AppConfig) {
+        self.init(config: config, tokens: KeychainTokenStore(service: "dev.pitwall.hosts"))
+    }
+
+    // MARK: - Start and stop
+
+    /// Starts the Local engine and connects to every host of the host file.
+    public func start() async throws {
+        let file = HostRecordFile(url: config.hostsFile)
+        var records = try file.load()
+        let local = try await startLocalEngine(records.first { $0.isLocal })
+        if let index = records.firstIndex(where: { $0.id == local.id }) {
+            records[index] = local
+        } else {
+            records.insert(local, at: 0)
+            try file.save(records)
+        }
+        order = records.map(\.id)
+        for record in records {
+            try await connect(record)
+        }
+        render()
+    }
+
+    /// Ends every connection, then the Local engine. The terminals of the
+    /// other hosts live on.
+    public func stop() async {
+        stopping = true
+        for id in order {
+            guard let host = hosts[id] else { continue }
+            await host.connection.stop()
+            host.listener.cancel()
+        }
+        hosts = [:]
+        await engine.stop()
+    }
+
+    /// Stops the Local engine and starts it again. Its terminals get a new
+    /// shell and keep their history (CONTRACTS.md section 7.7).
+    public func restartLocalEngine() async throws {
+        guard let local = hosts.values.first(where: { $0.record.isLocal })?.record else { return }
+        reviving = true
+        defer { reviving = false }
+        await engine.stop()
+        _ = try await startLocalEngine(local)
+    }
+
+    private func startLocalEngine(_ record: HostRecord?) async throws -> HostRecord {
+        var record = try await engine.start(record: record)
+        // The socket is where this app starts the engine, whatever the file says.
+        record.endpoint = .local(socketPath: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot).socketPath)
+        return record
+    }
+
+    private func connect(_ record: HostRecord) async throws {
+        guard let token = try tokens.token(forHost: record.id) else {
+            notice("\(record.name) has no token on this Mac. Pair it again.")
+            return
+        }
+        let dialer: any TransportDialer
+        switch record.endpoint {
+        case .local(let socketPath): dialer = LocalSocketDialer(path: socketPath)
+        case .webSocket(let url): dialer = WebSocketDialer(url: url)
+        }
+        // A host takes only a client of its own build. The Local engine is
+        // the one of this app. A remote host gets the same programs from the
+        // same deploy, so its build is the build of this engine too.
+        let build = await engine.build ?? ""
+        let connection = Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
+        let id = record.id
+        let listener = Task { [weak self] in
+            for await event in connection.events {
+                self?.handle(event, from: id)
+            }
+        }
+        hosts[id] = Host(record: record, connection: connection, listener: listener)
+        await connection.start()
+    }
+
+    // MARK: - What a connection tells
+
+    private func handle(_ event: ConnectionEvent, from hostID: String) {
+        guard var host = hosts[hostID] else { return }
+        switch event {
+        case .state(let state):
+            host.connectionState = state
+            hosts[hostID] = host
+            if case .rejected(let code) = state {
+                rejected(hostID, code)
+            }
+            if state == .disconnected, host.record.isLocal {
+                reviveLocalEngine(host.record)
+            }
+        case .welcome:
+            break
+        case .host(let message):
+            if HostStore.reduce(&host.state, message) == .subscribeAgain {
+                // The connection follows the `host` stream by itself: a gap
+                // there ends with a new snapshot at the next connection.
+                notice("\(host.record.name): an event of the terminal list is missing")
+            }
+            hosts[hostID] = host
+            followTerminals(of: hostID)
+        case .terminalReset(let terminalID, let cols, let rows):
+            views.surface(for: terminalID).reset(cols: cols, rows: rows)
+        case .terminalOutput(let terminalID, let bytes):
+            views.surface(for: terminalID).feed(bytes)
+            return
+        case .terminalCatchingUp(let terminalID, let behind):
+            if behind {
+                host.catchingUp.insert(terminalID)
+            } else {
+                host.catchingUp.remove(terminalID)
+            }
+            hosts[hostID] = host
+            if !behind {
+                // The snapshot was drawn at the size of the host. Now the
+                // view takes the size of its frame, and tells the host.
+                views.surface(for: terminalID).fit()
+            }
+        case .terminalClosed(let terminalID):
+            host.watched.remove(terminalID)
+            host.catchingUp.remove(terminalID)
+            hosts[hostID] = host
+        case .terminalStreamFailed(let terminalID, _, let message):
+            notice("\(host.record.name): the stream of terminal \(terminalID.prefix(8)) stopped: \(message)")
+        case .notice(_, let text):
+            notice(text)
+        }
+        render()
+    }
+
+    /// Watches every terminal of the host, and lets go of the ones that are gone.
+    private func followTerminals(of hostID: String) {
+        guard var host = hosts[hostID] else { return }
+        let now = Set(host.state.terminals.map(\.id))
+        let connection = host.connection
+        for terminalID in now.subtracting(host.watched) {
+            let surface = views.surface(for: terminalID)
+            surface.onInput = { [weak self] bytes in self?.input(bytes, to: terminalID) }
+            surface.onResize = { [weak self] cols, rows in self?.resize(terminalID, cols: cols, rows: rows) }
+            host.catchingUp.insert(terminalID)
+            Task { await connection.watchTerminal(terminalID) }
+        }
+        for terminalID in host.watched.subtracting(now) {
+            host.catchingUp.remove(terminalID)
+            Task { await connection.unwatchTerminal(terminalID) }
+        }
+        host.watched = now
+        hosts[hostID] = host
+        views.keep(only: Set(hosts.values.flatMap(\.watched)))
+    }
+
+    /// The connection to the Local engine is down. When its process is gone
+    /// (a crash, or someone ended it), the app starts it again: its
+    /// terminals get a new shell and keep their history. At most one start
+    /// every 2 seconds, so an engine that ends at once is not started in a loop.
+    private func reviveLocalEngine(_ record: HostRecord) {
+        guard !stopping, !reviving, ContinuousClock.now - lastRevival >= .seconds(2) else { return }
+        reviving = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.reviving = false }
+            guard !(await self.engine.isRunning), !self.stopping else { return }
+            self.lastRevival = ContinuousClock.now
+            do {
+                _ = try await self.startLocalEngine(record)
+            } catch {
+                self.notice("The Local engine did not start again: \(error)")
+            }
+        }
+    }
+
+    /// A host refused this client. For the Local engine with a token that it
+    /// does not know (its folder was removed), the app makes a new token one
+    /// time. Every other case waits for the owner.
+    private func rejected(_ hostID: String, _ code: PWRejectCode) {
+        guard var host = hosts[hostID] else { return }
+        guard host.record.isLocal, code == .unknownDevice, !host.tokenRenewed else {
+            notice("\(host.record.name) refused this Mac: \(code)")
+            return
+        }
+        host.tokenRenewed = true
+        hosts[hostID] = host
+        let record = host.record
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                await host.connection.stop()
+                host.listener.cancel()
+                try self.tokens.setToken(nil, forHost: record.id)
+                await self.engine.stop()
+                let fresh = try await self.startLocalEngine(record)
+                try await self.connect(fresh)
+                self.hosts[hostID]?.tokenRenewed = true
+            } catch {
+                self.notice("The Local engine did not start again: \(error)")
+            }
+            self.render()
+        }
+    }
+
+    // MARK: - What the person does
+
+    private func handle(_ action: ShellAction) {
+        switch action {
+        case .selectTab(let id):
+            select(id)
+        case .addTab:
+            addTab()
+        case .toggleDrawer(let kind):
+            drawer = drawer == kind ? nil : kind
+            render()
+        case .closeDrawer:
+            drawer = nil
+            render()
+        case .selectRailItem, .railButton, .search:
+            break
+        }
+    }
+
+    /// The "+" of the tab bar: with one machine, a terminal there. With more,
+    /// the menu of the machines.
+    public func addTab() {
+        let inputs = tabInputs()
+        if inputs.count <= 1 {
+            // One machine: no menu. While it is not connected, nothing opens.
+            guard let only = inputs.first, only.connection == .ready else {
+                NSSound.beep()
+                return
+            }
+            Task { try? await self.newTerminal(onHost: only.chip.id) }
+            return
+        }
+        let menu = TerminalTabs.newTerminalMenu(hosts: inputs) { [weak self] hostID in
+            Task { try? await self?.newTerminal(onHost: hostID) }
+        }
+        let place = shell.window.map { shell.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
+        menu.popUp(positioning: nil, at: place, in: shell)
+    }
+
+    /// Opens a terminal on a host and selects its tab. Returns its ID.
+    @discardableResult
+    public func newTerminal(onHost hostID: String, folder: String = "") async throws -> String {
+        guard let host = hosts[hostID] else { throw AppError.noSuchHost(hostID) }
+        var open = PWOpenTerminal()
+        open.folder = folder
+        let result = try await host.connection.run(.openTerminal(open))
+        switch result.result {
+        case .terminal(let info):
+            openedTabID = info.terminalID
+            render()
+            return info.terminalID
+        case .error(let error):
+            notice("\(host.record.name) did not open a terminal: \(error.message)")
+            throw AppError.host(error.message)
+        default:
+            throw AppError.host("an answer with no terminal")
+        }
+    }
+
+    /// At the start of the app: one terminal on the Local engine when no
+    /// terminal exists, so the window is not empty. It waits for the
+    /// connection, at most 10 seconds.
+    public func openFirstTerminal() async {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            if let local = hosts.values.first(where: { $0.record.isLocal }), local.connectionState == .ready, local.state.epoch != nil {
+                if local.state.terminals.isEmpty {
+                    _ = try? await newTerminal(onHost: local.record.id)
+                }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Stops the processes of a terminal and removes its tab.
+    public func closeTerminal(_ terminalID: String) async {
+        guard let host = hosts.values.first(where: { $0.watched.contains(terminalID) }) else { return }
+        var close = PWCloseTerminal()
+        close.terminalID = terminalID
+        do {
+            let result = try await host.connection.run(.closeTerminal(close))
+            if case .error(let error) = result.result {
+                notice("\(host.record.name) did not close the terminal: \(error.message)")
+            }
+        } catch {
+            notice("\(host.record.name) did not close the terminal: \(error)")
+        }
+    }
+
+    public func select(_ terminalID: String) {
+        selectedTabID = terminalID
+        render()
+    }
+
+    /// The tab after the selected one (`offset` 1) or before it (-1), around the ends.
+    public func selectNeighbor(_ offset: Int) {
+        let tabs = shell.model.tabs
+        guard !tabs.isEmpty else { return }
+        let at = tabs.firstIndex { $0.id == selectedTabID } ?? 0
+        select(tabs[(at + offset + tabs.count) % tabs.count].id)
+    }
+
+    /// The terminal ID of the selected tab.
+    public var selectedTerminalID: String? { selectedTabID }
+
+    /// The view of a terminal that has a tab.
+    public func surface(of terminalID: String) -> SwiftTermSurface? {
+        views.terminalIDs.contains(terminalID) ? views.surface(for: terminalID) : nil
+    }
+
+    /// Copies the selection of the selected terminal.
+    public func copySelection() {
+        guard let id = selectedTabID else { return }
+        surface(of: id)?.copySelection()
+    }
+
+    /// Pastes the text of the pasteboard into the selected terminal.
+    public func paste() {
+        guard let id = selectedTabID, let text = NSPasteboard.general.string(forType: .string) else { return }
+        surface(of: id)?.paste(text)
+    }
+
+    public func selectAll() {
+        guard let id = selectedTabID else { return }
+        surface(of: id)?.selectAll()
+    }
+
+    /// The Mac woke up, or the app came to the front: every connection finds
+    /// out now if its socket is dead (CONTRACTS.md section 4.3).
+    public func probeConnections() {
+        for host in hosts.values {
+            Task { await host.connection.probe() }
+        }
+    }
+
+    private func input(_ bytes: Data, to terminalID: String) {
+        guard let host = hosts.values.first(where: { $0.watched.contains(terminalID) }) else { return }
+        Task { await host.connection.sendInput(bytes, to: terminalID) }
+    }
+
+    private func resize(_ terminalID: String, cols: Int, rows: Int) {
+        guard let host = hosts.values.first(where: { $0.watched.contains(terminalID) }),
+            host.connectionState == .ready,
+            !host.catchingUp.contains(terminalID),
+            (Limits.minTerminalSize...Limits.maxTerminalSize).contains(cols),
+            (Limits.minTerminalSize...Limits.maxTerminalSize).contains(rows)
+        else { return }
+        var resize = PWResizeTerminal()
+        resize.terminalID = terminalID
+        resize.cols = UInt32(cols)
+        resize.rows = UInt32(rows)
+        Task { _ = try? await host.connection.run(.resizeTerminal(resize)) }
+    }
+
+    // MARK: - The model of the shell
+
+    private func tabInputs() -> [HostTabsInput] {
+        order.compactMap { id in
+            guard let host = hosts[id] else { return nil }
+            let record = host.record
+            return HostTabsInput(
+                chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex),
+                isLocal: record.isLocal, connection: host.connectionState, state: host.state, catchingUp: host.catchingUp)
+        }
+    }
+
+    /// Builds the model of the shell from the stores and shows the view of
+    /// the selected tab.
+    private func render() {
+        let inputs = tabInputs()
+        let tabs = TerminalTabs.tabs(for: inputs)
+        // A terminal that was just opened is selected before the list of
+        // its host holds it: the event of the list comes a moment later.
+        if let opened = openedTabID, tabs.contains(where: { $0.id == opened }) {
+            selectedTabID = opened
+            openedTabID = nil
+        }
+        if !tabs.contains(where: { $0.id == selectedTabID }) {
+            selectedTabID = tabs.last?.id
+        }
+        let selected = tabs.first { $0.id == selectedTabID }
+        let terminal = hosts.values.flatMap(\.state.terminals).first { $0.id == selectedTabID }
+        let model = ShellModel(
+            title: selected?.title ?? "Pitwall",
+            subtitle: terminal?.folder ?? "",
+            hosts: inputs.map(\.chip),
+            headerHostID: selected?.hostID ?? inputs.first?.chip.id,
+            // Part 1 has no workspaces yet. The rail shows the machines.
+            rail: inputs.isEmpty
+                ? []
+                : [
+                    RailGroup(
+                        items: inputs.map { input in
+                            RailItem(
+                                id: input.chip.id, label: input.chip.name, colorHex: input.chip.colorHex,
+                                selected: input.chip.id == selected?.hostID, pulses: false)
+                        })
+                ],
+            railButtonLabel: "P",
+            tabs: tabs,
+            selectedTabID: selected?.id,
+            drawer: drawer)
+        if shell.model != model {
+            shell.model = model
+        }
+        let view = selected.flatMap { surface(of: $0.id) }
+        if shownTerminalID != selected?.id {
+            shownTerminalID = selected?.id
+            shell.setTerminalView(view)
+            if let view {
+                shell.window?.makeFirstResponder(view)
+            }
+        }
+        onChange?()
+    }
+
+    private var shownTerminalID: String?
+
+    /// Called after each change of the model. For tests.
+    public var onChange: (@MainActor () -> Void)?
+
+    private func notice(_ text: String) {
+        lastNotice = text
+        NSLog("Pitwall: %@", text)
+    }
+}
+
+public enum AppError: Error, Equatable {
+    case noSuchHost(String)
+    /// The host answered a command with an error. The text is from the host.
+    case host(String)
+}
+
+extension HostRecord {
+    /// True for the Local engine of this Mac.
+    public var isLocal: Bool {
+        if case .local = endpoint { return true }
+        return false
+    }
+}
