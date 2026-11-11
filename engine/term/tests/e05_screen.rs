@@ -605,3 +605,31 @@ fn e05_a_snapshot_at_any_point_of_any_output_gives_the_same_screen() {
         );
     }
 }
+
+#[test]
+fn e05_switching_between_the_screens_many_times_is_cheap() {
+    // Each switch to the alternate screen saves the normal one, with its
+    // whole scrollback. A program that switches a thousand times in one
+    // write must not hold the terminal for seconds: nothing changed between
+    // two switches, so the first capture is used again.
+    let mut host = Screen::new(120, 40);
+    for line in 0..6_000 {
+        host.process(format!("line {line} of a long scrollback, with some text to fill it up\r\n").as_bytes());
+    }
+    let storm = b"\x1b[?1049h\x1b[?1049l".repeat(1_000);
+    let started = std::time::Instant::now();
+    let log = host.process(&storm).log;
+    let took = started.elapsed();
+    assert_eq!(log, storm);
+    assert!(took < std::time::Duration::from_secs(3), "1,000 switches took {took:?}");
+
+    // The capture is taken again when the normal screen changed.
+    host.process(b"changed\r\n\x1b[?1049h");
+    let snapshot = host.snapshot();
+    let mut viewer = Screen::new(snapshot.cols, snapshot.rows);
+    viewer.process(&snapshot.bytes);
+    viewer.process(b"\x1b[?1049l");
+    host.process(b"\x1b[?1049l");
+    assert_eq!(viewer.fingerprint(), host.fingerprint());
+    assert!(viewer.text().contains("changed"), "{}", viewer.text());
+}

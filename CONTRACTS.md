@@ -155,6 +155,10 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `STOP_STEP_WAIT` | 2 seconds | The wait after each step of the stop sequence | L |
 | `SEQUENCE_HOLD` | 50 ms | An unfinished escape sequence is held back this long | L |
 | `SEQUENCE_HOLD_BYTES` | 4,096 bytes | An unfinished escape sequence is held back up to this size | L |
+| `SNAPSHOT_HEAD_BYTES` | 65,536 bytes | A snapshot inside an unfinished sequence is at most this far behind the end of the log (7.6) | L |
+| `INPUT_QUEUE_BYTES` | 4,194,304 bytes (4 MiB) | Input that waits for a program that does not read it. More is refused with `LIMIT_EXCEEDED` (7.8) | L |
+| `ANSWER_QUEUE_BYTES` | 65,536 bytes | Answers to terminal queries are dropped while more than this waits for the program (7.5) | L |
+| `OUTPUT_SLICE_BYTES` | 4,096 bytes | The screen model takes output in pieces of this size, and handles input, a stop or a snapshot between two pieces | L |
 | `TITLE_MAX_BYTES` | 256 bytes | The title of a terminal. A longer one is cut at a character border | L |
 | `REDRAW_PAUSE` | 30 ms | Between the two size changes that make a program draw again | L |
 | `KEYBOARD_STACK_MAX` | 16 entries | The keyboard protocol stack of a terminal | L |
@@ -243,13 +247,14 @@ For each output frame the client uses `TermCursor.accept` (rule 4): `Applied` fe
 - The process is the leader of its own session and process group. The PTY is its controlling terminal.
 - A process is its ID plus its start time. The engine checks both before it sends a signal to it.
 - The stop sequence, with a wait of at most `STOP_STEP_WAIT` after each step. It goes on at once when no process of the terminal is left.
-  0. Before any signal: list the processes of the terminal, each as its ID plus its start time. This list is "the recorded processes".
+  0. Before any signal: list the processes of the terminal, each as its ID plus its start time. This list is "the recorded processes". The process that the engine started is on it in every case, also when the list cannot be read.
   1. Interrupt: `SIGINT` to the foreground process group of the terminal.
   2. Terminate: `SIGHUP` and `SIGTERM` to every recorded process that still runs, and to every process that the terminal shows now.
   3. Kill: `SIGKILL` to the same set.
 - "No process is left" means: no recorded process runs any more, and the terminal shows none.
 - Why `SIGHUP` in step 2: an interactive shell ignores `SIGTERM`, and it passes `SIGHUP` to its jobs.
-- The processes of a terminal are found by the name of its device: `ps -o pid= -t <tty name>`. This also finds a job that the shell put in its own process group.
+- The stop sequence returns in every case. When the first process still has no status 2 seconds after the last step, the status is `unknown`.
+- The processes of a terminal are found by the name of its device: `/bin/ps -o pid= -t <tty name>`. This also finds a job that the shell put in its own process group.
 - Why the list of step 0: when the shell ends, the system takes the terminal away from every other process of its session. After that, `ps -t` shows nothing, and a job would live on unseen. A recorded process is signalled only while its start time is still the recorded one.
 
 ### 7.3 The byte log
@@ -276,6 +281,10 @@ The file format is in the head of `engine/term/src/bytelog.rs`: a folder with `m
 ### 7.5 Terminal queries
 
 A program asks the terminal questions. Only the host answers, because a viewer can be absent and two viewers would answer twice. In the log, each query below is replaced by NUL bytes (`0x00`) of the same length. A terminal view ignores NUL.
+
+- A control byte that runs inside a query (`ESC [ 6`, a line feed, `n`) stays in the log at its place, because the screen model ran it and a viewer must run it too. The other bytes of the query are NUL.
+- A query whose first byte is in the log already is not blanked and not answered: after the 50 ms wait for the rest of a cut sequence, or when the ESC of the query is also what ended a string that had no proper end.
+- A program that asks and never reads: answers are dropped while more than `ANSWER_QUEUE_BYTES` wait for it.
 
 | Query | Bytes | Answer of the host |
 |---|---|---|
@@ -314,7 +323,11 @@ A snapshot is for a terminal view in its start state, with the size `cols` by `r
 3. When the alternate screen is active: `CSI ? 1049 h`, then the exact alternate screen.
 4. The input modes that the `vt100` crate keeps: keypad, cursor keys, bracketed paste, mouse mode and encoding, cursor style.
 5. The modes that the engine tracks itself (`ModeTracker::restore`): every other private mode that a program named, the keyboard protocol flags, the scroll region, the title.
-6. The cursor: shown or hidden, its position, and the current text attributes.
+6. The cursor that `ESC 7` saved, when there is one: its position and its colors.
+7. The cursor: shown or hidden, its position, and the current text attributes. Then the origin mode, when it is on.
+8. When the output is inside a sequence that has not ended: nothing more, and the viewer reads the head of that sequence again from the log (`offset` is before the end of the log, by at most `SNAPSHOT_HEAD_BYTES`). Inside a longer one (a string of megabytes): the two bytes that open the sequence, and `offset` is the end of the log.
+
+Two gaps are known and written in the code of `Screen::snapshot`: the scroll region is kept as one value for both screens, and a control byte that ran inside a sequence that is still open at the moment of the snapshot runs a second time in that viewer.
 
 The proof has two halves:
 
@@ -338,6 +351,8 @@ So a viewer sees the history, then the line, then the new shell (ARCHITECTURE.md
 - The host writes the payload to the PTY when the epoch of the frame is the epoch of the terminal.
 - Another epoch: the bytes are dropped, and the host sends `stream_error` with `STALE_EPOCH` and `ended = false`.
 - A process that ended: dropped, `stream_error` with `TERMINAL_EXITED` and `ended = false`.
+- A program that does not read its input: the host keeps at most `INPUT_QUEUE_BYTES` for it. More is dropped, with `stream_error` `LIMIT_EXCEEDED` and `ended = false`.
+- `resize_terminal` never waits for input that the program has not read.
 - A handle with no terminal subscription: dropped, and a line in the engine log.
 - Input is sent at most one time. A client never sends again what it wrote to a socket (section 12).
 

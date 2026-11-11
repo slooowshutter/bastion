@@ -68,6 +68,37 @@ pub struct PtyWriter {
     writer: pty_process::OwnedWritePty,
 }
 
+/// The terminal itself, beside its reader and its writer.
+pub struct PtyHandle {
+    fd: OwnedFd,
+}
+
+impl PtyHandle {
+    /// Sets the size at once. `PtyWriter::resize` is the same call, but the
+    /// writer can be busy with input that the program does not read.
+    pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
+        let size = rustix::termios::Winsize {
+            ws_row: rows,
+            ws_col: cols,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        Ok(rustix::termios::tcsetwinsize(&self.fd, size)?)
+    }
+
+    /// Reads output that waits right now, and never waits itself. `Ok(0)`:
+    /// nothing waits. Only the task that owns the `PtyReader` may call it,
+    /// between two of its reads: the bytes come out of the same stream.
+    pub fn read_now(&self, buf: &mut [u8]) -> io::Result<usize> {
+        match rustix::io::read(&self.fd, buf) {
+            Ok(n) => Ok(n),
+            // Nothing waits, or (Linux) every process of the terminal is gone.
+            Err(rustix::io::Errno::AGAIN | rustix::io::Errno::IO) => Ok(0),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
 /// The process itself: its identity, its end and the stop sequence.
 pub struct PtyControl {
     child: Child,
@@ -189,6 +220,14 @@ impl PtyControl {
     /// The ID and the start time of the process that `spawn` started.
     pub fn identity(&self) -> ProcessIdentity {
         self.identity
+    }
+
+    /// One more handle on the terminal, for what must not wait behind input
+    /// that the program does not read.
+    pub fn handle(&self) -> io::Result<PtyHandle> {
+        Ok(PtyHandle {
+            fd: self.tty_fd.try_clone()?,
+        })
     }
 
     /// Waits for the end of the process and returns how it ended. A second

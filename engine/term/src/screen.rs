@@ -198,6 +198,10 @@ pub struct Screen {
     /// The normal screen as snapshot bytes, taken when the alternate screen
     /// was entered. The normal screen cannot change while the other is shown.
     saved_normal: Option<Vec<u8>>,
+    /// The last `saved_normal`, kept after the alternate screen was left.
+    normal_kept: Option<Vec<u8>>,
+    /// The normal screen changed since `normal_kept` was taken.
+    normal_changed: bool,
 }
 
 impl Screen {
@@ -221,6 +225,8 @@ impl Screen {
             saved_colors: None,
             utf8_left: 0,
             saved_normal: None,
+            normal_kept: None,
+            normal_changed: true,
         }
     }
 
@@ -232,14 +238,26 @@ impl Screen {
             self.scanner.advance(&mut self.collector, &[byte]);
             let events = std::mem::take(&mut self.collector.events);
 
-            // The screen must be saved before `vt100` switches to the other one.
-            if !self.parser.screen().alternate_screen() && events.iter().any(enters_alternate_screen) {
-                self.saved_normal = Some(self.normal_capture());
+            // The screen must be saved before `vt100` switches to the other
+            // one. The capture is costly (the whole scrollback), so the last
+            // one is used again when the normal screen did not change since:
+            // a program that switches back and forth a thousand times in one
+            // write must not hold this terminal for seconds.
+            if !self.parser.screen().alternate_screen() {
+                if events.iter().any(enters_alternate_screen) {
+                    let kept = self.normal_kept.take().filter(|_| !self.normal_changed);
+                    self.saved_normal = Some(kept.unwrap_or_else(|| self.normal_capture()));
+                    self.normal_changed = false;
+                } else if !events.iter().all(switches_screen) {
+                    self.normal_changed = true;
+                }
             }
             self.track_saved_cursor(&events);
             self.parser.process(&[byte]);
-            if !self.parser.screen().alternate_screen() {
-                self.saved_normal = None;
+            if !self.parser.screen().alternate_screen()
+                && let Some(saved) = self.saved_normal.take()
+            {
+                self.normal_kept = Some(saved);
             }
 
             self.place(byte, events, &mut out);
@@ -585,6 +603,7 @@ impl Screen {
     pub fn resize(&mut self, cols: u16, rows: u16) {
         (self.cols, self.rows) = (cols.max(1), rows.max(1));
         self.parser.screen_mut().set_size(nonzero(self.rows), nonzero(self.cols));
+        self.normal_changed = true;
         // A terminal drops the scroll region when its size changes.
         self.tracker.clear_scroll_region();
         for saved in self.saved_cursor.iter_mut().flatten() {
@@ -704,7 +723,21 @@ impl Screen {
             self.process(&bytes);
         }
         // After the alternate screen is left: the cursor of the normal screen.
+        // A program can keep its cursor above its last lines (an input box
+        // with a status line under it). The notice comes after all of them.
         let (row, col) = self.parser.screen().cursor_position();
+        let last_text = self
+            .parser
+            .screen()
+            .rows(0, self.cols)
+            .enumerate()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(at, _)| at as u16)
+            .last();
+        let (row, col) = match last_text {
+            Some(last) if last > row => (last, 0),
+            _ => (row, col),
+        };
         let rest = format!(
             "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?2004l\x1b[?1l\x1b[?1004l\x1b>\x1b[<99u\x1b[?6l\x1b[r\x1b[{};{}H\x1b[?7h\x1b(B\x0f\x1b[0m\x1b[?25h",
             row + 1,
@@ -755,6 +788,12 @@ const MODES_SET_AT_START: [u16; 2] = [7, 25];
 
 fn nonzero(value: u16) -> NonZeroU16 {
     NonZeroU16::new(value).unwrap_or(NonZeroU16::MIN)
+}
+
+/// True for a sequence that only switches between the two screens.
+fn switches_screen(event: &Event) -> bool {
+    matches!(event, Event::Csi { params, intermediates, action: 'h' | 'l' }
+        if intermediates.as_slice() == b"?" && params.iter().all(|p| *p == 47 || *p == 1049))
 }
 
 /// True for `CSI ? 47 h` and `CSI ? 1049 h`, the two forms that `vt100` knows.

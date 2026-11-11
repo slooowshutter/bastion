@@ -63,6 +63,18 @@ pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
 /// An unfinished escape sequence is held back up to this many bytes.
 pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
 
+/// Input that waits for a program that does not read it, at most (4 MiB).
+/// More input for that terminal is refused with `LIMIT_EXCEEDED`.
+pub const INPUT_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Answers of the host to terminal queries are dropped while more than this
+/// (64 KiB) waits for a program that does not read.
+pub const ANSWER_QUEUE_BYTES: usize = 64 * 1024;
+
+/// The screen model takes the output of a terminal in pieces of this size
+/// (4 KiB), and looks for input, a stop or a snapshot between two pieces.
+pub const OUTPUT_SLICE_BYTES: usize = 4 * 1024;
+
 /// A snapshot that is taken inside an unfinished sequence lets the viewer
 /// read the head of that sequence again from the log, up to this many bytes
 /// (64 KiB). Inside a longer one the snapshot holds only the two bytes that

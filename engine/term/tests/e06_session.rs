@@ -329,6 +329,8 @@ async fn e06_the_restart_notice_comes_after_the_history_and_never_over_it() {
         "printf 'line-one\\nline-two\\nline-three\\n'; read x",
         "printf '\\033[1;8rline-one\\nline-two\\nline-three\\n'; read x",
         "printf '\\033[1;8r\\033[?6hline-one\\nline-two\\nline-three\\n'; read x",
+        // The cursor is back on the first line, above the two others.
+        "printf 'line-one\\nline-two\\nline-three\\033[1;4H'; read x",
     ] {
         let dir = tempfile::tempdir().expect("temp dir");
         let first = start(old_process, dir.path()).await;
@@ -351,4 +353,41 @@ async fn e06_the_restart_notice_comes_after_the_history_and_never_over_it() {
         );
         second.stop().await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e06_a_resize_does_not_wait_for_input_that_the_program_does_not_read() {
+    // The program reads nothing for two seconds, and a paste waits for it.
+    // The size of the terminal must change at once all the same.
+    let dir = tempfile::tempdir().expect("temp dir");
+    let session = start("stty raw -echo; echo ready; sleep 2; stty size; echo done; sleep 30", dir.path()).await;
+    wait_for(&session, "ready").await;
+    let epoch = session.status().borrow().epoch;
+    session.input(epoch, &vec![b'x'; 200_000]).await.expect("input");
+    session.resize(100, 30).await.expect("resize");
+    let text = wait_for(&session, "done").await;
+    assert!(text.contains("30 100"), "the program saw the old size: {text:?}");
+    session.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e06_input_for_a_program_that_never_reads_has_a_limit() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let session = start("stty raw -echo; echo ready; sleep 60", dir.path()).await;
+    wait_for(&session, "ready").await;
+    let epoch = session.status().borrow().epoch;
+    let megabyte = vec![b'x'; 1024 * 1024];
+    let mut taken = 0;
+    let refused = loop {
+        match session.input(epoch, &megabyte).await {
+            Ok(()) => taken += 1,
+            Err(error) => break error,
+        }
+        assert!(taken <= 8, "{taken} MiB of input wait for a program that reads nothing");
+    };
+    assert_eq!(refused.code, ErrorCode::LimitExceeded);
+    assert!(taken >= 3, "only {taken} MiB were taken before the limit of 4 MiB");
+    // The terminal itself still works.
+    session.resize(90, 20).await.expect("resize");
+    session.stop().await;
 }

@@ -12,6 +12,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use pitwall_core::{EngineError, limits};
@@ -19,7 +20,7 @@ use pitwall_protocol::pb::ErrorCode;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::bytelog::{ByteLog, LogError, LogLimits, LogReader};
-use crate::pty::{ExitStatus, Pty, PtyReader, PtyWriter, SpawnSpec};
+use crate::pty::{ExitStatus, Pty, PtyHandle, PtyReader, PtyWriter, SpawnSpec};
 use crate::screen::Screen;
 
 /// Settings of a session. Tests use short times and small logs.
@@ -95,7 +96,6 @@ enum Command {
 
 enum ToWriter {
     Bytes(Vec<u8>),
-    Resize(u16, u16),
     /// Change the size by one row and back.
     Redraw(u16, u16),
 }
@@ -152,6 +152,8 @@ impl TerminalSession {
         let pty = Pty::spawn(&spec)
             .map_err(|e| EngineError::new(ErrorCode::SpawnFailed, format!("{} did not start: {e}", spec.argv.join(" "))))?;
         let (reader, writer, mut control) = pty.split();
+        let handle = control.handle().map_err(|e| EngineError::internal("the terminal handle", e))?;
+        let waiting = Arc::new(AtomicUsize::new(0));
 
         let status = Status {
             state: State::Running,
@@ -170,7 +172,7 @@ impl TerminalSession {
         let (exit_tx, exit_rx) = oneshot::channel();
         let log_reader = log.reader();
 
-        tokio::spawn(write_loop(writer, writer_rx));
+        tokio::spawn(write_loop(writer, writer_rx, waiting.clone()));
         let step_wait = options.step_wait;
         tokio::spawn(async move {
             let status = tokio::select! {
@@ -196,6 +198,9 @@ impl TerminalSession {
             end: end_tx,
             closed: closed_tx,
             writer: writer_tx,
+            waiting,
+            handle,
+            backlog: Vec::new(),
             stop: Some(stop_tx),
             stop_waiters: Vec::new(),
             stopped: None,
@@ -306,6 +311,12 @@ struct Core {
     end: watch::Sender<u64>,
     closed: watch::Sender<bool>,
     writer: mpsc::UnboundedSender<ToWriter>,
+    /// The bytes that wait in the queue of the writer.
+    waiting: Arc<AtomicUsize>,
+    /// The terminal itself: the size, and a read that never waits.
+    handle: PtyHandle,
+    /// Output that was read and waits for its turn in the screen model.
+    backlog: Vec<u8>,
     stop: Option<oneshot::Sender<()>>,
     stop_waiters: Vec<oneshot::Sender<ExitStatus>>,
     /// Set by the clean stop.
@@ -334,9 +345,16 @@ impl Core {
             let close_at = give_up.filter(|_| self.stopped.is_none() && !self.stop_waiters.is_empty() && reading);
             let timer = [flush_at, hold_at, close_at].into_iter().flatten().min();
             tokio::select! {
-                read = reader.read(&mut buf), if reading => match read {
+                // One piece of the output that was read. Between two pieces
+                // the other arms get their turn: input, a stop, a snapshot.
+                _ = std::future::ready(()), if !self.backlog.is_empty() => {
+                    let rest = self.backlog.split_off(self.backlog.len().min(limits::OUTPUT_SLICE_BYTES));
+                    let piece = std::mem::replace(&mut self.backlog, rest);
+                    self.output(&piece);
+                }
+                read = reader.read(&mut buf), if reading && self.backlog.is_empty() => match read {
                     Ok(0) => reading = false,
-                    Ok(n) => self.output(&buf[..n]),
+                    Ok(n) => self.backlog.extend_from_slice(&buf[..n]),
                     Err(error) => {
                         tracing::warn!(%error, "reading a terminal failed");
                         reading = false;
@@ -367,8 +385,20 @@ impl Core {
                 _ = sleep_until(timer), if timer.is_some() => {
                     let now = Instant::now();
                     if hold_at.is_some_and(|at| now >= at) {
-                        let held = self.screen.release_held();
-                        self.pending.extend_from_slice(&held);
+                        // The wait is over only when no output waits in the
+                        // terminal. This task may be late, and the rest of
+                        // the sequence may be there already.
+                        let more = if reading && self.backlog.is_empty() {
+                            self.handle.read_now(&mut buf).unwrap_or(0)
+                        } else {
+                            self.backlog.len()
+                        };
+                        if more == 0 {
+                            let held = self.screen.release_held();
+                            self.pending.extend_from_slice(&held);
+                        } else if self.backlog.is_empty() {
+                            self.backlog.extend_from_slice(&buf[..more]);
+                        }
                     }
                     if !self.pending.is_empty() && now >= self.last_flush + self.options.output_window {
                         self.flush();
@@ -383,7 +413,10 @@ impl Core {
     fn output(&mut self, raw: &[u8]) {
         let processed = self.screen.process(raw);
         if !processed.replies.is_empty() {
-            let _ = self.writer.send(ToWriter::Bytes(processed.replies));
+            // A program that asks and never reads gets no more answers.
+            if self.waiting.load(Ordering::Relaxed) <= limits::ANSWER_QUEUE_BYTES {
+                self.write(processed.replies);
+            }
         }
         self.last_output = Instant::now();
         self.pending.extend_from_slice(&processed.log);
@@ -393,6 +426,14 @@ impl Core {
         if self.screen.title() != self.status.borrow().title {
             let title = self.screen.title().to_string();
             self.status.send_modify(|s| s.title = title);
+        }
+    }
+
+    /// Gives bytes to the writer and counts them as waiting.
+    fn write(&mut self, bytes: Vec<u8>) {
+        let len = bytes.len();
+        if self.writer.send(ToWriter::Bytes(bytes)).is_ok() {
+            self.waiting.fetch_add(len, Ordering::Relaxed);
         }
     }
 
@@ -442,8 +483,14 @@ impl Core {
                     ))
                 } else if exited {
                     Err(ended())
+                } else if self.waiting.load(Ordering::Relaxed) + bytes.len() > limits::INPUT_QUEUE_BYTES {
+                    Err(EngineError::new(
+                        ErrorCode::LimitExceeded,
+                        "the program of this terminal does not read its input, and too much waits already",
+                    ))
                 } else {
-                    self.writer.send(ToWriter::Bytes(bytes)).map_err(|_| ended())
+                    self.write(bytes);
+                    Ok(())
                 };
                 let _ = reply.send(result);
             }
@@ -460,7 +507,11 @@ impl Core {
                         (s.cols, s.rows) = (cols, rows);
                         changed
                     });
-                    self.writer.send(ToWriter::Resize(cols, rows)).map_err(|_| ended())
+                    // At once, on the terminal itself: the writer may be
+                    // busy with input that the program does not read.
+                    self.handle
+                        .resize(cols, rows)
+                        .map_err(|e| EngineError::internal("the size of the terminal", e))
                 };
                 let _ = reply.send(result);
             }
@@ -501,6 +552,9 @@ impl Core {
 
     /// The clean stop: the rest of the output and the marker.
     async fn close(&mut self) {
+        // Output that was read and did not have its turn yet.
+        let rest = std::mem::take(&mut self.backlog);
+        self.output(&rest);
         self.flush_all();
         if let Some(log) = self.log.take() {
             match tokio::task::spawn_blocking(move || log.close_clean()).await {
@@ -552,13 +606,16 @@ fn replay(reader: &LogReader, screen: &mut Screen) {
 }
 
 /// The writer task: input, answers to queries, and size changes, in order.
-// ponytail: the queue has no limit. A program that never reads its input
-// while a person pastes without end grows it. Count the bytes if that shows up.
-async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<ToWriter>) {
+/// `waiting` counts the bytes in the queue: the session refuses input and
+/// drops answers when too much waits for a program that does not read.
+async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<ToWriter>, waiting: Arc<AtomicUsize>) {
     while let Some(message) = queue.recv().await {
         let result = match message {
-            ToWriter::Bytes(bytes) => writer.write_all(&bytes).await,
-            ToWriter::Resize(cols, rows) => writer.resize(cols, rows),
+            ToWriter::Bytes(bytes) => {
+                let result = writer.write_all(&bytes).await;
+                waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
+                result
+            }
             ToWriter::Redraw(cols, rows) => {
                 let other = if rows > limits::MIN_TERMINAL_SIZE { rows - 1 } else { rows + 1 };
                 let first = writer.resize(cols, other);
