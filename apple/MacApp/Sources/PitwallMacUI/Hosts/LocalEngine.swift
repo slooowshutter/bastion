@@ -44,6 +44,8 @@ public actor LocalEngine {
 
     private var process: Process?
     private var errorPipe: Pipe?
+    /// The standard input of the engine. The engine ends when this closes.
+    private var inputPipe: Pipe?
     private var buildString: String?
     private var currentRecord: HostRecord?
 
@@ -103,7 +105,12 @@ public actor LocalEngine {
 
         let engineProcess = Process()
         engineProcess.executableURL = config.enginePath
-        engineProcess.arguments = ["--role", "local", "--root", config.root.path]
+        // `--with-parent`: the engine ends when its standard input closes.
+        // This actor holds the other end, so the engine never lives on after
+        // the app, also when the app crashes (CONTRACTS.md section 9.3).
+        engineProcess.arguments = ["--role", "local", "--with-parent", "--root", config.root.path]
+        let input = Pipe()
+        engineProcess.standardInput = input
         engineProcess.standardOutput = FileHandle.nullDevice
         let pipe = Pipe()
         engineProcess.standardError = pipe
@@ -114,6 +121,7 @@ public actor LocalEngine {
         }
         self.process = engineProcess
         self.errorPipe = pipe
+        self.inputPipe = input
 
         let ready = await socketBecomesReady(engineProcess)
         if !ready {
@@ -226,7 +234,7 @@ public actor LocalEngine {
         if process.isRunning {
             let pid = process.processIdentifier
             process.terminate()
-            if await !waitForTermination(process, seconds: 5) {
+            if await !waitForTermination(process, seconds: 5), process.isRunning {
                 kill(pid, SIGKILL)
                 _ = await waitForTermination(process, seconds: 5)
             }
@@ -236,6 +244,7 @@ public actor LocalEngine {
         } ?? ""
         self.process = nil
         self.errorPipe = nil
+        self.inputPipe = nil
         return text
     }
 
@@ -252,6 +261,17 @@ public actor LocalEngine {
                     return true
                 }
                 if first { continuation.resume(returning: true) }
+            }
+            // The process may have ended before the handler was set: then the
+            // handler never runs.
+            if !process.isRunning {
+                let first = resumed.withLock { state -> Bool in
+                    if state { return false }
+                    state = true
+                    return true
+                }
+                if first { continuation.resume(returning: true) }
+                return
             }
             Task {
                 try? await Task.sleep(for: .seconds(seconds))

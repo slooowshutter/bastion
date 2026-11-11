@@ -45,6 +45,11 @@ struct Args {
     /// The name of this host for people. Default: the name of the computer.
     #[arg(long)]
     name: Option<String>,
+    /// Ends in the planned way when the standard input closes. The app
+    /// starts its Local engine with this and holds the other end, so the
+    /// engine never lives on after the app, also when the app crashes.
+    #[arg(long)]
+    with_parent: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -70,7 +75,7 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("the runtime did not start: {error}")),
     };
-    let result = runtime.block_on(run(role, Paths::new(root), args.port, args.name));
+    let result = runtime.block_on(run(role, Paths::new(root), args.port, args.name, args.with_parent));
     // Tasks that still block (a terminal that reads) must not hold the exit.
     runtime.shutdown_background();
     match result {
@@ -93,7 +98,7 @@ fn one_line(text: &str) -> String {
     line.strip_prefix("error: ").unwrap_or(line).to_string()
 }
 
-async fn run(role: Role, paths: Paths, port: u16, name: Option<String>) -> Result<(), String> {
+async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_parent: bool) -> Result<(), String> {
     make_state_folder(&paths)?;
     start_log(&paths)?;
 
@@ -148,6 +153,10 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>) -> Resul
     let mut interrupt = signal(SignalKind::interrupt()).map_err(|e| format!("signals: {e}"))?;
     let mut hangup = signal(SignalKind::hangup()).map_err(|e| format!("signals: {e}"))?;
     let result = tokio::select! {
+        _ = parent_gone(with_parent) => {
+            tracing::info!("the standard input closed: the parent is gone");
+            Ok(())
+        }
         _ = terminate.recv() => Ok(()),
         _ = interrupt.recv() => Ok(()),
         _ = hangup.recv() => Ok(()),
@@ -172,6 +181,19 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>) -> Resul
     drop(local);
     tracing::info!("the engine stopped");
     result
+}
+
+/// With `--with-parent`: returns when the standard input closes, which is
+/// when the process that started the engine ends or lets go of it. Without:
+/// never returns.
+async fn parent_gone(with_parent: bool) {
+    if !with_parent {
+        return std::future::pending().await;
+    }
+    let mut stdin = tokio::io::stdin();
+    let mut buf = [0u8; 256];
+    // What the parent writes means nothing. Only the end counts.
+    while matches!(tokio::io::AsyncReadExt::read(&mut stdin, &mut buf).await, Ok(n) if n > 0) {}
 }
 
 /// Takes connections on the local socket until the engine stops. It gives the

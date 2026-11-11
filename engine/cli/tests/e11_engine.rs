@@ -304,3 +304,57 @@ async fn e11_token_new_and_revoke() {
     assert_error_line(&engine.tool(&["token", "revoke", cli]), "pitwall");
     engine.ok(&["term", "list"]);
 }
+
+#[test]
+fn e11_with_parent_the_engine_ends_when_its_standard_input_closes() {
+    let root = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir in /tmp");
+    let paths = Paths::new(root.path());
+    let mut child = Command::new(ENGINE)
+        .args(["--role", "local", "--with-parent", "--root"])
+        .arg(root.path())
+        .env("SHELL", "/bin/sh")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("pitwalld starts");
+    let tool = |args: &[&str]| {
+        Command::new(TOOL)
+            .arg("--root")
+            .arg(root.path())
+            .args(args)
+            .output()
+            .expect("the tool runs")
+    };
+    let started = Instant::now();
+    while !tool(&["term", "list"]).status.success() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the engine was not ready in 10 seconds"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(tool(&["term", "open"]).status.success());
+    // The engine runs for as long as the other end is held.
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        child.try_wait().expect("wait").is_none(),
+        "the engine ended while its parent still held the input"
+    );
+
+    // The parent lets go, as a crash of the app would: the planned stop.
+    drop(child.stdin.take());
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().expect("wait") {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            let _ = child.kill();
+            panic!("the engine lived on after its standard input closed");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(0));
+    assert!(!paths.socket().exists(), "the socket is removed");
+}

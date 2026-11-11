@@ -416,7 +416,7 @@ The checks of the Keychain, the logins and the power settings come with the home
 
 ```
 pitwalld --build                                          prints the build string and ends
-pitwalld --role host|local --root <dir> [--port <n>] [--name <text>]
+pitwalld --role host|local --root <dir> [--port <n>] [--name <text>] [--with-parent]
 
 pitwall [--root <dir>] doctor
 pitwall [--root <dir>] frames --json --from client|host <file>...
@@ -431,6 +431,7 @@ pitwall [--root <dir>] term attach <id>                   a live terminal. Ctrl-
 ```
 
 - `pitwalld --role local` listens on the local socket only. `--role host` also listens on the tailnet addresses, on `--port` (default 7433).
+- `--with-parent`: `pitwalld` also stops in the planned way when its standard input closes. The app starts its Local engine with it and holds the other end of a pipe, so that engine never lives on after the app, also when the app crashes (section 13, item 16).
 - `pitwalld` stops in the planned way on SIGTERM and SIGINT: it sends `goodbye` `SHUTTING_DOWN`, stops every terminal, writes the clean-stop markers and the state file, removes its socket, and ends with status 0.
 - `--root` of `pitwall` defaults to `/opt/pitwall` when that folder exists, else `~/.pitwall`.
 - `pitwall token` works on `state/devices.json` and needs no running engine. Every other `pitwall` command except `frames` talks to the engine on its local socket, as the device `cli`.
@@ -519,3 +520,4 @@ ARCHITECTURE.md left these open. The owner can change any of them. Each change i
 13. **The app uses the system fonts** (SF Pro and SF Mono) where design 15 uses Inter and JetBrains Mono. No font file is bundled.
 14. **Not in part 1, against ARCHITECTURE.md:** the disk guard of section 4.5 (stop logs and refuse work below 30 GB) is only a warning of `pitwall doctor`. The one cap on the memory of all terminals of section 6, item 3, does not exist: each terminal holds one screen model with at most 5,000 lines of scrollback.
 15. **A terminal log that cannot be written** (a full disk): the engine writes the cause to its log one time. The program keeps running, and its output is lost for viewers from that point.
+16. **The Local engine ends with the app.** In part 1 the Local engine is a child process of the app (ARCHITECTURE.md section 2), and the plan does not say what happens to it when the app crashes. An engine that lived on would hold the root, and the next start of the app could not start its own. So the app starts it with `--with-parent`, and the engine stops when the app is gone, in every case. The terminals of Local get a new shell at the next start of the app, with their history (7.7). This ends in part 2, when the Local engine becomes its own background service.
