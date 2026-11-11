@@ -221,7 +221,7 @@ How the host keeps rules 1 and 2 for a terminal: a subscription has no queue. It
 
 For each output frame the client uses `TermCursor.accept` (rule 4): `Applied` feeds the bytes, `Duplicate` and `WrongEpoch` drop the frame, `Gap` makes the client unsubscribe and subscribe again with its position.
 
-`stream_error` with `ended = true`: with `NOT_FOUND` the terminal is gone, and the client stops watching it. With any other code (a sender of the host that failed ends its stream with `INTERNAL`) the client keeps its copy, tells the app, and subscribes again one time with its position, after the first reconnect wait that is not zero. A stream that fails again stays behind until the next connection.
+`stream_error` with `ended = true`: with `NOT_FOUND` the terminal is gone, and the client stops watching it. With any other code (a sender of the host that failed ends its stream with `INTERNAL`) the client keeps its copy, tells the app, and subscribes again one time with its position. A stream that fails again stays behind until the next connection.
 
 The client sends the commands that wait after a reconnect in the order in which they were made (section 8.1).
 
