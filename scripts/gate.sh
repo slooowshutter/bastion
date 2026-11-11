@@ -76,6 +76,8 @@ step() {  # step <name> <command...>
         printf 'FAIL  %-34s %3ss\n' "$name" "$((SECONDS - t))"
         tail -n 60 "$log" | sed 's/^/      /'
         failed+=("$name")
+        # The full output of a failed step stays, so a flake can be read later.
+        cp "$log" "${TMPDIR:-/tmp}/pitwall-gate-failed-${name// /-}.log"
     fi
     rm -f "$log"
 }

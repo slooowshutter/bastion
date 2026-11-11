@@ -94,10 +94,12 @@ impl Pty {
             .argv
             .first()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the argument list of a process is empty"))?;
-        let (pty, pts) = pty_process::open().map_err(pty_error)?;
+        let (pty, pts) = open_pair().map_err(|error| pty_error("open a terminal pair", error))?;
         // The size is set before the process runs, so it never sees another one.
-        pty.resize(pty_process::Size::new(spec.rows, spec.cols)).map_err(pty_error)?;
-        let tty_path = rustix::termios::ttyname(&pts, Vec::new()).map_err(io::Error::from)?;
+        pty.resize(pty_process::Size::new(spec.rows, spec.cols))
+            .map_err(|error| pty_error("set the first size", error))?;
+        let tty_path =
+            rustix::termios::ttyname(&pts, Vec::new()).map_err(|error| io::Error::other(format!("read the terminal name: {error}")))?;
         let tty_path = tty_path.to_string_lossy();
         let tty = tty_path.strip_prefix("/dev/").unwrap_or(&tty_path).to_string();
         let tty_fd = pty.as_fd().try_clone_to_owned()?;
@@ -107,7 +109,7 @@ impl Pty {
             .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
             .current_dir(&spec.cwd)
             .spawn(pts)
-            .map_err(pty_error)?;
+            .map_err(|error| pty_error("start the process", error))?;
         let pid = child.id().ok_or_else(|| io::Error::other("the started process has no ID"))?;
         // A process that ended already has no start time to read. Zero is never
         // a real start time, so `stop` then never signals this ID.
@@ -165,7 +167,9 @@ impl PtyWriter {
     /// Changes the size of the terminal. The foreground process group gets
     /// `SIGWINCH` from the system.
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
-        self.writer.resize(pty_process::Size::new(rows, cols)).map_err(pty_error)
+        self.writer
+            .resize(pty_process::Size::new(rows, cols))
+            .map_err(|error| pty_error("set the size", error))
     }
 }
 
@@ -378,8 +382,25 @@ fn report_kill(result: Result<(), rustix::io::Errno>, what: &str) {
 }
 
 /// The cause of a `pty-process` error, as an `io::Error`.
-fn pty_error(error: pty_process::Error) -> io::Error {
-    io::Error::other(error)
+/// Opens a terminal pair. macOS sometimes fails the open of `/dev/ptmx` with
+/// the code -6 (EREDRIVEOPEN), which is internal to its kernel and means
+/// "open again": another terminal closed at the same moment. Measured here:
+/// 19 of 150 runs of the 13 tests of card E3 failed that way. So this opens
+/// again, a few times.
+fn open_pair() -> Result<(pty_process::Pty, pty_process::Pts), pty_process::Error> {
+    const OPEN_AGAIN: i32 = -6;
+    let mut tries = 0;
+    loop {
+        match pty_process::open() {
+            Err(pty_process::Error::Rustix(errno)) if errno.raw_os_error() == OPEN_AGAIN && tries < 16 => tries += 1,
+            other => return other,
+        }
+    }
+}
+
+/// The text names the step, so a failure under load can be placed.
+fn pty_error(step: &str, error: pty_process::Error) -> io::Error {
+    io::Error::other(format!("{step}: {error:?}"))
 }
 
 /// How a finished process ended.
