@@ -128,7 +128,7 @@ The owner asked for this on 11 Nov (note 37): the settings of a project also liv
 | Which copy counts | The file in the main folder, as it is on disk there. Not the copy of a workspace, and not a copy on a branch |
 | When it is read | When a project is added, before each `create_workspace` and `copy_again`, at each `update_project`, and at each engine start |
 | A key that is missing | Its default of section 3.2. Not the old value of the engine |
-| A key that the engine does not know | Kept as it is when the engine writes the file |
+| A key that the engine does not know | Kept with its value when the engine writes the file. It comes after the known keys, in the order of the names |
 | A file that cannot be read (not JSON, not an object, a wrong type, a path that breaks 3.1, `version` above 1) | The project keeps the last good values, `settings_source` is `FILE_BROKEN`, and `settings_error` says why in one line. `create_workspace` still works, with the last good values |
 | No file | The values of the store. `settings_source` is `ENGINE` |
 | `update_project` | Writes the file (a new file beside it, then a rename), with the keys in the order above and 2 spaces of indent, and a line end at the end. It also writes the values to the store. It makes the file when there is none. It never runs `git add` or `git commit`: the owner or an agent commits it |
@@ -144,7 +144,7 @@ Every rule of CONTRACTS.md section 8.1 holds. The results of these commands are 
 
 A command that changes a project, a workspace, an organization or a login sends the matching `*_upserted` or `*_removed` event on the `host` stream.
 
-A command that runs `git` or `gh` can take a long time. It does not hold the commands of other connections. Its limit is `TOOL_TIMEOUT`, or `CLONE_TIMEOUT` for `clone_project`. At the limit the tool is stopped with the stop sequence, and the answer is `TOOL_FAILED`.
+A command that runs `git` or `gh` can take a long time. It does not hold the commands of other connections. Its limit is `TOOL_TIMEOUT`, or `CLONE_TIMEOUT` for `clone_project`. At the limit the tool and its whole process group are killed, and the answer is `TOOL_FAILED`.
 
 ### 5.1 The table
 

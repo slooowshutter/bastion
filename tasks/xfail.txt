@@ -2,3 +2,17 @@
 # merged yet. One ID for each line. scripts/gate.sh leaves their tests out,
 # unless the card is named: scripts/gate.sh E1
 # The lead removes a line in the commit that merges the card.
+E15
+E16
+E17
+E18
+E19
+E20
+E21
+E22
+E23
+E24
+E25
+E26
+E27
+E28

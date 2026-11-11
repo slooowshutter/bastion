@@ -103,3 +103,66 @@ pub const PORT_TEST: u16 = 7434;
 
 /// Longest path of a Unix socket that macOS takes, without the final zero.
 pub const MAX_SOCKET_PATH: usize = 103;
+
+// ---------------------------------------------------------------- part 2
+// The numbers of CONTRACTS-2.md section 10.
+
+/// The first port of the first block of a workspace.
+pub const PORT_FIRST: u32 = 41_000;
+
+/// Ports in the block of one workspace.
+pub const PORT_BLOCK: u32 = 10;
+
+/// The last port that a block may hold.
+pub const PORT_LAST: u32 = 65_529;
+
+/// Lines of the city list.
+pub const CITY_COUNT: usize = 250;
+
+/// Cities that the name step tries before it gives up.
+pub const NAME_TRIES: usize = 50;
+
+/// Workspaces of one host in the state CREATING at one time.
+pub const WORKSPACES_CREATING_MAX: u32 = 16;
+
+/// Files that one copy step copies.
+pub const COPY_FILES_MAX: usize = 1_000;
+
+/// One file of the copy list (10 MiB). A bigger one is left out.
+pub const COPY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The project file `pitwall.json`.
+pub const PROJECT_FILE_MAX_BYTES: u64 = 65_536;
+
+/// Folder tokens that an engine keeps in memory.
+pub const FOLDER_TOKENS_MAX: usize = 10_000;
+
+/// Entries of one `list_folder`.
+pub const FOLDER_LIST_MAX: usize = 2_000;
+
+/// Repositories of one `list_repos`.
+pub const REPO_LIST_MAX: usize = 1_000;
+
+/// One run of `git` or `gh`.
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `gh repo clone`.
+pub const CLONE_TIMEOUT: Duration = Duration::from_secs(1_800);
+
+/// What the engine keeps of the output of a tool. The end is kept.
+pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
+
+/// Between two fetches of a project.
+pub const FETCH_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Descriptors that the Keeper holds.
+pub const KEEPER_MAX: usize = 1_024;
+
+/// An ID in a Keeper request, in bytes.
+pub const KEEPER_ID_MAX: usize = 64;
+
+/// The engine waits this long for an answer of the Keeper.
+pub const KEEPER_WAIT: Duration = Duration::from_secs(2);
+
+/// Between two tries to reach a Keeper that died.
+pub const KEEPER_RETRY: Duration = Duration::from_secs(1);

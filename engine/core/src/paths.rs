@@ -11,6 +11,8 @@
 //!     pitwalld.sock            the local socket
 //!     pitwalld.log             the engine log
 //!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
+//!     pitwall.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
+//!   w/<workspaceID>/           the worktree of one workspace
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -60,5 +62,50 @@ impl Paths {
 
     pub fn terminal(&self, terminal_id: &str) -> PathBuf {
         self.terminals().join(terminal_id)
+    }
+
+    // Part 2 (CONTRACTS-2.md section 11).
+
+    /// The store: `state/pitwall.db`.
+    pub fn store(&self) -> PathBuf {
+        self.state().join("pitwall.db")
+    }
+
+    /// The state file of part 1, after the move to the store.
+    pub fn state_file_moved(&self) -> PathBuf {
+        self.state().join("engine.json.moved")
+    }
+
+    /// Optional settings of this engine: `state/settings.json`.
+    pub fn settings_file(&self) -> PathBuf {
+        self.state().join("settings.json")
+    }
+
+    pub fn keeper_socket(&self) -> PathBuf {
+        self.state().join("keeper.sock")
+    }
+
+    pub fn keeper_log(&self) -> PathBuf {
+        self.state().join("keeper.log")
+    }
+
+    /// The folders of the GitHub logins: `state/gh`.
+    pub fn gh(&self) -> PathBuf {
+        self.state().join("gh")
+    }
+
+    /// `GH_CONFIG_DIR` of one login.
+    pub fn gh_login(&self, git_login_id: &str) -> PathBuf {
+        self.gh().join(git_login_id)
+    }
+
+    /// The worktrees: `<root>/w`.
+    pub fn workspaces(&self) -> PathBuf {
+        self.root.join("w")
+    }
+
+    /// The worktree of one workspace.
+    pub fn workspace(&self, workspace_id: &str) -> PathBuf {
+        self.workspaces().join(workspace_id)
     }
 }
