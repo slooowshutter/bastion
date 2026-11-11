@@ -190,7 +190,7 @@ class Recorder:
         if isinstance(payload, str):
             line = payload
         else:
-            line = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+            line = json.dumps(self._fill(payload), ensure_ascii=False, separators=(",", ":"))
         t = round(time.monotonic() - self.start, 3)
         try:
             self.proc.stdin.write((line + "\n").encode("utf-8"))
@@ -198,6 +198,24 @@ class Recorder:
         except (BrokenPipeError, ValueError, OSError):
             raise StepFailed("send after the process ended")
         self._write_jsonl(self.sent_file, {"t": t, "step": i, "line": line})
+
+    def _fill(self, value):
+        """A string value "$last.<key path>" in a `send` object becomes the
+        value at that path in the frame that the last `wait_for` matched.
+        (Added by the lead: an answer to a permission request must hold the
+        ID of the request.)"""
+        if isinstance(value, dict):
+            return {key: self._fill(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._fill(item) for item in value]
+        if isinstance(value, str) and value.startswith("$last."):
+            current = getattr(self, "last_match", None)
+            for part in value[len("$last."):].split("."):
+                if not isinstance(current, dict) or part not in current:
+                    raise StepFailed("the last matched frame has no " + value[len("$last."):])
+                current = current[part]
+            return current
+        return value
 
     def _wait_for(self, where, timeout, cursor, deadline):
         end = time.monotonic() + timeout
@@ -208,6 +226,8 @@ class Recorder:
                     frame = self.frames[idx]
                     idx += 1
                     if frame["kind"] == "json" and self._match(frame["value"], where):
+                        # Kept for a later `send` that answers this frame.
+                        self.last_match = frame["value"]
                         return
                 now = time.monotonic()
                 if now >= deadline:

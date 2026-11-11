@@ -1,0 +1,4 @@
+{"t":0.003,"step":1,"line":"{\"type\":\"control_request\",\"request_id\":\"req-init\",\"request\":{\"subtype\":\"initialize\"}}"}
+{"t":0.187,"step":3,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with the single word: one\"}]}}"}
+{"t":3.138,"step":5,"line":"{\"type\":\"control_request\",\"request_id\":\"req-model\",\"request\":{\"subtype\":\"set_model\",\"model\":\"sonnet\"}}"}
+{"t":3.147,"step":7,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with the single word: two\"}]}}"}

@@ -1,0 +1,1 @@
+{"name": "interrupt", "argv": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model", "haiku", "--strict-mcp-config", "--setting-sources", "", "--permission-prompt-tool", "stdio"], "exit_status": 0, "ended_by": "exit", "failed_step": null, "error": null, "frames": 47, "seconds": 6.292}

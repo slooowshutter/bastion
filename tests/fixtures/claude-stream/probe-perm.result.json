@@ -1,0 +1,1 @@
+{"name": "probe-perm", "argv": ["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model", "haiku", "--strict-mcp-config", "--permission-prompt-tool", "stdio"], "exit_status": 0, "ended_by": "exit", "failed_step": null, "error": null, "frames": 28, "seconds": 9.871}

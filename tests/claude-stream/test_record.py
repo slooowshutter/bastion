@@ -175,6 +175,27 @@ class RecorderTests(unittest.TestCase):
             self.assertEqual(len(child_pids), 1)
             self.assert_gone(child_pids[0])
 
+    def test_d01_send_takes_values_of_the_last_matched_frame(self):
+        # Written by the lead with the `$last.` feature of `send`.
+        with tempfile.TemporaryDirectory() as folder:
+            scenario = {
+                "name": "last",
+                "argv": [sys.executable, FAKE],
+                "steps": [
+                    {"send": {"type": "user", "text": "hello"}},
+                    {"wait_for": {"where": {"delta": "HELLO"}, "timeout": 10}},
+                    {"send": {"type": "user", "text": "$last.delta", "list": ["$last.type", "plain"]}},
+                    {"wait_for": {"where": {"type": "result"}, "timeout": 10}},
+                    {"send": {"type": "user", "text": "$last.no.such.key"}},
+                ],
+            }
+            proc, out, _ = run_record(folder, scenario)
+            self.assertEqual(proc.returncode, 1, proc.stderr)
+            sent = sent_of(out, "last")
+            self.assertEqual(json.loads(sent[1]["line"]), {"type": "user", "text": "HELLO", "list": ["assistant", "plain"]})
+            self.assertEqual(len(sent), 2, "the send with a missing key was not written")
+            self.assertEqual(result_of(out, "last")["failed_step"], 5)
+
     def test_d01_non_json_line_is_text(self):
         with tempfile.TemporaryDirectory() as folder:
             scenario = {
