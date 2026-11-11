@@ -143,8 +143,8 @@ public actor LocalEngine {
         process?.isRunning ?? false
     }
 
-    /// Stops the engine: SIGTERM, and SIGKILL after 5 seconds. Returns when
-    /// the process is gone.
+    /// Stops the engine: SIGTERM, and SIGKILL after `Limits.engineStopWait`.
+    /// Returns when the process is gone.
     public func stop() async {
         _ = await terminateEngine()
     }
@@ -227,16 +227,20 @@ public actor LocalEngine {
         return result == 0
     }
 
-    /// SIGTERM, then SIGKILL after 5 seconds, then the pipe to its end. The
-    /// stderr is kept: the caller may put it in `didNotStart`.
+    /// SIGTERM, then SIGKILL after `Limits.engineStopWait`, then the pipe to
+    /// its end. The stderr is kept: the caller may put it in `didNotStart`.
+    ///
+    /// The wait covers the whole planned stop of the engine. A kill before
+    /// its last step leaves exactly the processes that ignore the first
+    /// signals, and no clean-stop marker.
     private func terminateEngine() async -> String {
         guard let process else { return "" }
         if process.isRunning {
             let pid = process.processIdentifier
             process.terminate()
-            if await !waitForTermination(process, seconds: 5), process.isRunning {
+            if await !waitForTermination(process, seconds: Limits.engineStopWait), process.isRunning {
                 kill(pid, SIGKILL)
-                _ = await waitForTermination(process, seconds: 5)
+                _ = await waitForTermination(process, seconds: Limits.engineStopWait)
             }
         }
         let text = errorPipe.map {

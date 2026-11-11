@@ -1,0 +1,142 @@
+import Darwin
+import Foundation
+import PitwallKit
+import Testing
+
+@testable import PitwallMacUI
+
+// Tests of the Local engine as the app runs it, against the real programs:
+// the wait for its planned stop (`ENGINE_STOP_WAIT`, CONTRACTS.md section 5)
+// and a start on a root where another engine answers. They need the two
+// engine programs: `cargo build` in `engine/`.
+
+/// A token store in memory, so that a test never touches the Keychain.
+private final class MemoryTokens: TokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String: String] = [:]
+
+    func token(forHost hostID: String) throws -> String? {
+        lock.withLock { tokens[hostID] }
+    }
+
+    func setToken(_ token: String?, forHost hostID: String) throws {
+        lock.withLock { tokens[hostID] = token }
+    }
+}
+
+private func engineConfig() throws -> LocalEngineConfig {
+    let bin = repoRoot.appendingPathComponent("engine/target/debug")
+    let engine = bin.appendingPathComponent("pitwalld")
+    let tool = bin.appendingPathComponent("pitwall")
+    try #require(FileManager.default.isExecutableFile(atPath: engine.path), "\(engine.path) is missing. Run `cargo build` in engine/ first")
+    try #require(FileManager.default.isExecutableFile(atPath: tool.path), "\(tool.path) is missing. Run `cargo build` in engine/ first")
+    // A short root: the path of a Unix socket is at most 103 bytes.
+    let root = URL(fileURLWithPath: "/tmp/pw-\(UUID().uuidString.prefix(8))")
+    // The terminals of the tests run a plain shell, not the login shell of the person.
+    setenv("SHELL", "/bin/sh", 1)
+    return LocalEngineConfig(enginePath: engine, toolPath: tool, root: root)
+}
+
+/// Runs a program to its end. Returns its status and what it printed.
+private func run(_ program: String, _ arguments: [String]) throws -> (status: Int32, output: String) {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: program)
+    process.arguments = arguments
+    let out = Pipe()
+    process.standardOutput = out
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+}
+
+/// Waits until `condition` holds. Records an issue after `seconds` and goes on.
+private func eventually(_ what: String, seconds: Double = 20, _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(seconds)
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("not in \(seconds) seconds: \(what)")
+            return false
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return true
+}
+
+/// A connected Unix socket, or -1.
+private func connectSocket(_ path: String) -> Int32 {
+    let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+    guard fd >= 0 else { return -1 }
+    var address = sockaddr_un()
+    address.sun_family = sa_family_t(AF_UNIX)
+    let capacity = MemoryLayout.size(ofValue: address.sun_path)
+    withUnsafeMutableBytes(of: &address.sun_path) { raw in
+        for (index, byte) in path.utf8.prefix(capacity - 1).enumerated() { raw[index] = byte }
+    }
+    let result = withUnsafePointer(to: &address) { pointer in
+        pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+    }
+    if result != 0 {
+        close(fd)
+        return -1
+    }
+    return fd
+}
+
+private func processRuns(_ pid: pid_t) -> Bool {
+    kill(pid, 0) == 0
+}
+
+@Test func a09_thePlannedStopOfTheLocalEngineGetsTheTimeThatItNeeds() async throws {
+    let config = try engineConfig()
+    let pidFile = config.root.appendingPathComponent("stubborn.pid")
+    var stubborn: pid_t = 0
+    defer {
+        // Whatever the test found: nothing of it lives on.
+        if stubborn > 0 { kill(stubborn, SIGKILL) }
+        _ = try? run("/usr/bin/pkill", ["-KILL", "-f", "pitwalld --role local --with-parent --root \(config.root.path)"])
+        try? FileManager.default.removeItem(at: config.root)
+    }
+    let engine = LocalEngine(config: config, tokens: MemoryTokens())
+    _ = try await engine.start(record: nil)
+
+    // A terminal with a process that ignores INT, HUP and TERM. Only the
+    // last step of the stop sequence (CONTRACTS.md section 7.2) ends it.
+    let tool = config.toolPath.path
+    let opened = try run(tool, ["--root", config.root.path, "term", "open", "--folder", "/tmp"])
+    #expect(opened.status == 0)
+    let terminalID = opened.output.trimmingCharacters(in: .whitespacesAndNewlines)
+    let script = "perl -e '$SIG{INT}=$SIG{HUP}=$SIG{TERM}=\"IGNORE\"; open(F,\">\(pidFile.path)\"); print F \"$$\\n\"; close F; sleep 1000'"
+    #expect(try run(tool, ["--root", config.root.path, "term", "input", terminalID, script]).status == 0)
+    _ = await eventually("the process that ignores the signals wrote its ID") {
+        (try? String(contentsOf: pidFile, encoding: .utf8))?.hasSuffix("\n") == true
+    }
+    stubborn = try #require(pid_t(try String(contentsOf: pidFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)))
+    #expect(processRuns(stubborn))
+
+    // A client that connected and says nothing. The engine waits for the
+    // end of each connection, at most 2 seconds, before it stops the
+    // terminals (CONTRACTS.md section 4.3).
+    let silent = connectSocket(config.socketPath)
+    try #require(silent >= 0, "the socket of the engine takes a connection")
+    defer { close(silent) }
+    // Time for the engine to take the connection.
+    try await Task.sleep(for: .milliseconds(300))
+
+    let start = ContinuousClock.now
+    await engine.stop()
+    let took = ContinuousClock.now - start
+
+    #expect(await !engine.isRunning)
+    // The old wait of the app was 5 seconds. This stop needs more, or the test shows nothing.
+    #expect(took > .seconds(5), "the stop took \(took): this test needs a stop of more than 5 seconds")
+    #expect(took < .seconds(Limits.engineStopWait), "the stop took \(took): the engine ended inside the wait of the app")
+    // The engine ended by itself, at the end of its planned stop: it removed
+    // its socket and wrote its last line. A killed engine does neither, and
+    // the process that ignores the signals lives on.
+    #expect(!FileManager.default.fileExists(atPath: config.socketPath), "the engine removed its socket")
+    let log = (try? String(contentsOf: config.root.appendingPathComponent("state/pitwalld.log"), encoding: .utf8)) ?? ""
+    #expect(log.contains("the engine stopped"), "the engine reached the end of its planned stop")
+    _ = await eventually("the process that ignores INT, HUP and TERM is gone", seconds: 2) { !processRuns(stubborn) }
+}
