@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Pitwall architecture</title>
+<style>
+    :root {
+        --bg: #111214; --card: #191b1e; --inner: #22252a; --line: #353a41;
+        --text: #efefed; --muted: #a6aab1; --live: #8fc79b; --later: #7a7f88;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text);
+        font: 24px/1.38 -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; }
+    .page { width: 1000px; padding: 48px 44px 44px; }
+    h1 { font-size: 38px; font-weight: 660; margin: 0 0 8px; letter-spacing: -0.3px; }
+    .sub { color: var(--muted); margin: 0 0 34px; }
+    .label { font-size: 24px; letter-spacing: 1.6px; text-transform: uppercase;
+        color: var(--muted); font-weight: 620; margin: 0 0 14px; }
+    .box { background: var(--card); border: 2px solid var(--live); border-radius: 18px;
+        padding: 22px 26px 24px; margin-bottom: 18px; }
+    .box.later { border-style: dashed; border-color: var(--later); background: transparent; }
+    .head { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; }
+    h2 { font-size: 29px; font-weight: 640; margin: 0 0 6px; }
+    .tag { font-size: 24px; font-weight: 660; color: var(--live); white-space: nowrap; }
+    .later .tag { color: var(--later); }
+    p { margin: 0; color: var(--muted); }
+    .rows { margin-top: 16px; display: grid; gap: 10px; }
+    .row { background: var(--inner); border-radius: 12px; padding: 12px 16px;
+        display: flex; justify-content: space-between; align-items: baseline; gap: 18px; }
+    .row b { font-weight: 600; }
+    .row span { color: var(--muted); }
+    .row i { font-style: normal; font-weight: 660; color: var(--live); white-space: nowrap; }
+    .spine { width: 0; height: 44px; border-left: 2px solid var(--live); margin: 0 auto; }
+    .group { border: 2px solid var(--line); border-radius: 24px; padding: 22px 22px 22px; }
+    .box.last { margin-bottom: 0; }
+    .wire { border: 2px solid var(--live); border-radius: 18px; padding: 20px 26px;
+        text-align: center; background: var(--bg); }
+    .wire h2 { margin-bottom: 4px; }
+</style>
+<div class="page">
+    <h1>Pitwall (working name)</h1>
+    <p class="sub">All work lives on a host. A screen only shows it. Close the laptop and nothing stops.</p>
+
+    <div class="group">
+        <div class="label">Screens</div>
+        <div class="box">
+            <div class="head"><h2>Mac app on the laptop</h2></div>
+            <p>Native Swift. It draws the state of each host that it connects to.</p>
+            <div class="rows">
+                <div class="row"><b>Terminals with a target</b></div>
+                <div class="row"><b>Workspaces and the chat screen</b></div>
+                <div class="row"><b>Diff, pull requests, notifications</b></div>
+                <div class="row"><b>Tools panel, MCP, sub-agents</b></div>
+            </div>
+        </div>
+        <div class="box later last">
+            <div class="head"><h2>iPhone app</h2></div>
+            <p>The same engine and the same Swift code. Start a chat on the laptop, continue on the phone.</p>
+        </div>
+    </div>
+
+    <div class="spine"></div>
+    <div class="wire">
+        <h2>One protocol</h2>
+        <p>Numbered events. Raw terminal bytes. Catch-up after a reconnect.</p>
+    </div>
+    <div class="spine"></div>
+
+    <div class="group">
+        <div class="label">Hosts: the same engine on each</div>
+        <div class="box">
+            <div class="head"><h2>Local: this laptop</h2></div>
+            <p>Runs the "Local" terminals. Only the Mac app on the same laptop reaches it, through a private local connection. It pauses while the laptop sleeps.</p>
+        </div>
+        <div class="box">
+            <div class="head"><h2>Home Mac, always on</h2></div>
+            <p>Owns all the work. The app reaches it through a WebSocket on Tailscale.</p>
+            <div class="rows">
+                <div class="row"><div><b>Terminals</b> <span>run your commands and builds</span></div></div>
+                <div class="row"><div><b>Keeper</b> <span>keeps terminals alive at an engine restart</span></div></div>
+                <div class="row"><div><b>Workspaces</b> <span>one git worktree for each task</span></div></div>
+                <div class="row"><div><b>Agent status</b> <span>works, waits for you, done</span></div></div>
+                <div class="row"><div><b>Chat events</b> <span>for the chat screen</span></div></div>
+                <div class="row"><div><b>Tool hub</b> <span>one MCP plug for every agent</span></div></div>
+                <div class="row"><div><b>Files and git</b> <span>diff, pull request, checks</span></div></div>
+            </div>
+        </div>
+        <div class="box later last">
+            <div class="head"><h2>Linux VM, cloud sandbox, rented Mac</h2></div>
+            <p>The same engine and the same protocol. Later, our own VM provider. An iPhone app project still needs a Mac host.</p>
+        </div>
+    </div>
+</div>
+</html>

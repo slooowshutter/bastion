@@ -1,0 +1,89 @@
+@import "tailwindcss";
+
+@theme {
+    --font-sans: var(--nf-inter), ui-sans-serif, system-ui, sans-serif;
+    --font-mono: var(--nf-jetbrains), ui-monospace, monospace;
+    --font-inter: var(--nf-inter);
+    --font-geist: var(--nf-geist);
+    --font-geist-mono: var(--nf-geist-mono);
+    --font-jetbrains: var(--nf-jetbrains);
+    --font-plex-sans: var(--nf-plex-sans);
+    --font-plex-mono: var(--nf-plex-mono);
+    --font-plex-condensed: var(--nf-plex-condensed);
+    --font-space-grotesk: var(--nf-space-grotesk);
+    --font-instrument-serif: var(--nf-instrument-serif);
+    --font-fira-code: var(--nf-fira-code);
+    --font-manrope: var(--nf-manrope);
+    --font-dm-sans: var(--nf-dm-sans);
+    --font-newsreader: var(--nf-newsreader);
+    --font-titillium: var(--nf-titillium);
+    --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+    --font-sf-mono: "SF Mono", ui-monospace, Menlo, monospace;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #0b0b0c;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+/* Thin scrollbars that each variant can recolor with --sb-thumb. */
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sb-thumb, rgba(127, 127, 127, 0.28)) transparent;
+}
+
+@keyframes ide-flash {
+    0% {
+        background-color: var(--flash-color, rgba(250, 204, 21, 0.28));
+    }
+    100% {
+        background-color: transparent;
+    }
+}
+
+.ide-flash {
+    animation: ide-flash 1.6s ease-out;
+}
+
+@keyframes ide-pulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.35;
+    }
+}
+
+.ide-pulse {
+    animation: ide-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes ide-caret {
+    0%,
+    49% {
+        opacity: 1;
+    }
+    50%,
+    100% {
+        opacity: 0;
+    }
+}
+
+.ide-caret {
+    animation: ide-caret 1s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ide-flash,
+    .ide-pulse,
+    .ide-caret {
+        animation: none;
+    }
+}

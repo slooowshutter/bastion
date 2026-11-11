@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Where it runs</title>
+<style>
+    :root {
+        --page: #0b0c0d; --win: #141518; --side: #101113; --panel: #17191c; --inner: #1e2125; --line: #26292e;
+        --text: #ecece9; --muted: #969aa1; --faint: #62666d;
+        --home: #8fc79b; --here: #7fb0e8; --wait: #e8b765; --add: #8fc79b; --del: #e08a84;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--page); color: var(--text);
+        font: 13px/1.45 -apple-system, "SF Pro Text", "Helvetica Neue", sans-serif; -webkit-font-smoothing: antialiased; }
+    .stage { width: 1520px; height: 1010px; padding: 22px 40px 40px; }
+    .caption { height: 48px; display: flex; align-items: baseline; gap: 14px; }
+    .caption b { font-size: 20px; font-weight: 640; }
+    .caption span { font-size: 15px; color: var(--muted); }
+    .window { width: 1440px; height: 900px; background: var(--win); border: 1px solid var(--line);
+        border-radius: 12px; overflow: hidden; display: grid; grid-template-rows: 40px 1fr; }
+    .mono { font-family: "SF Mono", ui-monospace, Menlo, monospace; }
+    .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: none; }
+    .home { background: var(--home); } .here { background: var(--here); }
+    .t-home { color: var(--home); } .t-here { color: var(--here); }
+
+    .titlebar { display: flex; align-items: center; padding: 0 14px; gap: 14px; border-bottom: 1px solid var(--line); position: relative; }
+    .lights { display: flex; gap: 8px; } .lights i { width: 12px; height: 12px; border-radius: 50%; background: #3a3d42; }
+    .titlebar .where { display: none; align-items: center; gap: 8px; height: 26px; padding: 0 10px; border-radius: 7px;
+        background: var(--inner); font-weight: 560; }
+    .titlebar .where small { color: var(--faint); font-size: 11px; margin-left: 2px; }
+    .titlebar .strip { display: none; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--home); }
+    body.B .titlebar .where { display: flex; } body.B .titlebar .strip { display: block; }
+
+    .main { display: grid; grid-template-columns: 268px 1fr 448px; min-height: 0; }
+    .sidebar { background: var(--side); border-right: 1px solid var(--line); padding: 12px 10px; overflow: hidden; }
+    .org { display: flex; align-items: center; gap: 9px; padding: 6px 8px; border-radius: 8px; font-weight: 600; }
+    .org .sq { width: 22px; height: 22px; border-radius: 6px; background: var(--inner); display: grid; place-items: center; font-size: 12px; }
+    .org em { margin-left: auto; color: var(--faint); font-style: normal; }
+    .search { margin: 8px 0 14px; height: 30px; border-radius: 8px; background: var(--inner); color: var(--faint); display: flex; align-items: center; padding: 0 10px; }
+    .group { font-size: 11px; letter-spacing: 0.9px; text-transform: uppercase; color: var(--faint); font-weight: 620;
+        padding: 0 8px; margin: 14px 0 6px; display: flex; align-items: center; gap: 7px; }
+    .group .n { margin-left: auto; letter-spacing: 0; }
+    .ws { display: flex; align-items: center; gap: 9px; height: 34px; padding: 0 8px; border-radius: 8px; }
+    .ws.on { background: var(--inner); }
+    .ws .st { width: 9px; height: 9px; border-radius: 50%; flex: none; }
+    .st.wait { background: var(--wait); } .st.work { border: 2px solid var(--home); } .st.done { background: #474b51; }
+    .ws .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .ws .name.b { font-weight: 620; }
+    .ws .r { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 11.5px; white-space: nowrap; }
+    .ws .tagm { display: none; align-items: center; gap: 5px; font-size: 11.5px; }
+    body.A .ws .tagm { display: inline-flex; }
+    .one { display: none; } body.B .one { display: inline; } body.B .all { display: none; } body.B .ws.local { display: none; }
+    .by-status { display: block; } .by-machine { display: none; }
+    body.C .by-status { display: none; } body.C .by-machine { display: block; }
+
+    .chat { display: grid; grid-template-rows: 46px 1fr auto; min-width: 0; }
+    .chat-head { display: flex; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--line); }
+    .chat-head h1 { font-size: 14.5px; font-weight: 640; margin: 0; }
+    .chat-head .branch { color: var(--muted); font-size: 12px; }
+    .chip { display: none; align-items: center; gap: 7px; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--inner); font-size: 12px; font-weight: 560; }
+    body.A .chat-head .chip, body.C .chat-head .chip { display: inline-flex; }
+    .tabs { margin-left: auto; display: flex; gap: 4px; }
+    .tabs span { padding: 5px 10px; border-radius: 7px; color: var(--muted); }
+    .tabs .on { background: var(--inner); color: var(--text); }
+    .thread { padding: 26px 0 10px; overflow: hidden; }
+    .col { width: 620px; margin: 0 auto; }
+    .me { background: var(--inner); border-radius: 12px; padding: 11px 14px; margin: 0 0 20px 120px; font-size: 14px; }
+    .ai { font-size: 14px; line-height: 1.6; margin-bottom: 14px; }
+    .ai code { font-family: "SF Mono", Menlo, monospace; font-size: 12.5px; background: var(--inner); padding: 1px 5px; border-radius: 4px; }
+    .tool { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 12px; border: 1px solid var(--line); border-radius: 9px; margin-bottom: 8px; color: var(--muted); }
+    .tool b { color: var(--text); font-weight: 560; } .tool .mono { font-size: 12px; margin-left: auto; color: var(--faint); }
+    .ask { border: 1px solid #4a4130; background: #1d1a14; border-radius: 12px; padding: 13px 14px; margin: 16px 0; }
+    .ask p { margin: 0 0 10px; font-size: 14px; } .ask .mono { font-size: 12.5px; color: var(--muted); }
+    .btns { display: flex; gap: 8px; margin-top: 12px; }
+    .btn { height: 28px; padding: 0 12px; border-radius: 7px; background: var(--inner); display: inline-flex; align-items: center; font-weight: 560; }
+    .btn.go { background: var(--text); color: #111; }
+    .composer { width: 620px; margin: 0 auto 22px; border: 1px solid var(--line); background: var(--panel); border-radius: 14px; padding: 12px 12px 10px; }
+    .composer .ph { color: var(--faint); font-size: 14px; height: 44px; }
+    .crow { display: flex; align-items: center; gap: 8px; }
+    .pill { height: 26px; padding: 0 10px; border-radius: 7px; background: var(--inner); display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; }
+    .pill small { color: var(--faint); font-size: 11px; }
+    .runs { margin-left: auto; display: none; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
+    body.A .runs { display: inline-flex; }
+    .send { width: 28px; height: 28px; border-radius: 8px; background: var(--text); margin-left: 10px; position: relative; }
+    body.B .send, body.C .send { margin-left: auto; }
+    .send::after { content: ""; position: absolute; left: 9px; top: 8px; border: 5px solid transparent; border-bottom: 8px solid #111; border-top: 0; }
+
+    .right { border-left: 1px solid var(--line); display: grid; grid-template-rows: 46px 1fr 44px 300px; min-height: 0; background: var(--panel); }
+    .rtabs { display: flex; align-items: center; gap: 4px; padding: 0 12px; border-bottom: 1px solid var(--line); }
+    .rtabs span { padding: 5px 10px; border-radius: 7px; color: var(--muted); } .rtabs .on { background: var(--inner); color: var(--text); }
+    .files { padding: 10px 12px; overflow: hidden; }
+    .file { display: flex; align-items: center; height: 32px; padding: 0 8px; border-radius: 7px; gap: 8px; font-size: 12.5px; }
+    .file.on { background: var(--inner); } .file .p { color: var(--faint); } .file .n { margin-left: auto; font-size: 12px; }
+    .add { color: var(--add); } .del { color: var(--del); }
+    .diff { margin: 8px 8px 0; background: var(--win); border: 1px solid var(--line); border-radius: 9px; padding: 10px 0; font-size: 12px; line-height: 1.7; }
+    .diff div { padding: 0 12px; white-space: pre; } .diff .a { background: #17251b; color: #b9dcc0; } .diff .d { background: #291a19; color: #e0b1ad; } .diff .c { color: var(--muted); }
+    .ttabs { display: flex; align-items: center; gap: 4px; padding: 0 12px; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); position: relative; }
+    .ttab { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; border-radius: 7px; color: var(--muted); }
+    .ttab.on { background: var(--inner); color: var(--text); }
+    .ttab small { font-size: 11.5px; display: none; } body.A .ttab small, body.C .ttab small { display: inline; }
+    .ttab .dot { display: none; } body.A .ttab .dot, body.C .ttab .dot { display: inline-block; }
+    .plus { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); font-size: 17px; }
+    body.A .plus { background: var(--inner); color: var(--text); }
+    .menu { display: none; position: absolute; right: 12px; bottom: 40px; width: 262px; background: #202328; border: 1px solid #33373d; border-radius: 10px; padding: 6px; }
+    body.A .menu { display: block; }
+    .menu .h { font-size: 11px; color: var(--faint); padding: 6px 8px 4px; letter-spacing: 0.4px; }
+    .menu .i { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 8px; border-radius: 6px; }
+    .menu .i.on { background: #2b2f35; } .menu .i em { margin-left: auto; font-style: normal; color: var(--faint); font-size: 11.5px; }
+    .term { padding: 12px 14px; font-size: 12px; line-height: 1.7; background: var(--win); overflow: hidden; }
+    .term .p { color: var(--home); } .term .q { color: var(--muted); }
+</style>
+<body>
+<div class="stage">
+    <div class="caption"><b id="cap-t"></b><span id="cap-s"></span></div>
+    <div class="window">
+        <div class="titlebar">
+            <div class="lights"><i></i><i></i><i></i></div>
+            <div class="where"><span class="dot home"></span>Home Mac<small>▾</small></div>
+            <div class="strip"></div>
+        </div>
+        <div class="main">
+            <div class="sidebar">
+                <div class="org"><div class="sq">P</div>Personal<em>▾</em></div>
+                <div class="search">Search</div>
+                <div class="by-status">
+                    <div class="group">Needs you<span class="n">2</span></div>
+                    <div class="ws on"><i class="st wait"></i><span class="name b">Medals wall</span><span class="r">+124 −18</span></div>
+                    <div class="ws"><i class="st wait"></i><span class="name b">Invite sheet copy</span><span class="r">+30 −3</span></div>
+                    <div class="group">Working<span class="n"><span class="all">3</span><span class="one">2</span></span></div>
+                    <div class="ws"><i class="st work"></i><span class="name">Strava sync retry</span><span class="r">+412 −96</span></div>
+                    <div class="ws"><i class="st work"></i><span class="name">Admin charts</span><span class="r">+88 −12</span></div>
+                    <div class="ws local"><i class="st work"></i><span class="name">Tax notes</span><span class="r"><span class="tagm t-here"><span class="dot here"></span>This Mac</span></span></div>
+                    <div class="group">Done<span class="n"><span class="all">2</span><span class="one">1</span></span></div>
+                    <div class="ws"><i class="st done"></i><span class="name">Group image sizes</span><span class="r">+61 −40</span></div>
+                    <div class="ws local"><i class="st done"></i><span class="name">Scan downloads</span><span class="r"><span class="tagm t-here"><span class="dot here"></span>This Mac</span></span></div>
+                </div>
+                <div class="by-machine">
+                    <div class="group"><span class="dot home"></span>Home Mac<span class="n">5</span></div>
+                    <div class="ws on"><i class="st wait"></i><span class="name b">Medals wall</span><span class="r">+124 −18</span></div>
+                    <div class="ws"><i class="st wait"></i><span class="name b">Invite sheet copy</span><span class="r">+30 −3</span></div>
+                    <div class="ws"><i class="st work"></i><span class="name">Strava sync retry</span><span class="r">+412 −96</span></div>
+                    <div class="ws"><i class="st work"></i><span class="name">Admin charts</span><span class="r">+88 −12</span></div>
+                    <div class="ws"><i class="st done"></i><span class="name">Group image sizes</span><span class="r">+61 −40</span></div>
+                    <div class="group"><span class="dot here"></span>This Mac<span class="n">2</span></div>
+                    <div class="ws"><i class="st work"></i><span class="name">Tax notes</span><span class="r">+9 −0</span></div>
+                    <div class="ws"><i class="st done"></i><span class="name">Scan downloads</span><span class="r">+0 −0</span></div>
+                </div>
+            </div>
+            <div class="chat">
+                <div class="chat-head">
+                    <h1>Medals wall</h1><span class="branch mono">medals-wall</span>
+                    <span class="chip"><span class="dot home"></span>Home Mac</span>
+                    <div class="tabs"><span class="on">Build</span><span>Review notes</span><span>+</span></div>
+                </div>
+                <div class="thread"><div class="col">
+                    <div class="me">Put gold in front, silver behind it a little right and higher, bronze behind that. Every medal must stay visible.</div>
+                    <div class="ai">I changed the layout in <code>MedalWallView.swift</code>. Each medal now has a fixed offset by rank, so a bronze is never hidden behind a gold.</div>
+                    <div class="tool"><b>Edited</b> 3 files<span class="mono">+124 −18</span></div>
+                    <div class="tool"><b>Ran</b> the layout tests<span class="mono">14 passed</span></div>
+                    <div class="ask">
+                        <p>I want to start the web preview so you can check the wall.</p>
+                        <div class="mono">pnpm run dev --port 3000</div>
+                        <div class="btns"><span class="btn go">Allow</span><span class="btn">Always allow</span><span class="btn">No</span></div>
+                    </div>
+                </div></div>
+                <div class="composer">
+                    <div class="ph">Ask for a change</div>
+                    <div class="crow">
+                        <span class="pill">Fable 5.2 <small>▾</small></span><span class="pill">High <small>▾</small></span><span class="pill">+</span>
+                        <span class="runs"><span class="dot home"></span>Runs on Home Mac</span>
+                        <span class="send"></span>
+                    </div>
+                </div>
+            </div>
+            <div class="right">
+                <div class="rtabs"><span class="on">Changes 3</span><span>Files</span><span>Checks</span></div>
+                <div class="files">
+                    <div class="file on mono"><span>MedalWallView.swift</span><span class="n"><span class="add">+96</span> <span class="del">−14</span></span></div>
+                    <div class="file mono"><span>MedalLayout.swift</span><span class="n"><span class="add">+22</span> <span class="del">−4</span></span></div>
+                    <div class="file mono"><span>MedalLayoutTests.swift</span><span class="n"><span class="add">+6</span> <span class="del">−0</span></span></div>
+                    <div class="diff mono">
+                        <div class="c">@@ struct MedalLayout</div>
+                        <div class="d">-    let offset = CGSize(width: 0, height: 0)</div>
+                        <div class="a">+    let step = CGSize(width: 14, height: -10)</div>
+                        <div class="a">+    let offset = step * CGFloat(rank.index)</div>
+                        <div class="c">     return base.offset(offset)</div>
+                    </div>
+                </div>
+                <div class="ttabs">
+                    <div class="ttab on"><span class="dot home"></span>dev server <small class="t-home">Home Mac</small></div>
+                    <div class="ttab"><span class="dot here"></span>zsh <small class="t-here">This Mac</small></div>
+                    <div class="plus">+</div>
+                    <div class="menu">
+                        <div class="h">New terminal on</div>
+                        <div class="i on"><span class="dot home"></span>Home Mac<em>this workspace</em></div>
+                        <div class="i"><span class="dot here"></span>This Mac</div>
+                    </div>
+                </div>
+                <div class="term mono">
+                    <div><span class="p">medals-wall</span> <span class="q">%</span> pnpm run dev --port 3000</div>
+                    <div class="q">  ready in 412 ms</div>
+                    <div class="q">  open http://home-mac:3000</div>
+                    <div>&nbsp;</div>
+                    <div class="q">  GET / 200 in 38 ms</div>
+                    <div class="q">  GET /medals 200 in 51 ms</div>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+<script>
+    const caps = {
+        A: ["Option A: the workspace shows its machine", "One chip in the header. Each terminal tab says where it runs."],
+        B: ["Option B: one machine at a time", "A switch at the top changes the whole window to another machine."],
+        C: ["Option C: the sidebar is grouped by machine", "Workspaces sit under the machine that runs them."],
+    };
+    const v = (location.hash || "#A").slice(1);
+    document.body.className = v;
+    document.getElementById("cap-t").textContent = caps[v][0];
+    document.getElementById("cap-s").textContent = caps[v][1];
+</script>
+</html>
