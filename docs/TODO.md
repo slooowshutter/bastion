@@ -117,7 +117,63 @@ Pitwall today: the engine keeps the settings of a project in its database, and t
 
 **Open question for the owner:** should a project also have a settings file that is committed, so its setup command, copy list and shared folders travel with the code to another host and to another person? Proposal: yes, one file in the project, and the app edits it. A private setting stays in the engine.
 
-## 3. Still to do for this list
+## 3. A devices page, any Mac as the server, and "set up this Mac"
+
+Asked by the owner on 11 Nov, in his words:
+
+> One thing that we should add also, I'm just writing this transcription, but we should have like the app running on like multiple computers maybe, and then we can see all the computers in the settings that are currently online on the same network, on the same thing, and then we can, for example, let's say I have the 14-inch at home, the local, the, the, the remote computer, computer that is down, and I want to use my phone to continue doing a thing, but I don't have my server on the 14-inch, well, I could just leave my 16-inch open for a couple hours, and then I could be able, I should be able to make it the server. Oh, fuck. I should be able to make it the server just with like the push of a button, and then when I see all the files, all the things that are connected yeah, in the setting you can see all the computer are connected and what their status, are they the server, who is the server, who is listening. The server is the one who emits, of course. And then the one maybe also like it would be nice to have like a button like synchronize CLI something. and then this button like synchronize CLI, so that for this ID, for example, it would need to, it would work, because otherwise like, you know, computer might not have the CLI and all the tool installed and everything. and so, since it doesn't have all the tools they, they need to make the execution, maybe like the other server, like the, the current server, should be able to copy and export all the login, all the tokens and all this thing, maybe as a script.
+
+**What the design has already.** Every Mac of the owner runs the engine. A Mac is a server (a "host") when its engine also listens to his other devices. A screen can connect to several servers (ARCHITECTURE.md sections 1 and 19).
+
+### 3.1 The devices page
+
+One page in the settings. One row for each device of the owner that runs the engine.
+
+| Column | Content |
+|---|---|
+| Name and kind | "14-inch", "16-inch", "work Air", the phone |
+| Online | Yes or no, and since when |
+| Role | Server (it holds workspaces and other devices can use it) or screen only |
+| Used by | Which organization has it as its server |
+| Work on it | The count of its workspaces and of its running agents |
+| Connected now | Which devices look at it |
+| Ready as a server | Yes or no: its tools and its logins (3.3) |
+| Engine | Its version, and "update" if it is behind |
+
+### 3.2 "Make this Mac a server"
+
+- One button. The engine of that Mac starts to listen to the owner's other devices. The phone and the other Macs can then start and continue work on it.
+- It takes seconds. It needs no install, because the engine is on every Mac already.
+- The Mac must stay awake. The page says so.
+
+**The limit.** A server holds only its own workspaces. When the 14-inch is down, its workspaces, its chats and its uncommitted work are on the 14-inch. The 16-inch as a server can start new workspaces from GitHub. It can continue a workspace of the 14-inch only if a copy arrived before the 14-inch went down.
+
+**Proposal: a standby copy.** The main server sends each checkpoint and each chat file to one other Mac of the owner, while both are online. Only the changes travel. Then "Continue here" works on the 16-inch when the 14-inch is down.
+
+- One rule stays: a workspace runs on one machine at a time (ARCHITECTURE.md section 22.10). After "Continue here", the 16-inch owns the workspace.
+- When the 14-inch comes back, it stops the agents of that workspace and keeps its own last state as a checkpoint that the owner can look at. It does not continue by itself.
+- This needs a design. It belongs to part 8, with the move of a workspace.
+
+### 3.3 "Set up this Mac" (the owner's "synchronize CLI")
+
+The goal: a Mac that becomes a server has what the agents need.
+
+| What | How | Status |
+|---|---|---|
+| Tools: `claude`, `codex`, `opencode`, `gh`, `git`, Node, pnpm and the others | The page compares the Mac with the current server and installs what is missing, with one click | Proposed |
+| Settings with no secret: agent settings, skills, plugins, the MCP list, git settings | Copied from the current server | Proposed |
+| The `.env` files of a project | They travel with a workspace already (the copy list) | In the plan |
+| Logins and tokens | Not copied. See below | The assistant advises against a copy |
+
+**Why no copy of logins and tokens.**
+
+1. The Claude and ChatGPT logins: the rule of this product is that it never reads or copies them (PLAN.md section 6). A copy to another machine is the pattern that Anthropic closes accounts for.
+2. One script with every token is one file that opens everything. It ends in a shell history, a log or a backup.
+3. Several logins are bound to the Keychain of one Mac. A copy does not work, or looks like a theft to the vendor.
+
+**What the page does in its place.** A login list for each Mac: one row for each tool, "logged in" or "not", from the tool's own status command. One click opens the vendor's own login in a terminal on that Mac. It takes a few minutes, one time for each Mac. The owner does it before he needs the Mac, and "Ready as a server" then says yes.
+
+## 4. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
