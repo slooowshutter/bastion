@@ -341,3 +341,11 @@ Answer given, with one measurement: the build conversation made 3 of the 10 outp
 Context: during Step 0 the lead recorded a `codex` session for the terminal fixtures (S0.8). Codex 0.153.4 opened with an "Update available" prompt, and the lead chose "Skip" because it had no word to update the owner's tools. The owner then updated Codex himself.
 
 Checked by the lead right after the message: the `codex` that the shell finds is `/opt/homebrew/bin/codex` (npm global, `@openai/codex@0.153.4`). It still reports 0.153.4 and still shows the update prompt, now for 0.167.1. So the update did not reach that copy. The lead did not update it and kept the recording of 0.153.4, which is a valid terminal fixture. Open: the owner runs `npm install -g @openai/codex`, or tells the lead to run it. The recording is then taken again.
+
+## Note 24: an MCP page, and the list of Conductor's settings
+
+> On also at this in like a docs slash to-do it would be nice to have like a MCP page where I can see like a table with all the MCP that I have that are connected to every single of my IDEs. Or like Ornis. And then you know sometimes the raw text, the full all the columns is just one single block because you know it's on everything. Otherwise you know we say on which it is, which is not. In the settings. Also it would be nice to make me a list of all the settings experimental and or not on conductor, all the ones that are currently existing so that we can put and make similar settings nice features, you know, inside the app.
+
+(From the planning conversation.)
+
+Done: `docs/TODO.md`. Section 1 is the MCP page: one row for each MCP server, one column for each agent and editor, and one single block when a server is on everywhere. Section 2 lists the 49 settings of Conductor's public reference, plus 3 that only the owner's settings file shows, each with "you use it", "in Pitwall today" and a proposal. Not done: the settings that only Conductor's settings window shows. The reference marks none as experimental.
