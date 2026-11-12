@@ -150,6 +150,22 @@ job_gone() {
     on_target /bin/sh -c 'i=0; while launchctl print "$1" > /dev/null 2>&1; do i=$((i+1)); [ "$i" -gt 400 ] && { echo "deploy-host.sh: the job $1 did not stop in 40 seconds" >&2; exit 1; }; sleep 0.1; done' sh "gui/$uid/$1"
 }
 
+# The Keeper stops before its engine. An engine that stops while its Keeper
+# lives leaves its terminals to it, and they would then end by a hang-up
+# only, with no stop sequence (CONTRACTS-2.md section 8.3). The engine looks
+# for its Keeper every KEEPER_RETRY: after one second more it has seen it go,
+# and it stops its terminals itself.
+keeper_retry="$(sed -n 's/^pub const KEEPER_RETRY: Duration = Duration::from_secs(\([0-9][0-9]*\));.*/\1/p' "$repo/engine/core/src/limits.rs")"
+stop_keeper() {
+    if [ -z "$keeper_retry" ]; then
+        printf 'deploy-host.sh: KEEPER_RETRY was not found in engine/core/src/limits.rs\n' >&2
+        exit 1
+    fi
+    on_target launchctl bootout "gui/$uid/$keeper_label" || true
+    job_gone "$keeper_label"
+    run sleep "$((keeper_retry + 1))"
+}
+
 if [ "$print_plist" = 1 ]; then
     render_plist
     exit 0
@@ -163,12 +179,12 @@ fi
 
 # The job goes away. Its root, with the terminals and the devices, stays.
 if [ "$remove" = 1 ]; then
+    # The Keeper goes first, so that the engine stops its terminals itself.
+    stop_keeper
+    on_target rm -f "$keeper_plist"
     on_target launchctl bootout "gui/$uid/$label" || true
     on_target rm -f "$plist"
-    # The Keeper goes last: the engine stops its terminals itself.
     job_gone "$label"
-    on_target launchctl bootout "gui/$uid/$keeper_label" || true
-    on_target rm -f "$keeper_plist"
     exit 0
 fi
 
@@ -226,6 +242,11 @@ else
 fi
 
 # 7. Stop the old job. It fails when the job is not loaded: that is fine.
+# With `--restart-keeper` the Keeper goes first: see `stop_keeper`.
+if [ "$restart_keeper" = 1 ]; then
+    printf 'deploy-host.sh: the Keeper starts again. Every terminal of this engine ends\n' >&2
+    stop_keeper
+fi
 on_target launchctl bootout "gui/$uid/$label" || true
 # `bootout` returns while the engine still stops, and a `bootstrap` of a label
 # that is still there fails with "Input/output error". Wait until launchd
@@ -234,7 +255,8 @@ job_gone "$label"
 
 # 7b. The Keeper. It is started when it does not run. One that runs is left
 # alone: it holds the terminals, and they live through this deploy. It keeps
-# its old program until `--restart-keeper` or the next login.
+# its old program until `--restart-keeper` (it was stopped in step 7 then)
+# or the next login.
 keeper_tmp="$(mktemp)"
 trap 'rm -f "$plist_tmp" "$keeper_tmp"' EXIT
 render_keeper_plist > "$keeper_tmp"
@@ -242,11 +264,6 @@ if [ "$local_target" = 1 ]; then
     run cp "$keeper_tmp" "$keeper_plist"
 else
     run scp "$keeper_tmp" "$host:$keeper_plist"
-fi
-if [ "$restart_keeper" = 1 ]; then
-    printf 'deploy-host.sh: the Keeper starts again. Every terminal of this engine ends\n' >&2
-    on_target launchctl bootout "gui/$uid/$keeper_label" || true
-    job_gone "$keeper_label"
 fi
 # (The word after `launchctl` is an argument, so that the dry run prints the
 # start of the engine job as its only line with "launchctl bootstrap": the
@@ -259,8 +276,11 @@ on_target launchctl bootstrap "gui/$uid" "$plist"
 
 # 9. Check the engine. It needs a moment to open its socket (the role `host`
 # asks Tailscale first): quiet tries for at most 15 seconds, then the real one.
-# shellcheck disable=SC2016
 # doctor looks for git and gh in its own PATH: it gets the PATH of the job,
 # read from the template, so that it sees what the engine sees.
+# doctor is green with no Keeper: a Local engine of the app has none by
+# design. A host must have one, so the deploy fails when the `keeper` line
+# does not say that the Keeper holds descriptors.
 job_path="$(sed -n '/<key>PATH<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$template")"
-on_target /bin/sh -c 'PATH="$3"; export PATH; i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; exec "$1" --root "$2" doctor' sh "$root/bin/pitwall" "$root" "$job_path"
+# shellcheck disable=SC2016
+on_target /bin/sh -c 'PATH="$3"; export PATH; i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; out="$("$1" --root "$2" doctor)"; status=$?; printf "%s\n" "$out"; [ "$status" = 0 ] || exit "$status"; printf "%s\n" "$out" | grep "the Keeper holds" > /dev/null || { echo "deploy-host.sh: no Keeper holds the terminals of this engine. Look at state/keeper.log" >&2; exit 1; }' sh "$root/bin/pitwall" "$root" "$job_path"
