@@ -38,8 +38,12 @@ def load(name):
 
     sent = [("sent", e["t"], json.loads(e["line"])) for e in lines("sent")]
     frames = [("frame", e["t"], e["json"]) for e in lines("frames") if "json" in e]
-    # A sent line and a frame at the same time: the sent line first.
-    return sorted(sent + frames, key=lambda e: (e[1], e[0] != "sent"))
+    # A sent line and a frame at the same time: the frame first. The recorder
+    # sent a line right after the frame that it waited for (the answer to
+    # `initialize`, a `result`, a `can_use_tool` request), often in the same
+    # millisecond. A host that waits for that frame, as the engine does, must
+    # get it before this stand-in waits for the line.
+    return sorted(sent + frames, key=lambda e: (e[1], e[0] == "sent"))
 
 
 def main():
