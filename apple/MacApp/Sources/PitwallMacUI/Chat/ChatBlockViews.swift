@@ -217,7 +217,16 @@ public enum ChatBlockViews {
     ///   - host: the machine of the chat, for an approval card. `nil`: not known.
     ///   - onAction: called for each click, with nothing else done.
     public static func makeView(for row: ChatRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
-        notBuilt("A20")
+        switch row {
+        case .tools(let tools):
+            return makeTools(tools, width: width, expanded: expanded, onAction: onAction)
+        case .reasoning(let reasoning):
+            return makeReasoning(reasoning, width: width, expanded: expanded, onAction: onAction)
+        case .approval(let approval):
+            return makeApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction)
+        default:
+            return BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: 0))
+        }
     }
 
     /// The height of the view of `makeView` for the same row, width and
@@ -225,6 +234,701 @@ public enum ChatBlockViews {
     /// the width and the line height that the view uses. 0 for a row of
     /// another kind.
     public static func height(for row: ChatRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
-        notBuilt("A20")
+        switch row {
+        case .tools(let tools):
+            return toolsHeight(tools, expanded: expanded)
+        case .reasoning(let reasoning):
+            return reasoningHeight(reasoning, width: width, expanded: expanded)
+        case .approval(let approval):
+            return approvalHeight(approval, width: width, expanded: expanded)
+        default:
+            return 0
+        }
+    }
+
+    // MARK: - Tool calls
+
+    private static func toolsHeight(_ tools: ToolsRow, expanded: Set<String>) -> CGFloat {
+        guard expanded.contains(tools.id) else { return Theme.Chat.toolHeadHeight }
+        var height = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop + CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight
+        for line in tools.lines where isLineOpen(line, expanded) {
+            height += detailHeight(line, expanded)
+        }
+        return height
+    }
+
+    private static func makeTools(_ tools: ToolsRow, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+        let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: toolsHeight(tools, expanded: expanded)))
+        let open = expanded.contains(tools.id)
+
+        let head = HeadControl(id: ChatBlockID.toolsToggle(tools.id))
+        head.onClick = { onAction(.toggle(tools.id)) }
+        head.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Chat.toolHeadHeight)
+        head.wantsLayer = true
+        head.layer?.cornerRadius = Theme.Chat.toolHeadRadius
+        layoutHead(head, tools: tools, open: open)
+        view.addSubview(head)
+
+        guard open else { return view }
+
+        let lineX = Theme.Chat.toolRuleLeft + Theme.Chat.toolRuleIndent
+        let linesTop = Theme.Chat.toolHeadHeight + Theme.Chat.toolLinesTop
+        let rule = BlockFlipView(frame: NSRect(x: Theme.Chat.toolRuleLeft, y: linesTop, width: 1, height: CGFloat(tools.lines.count) * Theme.Chat.toolLineHeight))
+        rule.wantsLayer = true
+        rule.layer?.backgroundColor = Theme.Color.line.cgColor
+        view.addSubview(rule)
+
+        let column = verbColumn(tools.lines)
+        var y = linesTop
+        for line in tools.lines {
+            let row = makeToolLine(line, column: column, width: width - lineX, onAction: onAction)
+            row.frame.origin = NSPoint(x: lineX, y: y)
+            view.addSubview(row)
+            y += Theme.Chat.toolLineHeight
+            if isLineOpen(line, expanded) {
+                let detail = makeToolDetail(line, width: width - lineX, expanded: expanded, onAction: onAction)
+                detail.frame.origin = NSPoint(x: lineX, y: y)
+                view.addSubview(detail)
+                y += detail.frame.height
+            }
+        }
+        return view
+    }
+
+    private static func layoutHead(_ head: HeadControl, tools: ToolsRow, open: Bool) {
+        let height = Theme.Chat.toolHeadHeight
+        let chevron = symbol(open ? "chevron.down" : "chevron.right", size: Theme.Chat.toolChevron, color: Theme.Color.mute)
+        chevron.frame.origin = NSPoint(x: 0, y: (height - chevron.frame.height) / 2)
+        head.addSubview(chevron)
+
+        let title = oneLineLabel(tools.title, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute)
+        let titleWidth = title.fittingSize.width
+        title.frame = NSRect(x: Theme.Chat.toolChevron + Theme.Chat.toolGap, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        head.addSubview(title)
+        head.hoverTitle = title
+
+        if let status = headStatus(tools) {
+            status.frame.origin = NSPoint(x: head.frame.width - status.frame.width, y: (height - status.frame.height) / 2)
+            head.addSubview(status)
+        }
+    }
+
+    private static func headStatus(_ tools: ToolsRow) -> NSView? {
+        let headHeight = Theme.Chat.toolHeadHeight
+        let container = BlockFlipView(frame: NSRect(x: 0, y: 0, width: 0, height: headHeight))
+        var x: CGFloat = 0
+        func add(_ sub: NSView) {
+            sub.frame.origin = NSPoint(x: x, y: (headHeight - sub.frame.height) / 2)
+            container.addSubview(sub)
+            x += sub.frame.width
+        }
+        if tools.lines.count == 1 {
+            switch tools.lines[0].status {
+            case .running:
+                add(spinner(Theme.Chat.toolSpinner))
+            case .done:
+                add(symbol("checkmark", size: Theme.Chat.toolCheck, color: Theme.Color.add))
+                x += Theme.Chat.toolCheckGap
+                add(oneLineLabel("done", font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.add))
+            case .failed, .declined:
+                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.del))
+            case .cancelled:
+                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute))
+            case .waiting:
+                add(oneLineLabel(tools.lines[0].status.label, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.orange))
+            }
+        } else if tools.failed > 0 {
+            add(oneLineLabel("\(tools.failed) failed", font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.del))
+        } else if tools.running {
+            add(spinner(Theme.Chat.toolSpinner))
+        }
+        guard x > 0 else { return nil }
+        container.frame.size.width = x
+        return container
+    }
+
+    private static func verbColumn(_ lines: [ToolLine]) -> CGFloat {
+        var widest: CGFloat = 0
+        for line in lines {
+            widest = max(widest, oneLineLabel(line.verb, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute).fittingSize.width)
+        }
+        return max(Theme.Chat.toolVerbWidth, widest)
+    }
+
+    private static func makeToolLine(_ line: ToolLine, column: CGFloat, width: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+        let height = Theme.Chat.toolLineHeight
+        let control = BlockControl(id: ChatBlockID.toolLine(line.id))
+        control.isEnabled = hasDetail(line)
+        control.onClick = { onAction(.toggle("\(line.id)#output")) }
+        control.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        control.wantsLayer = true
+
+        let verb = oneLineLabel(line.verb, font: Theme.Font.ui(Theme.Chat.toolSize), color: Theme.Color.mute)
+        verb.frame = NSRect(x: 0, y: (height - verb.fittingSize.height) / 2, width: verb.fittingSize.width, height: verb.fittingSize.height)
+        control.addSubview(verb)
+
+        let status = lineStatus(line)
+        let statusWidth = status?.frame.width ?? 0
+        let name = oneLineLabel(line.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: Theme.Color.body, truncating: true)
+        let nameX = column + Theme.Chat.toolGap
+        let nameWidth = max(0, width - nameX - statusWidth - Theme.Chat.toolGap)
+        name.frame = NSRect(x: nameX, y: (height - name.fittingSize.height) / 2, width: nameWidth, height: name.fittingSize.height)
+        control.addSubview(name)
+
+        if let status {
+            status.frame.origin = NSPoint(x: width - status.frame.width, y: (height - status.frame.height) / 2)
+            control.addSubview(status)
+        }
+        return control
+    }
+
+    private static func lineStatus(_ line: ToolLine) -> NSView? {
+        if line.status == .running { return spinner(Theme.Chat.toolSpinner) }
+        let label = oneLineLabel(line.status.label, font: Theme.Font.mono(Theme.Chat.toolMetaSize), color: lineColor(line.status))
+        return label
+    }
+
+    private static func lineColor(_ status: ToolLineStatus) -> NSColor {
+        switch status {
+        case .done, .cancelled: return Theme.Color.mute
+        case .failed, .declined: return Theme.Color.del
+        case .waiting: return Theme.Color.orange
+        case .running: return Theme.Color.mute
+        }
+    }
+
+    private static func detailHeight(_ line: ToolLine, _ expanded: Set<String>) -> CGFloat {
+        2 * Theme.Chat.outputSpace + CGFloat(textLines(line, expanded).count + noteCount(line, expanded)) * Theme.Chat.outputLineHeight
+    }
+
+    private static func makeToolDetail(_ line: ToolLine, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+        let container = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: detailHeight(line, expanded)))
+        let lines = textLines(line, expanded)
+        let textHeight = CGFloat(lines.count) * Theme.Chat.outputLineHeight
+
+        let text = outputText(line, lines: lines, width: width)
+        text.frame = NSRect(x: 0, y: 0, width: text.frame.width, height: textHeight)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: Theme.Chat.outputSpace, width: width, height: textHeight))
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasHorizontalScroller = true
+        scroll.hasVerticalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.contentView.drawsBackground = false
+        scroll.documentView = text
+        container.addSubview(scroll)
+
+        var y = Theme.Chat.outputSpace + textHeight
+        if !showsAll(line, expanded) && outputLineCount(line) > Theme.Chat.outputPreviewLines {
+            let show = BlockControl(id: ChatBlockID.showAll(line.id))
+            show.attributedTitle = NSAttributedString(string: "Show all \(outputLineCount(line)) lines", attributes: [.font: Theme.Font.ui(Theme.Chat.outputNoteSize), .foregroundColor: Theme.Color.mute])
+            show.onClick = { onAction(.toggle("\(line.id)#all")) }
+            show.frame = NSRect(x: 0, y: y, width: show.fittingSize.width, height: Theme.Chat.outputLineHeight)
+            container.addSubview(show)
+            y += Theme.Chat.outputLineHeight
+        }
+        if line.outputCut {
+            let note = oneLineLabel("The output was cut by the host.", font: Theme.Font.ui(Theme.Chat.outputNoteSize), color: Theme.Color.faint)
+            note.frame = NSRect(x: 0, y: y, width: note.fittingSize.width, height: Theme.Chat.outputLineHeight)
+            container.addSubview(note)
+        }
+        return container
+    }
+
+    private static func outputText(_ line: ToolLine, lines: [String], width: CGFloat) -> NSTextView {
+        let attr = outputAttributed(line, lines: lines)
+        let contentWidth = max(width, unwrappedWidth(attr) + 2)
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: CGFloat(lines.count) * Theme.Chat.outputLineHeight))
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = NSSize(width: 1_000_000, height: 1_000_000)
+        view.isHorizontallyResizable = true
+        view.isVerticallyResizable = false
+        view.maxSize = NSSize(width: 1_000_000, height: 1_000_000)
+        view.textStorage?.setAttributedString(attr)
+        view.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.toolOutput(line.id))
+        return view
+    }
+
+    private static func outputAttributed(_ line: ToolLine, lines: [String]) -> NSAttributedString {
+        let mono = Theme.Font.mono(Theme.Chat.outputSize)
+        let style = paragraphStyle(lineHeight: Theme.Chat.outputLineHeight)
+        let attr = NSMutableAttributedString(string: lines.joined(separator: "\n"), attributes: [.font: mono, .foregroundColor: Theme.Color.soft, .paragraphStyle: style])
+        if !line.command.isEmpty {
+            let prefix = "$ " + line.command
+            attr.addAttribute(.foregroundColor, value: Theme.Color.body, range: NSRange(location: 0, length: (prefix as NSString).length))
+        }
+        return attr
+    }
+
+    private static func hasDetail(_ line: ToolLine) -> Bool { !line.command.isEmpty || !line.output.isEmpty }
+
+    private static func isLineOpen(_ line: ToolLine, _ expanded: Set<String>) -> Bool {
+        expanded.contains("\(line.id)#output") && hasDetail(line)
+    }
+
+    private static func showsAll(_ line: ToolLine, _ expanded: Set<String>) -> Bool { expanded.contains("\(line.id)#all") }
+
+    private static func outputLines(_ output: String) -> [String] {
+        guard !output.isEmpty else { return [] }
+        var parts = output.split(omittingEmptySubsequences: false, whereSeparator: { $0.isNewline }).map(String.init)
+        if parts.last == "" { parts.removeLast() }
+        return parts
+    }
+
+    private static func outputLineCount(_ line: ToolLine) -> Int { outputLines(line.output).count }
+
+    private static func shownOutputLines(_ line: ToolLine, _ expanded: Set<String>) -> [String] {
+        let all = outputLines(line.output)
+        if showsAll(line, expanded) { return all }
+        return Array(all.prefix(Theme.Chat.outputPreviewLines))
+    }
+
+    private static func textLines(_ line: ToolLine, _ expanded: Set<String>) -> [String] {
+        var lines: [String] = []
+        if !line.command.isEmpty { lines.append("$ " + line.command) }
+        lines.append(contentsOf: shownOutputLines(line, expanded))
+        return lines
+    }
+
+    private static func noteCount(_ line: ToolLine, _ expanded: Set<String>) -> Int {
+        var count = 0
+        if !showsAll(line, expanded) && outputLineCount(line) > Theme.Chat.outputPreviewLines { count += 1 }
+        if line.outputCut { count += 1 }
+        return count
+    }
+
+    // MARK: - Reasoning
+
+    private static func reasoningHeight(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
+        guard expanded.contains(reasoning.id), !reasoning.redacted, !reasoning.text.isEmpty else { return Theme.Chat.reasoningLineHeight }
+        return Theme.Chat.reasoningLineHeight + wrappedHeight(reasoningAttributed(reasoning.text), width: width)
+    }
+
+    private static func makeReasoning(_ reasoning: ReasoningRow, width: CGFloat, expanded: Set<String>, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+        let height = Theme.Chat.reasoningLineHeight
+        let view = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: reasoningHeight(reasoning, width: width, expanded: expanded)))
+        let open = expanded.contains(reasoning.id) && !reasoning.redacted && !reasoning.text.isEmpty
+
+        let toggle = BlockControl(id: ChatBlockID.reasoningToggle(reasoning.id))
+        toggle.isEnabled = !reasoning.redacted && !reasoning.text.isEmpty
+        toggle.onClick = { onAction(.toggle(reasoning.id)) }
+        toggle.frame = NSRect(x: 0, y: 0, width: width, height: height)
+
+        let icon = symbol("circle.dashed", size: Theme.Chat.reasoningIcon, color: Theme.Color.mute)
+        icon.frame.origin = NSPoint(x: 0, y: (height - icon.frame.height) / 2)
+        toggle.addSubview(icon)
+
+        let title = oneLineLabel(reasoning.title, font: Theme.Font.ui(Theme.Chat.reasoningSize), color: Theme.Color.mute)
+        let titleX = Theme.Chat.reasoningIcon + Theme.Chat.reasoningGap
+        let titleWidth = title.fittingSize.width
+        title.frame = NSRect(x: titleX, y: (height - title.fittingSize.height) / 2, width: titleWidth, height: title.fittingSize.height)
+        toggle.addSubview(title)
+
+        if !open {
+            let preview = oneLineLabel(reasoning.preview, font: Theme.Font.ui(Theme.Chat.reasoningSize), color: Theme.Color.faint, truncating: true)
+            let previewX = titleX + titleWidth + Theme.Chat.reasoningGap
+            preview.frame = NSRect(x: previewX, y: (height - preview.fittingSize.height) / 2, width: max(0, width - previewX), height: preview.fittingSize.height)
+            toggle.addSubview(preview)
+        }
+        view.addSubview(toggle)
+
+        if open {
+            let attr = reasoningAttributed(reasoning.text)
+            let textHeight = wrappedHeight(attr, width: width)
+            let text = NSTextView(frame: NSRect(x: 0, y: height, width: width, height: textHeight))
+            text.isEditable = false
+            text.isSelectable = true
+            text.drawsBackground = false
+            text.textContainerInset = .zero
+            text.textContainer?.lineFragmentPadding = 0
+            text.textContainer?.widthTracksTextView = true
+            text.isHorizontallyResizable = false
+            text.isVerticallyResizable = false
+            text.textStorage?.setAttributedString(attr)
+            view.addSubview(text)
+        }
+        return view
+    }
+
+    private static func reasoningAttributed(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: Theme.Font.ui(Theme.Chat.reasoningSize),
+            .foregroundColor: Theme.Color.mute,
+            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.reasoningTextLineHeight),
+        ])
+    }
+
+    // MARK: - Approval
+
+    private static func approvalHeight(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
+        _ = expanded
+        let summary = approval.summary
+        let inner = width - 2 * (1 + Theme.Chat.approvalPadding)
+        let boxTextWidth = inner - 2 * Theme.Chat.approvalBoxPaddingX
+        var height = 2 * (1 + Theme.Chat.approvalPadding) + Theme.Chat.approvalTitleHeight
+        if summary.detail != nil { height += Theme.Chat.approvalDetailTop + Theme.Chat.approvalDetailHeight }
+        height += Theme.Chat.approvalBoxTop + 2 * Theme.Chat.approvalBoxPaddingY + approvalBoxHeight(summary, boxTextWidth: boxTextWidth)
+        let notes = approvalNoteCount(summary, boxTextWidth: boxTextWidth)
+        if notes > 0 { height += Theme.Chat.approvalNoteTop + CGFloat(notes) * Theme.Chat.approvalNoteHeight }
+        height += Theme.Chat.approvalButtonsTop + Theme.Chat.approvalButtonHeight
+        return height
+    }
+
+    private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
+        let summary = approval.summary
+        let card = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: approvalHeight(approval, width: width, expanded: expanded)))
+        card.wantsLayer = true
+        card.layer?.backgroundColor = Theme.Color.surface.cgColor
+        card.layer?.cornerRadius = Theme.Chat.approvalRadius
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = Theme.Chat.approvalWaitingBorder.cgColor
+
+        let inset = 1 + Theme.Chat.approvalPadding
+        let inner = width - 2 * inset
+        var y = inset
+
+        let titleHeight = Theme.Chat.approvalTitleHeight
+        let icon = symbol("apple.terminal", size: Theme.Chat.approvalIcon, color: Theme.Color.orange)
+        icon.frame.origin = NSPoint(x: inset, y: y + (titleHeight - icon.frame.height) / 2)
+        card.addSubview(icon)
+
+        var x = inset + Theme.Chat.approvalIcon + Theme.Chat.approvalTitleGap
+        let title = oneLineLabel(summary.title + (host != nil ? " on" : ""), font: Theme.Font.ui(Theme.Chat.approvalTitleSize), color: Theme.Color.soft)
+        title.frame = NSRect(x: x, y: y + (titleHeight - title.fittingSize.height) / 2, width: title.fittingSize.width, height: title.fittingSize.height)
+        card.addSubview(title)
+        x += title.fittingSize.width
+
+        if let host {
+            x += Theme.Chat.approvalTitleGap
+            let dot = BlockFlipView(frame: NSRect(x: x, y: y + (titleHeight - Theme.Chat.approvalHostDot) / 2, width: Theme.Chat.approvalHostDot, height: Theme.Chat.approvalHostDot))
+            dot.wantsLayer = true
+            dot.layer?.cornerRadius = Theme.Chat.approvalHostDot / 2
+            dot.layer?.backgroundColor = (NSColor(hexString: host.colorHex) ?? Theme.Color.mute).cgColor
+            card.addSubview(dot)
+            x += Theme.Chat.approvalHostDot + Theme.Chat.approvalHostGap
+            let name = oneLineLabel(host.name, font: Theme.Font.ui(Theme.Chat.approvalTitleSize, .medium), color: Theme.Color.text)
+            name.frame = NSRect(x: x, y: y + (titleHeight - name.fittingSize.height) / 2, width: name.fittingSize.width, height: name.fittingSize.height)
+            card.addSubview(name)
+        }
+        y += titleHeight
+
+        if let detail = summary.detail {
+            y += Theme.Chat.approvalDetailTop
+            let label = oneLineLabel(detail, font: Theme.Font.ui(Theme.Chat.approvalDetailSize), color: Theme.Color.soft, truncating: true, tooltip: detail)
+            label.frame = NSRect(x: inset, y: y + (Theme.Chat.approvalDetailHeight - label.fittingSize.height) / 2, width: inner, height: label.fittingSize.height)
+            label.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.approvalDetail(approval.requestID))
+            card.addSubview(label)
+            y += Theme.Chat.approvalDetailHeight
+        }
+
+        y += Theme.Chat.approvalBoxTop
+        let boxTextWidth = inner - 2 * Theme.Chat.approvalBoxPaddingX
+        let boxHeight = approvalBoxHeight(summary, boxTextWidth: boxTextWidth)
+        let box = BlockFlipView(frame: NSRect(x: inset, y: y, width: inner, height: 2 * Theme.Chat.approvalBoxPaddingY + boxHeight))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = Theme.Color.bg.cgColor
+        box.layer?.cornerRadius = Theme.Chat.approvalBoxRadius
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = Theme.Color.line.cgColor
+        card.addSubview(box)
+
+        let laidOut = approvalLaidOutLines(summary, boxTextWidth: boxTextWidth)
+        let text = NSTextView(frame: NSRect(x: 0, y: 0, width: boxTextWidth, height: CGFloat(max(laidOut, 1)) * Theme.Chat.approvalBoxLineHeight))
+        text.isEditable = false
+        text.isSelectable = true
+        text.drawsBackground = false
+        text.textContainerInset = .zero
+        text.textContainer?.lineFragmentPadding = 0
+        text.textContainer?.widthTracksTextView = true
+        text.isHorizontallyResizable = false
+        text.isVerticallyResizable = true
+        text.maxSize = NSSize(width: boxTextWidth, height: 1_000_000)
+        text.textStorage?.setAttributedString(approvalBoxAttributed(summary))
+        text.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.approvalBox(approval.requestID))
+        let scroll = NSScrollView(frame: NSRect(x: Theme.Chat.approvalBoxPaddingX, y: Theme.Chat.approvalBoxPaddingY, width: boxTextWidth, height: boxHeight))
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.contentView.drawsBackground = false
+        scroll.documentView = text
+        box.addSubview(scroll)
+        y += 2 * Theme.Chat.approvalBoxPaddingY + boxHeight
+
+        let noteCount = approvalNoteCount(summary, boxTextWidth: boxTextWidth)
+        if noteCount > 0 {
+            y += Theme.Chat.approvalNoteTop
+            if laidOut > Theme.Chat.approvalBoxMaxLines {
+                y = addNote(card, at: y, text: "\(laidOut) lines: scroll to read all", color: Theme.Color.mute, id: ChatBlockID.approvalLinesNote(approval.requestID))
+            }
+            if summary.hasHiddenSpace {
+                y = addNote(card, at: y, text: "This command holds long runs of spaces.", color: Theme.Color.orange, id: ChatBlockID.approvalSpaceNote(approval.requestID))
+            }
+            if summary.inputCut {
+                y = addNote(card, at: y, text: "The host cut this input: it is too long to show whole.", color: Theme.Color.orange, id: ChatBlockID.approvalCutNote(approval.requestID))
+            }
+        }
+
+        y += Theme.Chat.approvalButtonsTop
+        let allow = approvalButton("Allow", id: ChatBlockID.allow(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), color: Theme.Color.bg, fill: Theme.Color.text, paddingX: Theme.Chat.approvalAllowPaddingX) { onAction(.answer(requestID: approval.requestID, allow: true)) }
+        if summary.inputCut {
+            allow.isEnabled = false
+            allow.alphaValue = Theme.Chat.approvalOffOpacity
+        }
+        allow.frame.origin = NSPoint(x: inset, y: y)
+        card.addSubview(allow)
+
+        let deny = approvalButton("Deny", id: ChatBlockID.deny(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalDenyWeight), color: Theme.Color.soft, fill: nil, paddingX: Theme.Chat.approvalDenyPaddingX) { onAction(.answer(requestID: approval.requestID, allow: false)) }
+        deny.frame.origin = NSPoint(x: inset + allow.frame.width + Theme.Chat.approvalButtonGap, y: y)
+        card.addSubview(deny)
+
+        if approval.isFirst, let hint = makeHint(inputCut: summary.inputCut) {
+            hint.frame.origin = NSPoint(x: inset + inner - hint.frame.width, y: y + (Theme.Chat.approvalButtonHeight - hint.frame.height) / 2)
+            card.addSubview(hint)
+        }
+        return card
+    }
+
+    private static func addNote(_ card: NSView, at y: CGFloat, text: String, color: NSColor, id: String) -> CGFloat {
+        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: color)
+        note.frame = NSRect(x: 1 + Theme.Chat.approvalPadding, y: y, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        note.identifier = NSUserInterfaceItemIdentifier(id)
+        card.addSubview(note)
+        return y + Theme.Chat.approvalNoteHeight
+    }
+
+    private static func approvalButton(_ title: String, id: String, font: NSFont, color: NSColor, fill: NSColor?, paddingX: CGFloat, onClick: @escaping @MainActor () -> Void) -> BlockControl {
+        let button = BlockControl(id: id)
+        button.attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
+        let textWidth = (title as NSString).size(withAttributes: [.font: font]).width
+        button.frame = NSRect(x: 0, y: 0, width: ceil(textWidth) + 2 * paddingX, height: Theme.Chat.approvalButtonHeight)
+        if let fill {
+            button.wantsLayer = true
+            button.layer?.backgroundColor = fill.cgColor
+            button.layer?.cornerRadius = Theme.Chat.approvalButtonHeight / 2
+            button.layer?.masksToBounds = true
+        }
+        button.onClick = onClick
+        return button
+    }
+
+    private static func makeHint(inputCut: Bool) -> NSView? {
+        let container = BlockFlipView(frame: .zero)
+        container.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.hint)
+        var x: CGFloat = 0
+        var top = CGFloat.greatestFiniteMagnitude
+        var bottom: CGFloat = 0
+        func add(_ sub: NSView) {
+            sub.frame.origin = NSPoint(x: x, y: 0)
+            container.addSubview(sub)
+            x += sub.frame.width
+            top = min(top, 0)
+            bottom = max(bottom, sub.frame.height)
+        }
+        let parts: [(String, Bool)] = inputCut ? [("esc", true), ("deny", false)] : [("↵", true), ("allow", false), ("esc", true), ("deny", false)]
+        var first = true
+        for (text, cap) in parts {
+            if !first { x += Theme.Chat.hintGap }
+            first = false
+            add(cap ? keyCap(text) : oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.hintSize), color: Theme.Color.mute))
+        }
+        guard x > 0 else { return nil }
+        let height = bottom
+        for sub in container.subviews {
+            sub.frame.origin.y = (height - sub.frame.height) / 2
+        }
+        container.frame = NSRect(x: 0, y: 0, width: x, height: height)
+        return container
+    }
+
+    private static func keyCap(_ text: String) -> NSView {
+        let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.keyCapSize, .medium), color: Theme.Color.soft)
+        let cap = BlockFlipView(frame: NSRect(x: 0, y: 0, width: label.fittingSize.width + 2 * Theme.Chat.keyCapPaddingX, height: label.fittingSize.height + 2 * Theme.Chat.keyCapPaddingY))
+        cap.wantsLayer = true
+        cap.layer?.backgroundColor = Theme.Chat.keyCapBackground.cgColor
+        cap.layer?.cornerRadius = Theme.Chat.keyCapRadius
+        cap.layer?.borderWidth = 1
+        cap.layer?.borderColor = Theme.Color.line.cgColor
+        label.frame.origin = NSPoint(x: Theme.Chat.keyCapPaddingX, y: Theme.Chat.keyCapPaddingY)
+        cap.addSubview(label)
+        return cap
+    }
+
+    private static func approvalLaidOutLines(_ summary: ApprovalSummary, boxTextWidth: CGFloat) -> Int {
+        wrappedLineCount(approvalBoxAttributed(summary), width: boxTextWidth)
+    }
+
+    private static func approvalBoxHeight(_ summary: ApprovalSummary, boxTextWidth: CGFloat) -> CGFloat {
+        let lines = approvalLaidOutLines(summary, boxTextWidth: boxTextWidth)
+        let capped = max(1, min(lines, Theme.Chat.approvalBoxMaxLines))
+        return CGFloat(capped) * Theme.Chat.approvalBoxLineHeight
+    }
+
+    private static func approvalNoteCount(_ summary: ApprovalSummary, boxTextWidth: CGFloat) -> Int {
+        var count = 0
+        if approvalLaidOutLines(summary, boxTextWidth: boxTextWidth) > Theme.Chat.approvalBoxMaxLines { count += 1 }
+        if summary.hasHiddenSpace { count += 1 }
+        if summary.inputCut { count += 1 }
+        return count
+    }
+
+    private static func approvalBoxAttributed(_ summary: ApprovalSummary) -> NSAttributedString {
+        let mono = Theme.Font.mono(Theme.Chat.approvalBoxSize)
+        let style = paragraphStyle(lineHeight: Theme.Chat.approvalBoxLineHeight)
+        let result = NSMutableAttributedString()
+        func append(_ text: String, _ color: NSColor) {
+            result.append(NSAttributedString(string: text, attributes: [.font: mono, .foregroundColor: color, .paragraphStyle: style]))
+        }
+        if summary.boxIsCommand { append("$ ", Theme.Color.mute) }
+        append(summary.box, Theme.Color.text)
+        if let body = summary.body { append("\n\n" + body, Theme.Color.soft) }
+        return result
+    }
+
+    // MARK: - Text measuring
+
+    private static func paragraphStyle(lineHeight: CGFloat) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        return style
+    }
+
+    private static func withTextKit<T>(_ text: NSAttributedString, width: CGFloat, _ body: (NSLayoutManager, NSTextContainer) -> T) -> T {
+        let storage = NSTextStorage(attributedString: text)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        return body(layout, container)
+    }
+
+    private static func wrappedHeight(_ text: NSAttributedString, width: CGFloat) -> CGFloat {
+        withTextKit(text, width: width) { layout, container in
+            layout.ensureLayout(for: container)
+            return layout.usedRect(for: container).height
+        }
+    }
+
+    private static func wrappedLineCount(_ text: NSAttributedString, width: CGFloat) -> Int {
+        withTextKit(text, width: width) { layout, container in
+            layout.ensureLayout(for: container)
+            var count = 0
+            var index = 0
+            while index < layout.numberOfGlyphs {
+                var range = NSRange(location: 0, length: 0)
+                _ = layout.lineFragmentRect(forGlyphAt: index, effectiveRange: &range)
+                if range.length == 0 { break }
+                count += 1
+                index = NSMaxRange(range)
+            }
+            return count
+        }
+    }
+
+    private static func unwrappedWidth(_ text: NSAttributedString) -> CGFloat {
+        withTextKit(text, width: 1_000_000) { layout, container in
+            layout.ensureLayout(for: container)
+            return layout.usedRect(for: container).width
+        }
+    }
+
+    // MARK: - Small views
+
+    private static func oneLineLabel(_ text: String, font: NSFont, color: NSColor, truncating: Bool = false, tooltip: String? = nil) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = font
+        field.textColor = color
+        field.maximumNumberOfLines = 1
+        field.lineBreakMode = truncating ? .byTruncatingTail : .byClipping
+        field.isEditable = false
+        field.isSelectable = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.cell?.usesSingleLineMode = true
+        field.toolTip = tooltip
+        field.frame.size = field.fittingSize
+        return field
+    }
+
+    private static func symbol(_ name: String, size: CGFloat, color: NSColor) -> NSImageView {
+        let view = NSImageView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .regular))
+        view.contentTintColor = color
+        view.imageScaling = .scaleProportionallyDown
+        return view
+    }
+
+    private static func spinner(_ size: CGFloat) -> NSProgressIndicator {
+        let indicator = NSProgressIndicator(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        indicator.style = .spinning
+        indicator.controlSize = .small
+        indicator.isIndeterminate = true
+        indicator.usesThreadedAnimation = false
+        indicator.startAnimation(nil)
+        return indicator
+    }
+}
+
+/// A view whose y grows downwards, so the parts lay out from the top.
+@MainActor
+private class BlockFlipView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// A control without a border. A click calls `onClick` and changes nothing.
+@MainActor
+private class BlockControl: NSButton {
+    var onClick: (@MainActor () -> Void)?
+
+    init(id: String) {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        isBordered = false
+        bezelStyle = .regularSquare
+        title = ""
+        imagePosition = .noImage
+        setButtonType(.momentaryChange)
+        target = self
+        action = #selector(fire)
+        focusRingType = .none
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("BlockControl is made in code") }
+
+    @objc private func fire() { onClick?() }
+
+    override var isFlipped: Bool { true }
+}
+
+/// The head of a group: the title is `text` while the pointer is over it.
+@MainActor
+private final class HeadControl: BlockControl {
+    var hoverTitle: NSTextField?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { setHover(true) }
+    override func mouseExited(with event: NSEvent) { setHover(false) }
+
+    private func setHover(_ on: Bool) {
+        layer?.backgroundColor = on ? Theme.Chat.toolHeadHover.cgColor : NSColor.clear.cgColor
+        hoverTitle?.textColor = on ? Theme.Color.text : Theme.Color.mute
     }
 }
