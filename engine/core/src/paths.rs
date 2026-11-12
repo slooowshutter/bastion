@@ -12,6 +12,7 @@
 //!     pitwalld.log             the engine log
 //!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
 //!     pitwall.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
+//!     chats/<chatID>/          the journal of one chat: `*.seg` (CONTRACTS-3.md section 2)
 //!   w/<workspaceID>/           the worktree of one workspace
 //! ```
 
@@ -112,5 +113,29 @@ impl Paths {
     /// The worktree of one workspace.
     pub fn workspace(&self, workspace_id: &str) -> PathBuf {
         self.workspaces().join(workspace_id)
+    }
+
+    // Part 3 (CONTRACTS-3.md section 13).
+
+    /// The journals of the chats: `state/chats`.
+    pub fn chats(&self) -> PathBuf {
+        self.state().join("chats")
+    }
+
+    /// The journal of one chat.
+    pub fn chat(&self, chat_id: &str) -> PathBuf {
+        self.chats().join(chat_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p30_the_journal_of_a_chat_is_under_state_chats() {
+        let paths = Paths::new("/opt/pitwall");
+        assert_eq!(paths.chats(), Path::new("/opt/pitwall/state/chats"));
+        assert_eq!(paths.chat("abc"), Path::new("/opt/pitwall/state/chats/abc"));
     }
 }

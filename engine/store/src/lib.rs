@@ -2,7 +2,8 @@
 //!
 //! This file is the lead's: it opens the database and runs the migrations.
 //! Each table has its own file, written by one card: `orgs.rs` (E15),
-//! `projects.rs` (E16), `workspaces.rs` (E17) and `terminals.rs` (E18).
+//! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
+//! `usage.rs` (E35). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
 //! blocking call, and its caller decides on which thread it runs. That is the
@@ -15,19 +16,26 @@ use pitwall_core::EngineError;
 use pitwall_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
+pub mod chats;
 pub mod orgs;
 pub mod projects;
 pub mod terminals;
+pub mod usage;
 pub mod workspaces;
 
+pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
 pub use orgs::GitLoginRow;
 pub use projects::ProjectRow;
 pub use terminals::TerminalRow;
+pub use usage::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
 pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 1] = [include_str!("../../migrations/0001_part2.sql")];
+const MIGRATIONS: [&str; 2] = [
+    include_str!("../../migrations/0001_part2.sql"),
+    include_str!("../../migrations/0002_part3.sql"),
+];
 
 /// The number of the last migration of this build.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -205,7 +213,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 1);
+        assert_eq!(store.version().expect("version"), 2);
+        assert_eq!(SCHEMA_VERSION, 2);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -238,10 +247,54 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 1 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 2 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn p30_a_store_of_part_2_moves_to_version_2_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        // A store as a build of part 2 left it: the first file only.
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(MIGRATIONS[0]).expect("the first file");
+        conn.pragma_update(None, "user_version", 1).expect("set");
+        conn.execute(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5)",
+            [],
+        )
+        .expect("a row of part 2");
+        drop(conn);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), 2);
+        let name: String = store
+            .conn()
+            .query_row("SELECT name FROM organization", [], |row| row.get(0))
+            .expect("the one organization");
+        assert_eq!(name, "Old");
+        for table in [
+            "chat",
+            "chat_turn",
+            "chat_prompt",
+            "usage_turn",
+            "tool_call",
+            "limit_sample",
+            "checkpoint",
+        ] {
+            let strict: i64 = store
+                .conn()
+                .query_row("SELECT strict FROM pragma_table_list WHERE name = ?1", [table], |row| row.get(0))
+                .unwrap_or_else(|error| panic!("the table {table}: {error}"));
+            assert_eq!(strict, 1, "{table} is STRICT");
+        }
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), 2);
     }
 
     #[test]

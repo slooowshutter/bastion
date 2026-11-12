@@ -1,5 +1,6 @@
-//! Every number of CONTRACTS.md section 5. Code never writes one of these
-//! numbers a second time. The Swift copy is `Limits.swift` in PitwallKit.
+//! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10 and
+//! of CONTRACTS-3.md section 12. Code never writes one of these numbers a
+//! second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
 
@@ -160,12 +161,6 @@ pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
 /// process that the tool left behind can hold the pipe open.
 pub const TOOL_DRAIN: Duration = Duration::from_secs(1);
 
-// LEAD-TEMP (E38): the skeleton of part 3 brings these two. Remove this copy at its merge.
-/// An untracked file above this is not inside a checkpoint (CONTRACTS-3.md section 12).
-pub const CHECKPOINT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
-/// Skipped files that one checkpoint records.
-pub const CHECKPOINT_SKIPPED_MAX: usize = 200;
-
 /// Between two looks at `behind` and `ahead` of a workspace that a client watches.
 pub const GIT_STATE_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -183,3 +178,98 @@ pub const KEEPER_WAIT: Duration = Duration::from_secs(2);
 
 /// Between two tries to reach a Keeper that died.
 pub const KEEPER_RETRY: Duration = Duration::from_secs(1);
+
+// ---------------------------------------------------------------- part 3
+// The numbers of CONTRACTS-3.md section 12.
+
+/// The head of one record of a chat journal: length, source, time, CRC.
+pub const JOURNAL_RECORD_HEAD: usize = 17;
+
+/// The payload of one record of a chat journal: one frame (64 MiB).
+pub const JOURNAL_RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A segment of a chat journal that holds this much or more is full: the
+/// next record starts the next segment (64 MiB).
+pub const JOURNAL_SEGMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// One encoded `SessionEvent`. It is below `MAX_MESSAGE_FRAME`, so an event
+/// always fits in one message frame.
+pub const SESSION_EVENT_MAX_BYTES: usize = 917_504;
+
+/// The text of a text item or of a reasoning item, or of one text block of
+/// a prompt, in an event (512 KiB). The start is kept.
+pub const ITEM_TEXT_EVENT_MAX_BYTES: usize = 524_288;
+
+/// The text of one block of an accepted prompt, in its event and in a reset.
+pub const PROMPT_PREVIEW_MAX_BYTES: usize = 4_096;
+
+/// The output of a tool call in an event. The start is kept.
+pub const TOOL_OUTPUT_EVENT_MAX_BYTES: usize = 262_144;
+
+/// The input of a tool call in an event.
+pub const TOOL_INPUT_EVENT_MAX_BYTES: usize = 262_144;
+
+/// The text of a streaming item that the engine keeps for a late subscriber
+/// (512 KiB). The end is kept.
+pub const OPEN_ITEM_TEXT_MAX_BYTES: usize = 524_288;
+
+/// Characters of the title of a chat: the one that the engine makes from a
+/// prompt, and the one that the owner sets.
+pub const CHAT_TITLE_MAX: usize = 80;
+
+/// Characters of the title of a tool call.
+pub const TOOL_TITLE_MAX: usize = 80;
+
+/// Chats of one workspace.
+pub const CHATS_MAX: usize = 200;
+
+/// Blocks of one prompt.
+pub const PROMPT_BLOCKS_MAX: usize = 50;
+
+/// The text of one prompt, all its text blocks together (512 KiB).
+pub const PROMPT_TEXT_MAX_BYTES: usize = 524_288;
+
+/// Accepted prompts of one chat that wait for their turn.
+pub const PROMPT_QUEUE_MAX: usize = 20;
+
+/// Agent processes of one engine at one time.
+pub const AGENT_PROCESSES_MAX: usize = 20;
+
+/// The engine waits this long for the answer of an agent to `initialize`.
+pub const AGENT_INIT_WAIT: Duration = Duration::from_secs(30);
+
+/// After the engine closed the stdin of an agent, before `SIGTERM`.
+pub const AGENT_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// After `SIGTERM` to an agent, before `SIGKILL`.
+pub const AGENT_KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// The engine waits this long for the `result` after an interrupt. Then it
+/// stops the process.
+pub const AGENT_INTERRUPT_WAIT: Duration = Duration::from_secs(15);
+
+/// An agent process whose chat was idle this long is stopped (1 hour).
+pub const AGENT_IDLE_STOP: Duration = Duration::from_secs(3_600);
+
+/// What the log of the engine keeps of one stderr line of an agent.
+pub const AGENT_STDERR_LINE_MAX: usize = 4_096;
+
+/// Turns that a reset of a `session:` stream sends.
+pub const SESSION_REPLAY_TURNS: u32 = 20;
+
+/// Encoded events of one `read_events`. One event alone can be above it,
+/// and still fits in a frame.
+pub const READ_EVENTS_MAX_BYTES: usize = 786_432;
+
+/// Events that wait for one subscriber of a `session:` stream. A subscriber
+/// whose queue is full gets a reset.
+pub const SESSION_SUBSCRIBER_QUEUE: usize = 2_048;
+
+/// An untracked file above this is left out of a checkpoint (10 MiB).
+pub const CHECKPOINT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Skipped files that one checkpoint records.
+pub const CHECKPOINT_SKIPPED_MAX: usize = 200;
+
+/// Rows of one `list_checkpoints`.
+pub const CHECKPOINT_LIST_MAX: usize = 500;
