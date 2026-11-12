@@ -2512,7 +2512,7 @@ fn hostile_records() -> Vec<(&'static str, Source, Value)> {
 #[test]
 fn e34_every_event_of_every_fixture_and_of_hostile_frames_fits_in_a_session_event() {
     use pitwall_core::limits::SESSION_EVENT_MAX_BYTES;
-    assert!(SESSION_EVENT_MAX_BYTES < pitwall_protocol::frame::MAX_MESSAGE_FRAME);
+    const { assert!(SESSION_EVENT_MAX_BYTES < pitwall_protocol::frame::MAX_MESSAGE_FRAME) };
     let mut largest = 0;
     let mut count = 0;
     for name in ["text", "allow", "deny", "image", "interrupt", "model-change", "no-print"] {
