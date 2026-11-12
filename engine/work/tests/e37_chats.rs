@@ -2580,3 +2580,70 @@ async fn e37_an_agent_that_does_not_read_holds_no_chat_and_is_stopped() {
     assert!(w.engine.beside(&stop));
     w.stop().await;
 }
+
+/// What a turn of the script agent does to end only when its stdin ends:
+/// it reads on, and takes no interrupt.
+const UNTIL_STDIN_ENDS: &str = "        while sys.stdin.readline():\n            pass";
+
+/// How many processes the chat started.
+fn processes(w: &World, chat_id: &str) -> usize {
+    w.notes(chat_id).iter().filter(|note| note["pitwall"] == "process").count()
+}
+
+/// Waits until the script agent has read the user frame of a prompt.
+async fn in_turn(w: &World) {
+    let deadline = Instant::now() + PATIENCE;
+    while !w.stdin_log().iter().any(|line| line["type"] == "user") {
+        assert!(Instant::now() < deadline, "the agent never got the prompt");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_the_queue_waits_after_a_stop_whose_process_still_printed_its_result() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.script_agent(UNTIL_STDIN_ENDS);
+    let first = w.send(&chat_id, "one").await;
+    in_turn(&w).await;
+    w.send(&chat_id, "two").await;
+    // The agent prints its `result` when its stdin closes: while it is stopped.
+    w.done(stop_chat(&chat_id)).await;
+    let events = w.latest(&chat_id).await;
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(4).rev().collect();
+    assert_eq!(
+        tail,
+        ["turn_completed:completed", "state:idle", "session_exited:stopped", "state:exited"]
+    );
+    // The owner stopped the chat: he looks first (7.4).
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(processes(&w, &chat_id), 1, "the queue went on by itself after stop_chat");
+    let stopped = w.listed(&chat_id);
+    assert_eq!((stopped.state, stopped.queued), (SessionState::Exited as i32, 1));
+    assert_eq!(delivered(&w.latest(&chat_id).await), [first]);
+    w.stop().await;
+}
+
+/// `AGENT_INTERRUPT_WAIT` is 15 seconds: this test takes that long.
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_the_queue_waits_after_an_interrupt_that_ended_by_a_stop() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.script_agent(UNTIL_STDIN_ENDS);
+    let first = w.send(&chat_id, "one").await;
+    in_turn(&w).await;
+    w.send(&chat_id, "two").await;
+    w.done(interrupt(&chat_id, false)).await;
+    // No `result` after the interrupt: the engine stops the process (7.5).
+    let events = w
+        .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
+        .await;
+    assert!(has(&events, "session_exited:stopped"));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(processes(&w, &chat_id), 1, "the queue went on by itself after the stop");
+    assert_eq!(w.listed(&chat_id).queued, 1);
+    assert_eq!(delivered(&w.latest(&chat_id).await), [first]);
+    w.stop().await;
+}

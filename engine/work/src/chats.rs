@@ -119,7 +119,8 @@ pub(crate) struct State {
     open: Vec<OpenItem>,
     /// What the `host` stream holds of this chat.
     published: Option<pb::Chat>,
-    /// A prompt came while the process was being stopped.
+    /// The owner asked for the head of the queue (`send_prompt`,
+    /// `retry_chat`) while the process was being stopped.
     want_start: bool,
 }
 
@@ -876,7 +877,7 @@ impl Engine {
                     run.ready = true;
                 }
                 self.set_slot(&chat.chat_id, Some(Instant::now()));
-                self.start_head(chat, &mut st).await;
+                self.start_head(chat, &mut st, false).await;
             }
             // The decoder made the notice of the error. The start failed.
             // This is the reader task, which writes the note `exit`: it
@@ -888,8 +889,10 @@ impl Engine {
         }
         if recorded.turn_completed {
             self.end_turn(chat, &mut st, true).await;
-            // The first of the three moments at which the queue goes on (7.4).
-            self.start_head(chat, &mut st).await;
+            // The first of the three moments at which the queue goes on
+            // (7.4). Not when this `result` came while the process is being
+            // stopped: the owner, or the engine, ended this process.
+            self.start_head(chat, &mut st, false).await;
         }
         // A partial frame changes nothing that the `host` stream holds.
         if recorded.at.is_some() {
@@ -936,7 +939,7 @@ impl Engine {
         }
         chat.exited.send_replace(generation);
         if std::mem::take(&mut st.want_start) {
-            self.start_head(chat, &mut st).await;
+            self.start_head(chat, &mut st, true).await;
         }
         self.publish_chat(&mut st);
     }
@@ -1035,12 +1038,18 @@ impl Engine {
 
     /// Starts the head of the queue when no turn runs (section 7.4). A
     /// start that fails is a notice in the chat, and the prompt stays.
-    async fn start_head(&self, chat: &Arc<Chat>, st: &mut State) {
+    ///
+    /// `asked`: the owner asked for it, with `send_prompt` or `retry_chat`.
+    /// Only then a process is started, now or after the end of the one
+    /// that is being stopped. Else the head goes to a process that is ready
+    /// (after a `result`), or it waits: the owner looks first.
+    async fn start_head(&self, chat: &Arc<Chat>, st: &mut State, asked: bool) {
         // In a planned stop nothing starts, and that is no notice.
         if st.turn.is_some() || st.queue.is_empty() || self.chats_stopping() {
             return;
         }
         match (&st.run, st.process.is_some()) {
+            (None, _) if !asked => {}
             (None, _) => {
                 if let Err(error) = self.start_process(chat, st).await {
                     let text = format!("The agent did not start: {}. The prompt waits in the queue.", error.message);
@@ -1064,7 +1073,7 @@ impl Engine {
             // It starts: the answer to `initialize` comes here again.
             (Some(_), true) => {}
             // It is being stopped: its end comes here again.
-            (Some(_), false) => st.want_start = true,
+            (Some(_), false) => st.want_start |= asked,
         }
     }
 
@@ -1370,7 +1379,7 @@ impl Engine {
         let engine = self.clone();
         tokio::spawn(async move {
             let mut st = chat.state.lock().await;
-            engine.start_head(&chat, &mut st).await;
+            engine.start_head(&chat, &mut st, true).await;
             engine.publish_chat(&mut st);
         });
         Ok(pb::PromptStatus {
@@ -1488,7 +1497,7 @@ impl Engine {
     pub(crate) async fn retry_chat(&self, chat_id: &str) -> Result<(), EngineError> {
         let chat = self.chat(chat_id)?;
         let mut st = chat.state.lock().await;
-        self.start_head(&chat, &mut st).await;
+        self.start_head(&chat, &mut st, true).await;
         self.publish_chat(&mut st);
         Ok(())
     }

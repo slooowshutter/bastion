@@ -320,7 +320,7 @@ One queue for each chat, in the order of acceptance, at most `PROMPT_QUEUE_MAX` 
 
 The queue is the rows of `chat_prompt` with the state `ACCEPTED`, in the order of their places. The engine reads the blocks of a prompt from its `prompt` note when it needs them.
 
-**When the queue goes on.** The head of the queue starts at three moments only: after a `result`, after a `send_prompt`, and at `retry_chat`. It does not start by itself after a start of the engine, after a crash of the process, after `stop_chat`, or after an interrupt that ended by a stop of the process: the owner looks first.
+**When the queue goes on.** The head of the queue starts at three moments only: after a `result` of a turn whose process lives and is not being stopped, after a `send_prompt`, and at `retry_chat`. It does not start by itself after a start of the engine, after a crash of the process, after `stop_chat`, after an interrupt that ended by a stop of the process, or after an idle stop: the owner looks first. A `result` that the agent prints while its process is being stopped ends its turn, and the queue waits.
 
 ### 7.5 `interrupt_chat`
 
