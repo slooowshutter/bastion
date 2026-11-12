@@ -36,6 +36,10 @@ targets:
         LSMinimumSystemVersion: "14.0"
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
+        # macOS asks for "Local Network" before an app bundle may reach the
+        # tailnet address of a host, and shows this text. With no text the
+        # owner saw no question and the app could not reach the 14 (12 Nov).
+        NSLocalNetworkUsageDescription: Pitwall connects to the engine on your other Mac over your Tailscale network, to show its terminals and chats.
         # A host is reached by ws:// on the tailnet: Tailscale encrypts it, and
         # the host has no certificate. macOS refuses plain connections of an
         # app bundle unless this says so (found in step I2: the app never

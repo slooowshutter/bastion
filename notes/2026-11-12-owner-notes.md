@@ -55,3 +55,33 @@ Word for word, as PLAN.md section 7 asks. The numbers go on from `2026-11-11-own
 > Stop only when everything left needs me. Then give me the list, most blocking first.
 
 Outcome: see the Progress table of `IMPLEMENTATION.md`.
+
+## Note 40: habits, agents that run every week (PostHog errors, database indexes, a security check)
+
+> Added  ready for the main agents  new app that you need to add instead of the MD is done. We need to have like weekly  job, a weekly like habits you know thing to run for example thinks that like an agent might look into like the posthog logs, look at the posthog and see errors or potential fixes and automatically create the pull request. Maybe another one, maybe an agent that look at the database and do a request be made and maybe like the work we need to be to create some index because the index need to make it faster. Maybe maybe there's one be security issues. So once a week we can say that there's an agent that just like a security check of the app, you know. Things like this.
+
+Answer: added as `docs/TODO.md` section 15, "Habits". A habit is a saved task with a clock that the engine runs on the home Mac in a new workspace. It ends with draft PRs with proof, a "needs you" report, a list of noise, or nothing. Three ready habits: PostHog errors to fix PRs, Postgres slow queries to index PRs measured with `hypopg` on a read-only role, and a weekly security check that only reads. The engine enforces what a run may write (drafts only, never a merge). What Codex, Claude Code, Cursor, GitHub, PostHog, Sentry, Supabase and Claude Security do is in 15.1. Ten open questions with proposals in 15.9 (now 13, see note 41). "Still to do for this list" moved down one section.
+
+## Note 41: nothing confirmed, mark it all as to be confirmed
+
+> i wont confirm anything add those to be confirmed in the md pls we'll assess later
+
+Answer: `docs/TODO.md` section 15.9 is now "To be confirmed": nothing in section 15 is decided, and each "Proposed" is only a default for the later talk. Three points were added: the first test by hand before any code (11), every number of the section (12), and which habits come first (13).
+
+## Note 42: logs of everything, on the laptop and on the host, with a cleanup setting
+
+> I think what we build this app we would integrate to have logs for everything. I don't know how it deep we can go into logging. I think we can go pretty pretty low to computer memory. This  an unload logs but I would want to add a lot of logs both on the local and the remote because while we develop everything it will be nice that the agent or whatever, something bugs or doesn't work or whatever. They can go and look at the trace of what was trying to do, what the user clicked on or whatever, like what was happening. And then log of like the process that runs. And everything that's in the game component. Maybe also some feature in the settings to clear the logs or like to clear the logs after a certain amount of days maybe. Maybe something like, I don't know, because seven days or two weeks or a month. We can I don't know. But then something maybe we might need to build something like that so that while we build and develop the app we can have something good. You know what I mean? And we can investigate if anything bugs out
+
+Answer: added as `docs/TODO.md` section 17, "Logs". One log format for the app on the laptop and the engine on the host, with one trace ID from a click to the end of each program that the engine starts. It records clicks and shortcuts (never typed text), errors shown on screen, every message between app and host, every step of the engine, every program with its exit and memory, memory and CPU every 10 seconds, hangs and crashes. The laptop copies its lines to the host, so an agent on the home Mac reads one story with `pitwall logs`. A "Logs" settings page keeps 7, 14 or 30 days under a size limit, and has "Clear logs". The cleanup never touches terminal history, chats or usage. Nothing is decided: section 17.10 lists eight points to be confirmed. "Still to do for this list" moved down one section.
+
+## Note 42: where is the VM, do we need it (the Mac runs hot)
+
+> Hey, just to clarify, but where are you using virtualization inside this app? Right, a virtual machine. Are we creating a sandbox on the Mac directly? And my question is, do we actually need? Do I need? Because I feel like you can assume a lot of like RAM and CPU. It makes my computer pretty hot.
+
+Answer: Pitwall runs no VM. The builder sandbox is `sandbox-exec` (macOS kernel rules, no VM, almost no cost) and stays. Card E14 ran its one Linux test in a throwaway Docker container; its Lima VM never finished its download and is gone. The VM that runs is Colima (Docker, 2 CPUs, 2 GB, up since 1 Nov): 15 Supabase containers of fitfight-brisbane and fitfight-winnipeg, plus a `pitwall-pg` Postgres that this repository does not use. The heat comes from the builds: 69 card folders in `~/pitwall-build`, each with its own Rust and Swift build folder, so each card compiles everything from zero, up to 8 at once (load average 31 on 14 cores), and XProtect scans each new binary. Four proposals, waiting for the owner.
+
+## Note 41: go on
+
+> go on
+
+Outcome: the lead went on with the work of note 39 (the bug of the pairing with the 14 first).
