@@ -11,20 +11,8 @@ use pitwall_protocol::pb::ErrorCode;
 use tracing::warn;
 
 /// Folder names that a command can build again (ARCHITECTURE.md 22.6). The
-/// copy list never searches inside them.
-pub const REBUILDABLE_DEFAULT: [&str; 11] = [
-    "node_modules",
-    ".venv",
-    "venv",
-    "target",
-    ".next",
-    ".turbo",
-    "DerivedData",
-    "__pycache__",
-    ".pytest_cache",
-    ".gradle",
-    "Pods",
-];
+/// copy list never searches inside them. The list is `REBUILD_FOLDERS`.
+pub const REBUILDABLE_DEFAULT: [&str; 11] = pitwall_core::limits::REBUILD_FOLDERS;
 
 /// What one copy step works with. Every path is relative, with `/`.
 #[derive(Debug, Clone, Default)]

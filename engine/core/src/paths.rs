@@ -115,6 +115,12 @@ impl Paths {
         self.workspaces().join(workspace_id)
     }
 
+    /// Short-lived files of the engine: `state/tmp` (CONTRACTS-6.md 5.3).
+    /// The one who writes a file there removes it.
+    pub fn tmp(&self) -> PathBuf {
+        self.state().join("tmp")
+    }
+
     // Part 3 (CONTRACTS-3.md section 13).
 
     /// The journals of the chats: `state/chats`.

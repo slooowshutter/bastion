@@ -49,6 +49,29 @@ public enum Limits {
     /// One attached file, in bytes (32 MiB, `ATTACHMENT_MAX_BYTES` of
     /// CONTRACTS-3.md section 12).
     public static let attachmentMaxBytes = 33_554_432
+    /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
+    /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
+    public static let fileReadMaxBytes = 524_288
+    /// The data of one `write_file`, in bytes (512 KiB,
+    /// `FILE_WRITE_MAX_BYTES` of CONTRACTS-6.md section 14).
+    public static let fileWriteMaxBytes = 524_288
+    /// The app reads the revision of the open file this often, in seconds
+    /// (`FILE_POLL_INTERVAL` of CONTRACTS-6.md section 14).
+    public static let filePollInterval: TimeInterval = 3
+    /// The app reads the file list and the diff this often while they are
+    /// shown, in seconds (`LIST_POLL_INTERVAL` of CONTRACTS-6.md section 14).
+    public static let listPollInterval: TimeInterval = 10
+    /// Between two notifications of one chat, in seconds (`NOTIFY_MIN_GAP`
+    /// of CONTRACTS-6.md section 14).
+    public static let notifyMinGap: TimeInterval = 30
+    /// Forwards of one app (`FORWARDS_MAX` of CONTRACTS-6.md section 14).
+    public static let forwardsMax = 20
+    /// Connections of one forward (`FORWARD_CONNECTIONS_MAX` of
+    /// CONTRACTS-6.md section 14).
+    public static let forwardConnectionsMax = 64
+    /// One WebSocket message of a forward, in bytes (64 KiB,
+    /// `FORWARD_CHUNK_BYTES` of CONTRACTS-6.md section 14).
+    public static let forwardChunkBytes = 65_536
     /// The protocol version of `hello`.
     public static let protocolVersion: UInt32 = 1
     /// The path of the WebSocket on a host.
