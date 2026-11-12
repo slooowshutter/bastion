@@ -156,9 +156,21 @@ impl Engine {
                     "a turn of a chat of this workspace runs: the agent writes into these files",
                 ));
             }
+            // What git says can hold a path of the host: it stays in the log.
+            let hidden = |error: EngineError| match error.code {
+                ErrorCode::ToolFailed | ErrorCode::Internal => {
+                    tracing::error!(%error, workspace = %id, "a restore of a checkpoint failed");
+                    failed(
+                        ErrorCode::ToolFailed,
+                        "git could not restore the checkpoint. The log of the engine has the cause.",
+                    )
+                }
+                _ => error,
+            };
             // Before anything is made: a reset would move the wrong branch.
             let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], &folder, &env, TOOL_TIMEOUT)
-                .await?
+                .await
+                .map_err(hidden)?
                 .stdout
                 .trim()
                 .to_string();
@@ -172,7 +184,9 @@ impl Engine {
                 ));
             }
             let known = self.store(|s| s.highest_checkpoint(id))?;
-            let saved = checkpoint::restore(tools, &folder, &env, id, restore.n, known).await?;
+            let saved = checkpoint::restore(tools, &folder, &env, id, restore.n, known)
+                .await
+                .map_err(hidden)?;
             self.keep_checkpoint(id, &saved, pb::CheckpointKind::BeforeRestore, "")?;
             saved
         };

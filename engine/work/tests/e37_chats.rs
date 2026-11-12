@@ -2896,3 +2896,33 @@ async fn e37_a_journal_that_lost_whole_records_is_cut_too() {
     assert_eq!(w.listed(&chat_id).queued, 1);
     w.stop().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_a_restore_that_git_refuses_answers_with_no_path_of_the_host() {
+    let w = World::new("text", "").await;
+    let (workspace, folder) = w.workspace("alpha").await;
+    let id = workspace.workspace_id.clone();
+    let chat_id = w.chat(&id).await;
+    w.script_agent("        open('made.txt', 'w').write('by the agent\\n')");
+    w.send(&chat_id, "make a file").await;
+    w.wait(&chat_id, "the checkpoint of the turn end", |events| {
+        has(events, "checkpoint:turn_end")
+    })
+    .await;
+    // Another git holds the index: git says so with the path of its lock.
+    let git_dir = PathBuf::from(git(&folder, &["rev-parse", "--absolute-git-dir"]).trim());
+    write(&git_dir.join("index.lock"), "");
+    let error = w.run(restore(&id, 1, "")).await.expect_err("git refuses");
+    std::fs::remove_file(git_dir.join("index.lock")).expect("remove");
+    let random = w.top.file_name().expect("a name").to_string_lossy().into_owned();
+    assert!(!error.message.contains(&random), "a path of the host: {}", error.message);
+    assert_eq!(error.code, ErrorCode::ToolFailed as i32);
+    assert_eq!(
+        error.message,
+        "git could not restore the checkpoint. The log of the engine has the cause."
+    );
+    // With the lock gone, the same restore works.
+    assert!(matches!(w.run(restore(&id, 1, "")).await, Ok(Outcome::Checkpoint(_))));
+    assert!(!folder.join("made.txt").exists());
+    w.stop().await;
+}
