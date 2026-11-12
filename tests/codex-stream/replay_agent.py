@@ -4,7 +4,7 @@
 and no usage is spent. tests/opencode-acp/replay_agent.py uses the same code
 for `opencode acp`.
 
-    replay_agent.py --fixture <name> [--process N] [--loop] [--die-after N] [--deaf] [--hub-ready] [flags of the agent...]
+    replay_agent.py --fixture <name> [--process N] [--loop] [--die-after N] [--deaf] [--hub-ready] [--only-hub] [flags of the agent...]
 
 It walks the recording in the order of its times. At a line that the
 recorder sent, it reads stdin until the host sends the same kind of line (a
@@ -28,8 +28,11 @@ be killed). `--hub-ready` is for a host that waits for the hub entry before its
 first turn (CONTRACTS-5.md 5.2 step 4): when the recording holds no start
 notification `ready` of the MCP server `pitwall` before its first `turn/start`,
 the player prints one right after the answer to `thread/start` or
-`thread/resume`. It is the one frame that is not of the recording. Other flags
-are accepted and ignored. When PITWALL_FAKE_ARGV names
+`thread/resume`. It is the one frame that is not of the recording. `--only-hub` drops
+the start notifications of every MCP server other than `pitwall` (the older
+recordings hold those of the owner's servers, which a host that turns them
+off must never see: CONTRACTS-5.md 5.8 rule 5). Other flags are accepted and
+ignored. When PITWALL_FAKE_ARGV names
 a file, the arguments and the folder are written there as JSON, one line for
 each start.
 """
@@ -75,6 +78,13 @@ def load(fixtures, name, process):
             events[j - 1], events[j] = events[j], events[j - 1]
             j -= 1
     return [(what, body) for what, _, body in events]
+
+
+def only_hub(events):
+    """The events without the start notifications of other MCP servers (--only-hub)."""
+    return [(what, body) for what, body in events
+            if not (what == "frame" and body.get("method") == "mcpServer/startupStatus/updated"
+                    and body.get("params", {}).get("name") != "pitwall")]
 
 
 def with_hub_ready(events):
@@ -194,7 +204,7 @@ class Player:
 
 def main(fixtures=FIXTURES, loop_method=LOOP_METHOD):
     args = sys.argv[1:]
-    fixture, process, loop, die_after, deaf, hub_ready = None, 1, False, None, False, False
+    fixture, process, loop, die_after, deaf, hub_ready, hub_only = None, 1, False, None, False, False, False
     rest = []
     i = 0
     while i < len(args):
@@ -216,6 +226,9 @@ def main(fixtures=FIXTURES, loop_method=LOOP_METHOD):
         elif args[i] == "--hub-ready":
             hub_ready = True
             i += 1
+        elif args[i] == "--only-hub":
+            hub_only = True
+            i += 1
         else:
             rest.append(args[i])
             i += 1
@@ -228,6 +241,8 @@ def main(fixtures=FIXTURES, loop_method=LOOP_METHOD):
     if deaf:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
     events = load(fixtures, fixture, process)
+    if hub_only:
+        events = only_hub(events)
     if hub_ready:
         events = with_hub_ready(events)
     if not events:

@@ -273,3 +273,15 @@ Checked the same way, with no recording kept (a scratch `CODEX_HOME`, an ephemer
 - **`thread/start` writes a trust line**: after one thread, `config.toml` of the scratch home held `[projects."<main folder of the repository>"] trust_level = "trusted"`. A recording that starts a thread with the owner's real config folder leaves such a line in his file: the second set did, and the lead removed them.
 
 `tests/codex-stream/replay_agent.py` has a new flag, `--hub-ready`: it prints one start notification `ready` of the MCP server `pitwall` after the thread answer when the recording holds none before its first turn. It is for a host that waits for the hub entry (CONTRACTS-5.md 5.2 step 4), and it is the only frame that is not of a recording.
+
+## Fourth set (12 Nov 2026, for the fourth version of CONTRACTS-5.md)
+
+No model turn. One more scenario with a scratch `CODEX_HOME` and no thread, `config-read-two`: as `config-read`, with two servers whose names a `-c` flag can hold (`alpha`, `beta-2`). It is the side-process answer for the rows of test 11 that do not test a name that cannot be turned off; `config-read` (`a.b`, `plain`) is for the row that does.
+
+`tests/codex-stream/replay_agent.py` has one more flag, `--only-hub`: it drops the start notifications of every MCP server other than `pitwall`. The recordings of the first two sets were made with the owner's servers on, and a host that turns them off stops a process that shows one (CONTRACTS-5.md 5.8 rule 5).
+
+Run on the host for this version, with no agent at all (git 2.54.0):
+
+- The command sequence of a checkpoint and of a restore against a nested repository with `core.fsmonitor`, staged as a gitlink in the owner's index and changed after that. A plain `git status` and a plain `git add -u` on a hard link of the index ran the planted program. With `git add -u -- . ':(exclude)sub'`, and for every other command of the sequence, it did not run (the list is in CONTRACTS-5.md section 16 rule 6).
+- A rehash of only the objects of one commit (`git rev-list --objects --no-walk`, `git cat-file --batch`, the ID computed again): 50,502 objects and 25 MB in 0.5 seconds; a blob forged inside a pack is found; a junk file under `refs/heads` changes nothing.
+- Which project config files OpenCode reads (`opencode debug config` in a scratch worktree, the owner's config unchanged): `opencode.json`, `opencode.jsonc`, `.opencode/opencode.json` and `.opencode/opencode.jsonc` of the start folder and of each folder up to the root of the worktree. Not `.opencode/config.json`, not the main folder of the repository, not a folder above. The command wrote a `.gitignore` into `.opencode/`.
