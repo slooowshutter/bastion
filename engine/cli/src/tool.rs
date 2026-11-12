@@ -29,11 +29,23 @@ pub fn default_root() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".pitwall")
 }
 
+// ponytail: 3 seconds, fixed. An engine writes its token within
+// milliseconds of its socket, also on a loaded Mac.
+const TOKEN_TRIES: u32 = 60;
+const TOKEN_TRY: std::time::Duration = std::time::Duration::from_millis(50);
+
 /// Connects to the engine of a root on its local socket, as the device `cli`.
 /// The engine writes the token of that device to `state/cli.token` at its
 /// start.
 pub async fn connect(paths: &Paths) -> Result<Client, ClientError> {
     let file = paths.cli_token();
+    // An engine that starts has its socket a moment before it has written
+    // the token: with a socket and no token, wait for the token.
+    let mut tries = 0;
+    while tries < TOKEN_TRIES && !file.exists() && paths.socket().exists() {
+        tokio::time::sleep(TOKEN_TRY).await;
+        tries += 1;
+    }
     let token = std::fs::read_to_string(&file).map_err(|error| {
         CarrierError::Io(std::io::Error::new(
             error.kind(),
@@ -262,7 +274,7 @@ pub async fn git_state(client: &mut Client, workspace_id: &str, fetched: bool) -
             }) if error.handle == u32::from(GIT_HANDLE) => return Err(error.error.unwrap_or_default().message),
             _ => continue,
         };
-        if !fetched || state.fetched_ms > 0 || !state.fetch_error.is_empty() {
+        if !fetched || state.no_origin || state.fetched_ms > 0 || !state.fetch_error.is_empty() {
             break state;
         }
     };
@@ -310,6 +322,29 @@ pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn e12_the_tool_waits_for_the_token_of_an_engine_that_starts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(paths.socket().parent().expect("state")).expect("state");
+        // An engine that has its socket and no token yet.
+        let _socket = std::os::unix::net::UnixListener::bind(paths.socket()).expect("socket");
+        let token = paths.cli_token();
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            std::fs::write(token, "a-token\n").expect("token");
+        });
+        // Nobody answers on that socket: the connect must get past the token
+        // and wait or fail later, at the handshake.
+        let error = match tokio::time::timeout(std::time::Duration::from_secs(2), connect(&paths)).await {
+            Ok(Err(error)) => text_of(error),
+            Ok(Ok(_)) => panic!("connected to nothing"),
+            Err(_) => "the handshake waits: the token was read".to_string(),
+        };
+        assert!(!error.contains("the token of the tool"), "{error}");
+        writer.await.expect("writer");
+    }
 
     fn terminal(id: &str) -> pb::TerminalInfo {
         pb::TerminalInfo {

@@ -65,6 +65,7 @@ impl Engine {
             ahead,
             fetched_ms: fetched.ms,
             fetch_error: fetched.error,
+            no_origin: project.origin_url.is_empty(),
         })
     }
 

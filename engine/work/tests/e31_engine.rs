@@ -874,7 +874,10 @@ esac"#;
     };
     let session = w.registry.session(&terminal.terminal_id).expect("session");
     session
-        .input(terminal.epoch, b"(git config user.email; echo \"$GH_CONFIG_DIR\") > who.out\n")
+        .input(
+            terminal.epoch,
+            b"(git config user.email; echo \"$GH_CONFIG_DIR\") > who.tmp; mv who.tmp who.out\n",
+        )
         .await
         .expect("input");
     let said = wait_for_file(&w.folder(&workspace.workspace_id).join("who.out")).await;

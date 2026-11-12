@@ -682,10 +682,11 @@ message UpdateProject {
   string organization_id = 3;
   ProjectSettings settings = 4;
   string branch_prefix = 5;
-  // True only when the owner said, for the setup command of `settings` in
-  // this same update, that it may run by itself in new workspaces of this
-  // host. Without `settings` it is INVALID_ARGUMENT: the approval is for the
-  // text that the owner saw. Never set as a side effect of another change.
+  // The state of the tick "run this command by itself", for the setup
+  // command of `settings` in this same update: true stores the approval of
+  // that text on this host, false removes a stored one. True without
+  // `settings` is INVALID_ARGUMENT: the approval is for the text that the
+  // owner saw. Never set as a side effect of another change.
   bool approve_setup = 6;
 }
 
@@ -789,6 +790,8 @@ message GitState {
   uint64 fetched_ms = 4;
   // Why the last fetch failed. Empty when it worked.
   string fetch_error = 5;
+  // The project has no origin: nothing is ever fetched.
+  bool no_origin = 6;
 }
 
 // The next `git_event` has `seq + 1`.

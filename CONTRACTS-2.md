@@ -78,7 +78,7 @@ The messages are in `proto/pitwall/v1/pitwall.proto`, under "part 2". This secti
 ### 3.2 A project
 
 - `kind` is `GIT` when the main folder holds a `.git` entry (a folder or a file), else `FOLDER`. It is set when the project is added and never changes.
-- `origin_url` is what `git remote get-url origin` prints, or empty. The engine never keeps the user and the password of such an address: `https://user:token@github.com/a/b` is stored as `https://github.com/a/b`. An origin that is a path of the host (it has no `://` and no `@` before a `:`) is kept in the store and sent to a client as an empty text.
+- `origin_url` is what `git remote get-url origin` prints, or empty. The engine never keeps the user and the password of such an address: `https://user:token@github.com/a/b` is stored as `https://github.com/a/b`. An origin that is a path of the host (it has no `://` and no `@` before a `:`, or it starts with `file://`) is kept in the store and sent to a client as an empty text.
 - The default settings: `base_branch` is the branch that `HEAD` of the main folder names now (`main` when it names none), `copy_list` is `[".env*"]`, `shared_folders` is `[]`, `setup_command` is empty, `rebuildable` is `[]`.
 - A project of kind `FOLDER` has exactly one workspace. The engine makes it when the project is added: its folder is the main folder, it has no branch and no port block, and its state is `READY`. It has terminals. `create_workspace` for such a project is `FAILED_PRECONDITION`.
 
@@ -373,6 +373,7 @@ Then the engine asks `list` and sends `drop` for every ID that the store does no
 - `behind` and `ahead` come from `git rev-list --left-right --count origin/<base_branch>...HEAD` in the worktree. With no origin, both are 0.
 - The engine runs `git fetch origin` for a project when a client subscribes to a `git:` stream of one of its workspaces and the last fetch is older than `FETCH_INTERVAL`, and then every `FETCH_INTERVAL` while at least one such subscription is open. One fetch for a project at a time.
 - The state is computed again after each fetch, when a client subscribes, and every `GIT_STATE_INTERVAL` while a subscription is open (a commit in the worktree changes `ahead` with no fetch). An event goes out only when the state changed.
+- `no_origin` is true for a project with no origin. Nothing is fetched then, and `fetched_ms` stays 0.
 - A fetch that fails sets `fetch_error` to the last line that git printed. The numbers stay the old ones.
 - Errors of the subscribe: `NOT_FOUND` for no such workspace, `FAILED_PRECONDITION` for a workspace of a project of kind `FOLDER` or one with no worktree yet.
 

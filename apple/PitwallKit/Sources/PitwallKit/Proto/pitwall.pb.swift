@@ -3007,10 +3007,11 @@ public nonisolated struct PWUpdateProject: Sendable {
 
   public var branchPrefix: String = String()
 
-  /// True only when the owner said, for the setup command of `settings` in
-  /// this same update, that it may run by itself in new workspaces of this
-  /// host. Without `settings` it is INVALID_ARGUMENT: the approval is for the
-  /// text that the owner saw. Never set as a side effect of another change.
+  /// The state of the tick "run this command by itself", for the setup
+  /// command of `settings` in this same update: true stores the approval of
+  /// that text on this host, false removes a stored one. True without
+  /// `settings` is INVALID_ARGUMENT: the approval is for the text that the
+  /// owner saw. Never set as a side effect of another change.
   public var approveSetup: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
@@ -3198,6 +3199,9 @@ public nonisolated struct PWGitState: Sendable {
 
   /// Why the last fetch failed. Empty when it worked.
   public var fetchError: String = String()
+
+  /// The project has no origin: nothing is ever fetched.
+  public var noOrigin: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -8428,7 +8432,7 @@ nonisolated extension PWCopyAgain: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GitState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8441,6 +8445,7 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self.ahead) }()
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.fetchedMs) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.fetchError) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.noOrigin) }()
       default: break
       }
     }
@@ -8462,6 +8467,9 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if !self.fetchError.isEmpty {
       try visitor.visitSingularStringField(value: self.fetchError, fieldNumber: 5)
     }
+    if self.noOrigin != false {
+      try visitor.visitSingularBoolField(value: self.noOrigin, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -8471,6 +8479,7 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.ahead != rhs.ahead {return false}
     if lhs.fetchedMs != rhs.fetchedMs {return false}
     if lhs.fetchError != rhs.fetchError {return false}
+    if lhs.noOrigin != rhs.noOrigin {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
