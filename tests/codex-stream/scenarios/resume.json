@@ -1,0 +1,233 @@
+{
+ "name": "resume",
+ "asked": "a thread and one turn, the process ends, a new process resumes the thread by its ID (`thread/resume`) and is asked for the word of the first turn",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "thread/start",
+    "params": {
+     "cwd": "${work}",
+     "model": "gpt-5.6-luna",
+     "approvalPolicy": "on-request",
+     "sandbox": "workspace-write"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "thread": "result.thread.id"
+    }
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+     "threadId": "${thread}",
+     "input": [
+      {
+       "type": "text",
+       "text": "Remember this word: marmalade. Reply with only: ok"
+      }
+     ],
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60,
+    "save": {
+     "turn": "result.turn.id"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "turn/completed"
+    },
+    "timeout": 180,
+    "save": {
+     "status": "params.turn.status"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  },
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "thread/resume",
+    "params": {
+     "threadId": "${thread}"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "resumed_thread": "result.thread.id"
+    }
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+     "threadId": "${thread}",
+     "input": [
+      {
+       "type": "text",
+       "text": "Which word did I ask you to remember? Reply with only that word."
+      }
+     ],
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60,
+    "save": {
+     "turn": "result.turn.id"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "item/completed",
+     "params.item.type": "agentMessage"
+    },
+    "timeout": 180,
+    "save": {
+     "answer": "params.item.text"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "turn/completed"
+    },
+    "timeout": 180,
+    "save": {
+     "status": "params.turn.status"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

@@ -1,0 +1,37 @@
+{
+ "name": "cancel",
+ "asked": "a long answer, the notification `session/cancel` after the first pieces of text, then a second prompt on the same session",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/private/tmp/pw-p5rec/acp-cancel",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 23.576,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 28,
+ "kinds": {
+  "notification session/update agent_message_chunk": 14,
+  "notification session/update agent_thought_chunk": 6,
+  "notification session/update available_commands_update": 1,
+  "notification session/update usage_update": 2,
+  "response": 5
+ },
+ "saved": {
+  "session": "ses_e2fa429efffefx52F0eA1DGqNb",
+  "default_model": "opencode/big-pickle",
+  "stop_cancelled": "cancelled",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 23.576
+}

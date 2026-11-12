@@ -1,0 +1,143 @@
+{
+ "name": "deny",
+ "asked": "the same turn, and the request for approval is answered with `decline`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "thread/start",
+    "params": {
+     "cwd": "${work}",
+     "model": "gpt-5.6-luna",
+     "approvalPolicy": "untrusted",
+     "sandbox": "workspace-write"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "thread": "result.thread.id"
+    }
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+     "threadId": "${thread}",
+     "input": [
+      {
+       "type": "text",
+       "text": "Run this exact shell command and tell me its output in one short line: python3 -c 'print(6*7)'"
+      }
+     ],
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60,
+    "save": {
+     "turn": "result.turn.id"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "item/commandExecution/requestApproval",
+     "id": "*"
+    },
+    "timeout": 120
+   }
+  },
+  {
+   "send": {
+    "id": "${last.id}",
+    "result": {
+     "decision": "decline"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "turn/completed"
+    },
+    "timeout": 180,
+    "save": {
+     "status": "params.turn.status"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

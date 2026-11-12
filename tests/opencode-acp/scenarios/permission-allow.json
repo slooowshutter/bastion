@@ -1,0 +1,155 @@
+{
+ "name": "permission-allow",
+ "asked": "a prompt that must run a shell command, with `permission.bash` = `ask` (given in OPENCODE_CONFIG_CONTENT); the `session/request_permission` of the agent is answered with the option `once`",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "env": {
+  "OPENCODE_CONFIG_CONTENT": "{\"permission\": {\"bash\": \"ask\", \"edit\": \"ask\"}, \"mcp\": {\"gitnexus\": {\"enabled\": false}}}"
+ },
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "protocolVersion": 1,
+     "clientCapabilities": {
+      "fs": {
+       "readTextFile": false,
+       "writeTextFile": false
+      },
+      "terminal": false
+     },
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "session/new",
+    "params": {
+     "cwd": "${work}",
+     "mcpServers": []
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "session": "result.sessionId",
+     "default_model": "result.configOptions.0.currentValue"
+    }
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "session/set_config_option",
+    "params": {
+     "sessionId": "${session}",
+     "configId": "model",
+     "value": "opencode/deepseek-v4.1-flash-free"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "session/prompt",
+    "params": {
+     "sessionId": "${session}",
+     "prompt": [
+      {
+       "type": "text",
+       "text": "Run this exact shell command and tell me its output in one short line: python3 -c 'print(6*7)'"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "session/request_permission",
+     "id": "*"
+    },
+    "timeout": 180
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": "${last.id}",
+    "result": {
+     "outcome": {
+      "outcome": "selected",
+      "optionId": "once"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 4
+    },
+    "timeout": 240,
+    "save": {
+     "stop": "result.stopReason"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

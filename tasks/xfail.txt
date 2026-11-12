@@ -4,13 +4,11 @@
 # The lead removes a line in the commit that merges the card.
 A25a
 A25b
-A26a
 A26b
 A26c
 A27
 A28a
 A28b
-A29
 A30a
 A30b
 A31
@@ -18,6 +16,5 @@ A32a
 A32b
 A33a
 A33b
-A34
 A36a
 A36b

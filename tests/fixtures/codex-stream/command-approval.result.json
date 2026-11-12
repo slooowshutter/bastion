@@ -1,0 +1,54 @@
+{
+ "name": "command-approval",
+ "asked": "a turn that must run a shell command, with the approval policy `untrusted`; the request for approval is answered with `accept`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/command-approval",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 11.408,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 55,
+ "kinds": {
+  "notification account/rateLimits/updated": 2,
+  "notification item/agentMessage/delta": 9,
+  "notification item/commandExecution/outputDelta": 1,
+  "notification item/completed": 4,
+  "notification item/started": 4,
+  "notification mcpServer/startupStatus/updated": 20,
+  "notification remoteControl/status/changed": 1,
+  "notification serverRequest/resolved": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 4,
+  "notification thread/tokenUsage/updated": 2,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "request item/commandExecution/requestApproval": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1d054-773c-71d2-9fad-17054dae17a3",
+  "turn": "01a1d054-7d18-7e50-ba3a-4a39f95c32aa",
+  "status": "completed"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 11.409
+}

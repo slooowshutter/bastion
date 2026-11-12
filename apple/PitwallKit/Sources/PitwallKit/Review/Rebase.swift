@@ -12,12 +12,13 @@ public enum Rebase {
     /// `promptTemplate` with every "<base>" replaced by `base`, for
     /// example "origin/main".
     public static func prompt(base: String) -> String {
-        notBuilt("A29")
+        promptTemplate.replacingOccurrences(of: "<base>", with: base)
     }
 
     /// The text of the header: "Behind <base> by <n>", for example
     /// "Behind origin/main by 3". With `behind` 0: empty (nothing shows).
     public static func behindText(base: String, behind: UInt32) -> String {
-        notBuilt("A29")
+        guard behind > 0 else { return "" }
+        return "Behind \(base) by \(behind)"
     }
 }

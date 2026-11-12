@@ -1,0 +1,48 @@
+{
+ "name": "load",
+ "asked": "a session and one prompt, the process ends; a second process loads the session by its ID (`session/load`, which plays the history again) and is asked for the word of the first prompt; a third process does `session/resume` (no history) and `session/list`",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/private/tmp/pw-p5rec/acp-load",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 23.973,
+   "status": 0,
+   "ended_by": "stdin closed"
+  },
+  {
+   "p": 2,
+   "t": 70.394,
+   "status": 0,
+   "ended_by": "stdin closed"
+  },
+  {
+   "p": 3,
+   "t": 109.237,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 22,
+ "kinds": {
+  "notification session/update agent_message_chunk": 6,
+  "notification session/update available_commands_update": 3,
+  "notification session/update usage_update": 2,
+  "notification session/update user_message_chunk": 1,
+  "response": 10
+ },
+ "saved": {
+  "session": "ses_e2fa3af45ffeVnf6N7e4NZqpNM",
+  "default_model": "opencode/big-pickle",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 109.237
+}

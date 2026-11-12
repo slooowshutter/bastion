@@ -147,12 +147,24 @@ private func colored(_ text: String, _ language: CodeLanguage?) -> [String] {
 }
 
 @Test func a26a_aFileOfTheLargestSizeIsScannedInLinearTime() {
-    // 524,288 bytes of code, the largest file that the editor opens.
+    // 524,288 bytes of code, the largest file that the editor opens, against
+    // a quarter of it. Linear work takes about 4 times as long, quadratic
+    // work 16 times. A limit in seconds failed under a load of 1000 (2.87 s
+    // against 2 s), so the test compares the two sizes, each the best of two
+    // runs, and keeps a wide limit in seconds against a hang.
     let line = "let value = other.filter { $0 > 10 } // tie \"x\"\n"
-    let text = String(repeating: line, count: 524_288 / line.utf8.count)
+    let lines = 524_288 / line.utf8.count
+    let full = String(repeating: line, count: lines)
+    let quarter = String(repeating: line, count: lines / 4)
     let clock = ContinuousClock()
     var count = 0
-    let took = clock.measure { count = SyntaxRules.spans(text, language: .swift).count }
-    #expect(count == 4 * (524_288 / line.utf8.count))
-    #expect(took < .seconds(2), "\(took)")
+    func best(_ text: String) -> Duration {
+        (0..<2).map { _ in clock.measure { count = SyntaxRules.spans(text, language: .swift).count } }.min()!
+    }
+    let small = best(quarter)
+    #expect(count == 4 * (lines / 4))
+    let large = best(full)
+    #expect(count == 4 * lines)
+    #expect(large < small * 8, "\(large) for the file, \(small) for a quarter")
+    #expect(large < .seconds(20), "\(large)")
 }
