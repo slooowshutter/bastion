@@ -81,17 +81,48 @@ impl ToolRun {
 /// is `TOOL_FAILED`. A program that cannot start is `TOOL_FAILED` too, with
 /// the cause.
 pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)], timeout: Duration) -> Result<ToolRun, EngineError> {
+    run_with(program, args, cwd, env, timeout, None).await
+}
+
+/// As `run`, and everything that the tool prints on stdout goes to the new
+/// file `out`, with no limit: `stdout` of the answer is empty. For a list
+/// that can be longer than `TOOL_OUTPUT_MAX_BYTES`.
+pub async fn run_to_file(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    out: &Path,
+) -> Result<ToolRun, EngineError> {
+    run_with(program, args, cwd, env, timeout, Some(out)).await
+}
+
+async fn run_with(
+    program: &Path,
+    args: &[&str],
+    cwd: &Path,
+    env: &[(String, String)],
+    timeout: Duration,
+    to_file: Option<&Path>,
+) -> Result<ToolRun, EngineError> {
     let name = program
         .file_name()
         .map_or_else(|| program.display().to_string(), |n| n.to_string_lossy().to_string());
     let what = format!("{name} {}", args.first().copied().unwrap_or(""));
+    let stdout_to = match to_file {
+        Some(path) => {
+            Stdio::from(std::fs::File::create(path).map_err(|error| EngineError::internal("the file for the output of a tool", error))?)
+        }
+        None => Stdio::piped(),
+    };
     let mut child = tokio::process::Command::new(program)
         .args(args)
         .current_dir(cwd)
         .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
+        .stdout(stdout_to)
         .stderr(Stdio::piped())
         // Its own group, so that a timeout also ends what the tool started
         // (`gh` runs `git`).

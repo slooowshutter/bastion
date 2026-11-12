@@ -160,6 +160,12 @@ pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
 /// process that the tool left behind can hold the pipe open.
 pub const TOOL_DRAIN: Duration = Duration::from_secs(1);
 
+// LEAD-TEMP (E38): the skeleton of part 3 brings these two. Remove this copy at its merge.
+/// An untracked file above this is not inside a checkpoint (CONTRACTS-3.md section 12).
+pub const CHECKPOINT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+/// Skipped files that one checkpoint records.
+pub const CHECKPOINT_SKIPPED_MAX: usize = 200;
+
 /// Between two looks at `behind` and `ahead` of a workspace that a client watches.
 pub const GIT_STATE_INTERVAL: Duration = Duration::from_secs(30);
 
