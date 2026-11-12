@@ -36,23 +36,17 @@ targets:
         LSMinimumSystemVersion: "14.0"
         NSHighResolutionCapable: true
         NSPrincipalClass: NSApplication
-        # macOS asks for "Local Network" before an app bundle may reach the
-        # tailnet address of a host, and shows this text. With no text the
-        # owner saw no question and the app could not reach the 14 (12 Nov).
-        NSLocalNetworkUsageDescription: Pitwall connects to the engine on your other Mac over your Tailscale network, to show its terminals and chats.
-        # A host is reached by ws:// on the tailnet: Tailscale encrypts it, and
-        # the host has no certificate. macOS refuses plain connections of an
-        # app bundle unless this says so (found in step I2: the app never
-        # reached the home Mac). Allowed: an IP address, a name with no dot,
-        # and a MagicDNS name. Nothing else.
-        # ponytail: a tailnet with its own domain name is not covered. Add the
-        # domain here when the owner has one.
+        # A host is reached by ws:// on the tailnet (100.64.0.0/10): Tailscale
+        # encrypts it, and the host has no certificate. App Transport Security
+        # refuses a plain connection of an app bundle (NSURLErrorDomain -1022).
+        # NSAllowsLocalNetworking does not cover a tailnet address, and with it
+        # present macOS ignores NSAllowsArbitraryLoads: so this key alone.
+        # Found on 12 Nov by the planning session: the paired app never
+        # reached the 14 (step I2 had found the same with a test bundle).
+        # ponytail: the app loads no web content; it only dials the hosts that
+        # the owner added. Network.framework (no ATS) if that ever changes.
         NSAppTransportSecurity:
-          NSAllowsLocalNetworking: true
-          NSExceptionDomains:
-            ts.net:
-              NSIncludesSubdomains: true
-              NSExceptionAllowsInsecureHTTPLoads: true
+          NSAllowsArbitraryLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.mac

@@ -500,8 +500,9 @@ public final class AppModel {
     var unreachableNoticeAfter: TimeInterval = Limits.handshakeTimeout
 
     /// One notice for a host on the tailnet that is not ready in time, with
-    /// what a person can check. Found in step I2: macOS blocked the app
-    /// bundle (the permission "Local Network"), and the app showed nothing.
+    /// the error of the socket and what a person can check. Found in step I2
+    /// and again on 12 Nov: macOS blocked the app bundle (App Transport
+    /// Security), and the app showed nothing.
     private func warnWhenUnreachable(_ hostID: String) {
         let wait = unreachableNoticeAfter
         Task { [weak self] in
@@ -512,8 +513,11 @@ public final class AppModel {
             default: break
             }
             let failure = await host.connection.lastFailure
+            self.chat.showNotice(
+                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs."
+            )
             self.notice(
-                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs, and that Pitwall is on in System Settings > Privacy & Security > Local Network."
+                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor)."
             )
         }
     }

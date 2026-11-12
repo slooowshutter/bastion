@@ -8,12 +8,10 @@ Everything else is done by the lead: the build, the deploy, the device token, th
 
 ## The short list: what is left for your hands (updated 12 Nov, 12:00, lead 3)
 
-"14" is the home Mac, "16" is the laptop. Most blocking first. Done since the last list: the two Claude logins on the 14 (the lead ran one chat on each account through the engine of the 14 on 12 Nov at 11:35: both answered), and the reach of the 14 from outside your home (your word of 12 Nov).
+"14" is the home Mac, "16" is the laptop. Most blocking first. Done since the last list: the two Claude logins on the 14 (the lead ran one chat on each account through the engine of the 14 on 12 Nov at 11:35: both answered), the reach of the 14 from outside your home (your word of 12 Nov), and the pairing of the app with the 14 (12 Nov, about 15:00). No "Local Network" permission is needed: the block was App Transport Security, fixed in the app (the planning session found it and patched your running app; the lead fixed `project.yml`, so every next build has it).
 
 | # | Where | Do this | Why |
 |---|---|---|---|
-| 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14 |
-| 2 | 16 | Add the 14 to the app, one command, then start the app again: see "Pair the app of the 16" below. If macOS asks for your password for the Keychain, type it and choose **Always Allow** | The token of the 14 goes into your Keychain. The lead never runs the app with your Keychain |
 | 3 | 16, the app | **Your try of part 2** (its "done when"), after items 1 and 2: see "Try part 2" below. About 10 minutes | Only you can say that the app does it |
 | 3b | 16, the app | **Your try of part 3** (its "done when"): one real task from start to end in the chat screen. In a workspace (This Mac or the 14), "+" in the header makes a chat; write, paste a screenshot, answer the tool questions with Allow or Deny (or Return and Escape), use "Restore to here" on one of your messages. The app is `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace, build `d9e9f25289f5`, the same as both engines of the 14 | Only you can say that the chat screen does the job. The lead ran every part of it with the real `claude` through the engine, and the app against a real Local engine with a stand-in agent |
 | 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. The "done when" of part 1 | The lead ran the same hour with no viewer and no lid |

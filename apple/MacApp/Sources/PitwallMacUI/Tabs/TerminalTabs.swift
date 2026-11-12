@@ -106,14 +106,10 @@ public enum TerminalTabs {
             item.representedObject = host.chip.id
             item.image = dot(for: host.chip)
             item.isEnabled = host.connection == .ready
+            // A host that is not ready says why (12 Nov: the owner saw only a
+            // grey item); the line above the composer says it too.
+            if host.connection != .ready { item.toolTip = TerminalTabs.reason(for: host) }
             menu.addItem(item)
-            // A host that is not ready says why, in a line under it (12 Nov:
-            // the owner saw only a grey item).
-            if host.connection != .ready {
-                let reason = NSMenuItem(title: "    " + TerminalTabs.reason(for: host), action: nil, keyEquivalent: "")
-                reason.isEnabled = false
-                menu.addItem(reason)
-            }
         }
         return menu
     }
