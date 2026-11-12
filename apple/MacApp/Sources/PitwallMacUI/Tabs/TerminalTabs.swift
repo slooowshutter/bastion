@@ -13,17 +13,32 @@ public struct HostTabsInput: Equatable, Sendable {
     public var state: HostState
     /// The terminals whose stream is behind.
     public var catchingUp: Set<String>
+    /// Why the last try to connect failed (`Connection.lastFailure`). The
+    /// "+" menu shows it under a host that is not ready.
+    public var failure: String?
 
-    public init(chip: HostChip, isLocal: Bool, connection: ConnectionState, state: HostState, catchingUp: Set<String>) {
+    public init(chip: HostChip, isLocal: Bool, connection: ConnectionState, state: HostState, catchingUp: Set<String>, failure: String? = nil) {
         self.chip = chip
         self.isLocal = isLocal
         self.connection = connection
         self.state = state
         self.catchingUp = catchingUp
+        self.failure = failure
     }
 }
 
 public enum TerminalTabs {
+    /// Why a host is not ready, in one line for the "+" menu.
+    public static func reason(for host: HostTabsInput) -> String {
+        switch host.connection {
+        case .ready: return ""
+        case .rejected(let code): return "Refused by \(host.chip.name): \(code)"
+        case .connecting, .handshaking, .disconnected:
+            guard let failure = host.failure else { return "Connecting…" }
+            return "Not connected: \(failure)"
+        }
+    }
+
     /// The tabs of every host, in the order of `hosts`, and inside a host in
     /// the order of its `HostState`.
     ///
@@ -91,6 +106,9 @@ public enum TerminalTabs {
             item.representedObject = host.chip.id
             item.image = dot(for: host.chip)
             item.isEnabled = host.connection == .ready
+            // A host that is not ready says why (12 Nov: the owner saw only a
+            // grey item); the line above the composer says it too.
+            if host.connection != .ready { item.toolTip = TerminalTabs.reason(for: host) }
             menu.addItem(item)
         }
         return menu

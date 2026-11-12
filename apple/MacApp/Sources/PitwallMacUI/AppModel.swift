@@ -100,6 +100,8 @@ public final class AppModel {
         /// Reads the events of the chats of this connection (card A23).
         var chatListener: Task<Void, Never>
         var connectionState = ConnectionState.disconnected
+        /// Why the last try to connect failed (`Connection.lastFailure`).
+        var failure: String?
         var state = HostState()
         /// The projects and workspaces of the host (part 2).
         var work = WorkState()
@@ -282,7 +284,19 @@ public final class AppModel {
         switch event {
         case .state(let state):
             host.connectionState = state
+            if state == .ready { host.failure = nil }
             hosts[hostID] = host
+            if state != .ready {
+                // The reason of the last failure, for the "+" menu.
+                let connection = host.connection
+                Task { [weak self] in
+                    let failure = await connection.lastFailure
+                    guard let self, var current = self.hosts[hostID], current.failure != failure else { return }
+                    current.failure = failure
+                    self.hosts[hostID] = current
+                    self.render()
+                }
+            }
             if case .rejected(let code) = state {
                 rejected(hostID, code)
             }
@@ -436,6 +450,12 @@ public final class AppModel {
     /// The "+" of the tab bar. With a workspace selected: a terminal in that
     /// workspace. Else, with one machine, a terminal there, and with more,
     /// the menu of the machines.
+    /// Opens or closes the list of the workspaces (the menu item "Workspaces",
+    /// the button at the bottom of the rail).
+    public func toggleWorkspaceList() {
+        work.toggleList()
+    }
+
     public func addTab() {
         if let selected = work.selected {
             Task { try? await self.newTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID) }
@@ -486,8 +506,9 @@ public final class AppModel {
     var unreachableNoticeAfter: TimeInterval = Limits.handshakeTimeout
 
     /// One notice for a host on the tailnet that is not ready in time, with
-    /// what a person can check. Found in step I2: macOS blocked the app
-    /// bundle (the permission "Local Network"), and the app showed nothing.
+    /// the error of the socket and what a person can check. Found in step I2
+    /// and again on 12 Nov: macOS blocked the app bundle (App Transport
+    /// Security), and the app showed nothing.
     private func warnWhenUnreachable(_ hostID: String) {
         let wait = unreachableNoticeAfter
         Task { [weak self] in
@@ -497,8 +518,12 @@ public final class AppModel {
             case .ready, .rejected: return
             default: break
             }
+            let failure = await host.connection.lastFailure
+            self.chat.showNotice(
+                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs."
+            )
             self.notice(
-                "\(host.record.name) does not answer. Check that Tailscale is connected on both Macs, and that Pitwall is on in System Settings > Privacy & Security > Local Network."
+                "\(host.record.name) does not answer\(failure.map { " (\($0))" } ?? ""). Check that Tailscale is connected on both Macs, and that the engine runs there (pitwall doctor)."
             )
         }
     }
@@ -665,7 +690,8 @@ public final class AppModel {
             let record = host.record
             return HostTabsInput(
                 chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex),
-                isLocal: record.isLocal, connection: host.connectionState, state: host.state, catchingUp: host.catchingUp)
+                isLocal: record.isLocal, connection: host.connectionState, state: host.state, catchingUp: host.catchingUp,
+                failure: host.failure)
         }
     }
 

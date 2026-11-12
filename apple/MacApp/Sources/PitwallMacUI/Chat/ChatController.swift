@@ -865,6 +865,13 @@ public final class ChatController {
         }
     }
 
+    /// A notice of the app that is not about this chat (a host that does
+    /// not answer): the same line above the composer, so the owner sees it.
+    func showNotice(_ text: String) {
+        lastError = text
+        if shown != nil { renderPane() }
+    }
+
     private func fail(_ what: String, _ error: any Error) {
         fail(what, Self.text(of: error))
     }

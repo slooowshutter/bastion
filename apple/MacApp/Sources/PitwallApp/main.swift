@@ -76,6 +76,8 @@ final class Commands: NSObject, NSApplicationDelegate {
         guard let text = NSApp.keyWindow?.firstResponder as? NSText else { return false }
         return text.tryToPerform(action, with: sender)
     }
+    /// The list of the workspaces, as the button at the bottom of the rail.
+    @objc func toggleWorkspaces(_ sender: Any?) { model.toggleWorkspaceList() }
     @objc func nextTab(_ sender: Any?) { model.selectNeighbor(1) }
     @objc func previousTab(_ sender: Any?) { model.selectNeighbor(-1) }
 
@@ -126,6 +128,8 @@ final class Commands: NSObject, NSApplicationDelegate {
             menu(
                 "Shell",
                 [
+                    item("Workspaces", #selector(toggleWorkspaces(_:)), "l", [.command, .shift]),
+                    .separator(),
                     item("New Chat", #selector(newChat(_:)), "n"),
                     item("New Terminal", #selector(newTerminal(_:)), "t"),
                     item("Close Terminal", #selector(closeTerminal(_:)), "w"),

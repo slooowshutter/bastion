@@ -348,6 +348,11 @@ public final class FocusShellView: NSView {
         let button = TextButton(frame: .zero)
         button.identifier = NSUserInterfaceItemIdentifier(ShellID.railButton)
         button.configure(text: storedModel.railButtonLabel)
+        // The letter alone says nothing (the owner could not find the list,
+        // 12 Nov): a tooltip and a name for accessibility.
+        button.toolTip = "Workspaces (⇧⌘L)"
+        button.setAccessibilityLabel("Workspaces")
+        button.setAccessibilityRole(.button)
         button.onClick = { [weak self] in self?.send(.railButton) }
         rail.addSubview(button)
         railButtonView = button

@@ -154,6 +154,7 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `STABLE_AFTER` | 5 seconds | A connection that stayed ready this long starts the reconnect waits again (client only) | L |
 | `LOG_DAY_LIMIT_BYTES` | 268,435,456 bytes (256 MiB) | Bytes of one UTC day in one terminal log | A 4.5 |
 | `LOG_SEGMENT_BYTES` | 8,388,608 bytes (8 MiB) | One segment file of a log | L |
+| `ENGINE_LOG_BYTES` | 536,870,912 bytes (512 MiB) | At a start, an engine log or a Keeper log larger than this moves to `.log.1`, in place of the older one. So one log keeps at most about twice this on disk (owner, 12 Nov, note 43) | L |
 | `STOP_STEP_WAIT` | 2 seconds | The wait after each step of the stop sequence | L |
 | `SEQUENCE_HOLD` | 50 ms | An unfinished escape sequence is held back this long | L |
 | `SEQUENCE_HOLD_BYTES` | 4,096 bytes | An unfinished escape sequence is held back up to this size | L |

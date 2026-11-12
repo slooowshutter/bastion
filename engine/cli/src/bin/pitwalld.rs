@@ -19,11 +19,6 @@ use pitwall_term::registry::{Registry, RegistryOptions};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 
-/// The log moves to `pitwalld.log.1` at a start when it is larger than this.
-// ponytail: one old file and a check at the start only. A real rotation when
-// an engine runs for months and writes more than this.
-const LOG_MAX_BYTES: u64 = 16 * 1024 * 1024;
-
 /// How long the stop waits for the connections to send their `goodbye`.
 const GOODBYE_WAIT: Duration = Duration::from_secs(2);
 
@@ -329,8 +324,10 @@ fn start_log(paths: &Paths) -> Result<(), String> {
     start_log_at(paths.log_file())
 }
 
+// ponytail: one old file and a check at the start only. One file a day with a
+// cleanup by age comes with docs/TODO.md section 17.
 fn start_log_at(path: PathBuf) -> Result<(), String> {
-    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_MAX_BYTES) {
+    if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > limits::ENGINE_LOG_BYTES) {
         let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }
     let file = std::fs::OpenOptions::new()

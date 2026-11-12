@@ -177,6 +177,12 @@ public actor Connection {
     private let emitChat: AsyncStream<ChatEvent>.Continuation
 
     private var state: ConnectionState = .disconnected
+
+    /// Why the last try to connect failed, for people: the error of the
+    /// socket as the system gave it (its domain and code too). `nil` while
+    /// ready, and before any failure. Found on 12 Nov: the app showed a grey
+    /// menu item and no reason when the 14 did not answer.
+    public private(set) var lastFailure: String?
     private var runner: Task<Void, Never>?
     /// Grows at each `start` and each `stop`. A run loop holds the number of
     /// its start. With an older number it touches nothing that is shared:
@@ -353,6 +359,11 @@ public actor Connection {
                 refusal = refused.code
             } catch {
                 // A dead socket, a bad frame, a timeout, a stop: all end here.
+                if mine == runNumber, !(error is CancellationError) {
+                    let text = Self.describe(error)
+                    if text != lastFailure { NSLog("Pitwall: a connection failed: %@", text) }
+                    lastFailure = text
+                }
             }
             guard mine == runNumber else {
                 // `stop` ended the connection already. Only the transport of this loop can still be open.
@@ -434,7 +445,22 @@ public actor Connection {
         }
     }
 
+    /// An error as a person can read it, with the domain and code of a
+    /// system error (for example `NSURLErrorDomain -1004`).
+    static func describe(_ error: Error) -> String {
+        let system = error as NSError
+        guard system.domain == NSURLErrorDomain || system.domain == NSPOSIXErrorDomain || system.domain == "kNWErrorDomainPOSIX" else {
+            return "\(error)"
+        }
+        var text = "\(system.localizedDescription) (\(system.domain) \(system.code))"
+        if let underlying = system.userInfo[NSUnderlyingErrorKey] as? NSError {
+            text += ", from \(underlying.domain) \(underlying.code)"
+        }
+        return text
+    }
+
     private func becomeReady(on transport: any Transport, welcome: PWWelcome) {
+        lastFailure = nil
         generation += 1
         let current = generation
         nextHandle = 1
