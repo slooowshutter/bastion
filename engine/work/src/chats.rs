@@ -863,6 +863,20 @@ impl Engine {
             Ok(recorded) => recorded,
             Err(error) => {
                 tracing::error!(%error, chat = %chat.chat_id, "a frame of the agent could not be recorded");
+                // The frame is lost for good. If it was the `result`, the
+                // turn would never end: so the process ends, and its end
+                // closes the turn.
+                if st.process.is_some() {
+                    self.notice(
+                        chat,
+                        &mut st,
+                        pb::NoticeLevel::Error,
+                        "A frame of the agent could not be written to the journal. The agent was stopped. \
+                         The log of the engine has the cause.",
+                    );
+                    self.begin_stop(chat, &mut st, "stopped");
+                    self.publish_chat(&mut st);
+                }
                 return;
             }
         };
@@ -933,10 +947,17 @@ impl Engine {
             );
         }
         let note = notes::exit(code, signal.as_deref(), reason.unwrap_or("crashed"));
-        match self.record(chat, &mut st, Source::Engine, &note) {
-            Ok(_) => self.end_turn(chat, &mut st, false).await,
-            Err(error) => tracing::error!(%error, chat = %chat.chat_id, "the note of the end of a process could not be written"),
+        if let Err(error) = self.record(chat, &mut st, Source::Engine, &note) {
+            tracing::error!(%error, chat = %chat.chat_id, "the note of the end of a process could not be written");
+            // The decoder saw no note, so it made no event. The process is
+            // gone all the same: no turn runs, and nothing waits for it.
+            // The next `process` note, or the next start of the engine,
+            // puts the journal right.
+            st.session = pb::SessionState::Exited;
+            st.pending.clear();
+            st.open.clear();
         }
+        self.end_turn(chat, &mut st, false).await;
         chat.exited.send_replace(generation);
         if std::mem::take(&mut st.want_start) {
             self.start_head(chat, &mut st, true).await;

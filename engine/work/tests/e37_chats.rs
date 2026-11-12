@@ -15,8 +15,8 @@ use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
 use pitwall_agent::{RecordRef, Source, journal, notes};
 use pitwall_core::Paths;
 use pitwall_core::limits::{
-    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, CHATS_MAX, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES,
-    SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_SUBSCRIBER_QUEUE,
+    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, CHATS_MAX, JOURNAL_SEGMENT_MAX_BYTES, PROMPT_QUEUE_MAX,
+    READ_EVENTS_MAX_BYTES, SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -2645,5 +2645,72 @@ async fn e37_the_queue_waits_after_an_interrupt_that_ended_by_a_stop() {
     assert_eq!(processes(&w, &chat_id), 1, "the queue went on by itself after the stop");
     assert_eq!(w.listed(&chat_id).queued, 1);
     assert_eq!(delivered(&w.latest(&chat_id).await), [first]);
+    w.stop().await;
+}
+
+async fn listed_state(w: &World, chat_id: &str, state: SessionState, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while w.listed(chat_id).state != state as i32 {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_journal_that_fails_in_a_turn_ends_the_turn_and_the_chat_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // The first segment is nearly full: the big frame of the turn fills it,
+    // and the frame after it needs the next segment file.
+    w.stop().await;
+    let dir = w.journal_dir(&chat_id);
+    {
+        let mut journal = journal::Journal::open(&dir).expect("open");
+        let fill = vec![b'x'; JOURNAL_SEGMENT_MAX_BYTES as usize - 512 * 1024];
+        journal.append(Source::Agent, 1, &fill).expect("append");
+        journal.sync().expect("sync");
+    }
+    w.restart().await;
+    w.script_agent(
+        "        emit({\"type\": \"pad\", \"pad\": \"x\" * (1024 * 1024)})\n        \
+         while not os.path.exists(os.path.join(top, \"go\")):\n            time.sleep(0.05)",
+    );
+    let script = std::fs::read_to_string(w.top.join("claude")).expect("the script");
+    w.claude(&script.replace("import json, os, sys", "import json, os, sys, time"));
+
+    w.send(&chat_id, "one").await;
+    listed_state(&w, &chat_id, SessionState::Running, "the turn started").await;
+    let deadline = Instant::now() + PATIENCE;
+    while std::fs::metadata(dir.join("000001.seg")).expect("the segment").len() < JOURNAL_SEGMENT_MAX_BYTES {
+        assert!(Instant::now() < deadline, "the big frame never came");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // No new segment file can be made: the journal fails at the next frame.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).expect("mode");
+    write(&w.top.join("go"), "");
+    // The frames are lost, the `result` too. The process is stopped, and
+    // the turn ends in memory though no note can be written.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while w.listed(&chat_id).state != SessionState::Exited as i32 {
+        if Instant::now() >= deadline {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
+            panic!("the turn never ended after the journal failed");
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).expect("mode");
+    assert!(!dir.join("000002.seg").exists());
+
+    // The disk works again: the next prompt starts a process and has its turn.
+    std::fs::remove_file(w.top.join("go")).expect("remove");
+    w.script_agent("        pass");
+    let second = w.send(&chat_id, "two").await;
+    listed_state(&w, &chat_id, SessionState::Idle, "the turn of the second prompt").await;
+    let events = w.latest(&chat_id).await;
+    assert_eq!(delivered(&events).last(), Some(&second));
+    assert_eq!(completed(&events).len(), 1, "the lost turn has no end in the journal");
+    assert_eq!(processes(&w, &chat_id), 2);
     w.stop().await;
 }

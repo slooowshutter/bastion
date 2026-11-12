@@ -281,7 +281,7 @@ Every line that the engine writes is journaled as a `sent` record first, then wr
 1. The engine takes the next prompt of the queue (7.4). With no process, it starts one (6.2).
 2. It makes a checkpoint of the kind `BEFORE_PROMPT` (section 10) and writes the note `checkpoint`. A checkpoint that fails is logged and written as a note `notice` with the level `warning`: the prompt goes on.
 3. It writes the note `turn`, the row of `chat_turn` (section 9), then the `sent` record and the user frame.
-4. It reads frames until `result`. Each frame: journal (not `stream_event`), decoder, number the stored events, send to the subscribers.
+4. It reads frames until `result`. Each frame: journal (not `stream_event`), decoder, number the stored events, send to the subscribers. A frame that the journal does not take is lost, and it could be the `result`: the engine then writes a note `notice` with the level `error` (when the journal takes it) and stops the process (reason `stopped`). The end of a process ends its turn in memory also when the note `exit` cannot be written: the chat is `EXITED`, and the next start of the engine writes that note (6.5).
 5. At `result`: a checkpoint of the kind `TURN_END` with its note, `sync` of the journal, `chat.last_seq`, the rows of the usage tables, then the next prompt of the queue.
 
 A kill of the engine between any two of these steps loses no accepted prompt: 6.5 says how each case is read at the next start.
