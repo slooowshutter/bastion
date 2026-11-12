@@ -84,6 +84,14 @@ public final class FocusShellView: NSView {
 
     private var drawerPanel: DrawerPanel?
 
+    /// Part 2 (card A16): a bar above the tabs, a panel over the left part
+    /// of the window and a sheet over all of it. Their owner makes them.
+    private var barView: NSView?
+    private var barHeight: CGFloat = 0
+    private var panelView: NSView?
+    private var panelWidth: CGFloat = 0
+    private var sheetView: NSView?
+
     /// Builds the shell for `model`.
     public init(model: ShellModel) {
         storedModel = model
@@ -129,10 +137,57 @@ public final class FocusShellView: NSView {
         needsLayout = true
     }
 
+    /// Puts `view` at the top of the middle pane, `height` points high, and
+    /// moves the tab bar and the terminal down by that much. `nil` removes
+    /// the bar.
+    public func setBar(_ view: NSView?, height: CGFloat = 0) {
+        guard barView !== view || barHeight != height else { return }
+        barView?.removeFromSuperview()
+        barView = view
+        barHeight = view == nil ? 0 : height
+        if let view, let middleView {
+            middleView.addSubview(view)
+        }
+        needsLayout = true
+    }
+
+    /// Puts `view` over the left part of the window: right of the rail,
+    /// under the header, `width` points wide, down to the bottom. `nil`
+    /// removes the panel.
+    public func setPanel(_ view: NSView?, width: CGFloat = 0) {
+        guard panelView !== view || panelWidth != width else { return }
+        panelView?.removeFromSuperview()
+        panelView = view
+        panelWidth = width
+        if let view {
+            // Under the sheet, over everything else.
+            if let sheetView {
+                addSubview(view, positioned: .below, relativeTo: sheetView)
+            } else {
+                addSubview(view)
+            }
+        }
+        needsLayout = true
+    }
+
+    /// Puts `view` over the whole window, above every other view. `nil`
+    /// removes the sheet.
+    public func setSheet(_ view: NSView?) {
+        guard sheetView !== view else { return }
+        sheetView?.removeFromSuperview()
+        sheetView = view
+        if let view {
+            addSubview(view)
+        }
+        needsLayout = true
+    }
+
     // MARK: - Build
 
     private func rebuild() {
-        for child in subviews {
+        // The panel and the sheet stay where they are: a text field in them
+        // keeps the keyboard when the model changes.
+        for child in subviews where child !== panelView && child !== sheetView {
             child.removeFromSuperview()
         }
         railRows = []
@@ -157,7 +212,7 @@ public final class FocusShellView: NSView {
     private func buildHeader() {
         let header = FlippedView()
         header.identifier = NSUserInterfaceItemIdentifier(ShellID.header)
-        addSubview(header)
+        addBase(header)
         headerView = header
 
         let title = shellLabel(storedModel.title, font: Theme.Font.ui(Theme.Metric.headerTitleSize, .medium), color: Theme.Color.text)
@@ -194,7 +249,7 @@ public final class FocusShellView: NSView {
     private func buildRail() {
         let rail = FlippedView()
         rail.identifier = NSUserInterfaceItemIdentifier(ShellID.rail)
-        addSubview(rail)
+        addBase(rail)
         railView = rail
 
         for item in storedModel.rail.flatMap(\.items) {
@@ -224,7 +279,7 @@ public final class FocusShellView: NSView {
     private func buildIconBar() {
         let iconBar = FlippedView()
         iconBar.identifier = NSUserInterfaceItemIdentifier(ShellID.iconBar)
-        addSubview(iconBar)
+        addBase(iconBar)
         iconBarView = iconBar
 
         for kind in DrawerKind.allCases {
@@ -250,7 +305,7 @@ public final class FocusShellView: NSView {
     private func buildMiddle() {
         let middle = FlippedView()
         middle.identifier = NSUserInterfaceItemIdentifier(ShellID.middle)
-        addSubview(middle)
+        addBase(middle)
         middleView = middle
 
         let tabBar = FlippedView()
@@ -281,6 +336,19 @@ public final class FocusShellView: NSView {
         if let terminalView {
             slot.addSubview(terminalView)
         }
+        if let barView {
+            middle.addSubview(barView)
+        }
+    }
+
+    /// Adds a view of the shell itself: under the panel and the sheet, which
+    /// stay in the view over a rebuild.
+    private func addBase(_ view: NSView) {
+        if let lowest = panelView ?? sheetView {
+            addSubview(view, positioned: .below, relativeTo: lowest)
+        } else {
+            addSubview(view)
+        }
     }
 
     private func buildDrawer() {
@@ -288,7 +356,7 @@ public final class FocusShellView: NSView {
         let panel = DrawerPanel(frame: .zero)
         panel.configure(kind: kind)
         panel.onClose = { [weak self] in self?.send(.closeDrawer) }
-        addSubview(panel)
+        addBase(panel)
         drawerPanel = panel
     }
 
@@ -318,6 +386,11 @@ public final class FocusShellView: NSView {
         layOutIconBar()
         layOutMiddle()
         layOutDrawer(width: width, height: height)
+
+        panelView?.frame = NSRect(
+            x: Theme.Metric.railWidth, y: Theme.Metric.headerHeight,
+            width: min(panelWidth, max(0, width - Theme.Metric.railWidth)), height: height - Theme.Metric.headerHeight)
+        sheetView?.frame = bounds
     }
 
     private func layOutHeader(width: CGFloat) {
@@ -399,8 +472,10 @@ public final class FocusShellView: NSView {
         guard let middleView, let tabBarView, let slotView else { return }
         let width = middleView.bounds.width
         let height = middleView.bounds.height
-        tabBarView.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Metric.tabBarHeight)
-        slotView.frame = NSRect(x: 0, y: Theme.Metric.tabBarHeight, width: width, height: height - Theme.Metric.tabBarHeight)
+        barView?.frame = NSRect(x: 0, y: 0, width: width, height: barHeight)
+        tabBarView.frame = NSRect(x: 0, y: barHeight, width: width, height: Theme.Metric.tabBarHeight)
+        slotView.frame = NSRect(
+            x: 0, y: barHeight + Theme.Metric.tabBarHeight, width: width, height: height - barHeight - Theme.Metric.tabBarHeight)
 
         let tabY = (Theme.Metric.tabBarHeight - Theme.Metric.tabHeight) / 2
         var x = Theme.Metric.tabBarPadding

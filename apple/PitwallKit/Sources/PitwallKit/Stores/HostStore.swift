@@ -27,8 +27,15 @@ public struct TerminalRecord: Equatable, Sendable, Identifiable {
     public var rows: Int
     public var createdMs: UInt64
     public var restarts: Int
+    /// Part 2: the workspace of the terminal. Empty: it belongs to none.
+    public var workspaceID: String
+    /// Part 2: a name that the host gave, for example "Setup". Empty: none.
+    public var name: String
 
-    public init(id: String, title: String, folder: String, state: TerminalRunState, epoch: UInt32, cols: Int, rows: Int, createdMs: UInt64, restarts: Int) {
+    public init(
+        id: String, title: String, folder: String, state: TerminalRunState, epoch: UInt32, cols: Int, rows: Int, createdMs: UInt64, restarts: Int,
+        workspaceID: String = "", name: String = ""
+    ) {
         self.id = id
         self.title = title
         self.folder = folder
@@ -38,6 +45,8 @@ public struct TerminalRecord: Equatable, Sendable, Identifiable {
         self.rows = rows
         self.createdMs = createdMs
         self.restarts = restarts
+        self.workspaceID = workspaceID
+        self.name = name
     }
 
     /// Reads the protobuf form. A state that this build does not know, and
@@ -53,6 +62,8 @@ public struct TerminalRecord: Equatable, Sendable, Identifiable {
         self.rows = Int(info.rows)
         self.createdMs = info.createdMs
         self.restarts = Int(info.restarts)
+        self.workspaceID = info.workspaceID
+        self.name = info.name
     }
 
     /// A state that this build does not know, and `UNSPECIFIED`, read as
