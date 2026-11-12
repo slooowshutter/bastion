@@ -216,6 +216,22 @@ An encoded `SessionEvent` is at most `SESSION_EVENT_MAX_BYTES`, which is below t
 
 `raw` holds `native_type` and the place of the record. The content stays in the journal. The app shows nothing for it. `pitwall chat raw <chat>` (card E37) prints the records of the `raw` events of a chat: that is how a new frame kind is found.
 
+### 5.10 Details that the acceptance tests pin
+
+The skeleton of the cards found these open points. The tests and the doc comments of the signature files hold them, and they are part of the contract:
+
+1. The state of the decoder holds no content, so an `item_updated` and the last `item_completed` of a tool call have an empty `input_json`: the name, the kind, the title and the parent are there. **A client keeps the `input_json` that it holds when the new item has none.**
+2. A sent `control_request` of any subtype gives no event.
+3. At an `approval` note the order is: `approval_resolved`, `item_updated` (for an allow), `session_state`. A note for a request that is not pending gives `approval_resolved` only.
+4. Every event has the `turn_id` of the open turn, also a prompt that is accepted while a turn runs, and every event of the record that opens or closes a turn.
+5. An auto turn for a frame with no `uuid` has the ID `auto-<ts_ms of the record>`.
+6. Usage: when one count of a model went back, all values of that model are those of the frame. The models are in the order of their names. A `result` with no `modelUsage` gives a `usage_updated` with no entry.
+7. `raw` native types: `control_request/<subtype>`, `pitwall/<kind>` for a note of an unknown kind, `unknown` for an object with no text `type`.
+8. A `turn` note while a turn is open: the new turn replaces the old one, with no `turn_completed`. The engine never writes that.
+9. The journal: a record with a right CRC and an unknown source byte is a wrong record. `read` ends with no error before a short or wrong record of the newest segment (the torn end), and `Corrupt` is for older segments.
+10. The words of the notes are in `engine/agent/src/notes.rs`: `allow_once`, `deny`, `expired`, `cancelled`; `user`, `agent`, `process_end`; `before_prompt`, `turn_end`, `before_restore`; a block is `{"type":"text","text":…}` or `{"type":"attachment","path":…,"media_type":…}`.
+11. The store: `usage_turn.duration_ms`, `tool_call.duration_ms`, `limit_sample.used_percent`, `resets_at_ms`, `chat_id`, `turn_id` and `subagent_of` can be NULL. `chat_turn` and `chat_prompt` go with their chat, `checkpoint` goes with its workspace. `insert_usage` ignores a row that is there. `tool_call.ts_ms` is the time of the end of the call. Two chats of one account with a limit frame in the same millisecond share one `limit_sample` row.
+
 ## 6. Sessions (cards E36 and E37)
 
 ### 6.1 States
@@ -455,7 +471,7 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | # | Decision | Why |
 |---|---|---|
 | 1 | Every stored event comes from the journal: the engine writes its own notes (section 4) into it. The partial frames are not journaled, and their events are transient with `seq` 0 | ARCHITECTURE.md 4.5 keeps partial frames out. With notes in the journal, one code path makes the live chat and the reread chat, and a decoder fix can derive everything again |
-| 2 | The epoch of a `session:` stream is `DECODER_VERSION`. A decoder fix that changes events makes every client read the chat again | Sequence numbers are positions in the derived list. They are only stable for one decoder |
+| 2 | The epoch of a `session:` stream is made of `DECODER_VERSION` and the count of cuts of the journal of that chat (11.2). A decoder fix that changes events makes every client read the chat again | Sequence numbers are positions in the derived list. They are only stable for one decoder |
 | 3 | The state of the decoder is saved at each turn start (`chat_turn`). A chat is read from a turn on, never from the middle of one | A long chat opens fast with no second copy of its content |
 | 4 | `DELIVERED` means that the engine wrote the note `turn`. The flag `--replay-user-messages` of ARCHITECTURE.md 7.2 is **not** on the command line | The engine knows what it wrote: it needs no echo. An echo of a prompt with a picture would put the picture into the journal a second time, as a frame of the agent. A `user` frame with `isReplay` (the fixture `model-change` has one, for the answer of a model change) gives no event |
 | 5 | A prompt that comes while a turn runs waits in the queue of the engine until the turn ends. Nothing is sent into a running turn | The agent can take a message in a running turn ("steer"), and no fixture shows what it then does. The queue is the Must of the owner's data |
