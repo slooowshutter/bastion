@@ -14,10 +14,11 @@
 # not touch the 20 chats. Both programs run as LaunchAgents of the desktop
 # session: the login of `claude` is in the Keychain, which SSH cannot open.
 #
-# Chats 1 to 10 send a prompt every 30 minutes: their process lives the
-# whole day. Chats 11 to 20 send one every 90 minutes: their process is
+# Chats 1 to 10 send a prompt every 50 minutes: their process lives the
+# whole day. Chats 11 to 20 send one every 2 hours: their process is
 # stopped when idle (AGENT_IDLE_STOP is one hour) and starts again with
-# --resume. Pass: every turn completed, no notice of the level error, no
+# --resume. (The first run, at every 30 and 90 minutes, used 26 percent of
+# the 5-hour window of account b in its first hour.) Pass: every turn completed, no notice of the level error, no
 # process that crashed.
 set -euo pipefail
 
@@ -85,7 +86,8 @@ case "${1:-}" in
     for i in $(seq 0 19); do
         chats+=("$(tool chat new "$ws" --model haiku --account "$account")")
         next+=($((start + i * 30)))
-        if [ "$i" -lt 10 ]; then every+=(1800); else every+=(5400); fi
+        # Below AGENT_IDLE_STOP (one hour) the process lives; above it, it starts again with --resume.
+        if [ "$i" -lt 10 ]; then every+=(3000); else every+=(7200); fi
     done
     log "start: 20 chats in workspace $ws, account $account, $hours hours"
     sent=0; summary_at=0

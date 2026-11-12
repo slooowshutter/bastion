@@ -10,17 +10,15 @@
 //! `tool::connect`, calls `run` with its stdin and stdout, prints an `Err`
 //! on stderr and then ends with the exit status 1.
 
-// The stub does not use its arguments. Card E40 removes this line, and the
-// `dead_code` line of the constant below.
-#![allow(unused_variables)]
-
-use pitwall_core::not_built;
+use pitwall_core::limits::HUB_MESSAGE_MAX_BYTES;
 use pitwall_net::client::Client;
-use tokio::io::{AsyncBufRead, AsyncWrite};
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::command::Body;
+use pitwall_protocol::pb::command_result::Result as Outcome;
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The line that `run` writes for a line of its input that it does not
 /// send to the engine because it is above `HUB_MESSAGE_MAX_BYTES`.
-#[allow(dead_code)]
 const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"message too large"}}"#;
 
 /// Carries the JSON-RPC messages of an agent to the hub and the replies
@@ -62,5 +60,89 @@ where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    not_built("E40")
+    let mut input = input;
+    let mut output = output;
+    let mut raw: Vec<u8> = Vec::new();
+    loop {
+        raw.clear();
+        let read = input.read_until(b'\n', &mut raw).await.map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Ok(());
+        }
+        let Some(message) = line_of(&raw) else {
+            continue;
+        };
+        if message.len() > HUB_MESSAGE_MAX_BYTES {
+            write_line(&mut output, TOO_LARGE).await?;
+            continue;
+        }
+        let call = Body::HubCall(pb::HubCall {
+            chat_id: chat_id.to_string(),
+            message: String::from_utf8_lossy(message).into_owned(),
+        });
+        match client.command(call).await.map_err(crate::tool::text_of)?.result {
+            Some(Outcome::HubReply(reply)) if !reply.reply.is_empty() => {
+                write_line(&mut output, &reply.reply).await?;
+            }
+            Some(Outcome::HubReply(_)) => {}
+            Some(Outcome::Error(error)) => return Err(error.message),
+            Some(other) => return Err(format!("the engine answered {other:?}")),
+            None => return Err("the engine sent a result with nothing in it".to_string()),
+        }
+    }
+}
+
+/// The message of one raw line, with its line end removed. `None` when the
+/// line is empty or holds only spaces and tabs.
+fn line_of(raw: &[u8]) -> Option<&[u8]> {
+    let line = match raw.last() {
+        Some(b'\n') => &raw[..raw.len() - 1],
+        _ => raw,
+    };
+    let line = match line.last() {
+        Some(b'\r') => &line[..line.len() - 1],
+        _ => line,
+    };
+    if line.iter().all(|byte| *byte == b' ' || *byte == b'\t') {
+        None
+    } else {
+        Some(line)
+    }
+}
+
+/// Writes one line and flushes it: the agent waits for its answer.
+async fn write_line<W: AsyncWrite + Unpin>(output: &mut W, line: &str) -> Result<(), String> {
+    output.write_all(line.as_bytes()).await.map_err(|error| error.to_string())?;
+    output.write_all(b"\n").await.map_err(|error| error.to_string())?;
+    output.flush().await.map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e40_a_line_ends_at_its_line_end() {
+        assert_eq!(line_of(b"hello\n"), Some(&b"hello"[..]));
+        assert_eq!(line_of(b"hello\r\n"), Some(&b"hello"[..]));
+        assert_eq!(line_of(b"hello"), Some(&b"hello"[..]));
+        assert_eq!(line_of(b"{}\n"), Some(&b"{}"[..]));
+    }
+
+    #[test]
+    fn e40_an_empty_or_blank_line_is_skipped() {
+        assert_eq!(line_of(b"\n"), None);
+        assert_eq!(line_of(b""), None);
+        assert_eq!(line_of(b"   \n"), None);
+        assert_eq!(line_of(b"\t \t\r\n"), None);
+    }
+
+    #[test]
+    fn e40_the_too_large_line_is_a_json_rpc_error() {
+        let value: serde_json::Value = serde_json::from_str(TOO_LARGE).expect("valid JSON");
+        assert_eq!(value["jsonrpc"], "2.0");
+        assert_eq!(value["id"], serde_json::Value::Null);
+        assert_eq!(value["error"]["code"], -32600);
+        assert_eq!(value["error"]["message"], "message too large");
+    }
 }

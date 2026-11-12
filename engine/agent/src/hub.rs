@@ -14,13 +14,9 @@
 //! `serde_json::to_string`: one line, with no line end. A text is never
 //! put into JSON by joining strings.
 
-// The stubs do not use their arguments. Card E40 removes this line, and the
-// `dead_code` line of each constant below.
-#![allow(unused_variables)]
-
 use std::path::Path;
 
-use pitwall_core::not_built;
+use serde_json::{Value, json};
 
 /// What the hub knows of the chat that calls it. The engine fills it for each call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,21 +44,17 @@ pub struct HubContext {
 pub const SERVER_NAME: &str = "pitwall";
 
 /// The one tool of part 3 (section 16.4).
-#[allow(dead_code)]
 const WORKSPACE_INFO: &str = "workspace_info";
 
 /// The description of `workspace_info` in `tools/list`.
-#[allow(dead_code)]
 const WORKSPACE_INFO_DESCRIPTION: &str =
     "Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.";
 
 /// The MCP versions that the hub speaks. `initialize` answers with the one
 /// of the request when it is one of these.
-#[allow(dead_code)]
 const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The version that `initialize` answers with for any other request.
-#[allow(dead_code)]
 const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
 
 /// The hub tools that only read, for `--allowedTools`:
@@ -160,5 +152,178 @@ pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
 /// `handle` does not check the size of `message`: the engine refuses a
 /// message above `HUB_MESSAGE_MAX_BYTES` before it calls.
 pub fn handle(message: &str, ctx: &HubContext) -> Option<String> {
-    not_built("E40")
+    let Ok(request) = serde_json::from_str::<Value>(message) else {
+        return Some(error_reply(Value::Null, -32700, "parse error"));
+    };
+    let Some(object) = request.as_object() else {
+        return Some(error_reply(Value::Null, -32600, "invalid request"));
+    };
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return Some(error_reply(Value::Null, -32600, "invalid request"));
+    };
+    // No member `id`: a notification, for every method. `"id":null` is a request.
+    let id = object.get("id")?.clone();
+
+    let reply = match method {
+        "initialize" => {
+            let asked = object
+                .get("params")
+                .and_then(|params| params.get("protocolVersion"))
+                .and_then(Value::as_str);
+            let version = match asked {
+                Some(version) if PROTOCOL_VERSIONS.contains(&version) => version,
+                _ => PROTOCOL_VERSION_DEFAULT,
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": SERVER_NAME, "version": ctx.engine_build},
+                },
+            })
+        }
+        "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [{
+                    "name": WORKSPACE_INFO,
+                    "description": WORKSPACE_INFO_DESCRIPTION,
+                    "inputSchema": {"type": "object", "properties": {}},
+                }],
+            },
+        }),
+        "tools/call" => {
+            let asked = object.get("params").and_then(|params| params.get("name")).and_then(Value::as_str);
+            match asked {
+                Some(name) if name == WORKSPACE_INFO => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{"type": "text", "text": workspace_text(ctx)}],
+                        "isError": false,
+                    },
+                }),
+                other => error_json(id, -32602, &format!("unknown tool {}", other.unwrap_or(""))),
+            }
+        }
+        _ => error_json(id, -32601, "method not found"),
+    };
+    Some(reply.to_string())
+}
+
+/// One JSON-RPC error object.
+fn error_json(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// One JSON-RPC error, as the text of a reply.
+fn error_reply(id: Value, code: i64, message: &str) -> String {
+    error_json(id, code, message).to_string()
+}
+
+/// The text of the tool `workspace_info` (section 16.4).
+fn workspace_text(ctx: &HubContext) -> String {
+    let mut lines = vec![
+        format!("project: {}", ctx.project),
+        format!("host: {}", ctx.host),
+        format!("folder: {}", ctx.folder),
+    ];
+    if !ctx.branch.is_empty() {
+        lines.push(format!("branch: {}, made from {}", ctx.branch, ctx.start_ref));
+    }
+    if let Some(port) = ctx.port {
+        // In `u32`, so no sum overflows; a block of 0 or 1 ends at the port.
+        let last = u32::from(port) + u32::from(ctx.port_block.saturating_sub(1));
+        lines.push(format!("ports: {port} to {last}"));
+    }
+    if !ctx.shared.is_empty() {
+        lines.push(format!("shared folders: {}", ctx.shared.join(", ")));
+    }
+    lines.push("attachments: .context/attachments/".to_string());
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> HubContext {
+        HubContext {
+            engine_build: "0.1.0+test".into(),
+            project: "Pitwall".into(),
+            host: "Mac of the owner".into(),
+            folder: "/Users/owner/pitwall/workspaces/caracas".into(),
+            branch: "caracas".into(),
+            start_ref: "origin/main".into(),
+            port: Some(3_000),
+            port_block: 10,
+            shared: vec!["data".into(), "var/cache".into()],
+        }
+    }
+
+    fn reply_in(message: &str, ctx: &HubContext) -> Value {
+        let text = handle(message, ctx).expect("a reply");
+        serde_json::from_str(&text).expect("valid JSON")
+    }
+
+    #[test]
+    fn e40_initialize_with_an_unknown_version_answers_the_default() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2099-01-01"},
+        });
+        let value = reply_in(&request.to_string(), &context());
+        assert_eq!(value["result"]["protocolVersion"], PROTOCOL_VERSION_DEFAULT);
+        assert_eq!(value["result"]["serverInfo"]["version"], "0.1.0+test");
+    }
+
+    #[test]
+    fn e40_a_numeric_id_and_a_text_id_come_back_as_they_came() {
+        for id in [json!(41), json!("a-text-id")] {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+            let value = reply_in(&request.to_string(), &context());
+            assert_eq!(value["id"], id, "{id}");
+        }
+    }
+
+    #[test]
+    fn e40_tools_call_with_no_arguments_works() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "workspace_info"},
+        });
+        let value = reply_in(&request.to_string(), &context());
+        assert_eq!(value["result"]["isError"], false);
+        assert!(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .expect("a text")
+                .contains("project: Pitwall")
+        );
+    }
+
+    #[test]
+    fn e40_workspace_info_leaves_out_the_lines_a_plain_folder_does_not_have() {
+        let mut bare = context();
+        bare.branch.clear();
+        bare.port = None;
+        bare.shared.clear();
+        let text = workspace_text(&bare);
+        assert_eq!(
+            text,
+            "project: Pitwall\nhost: Mac of the owner\n\
+             folder: /Users/owner/pitwall/workspaces/caracas\nattachments: .context/attachments/"
+        );
+        assert!(!text.contains("branch:"));
+        assert!(!text.contains("ports:"));
+        assert!(!text.contains("shared folders:"));
+    }
 }

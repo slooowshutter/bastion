@@ -638,11 +638,22 @@ mod tests {
             .await
             .expect("stop")
             .expect("status");
-        let pid: u32 = std::fs::read_to_string(&pid_file)
-            .expect("the late process started")
-            .trim()
-            .parse()
-            .expect("a pid");
+        // Under a heavy load the stop can kill the late process before it
+        // wrote its pid: then nothing lived on, which is what this test
+        // checks. A pid file that comes later still names a process that
+        // must be gone (lead, 12 Nov: this failed at a load average of 300).
+        let mut written = None;
+        for _ in 0..40 {
+            if let Ok(text) = std::fs::read_to_string(&pid_file) {
+                if text.ends_with('\n') {
+                    written = Some(text);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let Some(text) = written else { return };
+        let pid: u32 = text.trim().parse().expect("a pid");
         let mut gone = false;
         for _ in 0..100 {
             if procinfo::start_time(pid).is_err() {
