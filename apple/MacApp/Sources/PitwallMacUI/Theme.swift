@@ -772,6 +772,13 @@ public enum Theme {
         public static let buttonGap: CGFloat = 8
         /// A row of a list in a sheet: this high, 13.
         public static let rowHeight: CGFloat = 32
+        /// A row with a second line under its first (a lost entry of the
+        /// archive sheet): this high. The first line is 12.5 monospaced or
+        /// 13, the second `metaSize`, 2 between them.
+        public static let tallRowHeight: CGFloat = 44
+        public static let rowLineGap: CGFloat = 2
+        /// The menu at the right of such a row: this wide, `fieldHeight` high.
+        public static let rowMenuWidth: CGFloat = 200
         /// A small second text of a row or under a field: 11.5 in `mute`.
         public static let metaSize: CGFloat = 11.5
         /// The line of a problem: 13 in `del`.

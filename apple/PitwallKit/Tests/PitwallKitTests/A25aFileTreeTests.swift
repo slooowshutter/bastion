@@ -3,12 +3,12 @@ import Testing
 
 @testable import PitwallKit
 
-// Acceptance tests of card A25, the pure part: the rows of the Files
+// Acceptance tests of card A25a, the pure part: the rows of the Files
 // drawer. The rules are in the doc comments of `Review/FileTree.swift`.
 
 /// The files of `design/reference/v15-drawer-files.png`, in the byte order
 /// of their paths, as `list_files` gives them.
-let a25ReferenceFiles: [FileItem] = [
+let a25aReferenceFiles: [FileItem] = [
     FileItem(path: ".context/notes.md", state: .ignored, bytes: 120),
     FileItem(path: ".github/workflows/ci.yml", bytes: 900),
     FileItem(path: "AGENTS.md", bytes: 4_000),
@@ -26,7 +26,7 @@ let a25ReferenceFiles: [FileItem] = [
 ]
 
 /// The folders that the reference picture shows open.
-let a25ReferenceExpanded: Set<String> = [
+let a25aReferenceExpanded: Set<String> = [
     "web", "web/app", "web/app/api", "web/app/api/v1", "web/app/api/v1/fights", "web/app/api/v1/fights/[id]",
     "web/app/api/v1/fights/[id]/standings", "web/lib", "web/lib/scoring", "web/lib/types",
 ]
@@ -40,8 +40,8 @@ private func shape(_ rows: [FileTreeRow]) -> [String] {
     }
 }
 
-@Test func a25_theTreeOfTheReference() {
-    let rows = FileTree.rows(a25ReferenceFiles, expanded: a25ReferenceExpanded)
+@Test func a25a_theTreeOfTheReference() {
+    let rows = FileTree.rows(a25aReferenceFiles, expanded: a25aReferenceExpanded)
     #expect(
         shape(rows) == [
             "0 >.context", "0 >.github", "0 >FitFight", "0 >docs", "0 >supabase", "0 vweb",
@@ -54,15 +54,15 @@ private func shape(_ rows: [FileTreeRow]) -> [String] {
     #expect(rows.allSatisfy { $0.dir.isEmpty })
 }
 
-@Test func a25_nothingExpandedShowsTheTopOnly() {
-    let rows = FileTree.rows(a25ReferenceFiles, expanded: [])
+@Test func a25a_nothingExpandedShowsTheTopOnly() {
+    let rows = FileTree.rows(a25aReferenceFiles, expanded: [])
     #expect(shape(rows) == ["0 >.context", "0 >.github", "0 >FitFight", "0 >docs", "0 >supabase", "0 >web", "0 -AGENTS.md"])
     // An open folder inside a closed one does not show.
-    #expect(FileTree.rows(a25ReferenceFiles, expanded: ["web/lib"]).count == 7)
+    #expect(FileTree.rows(a25aReferenceFiles, expanded: ["web/lib"]).count == 7)
     #expect(FileTree.rows([], expanded: ["web"]).isEmpty)
 }
 
-@Test func a25_theKindsAndTheStatesOfTheRows() {
+@Test func a25a_theKindsAndTheStatesOfTheRows() {
     let items = [
         FileItem(path: "a.txt", state: .added),
         FileItem(path: "b.txt", state: .deleted),
@@ -83,18 +83,18 @@ private func shape(_ rows: [FileTreeRow]) -> [String] {
     #expect(FileState.clean.mark.isEmpty && FileState.ignored.mark.isEmpty && FileState.modified.mark == "M")
 }
 
-@Test func a25_theOrderIsTheOrderOfTheBytes() {
+@Test func a25a_theOrderIsTheOrderOfTheBytes() {
     let items = ["b", "B", "a", "é", "_", "Z", "10", "9"].map { FileItem(path: $0) }
     #expect(FileTree.rows(items, expanded: []).map(\.name) == ["10", "9", "B", "Z", "_", "a", "b", "é"])
 }
 
-@Test func a25_ancestors() {
+@Test func a25a_ancestors() {
     #expect(FileTree.ancestors(of: "web/lib/a.ts") == ["web", "web/lib"])
     #expect(FileTree.ancestors(of: "AGENTS.md").isEmpty)
     #expect(FileTree.ancestors(of: "").isEmpty)
 }
 
-@Test func a25_theRankOfAFit() {
+@Test func a25a_theRankOfAFit() {
     let path = "web/lib/scoring/score-fight.ts"
     #expect(FileTree.rank(query: "score", path: path) == 0)
     #expect(FileTree.rank(query: "SCORE-F", path: path) == 0)
@@ -110,31 +110,31 @@ private func shape(_ rows: [FileTreeRow]) -> [String] {
     #expect(FileTree.rank(query: "Agents", path: "AGENTS.md") == 0)
 }
 
-@Test func a25_theListOfTheFilter() {
-    let rows = FileTree.filtered(a25ReferenceFiles, query: "score")
+@Test func a25a_theListOfTheFilter() {
+    let rows = FileTree.filtered(a25aReferenceFiles, query: "score")
     #expect(rows.map(\.id) == ["web/lib/scoring/score-fight.ts", "web/lib/scoring/score-fight.test.ts"])
     #expect(rows.first == FileTreeRow(id: "web/lib/scoring/score-fight.ts", kind: .file, name: "score-fight.ts", depth: 0, isOpen: false, state: .modified, dir: "web/lib/scoring"))
     // Rank first (the name holds "ts" as one piece: 1; the name holds "t"
     // then "s": 3; only the path does: 4), then the shorter path, then the bytes.
     #expect(
-        FileTree.filtered(a25ReferenceFiles, query: "ts").map(\.id) == [
+        FileTree.filtered(a25aReferenceFiles, query: "ts").map(\.id) == [
             "AGENTS.md", "web/lib/http.ts", "web/lib/types/database.ts", "web/lib/supabase/client.ts", "web/lib/scoring/civil-day.ts",
             "web/lib/scoring/score-fight.ts", "web/lib/scoring/score-fight.test.ts", "web/app/api/v1/fights/[id]/standings/route.ts",
             ".context/notes.md", "FitFight/App.swift", ".github/workflows/ci.yml",
         ])
-    #expect(FileTree.filtered(a25ReferenceFiles, query: "agents").first?.dir == "")
-    #expect(FileTree.filtered(a25ReferenceFiles, query: " ").isEmpty)
-    #expect(FileTree.filtered(a25ReferenceFiles, query: "web").allSatisfy { $0.kind != .folder })
+    #expect(FileTree.filtered(a25aReferenceFiles, query: "agents").first?.dir == "")
+    #expect(FileTree.filtered(a25aReferenceFiles, query: " ").isEmpty)
+    #expect(FileTree.filtered(a25aReferenceFiles, query: "web").allSatisfy { $0.kind != .folder })
 }
 
-@Test func a25_theFilterShowsAtMostItsLimit() {
+@Test func a25a_theFilterShowsAtMostItsLimit() {
     let many = (0..<500).map { FileItem(path: String(format: "src/file%03d.txt", $0)) }
     let rows = FileTree.filtered(many, query: "file")
     #expect(rows.count == FileTree.filterRows && FileTree.filterRows == 200)
     #expect(rows.first?.id == "src/file000.txt" && rows.last?.id == "src/file199.txt")
 }
 
-@Test func a25_aLargeTreeIsFast() {
+@Test func a25a_aLargeTreeIsFast() {
     // 200 folders of 1,000 files: FILE_LIST_MAX files.
     var items: [FileItem] = []
     items.reserveCapacity(200_000)

@@ -1,4 +1,4 @@
-// Card A25. The files of a workspace as the rows of the Files drawer: the
+// Card A25a. The files of a workspace as the rows of the Files drawer: the
 // tree with its open folders, and the flat list of the filter. Pure: the
 // drawer (`FilesDrawerView`) draws these rows and keeps no rule of its own.
 // CONTRACTS-6.md 3.2.
@@ -101,14 +101,14 @@ public enum FileTree {
     /// The work is linear in the count of items plus the sort of each
     /// folder: a tree of `FILE_LIST_MAX` files must not hang the window.
     public static func rows(_ items: [FileItem], expanded: Set<String>) -> [FileTreeRow] {
-        notBuilt("A25")
+        notBuilt("A25a")
     }
 
     /// The paths of the folders above `path`, the top one first:
     /// "web/lib/a.ts" gives ["web", "web/lib"]. The drawer's owner adds
     /// them to `expanded` to show a file in the tree.
     public static func ancestors(of path: String) -> [String] {
-        notBuilt("A25")
+        notBuilt("A25a")
     }
 
     /// How well a path fits a query of the filter: a lower number is a
@@ -127,7 +127,7 @@ public enum FileTree {
     ///
     /// A query that is empty after its spaces are removed fits nothing: `nil`.
     public static func rank(query: String, path: String) -> Int? {
-        notBuilt("A25")
+        notBuilt("A25a")
     }
 
     /// The rows of the filter: the items whose path fits `query` (folders
@@ -136,6 +136,6 @@ public enum FileTree {
     /// bytes of the path. At most `filterRows` rows. An empty query (after
     /// its spaces are removed) gives no row: the drawer then shows the tree.
     public static func filtered(_ items: [FileItem], query: String) -> [FileTreeRow] {
-        notBuilt("A25")
+        notBuilt("A25a")
     }
 }

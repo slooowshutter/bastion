@@ -117,6 +117,49 @@ The picture `v15-chat.png` shows three things that the app does not have: the bu
 | Chat tabs | In the center of the header, 4 apart. A pill: 32 high, radius 16, 14 at each side, the title 13 (at most 160 wide), 8, a state dot of 6. Selected: `raised` behind, `text`. Not selected: `mute`. Then "+": round, 28, an icon of 16 in `mute` | 961 to 978 |
 | State dot | Needs you `orange`, working `amber` (it pulses), error `del`, unread `blue`. Idle: no dot in a tab | 97 to 103 |
 
+## Part 6: review (cards A25a to A36b)
+
+The values are in code in `Theme.Code`, `Theme.Review`, `Theme.Sheet` and `Theme.Usage` (`Theme.swift`), under the same names. The line is the one of `v15-focus-peek.tsx`. "Ours" marks a part that design 15 does not draw. The reference pictures: `v15-drawer-files.png`, `v15-drawer-changes.png`, `v15-drawer-checks.png`, `v15-rail-open.png`. Design 15 has no picture of the peek: its source is lines 538 to 606.
+
+Where the contract and the design differ, the contract wins:
+
+- The diff has two columns of line numbers, the old side and the new side (CONTRACTS-6.md 4.3). The design draws one.
+- Added and removed lines are on `add` and `del` at 12 percent (4.3). The design uses 10 percent.
+- A check shows the word of its state ("passed", "running"). The design shows a duration ("41s") that the host does not give.
+- Code has four colors (comment, keyword, string, number: decision 3). The design also colors types, functions, properties and punctuation.
+- The peek has no "⌘ click a name to follow it", and its foot has no "Spaces: 4" and no "UTF-8".
+- The Files drawer has a filter field above the tree (the fuzzy file finder of ARCHITECTURE.md section 9). The design has none. The tree shows the letter of every git state, not only "M".
+
+| Part | Value | Line |
+|---|---|---|
+| Code colors | Plain `#d0d0d4`, comment `#5c5c63`, keyword `#9db4ff`, string `#9ed6b1`, number `#f0c078`. Line number `#3f3f45`, of the cursor line `#f4f4f5`. Behind the cursor line white at 4.5 percent. A flash: `blue` at 28 percent | 77 to 95 |
+| Code | 13 monospaced on `bg`, line height 22. Gutter 60 wide, the number right aligned with 20 to the code. 10 above the first line, 120 under the last, 40 at the right | 592, `parts.tsx` 114, 133, 138 |
+| Find and go to line | A bar of 320 by 36 at the top right of the code, 8 from the edges: `raised`, radius 8, border `lineStrong`, text 13, count 11.5 `mute`. A match: `amber` at 30 percent behind | Ours |
+| Editor notice | A line of 32 above the code: `raised`, text 12.5, 16 from the left: read-only `soft`, changed on disk `amber`, an error `del` | Ours |
+| Drawer body | 10 at each side of the rows, 16 under the tree. A row has radius 8, `hover` when selected, `hoverWash` under the pointer | 830, 621 |
+| Files filter | 30 high, `raised`, radius 8, an icon of 14 in `mute`, text 13, 8 under it | Ours |
+| Tree row | 29.5 high (13 with 5 above and under). Left: 8 + 14 for each level. A chevron of 14 in `faint`, 8, an icon of 16 (folder `mute`, file `soft`), 8, the name 13. The letter of the state 10.5 monospaced at the right, 10 from the edge | 621 to 637 |
+| Tree colors | Clean `soft`. Modified and renamed `amber`. Added and untracked `add`. Deleted and conflict `del`. Ignored roots `mute`. The open file `text` | 622, CONTRACTS-6.md 3.2 |
+| Peek | 80 percent by 76 percent of the middle pane, centered, `surface`, radius 16, border `lineStrong`, over black at 62 percent | 545, 547 |
+| Peek head | 44 high, a line under it. 12 from the left, 8 between parts: back (icon 16 in `soft`, 30 percent when off), the file icon 16, the path 12.5 monospaced (folder `mute`, name `text`). Right, 8 from the edge: "Open full" (12.5 `soft`, icon 14, 28 high, 10 at each side), 4, the close button with the key cap "esc" | 551 to 568 |
+| Peek tabs | 36 high, a line under it, 8 from the left, 2 apart. A tab: 26 high, radius 6, 12 monospaced, 10 at the left, an "x" of 12, 4 at the right. Selected: `hover`, `text`. Else `mute` | 571 to 584 |
+| Peek foot | 28 high, a line above it, 16 at each side, 16 between parts, 11 `mute`: the language, a status. Right: a dot of 6 in the color of the machine and its name | 594 to 600 |
+| Change row | 35.5 high (13 with 8 above and under), 10 at each side, 8 between parts: an icon of 14 in `soft`, the name 13 `text`, the folder 11.5 `mute`, the counts at the right. 10 under the list, then a line | 659 to 672 |
+| Counts | "+12 -3": 11 monospaced, "+" part `add`, "-" part `del`. Above 999: "4.1k", "22k" | 133, `parts.tsx` 17 |
+| Diff | 11.5 monospaced on `bg`, line height 20, 8 above and under. A hunk head: `mute`, 16 from the left, a row of 28. Two number columns of 40 (old, new), right aligned with 8, `faint`. A sign column of 16. Added: `add` at 12 percent behind, text `#c3ecd2`. Removed: `del` at 12 percent, text `#f6c0ba`. Context: `soft` | 677 to 702, CONTRACTS-6.md 4.3 |
+| Check row | 41 high (14 with 10 above and under), 10 at each side, 12 between parts: an icon of 16 (passed `add`, running `amber` and pulsing, failed `del`, skipped `faint`), the name 14 `text` (`mute` when skipped), the word 11.5 monospaced `mute` at the right | 716 to 729 |
+| Header parts | 12 between two parts at the right of the header, text 12. A chip or small button: 22 high, radius 6, 8 at each side, `raised`, text 11.5 (monospaced for "#412" and "localhost:3000", medium for "Push", "Open PR", "Rebase") | 981, ours |
+| PR chip | "#<number>": open `add`, draft `soft`, merged `blue`, closed `mute` | CONTRACTS-6.md 5.5 |
+| Behind | "Behind origin/main by 3" in `amber`, 8, the button "Rebase" | Ours |
+| Port link | "localhost:3000" in a chip: `soft`; with an open forward `text` and a dot of 6 in `add`; opening `mute`; failed `del`. At most 3, then "+n" | Ours |
+| Archived group | 12 above. A head of 16.5: "Archived" 11 medium `mute`, the count `faint` at the right, 8 at each side, 4 under. A row of 33.5: a dot of 7 in `faint`, 10, the name 13 `soft`; at the right, 11: the date `mute`, "Restore" `text`, "Delete" `del` | 218 to 250 |
+| Rail count | A round badge of 14 on `blue`, 9 semibold in `bg`, 4 at each side for two digits | 1018 |
+| Sheets | `surface`, 24 inside. Title 15 semibold, 16 under it. Text 13 `body`, line height 19. A field: 28 high, `raised`, radius 8, 10 at each side. A button: 28 high, radius 8, 13 medium, 14 at each side, 8 apart: `raised`; the main one `text` with its title in `bg`; one that destroys `del` with its title in `bg` | Ours, as the sheets of part 2 |
+| Limit line | Above the composer: `surface`, radius 10, a border in `orange` at 50 percent, the text 13.5 `body`, then the buttons of a sheet | Ours |
+| Usage sheet | 960 by 640. Tabs: pills of 28, 12 at each side, 13, 4 apart; selected `raised` and `text`. Buckets: input `blue`, cache read `faint`, cache write `mute`, output `add`, reasoning `amber`. Other series in turn: `blue`, `add`, `amber`, `orange`, `del`, `soft`. Grid cells: `blue` from 0 to 100 percent on `raised`, radius 3, 2 apart. Table rows 28, 12 | Ours |
+
+Every picture of a part 6 test is in `apple/MacApp/.build/shots/`, named `<card>-<name>.png` (the card files list them).
+
 ## Fonts
 
 Design 15 uses Inter and JetBrains Mono. The app uses the system font and the system monospaced font, and bundles no font file (CONTRACTS.md section 13, item 13).
