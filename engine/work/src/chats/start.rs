@@ -220,6 +220,23 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
 /// the newest segment (a torn end, which the next start of the engine
 /// cuts). For `pitwall doctor`, beside an engine that runs.
 pub fn check_journal(dir: &Path) -> Result<(u64, u64), EngineError> {
+    check_journal_with(dir, || ())
+}
+
+/// `check_journal`, with a moment between its two looks at the folder: a
+/// test lets the engine write there.
+fn check_journal_with(dir: &Path, between: impl FnOnce()) -> Result<(u64, u64), EngineError> {
+    // The length first: a record that the engine writes after this look is
+    // read below, and must not count as bytes that are no record.
+    let newest = std::fs::read_dir(dir)
+        .map_err(|error| EngineError::internal("the folder of a journal", error))?
+        .flatten()
+        .filter_map(|entry| {
+            let number: u32 = entry.file_name().to_str()?.strip_suffix(".seg")?.parse().ok()?;
+            Some((number, entry.metadata().ok()?.len()))
+        })
+        .max();
+    between();
     let (mut records, mut end) = (0, None);
     for record in journal::read(dir, RecordRef { segment: 1, offset: 0 }).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
@@ -229,16 +246,11 @@ pub fn check_journal(dir: &Path) -> Result<(u64, u64), EngineError> {
             record.at.offset + (JOURNAL_RECORD_HEAD + record.payload.len()) as u64,
         ));
     }
-    let newest = std::fs::read_dir(dir)
-        .map_err(|error| EngineError::internal("the folder of a journal", error))?
-        .flatten()
-        .filter_map(|entry| {
-            let number: u32 = entry.file_name().to_str()?.strip_suffix(".seg")?.parse().ok()?;
-            Some((number, entry.metadata().ok()?.len()))
-        })
-        .max();
     let torn = match (newest, end) {
         (Some((segment, len)), Some((last, good))) if segment == last => len.saturating_sub(good),
+        // The engine started the next segment since the look: this one
+        // was read to its end.
+        (Some((segment, _)), Some((last, _))) if segment < last => 0,
         (Some((_, len)), _) => len,
         (None, _) => 0,
     };
@@ -263,5 +275,48 @@ impl Engine {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e37_the_check_of_a_journal_does_not_fail_for_a_record_that_comes_while_it_reads() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let dir = temp.path().join("chat");
+        let mut journal = Journal::open_with(&dir, 64).expect("open");
+        journal.append(Source::Agent, 1, b"one").expect("append");
+        // A chat runs: the engine writes a record while doctor looks.
+        let checked = check_journal_with(&dir, || {
+            journal.append(Source::Agent, 2, b"two").expect("append");
+        });
+        let (records, torn) = checked.expect("the check");
+        assert_eq!(torn, 0, "a whole record is no torn end");
+        assert!((1..=2).contains(&records));
+        // Also when that record starts the next segment.
+        for ts in 3..6 {
+            journal.append(Source::Agent, ts, &[b'x'; 40]).expect("append");
+        }
+        assert_eq!(journal.end().offset, 0, "the segment is full");
+        let checked = check_journal_with(&dir, || {
+            journal.append(Source::Agent, 9, b"next").expect("append");
+        });
+        assert_eq!(checked.expect("the check").1, 0);
+        // Bytes that are no record are still found.
+        drop(journal);
+        let newest = std::fs::read_dir(&dir)
+            .expect("the folder")
+            .flatten()
+            .map(|entry| entry.path())
+            .max()
+            .expect("a segment");
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(newest)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &[7; 11]))
+            .expect("append");
+        assert_eq!(check_journal(&dir).expect("the check").1, 11);
     }
 }
