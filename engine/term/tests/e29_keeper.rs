@@ -254,3 +254,48 @@ async fn e29_a_stop_closes_everything_and_a_client_sees_it() {
     assert!(KeeperClient::connect(&f.socket).await.is_err());
     assert!(started.elapsed() < KEEPER_WAIT + Duration::from_secs(2));
 }
+
+/// A Keeper that answers each `list` with one ID, the number of the request,
+/// and that is slow one time: its answer to the second request comes after
+/// `KEEPER_WAIT`.
+fn slow_once_keeper() -> (tempfile::TempDir, PathBuf, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let dir = tempfile::Builder::new().prefix("pwk").tempdir_in("/tmp").expect("temp dir");
+    let socket = dir.path().join("keeper.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).expect("bind");
+    let served = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.expect("accept");
+        for number in 1.. {
+            let mut request = [0u8; 6];
+            if stream.read_exact(&mut request).await.is_err() {
+                return;
+            }
+            if number == 2 {
+                tokio::time::sleep(KEEPER_WAIT + Duration::from_millis(300)).await;
+            }
+            let id = format!("answer-{number}");
+            let mut answer = b"PWK\x01\x00\x00\x01".to_vec();
+            answer.push(id.len() as u8);
+            answer.extend_from_slice(id.as_bytes());
+            if stream.write_all(&answer).await.is_err() {
+                return;
+            }
+        }
+    });
+    (dir, socket, served)
+}
+
+/// Found by the checker of part 2: after a timeout the late answer stayed
+/// in the socket, and the next request read it as its own.
+#[tokio::test]
+async fn e29_after_a_timeout_the_late_answer_is_never_read_as_the_next_one() {
+    let (_dir, socket, served) = slow_once_keeper();
+    let client = KeeperClient::connect(&socket).await.expect("connect");
+    assert!(matches!(client.list().await, Err(KeeperError::Timeout)));
+    // The late answer is in the socket now.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let next = client.list().await;
+    assert!(next.is_err(), "the answer of the request before was read: {next:?}");
+    assert!(!client.is_alive().await, "a connection that lost its place is dead");
+    served.abort();
+}

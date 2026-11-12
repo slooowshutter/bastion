@@ -19,6 +19,7 @@ use std::io::{self, IoSlice, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pitwall_core::limits::{KEEPER_ID_MAX, KEEPER_MAX, KEEPER_WAIT};
@@ -280,6 +281,10 @@ async fn connection(stream: UnixStream, held: Held) -> io::Result<()> {
 /// The connection of an engine to its Keeper. One request at a time.
 pub struct KeeperClient {
     stream: tokio::sync::Mutex<UnixStream>,
+    /// Set when an exchange broke in the middle. The answer of that request
+    /// can still arrive, and the next request would read it as its own: so
+    /// this connection is never used again.
+    dead: AtomicBool,
 }
 
 impl KeeperClient {
@@ -290,6 +295,7 @@ impl KeeperClient {
             .map_err(|_| KeeperError::Timeout)??;
         let client = KeeperClient {
             stream: tokio::sync::Mutex::new(stream),
+            dead: AtomicBool::new(false),
         };
         // A socket file with no Keeper behind it connects on some systems
         // and then says nothing: ask once.
@@ -323,7 +329,8 @@ impl KeeperClient {
         self.ask(OP_LIST, "", None).await.map(|(ids, _)| ids)
     }
 
-    /// True while the Keeper has not closed this connection.
+    /// True while the Keeper has not closed this connection, and no
+    /// exchange on it broke.
     pub async fn is_alive(&self) -> bool {
         self.list().await.is_ok()
     }
@@ -333,6 +340,12 @@ impl KeeperClient {
             return Err(KeeperError::Refused(Status::Bad));
         }
         let stream = self.stream.lock().await;
+        if self.dead.load(Ordering::Relaxed) {
+            return Err(KeeperError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "an exchange before this one broke on this connection",
+            )));
+        }
         let exchange = async {
             let mut request = Vec::with_capacity(6 + id.len());
             request.extend_from_slice(MAGIC);
@@ -366,8 +379,13 @@ impl KeeperClient {
             }
             Ok((ids, fds.into_iter().next()))
         };
-        tokio::time::timeout(KEEPER_WAIT, exchange)
+        let result = tokio::time::timeout(KEEPER_WAIT, exchange)
             .await
-            .map_err(|_| KeeperError::Timeout)?
+            .unwrap_or(Err(KeeperError::Timeout));
+        // `Refused` is a whole answer: the connection is still in step.
+        if matches!(result, Err(KeeperError::Timeout | KeeperError::Io(_) | KeeperError::Protocol(_))) {
+            self.dead.store(true, Ordering::Relaxed);
+        }
+        result
     }
 }
