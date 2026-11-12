@@ -706,6 +706,7 @@ impl Engine {
                 "approve_setup needs the settings with the setup command that is approved",
             ));
         }
+        let with_settings = update.settings.is_some();
         if let Some(settings) = update.settings {
             project_file::check_settings(&settings)?;
             project_file::check_branch_name(&settings.base_branch)?;
@@ -715,11 +716,16 @@ impl Engine {
             row.settings = settings;
         }
         self.store(|s| s.update_project(&row))?;
-        if update.approve_setup {
-            // The owner said so, for exactly this text. Saving another
-            // setting never approves a command (section 6.1, step 7).
-            let command = row.settings.setup_command.trim().to_string();
-            self.store(|s| s.approve_setup(&row.project_id, &command))?;
+        if with_settings {
+            // `approve_setup` is the tick of the owner: on approves exactly
+            // this text, off takes a stored approval back (section 6.1,
+            // step 7). An empty text approves nothing.
+            let command = if update.approve_setup {
+                row.settings.setup_command.trim()
+            } else {
+                ""
+            };
+            self.store(|s| s.approve_setup(&row.project_id, command))?;
         }
         Ok(self.publish_project(&row).await)
     }

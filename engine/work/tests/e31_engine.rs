@@ -1237,3 +1237,41 @@ async fn e31_what_is_published_during_a_refresh_is_not_lost() {
     assert_eq!(snapshot.projects[0].name, "alpha two");
     w.registry.shutdown().await;
 }
+
+/// The owner takes his approval back: he saves the settings with the tick
+/// off. The next workspace types the command and does not enter it.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_an_approval_is_taken_back_by_a_save_with_the_tick_off() {
+    let w = World::new().await;
+    let project = w.project("alpha", r#"{"setupCommand": "echo ran > setup.out"}"#).await;
+    w.approve(&project).await;
+    let first = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    assert_eq!(wait_for_file(&w.folder(&first.workspace_id).join("setup.out")).await, "ran\n");
+
+    let untick = Body::UpdateProject(pb::UpdateProject {
+        project_id: project.project_id.clone(),
+        name: project.name.clone(),
+        organization_id: project.organization_id.clone(),
+        settings: project.settings.clone(),
+        branch_prefix: project.branch_prefix.clone(),
+        approve_setup: false,
+    });
+    let Ok(Outcome::Project(saved)) = w.run(untick).await else {
+        panic!("save")
+    };
+    assert!(!saved.setup_approved, "the tick is off, so the approval is gone");
+    let second = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    assert_eq!(second.state, WorkspaceState::Ready as i32, "{second:?}");
+    let session = w.registry.session(&second.setup_terminal_id).expect("the Setup terminal");
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while !String::from_utf8_lossy(&session.snapshot().await.expect("snapshot").bytes).contains("echo ran > setup.out") {
+        assert!(std::time::Instant::now() < deadline, "the command never showed in the Setup terminal");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        !w.folder(&second.workspace_id).join("setup.out").exists(),
+        "the command ran after the approval was taken back"
+    );
+    w.registry.shutdown().await;
+}
