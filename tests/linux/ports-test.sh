@@ -7,7 +7,8 @@
 #   scripts/build-linux.sh
 #   out=engine/target/aarch64-unknown-linux-musl/release
 #   docker run --rm -v "$PWD/$out:/bin-ro:ro" -v "$PWD/tests/linux:/t:ro" alpine \
-#     sh -c 'mkdir /pw && cp /bin-ro/pitwalld /bin-ro/pitwall /t/ports-test.sh /pw && cd /pw && sh ./ports-test.sh'
+#     sh -c 'apk add -q --no-cache git github-cli && mkdir /pw && cp /bin-ro/pitwalld /bin-ro/pitwall /t/ports-test.sh /pw && cd /pw && sh ./ports-test.sh'
+# (a project needs `git` and `gh` in the PATH of the engine, also a plain folder).
 set -eu
 root=/tmp/pw-linux-ports
 log="$root/state/pitwalld.log"
