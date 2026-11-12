@@ -24,7 +24,26 @@ public enum HostChipMenu {
     ///
     /// For the Local engine, and for a host with no address: `nil`.
     public static func make(endpoint: HostRecord.Endpoint, open: @escaping @MainActor (URL) -> Void) -> NSMenu? {
-        notBuilt("A34")
+        guard let url = ScreenSharing.url(for: endpoint) else { return nil }
+        // A menu item is nothing without an application to send the action
+        // (the test has no window). This is cheap and a no-op in the app.
+        _ = NSApplication.shared
+        // An item holds its target weakly; the item keeps this object alive
+        // through its `representedObject`, so the menu needs nothing else.
+        let target = ScreenSharingAction(url: url, open: open)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let item = NSMenuItem(
+            title: ScreenSharing.title,
+            action: #selector(ScreenSharingAction.pick(_:)),
+            keyEquivalent: "")
+        item.identifier = NSUserInterfaceItemIdentifier(HostChipMenuID.screenSharing)
+        item.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: nil)
+        item.target = target
+        item.representedObject = target
+        item.isEnabled = true
+        menu.addItem(item)
+        return menu
     }
 
     /// Opens Screen Sharing: `NSWorkspace.shared.open(url)`, only for a
@@ -32,6 +51,25 @@ public enum HostChipMenu {
     /// (nothing opens) and when macOS refused. The app passes this as `open`.
     @discardableResult
     public static func openScreenSharing(_ url: URL) -> Bool {
-        notBuilt("A34")
+        guard url.scheme == "vnc" else { return false }
+        return NSWorkspace.shared.open(url)
+    }
+}
+
+/// The receiver of the "Screen Sharing" click. It holds the URL and the
+/// closure, and the item that points at it keeps it alive: an item's target
+/// is weak, but its `representedObject` is not.
+@MainActor
+private final class ScreenSharingAction: NSObject {
+    private let url: URL
+    private let open: @MainActor (URL) -> Void
+
+    init(url: URL, open: @escaping @MainActor (URL) -> Void) {
+        self.url = url
+        self.open = open
+    }
+
+    @objc func pick(_ sender: NSMenuItem) {
+        open(url)
     }
 }

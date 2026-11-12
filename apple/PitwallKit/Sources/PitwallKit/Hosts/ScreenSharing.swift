@@ -16,6 +16,12 @@ public enum ScreenSharing {
     ///   its brackets. A URL with no host: `nil`.
     /// - `.local`: `nil`. This Mac is the screen.
     public static func url(for endpoint: HostRecord.Endpoint) -> URL? {
-        notBuilt("A34")
+        guard case let .webSocket(url) = endpoint else { return nil }
+        // URLComponents keeps the brackets of an IPv6 host and the letters
+        // as they are written; `URL.host` drops the brackets.
+        guard let host = URLComponents(url: url, resolvingAgainstBaseURL: false)?.host,
+            !host.isEmpty
+        else { return nil }
+        return URL(string: "vnc://\(host)")
     }
 }
