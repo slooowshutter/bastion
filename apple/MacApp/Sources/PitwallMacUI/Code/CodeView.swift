@@ -619,6 +619,8 @@ public final class CodeView: NSView {
         if scrollView.contentInsets.top != top {
             scrollView.contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
         }
+        // While find is open the selection is the current match.
+        textView.selectedTextAttributes = [.backgroundColor: findBar.isHidden ? Theme.Code.selection : Theme.Code.findCurrent]
         gutter.needsDisplay = true
     }
 
@@ -747,9 +749,12 @@ public final class CodeView: NSView {
         return first...max(first, last)
     }
 
-    fileprivate func gutterLineTop(_ number: Int) -> CGFloat {
+    /// The top of the line `number` in the gutter. The scroll offset already
+    /// holds the find bar's inset (it is minus the inset at the top), so the
+    /// inset is not added again.
+    func gutterLineTop(_ number: Int) -> CGFloat {
         let offset = scrollView.contentView.bounds.origin.y
-        return findBarInset + Theme.Code.paddingTop + CGFloat(number - 1) * Theme.Code.lineHeight - offset
+        return Theme.Code.paddingTop + CGFloat(number - 1) * Theme.Code.lineHeight - offset
     }
 }
 
@@ -795,7 +800,7 @@ private final class CodeTextView: NSTextView {
         view.isContinuousSpellCheckingEnabled = false
         view.textContainerInset = NSSize(width: 0, height: Theme.Code.paddingTop)
         view.insertionPointColor = Theme.Color.text
-        view.selectedTextAttributes = [.backgroundColor: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.18)]
+        view.selectedTextAttributes = [.backgroundColor: Theme.Code.selection]
         view.font = Theme.Font.mono(Theme.Code.size)
         view.textColor = Theme.Code.fg
         return view
