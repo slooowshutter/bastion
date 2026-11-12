@@ -22,8 +22,10 @@ if [ "$have" != "$want" ]; then
 fi
 cd "$repo/apple/MacApp"
 xcodegen generate --quiet
+# `clean build`: on 12 Nov an old object file of the app outlived a change
+# of a type of PitwallKit, and the tests crashed. A release is built whole.
 xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Release -derivedDataPath .build/xcode \
-    -skipPackagePluginValidation -skipMacroValidation build > "$repo/apple/MacApp/.build/xcode-release.log" 2>&1 \
+    -skipPackagePluginValidation -skipMacroValidation clean build > "$repo/apple/MacApp/.build/xcode-release.log" 2>&1 \
     || { tail -20 "$repo/apple/MacApp/.build/xcode-release.log" >&2; exit 1; }
 app="$repo/apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app"
 inside="$("$app/Contents/Helpers/pitwalld" --build)"
