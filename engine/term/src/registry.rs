@@ -410,14 +410,8 @@ impl Registry {
     /// that change, or `None` when nothing changed. Both happen in one step,
     /// so a subscriber never sees an event that its snapshot already holds.
     pub fn publish(&self, change: impl FnOnce(&mut pb::HostSnapshot) -> Option<Event>) {
-        self.publish_all(|snapshot| change(snapshot).into_iter().collect());
-    }
-
-    /// As `publish`, for a change that is more than one event: each event
-    /// gets its own sequence number, in the order of the list.
-    pub fn publish_all(&self, change: impl FnOnce(&mut pb::HostSnapshot) -> Vec<Event>) {
         let mut state = self.lock_state();
-        for event in change(&mut state.extra) {
+        if let Some(event) = change(&mut state.extra) {
             state.host_seq = state.host_seq.saturating_add(1);
             let _ = state.host_tx.send((state.host_seq, event));
         }

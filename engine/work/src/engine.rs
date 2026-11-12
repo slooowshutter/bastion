@@ -448,8 +448,9 @@ impl Engine {
         }
     }
 
-    /// Fills the part 2 half of the snapshot from the store. Each project
-    /// file is read again. Called at a start and when a client subscribes.
+    /// Fills the part 2 half of the snapshot from the store, with each
+    /// project file read again. Only for a start: it replaces the lists, so
+    /// nothing else may publish at the same time.
     pub async fn publish_everything(&self) -> Result<(), EngineError> {
         let organizations = self.store(|s| s.organizations())?;
         let logins: Vec<pb::GitLogin> = self.store(|s| s.git_logins())?.iter().map(|row| self.pb_login(row)).collect();
@@ -462,16 +463,38 @@ impl Engine {
         self.registry().publish(|snapshot| {
             snapshot.organizations = organizations;
             snapshot.git_logins = logins;
-            // A project whose settings changed on disk gets its event.
-            let changed: Vec<pb::Project> = projects
-                .iter()
-                .filter(|new| snapshot.projects.iter().any(|old| old.project_id == new.project_id && old != *new))
-                .cloned()
-                .collect();
             snapshot.projects = projects;
             snapshot.workspaces = workspaces;
-            changed.into_iter().next().map(Event::ProjectUpserted)
+            None
         });
+        Ok(())
+    }
+
+    /// A client subscribes to `host`: each project file is read again, and
+    /// each project that changed gets its event. Nothing else of the
+    /// snapshot is touched: the commands keep it right.
+    async fn refresh_projects(&self) -> Result<(), EngineError> {
+        for row in self.store(|s| s.projects())? {
+            let id = row.project_id.clone();
+            // `git status` below takes time, and a command can publish
+            // this project in that time. So: what the snapshot holds now.
+            let mut before = None;
+            self.registry().publish(|snapshot| {
+                before = snapshot.projects.iter().find(|old| old.project_id == id).cloned();
+                None
+            });
+            let project = self.pb_project(&self.refresh_project(row).await?).await;
+            self.registry().publish(|snapshot| {
+                let old = snapshot.projects.iter_mut().find(|old| old.project_id == id)?;
+                // Changed in between: a command published a newer state.
+                // Not there: a command removed it, or adds it right now.
+                if Some(&*old) != before.as_ref() || *old == project {
+                    return None;
+                }
+                *old = project.clone();
+                Some(Event::ProjectUpserted(project))
+            });
+        }
         Ok(())
     }
 
@@ -1016,7 +1039,7 @@ impl Upper for Engine {
     fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         let engine = self.clone();
         Box::pin(async move {
-            if let Err(error) = engine.publish_everything().await {
+            if let Err(error) = engine.refresh_projects().await {
                 tracing::warn!(%error, "the projects could not be read again for a new subscriber");
             }
         })

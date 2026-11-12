@@ -38,12 +38,33 @@ impl World {
     }
 
     async fn with_gh(gh_script: &str) -> World {
+        World::build(gh_script, false).await
+    }
+
+    /// A world whose `git` writes each of its runs into `git.log`, and
+    /// waits before `git <word> ...` for as long as the file `hold-<word>`
+    /// is there. So a test can stop the engine in the middle of a step.
+    async fn with_slow_git() -> World {
+        World::build("exit 1", true).await
+    }
+
+    async fn build(gh_script: &str, slow_git: bool) -> World {
         let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir");
         let top = std::fs::canonicalize(dir.path())
             .expect("resolve")
             .join(format!("r{}", new_id().replace('-', "")));
         for folder in ["root/state", "home/Code"] {
             std::fs::create_dir_all(top.join(folder)).expect("folder");
+        }
+        if slow_git {
+            let real = common::tools(&top, "exit 1").git;
+            let script = format!(
+                "#!/bin/sh\necho \"$*\" >> '{top}/git.log'\nwhile [ -e '{top}/hold-'\"$1\" ]; do sleep 0.05; done\nexec '{real}' \"$@\"\n",
+                top = top.display(),
+                real = real.display()
+            );
+            write(&top.join("slow-git"), &script);
+            std::fs::set_permissions(top.join("slow-git"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
         }
         let store: SharedStore = Arc::new(Mutex::new(
             Store::open(&Paths::new(top.join("root")).store(), 1_000).expect("store"),
@@ -72,7 +93,13 @@ impl World {
             paths,
             store: store.clone(),
             registry: registry.clone(),
-            tools: Ok(common::tools(top, gh_script)),
+            tools: Ok(match common::tools(top, gh_script) {
+                tools if top.join("slow-git").is_file() => pitwall_work::tools::Tools {
+                    git: top.join("slow-git"),
+                    ..tools
+                },
+                tools => tools,
+            }),
             home,
             documents_synced: false,
             desktop_synced: false,
@@ -204,6 +231,24 @@ impl World {
 
     fn folder(&self, id: &str) -> PathBuf {
         self.top.join("root/w").join(id)
+    }
+
+    /// How many runs of the slow git start with `start`.
+    fn git_runs(&self, start: &str) -> usize {
+        std::fs::read_to_string(self.top.join("git.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with(start))
+            .count()
+    }
+
+    /// Waits until the slow git was started more than `before` times with `start`.
+    async fn git_ran(&self, start: &str, before: usize) {
+        let deadline = std::time::Instant::now() + PATIENCE;
+        while self.git_runs(start) <= before {
+            assert!(std::time::Instant::now() < deadline, "git {start} never ran");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
 
@@ -1121,4 +1166,74 @@ async fn e31_a_command_is_refused_while_the_engine_stops() {
         ErrorCode::ShuttingDown as i32
     );
     assert_eq!(w.store.lock().expect("lock").organizations().expect("list").len(), 1);
+}
+
+/// A client subscribes to `host`: each project whose file changed on disk
+/// gets its own event, not only the first one.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_each_project_whose_file_changed_gets_its_event() {
+    let w = World::new().await;
+    let alpha = w.project("alpha", "").await;
+    let beta = w.project("beta", "").await;
+    for name in ["alpha", "beta"] {
+        write(
+            &w.top.join("home/Code").join(name).join("pitwall.json"),
+            r#"{"setupCommand": "make"}"#,
+        );
+    }
+    let mut subscription = w.registry.subscribe_host();
+    w.engine.refresh().await;
+    let mut changed = Vec::new();
+    while let Ok((_, event)) = subscription.events.try_recv() {
+        let pb::host_event::Event::ProjectUpserted(project) = event else {
+            panic!("not a project: {event:?}")
+        };
+        assert_eq!(project.settings.expect("settings").setup_command, "make");
+        changed.push(project.project_id);
+    }
+    changed.sort();
+    let mut both = vec![alpha.project_id, beta.project_id];
+    both.sort();
+    assert_eq!(changed, both, "one event for each project that changed");
+    // Nothing changed since: a second subscribe sends no event.
+    w.engine.refresh().await;
+    assert!(subscription.events.try_recv().is_err());
+    w.registry.shutdown().await;
+}
+
+/// The refresh of a subscribe runs `git status` for each project. What a
+/// command publishes in that time stays in the snapshot.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_what_is_published_during_a_refresh_is_not_lost() {
+    let w = World::with_slow_git().await;
+    let alpha = w.project("alpha", r#"{"setupCommand": "make"}"#).await;
+    let before = w.git_runs("status");
+    write(&w.top.join("hold-status"), "");
+    let refresh = tokio::spawn(w.engine.refresh());
+    w.git_ran("status", before).await;
+    // The refresh waits for git now. An organization is made, and the
+    // project gets a new name.
+    let made = Body::CreateOrganization(pb::CreateOrganization {
+        organization_id: new_id(),
+        name: "Work".into(),
+    });
+    assert!(w.run(made).await.is_ok());
+    std::fs::remove_file(w.top.join("hold-status")).expect("let git go on");
+    let rename = Body::UpdateProject(pb::UpdateProject {
+        project_id: alpha.project_id.clone(),
+        name: "alpha two".into(),
+        organization_id: alpha.organization_id.clone(),
+        settings: None,
+        branch_prefix: String::new(),
+        approve_setup: false,
+    });
+    assert!(w.run(rename).await.is_ok());
+    refresh.await.expect("the refresh");
+    let snapshot = w.registry.subscribe_host().snapshot;
+    assert!(
+        snapshot.organizations.iter().any(|o| o.name == "Work"),
+        "the refresh put its old list over the new organization"
+    );
+    assert_eq!(snapshot.projects[0].name, "alpha two");
+    w.registry.shutdown().await;
 }
