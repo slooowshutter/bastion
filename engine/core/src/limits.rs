@@ -43,6 +43,10 @@ pub const LOG_DAY_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
 /// Size of one segment file of a terminal log (8 MiB).
 pub const LOG_SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
 
+/// At a start, `pitwalld.log` or `keeper.log` larger than this (512 MiB)
+/// moves to `.log.1`, in place of the older one.
+pub const ENGINE_LOG_BYTES: u64 = 512 * 1024 * 1024;
+
 /// Wait after each step of the stop sequence: interrupt, terminate, kill.
 pub const STOP_STEP_WAIT: Duration = Duration::from_secs(2);
 
