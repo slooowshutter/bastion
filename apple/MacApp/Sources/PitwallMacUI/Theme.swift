@@ -490,6 +490,11 @@ public enum Theme {
         public static let flash = NSColor(srgbRed: 110 / 255, green: 168 / 255, blue: 1, alpha: 0.28)
         /// Behind a match of "find": `amber` at 30 percent. Ours.
         public static let findMatch = NSColor(srgbRed: 240 / 255, green: 181 / 255, blue: 69 / 255, alpha: 0.30)
+        /// Behind the current match of "find" (the selection while the bar
+        /// is open): `amber` at 60 percent, so it stands out from the others. Ours.
+        public static let findCurrent = NSColor(srgbRed: 240 / 255, green: 181 / 255, blue: 69 / 255, alpha: 0.60)
+        /// Behind selected code: white at 18 percent. Ours.
+        public static let selection = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.18)
         /// The code: monospaced, on `bg`. 592.
         public static let size: CGFloat = 13
         /// The full height of one line. 592.

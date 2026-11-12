@@ -1,0 +1,258 @@
+{
+ "name": "hub-resume",
+ "asked": "with `instructions` (one file outside the workspace) beside `permission` in OPENCODE_CONFIG_CONTENT, and the hub entry `pitwall` (a stand-in server) in `mcpServers` of `session/new`: process 1, a prompt that calls the tool `workspace_info` and says the code word of the instruction file; a `session/request_permission` is answered with `once`. Process 2: `session/resume` with the same `mcpServers`, then a prompt that asks for what the first answered. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "env": {
+  "OPENCODE_CONFIG_CONTENT": "{\"permission\": {\"bash\": \"ask\", \"edit\": \"ask\"}, \"instructions\": [\"${work}/../oc-instruction.md\"], \"mcp\": {\"gitnexus\": {\"enabled\": false}}}"
+ },
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first",
+  "cp \"$PW_TESTS/codex-stream/hub_stand_in.py\" ../hub_stand_in.py",
+  "printf '%s\\n' 'You work in a git worktree of the project \"demo\". The code word of this workspace is quince-41.' > ../oc-instruction.md"
+ ],
+ "answer": [
+  {
+   "where": {
+    "method": "session/request_permission"
+   },
+   "result": {
+    "outcome": {
+     "outcome": "selected",
+     "optionId": "once"
+    }
+   }
+  }
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "protocolVersion": 1,
+     "clientCapabilities": {
+      "fs": {
+       "readTextFile": false,
+       "writeTextFile": false
+      },
+      "terminal": false
+     },
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "session/new",
+    "params": {
+     "cwd": "${work}",
+     "mcpServers": [
+      {
+       "name": "pitwall",
+       "command": "python3",
+       "args": [
+        "${work}/../hub_stand_in.py",
+        "--chat",
+        "recording"
+       ],
+       "env": []
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 90,
+    "save": {
+     "session": "result.sessionId"
+    }
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "session/set_config_option",
+    "params": {
+     "sessionId": "${session}",
+     "configId": "model",
+     "value": "opencode/deepseek-v4.1-flash-free"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "session/prompt",
+    "params": {
+     "sessionId": "${session}",
+     "prompt": [
+      {
+       "type": "text",
+       "text": "Call the tool workspace_info of the MCP server pitwall, one time (its name can be pitwall_workspace_info). Reply in one line with the branch that it named and the code word of this workspace from your instructions. Use no shell command."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 4
+    },
+    "timeout": 300,
+    "save": {
+     "stop": "result.stopReason"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  },
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "protocolVersion": 1,
+     "clientCapabilities": {
+      "fs": {
+       "readTextFile": false,
+       "writeTextFile": false
+      },
+      "terminal": false
+     },
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "session/resume",
+    "params": {
+     "sessionId": "${session}",
+     "cwd": "${work}",
+     "mcpServers": [
+      {
+       "name": "pitwall",
+       "command": "python3",
+       "args": [
+        "${work}/../hub_stand_in.py",
+        "--chat",
+        "recording"
+       ],
+       "env": []
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 120
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "session/prompt",
+    "params": {
+     "sessionId": "${session}",
+     "prompt": [
+      {
+       "type": "text",
+       "text": "Which branch and which code word did you just reply with? Reply with only those two words."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 4
+    },
+    "timeout": 300,
+    "save": {
+     "stop": "result.stopReason"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

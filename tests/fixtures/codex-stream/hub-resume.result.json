@@ -1,0 +1,73 @@
+{
+ "name": "hub-resume",
+ "asked": "the same process flags as `profile-commit`. Process 1: a turn that calls the tool `workspace_info` of the hub entry `pitwall` (a stand-in server) and one tool of the owner's own MCP server `node_repl`; an elicitation and a command approval are answered with accept. Process 2: `thread/resume` with `excludeTurns: true`, `cwd`, `model`, `approvalPolicy` and `developerInstructions`, then a turn that asks for the result of the first. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\"",
+  "-c",
+  "features.multi_agent=false",
+  "-c",
+  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/objects\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/refs/pitwall\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/logs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/packed-refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/hub-resume/repo/.git/packed-refs.new\" = \"write\"}",
+  "-c",
+  "permissions.pitwall.network.enabled=false",
+  "-c",
+  "default_permissions=\"pitwall\"",
+  "-c",
+  "mcp_servers.pitwall.command=\"python3\"",
+  "-c",
+  "mcp_servers.pitwall.args=[\"/Users/owner/pitwall-build/p5-turns/hub-resume/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+ ],
+ "work": "/Users/owner/pitwall-build/p5-turns/hub-resume",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 39.761,
+   "status": 0,
+   "ended_by": "stdin closed"
+  },
+  {
+   "p": 2,
+   "t": 44.752,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 136,
+ "kinds": {
+  "notification account/rateLimits/updated": 9,
+  "notification item/agentMessage/delta": 24,
+  "notification item/completed": 15,
+  "notification item/started": 15,
+  "notification mcpServer/startupStatus/updated": 45,
+  "notification remoteControl/status/changed": 2,
+  "notification thread/goal/cleared": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 5,
+  "notification thread/tokenUsage/updated": 9,
+  "notification turn/completed": 2,
+  "notification turn/started": 2,
+  "response": 6
+ },
+ "saved": {
+  "thread": "01a1d0d9-940a-7640-b873-c5b0d4ec010e",
+  "multi_agent": "explicitRequestOnly",
+  "turn": "01a1d0da-2ef5-72c0-91a1-870680c7d3ba",
+  "status": "completed",
+  "resumed_thread": "01a1d0d9-940a-7640-b873-c5b0d4ec010e",
+  "turns_in_answer": []
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 44.753
+}
