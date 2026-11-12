@@ -6,7 +6,7 @@ mod common;
 
 use common::{git, git_env, repo, with_origin, world, write};
 use pitwall_protocol::pb::{ErrorCode, ProjectKind, WorkspaceState};
-use pitwall_work::add_open::open_project;
+use pitwall_work::add_open::{check_main_folder, open_project};
 
 #[tokio::test]
 async fn e26_a_git_folder_becomes_a_project_with_its_defaults() {
@@ -132,4 +132,53 @@ async fn e26_what_is_refused() {
     repo(&twin);
     let second = open_project(&w.context, &twin, &first.organization_id, &env).await.expect("open");
     assert_eq!(second.name, "alpha 2");
+}
+
+#[test]
+fn e26_the_rules_of_a_main_folder_hold_for_a_folder_that_is_not_there_yet() {
+    let w = world("exit 1");
+    // Clone and create ask before they make the folder.
+    check_main_folder(&w.context, &w.projects.join("not-yet")).expect("a new folder in the projects folder");
+    check_main_folder(&w.context, &w.top.join("a/b/c/not-yet")).expect("no part of it exists");
+    assert_eq!(
+        check_main_folder(&w.context, &w.context.root.join("w/x"))
+            .expect_err("inside the root")
+            .code,
+        ErrorCode::FailedPrecondition
+    );
+    assert_eq!(
+        check_main_folder(&w.context, &w.context.root).expect_err("the root").code,
+        ErrorCode::FailedPrecondition
+    );
+    let mut synced = w.context.clone();
+    synced.documents_synced = true;
+    let error = check_main_folder(&synced, &w.top.join("home/Documents/Code/not-yet")).expect_err("iCloud");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    assert!(error.message.contains("Desktop & Documents"), "{}", error.message);
+    // A link into the root is the root.
+    std::os::unix::fs::symlink(&w.context.root, w.top.join("sneaky")).expect("link");
+    assert_eq!(
+        check_main_folder(&w.context, &w.top.join("sneaky/w/x"))
+            .expect_err("through a link")
+            .code,
+        ErrorCode::FailedPrecondition
+    );
+}
+
+#[tokio::test]
+async fn e26_a_long_folder_name_is_cut() {
+    let w = world("exit 1");
+    let long = "n".repeat(80);
+    let main = w.top.join("home").join(&long);
+    write(&main.join("file"), "x");
+    let row = open_project(&w.context, &main, "", &git_env()).await.expect("open");
+    assert_eq!(row.name, "n".repeat(64));
+    let twin = w.top.join("other").join(&long);
+    write(&twin.join("file"), "x");
+    let second = open_project(&w.context, &twin, "", &git_env()).await.expect("open");
+    assert_eq!(
+        second.name,
+        format!("{} 2", "n".repeat(62)),
+        "the number fits inside the 64 characters"
+    );
 }

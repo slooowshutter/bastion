@@ -16,8 +16,8 @@ pub fn cities() -> Vec<&'static str> {
 /// `roll(n)` gives a number from 0 to n - 1, each with the same chance.
 /// `taken(name)` says if the project used the name before or a branch with
 /// it exists. The function calls `roll(CITY_COUNT)` for a city and tries the
-/// city, then the city with `-2`, `-3`, up to `-99`, and returns the
-/// first one that is not taken. When all 99 are taken it rolls again, for at
+/// city, then the city with `-2`, `-3`, up to `-<NAME_SUFFIX_MAX>`, and returns the
+/// first one that is not taken. When all of them are taken it rolls again, for at
 /// most `NAME_TRIES` cities. `None` after that.
 pub fn pick_name(roll: &mut dyn FnMut(usize) -> usize, taken: &dyn Fn(&str) -> bool) -> Option<String> {
     not_built("E19")

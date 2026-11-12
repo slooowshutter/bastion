@@ -23,7 +23,10 @@ pub fn kind_of(folder: &Path) -> pb::ProjectKind {
     not_built("E23")
 }
 
-/// `git remote get-url origin`. An empty text when there is no origin.
+/// `git remote get-url origin`. An empty text when there is no origin. The
+/// user and the password of an address are taken out: for
+/// `https://user:token@github.com/a/b` the answer is `https://github.com/a/b`.
+/// The engine never keeps them.
 pub async fn origin_url(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
     not_built("E23")
 }
@@ -34,8 +37,8 @@ pub async fn head_branch(tools: &Tools, main: &Path, env: &Env) -> Result<String
     not_built("E23")
 }
 
-/// The common git folder as an absolute path (`git rev-parse --git-common-dir`,
-/// made absolute from `folder`).
+/// The common git folder as an absolute path:
+/// `git rev-parse --path-format=absolute --git-common-dir`.
 pub async fn common_dir(tools: &Tools, folder: &Path, env: &Env) -> Result<PathBuf, EngineError> {
     not_built("E23")
 }
@@ -57,14 +60,22 @@ pub async fn commit_of(tools: &Tools, folder: &Path, rev: &str, env: &Env) -> Re
     not_built("E23")
 }
 
-/// `git fetch origin <what>`.
+/// `git fetch origin -- <what>`. The `--` matters: without it a `what` that
+/// starts with `-` would be an option of git, and `--upload-pack=<command>`
+/// runs a command.
 pub async fn fetch(tools: &Tools, main: &Path, what: &str, env: &Env) -> Result<(), EngineError> {
     not_built("E23")
 }
 
-/// `git worktree add --relative-paths -b <branch> <folder> <start_ref>` in
-/// the main folder. With `again` (a retry): first `worktree_remove` of a
-/// folder that is there, and `-B` in place of `-b`.
+/// `git worktree add -b <branch> <folder> <start_ref>` in the main folder.
+///
+/// With `again` (a retry of a step that failed): look at
+/// `git worktree list --porcelain`. Only when git has a worktree at `folder`
+/// whose line `branch` is `refs/heads/<branch>`, the failed try made both:
+/// then `worktree_remove` it and add with `-B`. In every other case: remove a
+/// folder that is on the disk at `folder` (`worktree_remove`), and add with
+/// `-b` as the first time. So a branch of that name that holds work of the
+/// owner is never moved: git refuses, and the answer is `TOOL_FAILED`.
 pub async fn worktree_add(
     tools: &Tools,
     main: &Path,
@@ -91,8 +102,9 @@ pub async fn behind_ahead(tools: &Tools, worktree: &Path, base: &str, env: &Env)
     not_built("E23")
 }
 
-/// True when `git status --porcelain -- <path>` prints a line: the file
-/// has a change that is not committed, or git does not track it.
+/// True when `git status --porcelain --ignored -- <path>` prints a line:
+/// the file has a change that is not committed, git does not track it, or
+/// git ignores it.
 pub async fn is_changed(tools: &Tools, main: &Path, path: &str, env: &Env) -> Result<bool, EngineError> {
     not_built("E23")
 }

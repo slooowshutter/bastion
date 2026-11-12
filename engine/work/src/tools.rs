@@ -102,18 +102,37 @@ pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, Stri
     let pid = child.id();
     let stdout = child.stdout.take();
     let stderr = child.stderr.take();
-    let work = async {
-        // Both pipes are read while the tool runs: a full pipe would stop it.
-        let (out, err, status) = tokio::join!(read_end(stdout), read_end(stderr), child.wait());
-        (out, err, status)
-    };
-    match tokio::time::timeout(timeout, work).await {
-        Ok((stdout, stderr, status)) => {
+    // Both pipes are read while the tool runs: a full pipe would stop it.
+    // The readers are tasks of their own that fill a shared buffer, because
+    // the end of the tool is not the end of its pipes: a process that it left
+    // behind (ssh keeps one for its shared connection) can hold them open.
+    let (out, err) = (Kept::default(), Kept::default());
+    let readers = [
+        tokio::spawn(read_end(stdout, out.clone())),
+        tokio::spawn(read_end(stderr, err.clone())),
+    ];
+    let ended = tokio::time::timeout(timeout, child.wait()).await;
+    if ended.is_ok() {
+        // The tool ended. Its output gets `TOOL_DRAIN` more to arrive.
+        let all = async {
+            for reader in &readers {
+                while !reader.is_finished() {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(pitwall_core::limits::TOOL_DRAIN, all).await;
+    }
+    for reader in &readers {
+        reader.abort();
+    }
+    match ended {
+        Ok(status) => {
             let status = status.map_err(|error| EngineError::new(ErrorCode::ToolFailed, format!("{what}: {error}")))?;
             Ok(ToolRun {
                 status: status.code(),
-                stdout,
-                stderr,
+                stdout: text_of(&out),
+                stderr: text_of(&err),
             })
         }
         Err(_) => {
@@ -130,18 +149,32 @@ pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, Stri
     }
 }
 
-/// Reads a pipe to its end and keeps the last `TOOL_OUTPUT_MAX_BYTES`.
-async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
-    let Some(mut pipe) = pipe else { return String::new() };
-    let mut kept: Vec<u8> = Vec::new();
+/// The end of what a pipe gave. The reader and `run` share it, so that a
+/// reader that is stopped loses nothing of what it read.
+type Kept = std::sync::Arc<std::sync::Mutex<Vec<u8>>>;
+
+fn text_of(kept: &Kept) -> String {
+    match kept.lock() {
+        Ok(bytes) => String::from_utf8_lossy(&bytes[bytes.len().saturating_sub(TOOL_OUTPUT_MAX_BYTES)..]).to_string(),
+        // A reader cannot panic with the lock held: it only copies bytes.
+        Err(_) => String::new(),
+    }
+}
+
+/// Reads a pipe to its end into `kept`, which never holds much more than
+/// `TOOL_OUTPUT_MAX_BYTES`: the start of a long output is dropped.
+async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>, kept: Kept) {
+    let Some(mut pipe) = pipe else { return };
     let mut buf = [0u8; 8192];
     loop {
         match pipe.read(&mut buf).await {
             Ok(0) => break,
             Ok(n) => {
-                kept.extend_from_slice(&buf[..n]);
-                if kept.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
-                    kept.drain(..kept.len() - TOOL_OUTPUT_MAX_BYTES);
+                let Ok(mut bytes) = kept.lock() else { break };
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.len() > 2 * TOOL_OUTPUT_MAX_BYTES {
+                    let cut = bytes.len() - TOOL_OUTPUT_MAX_BYTES;
+                    bytes.drain(..cut);
                 }
             }
             Err(error) => {
@@ -150,10 +183,6 @@ async fn read_end(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> String {
             }
         }
     }
-    if kept.len() > TOOL_OUTPUT_MAX_BYTES {
-        kept.drain(..kept.len() - TOOL_OUTPUT_MAX_BYTES);
-    }
-    String::from_utf8_lossy(&kept).to_string()
 }
 
 #[cfg(test)]
@@ -235,6 +264,25 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(gone, "the child {child} of the tool lived on");
+    }
+
+    /// Found by the checker of P2.0: a tool that ended with status 0 was
+    /// reported as "did not end", because a process that it left behind kept
+    /// its pipe open.
+    #[tokio::test]
+    async fn p20_a_tool_that_leaves_a_process_with_its_pipe_still_ends() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // The child ignores the hang-up and keeps stdout and stderr.
+        let script = "(trap '' HUP; sleep 30) & echo $! > child.pid; echo done; exit 0";
+        let started = std::time::Instant::now();
+        let run = run(&sh(), &["-c", script], dir.path(), &[], Duration::from_secs(20))
+            .await
+            .expect("the tool ended");
+        assert!(run.success());
+        assert_eq!(run.stdout, "done\n");
+        assert!(started.elapsed() < Duration::from_secs(10), "it took {:?}", started.elapsed());
+        let child = std::fs::read_to_string(dir.path().join("child.pid")).expect("pid");
+        let _ = std::process::Command::new("kill").args(["-9", child.trim()]).status();
     }
 
     #[tokio::test]

@@ -579,7 +579,8 @@ message Project {
   string name = 2;
   string organization_id = 3;
   ProjectKind kind = 4;
-  // Empty when the repository has no origin.
+  // Empty when the repository has no origin, or when its origin is a path of
+  // the host. Never with a user or a password.
   string origin_url = 5;
   ProjectSettings settings = 6;
   SettingsSource settings_source = 7;
@@ -601,6 +602,9 @@ message OpenProject {
 // The repositories that the login can clone, from `gh repo list`.
 message ListRepos {
   string git_login_id = 1;
+  // Empty: the repositories of the user of the login. Else a GitHub
+  // organization or user.
+  string owner = 2;
 }
 
 message RepoList {
@@ -634,8 +638,9 @@ message CreateProject {
   string organization_id = 4;
 }
 
-// Replaces the settings, the name, the organization and the branch prefix.
-// The settings are written to `pitwall.json` of the main folder.
+// Replaces the name, the organization and the branch prefix. With `settings`
+// set, also the settings, which are written to `pitwall.json` of the main
+// folder. With `settings` not set, the file is not touched.
 message UpdateProject {
   string project_id = 1;
   string name = 2;

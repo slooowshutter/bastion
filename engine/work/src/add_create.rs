@@ -14,24 +14,30 @@ use crate::add_open::AddContext;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Created {
     pub project: ProjectRow,
-    /// Set when the local project was made and GitHub refused the
-    /// repository: what `gh` said. The project is registered with no origin.
+    /// Set when the local project was made and `gh repo create` failed: what
+    /// `gh` said.
     pub github_error: Option<String>,
 }
 
-/// Makes `<projects_folder>/<name>` and registers it.
+/// Makes `<projects_folder>/<name>` and registers it. In this order:
 ///
-/// - `INVALID_ARGUMENT` for a name that breaks the rule of a project
-///   folder name (3.1).
-/// - `ALREADY_EXISTS` when the folder exists. Nothing is touched.
-/// - `git init -b main`, the file `README.md` with the one line
-///   `# <name>` and a line end, `git add README.md`, and a commit with the
-///   message "First commit". git runs with `env`.
-/// - With `login_env`: `gh repo create <name> --source . --push` with
-///   `--private` or `--public`, in the new folder, with that environment.
-///   When it fails, the local folder stays and `github_error` is set.
-/// - Then `crate::add_open::open_project`.
-/// - When a step before `gh` fails, the new folder is removed.
+/// 1. `INVALID_ARGUMENT` for a name that breaks the rule of a project
+///    folder name (3.1).
+/// 2. The organization exists (`NOT_FOUND`), and
+///    `crate::add_open::check_main_folder` allows the target folder.
+/// 3. The projects folder is made when it is missing. Then the target
+///    folder is made with ONE call that fails when something is there
+///    (`std::fs::create_dir`): `ALREADY_EXISTS`, and nothing is touched.
+/// 4. `git init -q -b main`, the file `README.md` with the one line
+///    `# <name>` and a line end, `git add README.md`, and a commit with the
+///    message "First commit". git runs with `env`. When one of them fails,
+///    the folder of step 3 is removed.
+/// 5. With `login_env`: `gh repo create <name> --source . --push` with
+///    `--private` or `--public`, in the new folder, with that environment.
+///    When it fails, the local folder stays and `github_error` is set.
+/// 6. `open_project`. The origin of the project is what git says then: none
+///    when `gh` made no repository, the new one when only the push failed.
+///    When `open_project` fails, the folder of step 3 is removed.
 pub async fn create_project(
     context: &AddContext,
     name: &str,

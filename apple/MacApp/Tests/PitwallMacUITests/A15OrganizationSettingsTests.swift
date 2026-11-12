@@ -66,24 +66,16 @@ private var organization: PWOrganization {
 @Test func a15_theWordsForALogin() {
     #expect(OrganizationForm.loginText(makeLogin("l1", "personal", account: "ana-lima")) == "personal (ana-lima)")
     #expect(OrganizationForm.loginText(makeLogin("l2", "work")) == "work (not logged in)")
-    let form = OrganizationForm(organization: organization)
-    let others = [organization, makeOrganization("o2", "Personal", login: "l1"), makeOrganization("o3", "Side", login: "l1"), makeOrganization("o4", "Alone", login: "l2")]
-    #expect(form.sharedLoginNote(all: others) == "Shared with Personal, Side. Commits use the identity of the organization that was saved last.")
-    #expect(form.sharedLoginNote(all: [organization, others[3]]) == "")
-    var none = form
-    none.organization.gitLoginID = ""
-    #expect(none.sharedLoginNote(all: others) == "", "no login is shared with nobody")
 }
 
 @MainActor @Test func a15_theSheetShowsTheOrganizationAndSendsActions() throws {
     let form = OrganizationForm(organization: organization)
     let logins = [makeLogin("l1", "personal", account: "ana-lima"), makeLogin("l2", "work")]
-    let sheet = OrganizationSettingsSheet(form: form, logins: logins, all: [organization, makeOrganization("o2", "Personal", login: "l1")])
+    let sheet = OrganizationSettingsSheet(form: form, logins: logins)
     _ = host(sheet, size: OrganizationSettingsSheet.size)
     var actions: [OrganizationSettingsAction] = []
     sheet.onAction = { actions.append($0) }
     #expect(text(sheet, OrganizationSettingsID.name) == "Work" && text(sheet, OrganizationSettingsID.gitEmail) == "ana@example.com")
-    #expect(text(sheet, OrganizationSettingsID.loginNote)?.hasPrefix("Shared with Personal.") == true)
     let menu = try #require(find(sheet, OrganizationSettingsID.login) as? NSPopUpButton)
     #expect(menu.itemTitles == ["No login", "personal (ana-lima)", "work (not logged in)"] && menu.titleOfSelectedItem == "personal (ana-lima)")
     #expect(labels(sheet).contains("Claude a") && labels(sheet).contains("Codex"))

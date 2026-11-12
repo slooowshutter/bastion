@@ -18,8 +18,13 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// One folder name for each line.
     public var rebuildable: String
     public var branchPrefix: String
+    /// The five settings of the file as the host sent them. `update` leaves
+    /// `settings` out of its command when the form still says the same, so
+    /// that a new name alone never writes `pitwall.json`.
+    public let saved: PWProjectSettings
 
     /// The form of a project as the host sent it. A list becomes its lines.
+    /// `saved` is `project.settings`.
     public init(project: PWProject) {
         notBuilt("A14")
     }
@@ -49,7 +54,9 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// The command for the host, or the first problem, in the order: name,
     /// base branch, copy list, shared folders, rebuildable, branch prefix.
     /// The base branch must not be empty and must hold no space and no
-    /// control character. The setup command is trimmed.
+    /// control character. The setup command is trimmed. `settings` is set in
+    /// the command (`hasSettings`) only when the five settings of the form
+    /// differ from `saved`.
     public func update() -> Result<PWUpdateProject, Problem> {
         notBuilt("A14")
     }
@@ -58,7 +65,7 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// - ENGINE: "No pitwall.json yet. Saving makes it."
     /// - FILE: "From pitwall.json."
     /// - FILE_CHANGED: "From pitwall.json, with changes that are not committed."
-    /// - FILE_BROKEN: "pitwall.json cannot be read: <error>. Saving replaces it."
+    /// - FILE_BROKEN: "pitwall.json cannot be read: <error>. Fix the file to change these settings."
     /// - anything else: an empty text.
     public static func sourceText(_ source: PWSettingsSource, error: String) -> String {
         notBuilt("A14")

@@ -88,6 +88,11 @@ CREATE TABLE terminal (
     workspace_id TEXT NOT NULL DEFAULT '',
     name         TEXT NOT NULL DEFAULT '',
     folder       TEXT NOT NULL DEFAULT '',
+    -- 1: `folder` came from a folder token. It is kept for a new shell and
+    -- never sent to a client.
+    folder_private INTEGER NOT NULL DEFAULT 0 CHECK (folder_private IN (0, 1)),
+    -- The GitHub login whose terminal this is. Empty: none.
+    git_login_id TEXT NOT NULL DEFAULT '',
     cols         INTEGER NOT NULL,
     rows         INTEGER NOT NULL,
     created_ms   INTEGER NOT NULL,
@@ -111,7 +116,7 @@ CREATE INDEX command_result_at ON command_result (at_ms);
 -- Written before the engine changes something on disk, and closed after.
 CREATE TABLE intent (
     intent_id  TEXT PRIMARY KEY NOT NULL,
-    -- 'create_workspace', 'discard_workspace', 'clone_project', 'create_project'.
+    -- Part 2 writes 'create_workspace'.
     kind       TEXT NOT NULL,
     -- The workspace or the project.
     subject_id TEXT NOT NULL,

@@ -34,6 +34,15 @@ private var project: PWProject {
     #expect(update.settings.copyList == [".env*", "secrets/key.pem"])
     #expect(update.settings.sharedFolders == ["data"] && update.settings.rebuildable == ["dist", "build"])
     #expect(update.settings.setupCommand == "make setup" && update.settings.baseBranch == "main")
+    #expect(update.hasSettings)
+
+    // A new name alone: the settings are left out, so the host does not touch pitwall.json.
+    var renamed = ProjectSettingsForm(project: project)
+    renamed.name = "ide two"
+    renamed.branchPrefix = ""
+    renamed.copyList = ".env*\n\nconfig/local.json  "
+    let rename = try renamed.update().get()
+    #expect(!rename.hasSettings && rename.name == "ide two" && rename.branchPrefix == "")
 }
 
 @Test func a14_theFirstProblemIsNamed() {
@@ -67,7 +76,7 @@ private var project: PWProject {
     #expect(ProjectSettingsForm.sourceText(.engine, error: "") == "No pitwall.json yet. Saving makes it.")
     #expect(ProjectSettingsForm.sourceText(.file, error: "") == "From pitwall.json.")
     #expect(ProjectSettingsForm.sourceText(.fileChanged, error: "") == "From pitwall.json, with changes that are not committed.")
-    #expect(ProjectSettingsForm.sourceText(.fileBroken, error: "not JSON") == "pitwall.json cannot be read: not JSON. Saving replaces it.")
+    #expect(ProjectSettingsForm.sourceText(.fileBroken, error: "not JSON") == "pitwall.json cannot be read: not JSON. Fix the file to change these settings.")
     #expect(ProjectSettingsForm.sourceText(.unspecified, error: "x") == "")
 }
 

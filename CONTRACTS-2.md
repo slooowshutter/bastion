@@ -34,7 +34,7 @@ PRAGMA busy_timeout = 5000;
 - The schema is the files `engine/migrations/NNNN_<name>.sql`, in the order of their number. `PRAGMA user_version` holds the number of the last file that ran. A start runs every file with a higher number, each in one transaction with its `user_version`.
 - A database with a `user_version` above the last file of this build stops the engine with an error. The engine never changes a database that a newer build wrote.
 - A file that ran once is never changed. A change of the schema is a new file.
-- One connection, owned by one thread. Every call of the store is a short blocking call, run with `tokio::task::spawn_blocking` or on a thread of its own. No SQL is written outside the crate `pitwall-store`.
+- One connection behind one lock. Every call of the store is a short blocking call. Async code may make it directly, with the lock held for that one call and never across an `await`. That is the exception to rule 9 of AGENTS.md for the store. No SQL is written outside the crate `pitwall-store`.
 - Lists (`copy_list`, `shared_folders`, `rebuildable`) are JSON arrays of text in one column.
 - Times are milliseconds since 1970 UTC. IDs are the IDs of CONTRACTS.md section 3.
 
@@ -42,20 +42,20 @@ The tables of `0001_part2.sql`:
 
 | Table | Holds | Notes |
 |---|---|---|
-| `organization` | `organization_id`, `name`, `git_login_id`, `git_name`, `git_email`, `created_ms` | `name` is unique |
+| `organization` | `organization_id`, `name`, `git_login_id`, `git_name`, `git_email`, `created_ms` | `name` is unique. "Unique" for a name in this table and the next ones is without the case of the letters A to Z only (`COLLATE NOCASE` of SQLite) |
 | `agent_account` | `account_id`, `organization_id`, `agent`, `name`, `position` | The order is `position`, from 0 |
 | `git_login` | `git_login_id`, `name`, `created_ms` | `name` is unique. The login itself stays inside `gh` |
 | `project` | `project_id`, `name`, `organization_id`, `kind`, `origin_url`, `main_path`, the five settings, `branch_prefix`, `created_ms` | `main_path` is unique. `name` is unique |
 | `used_name` | `project_id`, `name` | Every workspace name that the project ever used, so a name comes back as `-2` |
 | `workspace` | `workspace_id`, `project_id`, `name`, `branch`, `start_ref`, `state`, `step`, `error_code`, `error_message`, `port_base`, `setup_terminal_id`, `checkpoint_seq`, `created_ms` | `port_base` is unique when it is not 0 |
-| `terminal` | `terminal_id`, `workspace_id`, `name`, `folder`, `cols`, `rows`, `created_ms`, `restarts`, `state`, `pid`, `pid_start` | What `state/engine.json` held, plus the process |
+| `terminal` | `terminal_id`, `workspace_id`, `name`, `folder`, `folder_private`, `git_login_id`, `cols`, `rows`, `created_ms`, `restarts`, `state`, `pid`, `pid_start` | What `state/engine.json` held, plus the process. `folder_private` is 1 for a terminal that was opened with a folder token: its `folder` is kept for a new shell and never sent. `git_login_id` is set for the terminal of a GitHub login, so a new shell gets its `GH_CONFIG_DIR` again |
 | `command_result` | `command_id`, `at_ms`, `result` | The stored results of CONTRACTS.md 8.1 |
-| `intent` | `intent_id`, `kind`, `subject_id`, `step`, `created_ms`, `done_ms` | `done_ms` is NULL while the work runs |
+| `intent` | `intent_id`, `kind`, `subject_id`, `step`, `created_ms`, `done_ms` | `done_ms` is NULL while the work runs. Part 2 writes one kind, `create_workspace` (section 6) |
 | `engine` | `key`, `value` | `host_id`, `starts` |
 
 Not in part 2: chats, checkpoints and usage. Part 3 adds them with its own migration.
 
-**The first start.** A new store gets one organization with the name "Personal". A store with no organization cannot exist.
+**The first start.** A new store gets one organization with the name "Personal" and the fixed ID `00000000-0000-4000-8000-000000000001`, so that it is the same organization on every host (section 12, item 5). A store with no organization cannot exist.
 
 **The move from the state file (P2.3).** When `state/engine.json` exists and the store has no `host_id`, the engine copies the host ID, the start count, the terminals and the stored results into the store in one transaction, and then renames the file to `engine.json.moved`. From then on the engine never reads it again.
 
@@ -69,16 +69,17 @@ The messages are in `proto/pitwall/v1/pitwall.proto`, under "part 2". This secti
 |---|---|
 | Organization name, GitHub login name, project name | 1 to 64 characters after trimming. No control character, no `/`. Compared without case for "unique" |
 | Project folder name (for clone and create) | `[A-Za-z0-9._-]{1,64}`, not `.` or `..`, not starting with `.` or `-` |
-| Repository | `owner/name`, each part `[A-Za-z0-9._-]{1,100}` |
+| Repository | `owner/name`: exactly two parts, each `[A-Za-z0-9._-]{1,100}`, not `.` or `..`, not starting with `-`. (A leading dot is fine: `owner/.github` is a real repository) |
+| Branch name (`base_branch`, `CreateWorkspace.branch`) | 1 to 255 bytes. Not starting with `-`. No control character, no space, no `..`, and none of `~ ^ : ? * [ \`. A name that breaks this is `INVALID_ARGUMENT`, and in `pitwall.json` it makes the file "cannot be read". Reason: the name goes to `git` as an argument, and a name like `--upload-pack=...` would run a command |
 | Branch prefix | Empty, or at most 32 characters of `[A-Za-z0-9._/-]`, with no `..`, not starting with `-` or `/` |
-| A path of `copy_list`, `shared_folders` and `rebuildable` | Relative, with `/` between its parts. Not empty, no part that is `..` or `.` or empty, no leading `/`, no control character, at most 255 bytes. A path that breaks this is refused with `INVALID_ARGUMENT` |
-| Workspace name | A city of the list, lower case, `[a-z-]+`, with `-2`, `-3`, ... when it was used before in the project |
+| A path of `copy_list`, `shared_folders` and `rebuildable` | Relative, with `/` between its parts. Not empty, no part that is `..` or `.` or `.git` or empty, no leading `/`, no control character, at most 255 bytes. A path that breaks this is refused with `INVALID_ARGUMENT` |
+| Workspace name | A city of the list, lower case, `[a-z-]+`, with `-2`, `-3`, ... up to `-<NAME_SUFFIX_MAX>` when it was used before in the project |
 
 ### 3.2 A project
 
 - `kind` is `GIT` when the main folder holds a `.git` entry (a folder or a file), else `FOLDER`. It is set when the project is added and never changes.
-- `origin_url` is what `git remote get-url origin` prints, or empty.
-- The default settings: `base_branch` is the branch that `HEAD` of the main folder names at the time the project is added (`main` when it names none), `copy_list` is `[".env*"]`, `shared_folders` is `[]`, `setup_command` is empty, `rebuildable` is `[]`.
+- `origin_url` is what `git remote get-url origin` prints, or empty. The engine never keeps the user and the password of such an address: `https://user:token@github.com/a/b` is stored as `https://github.com/a/b`. An origin that is a path of the host (it has no `://` and no `@` before a `:`) is kept in the store and sent to a client as an empty text.
+- The default settings: `base_branch` is the branch that `HEAD` of the main folder names now (`main` when it names none), `copy_list` is `[".env*"]`, `shared_folders` is `[]`, `setup_command` is empty, `rebuildable` is `[]`.
 - A project of kind `FOLDER` has exactly one workspace. The engine makes it when the project is added: its folder is the main folder, it has no branch and no port block, and its state is `READY`. It has terminals. `create_workspace` for such a project is `FAILED_PRECONDITION`.
 
 ### 3.3 A workspace
@@ -100,9 +101,9 @@ Every process that the engine starts in a workspace (a terminal, the setup comma
 | `PITWALL_PROJECT_ROOT` | The absolute path of the main folder |
 | `PITWALL_BASE_BRANCH` | The base branch of the project |
 | `GH_CONFIG_DIR` | `<root>/state/gh/<git_login_id>`, when the organization of the project has a login |
-| `GIT_CONFIG_GLOBAL` | `<root>/state/gh/<git_login_id>/gitconfig`, when the organization has a login (section 7) |
+| `GIT_CONFIG_GLOBAL` | `<root>/state/gitconfig/<organization_id>`, always (section 7) |
 
-A workspace of a project of kind `FOLDER` gets `PITWALL_WORKSPACE` (the project name) and `PITWALL_PROJECT_ROOT` only, plus the two of the login.
+A workspace of a project of kind `FOLDER` gets `PITWALL_WORKSPACE` (the project name) and `PITWALL_PROJECT_ROOT` only, plus `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL`.
 
 ## 4. The project file
 
@@ -126,17 +127,19 @@ The owner asked for this on 11 Nov (note 37): the settings of a project also liv
 | What is in it | The five settings of `ProjectSettings`. Nothing else is read |
 | What stays in the engine | The name of the project, its organization, its branch prefix, its main path, and every login |
 | Which copy counts | The file in the main folder, as it is on disk there. Not the copy of a workspace, and not a copy on a branch |
-| When it is read | When a project is added, before each `create_workspace` and `copy_again`, at each `update_project`, and at each engine start |
-| A key that is missing | Its default of section 3.2. Not the old value of the engine |
+| When it is read | When a project is added, before each `create_workspace` and `copy_again`, at each `update_project`, at each engine start, and each time a client subscribes to the `host` stream. A value that changed is sent as `project_upserted` |
+| A key that is missing | Its default of section 3.2. Not the old value of the engine. For `baseBranch` that is the branch that `HEAD` of the main folder names now |
 | A key that the engine does not know | Kept with its value when the engine writes the file. It comes after the known keys, in the order of the names |
-| A file that cannot be read (not JSON, not an object, a wrong type, a path that breaks 3.1, `version` above 1) | The project keeps the last good values, `settings_source` is `FILE_BROKEN`, and `settings_error` says why in one line. `create_workspace` still works, with the last good values |
+| A file that cannot be read (not JSON, not an object, a wrong type, a path or a branch name that breaks 3.1, `version` above 1) | The project keeps the last good values, `settings_source` is `FILE_BROKEN`, and `settings_error` says why in one line. `create_workspace` still works, with the last good values. The engine never writes over such a file: it can be a merge that the owner must finish, or the file of a newer build |
 | No file | The values of the store. `settings_source` is `ENGINE` |
-| `update_project` | Writes the file (a new file beside it, then a rename), with the keys in the order above and 2 spaces of indent, and a line end at the end. It also writes the values to the store. It makes the file when there is none. It never runs `git add` or `git commit`: the owner or an agent commits it |
-| `settings_source` | `FILE` when `git status --porcelain -- pitwall.json` of the main folder prints nothing, `FILE_CHANGED` when it prints a line. A project of kind `FOLDER` with a file: `FILE` |
-| A project of kind `FOLDER` | Has a project file like any other. Only `rebuildable` has a use for it in part 2 |
+| `update_project` | With `settings` set in the command: writes the file (a new file beside it, then a rename), with the keys in the order above and 2 spaces of indent, and a line end at the end. It also writes the values to the store. It makes the file when there is none. It never runs `git add` or `git commit`: the owner or an agent commits it. With `settings` not set (a new name, organization or branch prefix only): the file is not touched. While the source is `FILE_BROKEN`, an update with `settings` is `FAILED_PRECONDITION` |
+| `settings_source` | `FILE` when `git status --porcelain --ignored -- pitwall.json` of the main folder prints nothing, `FILE_CHANGED` when it prints a line (a change, a file that git does not track, or a file that git ignores). A project of kind `FOLDER` with a file: `FILE` |
+| A project of kind `FOLDER` | Has a project file like any other, made only when the owner saves settings. Only `rebuildable` has a use for it in part 2 |
 | Size | At most `PROJECT_FILE_MAX_BYTES`. A bigger file is "cannot be read" |
 
 A new workspace gets `pitwall.json` through git when the file is committed, like every other tracked file. The engine never copies it.
+
+**A known limit** (section 12, item 1): the engine never pulls the main folder. A change of `pitwall.json` that a teammate merged reaches this host when the owner pulls in the main folder. And the app sends the settings that it last saw: a save in the app replaces what the file holds at that moment.
 
 ## 5. Commands
 
@@ -144,29 +147,30 @@ Every rule of CONTRACTS.md section 8.1 holds. The results of these commands are 
 
 A command that changes a project, a workspace, an organization or a login sends the matching `*_upserted` or `*_removed` event on the `host` stream.
 
-A command that runs `git` or `gh` can take a long time. It does not hold the commands of other connections. Its limit is `TOOL_TIMEOUT`, or `CLONE_TIMEOUT` for `clone_project`. At the limit the tool and its whole process group are killed, and the answer is `TOOL_FAILED`.
+A command that runs `git` or `gh` can take a long time. It does not hold the commands of other connections. And these do not hold the later commands of their own connection either (a clone can take half an hour, and the app must still resize a terminal): `list_repos`, `clone_project`, `create_project`, `check_git_login`, `copy_again` and `discard_workspace` run beside what comes after them. A command whose ID is the ID of a command that runs now is not run a second time: it gets the result of that run when it ends. Its limit is `TOOL_TIMEOUT`, or `CLONE_TIMEOUT` for `clone_project`. At the limit the tool and its whole process group are killed, and the answer is `TOOL_FAILED`.
 
 ### 5.1 The table
 
 | Command | Does | Result | Errors |
 |---|---|---|---|
 | `list_folder` | Lists the folders inside the folder of the token. An empty token is the home folder | `folder` | `NOT_FOUND`: a token that this engine did not make, or a folder that is gone. `INVALID_ARGUMENT`: the folder cannot be read |
-| `open_project` | Registers the folder as a project (3.2). For kind `FOLDER` it also makes the one workspace | `project` | `NOT_FOUND` (token, organization). `ALREADY_EXISTS`: a project has this main folder, or this name. `FAILED_PRECONDITION`: the folder is inside `<root>`, or iCloud syncs it (5.4) |
-| `list_repos` | `gh repo list` with the login, at most `REPO_LIST_MAX` | `repos` | `NOT_FOUND` (login). `FAILED_PRECONDITION`: logged out. `TOOL_FAILED` |
-| `clone_project` | `gh repo clone <repo> <projects folder>/<name>`, then as `open_project`. `<name>` is the part of `repo` after the `/` | `project` | `INVALID_ARGUMENT` (repo). `NOT_FOUND` (login, organization). `FAILED_PRECONDITION`: logged out. `ALREADY_EXISTS`: the folder exists. `TOOL_FAILED`: the folder that the clone began is removed |
-| `create_project` | Makes `<projects folder>/<name>`, runs `git init -b main`, writes `README.md` with one line (`# <name>`), commits it. With a login: `gh repo create <name> --source . --push`, with `--private` or `--public`. Then as `open_project` | `project` | `INVALID_ARGUMENT` (name). `NOT_FOUND`. `FAILED_PRECONDITION`: logged out. `ALREADY_EXISTS`: the folder exists. `TOOL_FAILED`: when `gh repo create` fails the local folder stays, the project is registered with no origin, and the error says so |
+| `open_project` | Registers the folder as a project (3.2). Its name is the name of the folder, cut to 64 characters. A name that a project has already gets ` 2`, ` 3`, up to ` <NAME_SUFFIX_MAX>`. For kind `FOLDER` it also makes the one workspace | `project` | `NOT_FOUND` (token, organization). `ALREADY_EXISTS`: a project has this main folder. `FAILED_PRECONDITION`: the folder is inside `<root>`, or iCloud syncs it (5.4) |
+| `list_repos` | `gh repo list [owner]` with the login, at most `REPO_LIST_MAX`. An empty `owner` is the user of the login. Another one is a GitHub organization or user, one part of the rule "Repository" of 3.1 | `repos` | `NOT_FOUND` (login). `INVALID_ARGUMENT` (owner). `FAILED_PRECONDITION`: logged out. `TOOL_FAILED` |
+| `clone_project` | Checks first, before the disk is touched: the repo text, the organization, and the rules of 5.4 for `<projects folder>/<name>`. Then makes that folder (it must not exist: the engine makes it with one call that fails when it is there), runs `gh repo clone <repo> <folder>`, then as `open_project`. `<name>` is the part of `repo` after the `/` | `project` | `INVALID_ARGUMENT` (repo). `NOT_FOUND` (login, organization). `FAILED_PRECONDITION`: logged out, or 5.4. `ALREADY_EXISTS`: the folder exists, and nothing is touched. `TOOL_FAILED`: the folder that this command made is removed |
+| `create_project` | The same checks first as `clone_project`. Then makes `<projects folder>/<name>` (it must not exist), runs `git init -b main`, writes `README.md` with one line (`# <name>`), commits it. With a login: `gh repo create <name> --source . --push`, with `--private` or `--public`. Then as `open_project` | `project` | `INVALID_ARGUMENT` (name). `NOT_FOUND`. `FAILED_PRECONDITION`: logged out, or 5.4. `ALREADY_EXISTS`: the folder exists. `TOOL_FAILED`: when `gh repo create` fails the local folder stays, the project is registered with the origin that git has then (none, or the new one when only the push failed), and the error says so. When a step before `gh` fails, the folder that this command made is removed |
 | `update_project` | Section 4. Also the name, the organization and the branch prefix | `project` | `NOT_FOUND`. `INVALID_ARGUMENT` (3.1). `ALREADY_EXISTS` (name) |
-| `remove_project` | Removes the record. No file is touched | `done` | `NOT_FOUND`. `FAILED_PRECONDITION`: a project of kind `GIT` that has a workspace |
-| `create_workspace` | Section 6 | `workspace`, in `CREATING` | `NOT_FOUND` (project, the other workspace). `FAILED_PRECONDITION`: a project of kind `FOLDER`. `LIMIT_EXCEEDED`: `WORKSPACES_CREATING_MAX` workspaces of this host are in `CREATING` |
+| `remove_project` | Removes the record. No file is touched. For a project of kind `FOLDER`: its one workspace goes with it, and the terminals of that workspace are closed first | `done` | `NOT_FOUND`. `FAILED_PRECONDITION`: a project of kind `GIT` that has a workspace |
+| `create_workspace` | Section 6 | `workspace`, in `CREATING` | `NOT_FOUND` (project, the other workspace). `INVALID_ARGUMENT`: a branch name that breaks 3.1. `FAILED_PRECONDITION`: a project of kind `FOLDER`. `LIMIT_EXCEEDED`: `WORKSPACES_CREATING_MAX` workspaces of this host are in `CREATING` |
 | `retry_workspace` | Runs the steps again, from the step that failed | `workspace`, in `CREATING` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `FAILED` |
 | `discard_workspace` | Section 6.4 | `done` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `FAILED` |
-| `copy_again` | Runs the step COPY again, and replaces the files that it copied before | `workspace` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `READY`, or kind `FOLDER` |
+| `copy_again` | Runs the step COPY again, and this time a file that is there is replaced by the file of the main folder. Never a file that git tracks, and never something that is not a plain file (6.1) | `workspace` | `NOT_FOUND`. `FAILED_PRECONDITION`: not `READY`, or kind `FOLDER` |
 | `create_organization` | A new organization with the ID of the client | `organization` | `INVALID_ARGUMENT` (ID, name). `ALREADY_EXISTS` (name, ID) |
 | `update_organization` | Replaces the name, the login, the git identity and the list of accounts | `organization` | `NOT_FOUND` (organization, login). `INVALID_ARGUMENT`. `ALREADY_EXISTS` (name) |
 | `create_git_login` | Section 7 | `git_login`, `LOGGED_OUT`, with `terminal_id` | `INVALID_ARGUMENT`. `ALREADY_EXISTS` (name) |
 | `check_git_login` | Asks `gh` again (section 7) | `git_login` | `NOT_FOUND` |
 | `open_terminal` with `workspace_id` | A terminal in the folder of the workspace, with the environment of 3.4 | `terminal` | `NOT_FOUND`. `FAILED_PRECONDITION`: the workspace has no folder yet (before the end of the step WORKTREE). `INVALID_ARGUMENT`: more than one of `folder`, `workspace_id`, `folder_token` |
 | `open_terminal` with `folder_token` | A terminal in that folder | `terminal` | `NOT_FOUND` (token) |
+| `open_terminal` with `folder` | As in part 1. On a WebSocket, a `folder` that is not empty is `INVALID_ARGUMENT` from part 2 on: only the tool `pitwall` on the local socket may send a typed path (CONTRACTS.md section 13, item 9) | `terminal` | |
 
 The projects folder of a host is `~/Documents/Code` when that folder exists, else `~/Code`, which the engine makes at the first clone or create. One setting of the engine can name another one: the line `projects_folder` of `state/settings.json`.
 
@@ -177,37 +181,38 @@ The projects folder of a host is `~/Documents/Code` when that folder exists, els
 - The table holds at most `FOLDER_TOKENS_MAX` entries. Above that the oldest are dropped. A dropped token, a token of another engine and a token from before a restart all answer `NOT_FOUND`: the client lists again from the top.
 - A token carries no right by itself. It only stands for a path that the engine showed to this user before.
 - `list_folder` lists folders only, not files. It leaves out names that start with a dot, and it follows no symbolic link: a link to a folder is listed as a folder and resolved only when its token is used. The entries are sorted by name, without case. At most `FOLDER_LIST_MAX` entries: more is cut, never an error.
-- `crumbs` holds the names from the top down. For the home folder of `marc` it is `["Users", "marc"]`. A client shows them. It never joins them into a path and never sends them back.
+- `crumbs` holds the names from the top down. For the home folder of `marc` it is `["Users", "marc"]`. A client shows them. It never joins them into a path and never sends them back. (They are the path in pieces: section 12, item 21 says why they are allowed.)
+- `Repo.is_project`: true when a project of this host has an origin that names the same `owner/name` at github.com, without case, in one of the forms `https://github.com/<o>/<n>`, `git@github.com:<o>/<n>` and `ssh://git@github.com/<o>/<n>`, each with or without `.git` at the end.
 
 ### 5.3 The leak test
 
-No typed field of a message from the host holds an absolute path of the host. The test (card P2.9) runs the full set of commands of this section against an engine whose root, home folder and projects folder are under a folder with a random name, records every frame from the host, decodes it, and fails when any string field of any message holds that random name. Free text is excluded by name: `Error.message`, `Project.settings_error`, `GitState.fetch_error`, `TerminalInfo.title` and the terminal bytes. `TerminalInfo.folder` is the one field of part 1 that holds a path (CONTRACTS.md section 13, item 9). From part 2 it is empty for a terminal that was opened with `workspace_id` or `folder_token`.
+No typed field of a message from the host holds an absolute path of the host. The test (card P2.9) runs the full set of commands of this section against an engine whose root, home folder and projects folder are under a folder with a random name, records every frame from the host, decodes it, and fails when any string field of any message holds `/<that random name>`. Excluded by name: the free text `Error.message`, `Project.settings_error`, `GitState.fetch_error`, `TerminalInfo.title` and the terminal bytes, and the names for people `FolderList.crumbs` and `FolderEntry.name`. `TerminalInfo.folder` is the one field of part 1 that holds a path (CONTRACTS.md section 13, item 9). From part 2 it is empty for a terminal that was opened with `workspace_id` or `folder_token`.
 
 ### 5.4 Folders that are refused
 
-`open_project`, `clone_project` and `create_project` refuse a main folder that iCloud syncs (ARCHITECTURE.md section 4.4). The check, on macOS only: the resolved path is inside `~/Library/Mobile Documents`, or it is inside `~/Documents` or `~/Desktop` while `defaults read com.apple.finder FXICloudDriveDocuments` or `FXICloudDriveDesktop` prints 1 for that folder. The error is `FAILED_PRECONDITION` and names the setting to switch off. They also refuse a folder inside the root of the engine.
+`open_project`, `clone_project` and `create_project` refuse a main folder that iCloud syncs (ARCHITECTURE.md section 4.4). The check, on macOS only: the resolved path is inside `~/Library/Mobile Documents`, or it is inside `~/Documents` or `~/Desktop` while `defaults read com.apple.finder FXICloudDriveDocuments` or `FXICloudDriveDesktop` prints 1 for that folder. The error is `FAILED_PRECONDITION` and names the setting to switch off. They also refuse a folder inside the root of the engine. (ARCHITECTURE.md section 4.4 also wants a host with the setting on to be refused as a whole. Part 2 refuses the folders that the setting syncs, which is what the incident of 10 Nov needs: section 12, item 18.)
 
 ## 6. Create a workspace
 
 `create_workspace` checks its arguments, makes the workspace row in `CREATING` with the step `NAME`, writes an intent `create_workspace` for it, answers, and then runs the steps as a task of the engine. Each step first writes its number into the workspace row and into the intent, and sends `workspace_upserted`. A step that fails sets `FAILED` with the error, and closes the intent.
 
-Workspaces of the same project run the steps NAME and WORKTREE one after the other, because git locks the repository. Every other step of one workspace runs beside the steps of the others.
+Workspaces of the same project run the steps NAME and WORKTREE one after the other, because git locks the repository. A fetch of the `git:` stream for that project waits in the same line. Every other step of one workspace runs beside the steps of the others.
 
 ### 6.1 The steps
 
 | # | Step | Does | Fails with |
 |---|---|---|---|
-| 1 | `NAME` | Picks the name and the branch (6.2). Writes both into the row, and the name into `used_name` | `INTERNAL` only |
-| 2 | `WORKTREE` | Finds the start (6.3). `git fetch origin <start>` when the project has an origin (a fetch that fails is not an error when the start exists in the clone: the step goes on, and the engine log says so). Then `git worktree add --relative-paths -b <branch> <root>/w/<id> <start_ref>` in the main folder | `TOOL_FAILED`. `NOT_FOUND`: the start does not exist |
-| 3 | `COPY` | The copy list (card W2): each file of the main folder that matches a pattern of `copy_list` is copied to the same relative path of the worktree | `INTERNAL` (a file that cannot be read or written) |
-| 4 | `SHARED` | The shared folders (card W3) | `FAILED_PRECONDITION`: git tracks the path. `INTERNAL` |
+| 1 | `NAME` | Picks the name and the branch (6.2). Writes both into the row, and the name into `used_name` | `TOOL_FAILED` (git cannot say if a branch exists). `INTERNAL` (no name after `NAME_TRIES`) |
+| 2 | `WORKTREE` | Finds the start (6.3). `git fetch origin <start>` when the project has an origin (a fetch that fails is not an error when the start exists in the clone: the step goes on, and the engine log says so). Then `git worktree add -b <branch> <root>/w/<id> <start_ref>` in the main folder | `TOOL_FAILED`. `NOT_FOUND`: the start does not exist |
+| 3 | `COPY` | The copy list (card E20): each file of the main folder that matches a pattern of `copy_list` is copied to the same relative path of the worktree | `LIMIT_EXCEEDED` (more than `COPY_FILES_MAX` files). `INTERNAL` (a file that cannot be read or written) |
+| 4 | `SHARED` | The shared folders (card E21) | `FAILED_PRECONDITION`: git tracks the path. `INTERNAL` |
 | 5 | `CONTEXT` | Makes `.context/` in the worktree, and adds the line `.context/` to the exclude file (6.5) | `INTERNAL` |
 | 6 | `PORTS` | Takes the first free block of `PORT_BLOCK` ports from `PORT_FIRST` up: the lowest multiple that no workspace of this host has, except workspaces in `ARCHIVED` and `MOVED`. Writes `port_base` | `LIMIT_EXCEEDED`: no block is left under `PORT_LAST` |
-| 7 | `SETUP` | When `setup_command` is not empty: opens a terminal with the name "Setup" in the worktree, with the environment of 3.4, and types the command and a line end into the login shell. The step does not wait for the command | `SPAWN_FAILED` |
+| 7 | `SETUP` | When `setup_command` is not empty and the workspace has no "Setup" terminal yet (`setup_terminal_id` is empty, or names a terminal that is gone): opens a terminal with the name "Setup" in the worktree, with the environment of 3.4, writes its ID into the row, and types the command and a line end into the login shell. The step does not wait for the command. A retry never types the command a second time into a terminal that is there | `SPAWN_FAILED` |
 | | | The state becomes `READY`. The intent is closed | |
 
 - The setup command runs in the login shell of the owner, as if he typed it. So a command that fails shows in that tab and does not change the state of the workspace (ARCHITECTURE.md 22.2, step 7).
-- Each step can run a second time with no harm: a retry starts at the step that failed. `WORKTREE` on a retry first removes a worktree folder that the failed try left (`git worktree remove --force`, then `git worktree prune`), and uses `-B` when the branch was made by that try.
+- Each step can run a second time with no harm: a retry starts at the step that failed. `WORKTREE` on a retry looks at `git worktree list --porcelain`. When git has a worktree at the folder of this workspace on exactly this branch, the failed try made both: the engine removes that worktree (`git worktree remove --force`, then `git worktree prune`) and adds it again with `-B`. In every other case it uses `-b` as the first time, so a branch of that name that already holds work is never moved: the step fails with `TOOL_FAILED`.
 - "Free port" means free in the store. The engine does not look at what listens.
 
 **The copy list (step 3).**
@@ -217,6 +222,8 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 - The search does not go into `.git`, into a shared folder, or into a folder whose name is in the rebuildable list (the default list of ARCHITECTURE.md 22.6 plus `rebuildable`).
 - A file is not copied when git tracks its path in the worktree (`git ls-files --error-unmatch`).
 - A file is not copied when its path in the worktree exists already. `copy_again` is the exception: it replaces a file that is there, but still never a tracked one.
+- The place in the worktree is looked at without following a link (`symlink_metadata`). Anything there that is not a plain file (a symbolic link, also a broken one, or a folder) is left alone, also by `copy_again`, and the engine log names it. Reason: a setup command can make `.env` a link to the master file, and a copy through that link would empty the master.
+- A file is never opened in place: the copy is written as a new file beside the target and renamed over it.
 - The copy keeps the mode of the file. Folders that are missing in the worktree are made.
 - At most `COPY_FILES_MAX` files and `COPY_FILE_MAX_BYTES` for one file. A bigger file is left out, and the engine log names it. More files is an error.
 
@@ -224,7 +231,7 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 
 1. The real folder is `<main folder>/<entry>`. The engine makes it when it is missing. When that path exists and is not a folder: `FAILED_PRECONDITION`.
 2. When git tracks `<entry>` or anything under it in the worktree: `FAILED_PRECONDITION`, and the message names the path.
-3. When `<worktree>/<entry>` exists as a real folder with nothing in it, it is removed. With something in it: `FAILED_PRECONDITION`.
+3. When `<worktree>/<entry>` exists as a real folder with nothing in it, it is removed. A folder with something in it, a plain file, or a link that points somewhere else: `FAILED_PRECONDITION`, and it stays as it is.
 4. A symbolic link `<worktree>/<entry>` that points at the real folder, as an absolute path. A link that is there already and points there is left alone.
 5. The line `/<entry>` in the exclude file (6.5), with no slash at the end, because git sees a link as a file.
 
@@ -232,7 +239,7 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 
 - The list is `engine/work/src/cities.txt`: 250 lines, one city each, lower case ASCII, `[a-z-]+`, 3 to 16 characters, no line twice, in the order of the alphabet. It was written for this product from public data.
 - The engine picks one line at random, with the same chance for each.
-- When the project used that name before (`used_name`), or a branch `<prefix><name>` exists in the clone or on origin (`git show-ref` on `refs/heads/` and `refs/remotes/origin/`), the engine tries `<name>-2`, then `-3`, up to `-99`. Then it picks another city. After `NAME_TRIES` cities: `INTERNAL`.
+- When the project used that name before (`used_name`), or a branch `<prefix><name>` exists in the clone or on origin (`git show-ref` on `refs/heads/` and `refs/remotes/origin/`), the engine tries `<name>-2`, then `-3`, up to `-<NAME_SUFFIX_MAX>`. Then it picks another city. After `NAME_TRIES` cities: `INTERNAL`.
 - The branch is `<branch_prefix><name>`.
 - No request to a model names anything.
 
@@ -242,12 +249,12 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 |---|---|---|
 | None | `origin/<base_branch>` with an origin, else `<base_branch>` | `git fetch origin <base_branch>` |
 | `branch` | `origin/<branch>` with an origin, else `<branch>` | `git fetch origin <branch>` |
-| `pull_request` | `FETCH_HEAD` at the time of the fetch, written into `start_ref` as the commit ID | `git fetch origin pull/<n>/head`. With no origin: `FAILED_PRECONDITION` |
+| `pull_request` | `FETCH_HEAD` right after the fetch, read while this workspace still holds the line of its project (so no other fetch can change it), and written into `start_ref` as the commit ID | `git fetch origin pull/<n>/head`. With no origin: `FAILED_PRECONDITION` |
 | `workspace_id` | The branch of that workspace | None |
 
 ### 6.4 Discard
 
-`discard_workspace` is the one command of part 2 that removes work, and only work of a creation that failed. It runs `git worktree remove --force` on the folder when it exists, then `git worktree prune`, frees the port block and removes the row. The branch stays, and no remote branch is touched. The name stays in `used_name`. A workspace in `READY` cannot be removed in part 2: archive and delete are part 6.
+`discard_workspace` is the one command of part 2 that removes work, and only work of a creation that failed. It closes the terminals of the workspace first. Then it runs `git worktree remove --force` on the folder when it exists, then `git worktree prune`, frees the port block and removes the row. When the main folder of the project is gone, git cannot run: the engine then removes the folder of the workspace from the disk and the row. A workspace that failed after the step WORKTREE can hold files that an agent or the owner made: the app says so before it sends the command. The branch stays, and no remote branch is touched. The name stays in `used_name`. A workspace in `READY` cannot be removed in part 2: archive and delete are part 6.
 
 ### 6.5 The exclude file
 
@@ -261,11 +268,13 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
 
 ## 7. GitHub logins
 
-- `create_git_login` makes `state/gh/<git_login_id>/` with mode 0700 and the file `gitconfig` in it, and opens a terminal with the name "GitHub login" in the home folder, with `GH_CONFIG_DIR` set to that folder. The owner types `gh auth login` there. It is the flow of the vendor. The engine reads no token and writes none.
+- `create_git_login` makes `state/gh/<git_login_id>/` with mode 0700, and opens a terminal with the name "GitHub login" in the home folder, with `GH_CONFIG_DIR` set to that folder. The owner types `gh auth login` there. It is the flow of the vendor. The engine reads no token and writes none. The terminal row keeps the ID of the login, so a new shell after an engine start gets the same `GH_CONFIG_DIR`.
 - `check_git_login` runs `gh auth status --hostname github.com` with `GH_CONFIG_DIR` set. Exit status 0: `LOGGED_IN`, and `account` is the name after "account " in what it printed. Else `LOGGED_OUT`. The engine also checks when the terminal of the login ends, and at each start.
-- **`gitconfig`**, written again at each `update_organization` that names this login and at each start:
+- **The git config of an organization** is the file `state/gitconfig/<organization_id>`, mode 0600. The engine writes it again at each `create_organization` and `update_organization`, and for every organization at each start. It belongs to the organization, not to the login: two organizations that share one login still commit with their own name.
 
   ```
+  [include]
+      path = <home>/.config/git/config
   [include]
       path = <home>/.gitconfig
   [user]
@@ -273,14 +282,15 @@ Workspaces of the same project run the steps NAME and WORKTREE one after the oth
       email = <git_email of the organization>
   [credential "https://github.com"]
       helper =
-      helper = !gh auth git-credential
+      helper = !<the absolute path of gh> auth git-credential
   ```
 
-  The `[user]` block is left out when both values are empty, and one line of it when one is empty. The include comes first, so the lines after it win. When two organizations share one login, the identity is the one of the organization that was updated last: the app says so in the settings of the organization.
+  The two includes come first, so the lines after them win, and git skips one that is missing. The `[user]` block is left out when both values are empty, and one line of it when one is empty: then the identity of the host user counts. The `[credential]` block is there only when the organization has a login. The path of `gh` is absolute, because the program that runs git can have another `PATH` than the engine.
 - A value of `git_name` or `git_email` with a line end or a control character is `INVALID_ARGUMENT`. The engine writes the values with the quoting of git config (a `"` and a `\` get a `\` before them, and the value stands in quotes).
-- Every tool that the engine runs for a project (`git fetch`, `gh repo clone`, ...) gets `GH_CONFIG_DIR` and `GIT_CONFIG_GLOBAL` of the login of the organization of that project, and `GIT_TERMINAL_PROMPT=0`.
+- Every tool that the engine runs for a project (`git fetch`, `gh repo clone`, ...) gets `GIT_CONFIG_GLOBAL` of the organization of that project, `GH_CONFIG_DIR` of its login when it has one, and `GIT_TERMINAL_PROMPT=0`.
 - A login belongs to one host.
-- Not tested until the home Mac has two logins: ARCHITECTURE.md section 17, item 20.
+- Not tested until the home Mac has two logins: ARCHITECTURE.md section 17, item 20. One point of that test is named here, because it decides how the owner logs in: `gh` keeps its token in the Keychain of macOS, and it is not known if two folders of `gh` get two entries there. If they share one, the second login replaces the first. Then the login must be `gh auth login --insecure-storage`, which keeps the token in the folder of the login (mode 0700). The lead tests this with the owner at the first two logins (section 12, item 23).
+- Not in part 2: one SSH key for each organization through `GIT_SSH_COMMAND` (ARCHITECTURE.md 22.7). A project with an SSH origin uses the keys of the host user.
 
 ## 8. The Keeper
 
@@ -289,7 +299,7 @@ ARCHITECTURE.md section 4.2. Test D5 proved the mechanism on 11 Nov under two La
 ### 8.1 The process
 
 - The Keeper is the same program as the engine: `pitwalld --role keeper --root <dir>`. One fixed path and one signature for both.
-- It listens on `state/keeper.sock`, mode 0600. It never reads or writes a PTY, opens no other file, and has no network.
+- It listens on `state/keeper.sock`, mode 0600, inside `state/` with mode 0700: only the user of the host can connect. It never reads or writes a PTY, opens no other file than its log `state/keeper.log`, and has no network.
 - On macOS it is its own LaunchAgent: `dev.pitwall.keeper` for the stable engine of a host, `dev.pitwall.keeper.test` for the test engine, `dev.pitwall.local.keeper` for the Local engine of the app. `deploy/keeper.plist.template` has `KeepAlive` true and `AbandonProcessGroup` true.
 - The deploy script starts the Keeper when it does not run, and never restarts one that runs. `deploy-host.sh --restart-keeper` does, and it says first that every terminal of that engine ends.
 - A new build of the Keeper starts to run only at the next login or with `--restart-keeper`. So the wire format of 8.2 has a version, and an engine works with a Keeper of an older build.
@@ -312,15 +322,18 @@ response:  "PWK" 0x01 | status (1 byte) | count (2 bytes) | count times (id leng
 | 3 | `drop` | An ID | `ok`, also when it has none. The Keeper closes its descriptor |
 | 4 | `list` | No ID (length 0) | `ok`, `count`, and the IDs in the order of their bytes |
 
-- Status: 0 `ok`, 1 `missing`, 2 `bad` (an unknown op, a `put` with no descriptor, an ID that is empty or longer than 64 bytes), 3 `full` (the Keeper holds `KEEPER_MAX` descriptors).
-- A request with another fourth byte than `0x01` gets one response with status `bad` in the format of version 1, and the Keeper closes that connection.
-- A descriptor that arrives with a request that takes none is closed at once.
+- Status: 0 `ok`, 1 `missing`, 2 `bad` (an unknown op, a `put` with no descriptor or with more than one, an ID that is empty or longer than `KEEPER_ID_MAX` bytes, an ID with a `list`), 3 `full` (the Keeper holds `KEEPER_MAX` descriptors and the `put` is for a new ID).
+- `count` is 0 in every response except the one of `list`.
+- A request is read whole before it is answered: the 6 bytes of its head, then exactly `id length` bytes. A descriptor travels with the first byte of the request (`put`) or of the response (`take`).
+- A request whose first three bytes are not "PWK": the Keeper closes that connection with no response. A request with another fourth byte than `0x01`: one response with status `bad` in the format of version 1, and the Keeper closes that connection. So an engine of a later build that speaks another version sees `bad` and runs with no Keeper, and a Keeper is never asked to guess.
+- Every descriptor that arrives and is not kept (a request that takes none, a second one, a `bad` request) is closed at once.
+- A connection that sends no whole request for `KEEPER_WAIT` is closed. One slow client never holds the others for longer.
 - The Keeper serves several connections. It handles the requests of all of them one at a time.
 - The Keeper does not check what a descriptor is. It ends only by a signal. On SIGTERM it closes everything and ends with status 0.
 
 ### 8.3 The engine with a Keeper
 
-- **Open.** After a terminal starts, the engine sends `put` with a duplicate of the PTY master, before it reads the first byte. A `put` that fails (`full`, or no Keeper) leaves the terminal as a terminal of part 1, and the engine log says so.
+- **Open.** After a terminal starts, the engine sends `put` with the PTY master, before it reads the first byte. A `put` that fails (`full`, or no Keeper) leaves the terminal as a terminal of part 1, and the engine log says so.
 - **The process.** The store holds the process of the terminal as its ID plus its start time (`pid`, `pid_start`).
 - **Close and exit.** When a terminal ends or is closed, the engine sends `drop`.
 - **The Keeper dies.** The engine sees its connection close. It connects again every `KEEPER_RETRY` and, when it is back, sends `put` for every terminal that runs.
@@ -331,7 +344,7 @@ response:  "PWK" 0x01 | status (1 byte) | count (2 bytes) | count times (id leng
 
 For each terminal of the store in the state `running`, in this order (ARCHITECTURE.md 4.2):
 
-1. `take`. `missing`, or no Keeper: the terminal gets a new shell, as in part 1 (CONTRACTS.md 7.7).
+1. `take`. `missing`, or no Keeper: the terminal gets a new shell, as in part 1 (CONTRACTS.md 7.7). The engine sets close-on-exec on the descriptor at once, and it adopts every terminal before it starts any process. A descriptor that is not a terminal (`isatty` says no) is closed, the engine sends `drop`, and the terminal gets a new shell: any process of the user can reach the socket, so the engine does not trust what it gets.
 2. Read the master until a read would block. These bytes are output like any other: they go to the log.
 3. Check the process: the ID of the store still has the start time of the store.
    - It runs: the terminal goes on. After a planned stop (the log has its clean-stop marker) the epoch and the offsets go on, so a viewer resumes with a `delta`. After a crash (no marker) the terminal gets a new epoch and a gap mark in its log, and the engine changes the PTY size by one row and back after `REDRAW_PAUSE`, so a full-screen program draws again.
@@ -358,7 +371,7 @@ Then the engine asks `list` and sends `drop` for every ID that the store does no
 
 - `behind` and `ahead` come from `git rev-list --left-right --count origin/<base_branch>...HEAD` in the worktree. With no origin, both are 0.
 - The engine runs `git fetch origin` for a project when a client subscribes to a `git:` stream of one of its workspaces and the last fetch is older than `FETCH_INTERVAL`, and then every `FETCH_INTERVAL` while at least one such subscription is open. One fetch for a project at a time.
-- The state is computed again after each fetch, and when a client subscribes.
+- The state is computed again after each fetch, when a client subscribes, and every `GIT_STATE_INTERVAL` while a subscription is open (a commit in the worktree changes `ahead` with no fetch). An event goes out only when the state changed.
 - A fetch that fails sets `fetch_error` to the last line that git printed. The numbers stay the old ones.
 - Errors of the subscribe: `NOT_FOUND` for no such workspace, `FAILED_PRECONDITION` for a workspace of a project of kind `FOLDER` or one with no worktree yet.
 
@@ -373,6 +386,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `PORT_LAST` | 65529 | The last port that a block may hold | L |
 | `CITY_COUNT` | 250 | Lines of the city list | A 22.2 |
 | `NAME_TRIES` | 50 | Cities that the name step tries | L |
+| `NAME_SUFFIX_MAX` | 99 | The highest number after a name: `caracas-99` for a workspace, `alpha 99` for a project | L |
 | `WORKSPACES_CREATING_MAX` | 16 | Workspaces of one host in `CREATING` at one time | L |
 | `COPY_FILES_MAX` | 1,000 | Files that one copy step copies | L |
 | `COPY_FILE_MAX_BYTES` | 10,485,760 (10 MiB) | One file of the copy list | L |
@@ -383,6 +397,8 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `TOOL_TIMEOUT` | 120 seconds | One run of `git` or `gh` | L |
 | `CLONE_TIMEOUT` | 1,800 seconds | `gh repo clone` | L |
 | `TOOL_OUTPUT_MAX_BYTES` | 65,536 | What the engine keeps of the output of a tool. The end is kept | L |
+| `TOOL_DRAIN` | 1 second | After a tool ended, the engine reads its output this much longer. A process that the tool left behind can hold the pipe open | L |
+| `GIT_STATE_INTERVAL` | 30 seconds | Between two looks at `behind` and `ahead` of a workspace that a client watches | L |
 | `FETCH_INTERVAL` | 600 seconds | Between two fetches of a project | A 22.5 |
 | `KEEPER_MAX` | 1,024 | Descriptors that the Keeper holds | L |
 | `KEEPER_ID_MAX` | 64 bytes | An ID in a Keeper request | L |
@@ -401,11 +417,12 @@ Added to CONTRACTS.md section 9.1:
     settings.json             settings of this engine: {"projects_folder": "<path>"}. Optional
     keeper.sock               the socket of the Keeper
     keeper.log                the log of the Keeper
-    gh/<git_login_id>/        GH_CONFIG_DIR of one login (mode 0700), with `gitconfig`
+    gh/<git_login_id>/        GH_CONFIG_DIR of one login (mode 0700)
+    gitconfig/<organization_id>   GIT_CONFIG_GLOBAL of one organization (mode 0600, section 7)
     engine.json.moved         the state file of part 1, after the move to the store
 ```
 
-`pitwall doctor` gets three checks: `store` (the database opens and its version is the one of this build), `keeper` (the Keeper answers `list`, and the detail shows how many descriptors it holds), and `workspaces` (no orphan of 6.6).
+`pitwall doctor` gets four checks: `store` (the database opens and its version is the one of this build), `keeper` (the Keeper answers `list`, and the detail shows how many descriptors it holds), `workspaces` (no orphan of 6.6), and `tools` (`git` and `gh` are found, and the detail shows their versions. `git` must be 2.31 or later: the engine uses `rev-parse --path-format`).
 
 The command line: `pitwalld --role keeper --root <dir>`.
 
@@ -413,11 +430,11 @@ The command line: `pitwalld --role keeper --root <dir>`.
 
 The plan left these open. The owner can change any of them. Each change is one contract commit.
 
-1. **The project file is `pitwall.json` at the top of the main folder, and the copy in the main folder is the one that counts** (section 4). A workspace on a branch with another `pitwall.json` does not change the settings of the project. Reason: one truth, and the owner sees it in the folder that he chose. The other choice was the file of the start branch at each creation.
+1. **The project file is `pitwall.json` at the top of the main folder, and the copy in the main folder is the one that counts** (section 4). A workspace on a branch with another `pitwall.json` does not change the settings of the project. Reason: one truth, and the owner sees it in the folder that he chose. The other choice was the file of the start branch at each creation. The price: the engine never pulls the main folder, so a change that a teammate merged counts on this host only after the owner pulls there. And a save in the app replaces what the file holds at that moment.
 2. **A key that the file does not have takes its default, not the value of the engine.** So the file alone says what a project does, for everyone who has the repository.
 3. **The engine writes `pitwall.json` and never commits it.** The app shows "not committed" (`FILE_CHANGED`).
 4. **The branch prefix is private** (in the engine), although decision B6 names it for a team repository: it belongs to the person, not to the repository.
-5. **An organization is a record of one host, with an ID from the client.** The same organization on two hosts has the same ID, and the app makes it on each host. The default host of an organization is data of the app, not of an engine.
+5. **An organization is a record of one host, with an ID from the client.** The same organization on two hosts has the same ID, and the app makes it on each host. The first organization, "Personal", has one fixed ID on every host. The default host of an organization is data of the app, not of an engine. No command removes an organization in part 2.
 6. **The accounts of an organization are stored with their order and nothing more** in part 2. No process gets a variable from them before part 3.
 7. **Folder tokens are random and live in memory.** They end with the engine. No secret and no signing is needed.
 8. **A port is "free" when no workspace of the store has it.** The engine does not probe what listens.
@@ -425,7 +442,7 @@ The plan left these open. The owner can change any of them. Each change is one c
 10. **The setup command is typed into the login shell of a "Setup" terminal,** and the step does not wait for it. So the owner sees it and can type into it, and a setup that fails does not block the workspace (ARCHITECTURE.md 22.2, step 7).
 11. **The Keeper is the program `pitwalld` with the role `keeper`,** not a second program: one fixed path and one signature.
 12. **An adopted process that ends has the exit status `unknown`,** also when the engine runs at that moment. ARCHITECTURE.md 4.2 wants a kqueue process event for the status. That needs code that is not allowed without `unsafe`, for a number that the app only shows. Add it when a status of an adopted shell matters.
-13. **Adoption needs one `unsafe` line** (`tokio::io::unix::AsyncFd::register`, or `pty_process::Pty::from_fd`): tokio has no safe way to watch a descriptor that it did not open. Test D5 showed it. It is allowed in the one file of the Keeper client, with its reason.
+13. **Adoption needs one `unsafe` line** (`tokio::io::unix::AsyncFd::register` of tokio 1.54, or `pty_process::Pty::from_fd`): tokio has no safe way to watch a descriptor that it did not open. Test D5 showed it. It is allowed in the one file of the Keeper client, with its reason.
 14. **A terminal that goes on after a planned restart keeps its epoch.** A viewer resumes with a `delta`, and sees no mark. After a crash it gets a new epoch and a gap mark.
 15. **The store holds no chats yet.** IMPLEMENTATION.md P2.2 names them. Their columns come from the event model of part 3, so their table comes with P3.0.
 16. **`open_terminal.folder` (a typed path) stays** for the tool `pitwall` on the local socket. The app uses `workspace_id` and `folder_token` from part 2. CONTRACTS.md section 13, item 12 still says when the path of the tool must close.
@@ -433,3 +450,10 @@ The plan left these open. The owner can change any of them. Each change is one c
 18. **The iCloud check** of section 5.4 is the Finder setting plus the path. ARCHITECTURE.md section 17, item 19 called it "not designed".
 19. **`create_project` with a login that fails at GitHub keeps the local project.** The owner has a folder with git and a first commit, and the error says that the repository was not made.
 20. **The `git:` stream fetches only while a client watches,** and at a subscribe when the last fetch is old. ARCHITECTURE.md 22.5 says "when a workspace opens, and every 10 minutes while a client is connected".
+21. **`FolderList.crumbs` and `FolderEntry.name` hold the names of folders of the host.** Seam rule 1 of ARCHITECTURE.md section 12 wants no absolute host path in a typed field, and crumbs are a path in pieces. A folder picker cannot work without names. So the rule for them is: a client shows them, never joins them and never sends them back, and a folder is always named by its token.
+22. **The setup command of a project runs with no question,** also the one of a `pitwall.json` that came with a clone. It is what the owner of the repository wrote, and the owner of the host sees it run in the "Setup" tab. Conductor does the same. The owner may want one confirmation the first time a setup command of a new project runs, or when it changed: that is a question for him.
+23. **How the owner logs in to GitHub is open until a test with two logins** (section 7): plain `gh auth login`, or with `--insecure-storage` when two folders of `gh` share one Keychain entry.
+24. **A worktree is added without `--relative-paths`,** against ARCHITECTURE.md 4.4. The option changes the format of the main clone of the owner (`extensions.relativeworktrees`), so that older git programs and other tools refuse the repository, and it needs git 2.48. Relative links matter only when a workspace moves to another host: part 8 decides then.
+25. **Not in part 2, against ARCHITECTURE.md:** the links for people at `~/pitwall/<project>/<name>` (4.4), the refusal of new workspaces under 30 GB of free disk (4.5: `doctor` warns, as in part 1), one SSH key for each organization (22.7), and the refusal of a whole host that has iCloud "Desktop & Documents" on (4.4: the folders that it syncs are refused).
+26. **The git identity is a file of the organization,** `state/gitconfig/<organization_id>`, not of the login as ARCHITECTURE.md 22.7 has it. Two organizations can share one login (B12), and each must still commit with its own name.
+27. **Long commands run beside the others of their connection** (section 5). CONTRACTS.md 8.1 says one at a time. A clone of half an hour would hold every resize of the app.

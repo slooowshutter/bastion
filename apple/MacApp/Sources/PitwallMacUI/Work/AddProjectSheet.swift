@@ -64,6 +64,9 @@ public struct AddProjectModel: Equatable, Sendable {
     public var logins: [PWGitLogin] = []
     /// The login for clone and create. Empty: none.
     public var loginID = ""
+    /// Whose repositories are listed: empty for the user of the login, else
+    /// a GitHub organization or user.
+    public var repoOwner = ""
     public var repos: [PWRepo] = []
     public var repoFilter = ""
     /// "owner/name" of the repository that the owner clicked.
@@ -115,6 +118,8 @@ public enum AddProjectAction: Equatable, Sendable {
     case listFolder(token: String)
     case selectFolder(token: String?)
     case setLogin(String)
+    /// The owner field of the clone part, when the owner presses Return in it.
+    case setRepoOwner(String)
     case setRepoFilter(String)
     case selectRepo(String?)
     case setNewName(String)
@@ -131,6 +136,7 @@ public enum AddProjectID {
     public static let up = "add.up"
     public static func folder(_ token: String) -> String { "add.folder.\(token)" }
     public static let login = "add.login"
+    public static let repoOwner = "add.repoOwner"
     public static let repoFilter = "add.repoFilter"
     public static func repo(_ nameWithOwner: String) -> String { "add.repo.\(nameWithOwner)" }
     public static let newName = "add.newName"

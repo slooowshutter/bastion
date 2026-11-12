@@ -124,3 +124,29 @@ async fn e28_what_is_refused_touches_nothing() {
     assert_eq!(error.code, ErrorCode::ToolFailed);
     assert!(!w.projects.join("gone").exists());
 }
+
+#[tokio::test]
+async fn e28_a_folder_that_would_be_refused_is_never_made() {
+    let mut w = world("echo 'gh must not run' >&2; exit 9");
+    w.context.documents_synced = true;
+    let projects = w.top.join("home/Documents/Code");
+    let error = create_project(&w.context, "alpha", None, true, &projects, "", &git_env())
+        .await
+        .expect_err("iCloud");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    assert!(!projects.join("alpha").exists());
+    w.context.documents_synced = false;
+    let error = create_project(
+        &w.context,
+        "alpha",
+        None,
+        true,
+        &w.projects,
+        "00000000-0000-4000-8000-00000000dead",
+        &git_env(),
+    )
+    .await
+    .expect_err("no organization");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(!w.projects.join("alpha").exists());
+}

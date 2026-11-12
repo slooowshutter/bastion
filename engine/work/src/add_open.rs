@@ -26,12 +26,21 @@ pub struct AddContext {
     pub now_ms: u64,
 }
 
+/// The rules of CONTRACTS-2.md 5.4 for a main folder: `FAILED_PRECONDITION`
+/// when `folder` is the root of the engine or inside it, or when iCloud syncs
+/// it (`crate::folders::icloud_refusal` with the flags of the context).
+/// `folder` need not exist yet: clone and create ask before they make it. Its
+/// deepest part that exists is resolved (`std::fs::canonicalize`), and the
+/// rest is joined to that.
+pub fn check_main_folder(context: &AddContext, folder: &Path) -> Result<(), EngineError> {
+    not_built("E26")
+}
+
 /// Registers `folder` as a project and returns its row.
 ///
 /// 1. Resolve the folder (`std::fs::canonicalize`). `NOT_FOUND` when it
 ///    is not a folder.
-/// 2. Refuse a folder inside the root of the engine, and one that iCloud
-///    syncs (`crate::folders::icloud_refusal`): `FAILED_PRECONDITION`.
+/// 2. `check_main_folder`.
 /// 3. `ALREADY_EXISTS` when a project has this main folder.
 /// 4. The organization: `organization_id`, or the first one of the store
 ///    when it is empty. `NOT_FOUND` when it does not exist.
@@ -40,8 +49,10 @@ pub struct AddContext {
 /// 6. The settings: `crate::project_file::defaults` with that branch
 ///    ("main" for a plain folder). When `pitwall.json` is `Good`, its
 ///    values, with the branch of `HEAD` where the file names none.
-/// 7. The name is the name of the folder. When a project has that name
-///    (without case), the name gets " 2", " 3", ... until it is free.
+/// 7. The name is the name of the folder, cut to 64 characters. When a
+///    project has that name (without case), the name gets " 2", " 3", ...
+///    up to `NAME_SUFFIX_MAX`, and is cut so that it still has at most 64
+///    characters with its number. `ALREADY_EXISTS` when all are taken.
 /// 8. Insert the row. For kind `Folder`, also insert its one workspace:
 ///    state READY, the name of the project, no branch, no port block.
 pub async fn open_project(

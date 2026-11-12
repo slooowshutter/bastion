@@ -99,6 +99,11 @@ impl Paths {
         self.gh().join(git_login_id)
     }
 
+    /// `GIT_CONFIG_GLOBAL` of one organization.
+    pub fn gitconfig(&self, organization_id: &str) -> PathBuf {
+        self.state().join("gitconfig").join(organization_id)
+    }
+
     /// The worktrees: `<root>/w`.
     pub fn workspaces(&self) -> PathBuf {
         self.root.join("w")

@@ -52,6 +52,28 @@ async fn e23_the_kind_the_origin_and_the_branch_of_a_folder() {
     let alone = f.top.join("alone");
     repo(&alone);
     assert_eq!(g::origin_url(&f.tools, &alone, &env).await.expect("no origin"), "");
+    // The user and the password of an address are never kept.
+    git(&alone, &["remote", "add", "origin", "https://example.com/x.git"]);
+    for (set, expected) in [
+        (
+            "https://ana:ghp_secret123@github.com/acme/alpha.git",
+            "https://github.com/acme/alpha.git",
+        ),
+        ("https://token@github.com/acme/alpha", "https://github.com/acme/alpha"),
+        ("git@github.com:acme/alpha.git", "git@github.com:acme/alpha.git"),
+        ("ssh://git@github.com/acme/alpha.git", "ssh://git@github.com/acme/alpha.git"),
+    ] {
+        git(&alone, &["remote", "remove", "origin"]);
+        git(&alone, &["remote", "add", "origin", set]);
+        assert_eq!(g::origin_url(&f.tools, &alone, &env).await.expect("origin"), expected);
+    }
+    std::fs::create_dir_all(f.main.join("deep/er")).expect("folders");
+    assert_eq!(
+        g::common_dir(&f.tools, &f.main.join("deep/er"), &env)
+            .await
+            .expect("from a folder inside"),
+        f.main.join(".git")
+    );
     assert_eq!(
         g::common_dir(&f.tools, &f.main, &env).await.expect("common dir"),
         f.main.join(".git")
@@ -77,12 +99,8 @@ async fn e23_a_worktree_is_added_on_a_new_branch_and_removed() {
         g::common_dir(&f.tools, &folder, &env).await.expect("common dir"),
         f.main.join(".git")
     );
-    // Relative paths: the link file of the worktree holds no absolute path.
-    assert!(
-        !std::fs::read_to_string(folder.join(".git"))
-            .expect("the link file")
-            .contains(f.top.to_str().expect("utf-8"))
-    );
+    // The main clone keeps its format: no extension that an older git refuses.
+    assert_eq!(git(&f.main, &["config", "--get", "core.repositoryformatversion"]).trim(), "0");
 
     // The same branch again is an error of the tool. A retry replaces it.
     let second = f.top.join("w/two");
@@ -95,6 +113,27 @@ async fn e23_a_worktree_is_added_on_a_new_branch_and_removed() {
         .await
         .expect("a retry");
     assert!(folder.join("README.md").is_file() && !folder.join("left-over").exists());
+
+    // A retry never moves a branch that the failed try did not make. Here
+    // `lisbon` holds a commit of the owner, and no worktree of ours is on it.
+    git(&f.main, &["branch", "lisbon"]);
+    git(&f.main, &["checkout", "-q", "lisbon"]);
+    write(&f.main.join("work.txt"), "the work of the owner\n");
+    git(&f.main, &["add", "work.txt"]);
+    git(&f.main, &["commit", "-q", "-m", "the commit of the owner"]);
+    let owner_commit = git(&f.main, &["rev-parse", "lisbon"]);
+    git(&f.main, &["checkout", "-q", "main"]);
+    let third = f.top.join("w/three");
+    write(&third.join("junk"), "a folder that a failed try left\n");
+    let error = g::worktree_add(&f.tools, &f.main, &third, "lisbon", "origin/main", true, &env)
+        .await
+        .expect_err("the branch exists and is not ours");
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert_eq!(
+        git(&f.main, &["rev-parse", "lisbon"]),
+        owner_commit,
+        "the branch of the owner was moved"
+    );
 
     g::worktree_remove(&f.tools, &f.main, &folder, &env).await.expect("remove");
     assert!(!folder.exists());
@@ -135,6 +174,12 @@ async fn e23_a_branch_of_origin_counts_as_taken_and_a_fetch_brings_it() {
         .await
         .expect_err("nothing to fetch");
     assert_eq!(error.code, ErrorCode::ToolFailed);
+    // A name that looks like an option is a name, never an option.
+    let marker = f.top.join("PWNED");
+    let hostile = format!("--upload-pack=touch {}; git-upload-pack", marker.display());
+    let error = g::fetch(&f.tools, &f.main, &hostile, &env).await.expect_err("no such ref");
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(!marker.exists(), "git ran a command from a branch name");
 }
 
 #[tokio::test]
@@ -167,5 +212,10 @@ async fn e23_tracked_paths_behind_ahead_and_a_changed_file() {
         g::is_changed(&f.tools, &f.main, "pitwall.json", &env)
             .await
             .expect("not tracked yet")
+    );
+    write(&f.main.join(".gitignore"), "pitwall.json\n");
+    assert!(
+        g::is_changed(&f.tools, &f.main, "pitwall.json", &env).await.expect("ignored"),
+        "a file that git ignores is not committed either"
     );
 }

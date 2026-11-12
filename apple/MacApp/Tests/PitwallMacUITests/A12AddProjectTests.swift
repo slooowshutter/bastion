@@ -129,7 +129,8 @@ private func model() -> AddProjectModel {
     #expect(labels(sheet).contains("acme/alpha") && find(sheet, AddProjectID.folder("t1")) == nil)
     #expect(press(sheet, AddProjectID.repo("other/gamma")))
     #expect(!press(sheet, AddProjectID.confirm), "no repository is selected: the button is off")
-    #expect(actions == [.selectRepo("other/gamma")])
+    #expect(type(sheet, AddProjectID.repoOwner, "acme-corp"))
+    #expect(actions == [.selectRepo("other/gamma"), .setRepoOwner("acme-corp")])
     try Snapshotter.png(of: sheet, size: AddProjectSheet.size).write(to: shotsDir.appendingPathComponent("a12-clone.png"))
 
     // New project, with an error of the host.

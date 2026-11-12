@@ -94,6 +94,11 @@ fn e20_a_tracked_file_and_a_file_that_is_there_stay() {
     let report = copy_files(&main, &worktree, &opts).expect("copy again");
     assert_eq!(report.copied, [".env", ".env.local"]);
     assert_eq!(text(&worktree.join(".env.local")), "master local\n");
+    assert_eq!(
+        std::fs::read_dir(&worktree).expect("list").count(),
+        3,
+        "no temp file of a copy stays"
+    );
     assert_eq!(text(&worktree.join(".env.example")), "from git\n");
 }
 
@@ -131,6 +136,44 @@ fn e20_a_link_is_never_copied_and_never_followed() {
     let report = copy_files(&main, &worktree, &options(&[".env*"])).expect("copy");
     assert_eq!(report.copied, [".env"]);
     assert!(!worktree.join(".env.link").exists() && !worktree.join("linked").exists());
+}
+
+/// Found by the checker of P2.0: a setup command can make `.env` of a
+/// workspace a link to the master file. A copy through that link emptied the
+/// master.
+#[test]
+fn e20_a_link_in_the_worktree_is_never_written_through() {
+    let (dir, main, worktree) = two_folders();
+    write(&main.join(".env"), "the master\n");
+    write(&main.join(".env.local"), "local master\n");
+    write(&main.join(".env.other"), "other master\n");
+    write(&main.join(".env.dir"), "x\n");
+    let elsewhere = dir.path().join("elsewhere.txt");
+    write(&elsewhere, "not ours\n");
+    std::os::unix::fs::symlink(main.join(".env"), worktree.join(".env")).expect("a link to the master");
+    std::os::unix::fs::symlink(&elsewhere, worktree.join(".env.local")).expect("a link to another file");
+    std::os::unix::fs::symlink(dir.path().join("nothing-here"), worktree.join(".env.other")).expect("a broken link");
+    std::fs::create_dir_all(worktree.join(".env.dir")).expect("a folder in the way");
+    for replace in [false, true] {
+        let mut opts = options(&[".env*"]);
+        opts.replace = replace;
+        let report = copy_files(&main, &worktree, &opts).expect("copy");
+        assert!(report.copied.is_empty(), "replace {replace}: {:?}", report.copied);
+        assert_eq!(report.left_alone, [".env", ".env.dir", ".env.local", ".env.other"]);
+        assert_eq!(
+            text(&main.join(".env")),
+            "the master\n",
+            "the master file was written through the link"
+        );
+        assert_eq!(text(&elsewhere), "not ours\n");
+        assert!(!dir.path().join("nothing-here").exists(), "a file was made through a broken link");
+        assert!(
+            std::fs::symlink_metadata(worktree.join(".env"))
+                .expect("there")
+                .file_type()
+                .is_symlink()
+        );
+    }
 }
 
 #[test]

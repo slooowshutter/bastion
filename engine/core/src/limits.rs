@@ -122,6 +122,10 @@ pub const CITY_COUNT: usize = 250;
 /// Cities that the name step tries before it gives up.
 pub const NAME_TRIES: usize = 50;
 
+/// The highest number after a name: `caracas-99` for a workspace, `alpha 99`
+/// for a project.
+pub const NAME_SUFFIX_MAX: u32 = 99;
+
 /// Workspaces of one host in the state CREATING at one time.
 pub const WORKSPACES_CREATING_MAX: u32 = 16;
 
@@ -151,6 +155,13 @@ pub const CLONE_TIMEOUT: Duration = Duration::from_secs(1_800);
 
 /// What the engine keeps of the output of a tool. The end is kept.
 pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
+
+/// After a tool ended, the engine reads its output this much longer: a
+/// process that the tool left behind can hold the pipe open.
+pub const TOOL_DRAIN: Duration = Duration::from_secs(1);
+
+/// Between two looks at `behind` and `ahead` of a workspace that a client watches.
+pub const GIT_STATE_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Between two fetches of a project.
 pub const FETCH_INTERVAL: Duration = Duration::from_secs(600);

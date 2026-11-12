@@ -6,7 +6,7 @@ mod common;
 use common::write;
 use pitwall_core::limits::PROJECT_FILE_MAX_BYTES;
 use pitwall_protocol::pb::{ErrorCode, ProjectSettings};
-use pitwall_work::project_file::{FileState, PROJECT_FILE, check_settings, defaults, read, write as write_file};
+use pitwall_work::project_file::{FileState, PROJECT_FILE, check_branch_name, check_settings, defaults, read, write as write_file};
 
 fn settings() -> ProjectSettings {
     ProjectSettings {
@@ -107,6 +107,12 @@ fn e22_a_file_that_cannot_be_read_is_broken_with_a_reason() {
         (r#"{"version": 2}"#, "a newer version"),
         (r#"{"copyList": ["../outside"]}"#, "a path that leaves the folder"),
         (r#"{"sharedFolders": ["/abs"]}"#, "an absolute path"),
+        (r#"{"sharedFolders": ["a/.git/hooks"]}"#, "a path into .git"),
+        (
+            r#"{"baseBranch": "--upload-pack=touch /tmp/x"}"#,
+            "a branch name that git would read as an option",
+        ),
+        (r#"{"baseBranch": "my branch"}"#, "a branch name with a space"),
     ];
     for (text, why) in cases {
         write(&file, text);
@@ -123,18 +129,40 @@ fn e22_a_file_that_cannot_be_read_is_broken_with_a_reason() {
     let big = format!("{{\"notes\": \"{}\"}}", "x".repeat(PROJECT_FILE_MAX_BYTES as usize));
     write(&file, &big);
     assert!(matches!(read(dir.path()), FileState::Broken(_)), "a file over the size limit");
-    // A broken old file is replaced by a write.
-    write(&file, "[1, 2]");
-    write_file(dir.path(), &settings()).expect("write over a broken file");
-    assert_eq!(read(dir.path()), FileState::Good(settings()));
+    // A broken file is never written over: it can be a merge that the owner
+    // must finish, or the file of a newer build.
+    for broken in [
+        "[1, 2]",
+        "<<<<<<< HEAD\n{}\n=======\n{}\n>>>>>>> other\n",
+        r#"{"version": 2, "future": true}"#,
+    ] {
+        write(&file, broken);
+        let error = write_file(dir.path(), &settings()).expect_err("a write over a broken file");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), broken, "the broken file was changed");
+    }
 }
 
 #[test]
 fn e22_the_paths_of_the_settings_follow_the_rule() {
     check_settings(&settings()).expect("good settings");
     check_settings(&ProjectSettings::default()).expect("empty settings");
-    let good = ["a", ".env*", "a/b/c", "naïve/日本", "a b", "..a", "a..b"];
-    let bad = ["", "/a", "a/", "a//b", "../a", "a/../b", "./a", "a/./b", "a\nb", "a\u{7}"];
+    let good = ["a", ".env*", "a/b/c", "naïve/日本", "a b", "..a", "a..b", ".gitignore", "a.git"];
+    let bad = [
+        "",
+        "/a",
+        "a/",
+        "a//b",
+        "../a",
+        "a/../b",
+        "./a",
+        "a/./b",
+        "a\nb",
+        "a\u{7}",
+        ".git",
+        ".git/config",
+        "a/.git/b",
+    ];
     for path in good {
         check_settings(&ProjectSettings {
             copy_list: vec![path.into()],
@@ -173,6 +201,57 @@ fn e22_the_paths_of_the_settings_follow_the_rule() {
     assert!(
         check_settings(&ProjectSettings {
             base_branch: "a\tb".into(),
+            ..Default::default()
+        })
+        .is_err()
+    );
+}
+
+/// Found by the checker of P2.0: `git fetch origin "--upload-pack=<command>"`
+/// runs the command. A branch name comes from `pitwall.json`, which anyone
+/// with the repository can write.
+#[test]
+fn e22_a_branch_name_can_never_be_an_option_of_git() {
+    for good in [
+        "main",
+        "develop",
+        "marc/caracas-2",
+        "release/1.2.x",
+        "naïve",
+        "a.b_c-d",
+        &"b".repeat(255),
+    ] {
+        check_branch_name(good).unwrap_or_else(|e| panic!("{good:?} is a fine branch name: {e}"));
+    }
+    let long = "b".repeat(256);
+    for bad in [
+        "",
+        "-x",
+        "--upload-pack=touch x",
+        "a b",
+        "a..b",
+        "a~1",
+        "a^",
+        "a:b",
+        "a?",
+        "a*",
+        "a[b",
+        "a\\b",
+        "a\nb",
+        "a\u{7f}",
+        long.as_str(),
+    ] {
+        let error = check_branch_name(bad).expect_err(bad);
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{bad:?}");
+    }
+    check_settings(&ProjectSettings {
+        base_branch: String::new(),
+        ..Default::default()
+    })
+    .expect("an empty base branch means the branch of HEAD");
+    assert!(
+        check_settings(&ProjectSettings {
+            base_branch: "-x".into(),
             ..Default::default()
         })
         .is_err()

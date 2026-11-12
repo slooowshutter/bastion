@@ -16,7 +16,13 @@ pub struct TerminalRow {
     pub workspace_id: String,
     /// A name that the engine gave, for example "Setup". Empty: none.
     pub name: String,
+    /// Where the shell starts. With `folder_private` it is kept for a new
+    /// shell after an engine start and never sent to a client.
     pub folder: String,
+    /// True for a terminal that was opened with a folder token.
+    pub folder_private: bool,
+    /// The GitHub login whose terminal this is. Empty: none.
+    pub git_login_id: String,
     pub cols: u16,
     pub rows: u16,
     pub created_ms: u64,

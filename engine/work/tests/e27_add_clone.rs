@@ -41,7 +41,7 @@ fn login_env(top: &std::path::Path) -> Vec<(String, String)> {
 async fn e27_the_repositories_of_a_login() {
     let mut w = world("exit 1");
     w.context.tools = common::tools(&w.top, &gh_script(&w.top));
-    let repos = list_repos(&w.context.tools, &login_env(&w.top), &w.top, &|name| name == "acme/beta")
+    let repos = list_repos(&w.context.tools, &login_env(&w.top), &w.top, "", &|name| name == "acme/beta")
         .await
         .expect("list");
     assert_eq!(repos.len(), 2);
@@ -67,9 +67,28 @@ async fn e27_the_repositories_of_a_login() {
         "{log}"
     );
 
+    // With an owner: a GitHub organization, before the options.
+    list_repos(&w.context.tools, &login_env(&w.top), &w.top, "acme-corp", &|_| false)
+        .await
+        .expect("list");
+    let log = std::fs::read_to_string(w.top.join("gh.log")).expect("log");
+    assert!(
+        log.lines()
+            .last()
+            .expect("a line")
+            .starts_with(&format!("repo list acme-corp --limit {REPO_LIST_MAX} --json ")),
+        "{log}"
+    );
+    for bad in ["-x", "a/b", "a b", "..", "--limit"] {
+        let error = list_repos(&w.context.tools, &login_env(&w.top), &w.top, bad, &|_| false)
+            .await
+            .expect_err(bad);
+        assert_eq!(error.code, ErrorCode::InvalidArgument, "{bad:?}");
+    }
+
     w.context.tools = common::tools(&w.top, "echo 'HTTP 401: Bad credentials' >&2; exit 1");
     assert_eq!(
-        list_repos(&w.context.tools, &login_env(&w.top), &w.top, &|_| false)
+        list_repos(&w.context.tools, &login_env(&w.top), &w.top, "", &|_| false)
             .await
             .expect_err("gh failed")
             .code,
@@ -77,7 +96,7 @@ async fn e27_the_repositories_of_a_login() {
     );
     w.context.tools = common::tools(&w.top, "echo 'not json'");
     assert_eq!(
-        list_repos(&w.context.tools, &login_env(&w.top), &w.top, &|_| false)
+        list_repos(&w.context.tools, &login_env(&w.top), &w.top, "", &|_| false)
             .await
             .expect_err("not JSON")
             .code,
@@ -157,4 +176,56 @@ async fn e27_a_clone_that_fails_leaves_no_folder_and_no_project() {
             .expect_err(bad);
         assert_eq!(error.code, ErrorCode::InvalidArgument, "{bad:?}");
     }
+}
+
+#[tokio::test]
+async fn e27_a_folder_that_would_be_refused_is_never_cloned_into() {
+    let mut w = world("exit 1");
+    w.context.tools = common::tools(&w.top, &gh_script(&w.top));
+    repo(&w.top.join("remotes/acme/alpha"));
+    // The projects folder is in Documents, and iCloud syncs Documents.
+    w.context.documents_synced = true;
+    let projects = w.top.join("home/Documents/Code");
+    let error = clone_project(&w.context, &login_env(&w.top), "acme/alpha", &projects, "")
+        .await
+        .expect_err("iCloud");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    assert!(!projects.join("alpha").exists());
+    assert!(!w.top.join("gh.log").exists(), "gh ran before the folder was checked");
+    // An organization that does not exist: the same, before the disk is touched.
+    w.context.documents_synced = false;
+    let error = clone_project(
+        &w.context,
+        &login_env(&w.top),
+        "acme/alpha",
+        &w.projects,
+        "00000000-0000-4000-8000-00000000dead",
+    )
+    .await
+    .expect_err("no organization");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(!w.projects.join("alpha").exists() && !w.top.join("gh.log").exists());
+}
+
+#[tokio::test]
+async fn e27_two_clones_at_the_same_time_never_remove_each_other() {
+    let mut w = world("exit 1");
+    // This gh waits a moment, so that the two clones overlap.
+    let script = format!("sleep 1\n{}", gh_script(&w.top));
+    w.context.tools = common::tools(&w.top, &script);
+    repo(&w.top.join("remotes/acme/alpha"));
+    let env = login_env(&w.top);
+    let (first, second) = tokio::join!(
+        clone_project(&w.context, &env, "acme/alpha", &w.projects, ""),
+        clone_project(&w.context, &env, "acme/alpha", &w.projects, "")
+    );
+    let results = [first, second];
+    assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "exactly one clone wins");
+    let lost = results.iter().find_map(|r| r.as_ref().err()).expect("one lost");
+    assert_eq!(lost.code, ErrorCode::AlreadyExists);
+    assert!(
+        w.projects.join("alpha/README.md").is_file(),
+        "the clone of the winner is still there"
+    );
+    assert_eq!(w.context.store.lock().expect("lock").projects().expect("list").len(), 1);
 }

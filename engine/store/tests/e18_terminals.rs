@@ -17,6 +17,8 @@ fn terminal(created_ms: u64) -> TerminalRow {
         workspace_id: String::new(),
         name: String::new(),
         folder: "~/code".into(),
+        folder_private: false,
+        git_login_id: String::new(),
         cols: 120,
         rows: 40,
         created_ms,
@@ -34,7 +36,9 @@ fn e18_terminals_are_put_listed_and_removed() {
     let second = TerminalRow {
         workspace_id: new_id(),
         name: "Setup".into(),
-        folder: String::new(),
+        folder: "/Users/someone/picked".into(),
+        folder_private: true,
+        git_login_id: new_id(),
         pid: 4_242,
         pid_start: 1_794_400_000_123_456,
         ..terminal(2_000)

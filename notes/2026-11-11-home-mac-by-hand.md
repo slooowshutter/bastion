@@ -21,6 +21,19 @@ The lead did the rest over SSH. The names: "14" is the home Mac, "16" is the lap
 | 7 | Browser | Tailscale admin page: disable key expiry for the 14 (A4). It expires on 17 Apr 2027 | Not urgent |
 | 8 | 16 | E1: Shift+Enter in `claude`, a paste, and your dictation tool, in a Pitwall tab | Needs a person at the keyboard |
 
+### Decisions that the lead took and that you may want another way (part 2)
+
+All 27 are in `CONTRACTS-2.md` section 12. These are the ones to look at:
+
+| # | The default that is built | Say so if you want |
+|---|---|---|
+| 1 | The settings of a project are in `pitwall.json` at the top of its main folder. The copy in the main folder counts, not the one of a branch. The app writes it and never commits it | The file of the start branch at each new workspace, or another file name |
+| 22 | The setup command of a project runs with no question in a "Setup" tab, also the one that came with a clone | One confirmation the first time, or when the command changed |
+| 23 | How you log in to GitHub for each login is open until a test with two logins: plain `gh auth login`, or with `--insecure-storage` (the token in a private folder, not in the Keychain) if two logins share one Keychain entry | The lead tests it with you at the first two logins |
+| 24 | A worktree is made with absolute paths inside git, not relative ones: the relative form changes the format of your main clone, and older tools then refuse it | Relative paths now. They matter only when a workspace moves to another Mac (part 8) |
+| 9 | Only a workspace whose creation failed can be removed in part 2. A ready one stays until part 6 has archive and delete | A "remove" for a ready workspace with no changes |
+| 5 | An organization lives on each host with the same ID. "Personal" exists on every host from the start. Nothing removes an organization yet | |
+
 Not needed any more: A1, A3, A5, A6, A9, B1, B2, B3 (all true, checked over SSH). A7: FileVault stays off by your decision, so E4 does not apply.
 
 ### Pair the app of the 16 (item 2)

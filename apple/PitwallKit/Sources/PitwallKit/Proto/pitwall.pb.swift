@@ -2027,7 +2027,8 @@ public nonisolated struct PWProject: Sendable {
 
   public var kind: PWProjectKind = .unspecified
 
-  /// Empty when the repository has no origin.
+  /// Empty when the repository has no origin, or when its origin is a path of
+  /// the host. Never with a user or a password.
   public var originURL: String = String()
 
   public var settings: PWProjectSettings {
@@ -2081,6 +2082,10 @@ public nonisolated struct PWListRepos: Sendable {
   // methods supported on all messages.
 
   public var gitLoginID: String = String()
+
+  /// Empty: the repositories of the user of the login. Else a GitHub
+  /// organization or user.
+  public var owner: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2158,8 +2163,9 @@ public nonisolated struct PWCreateProject: Sendable {
   public init() {}
 }
 
-/// Replaces the settings, the name, the organization and the branch prefix.
-/// The settings are written to `pitwall.json` of the main folder.
+/// Replaces the name, the organization and the branch prefix. With `settings`
+/// set, also the settings, which are written to `pitwall.json` of the main
+/// folder. With `settings` not set, the file is not touched.
 public nonisolated struct PWUpdateProject: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -5388,7 +5394,7 @@ nonisolated extension PWOpenProject: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension PWListRepos: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ListRepos"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}git_login_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}git_login_id\0\u{1}owner\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5397,6 +5403,7 @@ nonisolated extension PWListRepos: SwiftProtobuf.Message, SwiftProtobuf._Message
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.gitLoginID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.owner) }()
       default: break
       }
     }
@@ -5406,11 +5413,15 @@ nonisolated extension PWListRepos: SwiftProtobuf.Message, SwiftProtobuf._Message
     if !self.gitLoginID.isEmpty {
       try visitor.visitSingularStringField(value: self.gitLoginID, fieldNumber: 1)
     }
+    if !self.owner.isEmpty {
+      try visitor.visitSingularStringField(value: self.owner, fieldNumber: 2)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWListRepos, rhs: PWListRepos) -> Bool {
     if lhs.gitLoginID != rhs.gitLoginID {return false}
+    if lhs.owner != rhs.owner {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

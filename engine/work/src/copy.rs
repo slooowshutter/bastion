@@ -49,6 +49,9 @@ pub struct CopyReport {
     pub copied: Vec<String>,
     /// Files over `COPY_FILE_MAX_BYTES` that were left out, sorted.
     pub too_big: Vec<String>,
+    /// Paths of the worktree that hold something that is not a plain file,
+    /// sorted. Nothing was written there.
+    pub left_alone: Vec<String>,
 }
 
 /// True when the relative path matches the pattern: `*` is any run of
@@ -60,7 +63,11 @@ pub fn matches(pattern: &str, relative_path: &str) -> bool {
 }
 
 /// Copies every plain file of `main` that matches a pattern to the same
-/// relative path of `worktree`, by the rules of the contract. A file keeps
+/// relative path of `worktree`, by the rules of the contract. The place in the
+/// worktree is looked at without following a link: anything there that is not
+/// a plain file (a link, also a broken one, or a folder) is left alone, also
+/// with `replace`, and goes into `left_alone`. A copy is written as a new file
+/// beside its target and renamed over it, never into an open old file. A file keeps
 /// its mode, and folders that are missing are made. A symbolic link is never
 /// copied and never followed, also when it is a folder.
 ///

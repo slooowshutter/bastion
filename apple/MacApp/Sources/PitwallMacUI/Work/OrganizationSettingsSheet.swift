@@ -50,14 +50,6 @@ public struct OrganizationForm: Equatable, Sendable {
     public static func loginText(_ login: PWGitLogin) -> String {
         notBuilt("A15")
     }
-
-    /// The note under the login menu when another organization of `all`
-    /// uses the same login: "Shared with <names joined with ", ">. Commits
-    /// use the identity of the organization that was saved last." Else an
-    /// empty text. (CONTRACTS-2.md section 7.)
-    public func sharedLoginNote(all: [PWOrganization]) -> String {
-        notBuilt("A15")
-    }
 }
 
 public enum OrganizationSettingsAction: Equatable, Sendable {
@@ -73,7 +65,6 @@ public enum OrganizationSettingsAction: Equatable, Sendable {
 public enum OrganizationSettingsID {
     public static let name = "organization.name"
     public static let login = "organization.login"
-    public static let loginNote = "organization.loginNote"
     public static let newLoginName = "organization.newLoginName"
     public static let newLogin = "organization.newLogin"
     public static let checkLogin = "organization.checkLogin"
@@ -106,9 +97,7 @@ public final class OrganizationSettingsSheet: NSView {
 
     public var onAction: ((OrganizationSettingsAction) -> Void)?
 
-    /// `all` holds every organization of the host, for the note about a
-    /// shared login.
-    public init(form: OrganizationForm, logins: [PWGitLogin], all: [PWOrganization]) {
+    public init(form: OrganizationForm, logins: [PWGitLogin]) {
         notBuilt("A15")
     }
 

@@ -32,6 +32,10 @@ const MIGRATIONS: [&str; 1] = [include_str!("../../migrations/0001_part2.sql")];
 /// The name of the organization that a new store gets.
 pub const FIRST_ORGANIZATION: &str = "Personal";
 
+/// Its ID, the same on every host, so that "Personal" of the laptop and of
+/// the home Mac are one organization for the app (CONTRACTS-2.md section 2).
+pub const FIRST_ORGANIZATION_ID: &str = "00000000-0000-4000-8000-000000000001";
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// No row with that ID. The text names what was looked for.
@@ -119,7 +123,7 @@ impl Store {
         conn.execute(
             "INSERT INTO organization (organization_id, name, created_ms)
              SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM organization)",
-            rusqlite::params![pitwall_protocol::ids::new_id(), FIRST_ORGANIZATION, now_ms as i64],
+            rusqlite::params![FIRST_ORGANIZATION_ID, FIRST_ORGANIZATION, now_ms as i64],
         )?;
         Ok(Store { conn })
     }
@@ -166,6 +170,8 @@ mod tests {
             })
             .expect("one organization");
         assert_eq!((name.as_str(), created), (FIRST_ORGANIZATION, 1_000));
+        assert_eq!(store.first_organization_id().expect("id"), FIRST_ORGANIZATION_ID);
+        assert!(pitwall_protocol::ids::is_valid_id(FIRST_ORGANIZATION_ID));
         use std::os::unix::fs::PermissionsExt;
         assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
         drop(store);
