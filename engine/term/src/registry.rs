@@ -410,11 +410,23 @@ impl Registry {
     /// that change, or `None` when nothing changed. Both happen in one step,
     /// so a subscriber never sees an event that its snapshot already holds.
     pub fn publish(&self, change: impl FnOnce(&mut pb::HostSnapshot) -> Option<Event>) {
+        self.publish_all(|snapshot| change(snapshot).into_iter().collect());
+    }
+
+    /// As `publish`, for a change that is more than one event: each event
+    /// gets its own sequence number, in the order of the list.
+    pub fn publish_all(&self, change: impl FnOnce(&mut pb::HostSnapshot) -> Vec<Event>) {
         let mut state = self.lock_state();
-        if let Some(event) = change(&mut state.extra) {
+        for event in change(&mut state.extra) {
             state.host_seq = state.host_seq.saturating_add(1);
             let _ = state.host_tx.send((state.host_seq, event));
         }
+    }
+
+    /// True from the start of the planned stop on. A command then answers
+    /// `SHUTTING_DOWN` (CONTRACTS.md section 8.1).
+    pub fn is_shutting_down(&self) -> bool {
+        self.lock_state().shutting_down
     }
 
     /// The paths of this engine.
@@ -491,6 +503,10 @@ impl Registry {
     /// token or of a GitHub login. Errors: `INVALID_ARGUMENT` (the size),
     /// `NOT_FOUND` (the folder), `SPAWN_FAILED`.
     pub async fn open(&self, spec: OpenSpec) -> Result<pb::TerminalInfo, EngineError> {
+        // The engine above calls this without the gate of `execute`.
+        if self.is_shutting_down() {
+            return Err(EngineError::new(pb::ErrorCode::ShuttingDown, "the engine stops"));
+        }
         let (cols, rows) = open_size(spec.cols, spec.rows)?;
         // A path is named in an error only when the client named it itself.
         let shown = if spec.folder.is_empty() || spec.folder_private {
@@ -554,12 +570,26 @@ impl Registry {
             kept,
         };
         let info = terminal.info(&status);
-        {
+        let stopping = {
             let mut state = self.lock_state();
-            state.terminals.insert(id.clone(), terminal);
+            if state.shutting_down {
+                true
+            } else {
+                state.terminals.insert(id.clone(), terminal);
             push_host_terminal(&mut state, info.clone());
             state.host_seq = state.host_seq.saturating_add(1);
-            let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info.clone())));
+                let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info.clone())));
+                false
+            }
+        };
+        if stopping {
+            // The stop began while the shell started. The stop took its
+            // list of terminals already, so this one must end here.
+            session.stop().await;
+            if kept {
+                self.forget(&id).await;
+            }
+            return Err(EngineError::new(pb::ErrorCode::ShuttingDown, "the engine stops"));
         }
         self.watch(id.clone(), session.clone());
         // The store has the terminal with its process before the first

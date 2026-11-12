@@ -934,6 +934,10 @@ impl Engine {
         if !is_valid_id(&command_id) {
             return answer(Err(EngineError::invalid("the command ID is not a UUID of version 4")));
         }
+        // As the registry does for the commands of part 1.
+        if self.registry().is_shutting_down() {
+            return answer(Err(EngineError::new(ErrorCode::ShuttingDown, "the engine stops")));
+        }
         let Some(body) = command.body else {
             return answer(Err(EngineError::invalid("the command has no body")));
         };

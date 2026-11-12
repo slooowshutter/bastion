@@ -1102,3 +1102,23 @@ async fn e31_a_fetch_that_fails_is_named_and_the_numbers_stay() {
     assert!(!state.fetch_error.is_empty(), "the error of git is in the state");
     w.registry.shutdown().await;
 }
+
+// ------------------------------------------------------------------------
+// What the checker of part 2 found (12 Nov). Each test failed before its fix.
+
+/// A command of part 2 answers `SHUTTING_DOWN` while the engine stops, as
+/// the commands of part 1 do (CONTRACTS.md section 8.1).
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_command_is_refused_while_the_engine_stops() {
+    let w = World::new().await;
+    w.registry.shutdown().await;
+    let create = Body::CreateOrganization(pb::CreateOrganization {
+        organization_id: new_id(),
+        name: "Late".into(),
+    });
+    assert_eq!(
+        w.run(create).await.expect_err("the engine stops").code,
+        ErrorCode::ShuttingDown as i32
+    );
+    assert_eq!(w.store.lock().expect("lock").organizations().expect("list").len(), 1);
+}

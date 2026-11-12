@@ -15,7 +15,7 @@ use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_store::{SharedStore, Store};
 use pitwall_term::keeper::{KeeperClient, serve};
 use pitwall_term::procinfo;
-use pitwall_term::registry::{Registry, RegistryOptions};
+use pitwall_term::registry::{OpenSpec, Registry, RegistryOptions};
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -366,4 +366,23 @@ async fn e30_a_keeper_that_comes_back_gets_every_terminal_again() {
     registry.shutdown().await;
     assert!(alive(process));
     let _ = std::process::Command::new("kill").args(["-9", &process.0.to_string()]).status();
+}
+
+/// Found by the checker of part 2: `Registry::open`, the way of the engine
+/// above the registry, started a terminal while the engine stopped.
+#[tokio::test(flavor = "multi_thread")]
+async fn e30_open_is_refused_while_the_engine_stops() {
+    let world = World::new();
+    let registry = Registry::load(world.options(false)).await.expect("load");
+    registry.shutdown().await;
+    let opened = registry
+        .open(OpenSpec {
+            cwd: "/tmp".into(),
+            cols: 100,
+            rows: 30,
+            ..OpenSpec::default()
+        })
+        .await;
+    assert_eq!(opened.expect_err("the engine stops").code, pb::ErrorCode::ShuttingDown);
+    assert!(world.store.lock().expect("lock").terminals().expect("rows").is_empty());
 }
