@@ -105,3 +105,13 @@ Outcome: the lead reverted its two changes of the login flow (the login "gh of t
 > go on
 
 Outcome: the lead went on: the Documents permission fault of the 14 (a clone that waited behind a question of macOS), then the work of note 39.
+
+## Note 46: panels that can be dragged (sent to this chat by mistake), then "go on"
+
+> Yeah, this is pretty like, I like the graphite. I lot.   dark modern  from I think I like the, I like the I like the graphite, the graphite is nice. Can we work on adding more features? I like more not features necessarily but for example like dragging panels around. You know that's one thing I like. We could VS Code is that we can drag any panel. The sidebar, the top right panel. You know everything is pretty much a tab. So forget about the sidebar. Just be like a sidebar tab. And so everything has just a name and a place where we can go in. So for exampleSo you know everything is draggable. So even the parts in the middle, if you don't want there's like the big code. This should be absolutely be movable. And so you know in VS Code also when you drag stuff depending. You can drag it next to the tabs of some existing, you know window or thing. But then you can also place it in the middle and you can split, you can choose how to place it. You know like like right, left. Actually on the left side it goes on the half. If you put it in the middle it's like taking the full width. If you go on the right it does the same. Same for the bottom. You can do bottom, top, stuff like this. This is a very good. We should have this feature.
+
+> wrong covo nevermind!
+
+> go on with what you were doing
+
+Outcome: the first message was meant for another conversation; nothing is built from it here. The lead went on.

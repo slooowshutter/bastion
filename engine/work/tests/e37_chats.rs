@@ -15,7 +15,7 @@ use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
 use pitwall_agent::{RecordRef, Source, journal, notes};
 use pitwall_core::Paths;
 use pitwall_core::limits::{
-    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHATS_MAX,
+    AGENT_INIT_WAIT, AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHATS_MAX,
     JOURNAL_SEGMENT_MAX_BYTES, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES,
     SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
@@ -1390,7 +1390,8 @@ async fn lead_the_tool_hub_answers_only_on_the_local_socket() {
 
 /// The owner's `SessionStart` hooks run before the answer to `initialize`.
 /// A hook that runs longer than `AGENT_INIT_WAIT` does not fail the start
-/// (found by test 13 on the 14, 12 Nov). This test takes 35 seconds.
+/// (found by test 13 on the 14, 12 Nov). This test takes 65 seconds: the
+/// hook runs longer than `AGENT_INIT_WAIT`.
 #[tokio::test(flavor = "multi_thread")]
 async fn lead_a_slow_hook_of_the_owner_does_not_fail_the_start() {
     let w = World::new("text", "").await;
@@ -1410,7 +1411,7 @@ for line in sys.stdin:
     got = json.loads(line)
     if got.get("type") == "control_request" and got["request"]["subtype"] == "initialize":
         emit({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "SessionStart:startup"})
-        time.sleep(35)
+        time.sleep(65)
         emit({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "SessionStart:startup", "exit_code": 0})
         emit({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"]}})
     elif got.get("type") == "user":
@@ -1427,7 +1428,7 @@ for line in sys.stdin:
     w.stop().await;
 }
 
-/// `AGENT_INIT_WAIT` is 30 seconds: this test takes that long.
+/// `AGENT_INIT_WAIT` is 60 seconds: this test takes that long.
 #[tokio::test(flavor = "multi_thread")]
 async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
     let w = World::new("text", "").await;
@@ -1440,7 +1441,10 @@ async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
     let events = w
         .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
         .await;
-    assert!(started.elapsed() >= Duration::from_secs(29), "the engine waits for the answer");
+    assert!(
+        started.elapsed() >= AGENT_INIT_WAIT - Duration::from_secs(1),
+        "the engine waits for the answer"
+    );
     assert_eq!(
         kinds(&events),
         [
@@ -1451,7 +1455,10 @@ async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
             "state:exited"
         ]
     );
-    assert!(notices(&events, pb::NoticeLevel::Error)[0].starts_with("The agent did not answer the start request in 30 seconds."));
+    assert!(notices(&events, pb::NoticeLevel::Error)[0].starts_with(&format!(
+        "The agent did not answer the start request in {} seconds.",
+        AGENT_INIT_WAIT.as_secs()
+    )));
     assert_eq!(w.listed(&chat_id).queued, 1, "the prompt stays at the head of the queue");
     assert_eq!(
         w.stored(|s| s.chat_prompt(&chat_id, &prompt_id)).expect("the prompt").state,

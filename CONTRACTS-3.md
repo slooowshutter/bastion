@@ -458,7 +458,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `ATTACHMENT_IMAGE_MAX_BYTES` | 5,242,880 (5 MiB) | An attached picture above this goes to the agent as its path, not as a picture | L |
 | `PROMPT_QUEUE_MAX` | 20 | Accepted prompts of one chat that wait | L |
 | `AGENT_PROCESSES_MAX` | 20 | Agent processes at one time (test 13 runs 20) | A 16 |
-| `AGENT_INIT_WAIT` | 30 seconds | For the answer to `initialize`: silence of the agent while no hook runs | L |
+| `AGENT_INIT_WAIT` | 60 seconds | For the answer to `initialize`: silence of the agent while no hook runs (30 failed 2 starts of 20 on the loaded 14, test 13) | L |
 | `AGENT_INIT_MAX` | 180 seconds | For the answer to `initialize`, hooks or not | L |
 | `AGENT_STOP_WAIT` | 5 seconds | After stdin closed, before `SIGTERM` | L |
 | `AGENT_KILL_WAIT` | 2 seconds | After `SIGTERM`, before `SIGKILL` | L |

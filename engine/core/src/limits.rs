@@ -263,7 +263,9 @@ pub const AGENT_PROCESSES_MAX: usize = 20;
 
 /// The engine waits this long for the answer of an agent to `initialize`,
 /// counted from the last line of the agent, while no hook of the owner runs.
-pub const AGENT_INIT_WAIT: Duration = Duration::from_secs(30);
+/// 60, not 30: on the 14 under 20 starts, `claude` stayed silent more than
+/// 30 seconds after its hooks before it answered (test 13, 12 Nov).
+pub const AGENT_INIT_WAIT: Duration = Duration::from_secs(60);
 
 /// The longest wait for the answer to `initialize`, hooks or not.
 pub const AGENT_INIT_MAX: Duration = Duration::from_secs(180);
