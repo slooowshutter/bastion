@@ -151,6 +151,34 @@ public enum PeekID {
 ///    machine (`PeekID.host`) in `mute`.
 @MainActor
 public final class PeekView: NSView {
+    private var storedModel = PeekModel()
+
+    private let scrim = ShellButton(frame: .zero)
+    private let panel = PeekPanel()
+    private let backButton = PeekButton(radius: Theme.Review.chipRadius, hover: true)
+    private let backIcon = PeekView.makeIcon("arrow.left", size: Theme.Review.peekIcon, color: Theme.Color.soft)
+    private let fileIcon = NSImageView()
+    private let pathField = shellLabel("", font: Theme.Font.mono(Theme.Review.peekPathSize), color: Theme.Color.text)
+    private let closeButton = PeekButton(radius: Theme.Review.chipRadius, hover: true)
+    private let closeKeyCap = PeekView.makeKeyCap("esc")
+    private let closeIcon = PeekView.makeIcon("xmark", size: Theme.Review.peekIcon, color: Theme.Color.soft)
+    private let openFullButton = PeekButton(radius: Theme.Review.chipRadius, hover: true)
+    private let openFullIcon = PeekView.makeIcon(
+        "arrow.up.left.and.arrow.down.right", size: Theme.Review.peekButtonIcon, color: Theme.Color.soft)
+    private let openFullLabel = shellLabel("Open full", font: Theme.Font.ui(Theme.Review.peekButtonSize), color: Theme.Color.soft)
+    private let headLine = PeekView.makeLine()
+    private let tabsScroll = NSScrollView()
+    private let tabsDocument = FlippedView()
+    private let tabsLine = PeekView.makeLine()
+    private let codeView = CodeView()
+    private let footLine = PeekView.makeLine()
+    private let languageField = shellLabel("", font: Theme.Font.ui(Theme.Review.peekFootSize), color: Theme.Color.mute)
+    private let statusField = shellLabel("", font: Theme.Font.ui(Theme.Review.peekFootSize), color: Theme.Color.mute)
+    private let hostDot = NSView()
+    private let hostField = shellLabel("", font: Theme.Font.ui(Theme.Review.peekFootSize), color: Theme.Color.mute)
+
+    private var tabs: [(button: PeekButton, name: NSTextField, close: PeekButton, cross: NSImageView)] = []
+
     /// What the view shows. A new value never sends an action.
     ///
     /// The code view gets a new text only when `path` or `text` changed.
@@ -159,21 +187,34 @@ public final class PeekView: NSView {
     /// `line` differs from the value before: the same model given twice
     /// does not take the owner back to the line.
     public var model: PeekModel {
-        get { notBuilt("A25b") }
-        set { notBuilt("A25b") }
+        get { storedModel }
+        set {
+            let old = storedModel
+            storedModel = newValue
+            updateCode(from: old)
+            applyModel()
+        }
     }
 
     public var onAction: (@MainActor (PeekAction) -> Void)?
 
     /// A `line` of the first model is shown from the start.
     public init(model: PeekModel) {
-        notBuilt("A25b")
+        storedModel = model
+        super.init(frame: .zero)
+        build()
+        codeView.text = model.text
+        codeView.language = model.language
+        if let line = model.line { codeView.show(line: line, flash: true) }
+        applyModel()
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("PeekView is made in code")
     }
+
+    public override var isFlipped: Bool { true }
 
     /// A key while the peek is open. The owner of the view passes the key
     /// events of the window to it first. Escape (the key code 53): when a
@@ -183,6 +224,415 @@ public final class PeekView: NSView {
     /// `CodeView.handleKey`, and its answer is the answer (so cmd-F and
     /// cmd-L work in the peek).
     public func handleKey(_ event: NSEvent) -> Bool {
-        notBuilt("A25b")
+        if codeView.handleKey(event) { return true }
+        if event.keyCode == 53 {
+            onAction?(.close)
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Build
+
+    private func build() {
+        scrim.identifier = NSUserInterfaceItemIdentifier(PeekID.scrim)
+        scrim.layer?.backgroundColor = Theme.Review.peekScrim.cgColor
+        scrim.onClick = { [weak self] in self?.onAction?(.close) }
+        addSubview(scrim)
+
+        panel.identifier = NSUserInterfaceItemIdentifier(PeekID.panel)
+        panel.wantsLayer = true
+        panel.layer?.backgroundColor = Theme.Color.surface.cgColor
+        panel.layer?.cornerRadius = Theme.Review.peekRadius
+        panel.layer?.borderWidth = 1
+        panel.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        panel.layer?.masksToBounds = true
+        addSubview(panel)
+
+        backButton.identifier = NSUserInterfaceItemIdentifier(PeekID.back)
+        backButton.onClick = { [weak self] in self?.onAction?(.back) }
+        backButton.addSubview(backIcon)
+        panel.addSubview(backButton)
+
+        panel.addSubview(fileIcon)
+
+        pathField.lineBreakMode = .byTruncatingHead
+        pathField.identifier = NSUserInterfaceItemIdentifier(PeekID.path)
+        panel.addSubview(pathField)
+
+        openFullButton.identifier = NSUserInterfaceItemIdentifier(PeekID.openFull)
+        openFullButton.onClick = { [weak self] in self?.onAction?(.openFull) }
+        openFullButton.addSubview(openFullIcon)
+        openFullButton.addSubview(openFullLabel)
+        panel.addSubview(openFullButton)
+
+        closeButton.identifier = NSUserInterfaceItemIdentifier(PeekID.close)
+        closeButton.onClick = { [weak self] in self?.onAction?(.close) }
+        closeButton.addSubview(closeKeyCap)
+        closeButton.addSubview(closeIcon)
+        panel.addSubview(closeButton)
+
+        panel.addSubview(headLine)
+
+        tabsScroll.drawsBackground = false
+        tabsScroll.borderType = .noBorder
+        tabsScroll.hasVerticalScroller = false
+        tabsScroll.hasHorizontalScroller = true
+        tabsScroll.scrollerStyle = .overlay
+        tabsScroll.autohidesScrollers = true
+        tabsScroll.documentView = tabsDocument
+        panel.addSubview(tabsScroll)
+
+        panel.addSubview(tabsLine)
+
+        codeView.identifier = NSUserInterfaceItemIdentifier(PeekID.code)
+        codeView.isEditable = false
+        panel.addSubview(codeView)
+
+        panel.addSubview(footLine)
+
+        languageField.identifier = NSUserInterfaceItemIdentifier(PeekID.language)
+        panel.addSubview(languageField)
+
+        statusField.identifier = NSUserInterfaceItemIdentifier(PeekID.status)
+        statusField.lineBreakMode = .byTruncatingTail
+        panel.addSubview(statusField)
+
+        hostDot.wantsLayer = true
+        hostDot.layer?.cornerRadius = Theme.Review.peekFootDot / 2
+        panel.addSubview(hostDot)
+
+        hostField.identifier = NSUserInterfaceItemIdentifier(PeekID.host)
+        panel.addSubview(hostField)
+    }
+
+    // MARK: - The model
+
+    /// Writes the code view, and jumps to the line of a new value. Sends no
+    /// action. The `path` and `text` of the value before decide whether the
+    /// text is written again and whether the line is taken.
+    private func updateCode(from old: PeekModel) {
+        if old.path != storedModel.path || old.text != storedModel.text {
+            codeView.text = storedModel.text
+        }
+        codeView.language = storedModel.language
+        if let line = storedModel.line,
+            old.path != storedModel.path || old.text != storedModel.text || old.line != storedModel.line
+        {
+            codeView.show(line: line, flash: true)
+        }
+    }
+
+    /// Writes every part of the model into the views. Sends no action.
+    private func applyModel() {
+        applyPath()
+        fileIcon.image = PeekView.symbol(fileSymbol(storedModel.path), size: Theme.Review.peekIcon)
+        fileIcon.contentTintColor = Theme.Color.soft
+
+        backButton.isEnabled = storedModel.canGoBack
+        backButton.alphaValue = storedModel.canGoBack ? 1 : Theme.Review.peekOffOpacity
+
+        languageField.stringValue = storedModel.language?.name ?? "Plain text"
+
+        statusField.stringValue = storedModel.status
+        statusField.isHidden = storedModel.status.isEmpty
+        statusField.textColor = storedModel.statusIsError ? Theme.Color.del : Theme.Color.mute
+
+        hostField.stringValue = storedModel.hostName
+        hostField.isHidden = storedModel.hostName.isEmpty
+        hostDot.isHidden = storedModel.hostName.isEmpty
+        hostDot.layer?.backgroundColor = (NSColor(hexString: storedModel.hostColorHex) ?? Theme.Color.mute).cgColor
+
+        rebuildTabs()
+        needsLayout = true
+    }
+
+    /// The path label: the folder with its "/" in `mute`, the name in
+    /// `text`. A path with no "/" shows only its name, in `text`.
+    private func applyPath() {
+        let font = Theme.Font.mono(Theme.Review.peekPathSize)
+        let ns = storedModel.path as NSString
+        let slash = ns.range(of: "/", options: .backwards)
+        if slash.location == NSNotFound {
+            pathField.attributedStringValue = NSAttributedString(
+                string: storedModel.path, attributes: [.font: font, .foregroundColor: Theme.Color.text])
+            return
+        }
+        let split = slash.location + slash.length
+        let text = NSMutableAttributedString(
+            string: ns.substring(to: split), attributes: [.font: font, .foregroundColor: Theme.Color.mute])
+        text.append(
+            NSAttributedString(string: ns.substring(from: split), attributes: [.font: font, .foregroundColor: Theme.Color.text]))
+        pathField.attributedStringValue = text
+    }
+
+    /// Makes one tab for each open path again. A click on a tab sends
+    /// `.selectTab`, a click on its "x" sends `.closeTab`.
+    private func rebuildTabs() {
+        for subview in tabsDocument.subviews { subview.removeFromSuperview() }
+        tabs = storedModel.openPaths.map { path in
+            let selected = path == storedModel.path
+            let tab = PeekButton(radius: Theme.Review.peekTabRadius, hover: false)
+            tab.identifier = NSUserInterfaceItemIdentifier(PeekID.tab(path))
+            tab.onClick = { [weak self] in self?.onAction?(.selectTab(path)) }
+            tab.layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
+            let name = shellLabel(
+                baseName(path), font: Theme.Font.mono(Theme.Review.peekTabSize), color: selected ? Theme.Color.text : Theme.Color.mute)
+            tab.addSubview(name)
+
+            let close = PeekButton(radius: Theme.Review.peekTabRadius, hover: false)
+            close.identifier = NSUserInterfaceItemIdentifier(PeekID.tabClose(path))
+            close.onClick = { [weak self] in self?.onAction?(.closeTab(path)) }
+            let cross = PeekView.makeIcon("xmark", size: Theme.Review.peekTabClose, color: Theme.Color.mute)
+            close.addSubview(cross)
+            tab.addSubview(close)
+
+            tabsDocument.addSubview(tab)
+            return (tab, name, close, cross)
+        }
+    }
+
+    // MARK: - Layout
+
+    public override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        scrim.frame = bounds
+
+        let panelWidth = (width * Theme.Review.peekWidthShare).rounded()
+        let panelHeight = (height * Theme.Review.peekHeightShare).rounded()
+        panel.frame = NSRect(
+            x: ((width - panelWidth) / 2).rounded(), y: ((height - panelHeight) / 2).rounded(), width: panelWidth, height: panelHeight)
+
+        layoutHead(panelWidth)
+        layoutTabs(panelWidth)
+        layoutCode(panelWidth, panelHeight)
+        layoutFoot(panelWidth, panelHeight)
+        codeView.layoutSubtreeIfNeeded()
+    }
+
+    private func layoutHead(_ panelWidth: CGFloat) {
+        let head = Theme.Review.peekHeadHeight
+        let icon = Theme.Review.peekIcon
+        let backSide = icon + 2 * Theme.Review.peekIconPadding
+        backButton.frame = NSRect(
+            x: Theme.Review.peekHeadPaddingLeft, y: (head - backSide) / 2, width: backSide, height: backSide)
+        backIcon.frame = NSRect(x: Theme.Review.peekIconPadding, y: Theme.Review.peekIconPadding, width: icon, height: icon)
+
+        var x = Theme.Review.peekHeadPaddingLeft + backSide + Theme.Review.peekHeadGap
+        fileIcon.frame = NSRect(x: x, y: (head - icon) / 2, width: icon, height: icon)
+        x += icon + Theme.Review.peekHeadGap
+        let pathX = x
+
+        let buttonHeight = Theme.Review.peekButtonHeight
+        let keyCapWidth = closeKeyCap.frame.width
+        let closeWidth = 2 * Theme.Review.peekButtonPaddingX + keyCapWidth + Theme.Review.peekButtonGap + icon
+        let openFullLabelWidth = fittedSize(openFullLabel).width
+        let openFullWidth =
+            2 * Theme.Review.peekButtonPaddingX + Theme.Review.peekButtonIcon + Theme.Review.peekButtonGap + openFullLabelWidth
+        let closeX = panelWidth - Theme.Review.peekHeadPaddingRight - closeWidth
+        let openFullX = closeX - Theme.Review.peekButtonsGap - openFullWidth
+
+        closeButton.frame = NSRect(x: closeX, y: (head - buttonHeight) / 2, width: closeWidth, height: buttonHeight)
+        closeKeyCap.frame = NSRect(
+            x: Theme.Review.peekButtonPaddingX, y: (buttonHeight - closeKeyCap.frame.height) / 2, width: keyCapWidth,
+            height: closeKeyCap.frame.height)
+        closeIcon.frame = NSRect(
+            x: Theme.Review.peekButtonPaddingX + keyCapWidth + Theme.Review.peekButtonGap, y: (buttonHeight - icon) / 2, width: icon,
+            height: icon)
+
+        openFullButton.frame = NSRect(x: openFullX, y: (head - buttonHeight) / 2, width: openFullWidth, height: buttonHeight)
+        openFullIcon.frame = NSRect(
+            x: Theme.Review.peekButtonPaddingX, y: (buttonHeight - Theme.Review.peekButtonIcon) / 2,
+            width: Theme.Review.peekButtonIcon, height: Theme.Review.peekButtonIcon)
+        let openFullLabelHeight = fittedSize(openFullLabel).height
+        openFullLabel.frame = NSRect(
+            x: Theme.Review.peekButtonPaddingX + Theme.Review.peekButtonIcon + Theme.Review.peekButtonGap,
+            y: (buttonHeight - openFullLabelHeight) / 2, width: openFullLabelWidth, height: openFullLabelHeight)
+
+        let pathHeight = fittedSize(pathField).height
+        let pathAvailable = max(0, openFullX - Theme.Review.peekHeadGap - pathX)
+        let pathWidth = min(fittedSize(pathField).width, pathAvailable)
+        pathField.frame = NSRect(x: pathX, y: (head - pathHeight) / 2, width: pathWidth, height: pathHeight)
+
+        headLine.frame = NSRect(x: 0, y: head, width: panelWidth, height: 1)
+    }
+
+    private func layoutTabs(_ panelWidth: CGFloat) {
+        let head = Theme.Review.peekHeadHeight
+        let tabsHeight = Theme.Review.peekTabsHeight
+        tabsScroll.frame = NSRect(
+            x: Theme.Review.peekTabsPaddingX, y: head, width: max(0, panelWidth - 2 * Theme.Review.peekTabsPaddingX), height: tabsHeight)
+        let tabHeight = Theme.Review.peekTabHeight
+        let closeSize = Theme.Review.peekTabClose
+        var x: CGFloat = 0
+        for part in tabs {
+            let nameSize = fittedSize(part.name)
+            let tabWidth =
+                Theme.Review.peekTabPaddingLeft + nameSize.width + Theme.Review.peekTabInnerGap + closeSize
+                + Theme.Review.peekTabPaddingRight
+            part.button.frame = NSRect(x: x, y: (tabsHeight - tabHeight) / 2, width: tabWidth, height: tabHeight)
+            part.name.frame = NSRect(
+                x: Theme.Review.peekTabPaddingLeft, y: (tabHeight - nameSize.height) / 2, width: nameSize.width, height: nameSize.height)
+            part.close.frame = NSRect(
+                x: Theme.Review.peekTabPaddingLeft + nameSize.width + Theme.Review.peekTabInnerGap, y: (tabHeight - closeSize) / 2,
+                width: closeSize, height: closeSize)
+            part.cross.frame = NSRect(x: 0, y: 0, width: closeSize, height: closeSize)
+            x += tabWidth + Theme.Review.peekTabGap
+        }
+        let documentWidth = tabs.isEmpty ? 0 : x - Theme.Review.peekTabGap
+        tabsDocument.frame = NSRect(x: 0, y: 0, width: documentWidth, height: tabsHeight)
+        tabsLine.frame = NSRect(x: 0, y: head + tabsHeight, width: panelWidth, height: 1)
+    }
+
+    private func layoutCode(_ panelWidth: CGFloat, _ panelHeight: CGFloat) {
+        let top = Theme.Review.peekHeadHeight + Theme.Review.peekTabsHeight + 1
+        let height = max(0, panelHeight - top - Theme.Review.peekFootHeight)
+        codeView.frame = NSRect(x: 0, y: top, width: panelWidth, height: height)
+        codeView.needsLayout = true
+    }
+
+    private func layoutFoot(_ panelWidth: CGFloat, _ panelHeight: CGFloat) {
+        let foot = Theme.Review.peekFootHeight
+        let top = panelHeight - foot
+        footLine.frame = NSRect(x: 0, y: top, width: panelWidth, height: 1)
+
+        let languageSize = fittedSize(languageField)
+        languageField.frame = NSRect(
+            x: Theme.Review.peekFootPaddingX, y: top + (foot - languageSize.height) / 2, width: languageSize.width,
+            height: languageSize.height)
+
+        let hostSize = fittedSize(hostField)
+        let hostX = panelWidth - Theme.Review.peekFootPaddingX - hostSize.width
+        let dot = Theme.Review.peekFootDot
+        let dotX = hostX - Theme.Review.peekFootDotGap - dot
+        hostField.frame = NSRect(x: hostX, y: top + (foot - hostSize.height) / 2, width: hostSize.width, height: hostSize.height)
+        hostDot.frame = NSRect(x: dotX, y: top + (foot - dot) / 2, width: dot, height: dot)
+
+        guard !statusField.isHidden else {
+            statusField.frame = .zero
+            return
+        }
+        let statusSize = fittedSize(statusField)
+        let statusX = languageField.frame.maxX + Theme.Review.peekFootGap
+        let statusRight = storedModel.hostName.isEmpty ? panelWidth - Theme.Review.peekFootPaddingX : dotX
+        let statusWidth = min(statusSize.width, max(0, statusRight - Theme.Review.peekFootGap - statusX))
+        statusField.frame = NSRect(x: statusX, y: top + (foot - statusSize.height) / 2, width: statusWidth, height: statusSize.height)
+    }
+
+    // MARK: - Small parts
+
+    private func baseName(_ path: String) -> String {
+        path.split(separator: "/").last.map(String.init) ?? path
+    }
+
+    private func fileSymbol(_ path: String) -> String {
+        if path.hasSuffix(".md") { return "doc.text" }
+        if path.hasSuffix(".json") { return "curlybraces" }
+        return "doc"
+    }
+
+    private static func symbol(_ name: String, size: CGFloat) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else {
+            return nil
+        }
+        image.isTemplate = true
+        return image
+    }
+
+    private static func makeIcon(_ name: String, size: CGFloat, color: NSColor) -> NSImageView {
+        let view = NSImageView()
+        view.image = symbol(name, size: size)
+        view.contentTintColor = color
+        view.imageScaling = .scaleProportionallyDown
+        return view
+    }
+
+    private static func makeKeyCap(_ text: String) -> NSView {
+        let label = shellLabel(text, font: Theme.Font.ui(Theme.Chat.keyCapSize, .medium), color: Theme.Color.soft)
+        let size = fittedSize(label)
+        let width = size.width + 2 * Theme.Chat.keyCapPaddingX
+        let height = size.height + 2 * Theme.Chat.keyCapPaddingY
+        let cap = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        cap.wantsLayer = true
+        cap.layer?.backgroundColor = Theme.Chat.keyCapBackground.cgColor
+        cap.layer?.cornerRadius = Theme.Chat.keyCapRadius
+        cap.layer?.borderWidth = 1
+        cap.layer?.borderColor = Theme.Color.line.cgColor
+        label.frame = NSRect(x: Theme.Chat.keyCapPaddingX, y: Theme.Chat.keyCapPaddingY, width: size.width, height: size.height)
+        cap.addSubview(label)
+        return cap
+    }
+
+    private static func makeLine() -> NSView {
+        let view = NSView()
+        view.wantsLayer = true
+        view.layer?.backgroundColor = Theme.Color.line.cgColor
+        return view
+    }
+}
+
+// MARK: - The window of the peek
+
+/// The panel of the peek. It takes its own clicks: a click on the head is
+/// no click on the scrim behind it.
+@MainActor
+private final class PeekPanel: NSView {
+    override var isFlipped: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {}
+}
+
+// MARK: - The buttons
+
+/// A button of the peek: no border, no title of its own, corners of
+/// `radius`. A click reports through `onClick` and changes nothing. With
+/// `hover`, `hoverWash` is behind it while the pointer is over it.
+@MainActor
+private final class PeekButton: NSButton {
+    var onClick: (@MainActor () -> Void)?
+    private let showsHover: Bool
+
+    init(radius: CGFloat, hover: Bool) {
+        showsHover = hover
+        super.init(frame: .zero)
+        isBordered = false
+        bezelStyle = .regularSquare
+        title = ""
+        setButtonType(.momentaryChange)
+        focusRingType = .none
+        wantsLayer = true
+        layer?.cornerRadius = radius
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("PeekButton is made in code")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        guard showsHover else { return }
+        addTrackingArea(
+            NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard showsHover else { return }
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard showsHover else { return }
+        layer?.backgroundColor = nil
+    }
+
+    @objc private func fire() {
+        onClick?()
     }
 }
