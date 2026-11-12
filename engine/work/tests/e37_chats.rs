@@ -2714,3 +2714,65 @@ async fn e37_a_journal_that_fails_in_a_turn_ends_the_turn_and_the_chat_goes_on()
     assert_eq!(processes(&w, &chat_id), 2);
     w.stop().await;
 }
+
+fn argv_of(start: &Value) -> Vec<String> {
+    start["argv"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|arg| arg.as_str().expect("text").to_string())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_model_set_back_to_the_default_stops_the_process_and_the_next_one_has_no_model() {
+    let w = World::new("text", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat_with(&workspace.workspace_id, "", "sonnet", "").await.chat_id;
+    w.send(&chat_id, "one").await;
+    w.turns(&chat_id, 1).await;
+    assert!(argv_of(&w.starts()[0]).contains(&"--model".to_string()));
+
+    // No line tells a live process to take its default model again: the
+    // idle process is stopped, and the next one starts with no `--model`.
+    let Ok(Outcome::Chat(changed)) = w.run(update(&chat_id, None, Some(""), None)).await else {
+        panic!("update_chat");
+    };
+    assert_eq!(changed.model, "");
+    let ended = w.wait(&chat_id, "the end of the process", |events| has(events, "state:exited"));
+    let events = tokio::time::timeout(Duration::from_secs(20), ended)
+        .await
+        .expect("the process with the old model is stopped");
+    assert!(has(&events, "session_exited:stopped"));
+    assert!(w.sent(&chat_id).iter().all(|line| line["request"]["subtype"] != "set_model"));
+    let second = w.send(&chat_id, "two").await;
+    let events = w.turns(&chat_id, 2).await;
+    assert_eq!(delivered(&events)[1], second);
+    let starts = w.starts();
+    assert_eq!(starts.len(), 2);
+    let argv = argv_of(&starts[1]);
+    assert!(!argv.contains(&"--model".to_string()), "{argv:?}");
+    assert!(argv.contains(&"--resume".to_string()), "{argv:?}");
+
+    // While a turn runs, the process is stopped at the end of that turn,
+    // and the prompt that waits starts the next process.
+    w.run(update(&chat_id, None, Some("opus"), None)).await.expect("update_chat");
+    w.script_agent(UNTIL_GO);
+    w.done(stop_chat(&chat_id)).await;
+    let third = w.send(&chat_id, "three").await;
+    in_turn(&w).await;
+    let before = processes(&w, &chat_id);
+    w.run(update(&chat_id, None, Some(""), None)).await.expect("update_chat");
+    let fourth = w.send(&chat_id, "four").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(processes(&w, &chat_id), before, "the turn that runs is not stopped");
+    write(&w.top.join("go"), "");
+    let events = w.turns(&chat_id, 4).await;
+    assert_eq!(delivered(&events)[2..], [third, fourth]);
+    assert_eq!(processes(&w, &chat_id), before + 1, "the fourth prompt has a process of its own");
+    assert!(completed(&events).iter().all(|turn| turn.status() == pb::TurnStatus::Completed));
+    w.stop().await;
+}
+
+/// What a turn of the script agent does to end when the file `go` is there.
+const UNTIL_GO: &str = "        import time\n        while not os.path.exists(os.path.join(top, \"go\")):\n            time.sleep(0.05)";

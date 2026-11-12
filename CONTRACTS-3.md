@@ -390,7 +390,7 @@ ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 | Command | Result | Errors |
 |---|---|---|
 | `create_chat { workspace_id, account, model, effort }` | `chat` | `NOT_FOUND` (the workspace; an account that is not `a` and not an account of the organization), `FAILED_PRECONDITION` (the workspace is not `READY`), `LIMIT_EXCEEDED` (`CHATS_MAX` for one workspace) |
-| `update_chat { chat_id, title?, model?, effort? }` | `chat`. Only a field that is set changes. A model change with a live process sends `set_model` (6.3) before the next prompt. `effort` counts from the next start of a process | `NOT_FOUND`, `INVALID_ARGUMENT` (a title above `CHAT_TITLE_MAX` characters or with a control character) |
+| `update_chat { chat_id, title?, model?, effort? }` | `chat`. Only a field that is set changes. A model change with a live process sends `set_model` (6.3) before the next prompt. A model that is set back to empty has no such line: the engine stops the idle process (reason `stopped`), or stops it at the end of the turn that runs, and the next process starts with no `--model`. A prompt that waits then starts that process. `effort` counts from the next start of a process | `NOT_FOUND`, `INVALID_ARGUMENT` (a title above `CHAT_TITLE_MAX` characters or with a control character) |
 | `send_prompt { chat_id, prompt_id, blocks }` | `prompt` (`PromptStatus`: the ID and the state) | `NOT_FOUND`, `INVALID_ARGUMENT`, `LIMIT_EXCEEDED` (section 7) |
 | `cancel_prompt { chat_id, prompt_id }` | `done` | `NOT_FOUND`, `FAILED_PRECONDITION` |
 | `interrupt_chat { chat_id, cancel_queued }` | `done` | `NOT_FOUND` |

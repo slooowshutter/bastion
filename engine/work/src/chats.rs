@@ -906,7 +906,12 @@ impl Engine {
             // The first of the three moments at which the queue goes on
             // (7.4). Not when this `result` came while the process is being
             // stopped: the owner, or the engine, ended this process.
-            self.start_head(chat, &mut st, false).await;
+            if self.wants_default_model(&st) {
+                self.begin_stop(chat, &mut st, "stopped");
+                st.want_start = !st.queue.is_empty();
+            } else {
+                self.start_head(chat, &mut st, false).await;
+            }
         }
         // A partial frame changes nothing that the `host` stream holds.
         if recorded.at.is_some() {
@@ -963,6 +968,14 @@ impl Engine {
             self.start_head(chat, &mut st, true).await;
         }
         self.publish_chat(&mut st);
+    }
+
+    /// True when the owner set the model of the chat back to the default
+    /// of the agent, and the live process runs with another one. No line
+    /// tells a process that: it is stopped when no turn runs, and the next
+    /// one starts with no `--model`.
+    fn wants_default_model(&self, st: &State) -> bool {
+        st.process.is_some() && st.row.model.is_empty() && st.run.as_ref().is_some_and(|run| !run.model.is_empty())
     }
 
     /// Takes the process of a chat out and stops it in a task of its own:
@@ -1076,6 +1089,11 @@ impl Engine {
                     let text = format!("The agent did not start: {}. The prompt waits in the queue.", error.message);
                     self.notice(chat, st, pb::NoticeLevel::Error, &text);
                 }
+            }
+            // The head waits for a process with the default model.
+            (Some(run), true) if run.ready && self.wants_default_model(st) => {
+                self.begin_stop(chat, st, "stopped");
+                st.want_start = true;
             }
             (Some(run), true) if run.ready => {
                 // Before the checkpoint: a restore must see the turn.
@@ -1290,6 +1308,11 @@ impl Engine {
         // A live process gets `set_model` before its next prompt (6.3).
         if let Some(model) = update.model {
             st.row.model = model;
+        }
+        // Back to the default model: an idle process is stopped now, one
+        // in a turn at the end of that turn, one that starts when it is ready.
+        if st.turn.is_none() && self.wants_default_model(&st) && st.run.as_ref().is_some_and(|run| run.ready) {
+            self.begin_stop(&chat, &mut st, "stopped");
         }
         // The effort counts from the next start of a process.
         if let Some(effort) = update.effort {
