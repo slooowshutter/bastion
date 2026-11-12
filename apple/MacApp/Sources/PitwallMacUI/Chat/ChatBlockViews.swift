@@ -892,6 +892,14 @@ private class BlockFlipView: NSView {
 private class BlockControl: NSButton {
     var onClick: (@MainActor () -> Void)?
 
+    // The title is drawn as it was set, also when the control is off: AppKit
+    // would grey it, and "Allow" on its white pill then could not be read
+    // (the lead, after the merge of A20). `alphaValue` shows that it is off.
+    override class var cellClass: AnyClass? {
+        get { PlainTitleCell.self }
+        set {}
+    }
+
     init(id: String) {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(id)
@@ -930,5 +938,16 @@ private final class HeadControl: BlockControl {
     private func setHover(_ on: Bool) {
         layer?.backgroundColor = on ? Theme.Chat.toolHeadHover.cgColor : NSColor.clear.cgColor
         hoverTitle?.textColor = on ? Theme.Color.text : Theme.Color.mute
+    }
+}
+
+/// Draws the attributed title as it is, centered, in every state.
+private final class PlainTitleCell: NSButtonCell {
+    override func drawTitle(_ title: NSAttributedString, withFrame frame: NSRect, in controlView: NSView) -> NSRect {
+        let own = attributedTitle
+        let size = own.size()
+        let rect = NSRect(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2, width: size.width, height: size.height)
+        own.draw(in: rect)
+        return rect
     }
 }
