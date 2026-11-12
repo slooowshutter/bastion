@@ -274,7 +274,7 @@ The command line, in this order:
 | A model change | `{"type":"control_request","request_id":"<id>","request":{"subtype":"set_model","model":"<model>"}}` |
 | An answer to `can_use_tool` | Section 8 |
 
-Every line that the engine writes is journaled as a `sent` record first, then written. The base64 data of an image is replaced in the `sent` record by `"data":"<n> bytes, in <path>"`: the picture is in `.context/attachments/`, and the journal must not hold it a second time.
+Every line that the engine writes is journaled as a `sent` record first, then written. One writer task for each process writes the lines, in order: no command of a chat waits for the pipe. A line that is not written within `AGENT_STOP_WAIT` means that the agent does not read: the engine writes a note `notice` with the level `error` and stops the process (6.2, reason `stopped`). The base64 data of an image is replaced in the `sent` record by `"data":"<n> bytes, in <path>"`: the picture is in `.context/attachments/`, and the journal must not hold it a second time.
 
 ### 6.4 The order of one turn
 
@@ -400,7 +400,7 @@ ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 | `read_events { chat_id, before_seq }` | `events`: stored events with a number below `before_seq`, oldest first, with no gap, ending at `before_seq - 1`. As many as fit in `READ_EVENTS_MAX_BYTES` when encoded, and at least one. `first_seq` is the number of the first one. The client asks again with `before_seq = first_seq` until `first_seq` is 1 | `NOT_FOUND`, `INVALID_ARGUMENT` (`before_seq` below 2 or above `last_seq + 1`) |
 | `list_checkpoints`, `restore_checkpoint` | Section 10 | |
 
-All are commands of the upper engine (CONTRACTS-2.md section 5). The result of `create_chat` and of `restore_checkpoint` is stored for a repeated `command_id`. The others are not stored and are safe to repeat: `send_prompt` by its `prompt_id`, `answer_approval` by rule 4 of section 8, the rest by what they do. `restore_checkpoint` runs beside the later commands of its connection.
+All are commands of the upper engine (CONTRACTS-2.md section 5). The result of `create_chat` and of `restore_checkpoint` is stored for a repeated `command_id`. The others are not stored and are safe to repeat: `send_prompt` by its `prompt_id`, `answer_approval` by rule 4 of section 8, the rest by what they do. `restore_checkpoint` and `stop_chat` run beside the later commands of their connection: a process that does not listen takes `AGENT_STOP_WAIT` and `AGENT_KILL_WAIT` to stop.
 
 ### 11.2 The stream `session:<chat_id>`
 

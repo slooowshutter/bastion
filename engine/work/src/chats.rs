@@ -10,7 +10,8 @@
 //!
 //! The manager is a state machine. One reader task for each agent process
 //! takes its lines and calls `record`. No code waits for a frame while it
-//! holds the lock of a chat. The lock is held over a checkpoint (some git
+//! holds the lock of a chat, and none writes to a pipe with it: a line for
+//! the agent goes to the writer task of its process. The lock is held over a checkpoint (some git
 //! commands), so that its note has its place between two frames.
 //!
 //! The parts: `start.rs` reads every chat at the start of the engine (6.5),
@@ -728,7 +729,8 @@ impl Engine {
 
     /// One line to the agent: the `sent` record first, then the line
     /// (section 6.3). `journaled` is what the record holds when it is not
-    /// the line itself.
+    /// the line itself. The writer task of the process writes the line, so
+    /// the lock of the chat is never held over a pipe.
     async fn send_line(&self, chat: &Chat, st: &mut State, line: &[u8], journaled: Option<&[u8]>) -> Result<(), EngineError> {
         self.record(chat, st, Source::Sent, journaled.unwrap_or(line))?;
         match st.process.as_mut() {
@@ -845,6 +847,7 @@ impl Engine {
             match output {
                 Output::Line(line) => self.on_frame(&chat, &line).await,
                 Output::TooLong => tracing::warn!(chat = %chat.chat_id, "a line of the agent above the limit of a record was dropped"),
+                Output::NotWritten => self.on_not_written(&chat, generation).await,
                 Output::Exit { code, signal } => {
                     self.on_exit(&chat, generation, code, signal).await;
                     return;
@@ -892,6 +895,24 @@ impl Engine {
         if recorded.at.is_some() {
             self.publish_chat(&mut st);
         }
+    }
+
+    /// A line was not written within `AGENT_STOP_WAIT`: the agent does not
+    /// read, so it is stopped. This is the reader task: it does not wait.
+    async fn on_not_written(&self, chat: &Arc<Chat>, generation: u64) {
+        let mut st = chat.state.lock().await;
+        if st.process.is_none() || !matches!(&st.run, Some(run) if run.generation == generation) {
+            return;
+        }
+        tracing::warn!(chat = %chat.chat_id, "the agent did not read a line of the engine: it is stopped");
+        self.notice(
+            chat,
+            &mut st,
+            pb::NoticeLevel::Error,
+            "The agent does not read what the engine writes. It was stopped.",
+        );
+        self.begin_stop(chat, &mut st, "stopped");
+        self.publish_chat(&mut st);
     }
 
     async fn on_exit(&self, chat: &Arc<Chat>, generation: u64, code: Option<i32>, signal: Option<String>) {

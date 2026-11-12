@@ -2525,3 +2525,58 @@ async fn e37_the_stop_of_the_engine_does_not_wait_for_ever_for_a_chat_that_is_bu
     assert!(took < AGENTS_STOP_MAX + Duration::from_secs(3), "{took:?}");
     w.registry.shutdown().await;
 }
+
+/// An agent that answers `initialize`, and then reads nothing more.
+const NOT_READING_AGENT: &str = r#"#!/usr/bin/env python3
+import json, sys, time
+got = json.loads(sys.stdin.readline())
+sys.stdout.write(json.dumps({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"]}}) + "\n")
+sys.stdout.flush()
+time.sleep(600)
+"#;
+
+/// `AGENT_STOP_WAIT` is 5 seconds: this test takes two times that.
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_an_agent_that_does_not_read_holds_no_chat_and_is_stopped() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.claude(NOT_READING_AGENT);
+    // More than a pipe holds.
+    w.send(&chat_id, &"x".repeat(400_000)).await;
+    let delivered = w.wait(&chat_id, "the start of the turn", |events| has(events, "state:running"));
+    tokio::time::timeout(Duration::from_secs(10), delivered)
+        .await
+        .expect("the chat is not held by a write to an agent that does not read");
+    let renamed = tokio::time::timeout(Duration::from_secs(2), w.run(update(&chat_id, Some("still here"), None, None))).await;
+    assert!(matches!(renamed, Ok(Ok(Outcome::Chat(_)))), "{renamed:?}");
+
+    // The line is not written in `AGENT_STOP_WAIT`: the process is stopped.
+    let events = w
+        .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
+        .await;
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(5).rev().collect();
+    assert_eq!(
+        tail,
+        [
+            "state:running",
+            "notice:error",
+            "turn_completed:failed",
+            "session_exited:stopped",
+            "state:exited"
+        ]
+    );
+    assert!(notices(&events, pb::NoticeLevel::Error)[0].starts_with("The agent does not read what the engine writes."));
+    let exit = w.notes(&chat_id).pop().expect("a note");
+    assert_eq!(
+        exit,
+        json!({ "pitwall": "exit", "code": null, "signal": "TERM", "reason": "stopped" })
+    );
+    // `stop_chat` can take seconds: it runs beside the later commands.
+    let stop = pb::Command {
+        command_id: new_id(),
+        body: Some(stop_chat(&chat_id)),
+    };
+    assert!(w.engine.beside(&stop));
+    w.stop().await;
+}

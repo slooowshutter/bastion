@@ -1141,6 +1141,8 @@ impl Upper for Engine {
                 | Some(Body::CopyAgain(_))
                 | Some(Body::DiscardWorkspace(_))
                 | Some(Body::RestoreCheckpoint(_))
+                // A process that does not listen takes seconds to stop.
+                | Some(Body::StopChat(_))
         )
     }
 

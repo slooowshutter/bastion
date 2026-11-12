@@ -69,6 +69,9 @@ pub enum Output {
     Line(Vec<u8>),
     /// A line longer than `JOURNAL_RECORD_MAX_BYTES` was dropped.
     TooLong,
+    /// A line for the agent was not written within `AGENT_STOP_WAIT`: the
+    /// agent does not read. No line is written after it.
+    NotWritten,
     /// The process ended, and stdout was read to its end, or for
     /// `TOOL_DRAIN` after the end when something else holds it open.
     Exit { code: Option<i32>, signal: Option<String> },
@@ -77,7 +80,8 @@ pub enum Output {
 /// One running agent process.
 pub struct AgentProcess {
     pid: u32,
-    stdin: Option<ChildStdin>,
+    /// The lines that wait for the writer task. `None`: stdin is closed.
+    stdin: Option<mpsc::UnboundedSender<Vec<u8>>>,
     exited: watch::Receiver<bool>,
 }
 
@@ -118,11 +122,14 @@ impl AgentProcess {
         let pid = child
             .id()
             .ok_or_else(|| EngineError::internal("the agent process", "it has no process ID"))?;
-        let stdin = child.stdin.take();
+        let (stdin, queued) = mpsc::unbounded_channel();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         let (lines, output) = mpsc::channel(256);
         let (set_exited, exited) = watch::channel(false);
+        if let Some(pipe) = child.stdin.take() {
+            tokio::spawn(write_lines(pipe, queued, lines.clone()));
+        }
 
         if let Some(stderr) = stderr {
             let chat = chat_id.to_string();
@@ -164,33 +171,33 @@ impl AgentProcess {
             let _ = set_exited.send(true);
             let _ = lines.send(Output::Exit { code, signal }).await;
         });
-        Ok((AgentProcess { pid, stdin, exited }, output))
+        Ok((
+            AgentProcess {
+                pid,
+                stdin: Some(stdin),
+                exited,
+            },
+            output,
+        ))
     }
 
     pub fn pid(&self) -> u32 {
         self.pid
     }
 
-    /// Writes one line to the stdin of the agent. `line` has no line end.
+    /// One line for the stdin of the agent. `line` has no line end. The
+    /// writer task of the process writes it: this call never waits for the
+    /// agent. A line that is not written within `AGENT_STOP_WAIT` comes
+    /// back as `Output::NotWritten`.
     pub async fn write_line(&mut self, line: &[u8]) -> Result<(), EngineError> {
-        let stdin = self
-            .stdin
-            .as_mut()
-            .ok_or_else(|| EngineError::new(ErrorCode::FailedPrecondition, "the agent process is stopping"))?;
+        let stopping = || EngineError::new(ErrorCode::FailedPrecondition, "the agent process is stopping");
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend_from_slice(line);
         bytes.push(b'\n');
-        stdin
-            .write_all(&bytes)
-            .await
-            .map_err(|error| EngineError::internal("writing to the agent", error))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|error| EngineError::internal("writing to the agent", error))
+        self.stdin.as_ref().ok_or_else(stopping)?.send(bytes).map_err(|_| stopping())
     }
 
-    /// Stops the process: stdin is closed, then `SIGTERM` to its group after
+    /// Stops the process: stdin is closed after the lines that wait, then `SIGTERM` to its group after
     /// `AGENT_STOP_WAIT`, then `SIGKILL` after `AGENT_KILL_WAIT`. When the
     /// process ended by itself, what is left of its group gets the same two
     /// signals. Returns when the process ended. Its `Exit` comes on the
@@ -265,6 +272,29 @@ fn signal_name(number: i32) -> String {
         9 => "KILL".to_string(),
         15 => "TERM".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// The writer task of one process: the lines of `write_line`, in order.
+/// The end of the queue closes the stdin of the agent.
+async fn write_lines(mut stdin: ChildStdin, mut queued: mpsc::UnboundedReceiver<Vec<u8>>, output: mpsc::Sender<Output>) {
+    while let Some(line) = queued.recv().await {
+        let write = async {
+            stdin.write_all(&line).await?;
+            stdin.flush().await
+        };
+        match tokio::time::timeout(AGENT_STOP_WAIT, write).await {
+            Ok(Ok(())) => {}
+            // The agent closed its stdin: it ends, and its end says the rest.
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "a line for an agent process could not be written");
+                return;
+            }
+            Err(_) => {
+                let _ = output.send(Output::NotWritten).await;
+                return;
+            }
+        }
     }
 }
 
@@ -555,6 +585,24 @@ mod tests {
         }
         assert!(!lives, "the background command {background} of the agent lives on after the stop");
         assert!(waited >= AGENT_KILL_WAIT, "SIGKILL comes after the wait");
+    }
+
+    /// `AGENT_STOP_WAIT` is 5 seconds: this test takes two times that.
+    #[tokio::test]
+    async fn e36_a_line_for_an_agent_that_does_not_read_is_reported_and_holds_nobody() {
+        let (mut process, mut output) = AgentProcess::start(&spec("exec sleep 300"), "chat").expect("start");
+        // More than a pipe holds.
+        let line = vec![b'x'; 4 * 1024 * 1024];
+        let started = std::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), process.write_line(&line))
+            .await
+            .expect("a write does not wait for the agent")
+            .expect("the line is taken");
+        let told = tokio::time::timeout(AGENT_STOP_WAIT + Duration::from_secs(3), output.recv()).await;
+        process.stop().await;
+        assert_eq!(told.expect("a line that is not written is reported"), Some(Output::NotWritten));
+        assert!(started.elapsed() >= AGENT_STOP_WAIT);
+        assert!(process.write_line(b"late").await.is_err());
     }
 
     #[tokio::test]
