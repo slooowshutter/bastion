@@ -57,7 +57,34 @@ public enum CodeLanguage: String, CaseIterable, Equatable, Sendable {
     ///
     /// Any other extension: `nil`. The file then shows in one color.
     public static func of(path: String) -> CodeLanguage? {
-        notBuilt("A26a")
+        let name = path.split(separator: "/").last.map(String.init) ?? ""
+        let lower = name.lowercased()
+        switch lower {
+        case ".bashrc", ".zshrc", ".bash_profile", ".zprofile", ".profile", ".envrc":
+            return .shell
+        case "cargo.lock":
+            return .toml
+        default:
+            break
+        }
+        guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { return nil }
+        switch lower[lower.index(after: dot)...] {
+        case "swift": return .swift
+        case "rs": return .rust
+        case "ts", "tsx", "mts", "cts": return .typescript
+        case "js", "jsx", "mjs", "cjs": return .javascript
+        case "py", "pyi": return .python
+        case "go": return .go
+        case "json", "jsonc", "json5": return .json
+        case "yaml", "yml": return .yaml
+        case "toml": return .toml
+        case "md", "markdown", "mdx": return .markdown
+        case "sh", "bash", "zsh", "fish": return .shell
+        case "sql": return .sql
+        case "html", "htm", "xml", "svg", "plist": return .html
+        case "css", "scss", "less": return .css
+        default: return nil
+        }
     }
 }
 
@@ -177,7 +204,163 @@ public enum SyntaxRules {
     /// The work is linear in the length of the text: the editor calls it
     /// for a file of `Limits.fileReadMaxBytes` after each change.
     public static func spans(_ text: String, language: CodeLanguage?) -> [ColoredSpan] {
-        notBuilt("A26a")
+        guard let language else { return [] }
+        let units = Array(text.utf16)
+        let n = units.count
+        guard n > 0 else { return [] }
+        let g = grammar(language)
+        var spans: [ColoredSpan] = []
+        var i = 0
+        while i < n {
+            if let end = blockCommentEnd(units, i, g) {
+                spans.append(ColoredSpan(start: i, length: end - i, color: .comment))
+                i = end
+                continue
+            }
+            if let end = lineCommentEnd(units, i, g) {
+                spans.append(ColoredSpan(start: i, length: end - i, color: .comment))
+                i = end
+                continue
+            }
+            if let end = stringEnd(units, i, g) {
+                spans.append(ColoredSpan(start: i, length: end - i, color: .string))
+                i = end
+                continue
+            }
+            if g.headings, let end = headingEnd(units, i) {
+                spans.append(ColoredSpan(start: i, length: end - i, color: .keyword))
+                i = end
+                continue
+            }
+            if g.numbers, isDigit(units[i]), i == 0 || !isWord(units[i - 1]) {
+                var j = i + 1
+                while j < n {
+                    if isWord(units[j]) {
+                        j += 1
+                    } else if units[j] == 0x2E, j + 1 < n, isDigit(units[j + 1]) {
+                        j += 1
+                    } else {
+                        break
+                    }
+                }
+                spans.append(ColoredSpan(start: i, length: j - i, color: .number))
+                i = j
+                continue
+            }
+            if isWord(units[i]), !isDigit(units[i]) {
+                var j = i + 1
+                while j < n, isWord(units[j]) { j += 1 }
+                let word = String(decoding: units[i..<j], as: UTF16.self)
+                let keyword = g.keywordsIgnoreCase ? g.keywords.contains(word.lowercased()) : g.keywords.contains(word)
+                if keyword {
+                    spans.append(ColoredSpan(start: i, length: j - i, color: .keyword))
+                }
+                i = j
+                continue
+            }
+            i += 1
+        }
+        return spans
+    }
+
+    /// The end of a block comment at `i`, or nil when none starts here.
+    private static func blockCommentEnd(_ units: [UInt16], _ i: Int, _ g: SyntaxGrammar) -> Int? {
+        let n = units.count
+        for block in g.blockComments {
+            let open = Array(block.open.utf16)
+            let close = Array(block.close.utf16)
+            guard matches(units, i, open) else { continue }
+            var j = i + open.count
+            if block.nests {
+                var level = 1
+                while j < n {
+                    if matches(units, j, open) {
+                        level += 1
+                        j += open.count
+                    } else if matches(units, j, close) {
+                        level -= 1
+                        j += close.count
+                        if level == 0 { return j }
+                    } else {
+                        j += 1
+                    }
+                }
+            } else {
+                while j < n {
+                    if matches(units, j, close) { return j + close.count }
+                    j += 1
+                }
+            }
+            return n
+        }
+        return nil
+    }
+
+    /// The end of a line comment at `i`, or nil when none starts here.
+    private static func lineCommentEnd(_ units: [UInt16], _ i: Int, _ g: SyntaxGrammar) -> Int? {
+        let n = units.count
+        for starter in g.lineComments {
+            let s = Array(starter.utf16)
+            guard matches(units, i, s) else { continue }
+            if starter == "#", i > 0 {
+                let before = units[i - 1]
+                if before != 0x20, before != 0x09, before != 0x0A { continue }
+            }
+            var j = i + s.count
+            while j < n, units[j] != 0x0A { j += 1 }
+            return j
+        }
+        return nil
+    }
+
+    /// The end of a string at `i`, or nil when none starts here.
+    private static func stringEnd(_ units: [UInt16], _ i: Int, _ g: SyntaxGrammar) -> Int? {
+        let n = units.count
+        for quote in g.strings {
+            let q = Array(quote.quote.utf16)
+            guard matches(units, i, q) else { continue }
+            var j = i + q.count
+            while j < n {
+                if quote.escapes, units[j] == 0x5C {
+                    j += 2
+                    continue
+                }
+                if matches(units, j, q) { return j + q.count }
+                if !quote.manyLines, units[j] == 0x0A { return j }
+                j += 1
+            }
+            return n
+        }
+        return nil
+    }
+
+    /// The end of a heading at `i`, or nil when none starts here.
+    private static func headingEnd(_ units: [UInt16], _ i: Int) -> Int? {
+        if i > 0, units[i - 1] != 0x0A { return nil }
+        let n = units.count
+        var hashes = 0
+        while i + hashes < n, units[i + hashes] == 0x23 { hashes += 1 }
+        guard (1...6).contains(hashes), i + hashes < n, units[i + hashes] == 0x20 else { return nil }
+        var j = i + hashes
+        while j < n, units[j] != 0x0A { j += 1 }
+        return j
+    }
+
+    /// Whether `pattern` matches `units` at `i`.
+    private static func matches(_ units: [UInt16], _ i: Int, _ pattern: [UInt16]) -> Bool {
+        guard i + pattern.count <= units.count else { return false }
+        for k in 0..<pattern.count where units[i + k] != pattern[k] { return false }
+        return true
+    }
+
+    /// An ASCII digit.
+    private static func isDigit(_ u: UInt16) -> Bool {
+        u >= 0x30 && u <= 0x39
+    }
+
+    /// An ASCII letter, an ASCII digit, "_", or any character outside ASCII.
+    private static func isWord(_ u: UInt16) -> Bool {
+        (u >= 0x30 && u <= 0x39) || (u >= 0x41 && u <= 0x5A) || (u >= 0x61 && u <= 0x7A) || u == 0x5F || u >= 0x80
     }
 
     /// The rules of a language. This table is the contract: card A26a does
