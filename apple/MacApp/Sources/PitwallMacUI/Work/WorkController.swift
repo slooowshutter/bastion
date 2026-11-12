@@ -24,7 +24,8 @@ public enum WorkShellID {
 
 /// The numbers of the panel and of the sheets.
 enum WorkMetric {
-    static let panelWidth: CGFloat = 320
+    // Wide enough for a failed row: its step text beside "Try again" and "Discard".
+    static let panelWidth: CGFloat = 360
     static let chipRowHeight: CGFloat = 44
     static let chipHeight: CGFloat = 24
     static let sheetRadius: CGFloat = 12

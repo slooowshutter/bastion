@@ -69,7 +69,7 @@ private func shot(_ window: FixtureWindow, _ name: String) throws -> Data {
         // on the surface color, with the chips of the two hosts.
         let list = try #require(find(window.shell, WorkShellID.panel), "\(panel): the list is open")
         let frame = topFrame(list, in: window.shell)
-        #expect(frame == NSRect(x: Theme.Metric.railWidth, y: Theme.Metric.headerHeight, width: 320, height: size.height - Theme.Metric.headerHeight))
+        #expect(frame == NSRect(x: Theme.Metric.railWidth, y: Theme.Metric.headerHeight, width: WorkMetric.panelWidth, height: size.height - Theme.Metric.headerHeight))
         #expect(findAll(list, prefix: "work.host.").count == 2)
         #expect(findAll(list, prefix: "work.row.").count == 5)
 
