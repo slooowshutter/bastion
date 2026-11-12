@@ -542,6 +542,61 @@ pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what
     }
 }
 
+/// Sends one file to `.context/attachments/` of a workspace, in parts
+/// (CONTRACTS-3.md 15.1), and gives the attachment block for a prompt.
+pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::Path) -> Result<pb::Attachment, String> {
+    use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
+    let data = tokio::fs::read(file)
+        .await
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    if data.len() as u64 > ATTACHMENT_MAX_BYTES {
+        return Err(format!("{} is larger than {ATTACHMENT_MAX_BYTES} bytes", file.display()));
+    }
+    let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    let extension = file.extension().map(|ext| ext.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let media_type = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" | "md" | "log" => "text/plain",
+        "pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    };
+    let upload_id = pitwall_protocol::ids::new_id();
+    let (mut offset, mut stuck) = (0usize, 0);
+    loop {
+        let end = (offset + UPLOAD_CHUNK_MAX_BYTES).min(data.len());
+        let part = Body::UploadAttachment(pb::UploadAttachment {
+            workspace_id: workspace_id.to_string(),
+            upload_id: upload_id.clone(),
+            name: name.clone(),
+            media_type: media_type.to_string(),
+            total_bytes: data.len() as u64,
+            offset: offset as u64,
+            data: data[offset..end].to_vec(),
+            last: end == data.len(),
+        });
+        let status = match command(client, part).await? {
+            Outcome::Upload(status) => status,
+            other => return Err(format!("the engine answered {other:?}")),
+        };
+        if status.complete {
+            return Ok(pb::Attachment {
+                path: status.path,
+                media_type: media_type.to_string(),
+            });
+        }
+        // The engine says where to go on (15.1 rule 3).
+        let next = status.received as usize;
+        stuck = if next > offset { 0 } else { stuck + 1 };
+        if stuck >= 3 {
+            return Err("the engine does not take the parts of this file".to_string());
+        }
+        offset = next.min(data.len());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

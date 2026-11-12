@@ -49,6 +49,11 @@ def emit(frame):
 def text(index, piece):
     emit({"type": "stream_event", "event": {"type": "content_block_delta", "index": index, "delta": {"type": "text_delta", "text": piece}}})
 turns = 0
+if "-p" in sys.argv:
+    # The limit probe (CONTRACTS-3.md 17.1): one line in, one result out, no log.
+    sys.stdin.readline()
+    emit({"type": "result", "subtype": "success", "result": ""})
+    sys.exit(0)
 for line in sys.stdin:
     with open(os.path.join(top, "stdin.log"), "a") as log:
         log.write(line)
@@ -710,7 +715,12 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
             "--append-system-prompt",
         ]
     );
-    assert_eq!(argv.len(), 10, "no model, no effort, no resume: {argv:?}");
+    // CONTRACTS-3.md third version, 16.3: the two flags of the tool hub.
+    assert_eq!(argv.len(), 14, "no model, no effort, no resume: {argv:?}");
+    assert_eq!(argv[10], "--mcp-config");
+    let hub: Value = serde_json::from_str(argv[11]).expect("the hub entry is JSON");
+    assert_eq!(hub["mcpServers"]["pitwall"]["type"], "stdio");
+    assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall__workspace_info"]);
     assert!(argv[9].starts_with(&format!(
         "You work in a git worktree of the project \"alpha\", on the branch {}, made from origin/main.\n",
         workspace.branch

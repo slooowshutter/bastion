@@ -53,6 +53,12 @@ extension Connection {
         return status
     }
 
+    /// One part of a file that the owner attached (CONTRACTS-3.md 15.1).
+    /// `AttachmentUpload.send` calls it for each part.
+    public func uploadAttachment(_ part: PWUploadAttachment) async throws -> PWUploadStatus {
+        notBuilt("A24")
+    }
+
     /// Takes an accepted prompt out of the queue.
     public func cancelPrompt(_ promptID: String, in chatID: String) async throws {
         var cancel = PWCancelPrompt()

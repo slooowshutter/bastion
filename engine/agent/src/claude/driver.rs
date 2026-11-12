@@ -31,6 +31,11 @@ pub struct Spec {
     pub effort: String,
     /// The start instruction.
     pub system_append: String,
+    /// The JSON of `--mcp-config`: the entry of the tool hub (CONTRACTS-3.md
+    /// 16.3). Empty: no hub flags.
+    pub mcp_config: String,
+    /// The value of `--allowedTools`: the hub tools that only read.
+    pub allowed_tools: String,
     /// The session of the agent to go on with. Empty: a new one.
     pub resume: String,
 }
@@ -56,6 +61,10 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
         }
     }
     args.extend(["--append-system-prompt".to_string(), spec.system_append.clone()]);
+    if !spec.mcp_config.is_empty() {
+        args.extend(["--mcp-config".to_string(), spec.mcp_config.clone()]);
+        args.extend(["--allowedTools".to_string(), spec.allowed_tools.clone()]);
+    }
     if !spec.resume.is_empty() {
         args.extend(["--resume".to_string(), spec.resume.clone()]);
     }
@@ -416,6 +425,14 @@ mod tests {
         assert_eq!(
             args[8..].join(" "),
             "--model sonnet --effort high --append-system-prompt start --resume abc"
+        );
+        // The hub (third version of the contract, 16.3): after the start instruction.
+        spec.mcp_config = "{}".to_string();
+        spec.allowed_tools = "mcp__pitwall__workspace_info".to_string();
+        assert_eq!(
+            arguments(&spec)[8..].join(" "),
+            "--model sonnet --effort high --append-system-prompt start --mcp-config {} \
+             --allowedTools mcp__pitwall__workspace_info --resume abc"
         );
         assert!(!args.contains(&"-p".to_string()) && !args.contains(&"--replay-user-messages".to_string()));
     }

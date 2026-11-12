@@ -21,6 +21,8 @@
 //! checkpoints (section 10).
 
 mod checkpoints;
+mod hub_upload;
+mod probe;
 mod read;
 mod start;
 
@@ -32,6 +34,7 @@ use std::time::{Duration, Instant};
 
 use pitwall_agent::claude::decode::Decoder;
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
+use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
@@ -76,6 +79,10 @@ pub(crate) struct Chats {
     slots: Mutex<HashMap<String, Option<Instant>>>,
     /// The planned stop began: no process starts any more.
     stopping: AtomicBool,
+    /// The limit probes of each account (section 17).
+    probes: probe::Probes,
+    /// One part of an upload at a time (section 15).
+    uploads: AsyncMutex<()>,
 }
 
 /// One chat. Its lock guards everything that changes.
@@ -265,6 +272,15 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
         ));
     }
     lines.join("\n")
+}
+
+/// The program `pitwall` beside the running `pitwalld`: the server of the
+/// tool hub for the agent (section 16.3). The two always ship together.
+fn hub_tool() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|folder| folder.join("pitwall")))
+        .unwrap_or_else(|| PathBuf::from("pitwall"))
 }
 
 /// The config folder of an account of `claude` (section 3.2). `None` for
@@ -833,6 +849,8 @@ impl Engine {
             model: st.row.model.clone(),
             effort: st.row.effort.clone(),
             system_append: start_instruction(&project, &workspace),
+            mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &st.row.chat_id),
+            allowed_tools: hub::allowed_tools(),
             resume: st.row.native_session_id.clone(),
         })
     }
@@ -1323,6 +1341,7 @@ impl Engine {
         if st.turn.is_some() && by_result {
             let turn_id = st.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default();
             self.checkpoint_note(chat, st, pb::CheckpointKind::TurnEnd, &turn_id).await;
+            self.probe_limits(&st.row.account, "turn_end", &chat.chat_id, &turn_id);
         }
         if let Err(error) = tokio::task::block_in_place(|| st.journal.sync()) {
             tracing::error!(%error, chat = %chat.chat_id, "the journal of a chat could not be synced");
@@ -1519,6 +1538,7 @@ impl Engine {
         }
         self.save_row(&st);
         self.publish_chat(&mut st);
+        self.probe_limits(&st.row.account, "turn_start", &chat.chat_id, "");
         drop(st);
         // The answer does not wait for the start: what happens after is
         // not an error of this command (7.3 rule 2).

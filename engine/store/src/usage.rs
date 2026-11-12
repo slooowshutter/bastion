@@ -292,14 +292,18 @@ impl Store {
         Ok(())
     }
 
-    /// Removes every row of the three tables with this `chat_id`, in one
-    /// transaction. A chat with no row is no error. A limit sample of no
-    /// chat stays.
+    /// Removes every row of the three tables with this `chat_id` that the
+    /// journal can make again, in one transaction. A chat with no row is no
+    /// error. A limit sample of no chat stays, and so does a sample of the
+    /// limit probe (source `probe`): no journal holds it (CONTRACTS-3.md 17.4).
     pub fn delete_usage_of_chat(&self, chat_id: &str) -> Result<()> {
         let tx = self.conn().unchecked_transaction()?;
         tx.execute("DELETE FROM usage_turn WHERE chat_id = ?1", params![chat_id])?;
         tx.execute("DELETE FROM tool_call WHERE chat_id = ?1", params![chat_id])?;
-        tx.execute("DELETE FROM limit_sample WHERE chat_id = ?1", params![chat_id])?;
+        tx.execute(
+            "DELETE FROM limit_sample WHERE chat_id = ?1 AND source <> 'probe'",
+            params![chat_id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -326,6 +330,24 @@ impl Store {
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
             out.push(tool_call_of(row)?);
+        }
+        Ok(out)
+    }
+
+    /// The newest sample of each window of each account and agent, of any
+    /// source, in the order of the account, the agent and the window. For
+    /// `pitwall limits`.
+    pub fn latest_limits(&self) -> Result<Vec<LimitSampleRow>> {
+        let sql = format!(
+            "SELECT {SAMPLE_COLUMNS} FROM limit_sample AS s WHERE ts_ms = (SELECT MAX(ts_ms) FROM limit_sample \
+             WHERE account = s.account AND agent = s.agent AND \"window\" = s.\"window\") \
+             GROUP BY account, agent, \"window\" ORDER BY account, agent, \"window\""
+        );
+        let mut statement = self.conn().prepare(&sql)?;
+        let mut rows = statement.query([])?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(limit_sample_of(row)?);
         }
         Ok(out)
     }

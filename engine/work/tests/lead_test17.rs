@@ -39,10 +39,8 @@ async fn lead_test17_a_checkpoint_of_50000_files() {
     write(&tree.join("new.txt"), "new\n");
     std::fs::write(tree.join("big.bin"), vec![7u8; 20 * 1024 * 1024]).expect("big");
     let status = git(&tree, &["status", "--porcelain"]);
-    let index = std::fs::read(git(&tree, &["rev-parse", "--git-path", "index"]).trim().to_string()).ok();
     let index_path = tree.join(git(&tree, &["rev-parse", "--git-path", "index"]).trim());
     let index_before = std::fs::read(&index_path).expect("the index");
-    let _ = index;
 
     let mut times = Vec::new();
     let mut last = None;
@@ -62,8 +60,17 @@ async fn lead_test17_a_checkpoint_of_50000_files() {
     println!("checkpoint of 50,000 files: {:?} (median of 5: {median:?})", times);
 
     write(&tree.join("round.txt"), "4\n");
-    assert_eq!(git(&tree, &["status", "--porcelain"]).replace(" M round.txt\n", "").replace("?? round.txt\n", ""), status.replace("?? round.txt\n", ""));
-    assert_eq!(std::fs::read(&index_path).expect("the index"), index_before, "the index of the owner did not change");
+    assert_eq!(
+        git(&tree, &["status", "--porcelain"])
+            .replace(" M round.txt\n", "")
+            .replace("?? round.txt\n", ""),
+        status.replace("?? round.txt\n", "")
+    );
+    assert_eq!(
+        std::fs::read(&index_path).expect("the index"),
+        index_before,
+        "the index of the owner did not change"
+    );
     assert_eq!(git(&tree, &["branch", "--show-current"]).trim(), "caracas");
 
     let n = last.expect("a checkpoint");
@@ -81,5 +88,8 @@ async fn lead_test17_a_checkpoint_of_50000_files() {
     assert!(!tree.join("later.txt").exists(), "a file made after the checkpoint is gone");
     assert!(tree.join("big.bin").exists(), "a skipped file is not touched");
 
-    assert!(median < Duration::from_millis(300), "test 17: the median checkpoint took {median:?}, the limit is 300 ms");
+    assert!(
+        median < Duration::from_millis(300),
+        "test 17: the median checkpoint took {median:?}, the limit is 300 ms"
+    );
 }

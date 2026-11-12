@@ -603,7 +603,7 @@ The engine adds to the command line of 6.2, at each start of a process:
 
 ### 16.4 The tools of part 3
 
-`workspace_info`, with no argument (`inputSchema` `{"type":"object","properties":{}}`). Description: `Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.` The text, one fact on each line:
+`workspace_info`, with no argument (`inputSchema` `{"type":"object","properties":{}}`). A line with an empty value is left out (a plain folder has no branch). Description: `Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.` The text, one fact on each line:
 
 ```
 project: <name>
@@ -632,7 +632,7 @@ In the folder `<root>/state/probe/` (made when missing, empty), with the environ
 `result` of the frame holds the text that `/usage` prints (fixtures `tests/fixtures/limit-probe/usage-b.txt`, and `usage-a-no-windows.txt` for an account whose usage service did not answer). `usage_text::parse_usage(text, now_ms, zone_file) -> Vec<ProbeWindow>` (card E41, `engine/agent/src/claude/usage_text.rs`):
 
 1. A window is a line of the form `<name>: <percent>% used` with an optional ` · resets <when>` after it. `<name>` has no `:`, `<percent>` is a number with an optional fraction. Every other line is ignored. No such line: no window.
-2. `<when>` is `[<Mon> <day>[, <year>] at ]<hour>[:<minute>](am|pm) (<zone>)`. `<Mon>` is the English short month. With no date: today in that zone, or tomorrow when that time has passed. With no year: the year that puts the date closest to now. `<zone>` is an IANA name; its offset at that local time comes from the zone file `/usr/share/zoneinfo/<zone>` (TZif, versions 1 to 4): `zone_file(<zone>)` gives its bytes (the engine reads the file; a test passes its own). A name with a character other than letters, digits, `_`, `+`, `-` and `/`, or with `..`: no time. A `<when>` that does not fit, or a zone that cannot be read: `resets_at_ms` is not set; the percent is still kept.
+2. `<when>` is `[<Mon> <day>[, <year>] at ]<hour>[:<minute>](am|pm) (<zone>)`. `<Mon>` is the English short month. With no date: today in that zone, or tomorrow when that time has passed. With no year: the year that puts the date closest to now. `<zone>` is an IANA name that does not start with `/`; its offset at that local time comes from the zone file `/usr/share/zoneinfo/<zone>` (TZif, versions 1 to 4): `zone_file(<zone>)` gives its bytes (the engine reads the file; a test passes its own). A name with a character other than letters, digits, `_`, `+`, `-` and `/`, or with `..`: no time. A `<when>` that does not fit, or a zone that cannot be read: `resets_at_ms` is not set; the percent is still kept.
 3. The status of a window is `allowed` below 100 percent, `limited` at 100 or more.
 
 ### 17.3 When a probe runs

@@ -68,7 +68,8 @@ const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
 /// The hub tools that only read, for `--allowedTools`:
 /// `mcp__pitwall__workspace_info`. One tool in part 3, so no separator.
 pub fn allowed_tools() -> String {
-    not_built("E40")
+    // The lead wrote this and `mcp_config`: the start of a chat needs them before E40.
+    format!("mcp__{SERVER_NAME}__workspace_info")
 }
 
 /// The JSON of `--mcp-config` (section 16.3). Valid JSON for any path: it
@@ -83,7 +84,16 @@ pub fn allowed_tools() -> String {
 /// text (`Path::to_string_lossy`). The five `args` are in this order. The
 /// order of the keys of an object is free.
 pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
-    not_built("E40")
+    serde_json::json!({
+        "mcpServers": {
+            SERVER_NAME: {
+                "type": "stdio",
+                "command": tool.to_string_lossy(),
+                "args": ["--root", root.to_string_lossy(), "mcp", "--chat", chat_id],
+            }
+        }
+    })
+    .to_string()
 }
 
 /// Answers one JSON-RPC message of an agent (section 16.2). `None` for a
@@ -143,9 +153,9 @@ pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
 /// The `ports:` line is left out when `ctx.port` is `None`. The last port
 /// is counted in `u32`, so no sum overflows; with a `port_block` of 0 or 1
 /// it is `<port> to <port>`. The `shared folders:` line is left out when
-/// `ctx.shared` is empty. Every other line is always there, also with an
-/// empty value (`branch: , made from ` for a project that is a plain
-/// folder).
+/// `ctx.shared` is empty. The `branch:` line is left out when `ctx.branch`
+/// is empty (a project that is a plain folder has no branch). Every other
+/// line is always there.
 ///
 /// `handle` does not check the size of `message`: the engine refuses a
 /// message above `HUB_MESSAGE_MAX_BYTES` before it calls.

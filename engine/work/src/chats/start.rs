@@ -274,7 +274,35 @@ impl Engine {
                 Err(error) => tracing::error!(%error, chat = %chat_id, "a chat could not be read at the start of the engine"),
             }
         }
+        self.sweep_uploads().await;
         Ok(())
+    }
+
+    /// Uploads that did not end go after `UPLOAD_PART_MAX_AGE`
+    /// (CONTRACTS-3.md 15.1 rule 8). A failure is logged, never fatal.
+    async fn sweep_uploads(&self) {
+        let Ok(workspaces) = self.store(|s| s.workspaces()) else { return };
+        let folders: Vec<_> = workspaces
+            .iter()
+            .filter_map(|workspace| {
+                let project = self.project(&workspace.project_id).ok()?;
+                Some(crate::engine::workspace_folder(self.paths(), &project, workspace))
+            })
+            .collect();
+        let swept = tokio::task::spawn_blocking(move || {
+            let now = std::time::SystemTime::now();
+            for folder in folders {
+                match crate::attachments::sweep_parts(&folder, now, pitwall_core::limits::UPLOAD_PART_MAX_AGE) {
+                    Ok(0) => {}
+                    Ok(count) => tracing::info!(count, "old uploads that did not end were removed"),
+                    Err(error) => tracing::warn!(%error, "old uploads of a workspace could not be removed"),
+                }
+            }
+        })
+        .await;
+        if let Err(error) = swept {
+            tracing::error!(%error, "the sweep of old uploads failed");
+        }
     }
 }
 

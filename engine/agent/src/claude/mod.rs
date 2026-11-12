@@ -2,4 +2,5 @@
 
 pub mod decode;
 pub mod driver;
+pub mod probe;
 pub mod usage_text;

@@ -69,6 +69,13 @@ enum Command {
         #[command(subcommand)]
         command: CheckpointCommand,
     },
+    /// The newest sample of each limit window of each account. Needs no running engine
+    Limits,
+    /// The tool hub for an agent: carries JSON-RPC lines between stdin, stdout and the engine
+    Mcp {
+        #[arg(long)]
+        chat: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -86,7 +93,15 @@ enum ChatCommand {
         account: Option<String>,
     },
     /// Sends a prompt and prints its ID.
-    Send { chat: String, text: String },
+    Send {
+        chat: String,
+        text: String,
+        /// A file to attach. It goes to .context/attachments/ of the workspace first. Can be given more than once.
+        #[arg(long)]
+        attach: Vec<PathBuf>,
+    },
+    /// Sets the model of a chat. "" is the default of the agent.
+    Model { chat: String, model: String },
     /// Prints the stored events: number, kind, text.
     Read {
         chat: String,
@@ -199,6 +214,16 @@ enum TermCommand {
 }
 
 fn main() -> ExitCode {
+    // A reader that closed the pipe (`| head`, `| grep -q`) ends the tool
+    // quietly, as it ends any Unix tool, not with a panic message.
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let text = info.payload().downcast_ref::<String>().map(String::as_str).unwrap_or_default();
+        if text.starts_with("failed printing to stdout") && text.contains("Broken pipe") {
+            std::process::exit(141);
+        }
+        default_hook(info);
+    }));
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("the runtime did not start: {error}")),
@@ -230,10 +255,58 @@ async fn run() -> ExitCode {
         Command::Workspace { command } => workspace(&paths, command).await,
         Command::Chat { command } => chat(&paths, command).await,
         Command::Checkpoint { command } => checkpoint(&paths, command).await,
+        Command::Limits => limits(&paths),
+        Command::Mcp { chat } => mcp(&paths, &chat).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
+    }
+}
+
+/// CONTRACTS-3.md 16.1. The agent reads stdout: nothing else goes there.
+async fn mcp(paths: &Paths, chat: &str) -> Result<(), String> {
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    let input = tokio::io::BufReader::new(tokio::io::stdin());
+    pitwall_cli::mcp::run(&mut client, chat, input, tokio::io::stdout()).await
+}
+
+/// CONTRACTS-3.md 17.4: account, agent, window, percent, reset, age.
+fn limits(paths: &Paths) -> Result<(), String> {
+    let store = pitwall_store::Store::open_read_only(&paths.store()).map_err(|error| error.to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or_default();
+    for row in store.latest_limits().map_err(|error| error.to_string())? {
+        let percent = row
+            .used_percent
+            .map(|used| format!("{used:.0}%"))
+            .unwrap_or_else(|| "?".to_string());
+        let resets = row
+            .resets_at_ms
+            .map(|at| format!("resets in {}", minutes(at.saturating_sub(now))))
+            .unwrap_or_default();
+        println!(
+            "{:<4} {:<7} {:<28} {:>5}  {:<20} {} ago, {}",
+            row.account,
+            row.agent,
+            row.window,
+            percent,
+            resets,
+            minutes(now.saturating_sub(row.ts_ms)),
+            row.source
+        );
+    }
+    Ok(())
+}
+
+/// "3 h 5 min", "12 min", "0 min".
+fn minutes(ms: u64) -> String {
+    let total = ms / 60_000;
+    match (total / 60, total % 60) {
+        (0, m) => format!("{m} min"),
+        (h, m) => format!("{h} h {m} min"),
     }
 }
 
@@ -534,18 +607,41 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 other => return Err(format!("the engine answered {other:?}")),
             }
         }
-        ChatCommand::Send { chat, text } => {
+        ChatCommand::Send { chat, text, attach } => {
+            let chat_id = find(&chat)?;
+            let workspace_id = snapshot
+                .chats
+                .iter()
+                .find(|c| c.chat_id == chat_id)
+                .map(|c| c.workspace_id.clone())
+                .unwrap_or_default();
+            let mut blocks = vec![pb::PromptBlock {
+                block: Some(pb::prompt_block::Block::Text(text)),
+            }];
+            for file in attach {
+                let attachment = tool::upload(&mut client, &workspace_id, &file).await?;
+                blocks.push(pb::PromptBlock {
+                    block: Some(pb::prompt_block::Block::Attachment(attachment)),
+                });
+            }
             let body = Body::SendPrompt(pb::SendPrompt {
-                chat_id: find(&chat)?,
+                chat_id,
                 prompt_id: new_id(),
-                blocks: vec![pb::PromptBlock {
-                    block: Some(pb::prompt_block::Block::Text(text)),
-                }],
+                blocks,
             });
             match tool::command(&mut client, body).await? {
                 Outcome::Prompt(prompt) => println!("{}", prompt.prompt_id),
                 other => return Err(format!("the engine answered {other:?}")),
             }
+        }
+        ChatCommand::Model { chat, model } => {
+            let body = Body::UpdateChat(pb::UpdateChat {
+                chat_id: find(&chat)?,
+                title: None,
+                model: Some(model),
+                effort: None,
+            });
+            tool::command(&mut client, body).await?;
         }
         ChatCommand::Read { chat, follow } => {
             tool::chat_read(&mut client, &find(&chat)?, follow, |event| println!("{}", tool::event_line(event))).await?;

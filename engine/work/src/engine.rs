@@ -659,6 +659,9 @@ impl Engine {
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
             Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
             Body::RestoreCheckpoint(restore) => self.restore_checkpoint(restore).await.map(Outcome::Checkpoint),
+            // The third version of CONTRACTS-3.md (sections 15 and 16).
+            Body::UploadAttachment(part) => self.upload_attachment(part).await.map(Outcome::Upload),
+            Body::HubCall(call) => self.hub_call(call).await.map(Outcome::HubReply),
             other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
         }
     }

@@ -18,7 +18,7 @@ frame. Two things are changed in what it prints:
 `--deaf` ignores the end of stdin and SIGTERM (a process that must be killed).
 The flags of `claude` are accepted and ignored. When PITWALL_FAKE_ARGV names a
 file, the arguments and CLAUDE_CONFIG_DIR are written there as JSON, one
-line for each start.
+line for each start. With `-p` it is the limit probe (see `probe`).
 """
 
 import json
@@ -46,8 +46,22 @@ def load(name):
     return sorted(sent + frames, key=lambda e: (e[1], e[0] == "sent"))
 
 
+def probe():
+    """`-p` is the limit probe of the engine (CONTRACTS-3.md 17.1): one
+    `/usage` line in, one `result` frame out. Its text is the file that
+    PITWALL_FAKE_USAGE names, else empty. A probe is not a start of a chat:
+    PITWALL_FAKE_ARGV does not get a line."""
+    sys.stdin.readline()
+    path = os.environ.get("PITWALL_FAKE_USAGE")
+    text = open(path, encoding="utf-8").read() if path else ""
+    print(json.dumps({"type": "result", "subtype": "success", "result": text}), flush=True)
+
+
 def main():
     args = sys.argv[1:]
+    if "-p" in args:
+        probe()
+        return
     fixture, loop, die_after, deaf = None, False, None, False
     rest = []
     i = 0
