@@ -59,6 +59,8 @@ Part 3, third version of `CONTRACTS-3.md` (section 14, decisions 23 to 31), and 
 | 5-3 | OpenCode asks before a command and an edit (its own default allows everything) | Let it run freely |
 | 5-4 | Your own MCP servers stay off in Codex and OpenCode chats (a line in the chat says so); only the Pitwall hub starts. Reason: a real turn showed their tools run there with no question (your `node_repl` ran JavaScript outside the sandbox). Claude chats keep them, since each call asks you first. Part 4 brings them to every agent through the hub | Start them anyway |
 | 5-5 | The key of an OpenAI-compatible service stays in the engine's environment or the agent's own login until part 4 brings a protected store | |
+| 5-6 | A Codex chat does not start when the project ships its own `.codex/config.toml` with MCP servers (they would run outside the sandbox): the chat shows the commands, with "Open the file" and "Start anyway" (kept for that workspace until the file changes) | Start them with no question |
+| 5-7 | Codex adds one "trusted" line for each workspace folder to your `~/.codex/config.toml`, as when you open a folder in Codex yourself; Pitwall writes and removes nothing there. (The 14 lines that the test runs of 12 Nov left for deleted folders were removed by the lead; backup in `~/pitwall-build/lead-bin/`) | |
 
 ### Decisions of part 3 that you may want another way
 
