@@ -16,8 +16,8 @@ use pitwall_agent::{RecordRef, Source, journal, notes};
 use pitwall_core::Paths;
 use pitwall_core::limits::{
     AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHATS_MAX,
-    JOURNAL_SEGMENT_MAX_BYTES, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES, SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS,
-    SESSION_SUBSCRIBER_QUEUE,
+    JOURNAL_SEGMENT_MAX_BYTES, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES,
+    SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -2924,5 +2924,71 @@ async fn e38_a_restore_that_git_refuses_answers_with_no_path_of_the_host() {
     // With the lock gone, the same restore works.
     assert!(matches!(w.run(restore(&id, 1, "")).await, Ok(Outcome::Checkpoint(_))));
     assert!(!folder.join("made.txt").exists());
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_reset_with_a_full_queue_and_big_approvals_fits_in_a_message() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // The turn asks for five tools, each with a big input, and waits.
+    w.script_agent(
+        "        for n in range(5):\n            \
+         emit({\"type\": \"control_request\", \"request_id\": \"req-%d\" % n, \"request\": {\"subtype\": \"can_use_tool\", \
+         \"tool_name\": \"Write\", \"tool_use_id\": \"tool-%d\" % n, \"input\": {\"content\": \"x\" * 250000}}})\n        \
+         while sys.stdin.readline():\n            pass",
+    );
+    w.send(&chat_id, "one").await;
+    let deadline = Instant::now() + PATIENCE;
+    while w.listed(&chat_id).pending_approvals < 5 {
+        assert!(Instant::now() < deadline, "the approvals never came");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    // The queue is full, and every block of every prompt is as long as a preview.
+    for _ in 0..PROMPT_QUEUE_MAX {
+        let blocks = vec![text(&"y".repeat(PROMPT_PREVIEW_MAX_BYTES)); PROMPT_BLOCKS_MAX];
+        w.send_blocks(&chat_id, &new_id(), blocks).await.expect("accepted");
+    }
+
+    let subscription = w.subscribe(&chat_id, None).await;
+    let (reason, reset) = subscription.reset.expect("a reset");
+    let message = pb::HostMessage {
+        body: Some(pb::host_message::Body::ResumeReset(pb::ResumeReset {
+            handle: 1,
+            epoch: subscription.epoch,
+            reason: reason as i32,
+            state: Some(pb::resume_reset::State::Session(reset.clone())),
+        })),
+    };
+    assert!(
+        pitwall_protocol::message::encode_host(&message).is_ok(),
+        "the reset is {} bytes: it fits in no message frame",
+        message.encoded_len()
+    );
+    assert!(reset.encoded_len() <= SESSION_RESET_MAX_BYTES, "{}", reset.encoded_len());
+    // Nothing is left out: every prompt and every approval is there, cut.
+    assert_eq!(reset.queue.len(), PROMPT_QUEUE_MAX);
+    for prompt in &reset.queue {
+        assert!(prompt.cut);
+        assert_eq!(prompt.blocks.len(), PROMPT_BLOCKS_MAX);
+        assert!(
+            prompt
+                .blocks
+                .iter()
+                .all(|block| matches!(&block.block, Some(Block::Text(text)) if !text.is_empty()))
+        );
+    }
+    let inputs: Vec<(bool, usize)> = reset
+        .pending_approvals
+        .iter()
+        .map(|event| match &event.body {
+            Some(EventBody::ApprovalRequested(requested)) => (requested.input_cut, requested.input_json.len()),
+            other => panic!("not an approval: {other:?}"),
+        })
+        .collect();
+    assert_eq!(inputs.len(), 5);
+    assert!(!inputs[0].0 && inputs[0].1 > 250_000, "the first one has its input");
+    assert_eq!(inputs[4], (true, "{\"cut\":true}".len()), "the budget is reached: the input is cut");
     w.stop().await;
 }

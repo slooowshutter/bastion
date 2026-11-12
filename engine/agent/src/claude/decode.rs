@@ -1540,10 +1540,13 @@ fn tool_result_output(content: Option<&Value>) -> String {
     }
 }
 
+/// What `input_json` holds when the input is not sent (section 5.6).
+pub const CUT_INPUT: &str = "{\"cut\":true}";
+
 fn input_json_of(input: &Value) -> (String, bool) {
     let text = serde_json::to_string(input).unwrap_or_default();
     if text.len() > TOOL_INPUT_EVENT_MAX_BYTES {
-        ("{\"cut\":true}".to_string(), true)
+        (CUT_INPUT.to_string(), true)
     } else {
         (text, false)
     }

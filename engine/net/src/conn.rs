@@ -135,14 +135,34 @@ async fn command_loop(registry: Registry, local: bool, mut waiting: mpsc::Receiv
                 let outbox = outbox.clone();
                 tokio::spawn(async move {
                     let result = upper.execute(command, local).await;
-                    let _ = send(&outbox, FromHost::CommandResult(result)).await;
+                    send_result(&outbox, result).await;
                 });
                 continue;
             }
             Some(upper) => upper.execute(command, local).await,
             None => registry.execute(command).await,
         };
-        let _ = send(&outbox, FromHost::CommandResult(result)).await;
+        send_result(&outbox, result).await;
+    }
+}
+
+/// Sends the result of a command. One that fits in no message frame is
+/// answered with an error for that command: a client must not wait for ever
+/// for a result that cannot come.
+async fn send_result(outbox: &Outbox, result: pb::CommandResult) {
+    let command_id = result.command_id.clone();
+    match send(outbox, FromHost::CommandResult(result)).await {
+        Ok(()) => {}
+        Err(error) if error == closed() => {}
+        Err(error) => {
+            tracing::error!(%error, command = %command_id, "the result of a command could not be sent");
+            let error = EngineError::internal("the result of the command", "it is too large for one message");
+            let failed = pb::CommandResult {
+                command_id,
+                result: Some(pb::command_result::Result::Error(error.to_pb())),
+            };
+            let _ = send(outbox, FromHost::CommandResult(failed)).await;
+        }
     }
 }
 
@@ -491,6 +511,19 @@ async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut po
             event: Some(event),
         })
     };
+    // Sends one message of the stream. False: the stream is over. A message
+    // that fits in no frame ends it with an error: after a gap that the
+    // client cannot see, nothing that follows would be right.
+    let deliver = async |body: FromHost| match send(&outbox, body).await {
+        Ok(()) => true,
+        Err(error) if error == closed() => false,
+        Err(error) => {
+            tracing::error!(%error, chat = %chat_id, "a message of a session stream could not be sent: the stream ends");
+            let error = EngineError::internal("the stream of the chat", "a message is too large for one frame");
+            let _ = send(&outbox, ended(error)).await;
+            false
+        }
+    };
     let mut lagged = false;
     loop {
         let subscribed = match registry.upper() {
@@ -513,30 +546,30 @@ async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut po
             }),
             None => FromHost::ResumeCurrent(pb::ResumeCurrent { handle }),
         };
-        if send(&outbox, first).await.is_err() {
+        if !deliver(first).await {
             return;
         }
         while let Some(stored) = subscription.replay.recv().await {
             let sent = match stored {
-                Ok(stored) => send(&outbox, event(stored)).await,
+                Ok(stored) => deliver(event(stored)).await,
                 Err(error) => {
                     let _ = send(&outbox, ended(error)).await;
                     return;
                 }
             };
-            if sent.is_err() {
+            if !sent {
                 return;
             }
         }
         for open in subscription.open {
-            if send(&outbox, event(open)).await.is_err() {
+            if !deliver(event(open)).await {
                 return;
             }
         }
         loop {
             match subscription.events.recv().await {
                 Ok(live) => {
-                    if send(&outbox, event(live)).await.is_err() {
+                    if !deliver(event(live)).await {
                         return;
                     }
                 }

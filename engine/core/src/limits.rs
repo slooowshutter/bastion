@@ -266,6 +266,11 @@ pub const AGENT_STDERR_LINE_MAX: usize = 4_096;
 /// Turns that a reset of a `session:` stream sends.
 pub const SESSION_REPLAY_TURNS: u32 = 20;
 
+/// One encoded `SessionReset`: the chat, the previews of its queue and its
+/// pending approvals. Below `MAX_MESSAGE_FRAME`, so a reset always fits in
+/// one message frame.
+pub const SESSION_RESET_MAX_BYTES: usize = 786_432;
+
 /// Encoded events of one `read_events`. One event alone can be above it,
 /// and still fits in a frame.
 pub const READ_EVENTS_MAX_BYTES: usize = 786_432;

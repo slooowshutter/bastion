@@ -6,13 +6,14 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use pitwall_agent::claude::decode::Decoder;
+use pitwall_agent::claude::decode::{CUT_INPUT, Decoder};
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, journal, notes};
-use pitwall_core::limits::{READ_EVENTS_MAX_BYTES, SESSION_REPLAY_TURNS};
+use pitwall_core::limits::{READ_EVENTS_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_RESET_MAX_BYTES};
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_protocol::pb::prompt_block::Block;
 use pitwall_store::{ChatTurnRow, SharedStore, Store};
 use pitwall_term::registry::SessionSubscription;
 use prost::Message;
@@ -160,6 +161,66 @@ fn page(store: &SharedStore, dir: &Path, chat_id: &str, end: u64) -> Result<pb::
         first_seq: window.front().map_or(end + 1, |event| event.seq),
         events: window.into(),
     })
+}
+
+/// The state of a reset, at most `SESSION_RESET_MAX_BYTES` when encoded
+/// (section 11.2 rule 2): a reset that fits in no message frame would
+/// never reach the client. Nothing is left out. The inputs of the pending
+/// approvals get half of the budget: the ones after it are sent with
+/// `input_cut`. Then the previews of the queue share what is left: each
+/// text is cut further, and `cut` says so.
+fn reset_state(seq: u64, chat: pb::Chat, queue: Vec<pb::QueuedPrompt>, mut pending: Vec<pb::AgentEvent>) -> pb::SessionReset {
+    let mut inputs = 0;
+    for event in &mut pending {
+        let Some(EventBody::ApprovalRequested(requested)) = &mut event.body else {
+            continue;
+        };
+        inputs += requested.input_json.len();
+        if inputs > SESSION_RESET_MAX_BYTES / 2 && !requested.input_cut {
+            inputs -= requested.input_json.len();
+            requested.input_json = CUT_INPUT.to_string();
+            requested.input_cut = true;
+        }
+    }
+    let mut reset = pb::SessionReset {
+        seq,
+        chat: Some(chat),
+        queue,
+        pending_approvals: pending,
+    };
+    let size = reset.encoded_len();
+    if size <= SESSION_RESET_MAX_BYTES {
+        return reset;
+    }
+    let texts = || {
+        reset
+            .queue
+            .iter()
+            .flat_map(|prompt| &prompt.blocks)
+            .filter_map(|block| match &block.block {
+                Some(Block::Text(text)) => Some(text.len()),
+                _ => None,
+            })
+    };
+    // What the reset takes with every text empty, or less: a shorter text
+    // has no longer length field.
+    let rest = size - texts().sum::<usize>();
+    let each = SESSION_RESET_MAX_BYTES.saturating_sub(rest) / texts().count().max(1);
+    for prompt in &mut reset.queue {
+        for block in &mut prompt.blocks {
+            if let Some(Block::Text(text)) = &mut block.block
+                && text.len() > each
+            {
+                let mut end = each;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                prompt.cut = true;
+            }
+        }
+    }
+    reset
 }
 
 /// A record that the decoder has no rule for: its `raw` event, and what
@@ -323,12 +384,12 @@ impl Engine {
         };
         let last = st.row.last_seq;
         let reset = resume.reason.map(|reason| {
-            let state = pb::SessionReset {
-                seq: held,
-                chat: Some(st.chat()),
-                queue: st.queue.iter().map(|queued| queued.preview.clone()).collect(),
-                pending_approvals: st.pending.iter().map(|pending| pending.event.clone()).collect(),
-            };
+            let state = reset_state(
+                held,
+                st.chat(),
+                st.queue.iter().map(|queued| queued.preview.clone()).collect(),
+                st.pending.iter().map(|pending| pending.event.clone()).collect(),
+            );
             (reason, state)
         });
         let (stored, replay) = mpsc::channel(REPLAY_QUEUE);
