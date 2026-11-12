@@ -683,6 +683,14 @@ impl Engine {
         if self.store(|s| s.organization(&row.organization_id))?.is_none() {
             return Err(EngineError::not_found(format!("no organization {}", row.organization_id)));
         }
+        // An approval is for the text that the owner saw: it must travel
+        // in the same request. The text of the store could come from a file
+        // that changed since he looked.
+        if update.approve_setup && update.settings.is_none() {
+            return Err(EngineError::invalid(
+                "approve_setup needs the settings with the setup command that is approved",
+            ));
+        }
         if let Some(settings) = update.settings {
             project_file::check_settings(&settings)?;
             project_file::check_branch_name(&settings.base_branch)?;

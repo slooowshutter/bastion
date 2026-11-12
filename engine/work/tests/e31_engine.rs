@@ -890,6 +890,20 @@ async fn e31_a_setup_command_that_the_owner_did_not_approve_is_typed_and_not_run
         "saving another setting approved the command"
     );
 
+    // An approval with no settings names no text: it is refused.
+    let blind = Body::UpdateProject(pb::UpdateProject {
+        project_id: project.project_id.clone(),
+        name: "alpha".into(),
+        organization_id: project.organization_id.clone(),
+        settings: None,
+        branch_prefix: String::new(),
+        approve_setup: true,
+    });
+    assert_eq!(
+        w.run(blind).await.expect_err("no text to approve").code,
+        ErrorCode::InvalidArgument as i32
+    );
+
     // After he approved it, the next workspace runs it by itself.
     w.approve(&project).await;
     let second = w.settled(&w.create(&project.project_id).await.workspace_id).await;

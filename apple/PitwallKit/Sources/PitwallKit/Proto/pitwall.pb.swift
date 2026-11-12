@@ -2201,10 +2201,10 @@ public nonisolated struct PWUpdateProject: Sendable {
 
   public var branchPrefix: String = String()
 
-  /// True only when the owner said, for the setup command of this update (or
-  /// the one that the project has, when `settings` is not set), that it may
-  /// run by itself in new workspaces of this host. Never set as a side effect
-  /// of another change.
+  /// True only when the owner said, for the setup command of `settings` in
+  /// this same update, that it may run by itself in new workspaces of this
+  /// host. Without `settings` it is INVALID_ARGUMENT: the approval is for the
+  /// text that the owner saw. Never set as a side effect of another change.
   public var approveSetup: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
