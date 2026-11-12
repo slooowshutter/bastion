@@ -177,7 +177,7 @@ fn e11_the_role_local_has_private_files_and_no_tcp_listener() {
     assert_eq!(mode(&paths.state()), 0o700);
     for file in [
         paths.devices_file(),
-        paths.state_file(),
+        paths.store(),
         paths.cli_token(),
         paths.socket(),
         paths.log_file(),
@@ -252,10 +252,12 @@ fn e11_the_planned_stop_and_the_terminals_after_a_restart() {
     // The terminal is there again, with a new process, after two restarts.
     let list = engine.ok(&["term", "list"]);
     assert!(list.contains(&id) && list.contains("running"), "{list}");
-    let state: serde_json::Value = serde_json::from_slice(&std::fs::read(engine.paths().state_file()).expect("state file")).expect("JSON");
-    assert_eq!(state["starts"], 3);
-    assert_eq!(state["terminals"][0]["terminal_id"], id.as_str());
-    assert_eq!(state["terminals"][0]["restarts"], 2);
+    // From part 2 the state is in the store (CONTRACTS-2.md section 2).
+    let store = pitwall_store::Store::open_read_only(&engine.paths().store()).expect("the store");
+    assert_eq!(store.engine_value("starts").expect("read"), Some("3".to_string()));
+    let rows = store.terminals().expect("rows");
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].terminal_id.as_str(), rows[0].restarts), (id.as_str(), 2));
     // The screen from before the restart is still there, and the new shell works.
     engine.wait_for_text(&id, "before-2");
     engine.ok(&["term", "input", &id, "echo after-$((2+2))"]);

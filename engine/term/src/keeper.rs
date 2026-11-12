@@ -165,14 +165,19 @@ type Held = Arc<Mutex<BTreeMap<String, OwnedFd>>>;
 /// with the table locked, so the requests of all connections run one at a time.
 pub async fn serve(listener: UnixListener, stop: impl std::future::Future<Output = ()>) {
     let held: Held = Arc::default();
+    // The tasks of the connections end with the Keeper: a client must see
+    // its connection close, or it would think that its terminals are held.
+    let mut connections = tokio::task::JoinSet::new();
     tokio::pin!(stop);
     loop {
         tokio::select! {
             _ = &mut stop => break,
+            // Only to forget the tasks that ended.
+            Some(_) = connections.join_next() => {}
             accepted = listener.accept() => match accepted {
                 Ok((stream, _)) => {
                     let held = held.clone();
-                    tokio::spawn(async move {
+                    connections.spawn(async move {
                         if let Err(error) = connection(stream, held).await {
                             tracing::warn!(%error, "a connection of the Keeper ended with an error");
                         }
@@ -186,6 +191,7 @@ pub async fn serve(listener: UnixListener, stop: impl std::future::Future<Output
             },
         }
     }
+    connections.shutdown().await;
     let count = held.lock().map(|mut held| std::mem::take(&mut *held).len()).unwrap_or(0);
     tracing::info!(count, "the Keeper stops and closes what it held");
 }

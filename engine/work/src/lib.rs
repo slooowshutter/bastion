@@ -18,6 +18,4 @@ pub mod project_file;
 pub mod shared;
 pub mod tools;
 
-/// The store, shared by the tasks of the engine. Lock it for one call and
-/// never across an `await`.
-pub type SharedStore = std::sync::Arc<std::sync::Mutex<pitwall_store::Store>>;
+pub use pitwall_store::SharedStore;

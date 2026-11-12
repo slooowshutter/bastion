@@ -44,7 +44,9 @@ private func run(_ program: String, _ arguments: [String]) throws -> (status: In
     process.arguments = arguments
     let out = Pipe()
     process.standardOutput = out
-    process.standardError = FileHandle.nullDevice
+    // What the program says on stderr goes to the output of the test run:
+    // when a tool fails here, its reason must be seen.
+    process.standardError = FileHandle.standardError
     try process.run()
     let data = out.fileHandleForReading.readDataToEndOfFile()
     process.waitUntilExit()

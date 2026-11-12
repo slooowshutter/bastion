@@ -75,6 +75,10 @@ impl From<StoreError> for EngineError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// The store, shared by the tasks of the engine. Lock it for one call and
+/// never across an `await`.
+pub type SharedStore = std::sync::Arc<std::sync::Mutex<Store>>;
+
 pub struct Store {
     conn: Connection,
 }
@@ -94,6 +98,19 @@ impl Store {
                 .map_err(|error| StoreError::Corrupt(format!("the mode of {} could not be set: {error}", path.display())))?;
         }
         Store::prepare(conn, now_ms)
+    }
+
+    /// Opens a database that an engine owns, to read it: no migration runs,
+    /// nothing is made, and no write is possible. For `pitwall doctor` and
+    /// for tests that look at the store of a running engine. An error when
+    /// the file is missing.
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Store { conn })
     }
 
     /// A store in memory, for tests.
@@ -197,6 +214,21 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn p20_a_read_only_open_changes_nothing_and_cannot_write() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        assert!(
+            Store::open_read_only(&path).is_err(),
+            "a missing file is an error, and none is made"
+        );
+        assert!(!path.exists());
+        drop(Store::open(&path, 1).expect("open"));
+        let reader = Store::open_read_only(&path).expect("read only");
+        assert_eq!(reader.first_organization_id().expect("read"), FIRST_ORGANIZATION_ID);
+        assert!(reader.conn().execute("DELETE FROM organization", []).is_err());
     }
 
     #[test]

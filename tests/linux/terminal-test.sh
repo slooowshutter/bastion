@@ -24,7 +24,7 @@ SHELL=/bin/sh ./pitwalld --role local --root "$root" &
 engine=$!
 
 tries=0
-while [ ! -S "$root/state/pitwalld.sock" ] || [ ! -f "$root/state/engine.json" ]; do
+while [ ! -S "$root/state/pitwalld.sock" ] || [ ! -f "$root/state/pitwall.db" ]; do
     tries=$((tries + 1))
     [ "$tries" -le 100 ] || fail "the engine was not ready in 10 seconds"
     kill -0 "$engine" 2> /dev/null || fail "the engine ended at its start"

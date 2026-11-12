@@ -148,8 +148,14 @@ impl TestHost {
             .unwrap_or_else(|error| panic!("{binary:?} does not start: {error}"));
         let socket = paths.socket();
         let started = tokio::time::Instant::now();
-        // The state file is the last thing that a starting engine writes.
-        while !(socket.exists() && paths.state_file().exists()) {
+        // From part 2 the host ID is in the store (CONTRACTS-2.md section
+        // 2). An engine that answers on its socket has written it.
+        let host_id = || {
+            pitwall_store::Store::open_read_only(&paths.store())
+                .ok()
+                .and_then(|store| store.engine_value("host_id").ok().flatten())
+        };
+        while !(socket.exists() && paths.store().exists() && host_id().is_some()) {
             assert!(
                 started.elapsed() < Duration::from_secs(10),
                 "the engine was not ready in 10 seconds"
@@ -159,7 +165,7 @@ impl TestHost {
         let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
         let device_id = new_id();
         let token = devices.issue(&device_id, "test device").expect("a token");
-        let state: serde_json::Value = serde_json::from_slice(&std::fs::read(paths.state_file()).expect("the state file")).expect("JSON");
+        let state = serde_json::json!({ "host_id": host_id().expect("the host ID of the store") });
         TestHost {
             _dir: dir,
             socket,

@@ -396,7 +396,13 @@ fn welcome(host: &Host) -> pb::Welcome {
         build: host.build.clone(),
         os: pitwall_core::OS.to_string(),
         arch: pitwall_core::ARCH.to_string(),
-        features: vec!["terminals".to_string()],
+        // "keeper": the terminals of this engine live through its restart
+        // (CONTRACTS-2.md section 8.1).
+        features: ["terminals"]
+            .into_iter()
+            .chain(host.registry.has_keeper_now().then_some("keeper"))
+            .map(str::to_string)
+            .collect(),
         limits: Some(pb::Limits {
             max_terminal_frame_bytes: frame::MAX_TERMINAL_FRAME as u32,
             max_message_bytes: frame::MAX_MESSAGE_FRAME as u32,

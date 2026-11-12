@@ -12,6 +12,7 @@ workspace = true
 [dependencies]
 pitwall-core.workspace = true
 pitwall-protocol.workspace = true
+pitwall-store.workspace = true
 libc.workspace = true
 prost.workspace = true
 pty-process.workspace = true

@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch::Receiver as WatchReceiver;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 
-use crate::pty::{ExitStatus, SpawnSpec};
+use pitwall_store::{SharedStore, TerminalRow};
+
+use crate::keeper::KeeperClient;
+use crate::pty::{ExitStatus, ProcessIdentity, SpawnSpec};
 use crate::session::{SessionOptions, State as SessionState, Status, TerminalSession};
 
 /// How many events a subscriber may fall behind before it is told to start
@@ -27,7 +30,7 @@ use crate::session::{SessionOptions, State as SessionState, Status, TerminalSess
 const HOST_EVENT_BUFFER: usize = 1024;
 
 /// Settings of a registry. Tests use a temporary root and `/bin/sh`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct RegistryOptions {
     pub paths: Paths,
     /// The program of a new terminal, with its arguments. Empty: the login
@@ -36,6 +39,40 @@ pub struct RegistryOptions {
     pub session: SessionOptions,
     /// How long a stored command result is kept.
     pub result_ttl: Duration,
+    /// The store of part 2. With it the registry keeps its terminals and
+    /// its stored results there, and the state file of part 1 is moved into
+    /// it one time (CONTRACTS-2.md section 2). Without it the registry
+    /// writes the state file, as in part 1.
+    pub store: Option<SharedStore>,
+    /// The socket of the Keeper (CONTRACTS-2.md section 8). With no Keeper
+    /// there, the terminals end with the engine, as in part 1.
+    pub keeper_socket: Option<PathBuf>,
+    /// Where a terminal of a workspace or of a GitHub login starts again
+    /// after an engine start, and with which extra variables. The engine
+    /// above the registry knows that. `None`: in `folder`, with no extra.
+    pub restart_place: Option<RestartPlace>,
+}
+
+/// See `RegistryOptions::restart_place`.
+pub type RestartPlace = Arc<dyn Fn(&TerminalRow) -> Result<(PathBuf, Vec<(String, String)>), EngineError> + Send + Sync>;
+
+/// What `Registry::open` needs for a new terminal.
+#[derive(Debug, Clone, Default)]
+pub struct OpenSpec {
+    /// The folder as the client named it. Empty for a workspace terminal.
+    pub folder: String,
+    /// Where the shell starts.
+    pub cwd: PathBuf,
+    /// Variables on top of the environment of a terminal (CONTRACTS-2.md 3.4).
+    pub env: Vec<(String, String)>,
+    pub cols: u32,
+    pub rows: u32,
+    pub workspace_id: String,
+    /// A name that the engine gives, for example "Setup".
+    pub name: String,
+    /// True for a folder that came from a folder token: it is never sent.
+    pub folder_private: bool,
+    pub git_login_id: String,
 }
 
 impl RegistryOptions {
@@ -45,6 +82,9 @@ impl RegistryOptions {
             shell: Vec::new(),
             session: SessionOptions::default(),
             result_ttl: limits::COMMAND_RESULT_TTL,
+            store: None,
+            keeper_socket: None,
+            restart_place: None,
         }
     }
 }
@@ -72,6 +112,13 @@ struct Terminal {
     session: TerminalSession,
     /// The last status that was put on the `host` stream.
     status: Status,
+    /// Part 2: the workspace, the name, and what a new shell needs to know.
+    workspace_id: String,
+    name: String,
+    folder_private: bool,
+    git_login_id: String,
+    /// True when the Keeper holds the PTY master of this terminal.
+    kept: bool,
 }
 
 /// A stored `open_terminal` or `close_terminal` result.
@@ -105,6 +152,8 @@ struct Inner {
     gate: AsyncMutex<()>,
     /// Serialises the writes of the state file.
     write_lock: AsyncMutex<()>,
+    /// The connection to the Keeper. `None`: no Keeper answers now.
+    keeper: AsyncMutex<Option<Arc<KeeperClient>>>,
 }
 
 /// The registry. Cheap to clone. All clones are the same registry.
@@ -127,28 +176,15 @@ impl Registry {
     /// A state file that cannot be read is an error. It is never replaced by
     /// an empty state.
     pub async fn load(options: RegistryOptions) -> Result<Registry, EngineError> {
-        let state_path = options.paths.state_file();
-        let read = tokio::fs::read(&state_path).await;
-        let (loaded, existed) = match read {
-            Ok(raw) => {
-                let data: StateFileData =
-                    serde_json::from_slice(&raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
-                // A file of a newer engine is never read by guesswork, and
-                // never written over.
-                if data.version != 1 {
-                    return Err(EngineError::internal(
-                        "the state file",
-                        format!("it has version {}, and this engine reads version 1", data.version),
-                    ));
-                }
-                (data, true)
+        let (loaded, starts, host_id) = match &options.store {
+            Some(store) => load_from_store(store, &options)?,
+            None => {
+                let (loaded, existed) = read_state_file(&options.paths.state_file()).await?;
+                let starts = if existed { loaded.starts.saturating_add(1) } else { 1 };
+                let host_id = if existed { loaded.host_id.clone() } else { new_id() };
+                (loaded, starts, host_id)
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (StateFileData::empty(), false),
-            Err(error) => return Err(EngineError::internal("the state file cannot be read", error)),
         };
-
-        let starts = if existed { loaded.starts.saturating_add(1) } else { 1 };
-        let host_id = if existed { loaded.host_id.clone() } else { new_id() };
         let now = now_ms();
         let ttl = options.result_ttl.as_millis() as u64;
         let mut results = HashMap::new();
@@ -193,8 +229,10 @@ impl Registry {
                 state: Mutex::new(state),
                 gate: AsyncMutex::new(()),
                 write_lock: AsyncMutex::new(()),
+                keeper: AsyncMutex::new(None),
             }),
         };
+        registry.connect_keeper().await;
 
         for record in loaded.terminals {
             if record.state != "running" {
@@ -207,9 +245,22 @@ impl Registry {
                 tracing::warn!(terminal_id = %record.terminal_id, "a terminal of the old state has a bad ID or size and is removed");
                 continue;
             }
+            // First the Keeper: a terminal that it holds goes on with its
+            // process (CONTRACTS-2.md section 8.4). Else a new shell.
+            match registry.adopt_terminal(&record).await {
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(terminal_id = %record.terminal_id, %error, "a terminal of the Keeper could not be adopted. It gets a new shell");
+                }
+            }
             if let Err(error) = registry.restart_terminal(&record).await {
                 tracing::warn!(terminal_id = %record.terminal_id, %error, "a terminal of the old state did not start and is removed");
             }
+        }
+        registry.drop_unknown_from_keeper().await;
+        if registry.inner.options.keeper_socket.is_some() {
+            tokio::spawn(watch_keeper(Arc::downgrade(&registry.inner)));
         }
 
         registry.write_state().await;
@@ -243,6 +294,9 @@ impl Registry {
             if let Some(stored) = state.results.get(&command_id) {
                 return stored.result.clone();
             }
+        }
+        if let Some(stored) = self.stored_in_store(&command_id) {
+            return stored;
         }
         let Some(body) = command.body else {
             return error_result(command_id, EngineError::invalid("the command has no body"));
@@ -315,19 +369,35 @@ impl Registry {
         let (sessions, data) = {
             let mut state = self.lock_state();
             state.shutting_down = true;
-            let sessions: Vec<TerminalSession> = state.terminals.values().map(|terminal| terminal.session.clone()).collect();
+            let sessions: Vec<(TerminalSession, bool)> = state
+                .terminals
+                .values()
+                .map(|terminal| (terminal.session.clone(), terminal.kept))
+                .collect();
             (sessions, collect(&state))
+        };
+        // With a Keeper that holds a terminal: no signal. The session stops
+        // reading, logs what it read with the clean-stop marker, and the
+        // process lives on for the next engine (CONTRACTS-2.md section 8.3).
+        let keeper_alive = match self.keeper().await {
+            Some(keeper) => keeper.is_alive().await,
+            None => false,
         };
         // All at the same time: ten idle shells take one stop sequence, not ten.
         let mut stops = tokio::task::JoinSet::new();
-        for session in sessions {
+        for (session, kept) in sessions {
+            let detach = kept && keeper_alive && session.status().borrow().state != SessionState::Exited;
             stops.spawn(async move {
-                session.stop().await;
+                if detach {
+                    session.detach().await;
+                } else {
+                    session.stop().await;
+                }
             });
         }
         while stops.join_next().await.is_some() {}
-        // The state from before the stop: a terminal that ran then gets a
-        // new process at the next start.
+        // The state from before the stop: a terminal that ran then is
+        // adopted at the next start, or gets a new process.
         self.write(Some(data)).await;
     }
 
@@ -339,26 +409,57 @@ impl Registry {
     }
 
     async fn try_open(&self, open: pb::OpenTerminal) -> Result<pb::TerminalInfo, EngineError> {
-        let (cols, rows) = open_size(open.cols, open.rows)?;
+        if !open.workspace_id.is_empty() || !open.folder_token.is_empty() {
+            // The engine above the registry turns these into a folder and
+            // calls `open`. One that reaches this place has no such engine.
+            return Err(EngineError::invalid("this engine has no projects and workspaces"));
+        }
         let cwd = resolve_folder(&open.folder)?;
-        let meta = tokio::fs::metadata(&cwd)
+        self.open(OpenSpec {
+            folder: open.folder,
+            cwd,
+            cols: open.cols,
+            rows: open.rows,
+            ..OpenSpec::default()
+        })
+        .await
+    }
+
+    /// Starts a terminal and puts it on the `host` stream. The engine above
+    /// the registry calls this for a terminal of a workspace, of a folder
+    /// token or of a GitHub login. Errors: `INVALID_ARGUMENT` (the size),
+    /// `NOT_FOUND` (the folder), `SPAWN_FAILED`.
+    pub async fn open(&self, spec: OpenSpec) -> Result<pb::TerminalInfo, EngineError> {
+        let (cols, rows) = open_size(spec.cols, spec.rows)?;
+        // A path is named in an error only when the client named it itself.
+        let shown = if spec.folder.is_empty() || spec.folder_private {
+            "the folder of the terminal".to_string()
+        } else {
+            spec.folder.clone()
+        };
+        let meta = tokio::fs::metadata(&spec.cwd)
             .await
-            .map_err(|error| EngineError::not_found(format!("no folder {}: {error}", open.folder)))?;
+            .map_err(|error| EngineError::not_found(format!("no folder {shown}: {error}")))?;
         if !meta.is_dir() {
-            return Err(EngineError::not_found(format!("{} is not a folder", open.folder)));
+            return Err(EngineError::not_found(format!("{shown} is not a folder")));
         }
 
         let id = new_id();
         let created_ms = now_ms();
-        let spec = SpawnSpec {
+        let mut env = self.environment();
+        for (key, value) in &spec.env {
+            env.retain(|(name, _)| name != key);
+            env.push((key.clone(), value.clone()));
+        }
+        let spawn = SpawnSpec {
             argv: self.program(),
-            cwd,
-            env: self.environment(),
+            cwd: spec.cwd.clone(),
+            env,
             cols,
             rows,
         };
         let log_dir = self.inner.options.paths.terminal(&id);
-        let session = match TerminalSession::start(spec, &log_dir, None, self.inner.options.session.clone()).await {
+        let session = match TerminalSession::start(spawn, &log_dir, None, self.inner.options.session.clone()).await {
             Ok(session) => session,
             Err(error) => {
                 // The log folder of a terminal that never ran has no owner.
@@ -370,63 +471,193 @@ impl Registry {
                 return Err(error);
             }
         };
+        let kept = self.keep(&id, &session).await;
         let status = session.status().borrow().clone();
-        let info = info_from(&id, &open.folder, created_ms, 0, &status);
+        let terminal = Terminal {
+            id: id.clone(),
+            // For a folder token this is the real path: a new shell after an
+            // engine start needs it. It is never sent (`Terminal::info`).
+            folder: if spec.folder_private {
+                spec.cwd.to_string_lossy().into_owned()
+            } else {
+                spec.folder.clone()
+            },
+            created_ms,
+            restarts: 0,
+            session: session.clone(),
+            status: status.clone(),
+            workspace_id: spec.workspace_id,
+            name: spec.name,
+            folder_private: spec.folder_private,
+            git_login_id: spec.git_login_id,
+            kept,
+        };
+        let info = terminal.info(&status);
         {
             let mut state = self.lock_state();
-            state.terminals.insert(
-                id.clone(),
-                Terminal {
-                    id: id.clone(),
-                    folder: open.folder.clone(),
-                    created_ms,
-                    restarts: 0,
-                    session: session.clone(),
-                    status,
-                },
-            );
+            state.terminals.insert(id.clone(), terminal);
             push_host_terminal(&mut state, info.clone());
             state.host_seq = state.host_seq.saturating_add(1);
             let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info.clone())));
         }
         self.watch(id.clone(), session.clone());
+        // The store has the terminal with its process before the first
+        // command after this one: a crash right now must find it.
+        self.write_state().await;
         Ok(info)
     }
 
+    /// Closes a terminal for the engine above the registry (a workspace
+    /// that is discarded). A terminal that is not there is no error.
+    pub async fn close(&self, terminal_id: &str) {
+        let _ = self
+            .close_terminal(
+                new_id(),
+                pb::CloseTerminal {
+                    terminal_id: terminal_id.to_string(),
+                },
+            )
+            .await;
+        self.write_state().await;
+    }
+
+    /// The IDs of the terminals of a workspace.
+    pub fn terminals_of(&self, workspace_id: &str) -> Vec<String> {
+        let state = self.lock_state();
+        state
+            .terminals
+            .values()
+            .filter(|terminal| terminal.workspace_id == workspace_id)
+            .map(|terminal| terminal.id.clone())
+            .collect()
+    }
+
+    /// True while a Keeper holds the terminals of this engine.
+    pub async fn has_keeper(&self) -> bool {
+        self.keeper().await.is_some()
+    }
+
+    /// The same, for code that cannot wait. While the connection is in
+    /// use (a request to the Keeper runs), there is a Keeper.
+    pub fn has_keeper_now(&self) -> bool {
+        self.inner.keeper.try_lock().map(|keeper| keeper.is_some()).unwrap_or(true)
+    }
+
+    /// Takes a terminal that the Keeper holds. `Ok(false)`: the Keeper has
+    /// none, or there is no Keeper.
+    async fn adopt_terminal(&self, record: &TerminalRecord) -> Result<bool, EngineError> {
+        let Some(keeper) = self.keeper().await else {
+            return Ok(false);
+        };
+        let internal = |error: crate::keeper::KeeperError| EngineError::internal("the Keeper", error);
+        if record.pid == 0 || record.pid_start == 0 {
+            // No process is known for it: it cannot be checked. Let go of it.
+            keeper.drop_id(&record.terminal_id).await.map_err(internal)?;
+            return Ok(false);
+        }
+        let Some(master) = keeper.take(&record.terminal_id).await.map_err(internal)? else {
+            return Ok(false);
+        };
+        let process = ProcessIdentity {
+            pid: record.pid,
+            start_time: record.pid_start,
+        };
+        let log_dir = self.inner.options.paths.terminal(&record.terminal_id);
+        let session = match TerminalSession::adopt(
+            master,
+            process,
+            record.cols,
+            record.rows,
+            &log_dir,
+            self.inner.options.session.clone(),
+        )
+        .await
+        {
+            Ok(session) => session,
+            Err(error) => {
+                // What the Keeper gave is not our terminal. It must not stay there.
+                keeper.drop_id(&record.terminal_id).await.map_err(internal)?;
+                return Err(error);
+            }
+        };
+        let status = session.status().borrow().clone();
+        let terminal = Terminal {
+            id: record.terminal_id.clone(),
+            folder: record.folder.clone(),
+            created_ms: record.created_ms,
+            // The same process: nothing started again.
+            restarts: record.restarts,
+            session: session.clone(),
+            status: status.clone(),
+            workspace_id: record.workspace_id.clone(),
+            name: record.name.clone(),
+            folder_private: record.folder_private,
+            git_login_id: record.git_login_id.clone(),
+            kept: true,
+        };
+        let info = terminal.info(&status);
+        {
+            let mut state = self.lock_state();
+            state.terminals.insert(record.terminal_id.clone(), terminal);
+            push_host_terminal(&mut state, info);
+        }
+        self.watch(record.terminal_id.clone(), session);
+        Ok(true)
+    }
+
     async fn restart_terminal(&self, record: &TerminalRecord) -> Result<(), EngineError> {
-        let cwd = resolve_folder(&record.folder)?;
+        // A terminal of a workspace or of a login starts where the engine
+        // above says, with its variables. Any other in its folder.
+        let special = !record.workspace_id.is_empty() || !record.git_login_id.is_empty();
+        let (cwd, extra) = match (&self.inner.options.restart_place, special) {
+            (Some(place), true) => place(&record.to_row())?,
+            _ => (resolve_folder(&record.folder)?, Vec::new()),
+        };
+        let shown = if record.folder_private || special {
+            "the folder of the terminal".to_string()
+        } else {
+            record.folder.clone()
+        };
         let meta = tokio::fs::metadata(&cwd)
             .await
-            .map_err(|error| EngineError::not_found(format!("no folder {}: {error}", record.folder)))?;
+            .map_err(|error| EngineError::not_found(format!("no folder {shown}: {error}")))?;
         if !meta.is_dir() {
-            return Err(EngineError::not_found(format!("{} is not a folder", record.folder)));
+            return Err(EngineError::not_found(format!("{shown} is not a folder")));
         }
 
+        let mut env = self.environment();
+        for (key, value) in extra {
+            env.retain(|(name, _)| *name != key);
+            env.push((key, value));
+        }
         let spec = SpawnSpec {
             argv: self.program(),
             cwd,
-            env: self.environment(),
+            env,
             cols: record.cols,
             rows: record.rows,
         };
         let log_dir = self.inner.options.paths.terminal(&record.terminal_id);
         let session = TerminalSession::start(spec, &log_dir, Some("host restarted"), self.inner.options.session.clone()).await?;
+        let kept = self.keep(&record.terminal_id, &session).await;
         let status = session.status().borrow().clone();
-        let restarts = record.restarts.saturating_add(1);
-        let info = info_from(&record.terminal_id, &record.folder, record.created_ms, restarts, &status);
+        let terminal = Terminal {
+            id: record.terminal_id.clone(),
+            folder: record.folder.clone(),
+            created_ms: record.created_ms,
+            restarts: record.restarts.saturating_add(1),
+            session: session.clone(),
+            status: status.clone(),
+            workspace_id: record.workspace_id.clone(),
+            name: record.name.clone(),
+            folder_private: record.folder_private,
+            git_login_id: record.git_login_id.clone(),
+            kept,
+        };
+        let info = terminal.info(&status);
         {
             let mut state = self.lock_state();
-            state.terminals.insert(
-                record.terminal_id.clone(),
-                Terminal {
-                    id: record.terminal_id.clone(),
-                    folder: record.folder.clone(),
-                    created_ms: record.created_ms,
-                    restarts,
-                    session: session.clone(),
-                    status,
-                },
-            );
+            state.terminals.insert(record.terminal_id.clone(), terminal);
             push_host_terminal(&mut state, info);
         }
         self.watch(record.terminal_id.clone(), session);
@@ -434,18 +665,11 @@ impl Registry {
     }
 
     async fn resize_terminal(&self, command_id: String, resize: pb::ResizeTerminal) -> pb::CommandResult {
-        let found = {
+        let session = {
             let state = self.lock_state();
-            state.terminals.get(&resize.terminal_id).map(|terminal| {
-                (
-                    terminal.session.clone(),
-                    terminal.folder.clone(),
-                    terminal.created_ms,
-                    terminal.restarts,
-                )
-            })
+            state.terminals.get(&resize.terminal_id).map(|terminal| terminal.session.clone())
         };
-        let Some((session, folder, created_ms, restarts)) = found else {
+        let Some(session) = session else {
             return error_result(command_id, EngineError::not_found(format!("no terminal {}", resize.terminal_id)));
         };
         let Some((cols, rows)) = resize_size(resize.cols, resize.rows) else {
@@ -463,10 +687,17 @@ impl Registry {
         match session.resize(cols, rows).await {
             Ok(()) => {
                 let status = session.status().borrow().clone();
-                let info = info_from(&resize.terminal_id, &folder, created_ms, restarts, &status);
+                let info = {
+                    let state = self.lock_state();
+                    state.terminals.get(&resize.terminal_id).map(|terminal| terminal.info(&status))
+                };
                 // Publishes the upsert and writes the file when the size changed.
                 self.apply_status(&resize.terminal_id, status).await;
-                ok_terminal(command_id, info)
+                match info {
+                    Some(info) => ok_terminal(command_id, info),
+                    // Closed by another connection in this very moment.
+                    None => error_result(command_id, EngineError::not_found(format!("no terminal {}", resize.terminal_id))),
+                }
             }
             Err(error) => error_result(command_id, error),
         }
@@ -481,6 +712,7 @@ impl Registry {
             return error_result(command_id, EngineError::not_found(format!("no terminal {}", close.terminal_id)));
         };
         session.stop().await;
+        self.forget(&close.terminal_id).await;
         {
             let mut state = self.lock_state();
             if state.terminals.remove(&close.terminal_id).is_some() {
@@ -529,13 +761,23 @@ impl Registry {
                 return;
             }
             let persisted = terminal.status.state != now.state || (terminal.status.cols, terminal.status.rows) != (now.cols, now.rows);
+            let ended = now.state == SessionState::Exited && terminal.status.state != SessionState::Exited && terminal.kept;
+            if ended {
+                terminal.kept = false;
+            }
             terminal.status = now.clone();
-            let info = info_from(id, &terminal.folder, terminal.created_ms, terminal.restarts, &now);
+            let info = terminal.info(&now);
             push_host_terminal(&mut state, info.clone());
             state.host_seq = state.host_seq.saturating_add(1);
             let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info)));
-            persisted && !state.shutting_down
+            (persisted && !state.shutting_down, ended)
         };
+        let (write, ended) = write;
+        if ended {
+            // The process is gone: the Keeper lets go of its terminal, or
+            // the descriptor would be held for ever (CONTRACTS-2.md 8.3).
+            self.forget(id).await;
+        }
         if write {
             self.write_state().await;
         }
@@ -547,13 +789,20 @@ impl Registry {
         self.write(None).await;
     }
 
-    /// Writes `data`, or the state of this moment when there is none.
+    /// Writes `data`, or the state of this moment when there is none: to the
+    /// store when the registry has one, else to the state file.
     async fn write(&self, data: Option<StateFileData>) {
         let _writing = self.inner.write_lock.lock().await;
         let data = data.unwrap_or_else(|| {
             let state = self.lock_state();
             collect(&state)
         });
+        if let Some(store) = &self.inner.options.store {
+            if let Err(error) = write_to_store(store, &data) {
+                tracing::error!(%error, "the terminals cannot be written to the store");
+            }
+            return;
+        }
         let bytes = match serde_json::to_vec_pretty(&data) {
             Ok(bytes) => bytes,
             Err(error) => {
@@ -568,6 +817,130 @@ impl Registry {
             Ok(Ok(())) => {}
             Ok(Err(error)) => tracing::error!(%error, "the state file cannot be written"),
             Err(error) => tracing::error!(%error, "the state file task did not run"),
+        }
+    }
+
+    /// A result that an engine before this one stored.
+    fn stored_in_store(&self, command_id: &str) -> Option<pb::CommandResult> {
+        let store = self.inner.options.store.as_ref()?;
+        let ttl = self.inner.options.result_ttl.as_millis() as u64;
+        let bytes = match store.lock() {
+            Ok(store) => store.stored_result(command_id, now_ms(), ttl),
+            Err(_) => return None,
+        };
+        match bytes {
+            Ok(Some(bytes)) => pb::CommandResult::decode(bytes.as_slice()).ok(),
+            Ok(None) => None,
+            Err(error) => {
+                tracing::warn!(%error, "a stored command result cannot be read from the store");
+                None
+            }
+        }
+    }
+
+    // ---------------------------------------------------------- the Keeper
+
+    /// The connection to the Keeper, when one answers.
+    async fn keeper(&self) -> Option<Arc<KeeperClient>> {
+        self.inner.keeper.lock().await.clone()
+    }
+
+    /// Connects to the Keeper of this root. No Keeper is no error: the
+    /// terminals then end with the engine, as in part 1.
+    async fn connect_keeper(&self) -> bool {
+        let Some(socket) = &self.inner.options.keeper_socket else {
+            return false;
+        };
+        match KeeperClient::connect(socket).await {
+            Ok(client) => {
+                *self.inner.keeper.lock().await = Some(Arc::new(client));
+                tracing::info!("a Keeper holds the terminals of this engine");
+                true
+            }
+            Err(error) => {
+                tracing::info!(%error, "no Keeper answers. The terminals end with the engine");
+                false
+            }
+        }
+    }
+
+    /// Gives the PTY master of a terminal to the Keeper. False: no Keeper,
+    /// or it refused. The terminal is then a terminal of part 1.
+    async fn keep(&self, id: &str, session: &TerminalSession) -> bool {
+        let Some(keeper) = self.keeper().await else {
+            return false;
+        };
+        let master = match session.master() {
+            Ok(master) => master,
+            Err(error) => {
+                tracing::warn!(%error, terminal_id = id, "the terminal has no descriptor for the Keeper");
+                return false;
+            }
+        };
+        use std::os::fd::AsFd;
+        match keeper.put(id, master.as_fd()).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, terminal_id = id, "the Keeper did not take the terminal. It ends with the engine");
+                false
+            }
+        }
+    }
+
+    /// The Keeper closes its descriptor of this terminal.
+    async fn forget(&self, id: &str) {
+        if let Some(keeper) = self.keeper().await
+            && let Err(error) = keeper.drop_id(id).await
+        {
+            tracing::warn!(%error, terminal_id = id, "the Keeper did not drop a terminal");
+        }
+    }
+
+    /// At a start: what the Keeper holds and this engine does not know is
+    /// dropped. A leaked descriptor would use up the PTYs of the whole Mac.
+    async fn drop_unknown_from_keeper(&self) {
+        let Some(keeper) = self.keeper().await else {
+            return;
+        };
+        let held = match keeper.list().await {
+            Ok(held) => held,
+            Err(error) => {
+                tracing::warn!(%error, "the Keeper did not list what it holds");
+                return;
+            }
+        };
+        let known: Vec<String> = {
+            let state = self.lock_state();
+            state
+                .terminals
+                .values()
+                .filter(|terminal| terminal.kept)
+                .map(|terminal| terminal.id.clone())
+                .collect()
+        };
+        for id in held.iter().filter(|id| !known.contains(id)) {
+            tracing::warn!(terminal_id = %id, "the Keeper held a terminal that this engine does not know. It is dropped");
+            self.forget(id).await;
+        }
+    }
+
+    /// After the Keeper died and came back: every terminal that runs is
+    /// given to it again (CONTRACTS-2.md section 8.3).
+    async fn keep_all_again(&self) {
+        let running: Vec<(String, TerminalSession)> = {
+            let state = self.lock_state();
+            state
+                .terminals
+                .values()
+                .filter(|terminal| terminal.status.state != SessionState::Exited)
+                .map(|terminal| (terminal.id.clone(), terminal.session.clone()))
+                .collect()
+        };
+        for (id, session) in running {
+            let kept = self.keep(&id, &session).await;
+            if let Some(terminal) = self.lock_state().terminals.get_mut(&id) {
+                terminal.kept = kept;
+            }
         }
     }
 
@@ -603,6 +976,140 @@ impl Registry {
     fn lock_state(&self) -> MutexGuard<'_, State> {
         self.inner.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Watches the Keeper for as long as the registry lives: when it is gone,
+/// tries to reach it again every `KEEPER_RETRY` and gives it every terminal.
+async fn watch_keeper(inner: std::sync::Weak<Inner>) {
+    loop {
+        tokio::time::sleep(limits::KEEPER_RETRY).await;
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        let registry = Registry { inner };
+        if registry.lock_state().shutting_down {
+            return;
+        }
+        let alive = match registry.keeper().await {
+            Some(keeper) => keeper.is_alive().await,
+            None => false,
+        };
+        if alive {
+            continue;
+        }
+        let had_one = registry.inner.keeper.lock().await.take().is_some();
+        if had_one {
+            tracing::warn!("the Keeper is gone. Until it is back, the terminals would end with the engine");
+            for terminal in registry.lock_state().terminals.values_mut() {
+                terminal.kept = false;
+            }
+        }
+        if registry.connect_keeper().await {
+            registry.keep_all_again().await;
+        }
+    }
+}
+
+/// Reads the state file of part 1. `(empty, false)` when there is none.
+async fn read_state_file(path: &Path) -> Result<(StateFileData, bool), EngineError> {
+    match tokio::fs::read(path).await {
+        Ok(raw) => {
+            let data: StateFileData =
+                serde_json::from_slice(&raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
+            // A file of a newer engine is never read by guesswork, and
+            // never written over.
+            if data.version != 1 {
+                return Err(EngineError::internal(
+                    "the state file",
+                    format!("it has version {}, and this engine reads version 1", data.version),
+                ));
+            }
+            Ok((data, true))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((StateFileData::empty(), false)),
+        Err(error) => Err(EngineError::internal("the state file cannot be read", error)),
+    }
+}
+
+/// The start of an engine with a store (CONTRACTS-2.md section 2): moves the
+/// state file of part 1 into the store one time, counts the start, and
+/// gives the terminals of the store. The stored results stay in the store.
+fn load_from_store(store: &SharedStore, options: &RegistryOptions) -> Result<(StateFileData, u32, String), EngineError> {
+    let poisoned = || EngineError::internal("the store", "its lock is poisoned");
+    let store = store.lock().map_err(|_| poisoned())?;
+    let state_file = options.paths.state_file();
+    if store.engine_value("host_id")?.is_none() {
+        match std::fs::read(&state_file) {
+            Ok(raw) => {
+                let data: StateFileData =
+                    serde_json::from_slice(&raw).map_err(|error| EngineError::internal("the state file does not parse", error))?;
+                if data.version != 1 {
+                    return Err(EngineError::internal(
+                        "the state file",
+                        format!("it has version {}, and this engine reads version 1", data.version),
+                    ));
+                }
+                let terminals: Vec<TerminalRow> = data.terminals.iter().map(TerminalRecord::to_row).collect();
+                let results: Vec<(String, u64, Vec<u8>)> = data
+                    .results
+                    .iter()
+                    .filter_map(|record| Some((record.command_id.clone(), record.at_ms, b64_decode(&record.result)?)))
+                    .collect();
+                if store.import_state(&data.host_id, u64::from(data.starts), &terminals, &results)? {
+                    // From now on the store is the truth. The file stays
+                    // under another name, and is never read again.
+                    std::fs::rename(&state_file, options.paths.state_file_moved())
+                        .map_err(|error| EngineError::internal("the state file could not be moved aside", error))?;
+                    tracing::info!(terminals = terminals.len(), "the state file of part 1 moved into the store");
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(EngineError::internal("the state file cannot be read", error)),
+        }
+    }
+    let host_id = match store.engine_value("host_id")? {
+        Some(host_id) => host_id,
+        None => {
+            let host_id = new_id();
+            store.set_engine_value("host_id", &host_id)?;
+            host_id
+        }
+    };
+    let starts = u32::try_from(store.count_start()?).unwrap_or(u32::MAX);
+    let ttl = options.result_ttl.as_millis() as u64;
+    store.prune_results(now_ms(), ttl)?;
+    let terminals = store.terminals()?.into_iter().map(TerminalRecord::from_row).collect();
+    let data = StateFileData {
+        version: 1,
+        host_id: host_id.clone(),
+        starts,
+        terminals,
+        results: Vec::new(),
+    };
+    Ok((data, starts, host_id))
+}
+
+/// Makes the store hold exactly the terminals of `data`, and its results.
+// ponytail: every write puts every terminal and every result again. Fine for
+// tens of terminals. Write only what changed if an engine ever holds thousands.
+fn write_to_store(store: &SharedStore, data: &StateFileData) -> Result<(), EngineError> {
+    let store = store
+        .lock()
+        .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+    for record in &data.terminals {
+        store.put_terminal(&record.to_row())?;
+    }
+    for old in store.terminals()? {
+        if !data.terminals.iter().any(|record| record.terminal_id == old.terminal_id) {
+            store.remove_terminal(&old.terminal_id)?;
+        }
+    }
+    for record in &data.results {
+        if let Some(bytes) = b64_decode(&record.result) {
+            store.store_result(&record.command_id, record.at_ms, &bytes)?;
+        }
+    }
+    Ok(())
 }
 
 /// The task of one terminal: the status changes of section 6.4.
@@ -648,22 +1155,32 @@ fn push_host_terminal(state: &mut State, info: pb::TerminalInfo) {
 fn info_of(terminal: &Terminal) -> pb::TerminalInfo {
     let status = terminal.session.status();
     let now = status.borrow();
-    info_from(&terminal.id, &terminal.folder, terminal.created_ms, terminal.restarts, &now)
+    terminal.info(&now)
 }
 
-fn info_from(id: &str, folder: &str, created_ms: u64, restarts: u32, status: &Status) -> pb::TerminalInfo {
-    pb::TerminalInfo {
-        terminal_id: id.to_string(),
-        title: status.title.clone(),
-        folder: folder.to_string(),
-        state: state_pb(status.state) as i32,
-        epoch: status.epoch,
-        cols: u32::from(status.cols),
-        rows: u32::from(status.rows),
-        created_ms,
-        exit: status.exit.clone().map(exit_pb),
-        restarts,
-        ..Default::default()
+impl Terminal {
+    /// What the `host` stream says about this terminal with this status.
+    fn info(&self, status: &Status) -> pb::TerminalInfo {
+        pb::TerminalInfo {
+            terminal_id: self.id.clone(),
+            title: status.title.clone(),
+            // A folder that came from a folder token, and the folder of a
+            // workspace, are never sent (CONTRACTS-2.md section 5.3).
+            folder: if self.folder_private || !self.workspace_id.is_empty() {
+                String::new()
+            } else {
+                self.folder.clone()
+            },
+            state: state_pb(status.state) as i32,
+            epoch: status.epoch,
+            cols: u32::from(status.cols),
+            rows: u32::from(status.rows),
+            created_ms: self.created_ms,
+            exit: status.exit.clone().map(exit_pb),
+            restarts: self.restarts,
+            workspace_id: self.workspace_id.clone(),
+            name: self.name.clone(),
+        }
     }
 }
 
@@ -783,7 +1300,7 @@ impl StateFileData {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Default)]
 struct TerminalRecord {
     terminal_id: String,
     folder: String,
@@ -792,6 +1309,60 @@ struct TerminalRecord {
     created_ms: u64,
     restarts: u32,
     state: String,
+    // Part 2. A state file of part 1 has none of them, and one that this
+    // engine writes with no store leaves the empty ones out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    workspace_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    folder_private: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    git_login_id: String,
+    /// The process, for adoption. Never in the state file: only the store
+    /// keeps it.
+    #[serde(skip)]
+    pid: u32,
+    #[serde(skip)]
+    pid_start: u64,
+}
+
+impl TerminalRecord {
+    fn from_row(row: TerminalRow) -> TerminalRecord {
+        TerminalRecord {
+            terminal_id: row.terminal_id,
+            folder: row.folder,
+            cols: row.cols,
+            rows: row.rows,
+            created_ms: row.created_ms,
+            restarts: row.restarts,
+            state: if row.running { "running" } else { "exited" }.to_string(),
+            workspace_id: row.workspace_id,
+            name: row.name,
+            folder_private: row.folder_private,
+            git_login_id: row.git_login_id,
+            pid: row.pid,
+            pid_start: row.pid_start,
+        }
+    }
+
+    fn to_row(&self) -> TerminalRow {
+        TerminalRow {
+            terminal_id: self.terminal_id.clone(),
+            workspace_id: self.workspace_id.clone(),
+            name: self.name.clone(),
+            folder: self.folder.clone(),
+            folder_private: self.folder_private,
+            git_login_id: self.git_login_id.clone(),
+            cols: self.cols,
+            rows: self.rows,
+            created_ms: self.created_ms,
+            restarts: self.restarts,
+            running: self.state == "running",
+            pid: self.pid,
+            pid_start: self.pid_start,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -816,6 +1387,12 @@ fn collect(state: &State) -> StateFileData {
                 SessionState::Exited => "exited".to_string(),
                 _ => "running".to_string(),
             },
+            workspace_id: terminal.workspace_id.clone(),
+            name: terminal.name.clone(),
+            folder_private: terminal.folder_private,
+            git_login_id: terminal.git_login_id.clone(),
+            pid: terminal.session.process().pid,
+            pid_start: terminal.session.process().start_time,
         })
         .collect();
     terminals.sort_by(|a, b| (a.created_ms, &a.terminal_id).cmp(&(b.created_ms, &b.terminal_id)));
@@ -983,6 +1560,7 @@ mod tests {
                 created_ms: 1_794_400_000_000,
                 restarts: 0,
                 state: "running".to_string(),
+                ..Default::default()
             }],
             results: vec![ResultRecord {
                 command_id: result.command_id.clone(),

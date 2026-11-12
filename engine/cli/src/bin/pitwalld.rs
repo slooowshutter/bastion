@@ -130,7 +130,18 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
 
     let devices = DeviceStore::open(&paths.devices_file()).map_err(|e| e.message)?;
     make_cli_token(&paths, &devices)?;
-    let registry = Registry::load(RegistryOptions::new(paths.clone())).await.map_err(|e| e.message)?;
+    // The store of part 2 (CONTRACTS-2.md section 2). The terminals of this
+    // engine are in it, and the Keeper of this root holds their PTYs.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let store =
+        pitwall_store::Store::open(&paths.store(), now_ms).map_err(|error| format!("the store {}: {error}", paths.store().display()))?;
+    let mut options = RegistryOptions::new(paths.clone());
+    options.store = Some(std::sync::Arc::new(Mutex::new(store)));
+    options.keeper_socket = Some(paths.keeper_socket());
+    let registry = Registry::load(options).await.map_err(|e| e.message)?;
 
     let (stopping, stopped) = watch::channel(false);
     let host = Host {
