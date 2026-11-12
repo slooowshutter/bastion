@@ -9,7 +9,7 @@ use std::time::Duration;
 use pitwall_core::EngineError;
 use pitwall_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES};
 use pitwall_protocol::pb::ErrorCode;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
 use tokio::sync::{mpsc, watch};
 
@@ -125,22 +125,9 @@ impl AgentProcess {
 
         if let Some(stderr) = stderr {
             let chat = chat_id.to_string();
-            tokio::spawn(async move {
-                let mut reader = BufReader::new(stderr.take(u64::MAX));
-                let mut line = Vec::new();
-                loop {
-                    line.clear();
-                    // ponytail: a stderr line with no end grows this buffer.
-                    // The agent prints short lines there.
-                    match reader.read_until(b'\n', &mut line).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) => {
-                            let cut = &line[..line.len().min(AGENT_STDERR_LINE_MAX)];
-                            tracing::info!(chat = %chat, "agent stderr: {}", String::from_utf8_lossy(cut).trim_end());
-                        }
-                    }
-                }
-            });
+            tokio::spawn(stderr_lines(stderr, move |line| {
+                tracing::info!(chat = %chat, "agent stderr: {}", String::from_utf8_lossy(line).trim_end());
+            }));
         }
         tokio::spawn(async move {
             if let Some(stdout) = stdout {
@@ -232,6 +219,37 @@ fn signal_name(number: i32) -> String {
         9 => "KILL".to_string(),
         15 => "TERM".to_string(),
         other => other.to_string(),
+    }
+}
+
+/// Reads stderr to its end, and gives `each` at most `AGENT_STDERR_LINE_MAX`
+/// bytes of each line: at its line end, or as soon as it holds that much.
+/// What follows of such a line is dropped, so the memory has a limit.
+async fn stderr_lines(mut stderr: impl tokio::io::AsyncRead + Unpin, mut each: impl FnMut(&[u8])) {
+    let mut buf = vec![0u8; AGENT_STDERR_LINE_MAX];
+    let mut line: Vec<u8> = Vec::new();
+    let mut dropping = false;
+    loop {
+        let n = match stderr.read(&mut buf).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        for piece in buf[..n].split_inclusive(|byte| *byte == b'\n') {
+            if !dropping {
+                let room = AGENT_STDERR_LINE_MAX - line.len();
+                line.extend_from_slice(&piece[..piece.len().min(room)]);
+            }
+            let ended = piece.ends_with(b"\n");
+            if !dropping && (ended || line.len() == AGENT_STDERR_LINE_MAX) {
+                each(&line);
+                line.clear();
+            }
+            dropping = !ended && (dropping || line.is_empty());
+        }
+    }
+    // A last line with no line end.
+    if !line.is_empty() {
+        each(&line);
     }
 }
 
@@ -382,6 +400,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         let alive = rustix::process::Pid::from_raw(child).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
         assert!(!alive, "the child {child} lives on");
+    }
+
+    #[tokio::test]
+    async fn e36_a_stderr_line_with_no_end_is_given_at_the_limit_and_the_rest_is_dropped() {
+        let (mut agent, stderr) = tokio::io::duplex(1024);
+        let (lines, mut got) = mpsc::unbounded_channel();
+        let reader = tokio::spawn(stderr_lines(stderr, move |line| {
+            let _ = lines.send(line.to_vec());
+        }));
+        agent.write_all(b"short\n").await.expect("write");
+        // Ten times the limit, and no line end yet: the line is given now.
+        let long = vec![b'x'; AGENT_STDERR_LINE_MAX * 10];
+        agent.write_all(&long).await.expect("write");
+        let first = tokio::time::timeout(Duration::from_secs(5), got.recv())
+            .await
+            .expect("the short line");
+        assert_eq!(first.as_deref(), Some(&b"short\n"[..]));
+        let cut = tokio::time::timeout(Duration::from_secs(5), got.recv())
+            .await
+            .expect("a line with no end is not kept until its end");
+        assert_eq!(cut.map(|line| line.len()), Some(AGENT_STDERR_LINE_MAX));
+        // The rest of that line is dropped, and the next line comes.
+        agent.write_all(b"rest\nnext").await.expect("write");
+        drop(agent);
+        reader.await.expect("reader");
+        assert_eq!(got.recv().await.as_deref(), Some(&b"next"[..]));
+        assert_eq!(got.recv().await, None);
     }
 
     #[tokio::test]
