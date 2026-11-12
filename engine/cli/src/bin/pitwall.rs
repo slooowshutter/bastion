@@ -132,7 +132,8 @@ fn fail(message: &str) -> ExitCode {
 }
 
 async fn run_doctor(paths: &Paths) -> ExitCode {
-    let checks = doctor::run_checks(paths).await;
+    let mut checks = doctor::run_checks(paths).await;
+    checks.extend(doctor::run_checks_part2(paths).await);
     for check in &checks {
         println!("{:<4} {:<15} {}", if check.ok { "ok" } else { "FAIL" }, check.name, check.detail);
     }

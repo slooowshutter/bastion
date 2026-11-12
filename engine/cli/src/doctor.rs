@@ -24,6 +24,58 @@ pub async fn run_checks(paths: &Paths) -> Vec<Check> {
     vec![state_folder(paths), engine(paths).await, free_disk(paths), terminal_count().await]
 }
 
+/// The checks that part 2 adds (CONTRACTS-2.md section 11), after the four
+/// of `run_checks`: `store` and `keeper`. Card E31 adds `workspaces` and `tools`.
+pub async fn run_checks_part2(paths: &Paths) -> Vec<Check> {
+    vec![store(paths), keeper(paths).await]
+}
+
+/// The database opens, and its version is the one of this build.
+fn store(paths: &Paths) -> Check {
+    let path = paths.store();
+    if !path.exists() {
+        return failed(
+            "store",
+            format!("no store at {}. Did an engine of part 2 ever run on this root?", path.display()),
+        );
+    }
+    match pitwall_store::Store::open_read_only(&path).and_then(|store| store.version()) {
+        Ok(version) if version == pitwall_store::SCHEMA_VERSION => check("store", true, format!("the store has version {version}")),
+        Ok(version) => failed(
+            "store",
+            format!(
+                "the store has version {version}, and this build knows version {}",
+                pitwall_store::SCHEMA_VERSION
+            ),
+        ),
+        Err(error) => failed("store", error),
+    }
+}
+
+/// The Keeper answers `list`. No Keeper at all is not a fault: the terminals
+/// then end with the engine, and the detail says so.
+async fn keeper(paths: &Paths) -> Check {
+    let socket = paths.keeper_socket();
+    if !socket.exists() {
+        return check(
+            "keeper",
+            true,
+            "no Keeper runs on this root: the terminals end with the engine".to_string(),
+        );
+    }
+    let asked = async {
+        let client = pitwall_term::keeper::KeeperClient::connect(&socket).await?;
+        client.list().await
+    };
+    match asked.await {
+        Ok(held) => check("keeper", true, format!("the Keeper holds {} descriptors", held.len())),
+        Err(error) => failed(
+            "keeper",
+            format!("the socket {} is there and no Keeper answers: {error}", socket.display()),
+        ),
+    }
+}
+
 fn check(name: &str, ok: bool, detail: String) -> Check {
     Check {
         name: name.to_string(),

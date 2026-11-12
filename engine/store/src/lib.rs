@@ -29,6 +29,9 @@ pub use workspaces::IntentRow;
 /// here, from 1. A file that ran once is never changed.
 const MIGRATIONS: [&str; 1] = [include_str!("../../migrations/0001_part2.sql")];
 
+/// The number of the last migration of this build.
+pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
 /// The name of the organization that a new store gets.
 pub const FIRST_ORGANIZATION: &str = "Personal";
 

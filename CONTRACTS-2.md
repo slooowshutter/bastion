@@ -348,8 +348,8 @@ For each terminal of the store in the state `running`, in this order (ARCHITECTU
 1. `take`. `missing`, or no Keeper: the terminal gets a new shell, as in part 1 (CONTRACTS.md 7.7). The engine sets close-on-exec on the descriptor at once, and it adopts every terminal before it starts any process. A descriptor that is not a terminal (`isatty` says no) is closed, the engine sends `drop`, and the terminal gets a new shell: any process of the user can reach the socket, so the engine does not trust what it gets.
 2. Read the master until a read would block. These bytes are output like any other: they go to the log.
 3. Check the process: the ID of the store still has the start time of the store.
-   - It runs: the terminal goes on. After a planned stop (the log has its clean-stop marker) the epoch and the offsets go on, so a viewer resumes with a `delta`. After a crash (no marker) the terminal gets a new epoch and a gap mark in its log, and the engine changes the PTY size by one row and back after `REDRAW_PAUSE`, so a full-screen program draws again.
-   - It is gone: the terminal is `EXITED` with the exit status `unknown`, and the engine sends `drop`.
+   - It runs: the terminal goes on. After a planned stop (the log has its clean-stop marker) the epoch and the offsets go on, so a viewer resumes with a `delta`. After a crash (no marker) the terminal gets a new epoch, its log gets the line `[engine restarted: output may be missing here]` in dim text (the mark of ARCHITECTURE.md 4.2: bytes that the old engine read and did not log are lost at that place), and the engine changes the PTY size by one row and back after `REDRAW_PAUSE`, so a full-screen program draws again.
+   - It is gone: the engine still takes the descriptor and reads what the PTY holds into the log. The terminal is then `EXITED` with the exit status `unknown`, and the engine sends `drop`.
 4. The screen model is made again from the end of the log, as in CONTRACTS.md 7.7, step 2. No restart notice is written for a terminal that goes on.
 
 Then the engine asks `list` and sends `drop` for every ID that the store does not have as a running terminal. A leaked descriptor would use up the PTYs of the whole Mac.
@@ -361,8 +361,8 @@ Then the engine asks `list` and sends `drop` for every ID that the store does no
 
 `tests/keeper/test5.sh`, run by the lead on the laptop under LaunchAgents with labels that end in `.test`:
 
-1. 20 planned restarts of the engine while a shell prints at full speed: the log holds every line one time, and a viewer that was connected resumes each time with a `delta`.
-2. 20 restarts with `kill -9`: the shell is the same process at the end, each restart made a new epoch and a gap mark.
+1. 20 planned restarts of the engine while a shell prints at full speed: the log holds every line one time, the shell is the same process, and the epoch never changes (so a viewer resumes with a `delta`: stream rule of CONTRACTS.md 6.2).
+2. 20 restarts with `kill -9`: the shell is the same process at the end, and each restart made a new epoch and the line `[engine restarted: output may be missing here]` in the log.
 3. A shell that exits while the engine is down shows `EXITED` with the status `unknown`.
 4. After every terminal is closed, `list` of the Keeper is empty.
 
