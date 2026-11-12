@@ -4,6 +4,17 @@ import PitwallKit
 // Card A14. The settings of a project. CONTRACTS-2.md sections 3.1 and 4:
 // five of them live in `pitwall.json` of the project, three stay in the engine.
 
+/// The numbers of the rules of CONTRACTS-2.md 3.1 that this card needs. They
+/// are written once, here.
+private enum NameLimits {
+    /// A path of the three lists: at most this many UTF-8 bytes.
+    static let pathBytes = 255
+    /// A project name: at most this many characters after trimming.
+    static let nameCharacters = 64
+    /// A branch prefix: at most this many characters.
+    static let branchPrefixCharacters = 32
+}
+
 /// The fields of the sheet, as the owner types them.
 public struct ProjectSettingsForm: Equatable, Sendable {
     public var projectID: String
@@ -26,7 +37,16 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// The form of a project as the host sent it. A list becomes its lines.
     /// `saved` is `project.settings`.
     public init(project: PWProject) {
-        notBuilt("A14")
+        projectID = project.projectID
+        name = project.name
+        organizationID = project.organizationID
+        baseBranch = project.settings.baseBranch
+        copyList = project.settings.copyList.joined(separator: "\n")
+        sharedFolders = project.settings.sharedFolders.joined(separator: "\n")
+        setupCommand = project.settings.setupCommand
+        rebuildable = project.settings.rebuildable.joined(separator: "\n")
+        branchPrefix = project.branchPrefix
+        saved = project.settings
     }
 
     public enum Problem: Error, Equatable, Sendable {
@@ -42,13 +62,25 @@ public struct ProjectSettingsForm: Equatable, Sendable {
 
     /// True for a path that CONTRACTS-2.md 3.1 allows in the three lists.
     public static func isValidPath(_ path: String) -> Bool {
-        notBuilt("A14")
+        guard !path.isEmpty, path.utf8.count <= NameLimits.pathBytes else { return false }
+        guard !path.hasPrefix("/") else { return false }
+        guard !Self.holdsControl(path) else { return false }
+        for part in path.split(separator: "/", omittingEmptySubsequences: false) {
+            if part.isEmpty || part == "." || part == ".." || part == ".git" { return false }
+        }
+        return true
     }
 
     /// The lines of a text field as a list: each line trimmed, empty lines
     /// dropped, the order kept, a line that is there twice kept one time.
     public static func lines(_ text: String) -> [String] {
-        notBuilt("A14")
+        var out: [String] = []
+        for piece in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty || out.contains(line) { continue }
+            out.append(line)
+        }
+        return out
     }
 
     /// The command for the host, or the first problem, in the order: name,
@@ -58,7 +90,47 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// the command (`hasSettings`) only when the five settings of the form
     /// differ from `saved`.
     public func update() -> Result<PWUpdateProject, Problem> {
-        notBuilt("A14")
+        guard isValidName(name) else { return .failure(.name) }
+        guard !baseBranch.isEmpty, !baseBranch.contains(" "), !Self.holdsControl(baseBranch) else {
+            return .failure(.baseBranch)
+        }
+
+        let copyLines = Self.lines(copyList)
+        if let bad = copyLines.first(where: { !Self.isValidPath($0) }) {
+            return .failure(.path(field: "copyList", line: bad))
+        }
+        let sharedLines = Self.lines(sharedFolders)
+        if let bad = sharedLines.first(where: { !Self.isValidPath($0) }) {
+            return .failure(.path(field: "sharedFolders", line: bad))
+        }
+        let rebuildLines = Self.lines(rebuildable)
+        if let bad = rebuildLines.first(where: { !Self.isValidPath($0) }) {
+            return .failure(.path(field: "rebuildable", line: bad))
+        }
+        guard isValidBranchPrefix(branchPrefix) else { return .failure(.branchPrefix) }
+
+        var command = PWUpdateProject()
+        command.projectID = projectID
+        command.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        command.organizationID = organizationID
+        command.branchPrefix = branchPrefix
+
+        let trimmedSetup = setupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let settingsChanged = baseBranch != saved.baseBranch
+            || copyLines != saved.copyList
+            || sharedLines != saved.sharedFolders
+            || trimmedSetup != saved.setupCommand
+            || rebuildLines != saved.rebuildable
+        if settingsChanged {
+            var settings = PWProjectSettings()
+            settings.baseBranch = baseBranch
+            settings.copyList = copyLines
+            settings.sharedFolders = sharedLines
+            settings.setupCommand = trimmedSetup
+            settings.rebuildable = rebuildLines
+            command.settings = settings
+        }
+        return .success(command)
     }
 
     /// Where the settings came from, for the line under the title:
@@ -68,7 +140,38 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// - FILE_BROKEN: "pitwall.json cannot be read: <error>. Fix the file to change these settings."
     /// - anything else: an empty text.
     public static func sourceText(_ source: PWSettingsSource, error: String) -> String {
-        notBuilt("A14")
+        switch source {
+        case .engine: return "No pitwall.json yet. Saving makes it."
+        case .file: return "From pitwall.json."
+        case .fileChanged: return "From pitwall.json, with changes that are not committed."
+        case .fileBroken: return "pitwall.json cannot be read: \(error). Fix the file to change these settings."
+        default: return ""
+        }
+    }
+
+    /// True for a name of CONTRACTS-2.md 3.1: 1 to 64 characters after
+    /// trimming, no "/", no control character.
+    private func isValidName(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= NameLimits.nameCharacters else { return false }
+        guard !trimmed.contains("/"), !Self.holdsControl(trimmed) else { return false }
+        return true
+    }
+
+    /// True for a branch prefix of CONTRACTS-2.md 3.1: empty, or at most 32
+    /// characters of the allowed set, with no "..", not starting with "-"
+    /// or "/".
+    private func isValidBranchPrefix(_ prefix: String) -> Bool {
+        if prefix.isEmpty { return true }
+        guard prefix.count <= NameLimits.branchPrefixCharacters else { return false }
+        guard !prefix.hasPrefix("-"), !prefix.hasPrefix("/"), !prefix.contains("..") else { return false }
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._/-")
+        return prefix.unicodeScalars.allSatisfy { allowed.contains($0) }
+    }
+
+    /// True when the text holds a control character.
+    private static func holdsControl(_ text: String) -> Bool {
+        text.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
     }
 }
 
@@ -95,22 +198,348 @@ public enum ProjectSettingsID {
 }
 
 @MainActor
-public final class ProjectSettingsSheet: NSView {
+public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
     public static let size = NSSize(width: 560, height: 620)
 
     public var form: ProjectSettingsForm {
-        didSet { notBuilt("A14") }
+        didSet { render() }
     }
 
     public var onAction: ((ProjectSettingsAction) -> Void)?
 
+    private let organizations: [PWOrganization]
+    private let sourceText: String
+
+    private let titleField: NSTextField
+    private let sourceField: NSTextField
+    private let sharedHeading: NSTextField
+    private let hostHeading: NSTextField
+
+    private let baseBranchLabel: NSTextField
+    private let baseBranchField: NSTextField
+    private let copyListLabel: NSTextField
+    private let copyListView: NSTextView
+    private let sharedFoldersLabel: NSTextField
+    private let sharedFoldersView: NSTextView
+    private let setupCommandLabel: NSTextField
+    private let setupCommandField: NSTextField
+    private let rebuildableLabel: NSTextField
+    private let rebuildableView: NSTextView
+
+    private let nameLabel: NSTextField
+    private let nameField: NSTextField
+    private let organizationLabel: NSTextField
+    private let organizationButton: NSPopUpButton
+    private let branchPrefixLabel: NSTextField
+    private let branchPrefixField: NSTextField
+
+    private let problemField: NSTextField
+    private let saveButton: NSButton
+    private let cancelButton: NSButton
+
+    /// True while `render` puts the form into the controls, so that no
+    /// action goes out for what a person did not do.
+    private var isRendering = false
+
     /// `sourceText` is the line of `ProjectSettingsForm.sourceText`.
     public init(form: ProjectSettingsForm, organizations: [PWOrganization], sourceText: String) {
-        notBuilt("A14")
+        self.form = form
+        self.organizations = organizations
+        self.sourceText = sourceText
+
+        titleField = Self.makeLabel("Project settings", size: Theme.Metric.headerTitleSize, weight: .semibold, color: Theme.Color.text)
+        sourceField = Self.makeLabel("", size: Theme.Metric.headerMetaSize, color: Theme.Color.mute)
+        sharedHeading = Self.makeLabel("In pitwall.json, shared with the repository", size: Theme.Metric.headerMetaSize, weight: .semibold, color: Theme.Color.soft)
+        hostHeading = Self.makeLabel("Only on this host", size: Theme.Metric.headerMetaSize, weight: .semibold, color: Theme.Color.soft)
+
+        baseBranchLabel = Self.makeLabel("Base branch", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        baseBranchField = Self.makeField(id: ProjectSettingsID.baseBranch)
+        copyListLabel = Self.makeLabel("Files to copy", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        copyListView = Self.makeTextView(id: ProjectSettingsID.copyList)
+        sharedFoldersLabel = Self.makeLabel("Shared folders", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        sharedFoldersView = Self.makeTextView(id: ProjectSettingsID.sharedFolders)
+        setupCommandLabel = Self.makeLabel("Setup command", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        setupCommandField = Self.makeField(id: ProjectSettingsID.setupCommand)
+        rebuildableLabel = Self.makeLabel("Folders that can be built again", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        rebuildableView = Self.makeTextView(id: ProjectSettingsID.rebuildable)
+
+        nameLabel = Self.makeLabel("Name", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        nameField = Self.makeField(id: ProjectSettingsID.name)
+        organizationLabel = Self.makeLabel("Organization", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        organizationButton = NSPopUpButton(frame: .zero, pullsDown: false)
+        branchPrefixLabel = Self.makeLabel("Branch prefix", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
+        branchPrefixField = Self.makeField(id: ProjectSettingsID.branchPrefix)
+
+        problemField = Self.makeLabel("", size: Theme.Metric.headerMetaSize, color: Theme.Color.del)
+        saveButton = Self.makeButton("Save", id: ProjectSettingsID.save)
+        cancelButton = Self.makeButton("Cancel", id: ProjectSettingsID.cancel)
+
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+
+        sourceField.identifier = NSUserInterfaceItemIdentifier(ProjectSettingsID.source)
+        problemField.identifier = NSUserInterfaceItemIdentifier(ProjectSettingsID.problem)
+
+        for field in [baseBranchField, setupCommandField, nameField, branchPrefixField] {
+            field.target = self
+            field.action = #selector(fieldChanged(_:))
+        }
+        organizationButton.identifier = NSUserInterfaceItemIdentifier(ProjectSettingsID.organization)
+        organizationButton.target = self
+        organizationButton.action = #selector(organizationChanged(_:))
+        organizationButton.font = Theme.Font.ui(Theme.Metric.headerTitleSize)
+        for organization in organizations {
+            organizationButton.addItem(withTitle: organization.name)
+            organizationButton.lastItem?.representedObject = organization.organizationID
+        }
+
+        copyListView.delegate = self
+        sharedFoldersView.delegate = self
+        rebuildableView.delegate = self
+
+        saveButton.target = self
+        saveButton.action = #selector(savePressed)
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelPressed)
+
+        addSubview(titleField)
+        addSubview(sourceField)
+        addSubview(sharedHeading)
+        addSubview(hostHeading)
+        addSubview(baseBranchLabel)
+        addSubview(baseBranchField)
+        addSubview(copyListLabel)
+        addSubview(copyListView)
+        addSubview(sharedFoldersLabel)
+        addSubview(sharedFoldersView)
+        addSubview(setupCommandLabel)
+        addSubview(setupCommandField)
+        addSubview(rebuildableLabel)
+        addSubview(rebuildableView)
+        addSubview(nameLabel)
+        addSubview(nameField)
+        addSubview(organizationLabel)
+        addSubview(organizationButton)
+        addSubview(branchPrefixLabel)
+        addSubview(branchPrefixField)
+        addSubview(problemField)
+        addSubview(saveButton)
+        addSubview(cancelButton)
+
+        render()
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("this view is made in code")
+    }
+
+    public override var isFlipped: Bool { true }
+
+    /// The sheet draws on the surface color of the shell.
+    public override func draw(_ dirtyRect: NSRect) {
+        Theme.Color.surface.setFill()
+        dirtyRect.fill()
+    }
+
+    // MARK: - The form into the controls
+
+    private func render() {
+        isRendering = true
+        defer { isRendering = false }
+
+        sourceField.stringValue = sourceText
+        baseBranchField.stringValue = form.baseBranch
+        copyListView.string = form.copyList
+        sharedFoldersView.string = form.sharedFolders
+        setupCommandField.stringValue = form.setupCommand
+        rebuildableView.string = form.rebuildable
+
+        nameField.stringValue = form.name
+        if let index = organizations.firstIndex(where: { $0.organizationID == form.organizationID }) {
+            organizationButton.selectItem(at: index)
+        }
+        branchPrefixField.stringValue = form.branchPrefix
+
+        switch form.update() {
+        case .success:
+            problemField.stringValue = ""
+            saveButton.isEnabled = true
+        case .failure(let problem):
+            problemField.stringValue = Self.problemText(problem)
+            saveButton.isEnabled = false
+        }
+        needsLayout = true
+    }
+
+    private static func problemText(_ problem: ProjectSettingsForm.Problem) -> String {
+        switch problem {
+        case .name:
+            return "The name must be 1 to 64 characters, with no “/”."
+        case .baseBranch:
+            return "The base branch must not be empty and must hold no space."
+        case .path(let field, let line):
+            return "\(fieldTitle(field)): “\(line)” is not a valid path."
+        case .branchPrefix:
+            return "The branch prefix is not valid."
+        }
+    }
+
+    private static func fieldTitle(_ field: String) -> String {
+        switch field {
+        case "copyList": return "Files to copy"
+        case "sharedFolders": return "Shared folders"
+        case "rebuildable": return "Folders that can be built again"
+        default: return field
+        }
+    }
+
+    // MARK: - The actions of the controls
+
+    @objc private func fieldChanged(_ sender: NSTextField) {
+        guard !isRendering else { return }
+        var next = form
+        switch sender.identifier?.rawValue {
+        case ProjectSettingsID.name: next.name = sender.stringValue
+        case ProjectSettingsID.baseBranch: next.baseBranch = sender.stringValue
+        case ProjectSettingsID.setupCommand: next.setupCommand = sender.stringValue
+        case ProjectSettingsID.branchPrefix: next.branchPrefix = sender.stringValue
+        default: return
+        }
+        onAction?(.change(next))
+    }
+
+    @objc private func organizationChanged(_ sender: NSPopUpButton) {
+        guard !isRendering else { return }
+        guard let id = sender.selectedItem?.representedObject as? String else { return }
+        var next = form
+        next.organizationID = id
+        onAction?(.change(next))
+    }
+
+    @objc private func savePressed() {
+        guard !isRendering else { return }
+        if case .success(let command) = form.update() {
+            onAction?(.save(command))
+        }
+    }
+
+    @objc private func cancelPressed() {
+        onAction?(.cancel)
+    }
+
+    public func textDidChange(_ notification: Notification) {
+        guard !isRendering else { return }
+        guard let view = notification.object as? NSTextView, let id = view.identifier?.rawValue else { return }
+        var next = form
+        switch id {
+        case ProjectSettingsID.copyList: next.copyList = view.string
+        case ProjectSettingsID.sharedFolders: next.sharedFolders = view.string
+        case ProjectSettingsID.rebuildable: next.rebuildable = view.string
+        default: return
+        }
+        onAction?(.change(next))
+    }
+
+    // MARK: - Layout
+
+    public override func layout() {
+        super.layout()
+        let left: CGFloat = 24
+        let width = bounds.width - 48
+        let right = left + width
+        var y: CGFloat = 18
+
+        titleField.frame = NSRect(x: left, y: y, width: width, height: 18)
+        y += 18 + 4
+        sourceField.frame = NSRect(x: left, y: y, width: width, height: 15)
+        y += 15 + 14
+        sharedHeading.frame = NSRect(x: left, y: y, width: width, height: 15)
+        y += 15 + 6
+
+        stack(baseBranchLabel, baseBranchField, controlHeight: 20, at: left, width: width, y: &y)
+        stack(copyListLabel, copyListView, controlHeight: 48, at: left, width: width, y: &y)
+        stack(sharedFoldersLabel, sharedFoldersView, controlHeight: 34, at: left, width: width, y: &y)
+        stack(setupCommandLabel, setupCommandField, controlHeight: 20, at: left, width: width, y: &y)
+        stack(rebuildableLabel, rebuildableView, controlHeight: 34, at: left, width: width, y: &y)
+        y += 8
+
+        hostHeading.frame = NSRect(x: left, y: y, width: width, height: 15)
+        y += 15 + 6
+        stack(nameLabel, nameField, controlHeight: 20, at: left, width: width, y: &y)
+        stack(organizationLabel, organizationButton, controlHeight: 22, at: left, width: width, y: &y)
+        stack(branchPrefixLabel, branchPrefixField, controlHeight: 20, at: left, width: width, y: &y)
+        y += 8
+
+        problemField.frame = NSRect(x: left, y: y, width: width, height: 15)
+        y += 15 + 10
+
+        let buttonWidth: CGFloat = 80
+        let buttonHeight: CGFloat = 22
+        saveButton.frame = NSRect(x: right - buttonWidth, y: y, width: buttonWidth, height: buttonHeight)
+        cancelButton.frame = NSRect(x: right - buttonWidth - 8 - buttonWidth, y: y, width: buttonWidth, height: buttonHeight)
+    }
+
+    private func stack(_ label: NSTextField, _ control: NSView, controlHeight: CGFloat, at x: CGFloat, width: CGFloat, y: inout CGFloat) {
+        label.frame = NSRect(x: x, y: y, width: width, height: 15)
+        y += 15 + 3
+        control.frame = NSRect(x: x, y: y, width: width, height: controlHeight)
+        y += controlHeight + 6
+    }
+
+    // MARK: - The controls
+
+    private static func makeLabel(_ text: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor) -> NSTextField {
+        shellLabel(text, font: Theme.Font.ui(size, weight), color: color)
+    }
+
+    private static func makeField(id: String) -> NSTextField {
+        let field = NSTextField()
+        field.identifier = NSUserInterfaceItemIdentifier(id)
+        field.font = Theme.Font.ui(Theme.Metric.headerTitleSize)
+        field.textColor = Theme.Color.body
+        field.backgroundColor = Theme.Color.raised
+        field.drawsBackground = true
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.isEditable = true
+        field.isSelectable = true
+        field.focusRingType = .none
+        field.lineBreakMode = .byTruncatingTail
+        return field
+    }
+
+    private static func makeTextView(id: String) -> NSTextView {
+        let view = NSTextView(frame: .zero)
+        view.identifier = NSUserInterfaceItemIdentifier(id)
+        view.font = Theme.Font.ui(Theme.Metric.headerMetaSize)
+        view.textColor = Theme.Color.body
+        view.backgroundColor = Theme.Color.raised
+        view.drawsBackground = true
+        view.isRichText = false
+        view.isEditable = true
+        view.isSelectable = true
+        view.allowsUndo = true
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = []
+        view.textContainerInset = NSSize(width: 6, height: 5)
+        view.textContainer?.widthTracksTextView = true
+        view.textContainer?.lineFragmentPadding = 0
+        return view
+    }
+
+    private static func makeButton(_ title: String, id: String) -> NSButton {
+        let button = NSButton(title: title, target: nil, action: nil)
+        button.identifier = NSUserInterfaceItemIdentifier(id)
+        button.isBordered = false
+        button.wantsLayer = true
+        button.layer?.cornerRadius = 6
+        button.layer?.backgroundColor = Theme.Color.raised.cgColor
+        button.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [.font: Theme.Font.ui(Theme.Metric.headerTitleSize, .medium), .foregroundColor: Theme.Color.text]
+        )
+        button.focusRingType = .none
+        return button
     }
 }
