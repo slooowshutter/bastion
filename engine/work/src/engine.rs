@@ -404,6 +404,13 @@ impl Engine {
             branch_prefix: row.branch_prefix.clone(),
             created_ms: row.created_ms,
             folder_name: main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            setup_approved: {
+                let command = row.settings.setup_command.trim();
+                command.is_empty()
+                    || self
+                        .store(|s| s.approved_setup(&row.project_id))
+                        .is_ok_and(|approved| approved == command)
+            },
         }
     }
 
@@ -682,13 +689,15 @@ impl Engine {
             // The file first: when it cannot be written (a broken file is
             // never written over), the store keeps the old values too.
             project_file::write(Path::new(&row.main_path), &settings)?;
-            // The owner saved this setup command on this host: it may run
-            // by itself from now on (section 6.1, step 7).
-            let command = settings.setup_command.trim().to_string();
-            self.store(|s| s.approve_setup(&row.project_id, &command))?;
             row.settings = settings;
         }
         self.store(|s| s.update_project(&row))?;
+        if update.approve_setup {
+            // The owner said so, for exactly this text. Saving another
+            // setting never approves a command (section 6.1, step 7).
+            let command = row.settings.setup_command.trim().to_string();
+            self.store(|s| s.approve_setup(&row.project_id, &command))?;
+        }
         Ok(self.publish_project(&row).await)
     }
 

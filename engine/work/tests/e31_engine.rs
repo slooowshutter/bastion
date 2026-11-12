@@ -175,6 +175,7 @@ impl World {
             organization_id: project.organization_id.clone(),
             settings: project.settings.clone(),
             branch_prefix: project.branch_prefix.clone(),
+            approve_setup: true,
         });
         assert!(self.run(update).await.is_ok());
     }
@@ -610,6 +611,7 @@ async fn e31_the_settings_of_a_project_live_in_its_file() {
             organization_id: project.organization_id.clone(),
             settings,
             branch_prefix: "marc/".into(),
+            approve_setup: false,
         })
     };
     // A new name alone: no file is made.
@@ -811,6 +813,7 @@ esac"#;
         organization_id: work_id.clone(),
         settings: None,
         branch_prefix: String::new(),
+        approve_setup: false,
     });
     assert!(w.run(update).await.is_ok());
     let workspace = w.settled(&w.create(&project.project_id).await.workspace_id).await;
@@ -867,7 +870,27 @@ async fn e31_a_setup_command_that_the_owner_did_not_approve_is_typed_and_not_run
     session.input(epoch, b"\n").await.expect("the Return of the owner");
     assert_eq!(wait_for_file(&folder.join("setup.out")).await, "ran\n");
 
-    // After he saved the settings, the next workspace runs it by itself.
+    // Saving another setting approves nothing: the next workspace waits too.
+    let rename = Body::UpdateProject(pb::UpdateProject {
+        project_id: project.project_id.clone(),
+        name: "alpha".into(),
+        organization_id: project.organization_id.clone(),
+        settings: project.settings.clone(),
+        branch_prefix: "x/".into(),
+        approve_setup: false,
+    });
+    let Ok(Outcome::Project(saved)) = w.run(rename).await else {
+        panic!("save")
+    };
+    assert!(!saved.setup_approved);
+    let unapproved = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !w.folder(&unapproved.workspace_id).join("setup.out").exists(),
+        "saving another setting approved the command"
+    );
+
+    // After he approved it, the next workspace runs it by itself.
     w.approve(&project).await;
     let second = w.settled(&w.create(&project.project_id).await.workspace_id).await;
     assert_eq!(wait_for_file(&w.folder(&second.workspace_id).join("setup.out")).await, "ran\n");

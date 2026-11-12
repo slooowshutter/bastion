@@ -590,6 +590,10 @@ message Project {
   uint64 created_ms = 10;
   // The name of the main folder, without the folders above it.
   string folder_name = 11;
+  // True when the owner approved the setup command of now on this host, or
+  // when there is none. False: a new workspace types it into its Setup tab
+  // and waits for the Return of the owner.
+  bool setup_approved = 12;
 }
 
 // Registers a folder of the host as a project.
@@ -647,6 +651,11 @@ message UpdateProject {
   string organization_id = 3;
   ProjectSettings settings = 4;
   string branch_prefix = 5;
+  // True only when the owner said, for the setup command of this update (or
+  // the one that the project has, when `settings` is not set), that it may
+  // run by itself in new workspaces of this host. Never set as a side effect
+  // of another change.
+  bool approve_setup = 6;
 }
 
 // Removes the record of a project that has no workspace. No file is touched.
