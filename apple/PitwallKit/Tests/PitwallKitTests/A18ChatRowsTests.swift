@@ -206,7 +206,7 @@ private func userRows(_ rows: [ChatRow]) -> [UserRow] {
     let group = try #require(toolsRows(all).first)
     #expect(group.title == "4 tool calls" && group.failed == 0 && !group.running && group.gapAbove == .block)
     #expect(group.lines.map(\.verb) == ["Read", "Searched", "Edited", "Ran"])
-    #expect(group.lines.map(\.name) == ["score-fight.ts", "competitionRank", "score-fight.ts", "the type check"])
+    #expect(group.lines.map(\.name) == ["score-fight.ts", "competitionRank", "score-fight.ts", "npx tsc --noEmit"])
     #expect(group.lines.map(\.isPath) == [true, false, true, false])
     #expect(group.lines.allSatisfy { $0.status == .done && !$0.outputCut })
     #expect(group.lines.map(\.command) == ["", "", "", "npx tsc --noEmit"])
@@ -243,7 +243,7 @@ private func userRows(_ rows: [ChatRow]) -> [UserRow] {
                 TextRow(id: "text-1#3", gapAbove: .listItem, block: .listItem(ordinal: nil, depth: 0, [InlineRun("2 new tests in "), InlineRun("score-fight.test.ts:5", style: .code), InlineRun(".")]), isStreaming: false)))
 
     let tests = try #require(toolsRows(all).last)
-    #expect(tests.id == "tool-5" && tests.title == "Ran the scoring tests" && tests.lines.count == 1)
+    #expect(tests.id == "tool-5" && tests.title == "Run the scoring tests" && tests.lines.count == 1)
     #expect(tests.lines[0].command == "npm test -- lib/scoring" && tests.lines[0].output.contains("14 passed"))
 
     #expect(all[8] == .turnEnd(TurnEndRow(id: "turn-t1", gapAbove: .block, model: "Opus 5.5", time: "2:15 PM", duration: "48s", status: nil, isError: false)))
@@ -547,6 +547,9 @@ private func json(_ input: [String: Any]) throws -> String {
     #expect(try line(tool("x", "mcp__linear__create_issue", .mcp)).name == "create_issue (linear)")
     #expect(try line(tool("x", "mcp__claude_ai__Docs__read", .mcp)).name == "Docs__read (claude_ai)")
     #expect(try line(tool("x", "mcp__broken", .mcp)).name == "mcp__broken")
+    // A command: the line shows what runs, its first line.
+    #expect(try line(tool("x", "Bash", .execute, title: "Run the tests", input: #"{"command":"npm test\necho done","description":"Run the tests"}"#)).name == "npm test")
+    #expect(try line(tool("x", "Bash", .execute, title: "Run the tests", input: #"{"description":"Run the tests"}"#)).name == "Run the tests")
     #expect(try line(tool("x", "WebFetch", .fetch)).name == "WebFetch")
 
     // The command is the one of a call that runs something.

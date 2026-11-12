@@ -149,8 +149,11 @@ public struct ToolsRow: Equatable, Sendable, Identifiable {
     public var gapAbove: ChatGap
     /// One line for each call, in the order of `entries`. Never empty.
     public var lines: [ToolLine]
-    /// One line: its verb, a space and its name ("Ran the scoring tests",
-    /// "Read score-fight.ts"). More: "<n> tool calls" ("4 tool calls").
+    /// One line of the kind `execute` with a `title` (Claude makes it from
+    /// the `description` of the command, as a sentence: "Run the scoring
+    /// tests"): that title alone. Another line: its verb, a space and its
+    /// name ("Read score-fight.ts", "Ran npm test"). More: "<n> tool calls"
+    /// ("4 tool calls").
     public var title: String
     /// The count of lines with the status `failed` or `declined`.
     public var failed: Int
@@ -194,6 +197,8 @@ public struct ToolLine: Equatable, Sendable, Identifiable {
     /// every other value "Used".
     public var verb: String
     /// The first of these that is not empty:
+    /// 0. For the kind `execute`: the first line of `command` (the line
+    ///    shows what runs, not the agent's words about it).
     /// 1. `title` of the item.
     /// 2. For the kind `search`: the text value of the key `pattern` of
     ///    the input, else of the key `query`.

@@ -94,7 +94,7 @@ private func textViews(_ root: NSView?) -> [NSTextView] {
         ("text-1#0", ["Fixed. competitionRank in score-fight.ts:15 now counts only the people above you"]),
         ("text-1#1", ["•", "Ties now sort by user id, so the order never jumps between refreshes."]),
         ("text-1#3", ["•", "2 new tests in score-fight.test.ts:5."]),
-        ("tool-5", ["Ran the scoring tests", "done"]),
+        ("tool-5", ["Run the scoring tests", "done"]),
         ("turn-t1", ["Opus 5.5", "2:15 PM", "48s"]),
         ("prompt-p2", ["You", "2:21 PM", "Nice. Start the dev server so I can check the fight page on my laptop.", "Restore to here"]),
         ("text-2#0", ["I want to start the web app on Home Mac. You can open it at http://home-mac:3000 from this laptop or your phone."]),

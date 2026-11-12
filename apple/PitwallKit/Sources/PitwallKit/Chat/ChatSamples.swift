@@ -12,7 +12,7 @@ public enum ChatSamples {
     /// `prompt-p1` of the owner at 2:14 PM; the reasoning `r1`; the tool
     /// calls `tool-1` (Read), `tool-2` (Grep), `tool-3` (Edit), `tool-4`
     /// (Bash), all completed; the text `text-1` (one paragraph and three
-    /// bullets); the tool call `tool-5` (Bash, "the scoring tests",
+    /// bullets); the tool call `tool-5` (Bash, "Run the scoring tests",
     /// completed); the end of the turn at 2:15 PM after 48 seconds, with
     /// the model `claude-opus-5-5`; checkpoint 2.
     ///
@@ -101,7 +101,7 @@ public enum ChatSamples {
                 let calls = [
                     tool("long-\(index)-a", "Read", .read, title: "score-fight.ts", input: #"{"file_path":"web/lib/scoring/score-fight.ts"}"#, output: "export function competitionRank() {}"),
                     tool("long-\(index)-b", "Grep", .search, input: #"{"pattern":"tiedWith"}"#, output: "web/lib/scoring/score-fight.ts:22"),
-                    tool("long-\(index)-c", "Bash", .execute, title: "the scoring tests", input: #"{"command":"npm test -- lib/scoring"}"#, output: "14 passed"),
+                    tool("long-\(index)-c", "Bash", .execute, title: "Run the scoring tests", input: #"{"command":"npm test -- lib/scoring","description":"Run the scoring tests"}"#, output: "14 passed"),
                 ]
                 for call in calls { add(call.itemID, turn: turn, .item(call)) }
             }
@@ -237,7 +237,7 @@ public enum ChatSamples {
             tool("tool-3", "Edit", .edit, title: "score-fight.ts", input: #"{"file_path":"web/lib/scoring/score-fight.ts","old_string":"total >= mine","new_string":"total > mine"}"#),
             output: "The file web/lib/scoring/score-fight.ts has been updated.", after: 2_000)
         log.call(
-            tool("tool-4", "Bash", .execute, title: "the type check", input: #"{"command":"npx tsc --noEmit","description":"the type check"}"#),
+            tool("tool-4", "Bash", .execute, title: "Check the types", input: #"{"command":"npx tsc --noEmit","description":"Check the types"}"#),
             output: "", after: 9_000)
 
         var text = PWItem()
@@ -255,7 +255,7 @@ public enum ChatSamples {
         log.stored(.itemCompleted(completed(text)), item: text.itemID)
 
         log.call(
-            tool("tool-5", "Bash", .execute, title: "the scoring tests", input: #"{"command":"npm test -- lib/scoring","description":"the scoring tests"}"#),
+            tool("tool-5", "Bash", .execute, title: "Run the scoring tests", input: #"{"command":"npm test -- lib/scoring","description":"Run the scoring tests"}"#),
             output: "> web@0.1.0 test\n> vitest run lib/scoring\n\n Test Files  2 passed (2)\n      Tests  14 passed (14)\n   Duration  3.1s", after: 3_100)
 
         // The end of the turn, 48 seconds after its prompt.

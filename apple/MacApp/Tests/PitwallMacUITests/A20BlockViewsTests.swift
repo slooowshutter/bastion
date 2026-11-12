@@ -62,7 +62,7 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
     let open = make(four, ["tool-1"], seen: seen)
     #expect(fits(open, four, ["tool-1"], height: Look.toolHeadHeight + Look.toolLinesTop + 4 * Look.toolLineHeight))
     let words = shownText(open)
-    for word in ["4 tool calls", "Read", "score-fight.ts", "Searched", "competitionRank", "Edited", "Ran", "the type check", "done"] {
+    for word in ["4 tool calls", "Read", "score-fight.ts", "Searched", "competitionRank", "Edited", "Ran", "npx tsc --noEmit", "done"] {
         #expect(words.contains(word), "\(word)")
     }
     #expect(press(open, ChatBlockID.toolLine("tool-2")) && press(open, ChatBlockID.toolLine("tool-4")) && press(open, ChatBlockID.toolsToggle("tool-1")))
@@ -85,7 +85,7 @@ private func approval(_ request: String = "q1", box: String, command: Bool = tru
 
     let closed = make(tests)
     #expect(fits(closed, tests, height: Look.toolHeadHeight))
-    #expect(shownText(closed).contains("Ran the scoring tests") && shownText(closed).contains("done"))
+    #expect(shownText(closed).contains("Run the scoring tests") && shownText(closed).contains("done"))
 
     // The command and the six lines of the output.
     let keys: Set<String> = ["tool-5", "tool-5#output"]
