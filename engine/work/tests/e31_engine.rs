@@ -1312,3 +1312,61 @@ async fn e31_a_fetch_of_the_git_stream_waits_in_the_line_of_its_project() {
     assert_eq!(w.settled(&held.workspace_id).await.state, WorkspaceState::Ready as i32);
     w.registry.shutdown().await;
 }
+
+/// `update_project` checks everything that can refuse it before it writes
+/// `pitwall.json`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_refused_update_writes_no_project_file() {
+    let w = World::new().await;
+    w.project("alpha", "").await;
+    let beta = w.project("beta", "").await;
+    let file = w.top.join("home/Code/beta/pitwall.json");
+    let taken = Body::UpdateProject(pb::UpdateProject {
+        project_id: beta.project_id.clone(),
+        // Without the case of the letters, as the store compares.
+        name: "ALPHA".into(),
+        organization_id: beta.organization_id.clone(),
+        settings: Some(pb::ProjectSettings {
+            base_branch: "main".into(),
+            setup_command: "make".into(),
+            ..Default::default()
+        }),
+        branch_prefix: String::new(),
+        approve_setup: true,
+    });
+    assert_eq!(
+        w.run(taken).await.expect_err("the name is taken").code,
+        ErrorCode::AlreadyExists as i32
+    );
+    assert!(!file.exists(), "a refused update wrote the project file");
+    // Its own name, in another case, is no refusal.
+    let own = Body::UpdateProject(pb::UpdateProject {
+        project_id: beta.project_id.clone(),
+        name: "Beta".into(),
+        organization_id: beta.organization_id.clone(),
+        settings: None,
+        branch_prefix: String::new(),
+        approve_setup: false,
+    });
+    assert!(w.run(own).await.is_ok());
+    w.registry.shutdown().await;
+}
+
+/// CONTRACTS-2.md 6.6: an orphan is a folder of `w/`. A file there, like
+/// the `.DS_Store` of the Finder, is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_file_in_the_folder_of_the_workspaces_is_no_orphan() {
+    let w = World::new().await;
+    let paths = Paths::new(w.top.join("root"));
+    write(&paths.workspaces().join(".DS_Store"), "x");
+    assert_eq!(
+        Engine::orphans_of(&w.store.lock().expect("lock"), &paths),
+        Vec::<String>::new()
+    );
+    std::fs::create_dir_all(paths.workspaces().join("left-behind")).expect("folder");
+    assert_eq!(
+        Engine::orphans_of(&w.store.lock().expect("lock"), &paths),
+        ["the folder w/left-behind has no workspace"]
+    );
+    w.registry.shutdown().await;
+}

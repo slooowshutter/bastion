@@ -341,7 +341,9 @@ impl Engine {
         if let Ok(entries) = std::fs::read_dir(paths.workspaces()) {
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if !workspaces.iter().any(|w| w.workspace_id == name) {
+                // A file, like the `.DS_Store` of the Finder, is no worktree.
+                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                if is_folder && !workspaces.iter().any(|w| w.workspace_id == name) {
                     found.push(format!("the folder w/{name} has no workspace"));
                 }
             }
@@ -704,6 +706,19 @@ impl Engine {
         if update.approve_setup && update.settings.is_none() {
             return Err(EngineError::invalid(
                 "approve_setup needs the settings with the setup command that is approved",
+            ));
+        }
+        // The store refuses a name that another project has. That must be
+        // known before the project file is written. The store compares
+        // without the case of A to Z (CONTRACTS-2.md section 2).
+        let taken = self
+            .store(|s| s.projects())?
+            .iter()
+            .any(|other| other.project_id != row.project_id && other.name.eq_ignore_ascii_case(&row.name));
+        if taken {
+            return Err(failed(
+                ErrorCode::AlreadyExists,
+                format!("a project has the name {} already", row.name),
             ));
         }
         let with_settings = update.settings.is_some();
