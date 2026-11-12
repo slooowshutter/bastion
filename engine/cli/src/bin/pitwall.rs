@@ -388,7 +388,17 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
             print(tool::command(&mut client, Body::CopyAgain(pb::CopyAgain { workspace_id: find(&id)? })).await?)?
         }
         WorkspaceCommand::Git { id, fetched } => {
-            let state = tool::git_state(&mut client, &find(&id)?, fetched).await?;
+            let id = find(&id)?;
+            // A project with no origin is never fetched: nothing to wait
+            // for. (An origin that is a path of the host is sent as an
+            // empty text too, so it is not waited for either.)
+            let has_origin = snapshot
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.workspace_id == id)
+                .and_then(|workspace| snapshot.projects.iter().find(|p| p.project_id == workspace.project_id))
+                .is_some_and(|project| !project.origin_url.is_empty());
+            let state = tool::git_state(&mut client, &id, fetched && has_origin).await?;
             println!(
                 "{}  behind {}  ahead {}  {}",
                 state.branch, state.behind, state.ahead, state.fetch_error

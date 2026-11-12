@@ -173,3 +173,71 @@ fn e30_a_restart_of_the_engine_stops_no_terminal() {
     signal(&engine, "-TERM");
     assert!(engine.wait().expect("wait").success());
 }
+
+/// Found by the checker of part 2: `pitwall workspace git <id> --fetched`
+/// waited for a fetch that never comes, for a project with no origin.
+#[test]
+fn e30_workspace_git_fetched_ends_for_a_project_with_no_origin() {
+    let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir");
+    let top = std::fs::canonicalize(dir.path()).expect("resolve");
+    let (root, main, bin) = (top.join("root"), top.join("alpha"), top.join("bin"));
+    for folder in [&root, &main, &bin] {
+        std::fs::create_dir_all(folder).expect("folder");
+    }
+    // The engine wants a `gh` in its PATH. This test never runs it.
+    std::fs::write(bin.join("gh"), "#!/bin/sh\nexit 1\n").expect("script");
+    std::fs::set_permissions(bin.join("gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+    let git = |args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .current_dir(&main)
+            .output()
+            .expect("git runs");
+        assert!(done.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    std::fs::write(main.join("README.md"), "# alpha\n").expect("write");
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "first"]);
+
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let engine = Command::new(ENGINE)
+        .args(["--role", "local", "--name", "E30 test", "--root"])
+        .arg(&root)
+        .env("SHELL", "/bin/sh")
+        .env("PATH", path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("pitwalld starts");
+    let _reaper = Reaper(vec![engine]);
+    engine_ready(&root);
+    let project = ok(&root, &["project", "open", main.to_str().expect("utf-8")]);
+    let workspace = ok(&root, &["workspace", "create", project.trim()]);
+    let workspace = workspace.trim();
+    wait_until("the workspace is ready", || ok(&root, &["workspace", "list"]).contains(" ready "));
+
+    let mut asked = Command::new(TOOL)
+        .arg("--root")
+        .arg(&root)
+        .args(["workspace", "git", workspace, "--fetched"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the tool runs");
+    let started = Instant::now();
+    while asked.try_wait().expect("wait").is_none() {
+        if started.elapsed() > Duration::from_secs(10) {
+            let _ = asked.kill();
+            let _ = asked.wait();
+            panic!("workspace git --fetched did not end in 10 seconds for a project with no origin");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = asked.wait_with_output().expect("output");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let said = String::from_utf8(output.stdout).expect("utf-8");
+    assert!(said.contains("behind 0  ahead 0"), "{said}");
+}
