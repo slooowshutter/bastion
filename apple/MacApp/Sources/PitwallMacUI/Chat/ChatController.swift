@@ -290,7 +290,7 @@ public final class ChatController {
         if shown != nil, let selection = selection() {
             if !selection.workspace.branch.isEmpty {
                 model.subtitle = selection.workspace.branch
-                model.subtitleSymbol = "arrow.triangle.branch"
+                model.subtitleSymbol = ShellModel.branchSymbol
             }
             if model.drawer == .terminal {
                 model.drawerMeta = WorkspaceHeader.title(selection.workspace)

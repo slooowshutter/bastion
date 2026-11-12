@@ -290,8 +290,10 @@ public final class FocusShellView: NSView {
         subtitleField = subtitle
 
         if let name = storedModel.subtitleSymbol, !storedModel.subtitle.isEmpty,
-            let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Metric.headerMetaSize, weight: .regular))
+            let image = name == ShellModel.branchSymbol
+                ? ShellMark.branch.image(size: 14, color: Theme.Color.mute, lineWidth: 2)
+                : NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Metric.headerMetaSize, weight: .regular))
         {
             let symbol = NSImageView(image: image)
             symbol.identifier = NSUserInterfaceItemIdentifier(ShellID.subtitleSymbol)
@@ -371,7 +373,10 @@ public final class FocusShellView: NSView {
 
         let search = IconButton(frame: .zero)
         search.identifier = NSUserInterfaceItemIdentifier(ShellID.search)
-        search.configure(symbol: "magnifyingglass", size: Theme.Metric.toolIcon, color: Theme.Color.mute)
+        search.toolTip = "Search in all files"
+        search.image = ShellMark.search.image(size: Theme.Metric.toolIcon, color: Theme.Color.mute)
+        search.imagePosition = .imageOnly
+        search.imageScaling = .scaleNone
         search.onClick = { [weak self] in self?.send(.search) }
         iconBar.addSubview(search)
         searchButton = search
@@ -617,7 +622,7 @@ public final class FocusShellView: NSView {
     /// their row, as the design has them (line 742).
     private func layOutTabs() {
         guard let tabBarView, let slotView else { return }
-        let tabY = showsChat ? 0 : (Theme.Metric.tabBarHeight - Theme.Metric.tabHeight) / 2
+        let tabY = showsChat ? 1 : (Theme.Metric.tabBarHeight - Theme.Metric.tabHeight) / 2
         var x = Theme.Metric.tabBarPadding
         var selectedFrame: NSRect?
         for button in tabButtons {

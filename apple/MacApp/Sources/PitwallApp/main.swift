@@ -8,7 +8,7 @@ import PitwallMacUI
 //   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: Contents/Helpers of the bundle, else beside this program)
 //   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try.
 //   PitwallApp --root <folder> --window-dump   in a try: `kill -USR1` writes <folder>/window.png and window.txt (mode 0600)
-//   PitwallApp --background                    the window opens behind the other apps
+//   PitwallApp --background                    the window opens behind the other apps (also with --fixture)
 //   PitwallApp --add-host <name> --url ws://<tailnet name>:<port>/v1/socket --pair <file>
 //                                              adds a host and ends. <file> holds the two lines that
 //                                              `pitwall token new` printed on that host. With --root: into that folder
@@ -304,8 +304,14 @@ MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let controller = FocusWindowController(shell: shell)
-        controller.showWindow(nil)
-        app.activate(ignoringOtherApps: true)
+        if arguments.contains("--background") {
+            // For a look by a script: the window opens behind the other
+            // apps and does not take the keyboard from the person.
+            controller.window?.orderBack(nil)
+        } else {
+            controller.showWindow(nil)
+            app.activate(ignoringOtherApps: true)
+        }
         // The fixture lives as long as the program.
         withExtendedLifetime(fixture) {
             app.run()

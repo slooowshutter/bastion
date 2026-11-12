@@ -21,6 +21,20 @@ The design shows the chat in the middle. Part 1 has no chat. So in part 1 (ARCHI
 - A drawer opens over the middle pane, as in the design. In part 1 each drawer shows its title and one line of text.
 - Not in part 1: the chat, the composer, the peek window, the search sheet, the open rail list.
 
+## What part 3 changes (card A23)
+
+A workspace that has a chat shows the window of the design:
+
+- The middle pane is the chat: the list from the top down to the composer, and the composer at the bottom. An error of a chat command is one line in `del` just above the composer, with an "x".
+- The chat tabs are in the center of the header. The header shows the branch of the workspace after the branch mark of the design (line 954), in place of the long line of part 2.
+- The terminal tabs and the terminal are in the Terminal drawer: its head with the name of the workspace, the tab row (line 742), a line, and the terminal on `bg`. A terminal that was just opened, and the terminal "Setup", open the drawer by themselves.
+- The dot of a workspace in the rail is the state of its agents (line 97). A workspace with no chat keeps the dot of its status, as in part 2.
+- The icon bar draws the four marks of the design and its search mark from their outlines (lines 937 to 941).
+
+A workspace with no chat, and the window with no workspace, show the terminals in the middle as in part 1. The Terminal drawer then says "The terminals are in the middle while no chat is open."
+
+Not in the app yet, and so not in its pictures: the count of changed lines in the header ("+32 -4") and the badge of the Changes icon (the `git:` stream is not read yet), "Always allow", and the line height of 20 in the terminal (the terminal view sets its own from the font).
+
 ## Colors (lines 58 to 75)
 
 | Name | Value | Used for |

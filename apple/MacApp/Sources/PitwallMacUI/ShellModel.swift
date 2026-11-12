@@ -21,9 +21,12 @@ public struct ShellModel: Equatable, Sendable, Codable {
     public var selectedTabID: String?
     /// The open drawer. `nil`: no drawer.
     public var drawer: DrawerKind?
-    /// The name of an SF Symbol before the subtitle: the branch mark of a
-    /// workspace that shows its chat (card A23). `nil`: none.
+    /// The mark before the subtitle: `branchSymbol` for the branch mark of a
+    /// workspace that shows its chat (card A23), or the name of an SF
+    /// Symbol. `nil`: none.
     public var subtitleSymbol: String?
+    /// The branch mark of design 15, which the shell draws itself.
+    public static let branchSymbol = "pitwall.branch"
     /// The small text after the title of the drawer, for example the name
     /// of the workspace. `nil`: none.
     public var drawerMeta: String?
@@ -143,7 +146,8 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         }
     }
 
-    /// The name of the SF Symbol of its icon.
+    /// The name of an SF Symbol for the drawer, for a menu. The icon bar
+    /// draws the marks of design 15 itself (`ShellMark.tool`).
     public var symbolName: String {
         switch self {
         case .files: "folder"

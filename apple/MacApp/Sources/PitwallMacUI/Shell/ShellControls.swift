@@ -177,7 +177,10 @@ final class ToolButton: ShellButton {
     func configure(kind: DrawerKind, isOpen: Bool) {
         identifier = NSUserInterfaceItemIdentifier(ShellID.tool(kind))
         toolTip = kind.title
-        setSymbol(kind.symbolName, size: Theme.Metric.toolIcon, color: isOpen ? Theme.Color.text : Theme.Color.mute)
+        // The marks of design 15, drawn from their outlines (`ShellMark`).
+        image = ShellMark.tool(kind).image(size: Theme.Metric.toolIcon, color: isOpen ? Theme.Color.text : Theme.Color.mute)
+        imagePosition = .imageOnly
+        imageScaling = .scaleNone
         layer?.cornerRadius = Theme.Metric.toolButtonRadius
         layer?.backgroundColor = isOpen ? Theme.Color.hover.cgColor : nil
         state = isOpen ? .on : .off
@@ -349,7 +352,7 @@ final class DrawerPanel: FlippedView {
 
         closeButton.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerClose)
         closeButton.toolTip = "Close \(kind.title)"
-        closeButton.configure(symbol: "xmark", size: Theme.Metric.tabAddIcon, color: Theme.Color.mute)
+        closeButton.configure(symbol: "xmark", size: 13, color: Theme.Color.mute)
         closeButton.onClick = { [weak self] in self?.onClose?() }
         if closeButton.superview == nil { addSubview(closeButton) }
     }
@@ -402,7 +405,7 @@ final class DrawerPanel: FlippedView {
 
         var bodyTop = head
         if let tabBar, let tabLine, let slot {
-            tabBar.frame = NSRect(x: 0, y: head, width: width, height: Theme.Metric.tabBarHeight - 2)
+            tabBar.frame = NSRect(x: 0, y: head, width: width, height: Theme.Metric.tabBarHeight)
             tabLine.frame = NSRect(x: 0, y: tabBar.frame.maxY, width: width, height: 1)
             slot.frame = NSRect(x: 0, y: tabLine.frame.maxY, width: width, height: max(0, height - tabLine.frame.maxY))
             bodyTop = tabLine.frame.maxY

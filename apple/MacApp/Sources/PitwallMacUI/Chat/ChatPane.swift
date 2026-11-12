@@ -188,6 +188,13 @@ final class ChatHeaderView: FlippedView, NSTextFieldDelegate {
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(ChatShellID.header)
         addSubview(tabs)
+        // The tabs are under the title bar of the window. A scroll view
+        // there moves its content down by the height of the title bar,
+        // unless it is told not to.
+        for case let scroll as NSScrollView in tabs.subviews {
+            scroll.automaticallyAdjustsContentInsets = false
+            scroll.contentInsets = NSEdgeInsets()
+        }
     }
 
     @available(*, unavailable)
