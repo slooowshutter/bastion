@@ -13,9 +13,15 @@ import PitwallMacUI
 //                                              adds a host and ends. <file> holds the two lines that
 //                                              `pitwall token new` printed on that host. With --root: into that folder
 //   PitwallApp --root <folder> --open-on <name>  in a try: opens one terminal on that host at the start
+//   PitwallApp --root <folder> --open-project <folder> [--new-workspace]
+//                                              in a try: adds that folder as a project at the start. With
+//                                              --new-workspace: also makes a workspace and opens a terminal in it
+//   PitwallApp --root <folder> --show-list     in a try: the list of workspaces is open at the start
 //   PitwallApp --fixture                       the window with sample data, no engine
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --drawer terminal     with one drawer open
+//   PitwallApp --fixture --panel list          with the list of workspaces open, or with a sheet over it:
+//                                              list, add, project or organization
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
 
 let arguments = CommandLine.arguments
@@ -212,6 +218,16 @@ guard arguments.contains("--fixture") else {
                         NSLog("Pitwall: no terminal on %@: %@", name, "\(error)")
                     }
                 }
+                if tokensFile != nil, let folder = value(after: "--open-project") {
+                    do {
+                        try await model.openProject(atPath: folder, newWorkspace: arguments.contains("--new-workspace"))
+                    } catch {
+                        NSLog("Pitwall: the project %@ was not opened: %@", folder, "\(error)")
+                    }
+                }
+                if tokensFile != nil, arguments.contains("--show-list") {
+                    model.work.toggleList()
+                }
             } catch {
                 let alert = NSAlert()
                 alert.messageText = "Pitwall could not start its engine"
@@ -230,12 +246,18 @@ guard arguments.contains("--fixture") else {
 
 MainActor.assumeIsolated {
     do {
-        var model = try Fixture.shellModel()
+        var drawer: DrawerKind?
         if let name = value(after: "--drawer") {
             guard let kind = DrawerKind(rawValue: name) else { fail("unknown drawer \(name)") }
-            model.drawer = kind
+            drawer = kind
         }
-        let shell = FocusShellView(model: model)
+        var panel: Fixture.Panel?
+        if let name = value(after: "--panel") {
+            guard let kind = Fixture.Panel(rawValue: name) else { fail("unknown panel \(name): list, add, project or organization") }
+            panel = kind
+        }
+        let fixture = try Fixture.window(drawer: drawer, panel: panel)
+        let shell = fixture.shell
 
         if let path = value(after: "--screenshot") {
             var size = Theme.Metric.referenceSize
@@ -251,17 +273,12 @@ MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let controller = FocusWindowController(shell: shell)
-        shell.onAction = { action in
-            switch action {
-            case .selectTab(let id): shell.model.selectedTabID = id
-            case .toggleDrawer(let kind): shell.model.drawer = shell.model.drawer == kind ? nil : kind
-            case .closeDrawer: shell.model.drawer = nil
-            default: break
-            }
-        }
         controller.showWindow(nil)
         app.activate(ignoringOtherApps: true)
-        app.run()
+        // The fixture lives as long as the program.
+        withExtendedLifetime(fixture) {
+            app.run()
+        }
     } catch {
         fail("\(error)")
     }
