@@ -43,6 +43,12 @@ public struct ComposerModel: Equatable, Sendable {
     public var modelID = ""
     /// `Chat.effort`. Empty: the default.
     public var effort = ""
+    /// Card A36a. `Chat.account`: the name of the account of the chat.
+    public var account = ""
+    /// Card A36a. The accounts that the chat can run under
+    /// (`ChatAccounts.names`). With fewer than two the account picker is
+    /// not shown.
+    public var accounts: [String] = []
     public var attachments: [ComposerAttachment] = []
     /// The prompts that wait, from `ChatRows.queue`.
     public var queue: [ChatQueueRow] = []
@@ -88,6 +94,10 @@ public enum ComposerAction: Equatable, Sendable {
     case pickModel(String)
     /// A choice of the effort picker: an `id` of `AgentModels.efforts`.
     case pickEffort(String)
+    /// Card A36a. A choice of the account picker: the name of an account.
+    /// The owner of the view shows the confirmation (`AccountChangeSheet`)
+    /// before it changes anything.
+    case pickAccount(String)
     /// The attach button: the owner of the view opens a file picker.
     case attach
     /// A paste of files or pictures.
@@ -113,6 +123,8 @@ public enum ComposerID {
     /// The model picker and the effort picker.
     public static let model = "composer.model"
     public static let effort = "composer.effort"
+    /// Card A36a. The account picker.
+    public static let account = "composer.account"
     public static let attach = "composer.attach"
     public static let dictate = "composer.dictate"
     public static let send = "composer.send"
@@ -213,6 +225,20 @@ public enum ComposerID {
 /// `subtitle` of an item is the note of the choice, when it has one. A
 /// choice sends `.pickModel(id)` or `.pickEffort(id)`. The view shows the
 /// new choice only when its owner sets a new `model`.
+///
+/// **The account picker (card A36a).** When `model.accounts` has two or
+/// more names, a third pill stands after the effort picker and before the
+/// attach button, `controlGap` apart (`ComposerID.account`): the same
+/// pill as the effort picker (regular weight, `soft`), with the text
+/// `ChatAccounts.label(model.account)`. Its menu has one item for each
+/// name of `model.accounts`, in order: its title is
+/// `ChatAccounts.label(name)`, its `representedObject` the name, its
+/// `state` `.on` for `model.account`, and its own `target` and `action`.
+/// A choice of another account sends `.pickAccount(name)`; the choice of
+/// the account that the chat has sends nothing. The view shows the new
+/// account only when its owner sets a new `model`. With fewer than two
+/// names the pill is not in the view. With `model.isEnabled` false it is
+/// not enabled.
 ///
 /// **Send and stop.** One round button of `sendButton` is at that place:
 /// - The stop button (`ComposerID.stop`) while `model.isRunning` is true

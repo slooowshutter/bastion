@@ -661,6 +661,9 @@ public final class ChatController {
             command("The model was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, model: id) }
         case .pickEffort(let id):
             command("The effort was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, effort: id) }
+        case .pickAccount:
+            // Card A35 (lead) shows the confirmation and sends the change.
+            break
         case .attach:
             chooseFiles { [weak self] files in
                 guard let self, self.shown == shown else { return }

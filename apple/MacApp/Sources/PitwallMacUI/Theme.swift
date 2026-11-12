@@ -466,6 +466,357 @@ public enum Theme {
         public static let tabAddIcon: CGFloat = 16
     }
 
+    /// The colors and sizes of code: the peek and the editor (cards A25,
+    /// A26b, A26c). The colors are `codeTheme` of `v15-focus-peek.tsx`,
+    /// lines 77 to 95. The number after each value is its line there.
+    public enum Code {
+        /// Plain code. 78.
+        public static let fg = NSColor(srgbHex: 0xd0d0d4)
+        /// A comment. 79.
+        public static let comment = NSColor(srgbHex: 0x5c5c63)
+        /// A keyword. 80.
+        public static let keyword = NSColor(srgbHex: 0x9db4ff)
+        /// A string. 81.
+        public static let string = NSColor(srgbHex: 0x9ed6b1)
+        /// A number. 82.
+        public static let number = NSColor(srgbHex: 0xf0c078)
+        /// A line number. 87.
+        public static let gutter = NSColor(srgbHex: 0x3f3f45)
+        /// The number of the line of the cursor. 88.
+        public static let gutterActive = NSColor(srgbHex: 0xf4f4f5)
+        /// Behind the line of the cursor: white at 4.5 percent. 89.
+        public static let activeLine = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.045)
+        /// Behind a line that the owner jumped to, for a moment: `blue` at 28 percent. 90.
+        public static let flash = NSColor(srgbRed: 110 / 255, green: 168 / 255, blue: 1, alpha: 0.28)
+        /// Behind a match of "find": `amber` at 30 percent. Ours.
+        public static let findMatch = NSColor(srgbRed: 240 / 255, green: 181 / 255, blue: 69 / 255, alpha: 0.30)
+        /// The code: monospaced, on `bg`. 592.
+        public static let size: CGFloat = 13
+        /// The full height of one line. 592.
+        public static let lineHeight: CGFloat = 22
+        /// The column of the line numbers, at the left. 592.
+        public static let gutterWidth: CGFloat = 60
+        /// Between a line number (right aligned) and the code. `parts.tsx` 133.
+        public static let gutterPaddingRight: CGFloat = 20
+        /// Above the first line. 592.
+        public static let paddingTop: CGFloat = 10
+        /// Under the last line. `parts.tsx` 114.
+        public static let paddingBottom: CGFloat = 120
+        /// At the right of the longest line. `parts.tsx` 138.
+        public static let paddingRight: CGFloat = 40
+        /// A tab is this many columns wide. Ours.
+        public static let tabColumns = 4
+        /// The bar of "find" and of "go to line", at the top right of the
+        /// code: `raised`, a border of 1 in `lineStrong`. Ours.
+        public static let barHeight: CGFloat = 36
+        public static let barWidth: CGFloat = 320
+        public static let barRadius: CGFloat = 8
+        public static let barInset: CGFloat = 8
+        public static let barPaddingX: CGFloat = 10
+        public static let barGap: CGFloat = 8
+        /// The text of the bar, in `text`, and its count, in `mute`. Ours.
+        public static let barTextSize: CGFloat = 13
+        public static let barMetaSize: CGFloat = 11.5
+        /// The line above the code of the editor: why it is read-only, or
+        /// that the file changed on disk. `raised`, a line of 1 in `line`
+        /// under it, the text 12.5. Ours.
+        public static let noticeHeight: CGFloat = 32
+        public static let noticeSize: CGFloat = 12.5
+        public static let noticePaddingX: CGFloat = 16
+        public static let noticeGap: CGFloat = 12
+    }
+
+    /// The review views of part 6: the bodies of the Files, Changes and
+    /// Checks drawers, the peek, and the parts of the header. Lengths are
+    /// in points. The number after each value is its line in
+    /// `v15-focus-peek.tsx`. "Ours" marks a part that design 15 does not draw.
+    public enum Review {
+        // MARK: The body of a drawer
+
+        /// At each side of the rows of a drawer. 830.
+        public static let bodyPaddingX: CGFloat = 10
+        /// Under the last row of the tree. 830.
+        public static let bodyPaddingBottom: CGFloat = 16
+        /// The corners of a row, and of every small button of these views. 621.
+        public static let rowRadius: CGFloat = 8
+        /// A note under or above a list ("The list is cut"), in `mute`. Ours.
+        public static let noteSize: CGFloat = 12
+        public static let noteHeight: CGFloat = 28
+        /// The text of a drawer with nothing to show, in `mute`, centered,
+        /// this far under the top of the body. Ours.
+        public static let emptySize: CGFloat = 13
+        public static let emptyTop: CGFloat = 48
+
+        // MARK: The Files drawer
+
+        /// The filter field at the top of the body: `raised`, corners of
+        /// `rowRadius`, the text 13 in `text`, the placeholder in `mute`,
+        /// an icon of 14 in `mute` before it. Ours.
+        public static let filterHeight: CGFloat = 30
+        public static let filterPaddingX: CGFloat = 10
+        public static let filterIcon: CGFloat = 14
+        public static let filterGap: CGFloat = 8
+        public static let filterBottom: CGFloat = 8
+        public static let filterTextSize: CGFloat = 13
+        /// A row of the tree: 13 with 5 above and under. 621.
+        public static let treeRowHeight: CGFloat = 29.5
+        public static let treeTextSize: CGFloat = 13
+        /// The left padding of a row at depth 0, and what each depth adds. 622.
+        public static let treeIndentBase: CGFloat = 8
+        public static let treeIndentStep: CGFloat = 14
+        /// The right padding of a row. 621.
+        public static let treeRowPaddingRight: CGFloat = 10
+        /// Between the parts of a row. 621.
+        public static let treeGap: CGFloat = 8
+        /// The chevron of a folder, in `faint`. A file has an empty place
+        /// of the same width. 626, 632.
+        public static let treeChevron: CGFloat = 14
+        /// The icon of a folder (in `mute`) or of a file (in `soft`). 627, 633.
+        public static let treeIcon: CGFloat = 16
+        /// The letter of the state at the right end: monospaced. 637.
+        public static let treeMarkSize: CGFloat = 10.5
+        /// The folder of a row of the filter, after its name, in `mute`. 668.
+        public static let treeDirSize: CGFloat = 11.5
+
+        // MARK: The peek
+
+        /// The share of the middle pane that the peek covers. 547.
+        public static let peekWidthShare: CGFloat = 0.80
+        public static let peekHeightShare: CGFloat = 0.76
+        /// The peek: `surface`, a border of 1 in `lineStrong`. 547.
+        public static let peekRadius: CGFloat = 16
+        /// Behind the peek, over the chat: black at 62 percent. 545.
+        public static let peekScrim = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.62)
+        /// The head: its height, its left and right padding, and the space
+        /// between its parts. A line of 1 in `line` under it. 551.
+        public static let peekHeadHeight: CGFloat = 44
+        public static let peekHeadPaddingLeft: CGFloat = 12
+        public static let peekHeadPaddingRight: CGFloat = 8
+        public static let peekHeadGap: CGFloat = 8
+        /// The back button: an icon of 16 in `soft`, 6 around it, 30 percent when it is off. 552, 553.
+        public static let peekIcon: CGFloat = 16
+        public static let peekIconPadding: CGFloat = 6
+        public static let peekOffOpacity: CGFloat = 0.3
+        /// The path: monospaced, the folder in `mute`, the name in `text`. 556.
+        public static let peekPathSize: CGFloat = 12.5
+        /// "Open full" and the close button: 12.5 in `soft`, an icon of 14,
+        /// 6 between icon and text, 10 at each side, 28 high. 561.
+        public static let peekButtonSize: CGFloat = 12.5
+        public static let peekButtonIcon: CGFloat = 14
+        public static let peekButtonGap: CGFloat = 6
+        public static let peekButtonPaddingX: CGFloat = 10
+        public static let peekButtonHeight: CGFloat = 28
+        /// Between "Open full" and the close button. 560.
+        public static let peekButtonsGap: CGFloat = 4
+        /// The row of the open files: its height, its side padding. A line
+        /// of 1 in `line` under it. 571.
+        public static let peekTabsHeight: CGFloat = 36
+        public static let peekTabsPaddingX: CGFloat = 8
+        /// A tab of that row: monospaced 12, corners of 6, 10 at the left,
+        /// 4 at the right, 4 before its "x" of 12, 2 between two tabs.
+        /// Selected: `hover` behind, `text`. Else `mute`. 574, 576, 577, 581.
+        public static let peekTabSize: CGFloat = 12
+        public static let peekTabHeight: CGFloat = 26
+        public static let peekTabRadius: CGFloat = 6
+        public static let peekTabPaddingLeft: CGFloat = 10
+        public static let peekTabPaddingRight: CGFloat = 4
+        public static let peekTabInnerGap: CGFloat = 4
+        public static let peekTabClose: CGFloat = 12
+        public static let peekTabGap: CGFloat = 2
+        /// The foot: its height, its side padding, the space between its
+        /// parts, its text in `mute`. A line of 1 in `line` above it. 594.
+        public static let peekFootHeight: CGFloat = 28
+        public static let peekFootPaddingX: CGFloat = 16
+        public static let peekFootGap: CGFloat = 16
+        public static let peekFootSize: CGFloat = 11
+        /// The dot of the machine in the foot, and the space after it. 599.
+        public static let peekFootDot: CGFloat = 6
+        public static let peekFootDotGap: CGFloat = 6
+
+        // MARK: The Changes drawer
+
+        /// A row of the list of changed files: 13 with 8 above and under,
+        /// 10 at each side, 8 between its parts. Selected: `hover` behind. 661.
+        public static let changeRowHeight: CGFloat = 35.5
+        public static let changeRowPaddingX: CGFloat = 10
+        public static let changeGap: CGFloat = 8
+        /// The icon of the file, in `soft`. 104.
+        public static let changeIcon: CGFloat = 14
+        /// The name, in `text`, and the folder after it, in `mute`. 661, 668.
+        public static let changeNameSize: CGFloat = 13
+        public static let changeDirSize: CGFloat = 11.5
+        /// Under the list, above the line over the diff. 659.
+        public static let changeListBottom: CGFloat = 10
+        /// The list is at most this share of the body. Then it scrolls. Ours.
+        public static let changeListMaxShare: CGFloat = 0.4
+        /// "+12 -3": monospaced, "+12" in `add`, a space, "-3" in `del`. 133.
+        public static let countSize: CGFloat = 11
+        /// The diff: monospaced on `bg`, 8 above and under. 677.
+        public static let diffSize: CGFloat = 11.5
+        public static let diffLineHeight: CGFloat = 20
+        public static let diffPaddingY: CGFloat = 8
+        /// The head line of a hunk, in `mute`: 16 at each side, 4 above and
+        /// under, so a row of 28. 681.
+        public static let hunkPaddingX: CGFloat = 16
+        public static let hunkRowHeight: CGFloat = 28
+        /// The two columns of line numbers (the old side, then the new
+        /// side), each this wide, right aligned with 8 at the right, in
+        /// `faint`. 696, and CONTRACTS-6.md 4.3 for the two sides.
+        public static let diffNumberWidth: CGFloat = 40
+        public static let diffNumberPaddingRight: CGFloat = 8
+        /// The column of "+", "-" or " ". 699.
+        public static let diffSignWidth: CGFloat = 16
+        /// At the right of the text of a line. 702.
+        public static let diffPaddingRight: CGFloat = 16
+        /// Behind an added and a removed line: `add` and `del` at 12
+        /// percent (CONTRACTS-6.md 4.3). 692.
+        public static let diffAddBackground = NSColor(srgbRed: 116 / 255, green: 211 / 255, blue: 154 / 255, alpha: 0.12)
+        public static let diffDelBackground = NSColor(srgbRed: 240 / 255, green: 118 / 255, blue: 107 / 255, alpha: 0.12)
+        /// The text of an added and of a removed line. A line of context is `soft`. 693.
+        public static let diffAddText = NSColor(srgbHex: 0xc3ecd2)
+        public static let diffDelText = NSColor(srgbHex: 0xf6c0ba)
+
+        // MARK: The Checks drawer
+
+        /// A row: 14 with 10 above and under, 10 at each side, 12 between
+        /// its parts. 716.
+        public static let checkRowHeight: CGFloat = 41
+        public static let checkRowPaddingX: CGFloat = 10
+        public static let checkGap: CGFloat = 12
+        /// The icon of the state. 718.
+        public static let checkIcon: CGFloat = 16
+        /// The name, in `text` (`mute` when skipped or cancelled). 716, 726.
+        public static let checkNameSize: CGFloat = 14
+        /// The word of the state at the right: monospaced, in `mute`. 727.
+        public static let checkMetaSize: CGFloat = 11.5
+
+        // MARK: The parts of the header (981)
+
+        /// Between two parts at the right of the header. 981.
+        public static let headerGap: CGFloat = 12
+        /// The text of a part of the header. 981.
+        public static let headerSize: CGFloat = 12
+        /// A chip or a small button of the header (the PR chip, "Push",
+        /// "Rebase", a port link): this high, corners of 6, 8 at each
+        /// side, `raised` behind, `hover` under the pointer. Ours.
+        public static let chipHeight: CGFloat = 22
+        public static let chipRadius: CGFloat = 6
+        public static let chipPaddingX: CGFloat = 8
+        /// Between a text of the header and the button that belongs to it. Ours.
+        public static let chipGap: CGFloat = 8
+        /// The text of a chip: monospaced for "#412" and "localhost:3000",
+        /// the interface font, medium, for "Push" and "Rebase". Ours.
+        public static let chipSize: CGFloat = 11.5
+
+        // MARK: The archived list of the open rail (177 to 262)
+
+        /// The head of a group ("Archived", and its count in `faint` at
+        /// the right): 11 medium in `mute`, 8 at each side, 4 under it,
+        /// 12 above it. 218, 220.
+        public static let groupHeadSize: CGFloat = 11
+        public static let groupHeadHeight: CGFloat = 16.5
+        public static let groupHeadPaddingX: CGFloat = 8
+        public static let groupHeadBottom: CGFloat = 4
+        public static let groupTop: CGFloat = 12
+        /// A row: 13 in `soft` with 7 above and under, 8 at each side, 10
+        /// between its parts. 235.
+        public static let railRowHeight: CGFloat = 33.5
+        public static let railRowPaddingX: CGFloat = 8
+        public static let railRowGap: CGFloat = 10
+        public static let railRowSize: CGFloat = 13
+        /// The dot of a row. An archived workspace: `faint`. 237.
+        public static let railRowDot: CGFloat = 7
+        /// The small text at the right of a row: when it was archived, and
+        /// its two buttons. Ours, on the scale of 243.
+        public static let railRowMetaSize: CGFloat = 11
+        /// The count beside the button of the rail: at least 14 wide and
+        /// 14 high, round, 4 at each side, 9 semibold in `bg` on `blue`. 1018.
+        public static let countBadge: CGFloat = 14
+        public static let countBadgePaddingX: CGFloat = 4
+        public static let countBadgeSize: CGFloat = 9
+    }
+
+    /// The sheets of part 6: the pull request, the push with force, the
+    /// archive, the delete, the change of account and the usage. They
+    /// follow the sheets of part 2 (`OrganizationSettingsSheet`): `surface`
+    /// behind, and these values. Ours: design 15 draws no sheet.
+    public enum Sheet {
+        /// Inside the sheet, at each side, above and under.
+        public static let padding: CGFloat = 24
+        /// The title of the sheet: 15 semibold in `text`, a line of 20.
+        public static let titleSize: CGFloat = 15
+        public static let titleHeight: CGFloat = 20
+        /// Under the title.
+        public static let titleBottom: CGFloat = 16
+        /// Body text of the sheet: 13 in `body`, line height 19.
+        public static let textSize: CGFloat = 13
+        public static let textLineHeight: CGFloat = 19
+        /// A label above a field: 13 in `soft`, a line of 16, 4 above the field.
+        public static let labelHeight: CGFloat = 16
+        public static let labelGap: CGFloat = 4
+        /// A field: `raised`, corners of 8, 10 at each side of its text, the text 13 in `text`.
+        public static let fieldHeight: CGFloat = 28
+        public static let fieldRadius: CGFloat = 8
+        public static let fieldPaddingX: CGFloat = 10
+        /// Between two parts of the sheet, one under the other.
+        public static let gap: CGFloat = 12
+        /// A button: `raised`, corners of 8, the title 13 medium in `text`
+        /// (`mute` when it is off) with 14 at each side. The main button
+        /// has `text` behind and its title in `bg` (off: `raised` and `mute`).
+        /// A button that destroys has `del` behind and its title in `bg`.
+        public static let buttonHeight: CGFloat = 28
+        public static let buttonPaddingX: CGFloat = 14
+        public static let buttonRadius: CGFloat = 8
+        public static let buttonSize: CGFloat = 13
+        /// Between two buttons of the row at the bottom right.
+        public static let buttonGap: CGFloat = 8
+        /// A row of a list in a sheet: this high, 13.
+        public static let rowHeight: CGFloat = 32
+        /// A row with a second line under its first (a lost entry of the
+        /// archive sheet): this high. The first line is 12.5 monospaced or
+        /// 13, the second `metaSize`, 2 between them.
+        public static let tallRowHeight: CGFloat = 44
+        public static let rowLineGap: CGFloat = 2
+        /// The menu at the right of such a row: this wide, `fieldHeight` high.
+        public static let rowMenuWidth: CGFloat = 200
+        /// A small second text of a row or under a field: 11.5 in `mute`.
+        public static let metaSize: CGFloat = 11.5
+        /// The line of a problem: 13 in `del`.
+        public static let problemSize: CGFloat = 13
+    }
+
+    /// The usage sheet (card A32b). Ours: design 15 draws no usage view.
+    public enum Usage {
+        /// The size of the sheet.
+        public static let size = NSSize(width: 960, height: 640)
+        /// The row of the five tabs under the title: a tab is a pill of 28
+        /// with 12 at each side, 13, 4 apart. Selected: `raised` behind,
+        /// `text`. Else `mute`.
+        public static let tabHeight: CGFloat = 28
+        public static let tabPaddingX: CGFloat = 12
+        public static let tabGap: CGFloat = 4
+        public static let tabSize: CGFloat = 13
+        /// Under the row of tabs and the row of pickers.
+        public static let rowBottom: CGFloat = 12
+        /// The text of an axis and of a legend: 11 in `mute`.
+        public static let axisSize: CGFloat = 11
+        /// The colors of the five token buckets, in the order input,
+        /// cache read, cache write, output, reasoning.
+        public static let bucketColors: [NSColor] = [Color.blue, Color.faint, Color.mute, Color.add, Color.amber]
+        /// The colors of series that are not buckets (accounts, models,
+        /// limit windows), used in turn.
+        public static let seriesColors: [NSColor] = [Color.blue, Color.add, Color.amber, Color.orange, Color.del, Color.soft]
+        /// A cell of the grid of hours and weekdays: `blue` from 0 to 100
+        /// percent of opacity on `raised`, corners of 3, 2 apart.
+        public static let gridCellRadius: CGFloat = 3
+        public static let gridCellGap: CGFloat = 2
+        /// A row of the table of turns and of tools: 28 high, 12 monospaced
+        /// for numbers, the head 11 medium in `mute`.
+        public static let tableRowHeight: CGFloat = 28
+        public static let tableSize: CGFloat = 12
+        public static let tableHeadSize: CGFloat = 11
+    }
+
     public enum Font {
         /// Text of the interface. Design 15 uses Inter. The app uses the
         /// system font (CONTRACTS.md section 13, item 13).

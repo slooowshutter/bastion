@@ -1,0 +1,219 @@
+import AppKit
+import PitwallKit
+
+// Cards A36a and A36b. The account of a chat: the confirmation of a
+// change by hand (A36a), the line of a chat that waits at a limit, and
+// the setting "Change account at a limit" (A36b). The words are
+// `ChatAccounts` (PitwallKit). The account picker itself is a pill of the
+// composer (`ComposerView`, "The account picker"). Every size, font and
+// color is in `Theme.Sheet`, `Theme.Chat` and `Theme.Color`.
+// CONTRACTS-6.md section 9, ARCHITECTURE.md section 8.
+
+// MARK: - Card A36a: the confirmation
+
+public struct AccountChangeModel: Equatable, Sendable {
+    /// The account of the chat now, and the one that the owner picked.
+    public var from = ""
+    public var to = ""
+    /// `update_chat` is on its way.
+    public var isChanging = false
+    /// Why the host refused. Empty: it did not.
+    public var error = ""
+
+    public init() {}
+}
+
+public enum AccountChangeAction: Equatable, Sendable {
+    /// "Continue on account <to>": `update_chat` with `account` = the name.
+    case confirm(account: String)
+    case cancel
+}
+
+public enum AccountChangeID {
+    public static let heading = "account.heading"
+    public static let text = "account.text"
+    /// The line of a cost, by its place in `ChatAccounts.costs`.
+    public static func cost(_ index: Int) -> String { "account.cost.\(index)" }
+    public static let problem = "account.problem"
+    public static let confirm = "account.confirm"
+    public static let cancel = "account.cancel"
+}
+
+/// The confirmation of a change of account: a view of
+/// `AccountChangeSheet.size`, on `surface`, "dumb", with
+/// `Theme.Sheet.padding` around. From the top:
+/// 1. The heading (`AccountChangeID.heading`): "Change the account of this
+///    chat?", as the title of a sheet. Then `titleBottom`.
+/// 2. The text (`AccountChangeID.text`):
+///    `ChatAccounts.confirmText(from:to:)`, in `Theme.Font.ui(textSize)`,
+///    `body`, the line height `textLineHeight`, on as many lines as it needs.
+/// 3. `gap`, the line "What it costs:" in `Theme.Font.ui(textSize,
+///    .semibold)`, `text`, `labelHeight` high, then `labelGap` and one
+///    label for each text of `ChatAccounts.costs`, in order
+///    (`AccountChangeID.cost(index)`), `labelGap` apart: "• " and the
+///    text, in `Theme.Font.ui(textSize)`, `soft`, the line height
+///    `textLineHeight`, on as many lines as it needs.
+/// 4. When `error` is not empty: `gap`, and the problem
+///    (`AccountChangeID.problem`) in `Theme.Font.ui(problemSize)`, `del`,
+///    cut with "…".
+/// 5. At the bottom right: the main button (`AccountChangeID.confirm`)
+///    with the title "Continue on account <to>", and `buttonGap` to its
+///    left "Cancel" (`AccountChangeID.cancel`). While `isChanging` the
+///    main button reads "Changing…" and is not enabled. They send
+///    `.confirm(account: to)` and `.cancel`.
+@MainActor
+public final class AccountChangeSheet: NSView {
+    public static let size = NSSize(width: 480, height: 340)
+
+    public var model: AccountChangeModel {
+        get { notBuilt("A36a") }
+        set { notBuilt("A36a") }
+    }
+
+    public var onAction: (@MainActor (AccountChangeAction) -> Void)?
+
+    public init(model: AccountChangeModel) {
+        notBuilt("A36a")
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("AccountChangeSheet is made in code")
+    }
+}
+
+// MARK: - Card A36b: a chat that waits at a limit
+
+/// What the line of a chat in `LIMIT_WAIT` shows. Its owner (card A35)
+/// makes it from the chat and its organization.
+public struct LimitWaitModel: Equatable, Sendable {
+    /// `ChatAccounts.limitText(...)`.
+    public var text = ""
+    /// `ChatAccounts.others(names, current:)`: one button for each.
+    public var otherAccounts: [String] = []
+    /// False: no button is enabled (the host is not connected, or a
+    /// choice is on its way).
+    public var isEnabled = true
+
+    public init() {}
+}
+
+public enum LimitWaitAction: Equatable, Sendable {
+    /// "Continue on account <x>": `update_chat` with that account, then
+    /// `retry_chat` (CONTRACTS-6.md 9.2).
+    case continueOn(account: String)
+    /// "Wait": the owner of the view hides the line. Nothing starts by itself.
+    case wait
+}
+
+public enum LimitWaitID {
+    public static let text = "limit.text"
+    public static func continueOn(_ account: String) -> String { "limit.continue.\(account)" }
+    public static let wait = "limit.wait"
+}
+
+/// The line of a chat that waits at a limit. Its owner puts it just above
+/// the composer, as wide as the composer box. The view is "dumb".
+///
+/// A box as a row of the queue of the composer, but higher: `surface`
+/// behind, corners of `Theme.Chat.queueRowRadius`, a border of 1 in
+/// `Theme.Chat.approvalWaitingBorder`, `Theme.Chat.queueRowPaddingX` at
+/// each side and 10 above and under. Inside, from the top:
+/// 1. The text (`LimitWaitID.text`): `model.text` in
+///    `Theme.Font.ui(Theme.Chat.noticeSize)`, `body`, with the line height
+///    `Theme.Chat.noticeLineHeight`, on as many lines as it needs.
+/// 2. 8, then a row of buttons, `Theme.Sheet.buttonGap` apart, from the
+///    left, each `Theme.Sheet.buttonHeight` high as a button of a sheet:
+///    one for each name of `otherAccounts`, in order
+///    (`LimitWaitID.continueOn(name)`, the title "Continue on account
+///    <name>"; the first one is a main button, `text` behind and its
+///    title in `bg`), then "Wait" (`LimitWaitID.wait`). Buttons that do
+///    not fit in the width go on to a next row, 6 under.
+///
+/// They send `.continueOn(account:)` and `.wait`. With `isEnabled` false
+/// none is enabled.
+@MainActor
+public final class LimitWaitView: NSView {
+    /// A new value never sends an action. The view calls
+    /// `invalidateIntrinsicContentSize()` when `preferredHeight` changes.
+    public var model: LimitWaitModel {
+        get { notBuilt("A36b") }
+        set { notBuilt("A36b") }
+    }
+
+    public var onAction: (@MainActor (LimitWaitAction) -> Void)?
+
+    public init(model: LimitWaitModel) {
+        notBuilt("A36b")
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("LimitWaitView is made in code")
+    }
+
+    /// The height of the box at the width that the view has: 2 for the
+    /// border + 20 + the lines of the text times `noticeLineHeight` + 8 +
+    /// the rows of buttons times `buttonHeight` + 6 between two rows.
+    public var preferredHeight: CGFloat { notBuilt("A36b") }
+}
+
+// MARK: - Card A36b: the setting of the organization
+
+public enum AccountChangeSettingAction: Equatable, Sendable {
+    /// A choice: the value for `Organization.account_change`
+    /// (`ChatAccounts.Change.rawValue`).
+    case choose(ChatAccounts.Change)
+}
+
+public enum AccountChangeSettingID {
+    public static let label = "accountChange.label"
+    /// The `NSPopUpButton`.
+    public static let menu = "accountChange.menu"
+    public static let help = "accountChange.help"
+}
+
+/// The setting "Change account at a limit: automatic / manual" of an
+/// organization, as one row that card A35 (lead) puts where the owner
+/// decides. It is a view of its own: no card changes the organization
+/// settings sheet (owner's rule of 12 Nov). The view is "dumb".
+///
+/// `AccountChangeSettingView.height` high. From the top: a row of
+/// `Theme.Sheet.fieldHeight` with the label
+/// (`AccountChangeSettingID.label`): "Change account at a limit", in
+/// `Theme.Font.ui(Theme.Sheet.textSize)`, `soft`, at the left, and at the
+/// right an `NSPopUpButton` in the dark look
+/// (`AccountChangeSettingID.menu`), 140 wide, with one item for each case
+/// of `ChatAccounts.Change`, in order: its title is `title`, its
+/// `representedObject` the raw value, the item of `value` is the selected
+/// one, and each has its own `target` and `action`. Then
+/// `Theme.Sheet.labelGap` and the help (`AccountChangeSettingID.help`) in
+/// `Theme.Font.ui(Theme.Sheet.metaSize)`, `mute`, cut with "…":
+/// - automatic: "At a limit, a chat goes on with the next account that
+///   has usage."
+/// - manual: "At a limit, a chat waits until you choose."
+///
+/// A pick of the other value sends `.choose`; a pick of the value that
+/// shows sends nothing. The menu shows the new value only when its owner
+/// sets `value`.
+@MainActor
+public final class AccountChangeSettingView: NSView {
+    /// `fieldHeight` + `labelGap` + 16.
+    public static let height: CGFloat = 48
+
+    public var value: ChatAccounts.Change {
+        get { notBuilt("A36b") }
+        set { notBuilt("A36b") }
+    }
+
+    public var onAction: (@MainActor (AccountChangeSettingAction) -> Void)?
+
+    public init(value: ChatAccounts.Change) {
+        notBuilt("A36b")
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("AccountChangeSettingView is made in code")
+    }
+}
