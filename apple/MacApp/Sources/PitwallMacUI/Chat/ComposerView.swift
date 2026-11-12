@@ -127,11 +127,17 @@ public enum ComposerID {
 
 /// The composer.
 ///
+/// The view draws nothing behind itself outside the box and the rows of
+/// the queue: the window shows through.
+///
 /// The view is "dumb" except for its text: the text that the owner types
 /// is the one state that it keeps. Every click sends an action through
 /// `onAction` and changes nothing else. Every button is an `NSControl`:
 /// `performClick(nil)` clicks it, and `isEnabled` says if it can be
 /// clicked. The view lays out with no window on the screen.
+///
+/// A label of one line is as wide as its `fittingSize`: its
+/// `intrinsicContentSize` is some points too narrow, and the text is then cut.
 ///
 /// **The layout**, from the bottom of the view: `composerBottomPadding`,
 /// the box, and above the box the rows of `model.queue`. The box and the
@@ -199,7 +205,9 @@ public enum ComposerID {
 /// choice of `AgentModels.models` (or `AgentModels.efforts`), in order: its
 /// title is the name of the choice, its `representedObject` is the `id` of
 /// the choice (a `String`), and its `state` is `.on` for the choice whose
-/// `id` is `model.modelID` (or `model.effort`). On macOS 14.4 and newer the
+/// `id` is `model.modelID` (or `model.effort`). Each item has its own
+/// `target` and `action`, so `menu.performActionForItem(at:)` picks it as a
+/// click does. On macOS 14.4 and newer the
 /// `subtitle` of an item is the note of the choice, when it has one. A
 /// choice sends `.pickModel(id)` or `.pickEffort(id)`. The view shows the
 /// new choice only when its owner sets a new `model`.

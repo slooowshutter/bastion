@@ -260,41 +260,61 @@ public struct ApprovalRow: Equatable, Sendable, Identifiable {
 }
 
 /// What an approval card says. The card never hides a part of what the
-/// owner allows: the box holds the whole text, and what cannot be seen in
-/// it is made visible or named.
+/// owner allows: it shows the real input that will run, whole, never a
+/// free text of the agent in its place, and what cannot be seen in a text
+/// is made visible or named.
+///
+/// "The input" is `input_json` of the request, read as a JSON object. By
+/// `tool_name` of the request:
+///
+/// | Tool | `title` | `box` | `body` | `detail` |
+/// |---|---|---|---|---|
+/// | `Bash`, when the input has a text `command` | "Run a command" | the command | `nil` | the text `description` of the input |
+/// | `Write`, when the input has a text `file_path` | "Write a file" | the path | the text `content` of the input | `nil` |
+/// | `Edit`, when the input has a text `file_path` | "Edit a file" | the path | the change of `old_string` to `new_string` | `nil` |
+/// | `MultiEdit`, when the input has a text `file_path` | "Edit a file" | the path | the change of each entry of the list `edits`, in order, with one empty line between two | `nil` |
+/// | Every other tool, and a tool above without that text | The title above for these four tools. Else "Use <title of the request>", and "Use <tool_name>" when that title is empty | the input, printed again: `JSONSerialization` with `.prettyPrinted`, `.sortedKeys` and `.withoutEscapingSlashes`. `input_json` as it is when it is no JSON | `nil` | `description` of the request |
+///
+/// **A change** of one text to another is: one line "- <line>" for each
+/// line of the old text, then one line "+ <line>" for each line of the new
+/// text, joined with line ends. The lines of a text are its parts between
+/// line ends (U+000A); an empty text, and a key that is missing or no text,
+/// has no line.
+///
+/// A `body` or a `detail` that would be empty is `nil`.
+///
+/// **Marks.** In `box`, `body` and `detail`, every Unicode scalar that a
+/// view would not show is replaced by the mark `⟨U+XXXX⟩`: its code point
+/// in hexadecimal digits in upper case, at least 4 of them, between U+27E8
+/// and U+27E9 (`⟨U+202E⟩`, `⟨U+001B⟩`, `⟨U+E0041⟩`). These are the scalars
+/// whose `properties.generalCategory` is `.control` (except the line end
+/// U+000A and the tab U+0009), `.format`, `.lineSeparator`,
+/// `.paragraphSeparator`, `.privateUse` or `.unassigned`, and those with
+/// `properties.isDefaultIgnorableCodePoint`. No list of code points is
+/// written: these properties cover the bidi controls, the characters of no
+/// width, the variation selectors and the tag characters. So a carriage
+/// return is a mark too.
 public struct ApprovalSummary: Equatable, Sendable {
-    /// By `tool_name` of the request: `Bash` "Run a command"; `Edit` and
-    /// `MultiEdit` "Edit a file"; `Write` "Write a file"; every other tool
-    /// "Use <title of the request>", and "Use <tool_name>" when the title
-    /// is empty.
     public var title: String
-    /// What the agent wants to do, whole. It is never cut here: the host
-    /// already keeps the input under `TOOL_INPUT_EVENT_MAX_BYTES`.
-    /// - `Bash`: the text value of the key `command` of the input.
-    /// - `Edit`, `MultiEdit`, `Write`: the text value of the key `file_path`.
-    /// - Every other tool, and a tool of this list whose input has no such
-    ///   text: `description` of the request when it is not empty, else
-    ///   `input_json` of the request as it is.
-    ///
-    /// "The input" is `input_json` of the request, read as a JSON object.
-    ///
-    /// Then every character that a view would not show is replaced by the
-    /// mark `⟨U+XXXX⟩`, with its code point as 4 hexadecimal digits in
-    /// upper case between U+27E8 and U+27E9 (`⟨U+202E⟩`, `⟨U+001B⟩`). These
-    /// are, by Unicode scalar: the control characters (U+0000 to U+001F and
-    /// U+007F to U+009F) except the line end U+000A and the tab U+0009; the
-    /// bidi controls U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069;
-    /// and the characters of no width U+200B to U+200D and U+FEFF. So a
-    /// carriage return is a mark too.
+    /// The real input that will run, whole, with the marks. It is never cut
+    /// here: the host already keeps the input under
+    /// `TOOL_INPUT_EVENT_MAX_BYTES`.
     public var box: String
-    /// True when the tool is `Bash` and `box` is its command: the view puts
-    /// "$ " before it.
+    /// True for the first row of the table: `box` is a command, and the
+    /// view puts "$ " before it.
     public var boxIsCommand: Bool
-    /// True when `box` holds a run of spaces (U+0020) and tabs that can
-    /// push text out of sight: more than 3 of them at the end of a line
-    /// (before a line end, or at the end of the text), or more than 40 in a
-    /// row anywhere. The run stays in `box`. The view then says "This
-    /// command holds long runs of spaces." under the box.
+    /// What follows `box` in the box of the card: the content of a file,
+    /// or a change. Whole, with the marks. `nil`: nothing.
+    public var body: String?
+    /// What the agent says about the call, with the marks: a second line
+    /// outside the box. It is never in the place of the input. `nil`: nothing.
+    public var detail: String?
+    /// True when `box` or `body`, before the marks, holds a run of white
+    /// space that can push text out of sight: more than 3 scalars with
+    /// `properties.isWhitespace` in a row at the end of a line (before a
+    /// line end U+000A, or at the end of the text), or more than 40 in a
+    /// row anywhere. The line end U+000A itself is not counted. The view
+    /// then says "This command holds long runs of spaces." under the box.
     public var hasHiddenSpace: Bool
     /// True when the host cut the input: `input_cut` of the request is
     /// true, or its `input_json` is exactly `{"cut":true}`. The owner
@@ -302,10 +322,12 @@ public struct ApprovalSummary: Equatable, Sendable {
     /// input: it is too long to show whole." and its "Allow" button is off.
     public var inputCut: Bool
 
-    public init(title: String, box: String, boxIsCommand: Bool, hasHiddenSpace: Bool = false, inputCut: Bool = false) {
+    public init(title: String, box: String, boxIsCommand: Bool, body: String? = nil, detail: String? = nil, hasHiddenSpace: Bool = false, inputCut: Bool = false) {
         self.title = title
         self.box = box
         self.boxIsCommand = boxIsCommand
+        self.body = body
+        self.detail = detail
         self.hasHiddenSpace = hasHiddenSpace
         self.inputCut = inputCut
     }
@@ -511,7 +533,8 @@ public struct InlineStyle: OptionSet, Equatable, Hashable, Sendable {
 public struct InlineRun: Equatable, Sendable {
     public var text: String
     public var style: InlineStyle
-    /// The target of a link, as text. `nil`: no link.
+    /// The target of a link, as text: an `http`, `https` or `mailto` URL.
+    /// `nil`: no link.
     public var link: String?
 
     public init(_ text: String, style: InlineStyle = [], link: String? = nil) {
@@ -579,8 +602,12 @@ public enum ChatMarkdown {
     ///
     /// **Inline runs.** From `inlinePresentationIntent`: `stronglyEmphasized`
     /// is `.bold`, `emphasized` `.italic`, `code` `.code`, `strikethrough`
-    /// `.strike`. `link` of the run, as its absolute text, is the link. An
-    /// image is its alternative text with its URL as the link. A soft break
+    /// `.strike`. `link` of the run, as its absolute text, is the link, but
+    /// only when its scheme is `http`, `https` or `mailto` (in any case of
+    /// letters). A link of any other scheme (`file`, `javascript`, the
+    /// scheme of an app) and one with no scheme (a relative URL) is no
+    /// link: its text is a run with `link` `nil`. An image is its
+    /// alternative text with its URL as the link, by the same rule. A soft break
     /// (a line end inside a paragraph) and a hard break are both the text of
     /// one line end, "\n". Inline HTML is plain text. Runs that follow each
     /// other in one block with the same style and the same link are joined

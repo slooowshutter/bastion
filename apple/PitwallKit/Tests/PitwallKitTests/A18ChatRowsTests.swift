@@ -265,7 +265,7 @@ private func userRows(_ rows: [ChatRow]) -> [UserRow] {
             == .approval(
                 ApprovalRow(
                     id: "approval-req-1", gapAbove: .block, requestID: "req-1", itemID: "tool-6",
-                    summary: ApprovalSummary(title: "Run a command", box: "npm run dev -- --port 3000", boxIsCommand: true), isFirst: true)))
+                    summary: ApprovalSummary(title: "Run a command", box: "npm run dev -- --port 3000", boxIsCommand: true, detail: "the dev server"), isFirst: true)))
 }
 
 @Test func a18_anEmptyChatAndALongOne() {
@@ -388,19 +388,19 @@ private func userRows(_ rows: [ChatRow]) -> [UserRow] {
     chat.item(tool("c", "Read", .read, title: "c.ts"))
     chat.item(tool("d", "mcp__linear__create_issue", .mcp, status: .awaitingApproval))
     chat.approval("q1", item: "b", tool: "Write", title: "Write", input: #"{"file_path":"src/b.ts","content":"x"}"#)
-    chat.approval("q2", item: "d", tool: "mcp__linear__create_issue", title: "Create issue", description: "Create the issue \"Tie rule\" in the team Web")
+    chat.approval("q2", item: "d", tool: "mcp__linear__create_issue", title: "Create issue", description: "Create the issue \"Tie rule\" in the team Web", input: #"{"title":"Tie rule"}"#)
     chat.approval("q3", item: "gone", tool: "Bash", title: "Bash", input: #"{"command":"ls"}"#)
     chat.sessionState(.requiresAction)
 
     var all = rows(chat.state)
     #expect(outline(all) == ["user prompt-p1", "tools a [a]", "approval approval-q1", "tools c [c]", "approval approval-q2", "approval approval-q3"])
-    #expect(all[2] == .approval(ApprovalRow(id: "approval-q1", gapAbove: .block, requestID: "q1", itemID: "b", summary: ApprovalSummary(title: "Write a file", box: "src/b.ts", boxIsCommand: false), isFirst: true)))
+    #expect(all[2] == .approval(ApprovalRow(id: "approval-q1", gapAbove: .block, requestID: "q1", itemID: "b", summary: ApprovalSummary(title: "Write a file", box: "src/b.ts", boxIsCommand: false, body: "x"), isFirst: true)))
     #expect(
         all[4]
             == .approval(
                 ApprovalRow(
                     id: "approval-q2", gapAbove: .block, requestID: "q2", itemID: "d",
-                    summary: ApprovalSummary(title: "Use Create issue", box: "Create the issue \"Tie rule\" in the team Web", boxIsCommand: false), isFirst: false)))
+                    summary: ApprovalSummary(title: "Use Create issue", box: "{\n  \"title\" : \"Tie rule\"\n}", boxIsCommand: false, detail: "Create the issue \"Tie rule\" in the team Web"), isFirst: false)))
     #expect(all[5] == .approval(ApprovalRow(id: "approval-q3", gapAbove: .block, requestID: "q3", itemID: "gone", summary: ApprovalSummary(title: "Run a command", box: "ls", boxIsCommand: true), isFirst: false)))
 
     // After the answer the call is a line again, and the group is one.
@@ -426,57 +426,93 @@ private func summary(tool: String, title: String = "", description: String = "",
     return nil
 }
 
-/// The input of a `Bash` call with this command.
-private func bash(_ command: String) throws -> String {
-    String(decoding: try JSONSerialization.data(withJSONObject: ["command": command]), as: UTF8.self)
+/// An input as JSON text.
+private func json(_ input: [String: Any]) throws -> String {
+    String(decoding: try JSONSerialization.data(withJSONObject: input), as: UTF8.self)
 }
 
-@Test func a18_whatAnApprovalCardSays() throws {
-    #expect(summary(tool: "Bash", title: "Bash", input: #"{"command":"npm test\nnpm run lint"}"#) == ApprovalSummary(title: "Run a command", box: "npm test\nnpm run lint", boxIsCommand: true))
-    #expect(summary(tool: "Edit", input: #"{"file_path":"a.ts"}"#) == ApprovalSummary(title: "Edit a file", box: "a.ts", boxIsCommand: false))
-    #expect(summary(tool: "MultiEdit", input: #"{"file_path":"b.ts"}"#) == ApprovalSummary(title: "Edit a file", box: "b.ts", boxIsCommand: false))
-    #expect(summary(tool: "WebFetch", title: "Fetch", description: "Read example.com") == ApprovalSummary(title: "Use Fetch", box: "Read example.com", boxIsCommand: false))
-    #expect(summary(tool: "WebFetch", input: "{\"url\":\n\"https://example.com\"}") == ApprovalSummary(title: "Use WebFetch", box: "{\"url\":\n\"https://example.com\"}", boxIsCommand: false))
-    // An input that is wrong is text of the agent: it never fails.
+@Test func a18_anApprovalCardShowsTheRealInput() throws {
+    // A command: the command is in the box, and what the agent says about it is beside it.
+    #expect(
+        summary(tool: "Bash", title: "Bash", description: "not shown", input: try json(["command": "npm test\nnpm run lint", "description": "Run the tests"]))
+            == ApprovalSummary(title: "Run a command", box: "npm test\nnpm run lint", boxIsCommand: true, detail: "Run the tests"))
+    #expect(summary(tool: "Bash", input: try json(["command": "ls", "description": 7])) == ApprovalSummary(title: "Run a command", box: "ls", boxIsCommand: true))
+    #expect(summary(tool: "Bash", input: try json(["command": "ls", "description": ""])) == ApprovalSummary(title: "Run a command", box: "ls", boxIsCommand: true))
+
+    // A file: its path, then all that is written.
+    #expect(
+        summary(tool: "Write", input: try json(["file_path": "src/a.ts", "content": "export const a = 1;\nexport const b = 2;\n"]))
+            == ApprovalSummary(title: "Write a file", box: "src/a.ts", boxIsCommand: false, body: "export const a = 1;\nexport const b = 2;\n"))
+    #expect(summary(tool: "Write", input: try json(["file_path": "empty.txt", "content": ""])) == ApprovalSummary(title: "Write a file", box: "empty.txt", boxIsCommand: false))
+
+    // A change: the old lines, then the new ones.
+    #expect(
+        summary(tool: "Edit", description: "not shown", input: try json(["file_path": "a.ts", "old_string": "total >= mine\n  // old", "new_string": "total > mine", "replace_all": false]))
+            == ApprovalSummary(title: "Edit a file", box: "a.ts", boxIsCommand: false, body: "- total >= mine\n-   // old\n+ total > mine"))
+    #expect(summary(tool: "Edit", input: try json(["file_path": "a.ts", "old_string": "gone", "new_string": ""])) == ApprovalSummary(title: "Edit a file", box: "a.ts", boxIsCommand: false, body: "- gone"))
+    #expect(summary(tool: "Edit", input: try json(["file_path": "a.ts", "new_string": "a\n\nb"])) == ApprovalSummary(title: "Edit a file", box: "a.ts", boxIsCommand: false, body: "+ a\n+ \n+ b"))
+    #expect(summary(tool: "Edit", input: try json(["file_path": "a.ts"])) == ApprovalSummary(title: "Edit a file", box: "a.ts", boxIsCommand: false))
+    let edits: [[String: Any]] = [["old_string": "a", "new_string": "b"], ["old_string": "c\nd", "new_string": "e"], ["new_string": "f"]]
+    #expect(
+        summary(tool: "MultiEdit", input: try json(["file_path": "b.ts", "edits": edits]))
+            == ApprovalSummary(title: "Edit a file", box: "b.ts", boxIsCommand: false, body: "- a\n+ b\n\n- c\n- d\n+ e\n\n+ f"))
+    #expect(summary(tool: "MultiEdit", input: try json(["file_path": "b.ts"])) == ApprovalSummary(title: "Edit a file", box: "b.ts", boxIsCommand: false))
+
+    // Every other tool: its input, printed again, and the words of the agent beside it.
+    #expect(
+        summary(tool: "WebFetch", title: "Fetch", description: "Read example.com", input: #"{"url":"https://example.com/a","prompt":"sum it up","depth":2}"#)
+            == ApprovalSummary(
+                title: "Use Fetch", box: "{\n  \"depth\" : 2,\n  \"prompt\" : \"sum it up\",\n  \"url\" : \"https://example.com/a\"\n}", boxIsCommand: false, detail: "Read example.com"))
+    #expect(summary(tool: "mcp__linear__create_issue", input: "{}") == ApprovalSummary(title: "Use mcp__linear__create_issue", box: "{\n\n}", boxIsCommand: false))
+
+    // A tool of the table without its text, and an input that is no JSON: the input itself. It never fails.
+    #expect(summary(tool: "Bash", description: "List the files", input: #"{"command":7}"#) == ApprovalSummary(title: "Run a command", box: "{\n  \"command\" : 7\n}", boxIsCommand: false, detail: "List the files"))
+    #expect(summary(tool: "Write", input: #"{"content":"x"}"#) == ApprovalSummary(title: "Write a file", box: "{\n  \"content\" : \"x\"\n}", boxIsCommand: false))
     #expect(summary(tool: "Bash", input: "{\"command\":") == ApprovalSummary(title: "Run a command", box: "{\"command\":", boxIsCommand: false))
-    #expect(summary(tool: "Bash", input: #"{"command":7}"#) == ApprovalSummary(title: "Run a command", box: #"{"command":7}"#, boxIsCommand: false))
+    #expect(summary(tool: "Other", input: "") == ApprovalSummary(title: "Use Other", box: "", boxIsCommand: false))
 }
 
 @Test func a18_anApprovalCardHidesNothing() throws {
     // The whole command, however long.
     let long = (1...30).map { "echo step \($0) && \\" }.joined(separator: "\n") + "\n" + String(repeating: "é", count: 5_000)
-    #expect(summary(tool: "Bash", input: try bash(long)) == ApprovalSummary(title: "Run a command", box: long, boxIsCommand: true))
+    #expect(summary(tool: "Bash", input: try json(["command": long])) == ApprovalSummary(title: "Run a command", box: long, boxIsCommand: true))
 
     // What a view would not show is a mark that it does show.
-    let hidden = "echo safe\u{202E}; rm -rf ~\u{202C}\u{1B}[8m\u{200B}\u{200D}\u{FEFF}\u{2066}\u{2069}\u{200E}\u{200F}\r\n\tls\u{0}\u{7F}\u{9B}"
-    #expect(
-        summary(tool: "Bash", input: try bash(hidden))?.box
-            == "echo safe⟨U+202E⟩; rm -rf ~⟨U+202C⟩⟨U+001B⟩[8m⟨U+200B⟩⟨U+200D⟩⟨U+FEFF⟩⟨U+2066⟩⟨U+2069⟩⟨U+200E⟩⟨U+200F⟩⟨U+000D⟩\n\tls⟨U+0000⟩⟨U+007F⟩⟨U+009B⟩")
-    #expect(summary(tool: "Write", input: #"{"file_path":"a‮gnp.sh"}"#)?.box == "a⟨U+202E⟩gnp.sh")
-    #expect(summary(tool: "WebFetch", description: "Read\u{200B} it")?.box == "Read⟨U+200B⟩ it")
-    #expect(summary(tool: "Bash", input: try bash("echo é 日本 👍🏽 ok"))?.box == "echo é 日本 👍🏽 ok", "other text stays as it is")
+    let hidden = "echo safe\u{202E}; rm -rf ~\u{202C}\u{1B}[8m\u{200B}\u{200D}\u{FEFF}\u{2066}\u{2069}\u{200E}\r\n\tls\u{0}\u{7F}\u{9B}\u{2028}\u{2029}\u{FE0F}\u{E0041}\u{E007F}\u{AD}\u{E000}\u{180E}\u{0378}"
+    let marks =
+        "echo safe⟨U+202E⟩; rm -rf ~⟨U+202C⟩⟨U+001B⟩[8m⟨U+200B⟩⟨U+200D⟩⟨U+FEFF⟩⟨U+2066⟩⟨U+2069⟩⟨U+200E⟩⟨U+000D⟩\n\tls⟨U+0000⟩⟨U+007F⟩⟨U+009B⟩⟨U+2028⟩⟨U+2029⟩⟨U+FE0F⟩⟨U+E0041⟩⟨U+E007F⟩⟨U+00AD⟩⟨U+E000⟩⟨U+180E⟩⟨U+0378⟩"
+    #expect(summary(tool: "Bash", input: try json(["command": hidden]))?.box == marks)
+    #expect(summary(tool: "Bash", input: try json(["command": "ls", "description": hidden]))?.detail == marks)
+    #expect(summary(tool: "Write", input: try json(["file_path": "a\u{202E}gnp.sh", "content": hidden])) == ApprovalSummary(title: "Write a file", box: "a⟨U+202E⟩gnp.sh", boxIsCommand: false, body: marks))
+    #expect(summary(tool: "Edit", input: try json(["file_path": "a.ts", "new_string": "x\u{2066}y"]))?.body == "+ x⟨U+2066⟩y")
+    #expect(summary(tool: "WebFetch", description: "Read\u{200B} it", input: "not\u{202E}json") == ApprovalSummary(title: "Use WebFetch", box: "not⟨U+202E⟩json", boxIsCommand: false, detail: "Read⟨U+200B⟩ it"))
+    #expect(summary(tool: "Bash", input: try json(["command": "echo é 日本 👍🏽 ok\u{A0}now"]))?.box == "echo é 日本 👍🏽 ok\u{A0}now", "other text stays as it is")
 
-    // Space that can push text out of sight is named. It stays in the box.
+    // White space that can push text out of sight is named. It stays in the box.
     func spaces(_ command: String) throws -> Bool? {
-        let made = summary(tool: "Bash", input: try bash(command))
-        #expect(made?.box == command)
-        return made?.hasHiddenSpace
+        summary(tool: "Bash", input: try json(["command": command]))?.hasHiddenSpace
     }
-    let forty = String(repeating: " ", count: 40)
+    func run(_ scalar: String, _ count: Int) -> String { String(repeating: scalar, count: count) }
     #expect(try spaces("ls -la") == false)
     #expect(try spaces("ls   \nls\t\t\t") == false, "3 at the end of a line are fine")
     #expect(try spaces("ls    \nrm -rf ~") == true, "4 at the end of a line")
-    #expect(try spaces("ls \t \t") == true, "4 at the end of the text, spaces and tabs")
-    #expect(try spaces("ls\(forty)-la") == false, "40 in a row are fine")
-    #expect(try spaces("ls\(forty) ; rm -rf ~") == true, "41 in a row")
-    #expect(try spaces("ls\(forty)\t; rm -rf ~") == true)
+    #expect(try spaces("ls \t\u{A0}\u{2003}") == true, "4 at the end of the text, of any white space")
+    #expect(try spaces("ls\(run(" ", 40))-la") == false, "40 in a row are fine")
+    #expect(try spaces("ls\(run(" ", 40))\t; rm -rf ~") == true, "41 in a row")
+    #expect(try spaces("ls\(run("\u{A0}", 41)); rm -rf ~") == true)
+    #expect(try spaces("ls\(run("\u{2028}", 41)); rm -rf ~") == true, "counted before the marks")
+    #expect(try spaces("ls\(run("\u{2028}", 4))") == true)
+    #expect(try spaces("ls\(run("\u{200B}", 60))x") == false, "a character of no width is no white space: it is a mark")
+    #expect(try spaces("a\n\n\n\n\n\nb") == false, "empty lines are no run")
+    #expect(summary(tool: "Bash", input: try json(["command": "ls\(run(" ", 41));"]))?.box == "ls\(run(" ", 41));")
+    #expect(summary(tool: "Write", input: try json(["file_path": "a.sh", "content": "ls\(run(" ", 41)); rm -rf ~"]))?.hasHiddenSpace == true, "also in the body")
+    #expect(summary(tool: "Bash", input: try json(["command": "ls", "description": run(" ", 80)]))?.hasHiddenSpace == false, "the words of the agent are not the input")
 
     // An input that the host cut cannot be allowed.
     #expect(
         summary(tool: "Bash", description: "List the files", input: #"{"cut":true}"#)
-            == ApprovalSummary(title: "Run a command", box: "List the files", boxIsCommand: false, hasHiddenSpace: false, inputCut: true))
-    #expect(summary(tool: "Write", input: #"{"cut":true}"#) == ApprovalSummary(title: "Write a file", box: #"{"cut":true}"#, boxIsCommand: false, hasHiddenSpace: false, inputCut: true))
-    #expect(summary(tool: "Bash", input: try bash("ls"), inputCut: true) == ApprovalSummary(title: "Run a command", box: "ls", boxIsCommand: true, hasHiddenSpace: false, inputCut: true))
+            == ApprovalSummary(title: "Run a command", box: "{\n  \"cut\" : true\n}", boxIsCommand: false, detail: "List the files", inputCut: true))
+    #expect(summary(tool: "Bash", input: try json(["command": "ls"]), inputCut: true) == ApprovalSummary(title: "Run a command", box: "ls", boxIsCommand: true, inputCut: true))
     #expect(summary(tool: "Bash", input: #"{"cut": true}"#)?.inputCut == false, "only the exact text of the host")
 }
 
@@ -545,6 +581,10 @@ private func bash(_ command: String) throws -> String {
                     InlineRun("a chart", link: "https://example.com/c.png"), InlineRun("."),
                 ])
             ])
+    // Only a link of the web or of mail is a link. Every other one is plain text.
+    #expect(
+        ChatMarkdown.blocks("[x](file:///etc/passwd) [y](myapp://do) [z](javascript:alert(1)) [r](docs/a.md) ![p](file:///a.png) [m](MAILTO:a@example.com) [h](HTTP://example.com)")
+            == [.paragraph([InlineRun("x y z r p "), InlineRun("m", link: "MAILTO:a@example.com"), InlineRun(" "), InlineRun("h", link: "HTTP://example.com")])])
     #expect(ChatMarkdown.blocks("first line\nsecond line  \nthird line") == [.paragraph(plain("first line\nsecond line\nthird line"))], "a line end stays a line end")
     #expect(
         ChatMarkdown.blocks("# One\n## Two\n\n#### Four `x`")

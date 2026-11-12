@@ -50,6 +50,9 @@ public enum ChatTabsID {
 /// `selectedID`. The view draws nothing behind itself: the header shows
 /// through. It lays out with no window on the screen.
 ///
+/// A label of one line is as wide as its `fittingSize`: its
+/// `intrinsicContentSize` is some points too narrow, and the text is then cut.
+///
 /// **The layout.** The tabs are in one row from the left edge, in the
 /// order of `tabs`, `tabGap` apart, centered in the height of the view.
 /// `tabGap` after the last tab comes "+". When the view is narrower than
@@ -68,7 +71,7 @@ public enum ChatTabsID {
 /// round view of `tabDot` with the identifier `ChatTabsID.dot(id)`. Its
 /// layer has the color as `backgroundColor`: `.needsYou` `orange`,
 /// `.working` `amber`, `.error` `del`, `.unread` `blue`. A `.working` dot
-/// pulses as the working dot of the rail does (`RailRowView` in
+/// pulses as the working dot of the rail does (`RailRowButton` in
 /// `Shell/ShellControls.swift`): a `CABasicAnimation` of the opacity of its
 /// layer from 1 to 0.35 in 0.8 seconds, with `autoreverses` and no end,
 /// under the key "pulse". The tooltip of the dot is `dot.label`. An `.idle`

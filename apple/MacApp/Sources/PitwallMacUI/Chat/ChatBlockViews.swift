@@ -23,6 +23,8 @@ public enum ChatBlockID {
     public static func allow(_ requestID: String) -> String { "chat.allow.\(requestID)" }
     /// "Deny" of an approval card.
     public static func deny(_ requestID: String) -> String { "chat.deny.\(requestID)" }
+    /// The detail line of an approval card: an `NSTextField` that is a label.
+    public static func approvalDetail(_ requestID: String) -> String { "chat.approvalDetail.\(requestID)" }
     /// The text of the box of an approval card: an `NSTextView`.
     public static func approvalBox(_ requestID: String) -> String { "chat.approvalBox.\(requestID)" }
     /// The note "<n> lines: scroll to read all" of an approval card.
@@ -45,6 +47,9 @@ public enum ChatBlockID {
 /// `isEnabled` says if it can be clicked. A text of one line that does not
 /// fit is cut with "…" at its end (`lineBreakMode` `.byTruncatingTail`).
 ///
+/// A label of one line is as wide as its `fittingSize`: its
+/// `intrinsicContentSize` is some points too narrow, and the text is then cut.
+///
 /// **A group of tool calls** (`ToolsRow`).
 ///
 /// The head is `toolHeadHeight` high and is one control with the identifier
@@ -53,8 +58,8 @@ public enum ChatBlockID {
 /// when the group is open), `toolGap`, the title in
 /// `Theme.Font.ui(toolSize)`. Both are `mute`, and the title is `text`
 /// while the pointer is over the head. Then `toolHeadHover` is behind the
-/// head, in a shape with corners of `toolHeadRadius` that goes
-/// `toolHeadOutset` past the row at each side. At the right end of the head:
+/// head, in a shape with corners of `toolHeadRadius`, as wide as the row.
+/// At the right end of the head:
 /// - One line, by its status: `.done` the SF Symbol `checkmark` of
 ///   `toolCheck`, `toolCheckGap`, and "done", in `add`. `.failed` "failed"
 ///   in `del`. `.declined` "denied" in `del`. `.cancelled` "stopped" in
@@ -68,8 +73,10 @@ public enum ChatBlockID {
 /// under the head, its lines follow, each `toolLineHeight` high. A line of
 /// 1 in `line` runs down beside them, `toolRuleLeft` from the left, and the
 /// lines start `toolRuleIndent` after it. One line is one control with the
-/// identifier `toolLine(line.id)`, from the left: the verb in a column of
-/// `toolVerbWidth` (`Theme.Font.ui(toolSize)`, `mute`), `toolGap`, the name
+/// identifier `toolLine(line.id)`, from the left: the verb
+/// (`Theme.Font.ui(toolSize)`, `mute`, never cut) in a column that is the
+/// same for all lines of the group: as wide as its widest verb, and at
+/// least `toolVerbWidth`. Then `toolGap`, the name
 /// (`Theme.Font.mono(toolNameSize)`, `body`, cut with "…" when it does not
 /// fit), and at the right end the status: the word of `ToolLineStatus.label`
 /// in `Theme.Font.mono(toolMetaSize)` (`.done` and `.cancelled` in `mute`,
@@ -85,7 +92,8 @@ public enum ChatBlockID {
 ///   `NSTextView` that is not editable and can be selected, in
 ///   `Theme.Font.mono(outputSize)` with the line height `outputLineHeight`.
 ///   Its first line is "$ <command>" in `body` when the line has a command.
-///   Then the lines of the output, in `soft`. The lines of an output are
+///   Then the lines of the output, in `soft`. Its string is these lines
+///   joined with "\n". The lines of an output are
 ///   its parts between line ends (`Character.isNewline`); an empty part
 ///   stays a line, but one empty part at the end is dropped, and an empty
 ///   output has no line. At most `outputPreviewLines` of them are shown,
@@ -134,20 +142,28 @@ public enum ChatBlockID {
 ///    the host (`colorHex`; `mute` when it is no color), `approvalHostGap`,
 ///    and the name of the host in the same size, medium, in `text`. With no
 ///    host the line ends after the title ("Run a command").
-/// 2. `approvalBoxTop`, then the box: `bg` behind, corners of
+/// 2. With a `summary.detail`: `approvalDetailTop`, then the detail on one
+///    line of the height `approvalDetailHeight`: a label with the
+///    identifier `approvalDetail(requestID)` in
+///    `Theme.Font.ui(approvalDetailSize)`, `soft`, cut with "…" when it does
+///    not fit, with the whole detail as its tooltip. It is what the agent
+///    says, so it is outside the box.
+/// 3. `approvalBoxTop`, then the box: `bg` behind, corners of
 ///    `approvalBoxRadius`, a line of 1 in `line` inside its edge, and
 ///    `approvalBoxPaddingX` and `approvalBoxPaddingY` around its text. The
 ///    text is an `NSTextView` with the identifier `approvalBox(requestID)`
 ///    that is not editable and can be selected. Its string is the whole
-///    `summary.box`, with "$ " before it when `boxIsCommand`: nothing is
-///    cut and nothing is left out. It is in
-///    `Theme.Font.mono(approvalBoxSize)`, in `text` ("$ " in `mute`), with
-///    the line height `approvalBoxLineHeight`, and it wraps at the width of
-///    the box. The box is as high as its laid out lines, at most
-///    `approvalBoxMaxLines` of them. With more lines the text scrolls up
-///    and down inside the box (an `NSScrollView` with a vertical scroller
-///    of the overlay style), so every line can be reached.
-/// 3. The notes, each a label of one line, `approvalNoteHeight` high, in
+///    input: "$ " when `boxIsCommand`, then `summary.box`, then, with a
+///    `summary.body`, one empty line and the body ("\n\n" between the
+///    two). Nothing is cut and nothing is left out. It is in
+///    `Theme.Font.mono(approvalBoxSize)` with the line height
+///    `approvalBoxLineHeight`: "$ " in `mute`, the box in `text`, the body
+///    in `soft`. It wraps at the width of the box. The box is as high as
+///    its laid out lines, at most `approvalBoxMaxLines` of them. With more
+///    lines the text scrolls up and down inside the box (an `NSScrollView`
+///    with a vertical scroller of the overlay style), so every line can be
+///    reached.
+/// 4. The notes, each a label of one line, `approvalNoteHeight` high, in
 ///    `Theme.Font.ui(approvalNoteSize)`, with `approvalNoteTop` between the
 ///    box and the first one. In this order, each only when it holds:
 ///    - More laid out lines than `approvalBoxMaxLines`: "<n> lines: scroll
@@ -158,7 +174,7 @@ public enum ChatBlockID {
 ///    - `summary.inputCut`: "The host cut this input: it is too long to
 ///      show whole." in `orange`, with the identifier
 ///      `approvalCutNote(requestID)`.
-/// 4. `approvalButtonsTop`, then the buttons, `approvalButtonHeight` high,
+/// 5. `approvalButtonsTop`, then the buttons, `approvalButtonHeight` high,
 ///    round at both ends, `approvalButtonGap` apart, from the left: "Allow"
 ///    (the identifier `allow(requestID)`, `Theme.Color.text` behind, the
 ///    word in `Theme.Font.ui(approvalButtonSize, approvalAllowWeight)` in
@@ -169,7 +185,7 @@ public enum ChatBlockID {
 ///    false. With `summary.inputCut`, "Allow" is not enabled and has the
 ///    opacity `approvalOffOpacity`: only "Deny" works. There is no third
 ///    button (CONTRACTS-3.md section 14, decision 17).
-/// 5. On the card with `isFirst`, at the right end of the line of the
+/// 6. On the card with `isFirst`, at the right end of the line of the
 ///    buttons: the hint, a view with the identifier `hint` that holds the
 ///    key cap "↵", the word "allow", the key cap "esc" and the word "deny",
 ///    `hintGap` apart. With `summary.inputCut` it holds only "esc" and
@@ -182,7 +198,8 @@ public enum ChatBlockID {
 ///    has no such view.
 ///
 /// So the height of a card is 2 times (1 + `approvalPadding`) +
-/// `approvalTitleHeight` + `approvalBoxTop` + 2 times `approvalBoxPaddingY`
+/// `approvalTitleHeight` + with a detail `approvalDetailTop` +
+/// `approvalDetailHeight` + `approvalBoxTop` + 2 times `approvalBoxPaddingY`
 /// + `approvalBoxLineHeight` times the lines that the box shows (from 1 to
 /// `approvalBoxMaxLines`) + for the notes, when there is one,
 /// `approvalNoteTop` + `approvalNoteHeight` times their count +

@@ -135,6 +135,8 @@ public enum Theme {
 
         /// "You" and the time: size, "You" in `mute`, the time in `faint`. 404.
         public static let userNameSize: CGFloat = 12
+        /// The height of the line of "You". 404.
+        public static let userNameLineHeight: CGFloat = 18
         /// Between "You" and the time. 404.
         public static let userNameGap: CGFloat = 8
         /// Between the name line and the text. 404.
@@ -214,6 +216,8 @@ public enum Theme {
 
         /// The line at the end of a turn, in `faint`. 418.
         public static let turnEndSize: CGFloat = 12
+        /// The height of that line. 418.
+        public static let turnEndLineHeight: CGFloat = 18
         /// Between its parts. 418.
         public static let turnEndGap: CGFloat = 10
         /// A notice, and "Files restored": size and line height. Info is
@@ -222,6 +226,8 @@ public enum Theme {
         public static let noticeLineHeight: CGFloat = 20
         /// "Working": the text size, in `mute`. 427.
         public static let workingSize: CGFloat = 14
+        /// The height of the row of "Working". 427.
+        public static let workingLineHeight: CGFloat = 20
         /// The dot before "Working", in `amber`. It pulses. 428.
         public static let workingDot: CGFloat = 8
         /// Between the dot and "Working". 427.
@@ -234,8 +240,6 @@ public enum Theme {
         public static let toolLineHeight: CGFloat = 26
         /// The head of a group: its height (26 and 4 above and under). 331.
         public static let toolHeadHeight: CGFloat = 34
-        /// The hover wash of the head goes this far past the column at each side. 331.
-        public static let toolHeadOutset: CGFloat = 8
         public static let toolHeadRadius: CGFloat = 8
         /// Behind the head while the pointer is over it: white at 5 percent. 331.
         public static let toolHeadHover = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.05)
@@ -302,8 +306,13 @@ public enum Theme {
         /// The dot of the machine, and the space between it and the name. 357, 358.
         public static let approvalHostDot: CGFloat = 8
         public static let approvalHostGap: CGFloat = 6
+        /// The detail under the title line, in `soft`: one line. Ours.
+        public static let approvalDetailTop: CGFloat = 4
+        public static let approvalDetailSize: CGFloat = 12.5
+        public static let approvalDetailHeight: CGFloat = 18
         /// The box under the title: monospaced, in `text`, on `bg`, with a
-        /// line of 1 in `line` inside its edge. "$ " is in `mute`. 361.
+        /// line of 1 in `line` inside its edge. "$ " is in `mute`. The body
+        /// after the first text (a file, a change) is in `soft`. 361.
         public static let approvalBoxTop: CGFloat = 12
         public static let approvalBoxSize: CGFloat = 13.5
         public static let approvalBoxLineHeight: CGFloat = 20

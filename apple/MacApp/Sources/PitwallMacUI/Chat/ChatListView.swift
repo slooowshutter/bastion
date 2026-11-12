@@ -94,16 +94,27 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `fillBackgroundRectArray(_:count:forCharacterRange:color:)`.) The space
 ///   at the sides of the design is left out.
 /// - `.strike`: a line through it.
-/// - `link`, when `URL(string:)` takes it: the attribute `.link` with that
-///   `URL`, the color `text`, and a single line under it in `linkUnderline`
-///   (set `linkTextAttributes` of the text view). The delegate of the text
-///   view answers `textView(_:clickedOnLink:at:)` with true and sends
-///   `.openLink(url)`. A link never opens by itself. A link that is no URL
-///   is plain text.
+/// - `link`, when `URL(string:)` takes it and the scheme of the URL is
+///   `http`, `https` or `mailto` (in any case of letters): the attribute
+///   `.link` with that `URL`, the attribute `.toolTip` with the whole URL
+///   as text, the color `text`, and a single line under it in
+///   `linkUnderline` (set `linkTextAttributes` of the text view). Every
+///   other link (`file:`, `javascript:`, the scheme of an app, a relative
+///   URL) is plain text with no attribute: the list checks this again,
+///   whatever made the row.
+///
+///   The delegate of each text view answers
+///   `textView(_:clickedOnLink:at:)` with true, always, so AppKit never
+///   opens a link by itself. It sends `.openLink(url)` when the link is a
+///   `URL` of one of the three schemes, and nothing else.
+///
+/// A label of one line is as wide as its `fittingSize`: its
+/// `intrinsicContentSize` is some points too narrow, and the text is then cut.
 ///
 /// **The look of each row.**
 /// - `.user`: the line "You" (`userNameSize`, `mute`), `userNameGap`, the
-///   time (`faint`, digits of one width). `userNameBelow` under it, the
+///   time (`faint`, digits of one width), `userNameLineHeight` high.
+///   `userNameBelow` under it, the
 ///   blocks in `Theme.Font.ui(userTextSize, userTextWeight)`, in `text`,
 ///   with the line height `userTextLineHeight` and inline code of
 ///   `userCodeSize`. Its blocks are drawn as the blocks of a text of the
@@ -131,8 +142,9 @@ public struct ChatListChange: Equatable, Sendable {
 ///     `heading3Size` for every other level, `headingWeight`, in `text`.
 ///     The line height is the size times `headingLineHeightFactor`.
 ///   - `.listItem`: the mark, in `faint`, starts at `depth` times
-///     `listLevelIndent`: "•" for a bullet, "<ordinal>." for a number. The
-///     text is as a paragraph and starts `listIndent` after the mark.
+///     `listLevelIndent`: "•" for a bullet, "<ordinal>." for a number, in
+///     the font of the text, on its first line. The text is as a paragraph
+///     and starts `listIndent` after the start of the mark.
 ///   - `.quote`: a bar of `quoteBarWidth` in `line` at the left, as high as
 ///     the text. The text is as a paragraph, in `soft`, `quoteIndent` from
 ///     the left.
@@ -161,7 +173,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///     table that is wider than the column scrolls sideways inside its row.
 ///   - `.rule`: a line of `ruleHeight` in `line` across the column, with
 ///     `ruleSpace` above and under it.
-/// - `.turnEnd`: one line in `turnEndSize`, digits of one width: the model,
+/// - `.turnEnd`: one line of the height `turnEndLineHeight`, in
+///   `turnEndSize`, digits of one width: the model,
 ///   the time and the duration in `faint`, then the status, in `del` when
 ///   `isError` and in `mute` else. Empty parts are left out. `turnEndGap`
 ///   between two parts.
@@ -169,8 +182,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
 ///   in `del`.
 /// - `.restored`: its text, as a notice of the level `info`.
-/// - `.working`: a dot of `workingDot` in `amber`, `workingGap`, the text in
-///   `workingSize`, `mute`. The dot pulses as the working dot of the rail
+/// - `.working`: a row of the height `workingLineHeight`: a dot of
+///   `workingDot` in `amber`, `workingGap`, the text in `workingSize`, `mute`. The dot pulses as the working dot of the rail
 ///   does: its opacity goes from 1 to 0.35 in 0.8 seconds and back, for
 ///   ever (a `CABasicAnimation` with the key "pulse").
 /// - `.tools`, `.reasoning`, `.approval`: the view and the height that
