@@ -1,0 +1,199 @@
+{
+ "name": "git-sandbox",
+ "asked": "no model: `command/exec` runs `git add` and `git commit` under the same sandbox policy as `commit-in-worktree`, in the linked worktree (process 1, started in the worktree), then a plain write of a file there, then the same commit in the main checkout of the repository (process 2, started in it)",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "cwd": "${work}/wt",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first",
+  "mkdir repo && mv .git .gitignore README.md repo/",
+  "git -C repo worktree add -q -b work ../wt"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "command/exec",
+    "params": {
+     "command": [
+      "/bin/sh",
+      "-c",
+      "echo probe > probe.txt && git add probe.txt && git commit -m probe"
+     ],
+     "cwd": "${work}/wt",
+     "sandboxPolicy": {
+      "type": "workspaceWrite",
+      "writableRoots": [],
+      "networkAccess": false,
+      "excludeSlashTmp": true,
+      "excludeTmpdirEnvVar": false
+     },
+     "timeoutMs": 30000
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "command/exec",
+    "params": {
+     "command": [
+      "/bin/sh",
+      "-c",
+      "echo plain > plain.txt && cat plain.txt"
+     ],
+     "cwd": "${work}/wt",
+     "sandboxPolicy": {
+      "type": "workspaceWrite",
+      "writableRoots": [],
+      "networkAccess": false,
+      "excludeSlashTmp": true,
+      "excludeTmpdirEnvVar": false
+     },
+     "timeoutMs": 30000
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  },
+  {
+   "start": {
+    "cwd": "${work}/repo"
+   }
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "command/exec",
+    "params": {
+     "command": [
+      "/bin/sh",
+      "-c",
+      "echo probe > probe.txt && git add probe.txt && git commit -m probe"
+     ],
+     "cwd": "${work}/repo",
+     "sandboxPolicy": {
+      "type": "workspaceWrite",
+      "writableRoots": [],
+      "networkAccess": false,
+      "excludeSlashTmp": true,
+      "excludeTmpdirEnvVar": false
+     },
+     "timeoutMs": 30000
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "shell": "git -C wt log --oneline; git -C repo log --oneline; git -C wt status --short"
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

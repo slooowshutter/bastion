@@ -1,0 +1,53 @@
+{
+ "name": "deny",
+ "asked": "the same turn, and the request for approval is answered with `decline`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/deny",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 10.757,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 70,
+ "kinds": {
+  "notification account/rateLimits/updated": 2,
+  "notification item/agentMessage/delta": 19,
+  "notification item/completed": 6,
+  "notification item/started": 6,
+  "notification mcpServer/startupStatus/updated": 22,
+  "notification remoteControl/status/changed": 1,
+  "notification serverRequest/resolved": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 4,
+  "notification thread/tokenUsage/updated": 2,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "request item/commandExecution/requestApproval": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1d054-a296-7f51-9ac6-7e5c47afb51b",
+  "turn": "01a1d054-a3a4-7f20-aded-af13a8e63596",
+  "status": "completed"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 10.759
+}

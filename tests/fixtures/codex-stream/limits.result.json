@@ -1,0 +1,37 @@
+{
+ "name": "limits",
+ "asked": "`account/rateLimits/read`, and the other calls that cost no model request: `account/read`, `model/list`, `account/usage/read`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/limits",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 3.946,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 6,
+ "kinds": {
+  "notification remoteControl/status/changed": 1,
+  "response": 5
+ },
+ "saved": {},
+ "shell": [],
+ "notes": [],
+ "seconds": 3.947
+}

@@ -1,0 +1,146 @@
+{
+ "name": "file-change",
+ "asked": "a turn that writes a file with apply_patch, with the approval policy `untrusted`; the request for approval is answered with `accept`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "thread/start",
+    "params": {
+     "cwd": "${work}",
+     "model": "gpt-5.6-luna",
+     "approvalPolicy": "untrusted",
+     "sandbox": "workspace-write"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "thread": "result.thread.id"
+    }
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+     "threadId": "${thread}",
+     "input": [
+      {
+       "type": "text",
+       "text": "Create the file hello.txt with exactly one line: patch test. Use the apply_patch tool, not a shell command. Then say done."
+      }
+     ],
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60,
+    "save": {
+     "turn": "result.turn.id"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "item/fileChange/requestApproval",
+     "id": "*"
+    },
+    "timeout": 120
+   }
+  },
+  {
+   "send": {
+    "id": "${last.id}",
+    "result": {
+     "decision": "accept"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "turn/completed"
+    },
+    "timeout": 180,
+    "save": {
+     "status": "params.turn.status"
+    }
+   }
+  },
+  {
+   "shell": "cat hello.txt; git status --short"
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

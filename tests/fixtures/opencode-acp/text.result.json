@@ -1,0 +1,35 @@
+{
+ "name": "text",
+ "asked": "initialize, a new session in the temp repository, the model set with `session/set_config_option`, one prompt: Reply with the single word pong",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/private/tmp/pw-p5rec/acp-text",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 37.878,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 7,
+ "kinds": {
+  "notification session/update agent_message_chunk": 1,
+  "notification session/update available_commands_update": 1,
+  "notification session/update usage_update": 1,
+  "response": 4
+ },
+ "saved": {
+  "session": "ses_e2fa67ab5ffe7fNyP9WfSsYc53",
+  "default_model": "opencode/big-pickle",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 37.879
+}

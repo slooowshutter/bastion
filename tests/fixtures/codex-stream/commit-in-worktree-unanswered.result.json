@@ -1,0 +1,52 @@
+{
+ "name": "commit-in-worktree-unanswered",
+ "asked": "in a linked `git worktree` of the temp repository, a turn that must run `git commit`; policy `on-request`, sandbox `workspace-write` with /tmp taken out of the writable roots (the temp repository is under /tmp, and a real workspace is not); a request for approval is answered with `accept`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/commit-in-worktree",
+ "ok": false,
+ "failed_step": 9,
+ "error": "wait_for ran out of time: {\"method\": \"turn/completed\"}",
+ "processes": [
+  {
+   "p": 1,
+   "t": 243.995,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 233,
+ "kinds": {
+  "notification account/rateLimits/updated": 8,
+  "notification item/agentMessage/delta": 87,
+  "notification item/commandExecution/outputDelta": 53,
+  "notification item/completed": 20,
+  "notification item/started": 21,
+  "notification mcpServer/startupStatus/updated": 18,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 2,
+  "notification thread/tokenUsage/updated": 8,
+  "notification turn/diff/updated": 9,
+  "notification turn/started": 1,
+  "request item/commandExecution/requestApproval": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1d055-d514-75f0-9dd1-606ed619332a",
+  "turn": "01a1d055-de14-7d91-bb4f-0bea0bba674e"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 243.997
+}

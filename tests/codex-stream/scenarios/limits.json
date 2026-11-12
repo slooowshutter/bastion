@@ -1,0 +1,116 @@
+{
+ "name": "limits",
+ "asked": "`account/rateLimits/read`, and the other calls that cost no model request: `account/read`, `model/list`, `account/usage/read`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "cwd": "${work}",
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "account/rateLimits/read"
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "account/read",
+    "params": {}
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "id": 4,
+    "method": "model/list",
+    "params": {
+     "includeHidden": true
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 4
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "id": 5,
+    "method": "account/usage/read"
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 5
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

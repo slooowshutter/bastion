@@ -1,0 +1,38 @@
+{
+ "name": "permission-allow",
+ "asked": "a prompt that must run a shell command, with `permission.bash` = `ask` (given in OPENCODE_CONFIG_CONTENT); the `session/request_permission` of the agent is answered with the option `once`",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/private/tmp/pw-p5rec/acp-permission-allow",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 59.624,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 13,
+ "kinds": {
+  "notification session/update agent_message_chunk": 1,
+  "notification session/update available_commands_update": 1,
+  "notification session/update tool_call": 1,
+  "notification session/update tool_call_update": 4,
+  "notification session/update usage_update": 1,
+  "request session/request_permission": 1,
+  "response": 4
+ },
+ "saved": {
+  "session": "ses_e2fa54212ffeHKDre7J8clh4UW",
+  "default_model": "opencode/big-pickle",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 59.624
+}
