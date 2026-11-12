@@ -25,7 +25,18 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     public var copyList: String
     /// One folder for each line.
     public var sharedFolders: String
-    public var setupCommand: String
+    /// A new text is a command that the owner did not approve yet: the tick
+    /// goes away, and comes back only for the text that the host has approved.
+    public var setupCommand: String {
+        didSet {
+            guard setupCommand != oldValue else { return }
+            approveSetup = savedApproved && trimmedSetupCommand == saved.setupCommand
+        }
+    }
+    /// The tick "Run this command by itself in new workspaces" (CONTRACTS-2.md
+    /// section 12, item 22). True: the owner approves the setup command of
+    /// this form.
+    public var approveSetup: Bool
     /// One folder name for each line.
     public var rebuildable: String
     public var branchPrefix: String
@@ -33,6 +44,8 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// `settings` out of its command when the form still says the same, so
     /// that a new name alone never writes `pitwall.json`.
     public let saved: PWProjectSettings
+    /// True when the host has approved `saved.setupCommand` already.
+    private let savedApproved: Bool
 
     /// The form of a project as the host sent it. A list becomes its lines.
     /// `saved` is `project.settings`.
@@ -47,6 +60,12 @@ public struct ProjectSettingsForm: Equatable, Sendable {
         rebuildable = project.settings.rebuildable.joined(separator: "\n")
         branchPrefix = project.branchPrefix
         saved = project.settings
+        savedApproved = project.setupApproved
+        approveSetup = project.setupApproved
+    }
+
+    private var trimmedSetupCommand: String {
+        setupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     public enum Problem: Error, Equatable, Sendable {
@@ -88,7 +107,11 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// The base branch must not be empty and must hold no space and no
     /// control character. The setup command is trimmed. `settings` is set in
     /// the command (`hasSettings`) only when the five settings of the form
-    /// differ from `saved`.
+    /// differ from `saved`, or when an approval is asked. An approval is
+    /// asked (`approveSetup` of the command) when the tick is set for a
+    /// setup command that is not empty and that the host has not approved
+    /// yet: the host takes the approved text from the settings of the same
+    /// request.
     public func update() -> Result<PWUpdateProject, Problem> {
         guard isValidName(name) else { return .failure(.name) }
         guard !baseBranch.isEmpty, !baseBranch.contains(" "), !Self.holdsControl(baseBranch) else {
@@ -115,13 +138,15 @@ public struct ProjectSettingsForm: Equatable, Sendable {
         command.organizationID = organizationID
         command.branchPrefix = branchPrefix
 
-        let trimmedSetup = setupCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedSetup = trimmedSetupCommand
+        let alreadyApproved = savedApproved && trimmedSetup == saved.setupCommand
+        let asksApproval = approveSetup && !trimmedSetup.isEmpty && !alreadyApproved
         let settingsChanged = baseBranch != saved.baseBranch
             || copyLines != saved.copyList
             || sharedLines != saved.sharedFolders
             || trimmedSetup != saved.setupCommand
             || rebuildLines != saved.rebuildable
-        if settingsChanged {
+        if settingsChanged || asksApproval {
             var settings = PWProjectSettings()
             settings.baseBranch = baseBranch
             settings.copyList = copyLines
@@ -129,6 +154,7 @@ public struct ProjectSettingsForm: Equatable, Sendable {
             settings.setupCommand = trimmedSetup
             settings.rebuildable = rebuildLines
             command.settings = settings
+            command.approveSetup = asksApproval
         }
         return .success(command)
     }
@@ -190,6 +216,7 @@ public enum ProjectSettingsID {
     public static let copyList = "project.copyList"
     public static let sharedFolders = "project.sharedFolders"
     public static let setupCommand = "project.setupCommand"
+    public static let approveSetup = "project.approveSetup"
     public static let rebuildable = "project.rebuildable"
     public static let branchPrefix = "project.branchPrefix"
     public static let problem = "project.problem"
@@ -202,6 +229,12 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
     public static let size = NSSize(width: 560, height: 620)
 
     public var form: ProjectSettingsForm {
+        didSet { render() }
+    }
+
+    /// Why the host refused the last save. `nil`: no error. It shows in the
+    /// place of the problem while the form itself has none.
+    public var hostError: String? {
         didSet { render() }
     }
 
@@ -223,6 +256,7 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
     private let sharedFoldersView: NSTextView
     private let setupCommandLabel: NSTextField
     private let setupCommandField: NSTextField
+    private let approveSetupButton: NSButton
     private let rebuildableLabel: NSTextField
     private let rebuildableView: NSTextView
 
@@ -260,6 +294,7 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
         sharedFoldersView = Self.makeTextView(id: ProjectSettingsID.sharedFolders)
         setupCommandLabel = Self.makeLabel("Setup command", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
         setupCommandField = Self.makeField(id: ProjectSettingsID.setupCommand)
+        approveSetupButton = NSButton(checkboxWithTitle: "", target: nil, action: nil)
         rebuildableLabel = Self.makeLabel("Folders that can be built again", size: Theme.Metric.headerMetaSize, color: Theme.Color.soft)
         rebuildableView = Self.makeTextView(id: ProjectSettingsID.rebuildable)
 
@@ -292,6 +327,14 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
             organizationButton.lastItem?.representedObject = organization.organizationID
         }
 
+        approveSetupButton.identifier = NSUserInterfaceItemIdentifier(ProjectSettingsID.approveSetup)
+        approveSetupButton.appearance = NSAppearance(named: .darkAqua)
+        approveSetupButton.attributedTitle = NSAttributedString(
+            string: "Run this command by itself in new workspaces",
+            attributes: [.font: Theme.Font.ui(Theme.Metric.headerMetaSize), .foregroundColor: Theme.Color.soft])
+        approveSetupButton.target = self
+        approveSetupButton.action = #selector(approveSetupChanged(_:))
+
         copyListView.delegate = self
         sharedFoldersView.delegate = self
         rebuildableView.delegate = self
@@ -313,6 +356,7 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
         addSubview(sharedFoldersView)
         addSubview(setupCommandLabel)
         addSubview(setupCommandField)
+        addSubview(approveSetupButton)
         addSubview(rebuildableLabel)
         addSubview(rebuildableView)
         addSubview(nameLabel)
@@ -347,28 +391,41 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
         isRendering = true
         defer { isRendering = false }
 
+        // A control that says the same already is left alone: a new value
+        // would move the cursor of the owner to the end of his text.
         sourceField.stringValue = sourceText
-        baseBranchField.stringValue = form.baseBranch
-        copyListView.string = form.copyList
-        sharedFoldersView.string = form.sharedFolders
-        setupCommandField.stringValue = form.setupCommand
-        rebuildableView.string = form.rebuildable
+        Self.put(form.baseBranch, into: baseBranchField)
+        Self.put(form.copyList, into: copyListView)
+        Self.put(form.sharedFolders, into: sharedFoldersView)
+        Self.put(form.setupCommand, into: setupCommandField)
+        Self.put(form.rebuildable, into: rebuildableView)
+        // The tick is for a command that exists.
+        approveSetupButton.isHidden = form.setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        approveSetupButton.state = form.approveSetup ? .on : .off
 
-        nameField.stringValue = form.name
+        Self.put(form.name, into: nameField)
         if let index = organizations.firstIndex(where: { $0.organizationID == form.organizationID }) {
             organizationButton.selectItem(at: index)
         }
-        branchPrefixField.stringValue = form.branchPrefix
+        Self.put(form.branchPrefix, into: branchPrefixField)
 
         switch form.update() {
         case .success:
-            problemField.stringValue = ""
+            problemField.stringValue = hostError ?? ""
             saveButton.isEnabled = true
         case .failure(let problem):
             problemField.stringValue = Self.problemText(problem)
             saveButton.isEnabled = false
         }
         needsLayout = true
+    }
+
+    private static func put(_ text: String, into field: NSTextField) {
+        if field.stringValue != text { field.stringValue = text }
+    }
+
+    private static func put(_ text: String, into view: NSTextView) {
+        if view.string != text { view.string = text }
     }
 
     private static func problemText(_ problem: ProjectSettingsForm.Problem) -> String {
@@ -416,8 +473,23 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
         onAction?(.change(next))
     }
 
+    @objc private func approveSetupChanged(_ sender: NSButton) {
+        guard !isRendering else { return }
+        var next = form
+        next.approveSetup = sender.state == .on
+        // The sheet never changes its own form: the tick shows the form
+        // until the owner of the sheet gives the new one.
+        sender.state = form.approveSetup ? .on : .off
+        onAction?(.change(next))
+    }
+
     @objc private func savePressed() {
         guard !isRendering else { return }
+        // A field that the owner still types in ends its edit first, so its
+        // text is in the form that is saved.
+        if let editor = window?.firstResponder as? NSTextView, editor.isFieldEditor, editor.isDescendant(of: self) {
+            window?.makeFirstResponder(nil)
+        }
         if case .success(let command) = form.update() {
             onAction?(.save(command))
         }
@@ -460,18 +532,22 @@ public final class ProjectSettingsSheet: NSView, NSTextViewDelegate {
         stack(copyListLabel, copyListView, controlHeight: 48, at: left, width: width, y: &y)
         stack(sharedFoldersLabel, sharedFoldersView, controlHeight: 34, at: left, width: width, y: &y)
         stack(setupCommandLabel, setupCommandField, controlHeight: 20, at: left, width: width, y: &y)
+        if !approveSetupButton.isHidden {
+            approveSetupButton.frame = NSRect(x: left, y: y - 1, width: width, height: 18)
+            y += 18 + 6
+        }
         stack(rebuildableLabel, rebuildableView, controlHeight: 34, at: left, width: width, y: &y)
-        y += 8
+        y += 6
 
         hostHeading.frame = NSRect(x: left, y: y, width: width, height: 15)
         y += 15 + 6
         stack(nameLabel, nameField, controlHeight: 20, at: left, width: width, y: &y)
         stack(organizationLabel, organizationButton, controlHeight: 22, at: left, width: width, y: &y)
         stack(branchPrefixLabel, branchPrefixField, controlHeight: 20, at: left, width: width, y: &y)
-        y += 8
+        y += 6
 
         problemField.frame = NSRect(x: left, y: y, width: width, height: 15)
-        y += 15 + 10
+        y += 15 + 6
 
         let buttonWidth: CGFloat = 80
         let buttonHeight: CGFloat = 22
