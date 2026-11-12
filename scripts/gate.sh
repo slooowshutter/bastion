@@ -88,7 +88,7 @@ if [ "$only" != "--swift" ]; then
     step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
-    step "cargo test"   bash -c 'cd engine && cargo test --workspace -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
+    step "cargo test"   bash -c 'cd engine && cargo test --workspace --no-fail-fast -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
     # The conformance cases again, against the real binary on its local socket
     # (card E11). The cases of the WebSocket need a tailnet: test I2.
     # macOS scans a new program before its first run (XProtect); with builds
