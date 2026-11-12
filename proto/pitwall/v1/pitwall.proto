@@ -235,6 +235,8 @@ message HostSnapshot {
   repeated Workspace workspaces = 5;
   // Part 3.
   repeated Chat chats = 6;
+  // Part 6.
+  repeated WorkspacePorts ports = 7;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -252,6 +254,8 @@ message HostEvent {
     Removed workspace_removed = 10;
     Chat chat_upserted = 11;
     Removed chat_removed = 12;
+    // Part 6: sent when the list of a workspace changed.
+    WorkspacePorts workspace_ports = 13;
   }
 }
 
@@ -344,6 +348,20 @@ message Command {
     // Part 3, third version of CONTRACTS-3.md (sections 15 and 16).
     UploadAttachment upload_attachment = 32;
     HubCall hub_call = 33;
+    // Part 6 (CONTRACTS-6.md).
+    ListFiles list_files = 34;
+    ReadFile read_file = 35;
+    WriteFile write_file = 36;
+    DiffWorkspace diff_workspace = 37;
+    DiffFile diff_file = 38;
+    CreatePullRequest create_pull_request = 39;
+    PreviewArchive preview_archive = 40;
+    ArchiveWorkspace archive_workspace = 41;
+    RestoreWorkspace restore_workspace = 42;
+    DeleteWorkspace delete_workspace = 43;
+    UsageQuery usage_query = 44;
+    LimitHistory limit_history = 45;
+    PushBranch push_branch = 46;
   }
 }
 
@@ -383,6 +401,16 @@ message CommandResult {
     UploadStatus upload = 17;
     // For hub_call.
     HubReply hub_reply = 18;
+    // Part 6.
+    FileList files = 19;
+    // For read_file and write_file.
+    FileContent file = 20;
+    WorkspaceDiff diff = 21;
+    FileDiff file_diff = 22;
+    PullRequest pull_request = 23;
+    ArchivePreview archive_preview = 24;
+    UsageReport usage_report = 25;
+    LimitSamples limit_samples = 26;
   }
 }
 
@@ -487,6 +515,9 @@ message Organization {
   // The accounts of each agent, in the order in which they are used.
   repeated AgentAccount accounts = 6;
   uint64 created_ms = 7;
+  // Part 6: "automatic" (the default, also when empty) or "manual": the
+  // change of account of a chat at a limit (CONTRACTS-6.md 9.2).
+  string account_change = 8;
 }
 
 // One login of one agent, for example the second Claude account. Part 2
@@ -727,6 +758,9 @@ enum WorkspaceStep {
   WORKSPACE_STEP_CONTEXT = 5;
   WORKSPACE_STEP_PORTS = 6;
   WORKSPACE_STEP_SETUP = 7;
+  // Part 6: the step of ARCHIVING and RESTORING (CONTRACTS-6.md 7.1).
+  WORKSPACE_STEP_ARCHIVE = 8;
+  WORKSPACE_STEP_RESTORE = 9;
 }
 
 message Workspace {
@@ -750,6 +784,8 @@ message Workspace {
   // The terminal "Setup". Empty when the project has no setup command.
   string setup_terminal_id = 10;
   uint64 created_ms = 11;
+  // Part 6: when the workspace was archived. 0: it is not.
+  uint64 archived_ms = 12;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -764,6 +800,9 @@ message CreateWorkspace {
     uint32 pull_request = 3;
     // The branch of another workspace of the same project.
     string workspace_id = 4;
+    // Part 6: the worktree is on this branch itself, with no new branch
+    // (the move off Conductor, CONTRACTS-6.md section 13).
+    string existing_branch = 5;
   }
 }
 
@@ -799,6 +838,12 @@ message GitState {
   string fetch_error = 5;
   // The project has no origin: nothing is ever fetched.
   bool no_origin = 6;
+  // Part 6: the newest pull request of the branch. Unset: none.
+  PullRequest pull_request = 7;
+  // Why the last ask for the pull requests failed. Empty when it worked.
+  string pr_error = 8;
+  // Commits of the branch that `origin/<branch>` does not have.
+  uint32 unpushed = 9;
 }
 
 // The next `git_event` has `seq + 1`.
@@ -854,6 +899,8 @@ message Chat {
   uint64 active_ms = 13;
   // Accepted prompts that wait in the queue.
   uint32 queued = 14;
+  // Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
+  uint64 resets_at_ms = 15;
 }
 
 // The place of a record in the journal of its chat.
@@ -1168,6 +1215,8 @@ message TurnCompleted {
   string error_message = 3;
   optional uint64 duration_ms = 4;
   optional uint32 num_turns = 5;
+  // Part 6: the turn ended at a usage limit of the account (CONTRACTS-6.md 9.2).
+  bool limit = 6;
 }
 
 message SessionExited {
@@ -1182,6 +1231,8 @@ enum CheckpointKind {
   CHECKPOINT_KIND_BEFORE_PROMPT = 1;
   CHECKPOINT_KIND_TURN_END = 2;
   CHECKPOINT_KIND_BEFORE_RESTORE = 3;
+  // Part 6: the last state of a workspace before its archive.
+  CHECKPOINT_KIND_BEFORE_ARCHIVE = 4;
 }
 
 message CheckpointEvent {
@@ -1257,6 +1308,9 @@ message UpdateChat {
   optional string title = 2;
   optional string model = 3;
   optional string effort = 4;
+  // Part 6: the name of another account of the organization for the agent
+  // of the chat, or "a" (CONTRACTS-6.md 9.1).
+  optional string account = 5;
 }
 
 message SendPrompt {
@@ -1332,4 +1386,356 @@ message RestoreCheckpoint {
   uint32 n = 2;
   // The chat that gets the line "restored". Empty: none.
   string chat_id = 3;
+}
+
+// ====================================================================== part 6
+// Review and the move off Conductor. CONTRACTS-6.md.
+
+message ListFiles {
+  string workspace_id = 1;
+  // The last path of the page before. Empty: from the first.
+  string after = 2;
+}
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_FILE = 1;
+  FILE_KIND_LINK = 2;
+  FILE_KIND_SUBMODULE = 3;
+}
+
+enum FileGitState {
+  FILE_GIT_STATE_UNSPECIFIED = 0;
+  FILE_GIT_STATE_CLEAN = 1;
+  FILE_GIT_STATE_MODIFIED = 2;
+  FILE_GIT_STATE_ADDED = 3;
+  FILE_GIT_STATE_DELETED = 4;
+  FILE_GIT_STATE_RENAMED = 5;
+  FILE_GIT_STATE_UNTRACKED = 6;
+  FILE_GIT_STATE_CONFLICT = 7;
+  // A root that git ignores: `.context/`, a shared folder, a file of the copy list.
+  FILE_GIT_STATE_IGNORED = 8;
+}
+
+message FileEntry {
+  // Relative to the folder of the workspace, with "/" between parts.
+  string path = 1;
+  FileKind kind = 2;
+  FileGitState git = 3;
+  uint64 bytes = 4;
+}
+
+message FileList {
+  repeated FileEntry entries = 1;
+  bool more = 2;
+  // A project of kind FOLDER, or the roots, with more than FILE_LIST_MAX files.
+  bool cut = 3;
+  // Paths that are not UTF-8: not listed.
+  uint32 skipped_names = 4;
+}
+
+message ReadFile {
+  string workspace_id = 1;
+  string path = 2;
+  uint64 offset = 3;
+  // At most FILE_READ_MAX_BYTES count.
+  uint32 max_bytes = 4;
+}
+
+message FileContent {
+  string path = 1;
+  // The SHA-256 of the whole file, 64 hex characters. Empty above FILE_READ_MAX_BYTES.
+  string revision = 2;
+  // The size of the whole file.
+  uint64 bytes = 3;
+  uint64 offset = 4;
+  bytes data = 5;
+  bool binary = 6;
+  uint32 mode = 7;
+  // The whole file is valid UTF-8. Set only with `revision`.
+  bool text = 9;
+  // For write_file: false when the file had another revision than
+  // `base_revision`. Nothing was written; `revision` is the one now.
+  bool written = 8;
+}
+
+message WriteFile {
+  string workspace_id = 1;
+  string path = 2;
+  // The revision that the owner read. Empty with `create`.
+  string base_revision = 3;
+  bytes data = 4;
+  bool create = 5;
+}
+
+message DiffWorkspace {
+  string workspace_id = 1;
+}
+
+enum DiffStatus {
+  DIFF_STATUS_UNSPECIFIED = 0;
+  DIFF_STATUS_ADDED = 1;
+  DIFF_STATUS_MODIFIED = 2;
+  DIFF_STATUS_DELETED = 3;
+  DIFF_STATUS_RENAMED = 4;
+  DIFF_STATUS_TYPE_CHANGED = 5;
+}
+
+message DiffEntry {
+  string path = 1;
+  // Set for a rename.
+  string old_path = 2;
+  DiffStatus status = 3;
+  // Lines. Not set for a binary file.
+  optional uint32 added = 4;
+  optional uint32 removed = 5;
+  bool binary = 6;
+}
+
+message WorkspaceDiff {
+  // For example "origin/main".
+  string base = 1;
+  // A commit ID.
+  string merge_base = 2;
+  repeated DiffEntry files = 3;
+  uint64 added = 4;
+  uint64 removed = 5;
+  // Untracked files above CHECKPOINT_FILE_MAX_BYTES: not in the diff.
+  repeated SkippedFile skipped = 6;
+  bool cut = 7;
+}
+
+message DiffFile {
+  string workspace_id = 1;
+  string path = 2;
+  // For a rename: the old path, as `diff_workspace` gave it.
+  string old_path = 3;
+}
+
+message FileDiff {
+  string path = 1;
+  // A unified diff, as git prints it.
+  string text = 2;
+  bool cut = 3;
+}
+
+message PushBranch {
+  string workspace_id = 1;
+  // With lease only, after the owner confirmed it (CONTRACTS-6.md 5.2).
+  bool force = 2;
+}
+
+message CreatePullRequest {
+  string workspace_id = 1;
+  string title = 2;
+  string body = 3;
+  bool draft = 4;
+}
+
+enum PullRequestState {
+  PULL_REQUEST_STATE_UNSPECIFIED = 0;
+  PULL_REQUEST_STATE_OPEN = 1;
+  PULL_REQUEST_STATE_DRAFT = 2;
+  PULL_REQUEST_STATE_MERGED = 3;
+  PULL_REQUEST_STATE_CLOSED = 4;
+}
+
+enum CheckState {
+  CHECK_STATE_UNSPECIFIED = 0;
+  CHECK_STATE_PENDING = 1;
+  CHECK_STATE_PASSED = 2;
+  CHECK_STATE_FAILED = 3;
+  CHECK_STATE_SKIPPED = 4;
+  CHECK_STATE_CANCELLED = 5;
+}
+
+message Check {
+  string name = 1;
+  CheckState state = 2;
+  string url = 3;
+}
+
+message PullRequest {
+  // For create_pull_request: the branch had this one already. Nothing was made.
+  bool existed = 8;
+  uint32 number = 1;
+  string url = 2;
+  PullRequestState state = 3;
+  repeated Check checks = 4;
+  uint32 checks_passed = 5;
+  uint32 checks_failed = 6;
+  uint32 checks_pending = 7;
+}
+
+message PreviewArchive {
+  string workspace_id = 1;
+}
+
+enum LostWhy {
+  LOST_WHY_UNSPECIFIED = 0;
+  // Not in git and above CHECKPOINT_FILE_MAX_BYTES.
+  LOST_WHY_TOO_LARGE = 1;
+  // Ignored by git, and not in a folder that a build makes again.
+  LOST_WHY_IGNORED = 2;
+  // A file of the copy list whose bytes are not those of the master.
+  LOST_WHY_CHANGED_COPY = 3;
+  // A folder that is a git repository of its own.
+  LOST_WHY_NESTED_REPO = 4;
+}
+
+message LostFile {
+  // "…" for the entry that counts the rest.
+  string path = 1;
+  uint64 bytes = 2;
+  LostWhy why = 3;
+  // For the entry "…": how many files it stands for.
+  uint32 count = 4;
+}
+
+message ArchivePreview {
+  repeated LostFile lost = 1;
+  // Chats with a turn that runs.
+  repeated string running_chats = 2;
+  // Terminals that are alive.
+  repeated string live_terminals = 3;
+}
+
+enum LostChoice {
+  LOST_CHOICE_UNSPECIFIED = 0;
+  LOST_CHOICE_MOVE_TO_SHARED = 1;
+  LOST_CHOICE_KEEP = 2;
+  LOST_CHOICE_DELETE = 3;
+}
+
+message ArchiveChoice {
+  string path = 1;
+  LostChoice choice = 2;
+}
+
+message ArchiveWorkspace {
+  string workspace_id = 1;
+  // One for each path of `lost` of the preview.
+  repeated ArchiveChoice choices = 2;
+}
+
+message RestoreWorkspace {
+  string workspace_id = 1;
+}
+
+message DeleteWorkspace {
+  string workspace_id = 1;
+  // The name of the workspace, typed by the owner.
+  string name = 2;
+}
+
+enum UsageKey {
+  USAGE_KEY_UNSPECIFIED = 0;
+  USAGE_KEY_DAY = 1;
+  USAGE_KEY_HOUR = 2;
+  USAGE_KEY_WEEKDAY = 3;
+  USAGE_KEY_AGENT = 4;
+  USAGE_KEY_ACCOUNT = 5;
+  USAGE_KEY_MODEL = 6;
+  USAGE_KEY_ORGANIZATION = 7;
+  USAGE_KEY_WORKSPACE = 8;
+  USAGE_KEY_TOOL = 9;
+  USAGE_KEY_DAY_HOUR = 10;
+  USAGE_KEY_CHAT = 11;
+  USAGE_KEY_TURN = 12;
+  USAGE_KEY_SOURCE = 13;
+}
+
+message UsageFilter {
+  UsageKey key = 1;
+  repeated string values = 2;
+}
+
+message UsageQuery {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  repeated UsageKey group_by = 3;
+  repeated UsageFilter filter = 4;
+  // The time zone of the client, for days and hours.
+  int32 utc_offset_minutes = 5;
+}
+
+message UsageSum {
+  uint64 value = 1;
+  // How many rows had a value. 0: not reported.
+  uint64 reported = 2;
+}
+
+message UsageRow {
+  // One value for each key of `group_by`, in its order.
+  repeated string keys = 1;
+  uint64 turns = 2;
+  UsageSum input_new = 3;
+  UsageSum cache_read = 4;
+  UsageSum cache_write = 5;
+  UsageSum output = 6;
+  UsageSum reasoning = 7;
+  double cost_reported_usd = 8;
+  uint64 duration_ms = 9;
+  // For a row of tools.
+  uint64 calls = 10;
+  uint64 failures = 11;
+  uint64 output_bytes = 12;
+  // Turns that overlapped a turn of another chat on the same account.
+  uint64 shared_turns = 13;
+  // For a row of one turn (TURN in group_by): its end, its chat and turn.
+  uint64 ts_ms = 14;
+  string chat_id = 15;
+  string turn_id = 16;
+}
+
+message UsageReport {
+  repeated UsageRow rows = 1;
+  // More rows than USAGE_ROWS_MAX.
+  bool cut = 2;
+}
+
+message LimitHistory {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  // Empty: every account.
+  string account = 3;
+  // Above 0: only the newest sample of each window in each bucket.
+  uint64 bucket_ms = 4;
+}
+
+message LimitSample {
+  uint64 ts_ms = 1;
+  string account = 2;
+  string agent = 3;
+  string window = 4;
+  optional double used_percent = 5;
+  // 0: not known.
+  uint64 resets_at_ms = 6;
+  string status = 7;
+  string source = 8;
+  string trigger = 9;
+  // session, weekly_all, weekly_<x>, or the native name (CONTRACTS-6.md 10.2).
+  string standard_window = 10;
+  // The chat and turn whose start or end asked for the sample. Empty: none.
+  string chat_id = 11;
+  string turn_id = 12;
+}
+
+message LimitSamples {
+  repeated LimitSample samples = 1;
+  bool cut = 2;
+}
+
+// The ports that listen in the process trees of a workspace, or in its
+// port block (CONTRACTS-6.md 11.1).
+message ListeningPort {
+  uint32 port = 1;
+  string address = 2;
+  uint32 pid = 3;
+  string command = 4;
+}
+
+message WorkspacePorts {
+  string workspace_id = 1;
+  repeated ListeningPort ports = 2;
 }

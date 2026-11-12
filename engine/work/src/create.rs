@@ -37,6 +37,8 @@ fn start_text(start: &Option<pb::create_workspace::Start>) -> String {
         Some(pb::create_workspace::Start::Branch(name)) => format!("branch:{name}"),
         Some(pb::create_workspace::Start::PullRequest(number)) => format!("pr:{number}"),
         Some(pb::create_workspace::Start::WorkspaceId(id)) => format!("ws:{id}"),
+        // Card E49 (CONTRACTS-6.md section 13). `create_workspace` refuses it until then.
+        Some(pb::create_workspace::Start::ExistingBranch(name)) => format!("existing:{name}"),
     }
 }
 
@@ -66,6 +68,13 @@ impl Engine {
                 if other.project_id != project.project_id || other.branch.is_empty() {
                     return Err(EngineError::not_found("no workspace of this project with that ID and a branch"));
                 }
+            }
+            // Card E49 (CONTRACTS-6.md section 13) builds this start.
+            Some(pb::create_workspace::Start::ExistingBranch(_)) => {
+                return Err(EngineError::internal(
+                    "create_workspace",
+                    "the start existing_branch is not built yet (card E49)",
+                ));
             }
             _ => {}
         }

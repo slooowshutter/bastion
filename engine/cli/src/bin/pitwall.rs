@@ -643,6 +643,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 title: None,
                 model: Some(model),
                 effort: None,
+                account: None,
             });
             tool::command(&mut client, body).await?;
         }

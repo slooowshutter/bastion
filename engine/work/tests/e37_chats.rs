@@ -1352,11 +1352,18 @@ async fn lead_a_send_stores_the_windows_of_a_limit_probe() {
         ["Current week (Fable)", "Current week (all models)"],
         "the windows of usage-b.txt: {rows:?}"
     );
-    assert!(probe.iter().all(|row| row.trigger == "turn_start" && row.status == "allowed" && row.resets_at_ms.is_some()));
+    assert!(
+        probe
+            .iter()
+            .all(|row| row.trigger == "turn_start" && row.status == "allowed" && row.resets_at_ms.is_some())
+    );
     assert_eq!(probe[1].used_percent, Some(14.0));
     let probes = std::fs::read_to_string(w.top.join("probes")).unwrap_or_default();
     assert_eq!(probes.lines().count(), 1, "one probe in 30 seconds for an account");
-    assert_eq!(w.stored(|s| s.latest_limits()).iter().filter(|row| row.source == "probe").count(), 2);
+    assert_eq!(
+        w.stored(|s| s.latest_limits()).iter().filter(|row| row.source == "probe").count(),
+        2
+    );
     w.stop().await;
 }
 
@@ -2034,6 +2041,7 @@ fn update(chat_id: &str, title: Option<&str>, model: Option<&str>, effort: Optio
         title: title.map(str::to_string),
         model: model.map(str::to_string),
         effort: effort.map(str::to_string),
+        account: None,
     })
 }
 

@@ -8,8 +8,8 @@
 //! The words of the schema are lower case in a note: an outcome is
 //! `allow_once`, `allow_session`, `deny`, `expired` or `cancelled`; who
 //! answered is `user`, `agent` or `process_end`; a checkpoint kind is
-//! `before_prompt`, `turn_end` or `before_restore`; the level of a notice is
-//! `info`, `warning` or `error`. A block of a prompt is
+//! `before_prompt`, `turn_end`, `before_restore` or `before_archive`; the
+//! level of a notice is `info`, `warning` or `error`. A block of a prompt is
 //! `{"type":"text","text":…}` or
 //! `{"type":"attachment","path":…,"media_type":…}`: a note never holds a
 //! picture.
@@ -152,6 +152,7 @@ pub fn kind_name(kind: pb::CheckpointKind) -> &'static str {
         pb::CheckpointKind::BeforePrompt => "before_prompt",
         pb::CheckpointKind::TurnEnd => "turn_end",
         pb::CheckpointKind::BeforeRestore => "before_restore",
+        pb::CheckpointKind::BeforeArchive => "before_archive",
     }
 }
 
@@ -161,6 +162,7 @@ pub fn kind_of(name: &str) -> pb::CheckpointKind {
         "before_prompt" => pb::CheckpointKind::BeforePrompt,
         "turn_end" => pb::CheckpointKind::TurnEnd,
         "before_restore" => pb::CheckpointKind::BeforeRestore,
+        "before_archive" => pb::CheckpointKind::BeforeArchive,
         _ => pb::CheckpointKind::Unspecified,
     }
 }

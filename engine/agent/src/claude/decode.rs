@@ -570,6 +570,7 @@ impl Decoder {
                     error_message: String::new(),
                     duration_ms: None,
                     num_turns: None,
+                    limit: false,
                 }),
             ));
         }
@@ -1225,6 +1226,8 @@ impl Decoder {
                 error_message: message,
                 duration_ms: get_u64(obj, "duration_ms"),
                 num_turns: get_u64(obj, "num_turns").and_then(|value| u32::try_from(value).ok()),
+                // Card E46 sets it (CONTRACTS-6.md 9.2, `DECODER_VERSION` 3).
+                limit: false,
             }),
         ));
         events.push(make(
