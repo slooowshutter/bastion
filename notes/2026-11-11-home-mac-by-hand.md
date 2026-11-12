@@ -35,6 +35,22 @@ All 27 are in `CONTRACTS-2.md` section 12. These are the ones to look at:
 | 9 | Only a workspace whose creation failed can be removed in part 2. A ready one stays until part 6 has archive and delete | A "remove" for a ready workspace with no changes |
 | 5 | An organization lives on each host with the same ID. "Personal" exists on every host from the start. Nothing removes an organization yet | |
 
+### Decisions of part 3 that you may want another way
+
+Part 3 (the chat screen) has its contract in `CONTRACTS-3.md`. Its 22 decisions are in section 14. These are the ones to look at:
+
+| # | The default that is built | Say so if you want |
+|---|---|---|
+| 6 | A chat process (`claude`) ends when the engine stops. A deploy of the engine while a chat answers fails that turn, and you send the prompt again. Terminals are not touched: the Keeper holds them | Chats that live through an engine restart. It is a design of its own (the Keeper would hold two pipes for each chat) |
+| 5 | A prompt that you send while the agent works waits in a queue and goes to the agent when the turn ends. Nothing is sent into a running turn | "Steer": a message into the running turn. The agent can take one, and no recording shows what it then does |
+| 17 | For a tool question you can allow once or deny. "Allow for this session" is not offered | It needs one recorded run with the real `claude` first (a few cents of usage): the only suggestion that the agent made in the recordings would allow every edit of the session, not that one tool |
+| 16 | An idle chat process is stopped after one hour. A background command of the agent that still runs then ends with it | Never stop a process that has a background task. The engine cannot see such a task yet: no recording holds its frames |
+| 4 | The flag `--replay-user-messages` of ARCHITECTURE.md is not used | Nothing: it would put each picture of a prompt into the journal a second time |
+| 8 | Account `a` is `~/.claude`, account `b` is `~/.claude-b`, by the alias. No setting | Another folder for an account |
+| 12 | "Restore to here" puts the files and the branch back. It does not cut the chat back | The rewind commands of the agents are not tested |
+
+Not built tonight, by the night order: the limit probe (`/usage` on a process of its own), the tool hub, the upload of attachments, and the views of the chat in the app. The engine side of a chat can be tried with the tool: `pitwall chat new`, `chat send`, `chat read`.
+
 Not needed any more: A1, A3, A5, A6, A9, B1, B2, B3 (all true, checked over SSH). A7: FileVault stays off by your decision, so E4 does not apply.
 
 ### Pair the app of the 16 (item 2)
