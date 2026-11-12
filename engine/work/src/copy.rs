@@ -1,12 +1,14 @@
 //! Card E20. The copy list (CONTRACTS-2.md section 6.1, "The copy list").
 //! Only the disk: the caller asked git which paths it tracks.
 
-// The stubs do not use their arguments. Card E20 removes this line.
-#![allow(unused_variables)]
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use pitwall_core::{EngineError, not_built};
+use pitwall_core::EngineError;
+use pitwall_core::limits::{COPY_FILE_MAX_BYTES, COPY_FILES_MAX};
+use pitwall_protocol::pb::ErrorCode;
+use tracing::warn;
 
 /// Folder names that a command can build again (ARCHITECTURE.md 22.6). The
 /// copy list never searches inside them.
@@ -59,7 +61,53 @@ pub struct CopyReport {
 /// else is special. A pattern with no `/` is compared with the file name
 /// alone. A pattern with a `/` is compared with the whole path.
 pub fn matches(pattern: &str, relative_path: &str) -> bool {
-    not_built("E20")
+    let target = if pattern.contains('/') {
+        relative_path
+    } else {
+        relative_path.rsplit('/').next().unwrap_or(relative_path)
+    };
+    let pattern: Vec<char> = pattern.chars().collect();
+    let target: Vec<char> = target.chars().collect();
+    glob(&pattern, &target)
+}
+
+/// `*` and `?` never cross a `/`. The characters are compared as characters.
+fn glob(pattern: &[char], text: &[char]) -> bool {
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while ti < text.len() {
+        if pi < pattern.len() && (pattern[pi] == text[ti] || (pattern[pi] == '?' && text[ti] != '/')) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pattern.len() && pattern[pi] == '*' {
+            star = Some(pi);
+            mark = ti;
+            pi += 1;
+        } else if let Some(star_index) = star {
+            // The star cannot take a `/`.
+            if text[mark] == '/' {
+                return false;
+            }
+            mark += 1;
+            ti = mark;
+            pi = star_index + 1;
+        } else {
+            return false;
+        }
+    }
+    while pi < pattern.len() && pattern[pi] == '*' {
+        pi += 1;
+    }
+    pi == pattern.len()
+}
+
+/// A plain file of the main folder that a pattern picked.
+struct Found {
+    relative: String,
+    source: PathBuf,
+    size: u64,
+    permissions: std::fs::Permissions,
 }
 
 /// Copies every plain file of `main` that matches a pattern to the same
@@ -75,5 +123,213 @@ pub fn matches(pattern: &str, relative_path: &str) -> bool {
 /// nothing is copied. A file that cannot be read or written: `INTERNAL`
 /// with the path and the cause.
 pub fn copy_files(main: &Path, worktree: &Path, options: &CopyOptions) -> Result<CopyReport, EngineError> {
-    not_built("E20")
+    let mut found = Vec::new();
+    collect(main, "", options, &mut found)?;
+
+    let mut report = CopyReport::default();
+    let mut to_copy: Vec<&Found> = Vec::new();
+    for item in &found {
+        if !options.patterns.iter().any(|pattern| matches(pattern, &item.relative)) {
+            continue;
+        }
+        if options.tracked.contains(&item.relative) {
+            continue;
+        }
+        if item.size > COPY_FILE_MAX_BYTES {
+            warn!(path = %item.relative, "copy list: file over the size limit, left out");
+            report.too_big.push(item.relative.clone());
+            continue;
+        }
+        match std::fs::symlink_metadata(worktree.join(&item.relative)) {
+            Ok(metadata) if metadata.file_type().is_file() => {
+                if options.replace {
+                    to_copy.push(item);
+                }
+            }
+            Ok(_) => {
+                warn!(path = %item.relative, "copy list: the worktree holds something that is not a plain file, left alone");
+                report.left_alone.push(item.relative.clone());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                to_copy.push(item);
+            }
+            Err(error) => return Err(EngineError::internal(&item.relative, error)),
+        }
+    }
+
+    if to_copy.len() > COPY_FILES_MAX {
+        return Err(EngineError::new(
+            ErrorCode::LimitExceeded,
+            format!("copy list holds {} files, over the limit of {COPY_FILES_MAX}", to_copy.len()),
+        ));
+    }
+
+    for item in to_copy {
+        copy_one(worktree, item)?;
+        report.copied.push(item.relative.clone());
+    }
+
+    report.copied.sort();
+    report.too_big.sort();
+    report.left_alone.sort();
+    Ok(report)
+}
+
+/// Walks the main folder with `read_dir`, never following a link: a folder
+/// is entered only when it is not `.git`, not in `skip_names` and not a
+/// shared folder. A non-UTF-8 name is left out with no error.
+fn collect(dir: &Path, base: &str, options: &CopyOptions, found: &mut Vec<Found>) -> Result<(), EngineError> {
+    let entries = std::fs::read_dir(dir).map_err(|error| EngineError::internal(display(base), error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| EngineError::internal(display(base), error))?;
+        let Some(name) = utf8_name(&entry.file_name()).map(str::to_string) else {
+            continue;
+        };
+        let relative = if base.is_empty() { name.clone() } else { format!("{base}/{name}") };
+        let file_type = entry.file_type().map_err(|error| EngineError::internal(&relative, error))?;
+        if file_type.is_dir() {
+            if name == ".git"
+                || options.skip_names.iter().any(|skip| skip == &name)
+                || options.shared_folders.iter().any(|shared| shared == &relative)
+            {
+                continue;
+            }
+            collect(&entry.path(), &relative, options, found)?;
+        } else if file_type.is_file() {
+            let metadata = entry.metadata().map_err(|error| EngineError::internal(&relative, error))?;
+            found.push(Found {
+                relative,
+                source: entry.path(),
+                size: metadata.len(),
+                permissions: metadata.permissions(),
+            });
+        }
+        // A link of any kind is neither copied nor followed.
+    }
+    Ok(())
+}
+
+/// Copies one file to a new file beside its target and renames it over the
+/// target, so that the target itself is never opened. The new file goes away
+/// when a step fails.
+fn copy_one(worktree: &Path, item: &Found) -> Result<(), EngineError> {
+    let target = worktree.join(&item.relative);
+    if let Some(parent) = target.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| EngineError::internal(&item.relative, error))?;
+    }
+    let temp = temp_path(&target);
+    let result = (|| -> std::io::Result<()> {
+        std::fs::copy(&item.source, &temp)?;
+        std::fs::set_permissions(&temp, item.permissions.clone())?;
+        std::fs::rename(&temp, &target)?;
+        Ok(())
+    })();
+    if let Err(error) = result {
+        let _ = std::fs::remove_file(&temp);
+        return Err(EngineError::internal(&item.relative, error));
+    }
+    Ok(())
+}
+
+/// A name beside the target that cannot clash: the process and a counter.
+fn temp_path(target: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let name = target.file_name().and_then(|name| name.to_str()).unwrap_or("copy");
+    let temp = format!(".{name}.pitwall-{}-{count}.tmp", std::process::id());
+    match target.parent() {
+        Some(parent) => parent.join(temp),
+        None => PathBuf::from(temp),
+    }
+}
+
+/// A relative path for an error message; the top of the main folder is `.`.
+fn display(base: &str) -> &str {
+    if base.is_empty() { "." } else { base }
+}
+
+/// The name of an entry as text, or `None` when it is not UTF-8. A name that
+/// is not text is left out with no error.
+fn utf8_name(name: &std::ffi::OsStr) -> Option<&str> {
+    name.to_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    fn options(patterns: &[&str]) -> CopyOptions {
+        CopyOptions {
+            patterns: patterns.iter().map(|pattern| pattern.to_string()).collect(),
+            skip_names: REBUILDABLE_DEFAULT.iter().map(|name| name.to_string()).collect(),
+            ..Default::default()
+        }
+    }
+
+    fn two_folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let (main, worktree) = (dir.path().join("main"), dir.path().join("w"));
+        std::fs::create_dir_all(&main).expect("main");
+        std::fs::create_dir_all(&worktree).expect("worktree");
+        (dir, main, worktree)
+    }
+
+    fn write(path: &Path, text: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("folders");
+        }
+        std::fs::write(path, text).expect("write");
+    }
+
+    #[test]
+    fn e20_a_star_at_both_ends_and_in_the_middle() {
+        assert!(matches("*x*", "abcxd"));
+        assert!(matches("*x*", "x"));
+        assert!(!matches("*x*", "abc"));
+        assert!(matches("a/*/c", "a/b/c"));
+        assert!(!matches("a/*/c", "a/b/d/c"));
+        assert!(matches("*.env.*", ".env.local"));
+        assert!(!matches("a/*", "a"));
+    }
+
+    #[test]
+    fn e20_a_folder_of_the_main_folder_that_cannot_be_read_is_internal() {
+        let (_dir, main, worktree) = two_folders();
+        let locked = main.join("locked");
+        write(&locked.join(".env"), "A=1\n");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("mode");
+        let error = copy_files(&main, &worktree, &options(&[".env*"])).expect_err("unreadable");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("restore mode");
+        assert_eq!(error.code, ErrorCode::Internal);
+        assert!(error.message.contains("locked"), "{}", error.message);
+    }
+
+    #[test]
+    fn e20_a_file_name_that_is_not_utf8_is_left_out() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let (_dir, main, worktree) = two_folders();
+        write(&main.join(".env"), "A=1\n");
+        let weird = std::ffi::OsStr::from_bytes(b".env.\xff");
+        assert_eq!(utf8_name(weird), None);
+        // The APFS of this Mac refuses a name that is not UTF-8, so the disk
+        // cannot hold one here. Where it can (Linux), the whole walk leaves
+        // the file out: `collect` skips every name that is not text.
+        if std::fs::write(main.join(weird), "x\n").is_ok() {
+            let report = copy_files(&main, &worktree, &options(&[".env*", "*"])).expect("copy");
+            assert_eq!(report.copied, [".env"]);
+        }
+    }
+
+    #[test]
+    fn e20_a_pattern_that_names_a_folder_copies_nothing() {
+        let (_dir, main, worktree) = two_folders();
+        write(&main.join("config/local.json"), "{}\n");
+        let report = copy_files(&main, &worktree, &options(&["config"])).expect("copy");
+        assert!(report.copied.is_empty());
+        assert!(!worktree.join("config").exists());
+    }
 }
