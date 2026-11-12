@@ -212,6 +212,10 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     state.turn_no = turn_no;
     state.queue = queue;
     state.agent_version = agent_version;
+    // A chat that waited at a limit still waits (CONTRACTS-6.md 9.2).
+    if state.limit_wait().is_some() {
+        state.session = pb::SessionState::LimitWait;
+    }
     Ok(state)
 }
 

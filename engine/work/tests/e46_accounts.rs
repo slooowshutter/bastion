@@ -1,0 +1,1047 @@
+//! Tests of card E46: the account of a chat (CONTRACTS-6.md section 9),
+//! with a real registry, a real store and a fake `claude` that sees
+//! `CLAUDE_CONFIG_DIR`: it keeps a transcript in the config folder of its
+//! account, as Claude does, refuses a `--resume` of a session that this
+//! folder does not hold, and answers a usage limit on the accounts that a
+//! test names. The real `claude` never runs here.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::write;
+use pitwall_agent::{RecordRef, journal};
+use pitwall_core::Paths;
+use pitwall_protocol::ids::new_id;
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_protocol::pb::command::Body;
+use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_protocol::pb::prompt_block::Block;
+use pitwall_protocol::pb::{ErrorCode, SessionState};
+use pitwall_store::{LimitSampleRow, SharedStore, Store, UsageRows};
+use pitwall_term::registry::{Registry, RegistryOptions, Upper};
+use pitwall_work::engine::{Engine, EngineOptions, restart_place};
+use serde_json::{Value, json};
+
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// `resetsAt` of the limit that the fake agent answers, in seconds.
+const RESETS_AT: u64 = 1_900_000_000;
+
+/// The fake agent. `TOP` is the folder of the test. Files there steer it:
+/// `limit-<account>` makes that account answer a usage limit, `work-<account>`
+/// makes it print an item first, `hold` keeps a turn open, `linger` keeps
+/// the process alive after the end of its stdin (until the engine kills it).
+const AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, re, sys, time, uuid
+top = "TOP"
+config = os.environ.get("CLAUDE_CONFIG_DIR")
+account = "a" if config is None else os.path.basename(config).replace(".claude-", "")
+config = config or os.path.join(top, "home", ".claude")
+def emit(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+def log(name, entry):
+    with open(os.path.join(top, name), "a") as out:
+        out.write(json.dumps(entry) + "\n")
+def there(name):
+    return os.path.exists(os.path.join(top, name))
+argv = sys.argv[1:]
+if "-p" in argv:
+    # The limit probe (CONTRACTS-3.md 17.1): no window.
+    sys.stdin.readline()
+    emit({"type": "result", "subtype": "success", "result": ""})
+    sys.exit(0)
+resume = argv[argv.index("--resume") + 1] if "--resume" in argv else ""
+session = resume or str(uuid.uuid4())
+folder = os.path.join(config, "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+transcript = os.path.join(folder, session + ".jsonl")
+found = None
+if resume:
+    if not os.path.isfile(transcript):
+        log("starts.jsonl", {"account": account, "resume": resume, "found": None})
+        sys.stderr.write("No conversation found with session ID: %s\n" % resume)
+        sys.exit(1)
+    with open(transcript) as old:
+        found = [json.loads(line) for line in old.read().splitlines()]
+log("starts.jsonl", {"account": account, "resume": resume, "found": found})
+turns = 0
+for line in sys.stdin:
+    got = json.loads(line)
+    if got.get("type") == "control_request":
+        emit({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"]}})
+    elif got.get("type") == "user":
+        turns += 1
+        texts = [block["text"] for block in got["message"]["content"] if block.get("type") == "text"]
+        entry = {"account": account, "text": texts}
+        log("prompts.jsonl", entry)
+        os.makedirs(os.path.join(folder, session), exist_ok=True)
+        with open(transcript, "a") as out:
+            out.write(json.dumps(entry) + "\n")
+        with open(os.path.join(folder, session, "notes.txt"), "w") as out:
+            out.write("by %s, turn %d" % (account, turns))
+        emit({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "0.0.1", "model": "script"})
+        while there("hold"):
+            time.sleep(0.02)
+        message = "msg_%d_%d" % (os.getpid(), turns)
+        usage = {"script": {"inputTokens": turns, "outputTokens": turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0, "contextWindow": 1000}}
+        def said(text, model="script"):
+            emit({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"id": message + text[:1], "model": model, "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 1, "output_tokens": 1}}})
+        if there("work-" + account):
+            said("half of the work")
+        if there("limit-" + account):
+            emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": RESETS_AT, "rateLimitType": "five_hour"}})
+            said("Claude usage limit reached.", "<synthetic>")
+            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|RESETS_AT", "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
+        else:
+            said("done on " + account)
+            emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
+while there("linger"):
+    time.sleep(0.02)
+"#;
+
+struct World {
+    _dir: tempfile::TempDir,
+    top: PathBuf,
+    store: SharedStore,
+    engine: Engine,
+    registry: Registry,
+}
+
+impl World {
+    async fn new() -> World {
+        let dir = tempfile::Builder::new().prefix("pw-e46-").tempdir_in("/tmp").expect("temp dir");
+        let top = std::fs::canonicalize(dir.path())
+            .expect("resolve")
+            .join(format!("r{}", new_id().replace('-', "")));
+        for folder in ["root/state", "home/Code"] {
+            std::fs::create_dir_all(top.join(folder)).expect("folder");
+        }
+        let store: SharedStore = Arc::new(Mutex::new(
+            Store::open(&Paths::new(top.join("root")).store(), 1_000).expect("store"),
+        ));
+        let claude = top.join("claude");
+        write(&top.join("root/state/settings.json"), &json!({ "claude_path": claude }).to_string());
+        let script = AGENT
+            .replace("TOP", &top.to_string_lossy())
+            .replace("RESETS_AT", &RESETS_AT.to_string());
+        write(&claude, &script);
+        std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let (engine, registry) = World::start(&top, &store).await;
+        World {
+            _dir: dir,
+            top,
+            store,
+            engine,
+            registry,
+        }
+    }
+
+    /// An engine on the root. A second call is a restart.
+    async fn start(top: &Path, store: &SharedStore) -> (Engine, Registry) {
+        let paths = Paths::new(top.join("root"));
+        let home = top.join("home");
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.session.step_wait = Duration::from_millis(300);
+        options.store = Some(store.clone());
+        options.restart_place = Some(restart_place(store.clone(), paths.clone(), home.clone()));
+        let registry = Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(EngineOptions {
+            paths,
+            store: store.clone(),
+            registry: registry.clone(),
+            tools: Ok(common::tools(top, "exit 1")),
+            home,
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        (engine, registry)
+    }
+
+    async fn stop(&self) {
+        self.engine.stop_agents().await;
+        self.registry.shutdown().await;
+    }
+
+    /// The planned stop, and a second engine on the same root and store.
+    async fn restart(&mut self) {
+        self.stop().await;
+        let (engine, registry) = World::start(&self.top, &self.store).await;
+        self.engine = engine;
+        self.registry = registry;
+    }
+
+    async fn run(&self, body: Body) -> Result<Outcome, pb::Error> {
+        let command = pb::Command {
+            command_id: new_id(),
+            body: Some(body),
+        };
+        match self.engine.execute(command, true).await.result.expect("a result") {
+            Outcome::Error(error) => Err(error),
+            outcome => Ok(outcome),
+        }
+    }
+
+    async fn done(&self, body: Body) {
+        let outcome = self.run(body).await;
+        assert!(matches!(outcome, Ok(Outcome::Done(_))), "{outcome:?}");
+    }
+
+    fn stored<T>(&self, call: impl FnOnce(&Store) -> pitwall_store::Result<T>) -> T {
+        call(&self.store.lock().expect("lock")).expect("the store")
+    }
+
+    /// The folder token of a path, as the app finds it.
+    async fn token(&self, path: &Path) -> String {
+        let list = |token: String| Body::ListFolder(pb::ListFolder { folder_token: token });
+        let folder = |outcome| match outcome {
+            Ok(Outcome::Folder(folder)) => folder,
+            other => panic!("not a folder list: {other:?}"),
+        };
+        let mut here: pb::FolderList = folder(self.run(list(String::new())).await);
+        while !here.parent_token.is_empty() {
+            here = folder(self.run(list(here.parent_token.clone())).await);
+        }
+        for part in path.components() {
+            let std::path::Component::Normal(name) = part else { continue };
+            let name = name.to_string_lossy();
+            let entry = here
+                .entries
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("no folder {name}"))
+                .clone();
+            here = folder(self.run(list(entry.folder_token)).await);
+        }
+        here.folder_token
+    }
+
+    /// The one workspace of a new project of kind FOLDER (no git, so a
+    /// turn is fast), in an organization with these accounts of `claude`,
+    /// in this order, and this `account_change`. The second value is the
+    /// folder of the workspace.
+    async fn workspace(&self, accounts: &[&str], account_change: &str) -> (String, PathBuf) {
+        let main = self.top.join("home/Code/plain");
+        write(&main.join("notes.txt"), "plain\n");
+        let open = Body::OpenProject(pb::OpenProject {
+            folder_token: self.token(&main).await,
+            organization_id: String::new(),
+        });
+        let Ok(Outcome::Project(project)) = self.run(open).await else {
+            panic!("open_project");
+        };
+        let mut organization = self.stored(|s| s.first_organization());
+        // An account of another agent is never taken.
+        organization.accounts.push(pb::AgentAccount {
+            account_id: new_id(),
+            agent: "codex".to_string(),
+            name: "x".to_string(),
+        });
+        for name in accounts {
+            organization.accounts.push(pb::AgentAccount {
+                account_id: new_id(),
+                agent: "claude".to_string(),
+                name: name.to_string(),
+            });
+        }
+        organization.account_change = account_change.to_string();
+        let update = Body::UpdateOrganization(pb::UpdateOrganization {
+            organization: Some(organization),
+        });
+        assert!(self.run(update).await.is_ok());
+        let mut workspaces = self.stored(|s| s.workspaces_of(&project.project_id));
+        (workspaces.remove(0).workspace_id, main)
+    }
+
+    async fn chat(&self, workspace_id: &str, account: &str) -> String {
+        let create = Body::CreateChat(pb::CreateChat {
+            workspace_id: workspace_id.to_string(),
+            account: account.to_string(),
+            model: String::new(),
+            effort: String::new(),
+        });
+        match self.run(create).await {
+            Ok(Outcome::Chat(chat)) => chat.chat_id,
+            other => panic!("create_chat: {other:?}"),
+        }
+    }
+
+    /// Sends a prompt of one text.
+    async fn send(&self, chat_id: &str, prompt: &str) {
+        let send = Body::SendPrompt(pb::SendPrompt {
+            chat_id: chat_id.to_string(),
+            prompt_id: new_id(),
+            blocks: vec![pb::PromptBlock {
+                block: Some(Block::Text(prompt.to_string())),
+            }],
+        });
+        assert!(matches!(self.run(send).await, Ok(Outcome::Prompt(_))));
+    }
+
+    /// `update_chat` with an account.
+    async fn account(&self, chat_id: &str, account: &str) -> Result<pb::Chat, pb::Error> {
+        let update = Body::UpdateChat(pb::UpdateChat {
+            chat_id: chat_id.to_string(),
+            account: Some(account.to_string()),
+            ..Default::default()
+        });
+        match self.run(update).await? {
+            Outcome::Chat(chat) => Ok(chat),
+            other => panic!("update_chat: {other:?}"),
+        }
+    }
+
+    async fn retry(&self, chat_id: &str) {
+        self.done(Body::RetryChat(pb::RetryChat {
+            chat_id: chat_id.to_string(),
+        }))
+        .await;
+    }
+
+    async fn stop_chat(&self, chat_id: &str) {
+        self.done(Body::StopChat(pb::StopChat {
+            chat_id: chat_id.to_string(),
+        }))
+        .await;
+    }
+
+    /// The chat as the `host` stream holds it.
+    fn listed(&self, chat_id: &str) -> pb::Chat {
+        let snapshot = self.registry.subscribe_host().snapshot;
+        snapshot
+            .chats
+            .into_iter()
+            .find(|chat| chat.chat_id == chat_id)
+            .expect("the chat is on the host stream")
+    }
+
+    /// Waits until the chat of the `host` stream passes `done`.
+    async fn listed_when(&self, chat_id: &str, what: &str, done: impl Fn(&pb::Chat) -> bool) -> pb::Chat {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let chat = self.listed(chat_id);
+            if done(&chat) {
+                return chat;
+            }
+            assert!(Instant::now() < deadline, "never: {what}. The chat is {chat:?}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The stored events of now, by a subscribe with no position.
+    async fn events(&self, chat_id: &str) -> Vec<pb::AgentEvent> {
+        let mut subscription = self
+            .engine
+            .watch_session(chat_id.to_string(), None, false)
+            .await
+            .expect("subscribe");
+        let mut events = Vec::new();
+        while let Some(event) = subscription.replay.recv().await {
+            events.push(event.expect("a stored event"));
+        }
+        events
+    }
+
+    /// Waits for `count` turns that ended, and returns their `turn_completed`.
+    async fn turns(&self, chat_id: &str, count: usize) -> Vec<pb::TurnCompleted> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let events = self.events(chat_id).await;
+            let completed: Vec<pb::TurnCompleted> = events
+                .iter()
+                .filter_map(|event| match &event.body {
+                    Some(EventBody::TurnCompleted(completed)) => Some(completed.clone()),
+                    _ => None,
+                })
+                .collect();
+            if completed.len() >= count {
+                return completed;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "never {count} turns. Starts: {:?}. Notices: {:?}",
+                self.starts(),
+                notices(&events)
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The notes of the engine in the journal of a chat, oldest first.
+    fn notes(&self, chat_id: &str) -> Vec<Value> {
+        let dir = self.top.join("root/state/chats").join(chat_id);
+        journal::read(&dir, RecordRef { segment: 1, offset: 0 })
+            .expect("the journal")
+            .map(|record| record.expect("a record"))
+            .filter(|record| record.source == pitwall_agent::Source::Engine)
+            .map(|record| serde_json::from_slice(&record.payload).expect("a note"))
+            .collect()
+    }
+
+    /// The notes of one kind.
+    fn notes_of(&self, chat_id: &str, kind: &str) -> Vec<Value> {
+        self.notes(chat_id).into_iter().filter(|note| note["pitwall"] == kind).collect()
+    }
+
+    fn lines(&self, name: &str) -> Vec<Value> {
+        std::fs::read_to_string(self.top.join(name))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON"))
+            .collect()
+    }
+
+    /// How the processes of the agent started: the account, the session of
+    /// `--resume`, and the transcript that it found there.
+    fn starts(&self) -> Vec<Value> {
+        self.lines("starts.jsonl")
+    }
+
+    /// The account of each start of a process, oldest first.
+    fn started_on(&self) -> Vec<String> {
+        self.starts()
+            .iter()
+            .map(|start| start["account"].as_str().expect("an account").to_string())
+            .collect()
+    }
+
+    /// `<account>: <text>` of each prompt that the agent got, oldest first.
+    fn prompts(&self) -> Vec<String> {
+        self.lines("prompts.jsonl")
+            .iter()
+            .map(|prompt| {
+                format!(
+                    "{}: {}",
+                    prompt["account"].as_str().expect("an account"),
+                    prompt["text"][0].as_str().expect("a text")
+                )
+            })
+            .collect()
+    }
+
+    fn flag(&self, name: &str) {
+        write(&self.top.join(name), "");
+    }
+
+    fn unflag(&self, name: &str) {
+        std::fs::remove_file(self.top.join(name)).expect("the flag");
+    }
+
+    /// The config folder of an account.
+    fn config(&self, account: &str) -> PathBuf {
+        match account {
+            "a" => self.top.join("home/.claude"),
+            other => self.top.join(format!("home/.claude-{other}")),
+        }
+    }
+
+    /// The folder of the transcripts of a workspace under an account.
+    fn transcripts(&self, account: &str, folder: &Path) -> PathBuf {
+        let encoded: String = folder
+            .to_string_lossy()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect();
+        self.config(account).join("projects").join(encoded)
+    }
+
+    /// A limit sample of now.
+    fn sample(&self, account: &str, window: &str, percent: Option<f64>, status: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("a clock")
+            .as_millis() as u64;
+        let rows = UsageRows {
+            limits: vec![LimitSampleRow {
+                ts_ms: now,
+                account: account.to_string(),
+                agent: "claude".to_string(),
+                window: window.to_string(),
+                used_percent: percent,
+                resets_at_ms: Some(now + 60_000),
+                status: status.to_string(),
+                source: "probe".to_string(),
+                trigger: "turn_end".to_string(),
+                chat_id: None,
+                turn_id: None,
+            }],
+            ..UsageRows::default()
+        };
+        self.stored(|s| s.insert_usage(&rows));
+    }
+}
+
+fn notices(events: &[pb::AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::Notice(notice)) => Some(notice.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The texts of the prompts that started a turn, in the order of the turns.
+fn delivered(events: &[pb::AgentEvent]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::ItemCompleted(completed)) => completed.item.as_ref(),
+            _ => None,
+        })
+        .filter(|item| item.kind() == pb::ItemKind::UserMessage && !item.synthetic)
+        .map(|item| match item.blocks.first().and_then(|block| block.block.as_ref()) {
+            Some(Block::Text(text)) => text.clone(),
+            other => panic!("not a text: {other:?}"),
+        })
+        .collect()
+}
+
+fn limits(turns: &[pb::TurnCompleted]) -> Vec<bool> {
+    turns.iter().map(|turn| turn.limit).collect()
+}
+
+// ------------------------------------------------------- 9.1: by hand
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_update_chat_takes_an_account_of_the_organization_or_a() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["b", "c"], "").await;
+    let chat = w.chat(&workspace, "b").await;
+    // Another name, and the account of another agent: NOT_FOUND.
+    for unknown in ["z", "x", "", "B"] {
+        let refused = w.account(&chat, unknown).await.expect_err("refused");
+        assert_eq!(refused.code, ErrorCode::NotFound as i32, "{unknown:?}");
+    }
+    let refused = w.account(&new_id(), "b").await.expect_err("no such chat");
+    assert_eq!(refused.code, ErrorCode::NotFound as i32);
+    assert!(w.notes_of(&chat, "account").is_empty(), "a refused change writes nothing");
+    // The alias a, though the organization does not name it, and back.
+    assert_eq!(w.account(&chat, "a").await.expect("a").account, "a");
+    assert_eq!(w.account(&chat, "c").await.expect("c").account, "c");
+    // The same account again changes nothing.
+    assert_eq!(w.account(&chat, "c").await.expect("c").account, "c");
+    let notes = w.notes_of(&chat, "account");
+    assert_eq!(
+        notes,
+        [
+            json!({ "pitwall": "account", "from": "b", "to": "a", "by": "user" }),
+            json!({ "pitwall": "account", "from": "a", "to": "c", "by": "user" }),
+        ]
+    );
+    assert_eq!(notices(&w.events(&chat).await), ["Now on account a", "Now on account c"]);
+    assert_eq!(w.listed(&chat).account, "c");
+    assert_eq!(w.stored(|s| s.chat(&chat)).expect("the row").account, "c");
+    // A chat with no session has no transcript: nothing is copied, and no process started.
+    assert!(!w.config("c").exists());
+    assert!(w.starts().is_empty());
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_change_by_hand_copies_the_transcript_and_resumes_under_the_new_account() {
+    let w = World::new().await;
+    let (workspace, folder) = w.workspace(&["b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.send(&chat, "one").await;
+    w.turns(&chat, 1).await;
+    let session = w.listed(&chat).native_session_id;
+    assert!(!session.is_empty());
+    let (of_a, of_b) = (w.transcripts("a", &folder), w.transcripts("b", &folder));
+    let name = format!("{session}.jsonl");
+    assert!(of_a.join(&name).is_file(), "the agent keeps its transcript under account a");
+    assert!(!of_b.exists());
+
+    // An idle process is stopped now. The change is made at its end.
+    w.account(&chat, "b").await.expect("the change");
+    let listed = w.listed_when(&chat, "on account b", |chat| chat.account == "b").await;
+    assert_eq!(listed.state(), SessionState::Exited);
+    let kinds: Vec<String> = w
+        .notes(&chat)
+        .iter()
+        .map(|note| note["pitwall"].as_str().expect("a kind").to_string())
+        .filter(|kind| ["process", "exit", "account"].contains(&kind.as_str()))
+        .collect();
+    assert_eq!(kinds, ["process", "exit", "account"], "the note comes after the end of the process");
+    assert_eq!(w.notes_of(&chat, "exit")[0]["reason"], "stopped");
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [json!({ "pitwall": "account", "from": "a", "to": "b", "by": "user" })]
+    );
+    // The transcript and the folder of the session are under account b.
+    let read = |path: PathBuf| std::fs::read_to_string(path).expect("read");
+    assert_eq!(read(of_b.join(&name)), read(of_a.join(&name)));
+    assert_eq!(read(of_b.join(&session).join("notes.txt")), "by a, turn 1");
+    assert_eq!(w.started_on(), ["a"], "nothing starts by itself");
+
+    // The next prompt starts a process under account b, with `--resume`.
+    w.send(&chat, "two").await;
+    let turns = w.turns(&chat, 2).await;
+    assert_eq!(turns[1].status(), pb::TurnStatus::Completed);
+    let starts = w.starts();
+    assert_eq!(starts.len(), 2);
+    assert_eq!(starts[1]["account"], "b");
+    assert_eq!(starts[1]["resume"], json!(session));
+    assert_eq!(
+        starts[1]["found"],
+        json!([{ "account": "a", "text": ["one"] }]),
+        "the session of account a"
+    );
+    assert_eq!(w.prompts(), ["a: one", "b: two"]);
+    let processes = w.notes_of(&chat, "process");
+    assert_eq!((&processes[1]["account"], &processes[1]["resume"]), (&json!("b"), &json!(true)));
+    // The usage rows of each turn have the account of that turn.
+    let mut usage: Vec<String> = w.stored(|s| s.usage_turns_of(&chat)).into_iter().map(|row| row.account).collect();
+    usage.sort();
+    assert_eq!(usage, ["a", "b"]);
+
+    // Back to a, a turn, and to b again: the older copy under b would miss
+    // the turns since. It is replaced, always.
+    w.stop_chat(&chat).await;
+    assert_eq!(w.account(&chat, "a").await.expect("with no process: at once").account, "a");
+    w.send(&chat, "three").await;
+    w.turns(&chat, 3).await;
+    w.stop_chat(&chat).await;
+    std::fs::write(of_b.join(&session).join("stale.txt"), "of the older copy").expect("write");
+    assert_eq!(w.account(&chat, "b").await.expect("at once").account, "b");
+    assert!(!of_b.join(&session).join("stale.txt").exists());
+    assert_eq!(read(of_b.join(&session).join("notes.txt")), "by a, turn 1");
+    w.send(&chat, "four").await;
+    w.turns(&chat, 4).await;
+    let starts = w.starts();
+    assert_eq!(w.started_on(), ["a", "b", "a", "b"]);
+    assert_eq!(
+        starts[3]["found"],
+        json!([
+            { "account": "a", "text": ["one"] },
+            { "account": "b", "text": ["two"] },
+            { "account": "a", "text": ["three"] },
+        ])
+    );
+    assert_eq!(
+        notices(&w.events(&chat).await),
+        ["Now on account b", "Now on account a", "Now on account b"],
+        "no warning"
+    );
+    // No temporary name stays beside the transcripts.
+    let mut names: Vec<String> = std::fs::read_dir(&of_b)
+        .expect("list")
+        .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, [session.clone(), name]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_change_during_a_turn_takes_effect_at_its_end() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("hold");
+    w.send(&chat, "one").await;
+    w.listed_when(&chat, "a turn runs", |chat| chat.state() == SessionState::Running)
+        .await;
+    w.send(&chat, "two").await;
+    let answered = w.account(&chat, "b").await.expect("the change");
+    assert_eq!(answered.account, "a", "the turn that runs stays under its account");
+    assert_eq!(answered.state(), SessionState::Running);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(w.notes_of(&chat, "account").is_empty());
+    assert!(w.notes_of(&chat, "exit").is_empty(), "the process is not stopped in its turn");
+
+    // The turn ends: the process is stopped, the account changes, and the
+    // prompt that waited starts the next process.
+    w.unflag("hold");
+    let turns = w.turns(&chat, 2).await;
+    assert_eq!(limits(&turns), [false, false]);
+    assert_eq!(w.prompts(), ["a: one", "b: two"]);
+    assert_eq!(w.listed(&chat).account, "b");
+    let usage = w.stored(|s| s.usage_turns_of(&chat));
+    let account_of = |turn_id: &str| usage.iter().find(|row| row.turn_id == turn_id).expect("a row").account.clone();
+    let turn_ids: Vec<String> = w
+        .notes_of(&chat, "turn")
+        .iter()
+        .map(|note| note["turn_id"].as_str().expect("an ID").to_string())
+        .collect();
+    assert_eq!((account_of(&turn_ids[0]).as_str(), account_of(&turn_ids[1]).as_str()), ("a", "b"));
+
+    // A change that the owner takes back before the end of the turn is no change.
+    w.flag("hold");
+    w.send(&chat, "three").await;
+    w.listed_when(&chat, "a turn runs", |chat| chat.state() == SessionState::Running)
+        .await;
+    w.account(&chat, "a").await.expect("the change");
+    w.account(&chat, "b").await.expect("back");
+    w.unflag("hold");
+    w.turns(&chat, 3).await;
+    w.send(&chat, "four").await;
+    w.turns(&chat, 4).await;
+    assert_eq!(w.started_on(), ["a", "b"], "the process of account b lives on");
+    assert_eq!(w.notes_of(&chat, "account").len(), 1);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_linked_config_folders_keep_one_transcript() {
+    // As on the 16: `projects` of account b is the owner's link to the one
+    // of account a.
+    let w = World::new().await;
+    let (workspace, folder) = w.workspace(&["b"], "").await;
+    std::fs::create_dir_all(w.config("a").join("projects")).expect("folder");
+    std::fs::create_dir_all(w.config("b")).expect("folder");
+    std::os::unix::fs::symlink(w.config("a").join("projects"), w.config("b").join("projects")).expect("link");
+    let chat = w.chat(&workspace, "a").await;
+    w.send(&chat, "one").await;
+    w.turns(&chat, 1).await;
+    let session = w.listed(&chat).native_session_id;
+    let file = w.transcripts("a", &folder).join(format!("{session}.jsonl"));
+    let inode = |path: &Path| std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(path).expect("the file"));
+    let before = inode(&file);
+
+    w.account(&chat, "b").await.expect("the change");
+    w.listed_when(&chat, "on account b", |chat| chat.account == "b").await;
+    assert_eq!(inode(&file), before, "the one file is not replaced by a copy of itself");
+    assert!(
+        std::fs::symlink_metadata(w.config("b").join("projects"))
+            .expect("the link")
+            .file_type()
+            .is_symlink()
+    );
+    w.send(&chat, "two").await;
+    w.turns(&chat, 2).await;
+    assert_eq!(w.starts()[1]["found"], json!([{ "account": "a", "text": ["one"] }]));
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("read").lines().count(),
+        2,
+        "both accounts write the one file"
+    );
+    assert_eq!(notices(&w.events(&chat).await), ["Now on account b"]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_transcript_that_is_not_there_is_a_warning_in_the_chat() {
+    let w = World::new().await;
+    let (workspace, folder) = w.workspace(&["b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.send(&chat, "one").await;
+    w.turns(&chat, 1).await;
+    w.stop_chat(&chat).await;
+    std::fs::remove_dir_all(w.transcripts("a", &folder)).expect("remove");
+    assert_eq!(w.account(&chat, "b").await.expect("the change").account, "b");
+    let texts = notices(&w.events(&chat).await);
+    assert_eq!(
+        texts,
+        [
+            "Now on account b",
+            "Account a has no transcript of this session. The agent may not find the conversation."
+        ]
+    );
+    let top = w.top.to_string_lossy().into_owned();
+    assert!(texts.iter().all(|text| !text.contains(&top)), "no path of the host");
+    w.stop().await;
+}
+
+// ------------------------------------------------------- 9.2: at a limit
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_at_a_limit_the_chat_goes_on_under_the_next_account_with_the_same_prompt() {
+    let w = World::new().await;
+    let (workspace, folder) = w.workspace(&["a", "b"], "").await;
+    let chat = w.chat(&workspace, "").await;
+    assert_eq!(w.listed(&chat).account, "a");
+    w.flag("limit-a");
+    w.flag("hold");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "a turn runs", |chat| chat.state() == SessionState::Running)
+        .await;
+    // A prompt that waits in the queue goes after the one of the engine.
+    w.send(&chat, "Then the tests").await;
+    w.unflag("hold");
+
+    let turns = w.turns(&chat, 3).await;
+    assert_eq!(limits(&turns), [true, false, false]);
+    assert_eq!(turns[1].status(), pb::TurnStatus::Completed);
+    // The turn made no item of the agent: the same blocks again.
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Fix the login", "b: Then the tests"]);
+    let events = w.events(&chat).await;
+    assert_eq!(delivered(&events), ["Fix the login", "Fix the login", "Then the tests"]);
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" })]
+    );
+    assert!(notices(&events).contains(&"Now on account b".to_string()));
+    assert!(w.notes_of(&chat, "limit_wait").is_empty());
+    // The process of account b took the session of account a.
+    let starts = w.starts();
+    assert_eq!(w.started_on(), ["a", "b"]);
+    assert_eq!(starts[1]["found"], json!([{ "account": "a", "text": ["Fix the login"] }]));
+    assert!(
+        w.transcripts("b", &folder)
+            .join(format!("{}.jsonl", w.listed(&chat).native_session_id))
+            .is_file()
+    );
+    // The prompt of the engine is a prompt of its own: accepted, then delivered.
+    let prompts = w.notes_of(&chat, "prompt");
+    let turn_notes = w.notes_of(&chat, "turn");
+    assert_eq!((prompts.len(), turn_notes.len()), (3, 3));
+    assert_eq!(
+        turn_notes[1]["prompt_id"], prompts[2]["prompt_id"],
+        "made after the two of the owner"
+    );
+    assert_ne!(turn_notes[1]["prompt_id"], turn_notes[0]["prompt_id"]);
+    assert_eq!(turn_notes[2]["prompt_id"], prompts[1]["prompt_id"]);
+    let listed = w
+        .listed_when(&chat, "idle with an empty queue", |chat| {
+            chat.state() == SessionState::Idle && chat.queued == 0
+        })
+        .await;
+    assert_eq!((listed.account.as_str(), listed.resets_at_ms), ("b", 0));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_after_work_of_the_agent_the_next_account_gets_continue() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    w.flag("work-a");
+    w.send(&chat, "Fix the login").await;
+    let turns = w.turns(&chat, 2).await;
+    assert_eq!(limits(&turns), [true, false]);
+    // The work of the turn is in the transcript: the agent must not do it twice.
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Continue."]);
+    assert_eq!(delivered(&w.events(&chat).await), ["Fix the login", "Continue."]);
+    assert_eq!(w.listed(&chat).title, "Fix the login", "the prompt of the engine names no chat");
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_each_account_is_tried_once_around_and_then_the_chat_waits() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["b", "c", "d"], "").await;
+    let chat = w.chat(&workspace, "c").await;
+    for account in ["b", "c", "d"] {
+        w.flag(&format!("limit-{account}"));
+    }
+    w.send(&chat, "Fix the login").await;
+    // c, then d, then from the first: b. Never c again.
+    let listed = w
+        .listed_when(&chat, "the chat waits at the limit", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!(listed.account, "b");
+    assert_eq!(listed.resets_at_ms, RESETS_AT * 1_000, "the reset of the full window of account b");
+    assert_eq!(w.started_on(), ["c", "d", "b"]);
+    assert_eq!(limits(&w.turns(&chat, 3).await), [true, true, true]);
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [
+            json!({ "pitwall": "account", "from": "c", "to": "d", "by": "limit" }),
+            json!({ "pitwall": "account", "from": "d", "to": "b", "by": "limit" }),
+        ]
+    );
+    assert_eq!(
+        w.notes_of(&chat, "limit_wait"),
+        [json!({ "pitwall": "limit_wait", "resets_at_ms": RESETS_AT * 1_000 })]
+    );
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(w.started_on().len(), 3, "nothing starts by itself");
+
+    // A prompt in LIMIT_WAIT is accepted, and waits with the queue.
+    w.send(&chat, "Then the tests").await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let listed = w.listed(&chat);
+    assert_eq!((listed.state(), listed.queued), (SessionState::LimitWait, 1));
+    assert_eq!(w.prompts().len(), 3);
+
+    // `retry_chat` in LIMIT_WAIT starts the turn again, under the account
+    // of now. Its limit is still there: the chat waits again, and no
+    // account is tried a second time.
+    w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 4).await), [true, true, true, true]);
+    w.listed_when(&chat, "it waits again", |chat| {
+        chat.state() == SessionState::LimitWait && chat.queued == 1
+    })
+    .await;
+    assert_eq!(w.notes_of(&chat, "limit_wait").len(), 2);
+    assert_eq!(w.notes_of(&chat, "account").len(), 2);
+
+    // After the reset the owner retries: the same blocks, then the queue.
+    w.unflag("limit-b");
+    w.retry(&chat).await;
+    let turns = w.turns(&chat, 6).await;
+    assert_eq!(limits(&turns), [true, true, true, true, false, false]);
+    assert_eq!(
+        w.prompts(),
+        [
+            "c: Fix the login",
+            "d: Fix the login",
+            "b: Fix the login",
+            "b: Fix the login",
+            "b: Fix the login",
+            "b: Then the tests"
+        ]
+    );
+    let listed = w
+        .listed_when(&chat, "idle", |chat| chat.state() == SessionState::Idle && chat.queued == 0)
+        .await;
+    assert_eq!(listed.resets_at_ms, 0);
+
+    // A turn ended without a limit: the count starts again. The event of
+    // the turn that account c rejected is a fresh sample of a full window,
+    // so c would not qualify: a newer sample of that window (a probe, with
+    // its own name for it) says that it is free again. d is still full.
+    w.unflag("limit-c");
+    w.flag("limit-b");
+    w.sample("c", "Current session", Some(3.0), "ok");
+    w.send(&chat, "More").await;
+    let turns = w.turns(&chat, 8).await;
+    assert_eq!(limits(&turns[6..]), [true, false]);
+    assert_eq!(w.listed(&chat).account, "c");
+    assert_eq!(w.prompts().last().map(String::as_str), Some("c: More"));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_the_samples_choose_among_the_accounts() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["b", "c", "d", "e"], "").await;
+    let chat = w.chat(&workspace, "b").await;
+    w.flag("limit-b");
+    // A fresh sample says that c is full, by its status; d, by its percent.
+    w.sample("c", "Current session", Some(40.0), "limited");
+    w.sample("d", "seven_day", Some(100.0), "allowed");
+    // e has a fresh sample below 100.
+    w.sample("e", "Current session", Some(99.0), "ok");
+    w.send(&chat, "Fix the login").await;
+    let turns = w.turns(&chat, 2).await;
+    assert_eq!(limits(&turns), [true, false]);
+    assert_eq!(w.started_on(), ["b", "e"]);
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [json!({ "pitwall": "account", "from": "b", "to": "e", "by": "limit" })]
+    );
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_with_manual_the_chat_waits_and_the_owner_continues_on_another_account() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "manual").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    w.flag("work-a");
+    w.send(&chat, "Fix the login").await;
+    let listed = w
+        .listed_when(&chat, "the chat waits at the limit", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!((listed.account.as_str(), listed.resets_at_ms), ("a", RESETS_AT * 1_000));
+    assert!(w.notes_of(&chat, "account").is_empty(), "manual: no change by the engine");
+    assert_eq!(w.started_on(), ["a"]);
+    // The stream of the chat says it too.
+    let states: Vec<SessionState> = w
+        .events(&chat)
+        .await
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::SessionState(state)) => Some(state.state()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states.last(), Some(&SessionState::LimitWait));
+
+    // The engine restarts: the chat still waits, with its reset.
+    w.restart().await;
+    let listed = w.listed(&chat);
+    assert_eq!(
+        (listed.state(), listed.account.as_str(), listed.resets_at_ms),
+        (SessionState::LimitWait, "a", RESETS_AT * 1_000)
+    );
+
+    // "Continue on account b": `update_chat` with the account, then `retry_chat`.
+    assert_eq!(w.account(&chat, "b").await.expect("the change").account, "b");
+    assert_eq!(w.listed(&chat).state(), SessionState::LimitWait, "the choice is not the start");
+    w.retry(&chat).await;
+    let turns = w.turns(&chat, 2).await;
+    assert_eq!(limits(&turns), [true, false]);
+    // The agent had worked in the turn: `Continue.`.
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Continue."]);
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [json!({ "pitwall": "account", "from": "a", "to": "b", "by": "user" })]
+    );
+    let listed = w.listed_when(&chat, "idle", |chat| chat.state() == SessionState::Idle).await;
+    assert_eq!((listed.account.as_str(), listed.resets_at_ms), ("b", 0));
+    // A second `retry_chat` starts nothing more.
+    w.retry(&chat).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(w.prompts().len(), 2);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_stop_of_the_owner_ends_the_automatic_change() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    // The process of account a takes its time to end: the owner stops the
+    // chat while the engine waits for that end to start the one of b.
+    w.flag("linger");
+    w.send(&chat, "Fix the login").await;
+    assert_eq!(limits(&w.turns(&chat, 1).await), [true]);
+    w.stop_chat(&chat).await;
+    w.unflag("linger");
+    let listed = w.listed_when(&chat, "on account b", |chat| chat.account == "b").await;
+    assert_eq!(listed.state(), SessionState::Exited);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(w.started_on(), ["a"], "the owner stopped the chat: no process starts");
+    // What the engine would have started waits for `retry_chat`.
+    w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Fix the login"]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_chat_that_waits_still_waits_with_no_process() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    // With b at its limit too there is no next account: the chat waits,
+    // and a stop of the chat keeps it waiting.
+    w.flag("limit-a");
+    w.flag("limit-b");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits at the limit", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    w.stop_chat(&chat).await;
+    let listed = w.listed(&chat);
+    assert_eq!(
+        (listed.state(), listed.account.as_str()),
+        (SessionState::LimitWait, "b"),
+        "with no process the chat still waits"
+    );
+    // `interrupt_chat` with `cancel_queued` in LIMIT_WAIT cancels the queue.
+    w.send(&chat, "Then the tests").await;
+    w.done(Body::InterruptChat(pb::InterruptChat {
+        chat_id: chat.clone(),
+        cancel_queued: true,
+    }))
+    .await;
+    assert_eq!(w.listed(&chat).queued, 0);
+    w.unflag("limit-b");
+    w.retry(&chat).await;
+    let turns = w.turns(&chat, 3).await;
+    assert_eq!(limits(&turns), [true, true, false]);
+    assert_eq!(w.prompts().last().map(String::as_str), Some("b: Fix the login"));
+    w.stop().await;
+}
