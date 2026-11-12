@@ -39,6 +39,10 @@ public enum Limits {
     /// A terminal is at least this big and at most this big, in both directions.
     public static let minTerminalSize = 2
     public static let maxTerminalSize = 1_000
+    /// A reset of a `session:` stream sends the newest turns of the chat, at
+    /// most this many. Older events come with `read_events`
+    /// (`SESSION_REPLAY_TURNS` of CONTRACTS-3.md section 12).
+    public static let sessionReplayTurns = 20
     /// The protocol version of `hello`.
     public static let protocolVersion: UInt32 = 1
     /// The path of the WebSocket on a host.

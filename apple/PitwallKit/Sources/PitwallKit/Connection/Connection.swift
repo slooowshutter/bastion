@@ -54,6 +54,23 @@ public enum ConnectionEvent: Sendable {
     case notice(terminalID: String?, text: String)
 }
 
+/// What a connection tells about the chats that the app watches: the
+/// `session:` streams of CONTRACTS-3.md section 11.2.
+public enum ChatEvent: Sendable {
+    /// The stream of a chat starts, or starts again: for `ChatStore.reset`.
+    /// The events that follow are those after `reset.seq`.
+    case reset(chatID: String, PWSessionReset)
+    /// One event of a chat, for `ChatStore.apply`. A stored event (`seq`
+    /// above 0) comes one time, in order and with no gap. A transient one
+    /// (`seq` 0) comes between them, where the host sent it.
+    case event(chatID: String, PWAgentEvent)
+    /// The host ended the stream of a chat with an error. `NOT_FOUND`: the
+    /// chat does not exist, and it is not watched any more. Any other code:
+    /// the chat stays watched, and its stream is subscribed again at the
+    /// next connection. `message` is for people and logs.
+    case streamFailed(chatID: String, code: PWErrorCode, message: String)
+}
+
 /// The times of a connection. The app uses `standard`. Tests use short ones.
 public struct ConnectionTiming: Sendable {
     public var pingInterval: TimeInterval
@@ -116,6 +133,18 @@ public actor Connection {
         var input = InputQueue()
     }
 
+    /// What the connection knows about one chat that the app watches
+    /// (CONTRACTS-3.md section 11.2).
+    private struct ChatWatch {
+        /// The epoch of the last reset. `nil`: no reset came yet, and the
+        /// app holds nothing.
+        var epoch: UInt32?
+        /// The last stored event that went to the app.
+        var cursor = SeqCursor(seq: 0)
+        /// The handle of this connection. `nil` while the stream has no subscription.
+        var handle: UInt16?
+    }
+
     private struct PendingCommand {
         /// Its place among all commands of this connection object. Commands
         /// that wait are sent again in this order (CONTRACTS.md section 8.1).
@@ -130,13 +159,22 @@ public actor Connection {
     /// Random for each start of the app, for the host log.
     private let sessionID = PitwallID.make()
 
-    /// Everything that happens, in order. One reader. The reader takes the
+    /// Everything that happens, in order, but the events of the chats
+    /// (`chatEvents`). One reader. The reader takes the
     /// bytes of a `terminalOutput` event when it asks for the event after
     /// it. While it does not ask, the connection stops reading its socket at
     /// `Limits.clientOutputHeldBytes` (CONTRACTS.md section 12).
     public nonisolated let events: AsyncStream<ConnectionEvent>
     private let emit: AsyncStream<ConnectionEvent>.Continuation
     private let hold = OutputHold()
+    /// The events of the watched chats, in the order of each stream. One
+    /// reader, beside the one of `events`.
+    // ponytail: this queue has no limit, as the one of `events` has for
+    // terminal output. An event is small and a turn is slow next to a
+    // terminal. If a view that does not read ever holds too much, stop
+    // reading the socket here too.
+    public nonisolated let chatEvents: AsyncStream<ChatEvent>
+    private let emitChat: AsyncStream<ChatEvent>.Continuation
 
     private var state: ConnectionState = .disconnected
     private var runner: Task<Void, Never>?
@@ -157,6 +195,9 @@ public actor Connection {
     private var nextHandle: UInt16 = 1
     private var handles: [UInt16: String] = [:]
     private var watches: [String: Watch] = [:]
+    /// The handles of the `session:` streams, and the watched chats by their ID.
+    private var chatHandles: [UInt16: String] = [:]
+    private var chats: [String: ChatWatch] = [:]
     private var hostHandle: UInt16?
     private var hostSeq: SeqCursor?
     private var commands: [String: PendingCommand] = [:]
@@ -172,6 +213,7 @@ public actor Connection {
         self.timing = timing
         let (queued, emit) = AsyncStream<ConnectionEvent>.makeStream()
         self.emit = emit
+        (chatEvents, emitChat) = AsyncStream<ChatEvent>.makeStream()
         // The reader pulls each event through the taker, so the connection
         // knows what the reader took. The queue itself has no limit: the
         // read loop stops before it grows.
@@ -247,6 +289,23 @@ public actor Connection {
         guard let watch = watches.removeValue(forKey: terminalID) else { return }
         if let handle = watch.handle {
             handles[handle] = nil
+            sendUnsubscribe(handle)
+        }
+    }
+
+    /// Follows the events of a chat, and resumes the stream from the last
+    /// event that the app got after each reconnect. `chatEvents` then gives
+    /// a reset, and the events of the chat.
+    public func watchChat(_ chatID: String) {
+        guard chats[chatID] == nil else { return }
+        chats[chatID] = ChatWatch()
+        if state == .ready { subscribeChat(chatID) }
+    }
+
+    public func unwatchChat(_ chatID: String) {
+        guard let watch = chats.removeValue(forKey: chatID) else { return }
+        if let handle = watch.handle {
+            chatHandles[handle] = nil
             sendUnsubscribe(handle)
         }
     }
@@ -404,6 +463,7 @@ public actor Connection {
         emit.yield(.welcome(welcome))
         subscribeHost()
         for terminalID in watches.keys.sorted() { subscribe(terminalID) }
+        for chatID in chats.keys.sorted() { subscribeChat(chatID) }
         for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
     }
 
@@ -426,6 +486,9 @@ public actor Connection {
             watches[terminalID]?.subscribedAfterFailure = false
         }
         handles.removeAll()
+        // A chat keeps its position: the next subscribe sends it.
+        for chatID in chatHandles.values { chats[chatID]?.handle = nil }
+        chatHandles.removeAll()
         let ended = transport
         transport = nil
         return ended
@@ -530,6 +593,28 @@ public actor Connection {
         if !watch.catchingUp {
             watches[terminalID]?.catchingUp = true
             emit.yield(.terminalCatchingUp(terminalID: terminalID, true))
+        }
+        send(message)
+    }
+
+    /// Subscribes a watched chat on a new handle, with the position of the
+    /// last event that the app got (CONTRACTS-3.md 11.2 rule 1).
+    private func subscribeChat(_ chatID: String) {
+        guard var watch = chats[chatID], let handle = takeHandle() else { return }
+        if let old = watch.handle {
+            // An event that is still on its way on the old handle is dropped.
+            chatHandles[old] = nil
+            sendUnsubscribe(old)
+        }
+        watch.handle = handle
+        chats[chatID] = watch
+        chatHandles[handle] = chatID
+        var message = PWClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.session(chatID).name
+        if let epoch = watch.epoch {
+            message.subscribe.position.epoch = epoch
+            message.subscribe.position.at = watch.cursor.seq
         }
         send(message)
     }
@@ -672,7 +757,14 @@ public actor Connection {
             case .terminal(let terminal)?:
                 guard let terminalID = self.terminal(for: reset.handle) else { return }
                 terminalReset(terminalID, epoch: reset.epoch, terminal)
-            case .git?, .session?, nil:
+            case .session(let session)?:
+                // The host also sends this with no subscribe before, to a
+                // subscriber that was too slow (CONTRACTS-3.md 11.2 rule 6).
+                guard let chatID = chat(for: reset.handle) else { return }
+                chats[chatID]?.epoch = reset.epoch
+                chats[chatID]?.cursor = SeqCursor(seq: session.seq)
+                emitChat.yield(.reset(chatID: chatID, session))
+            case .git?, nil:
                 break
             }
         case .hostEvent(let event):
@@ -688,7 +780,29 @@ public actor Connection {
                 if let handle = hostHandle { sendUnsubscribe(handle) }
                 subscribeHost()
             }
+        case .sessionEvent(let message):
+            // Before the first reset the app holds nothing that an event could change.
+            guard let chatID = chat(for: message.handle), var watch = chats[chatID], watch.epoch != nil else { return }
+            // A transient event has no number: it is passed on where it came.
+            if message.event.seq == 0 {
+                emitChat.yield(.event(chatID: chatID, message.event))
+                return
+            }
+            switch watch.cursor.accept(message.event.seq) {
+            case .applied:
+                chats[chatID] = watch
+                emitChat.yield(.event(chatID: chatID, message.event))
+            case .duplicate, .wrongEpoch:
+                break
+            case .gap:
+                // An event is missing. The host sends it again from the position.
+                subscribeChat(chatID)
+            }
         case .streamError(let error):
+            if let chatID = chat(for: error.handle) {
+                chatStreamError(chatID, error)
+                return
+            }
             guard let terminalID = terminal(for: error.handle) else { return }
             if !error.ended {
                 if error.error.code == .staleEpoch {
@@ -705,15 +819,32 @@ public actor Connection {
         case .goodbye:
             closeTransport()
         // ponytail: the `git:` stream of part 2 has no reader in the app yet
-        // (card A16 wires it). Its events are dropped here. The same for the
-        // `session:` stream of part 3, until its cards of the app.
-        case .welcome, .reject, .gitEvent, .sessionEvent, nil:
+        // (card A16 wires it). Its events are dropped here.
+        case .welcome, .reject, .gitEvent, nil:
             break
         }
     }
 
     private func terminal(for handle: UInt32) -> String? {
         UInt16(exactly: handle).flatMap { handles[$0] }
+    }
+
+    private func chat(for handle: UInt32) -> String? {
+        UInt16(exactly: handle).flatMap { chatHandles[$0] }
+    }
+
+    /// `stream_error` for the stream of a chat. A notice that does not end
+    /// the stream is for input, and a chat has none: it is dropped.
+    private func chatStreamError(_ chatID: String, _ error: PWStreamError) {
+        guard error.ended else { return }
+        if let handle = chats[chatID]?.handle { chatHandles[handle] = nil }
+        chats[chatID]?.handle = nil
+        if error.error.code == .notFound { chats[chatID] = nil }
+        // ponytail: a stream that the host ended with another error (it could
+        // not read the journal) stays behind until the next connection. If
+        // such faults pass by themselves, subscribe again one time, as a
+        // terminal does.
+        emitChat.yield(.streamFailed(chatID: chatID, code: error.error.code, message: error.error.message))
     }
 
     /// The host ended a terminal stream with an error that does not say that

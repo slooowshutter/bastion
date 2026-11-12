@@ -34,19 +34,23 @@ public enum StreamName: Equatable, Hashable, Sendable {
     case host
     /// "term:<terminal_id>"
     case terminal(String)
+    /// "session:<chat_id>" (part 3)
+    case session(String)
 
-    /// Reads a stream name. `nil` for any other text, and for a terminal ID
-    /// that `PitwallID.isValid` refuses.
+    /// Reads a stream name. `nil` for any other text, and for an ID that
+    /// `PitwallID.isValid` refuses.
     public init?(_ name: String) {
         if name == "host" {
             self = .host
             return
         }
-        let prefix = "term:"
-        guard name.hasPrefix(prefix) else { return nil }
-        let id = String(name.dropFirst(prefix.count))
-        guard PitwallID.isValid(id) else { return nil }
-        self = .terminal(id)
+        let parts = name.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, PitwallID.isValid(String(parts[1])) else { return nil }
+        switch parts[0] {
+        case "term": self = .terminal(String(parts[1]))
+        case "session": self = .session(String(parts[1]))
+        default: return nil
+        }
     }
 
     /// The name as `init` reads it.
@@ -54,6 +58,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         switch self {
         case .host: return "host"
         case .terminal(let id): return "term:\(id)"
+        case .session(let id): return "session:\(id)"
         }
     }
 }
