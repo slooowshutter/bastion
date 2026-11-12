@@ -329,6 +329,16 @@ async fn subscribe_to(
             task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
             session: None,
         },
+        StreamName::Session(id) => Subscription {
+            task: tokio::spawn(session_stream(
+                host.registry.clone(),
+                id,
+                handle,
+                subscribe.position,
+                outbox.clone(),
+            )),
+            session: None,
+        },
         StreamName::Terminal(id) => {
             let Some(session) = host.registry.session(&id) else {
                 return send(outbox, refuse(EngineError::not_found(format!("no terminal {id}")))).await;
@@ -461,6 +471,77 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
         }
     }
     let _ = send(&outbox, ended(EngineError::not_found("the workspace is gone"))).await;
+}
+
+/// The `session:` stream of one subscriber (CONTRACTS-3.md section 11.2):
+/// a reset or `resume_current`, the stored events that it does not hold,
+/// then each event as it comes.
+async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut position: Option<pb::Position>, outbox: Outbox) {
+    let handle = u32::from(handle);
+    let ended = |error: EngineError| {
+        FromHost::StreamError(pb::StreamError {
+            handle,
+            error: Some(error.to_pb()),
+            ended: true,
+        })
+    };
+    let event = |event: pb::AgentEvent| FromHost::SessionEvent(pb::SessionEvent { handle, event: Some(event) });
+    let mut lagged = false;
+    loop {
+        let subscribed = match registry.upper() {
+            Some(upper) => upper.watch_session(chat_id.clone(), position.take(), lagged).await,
+            None => Err(EngineError::not_found(format!("no chat {chat_id}"))),
+        };
+        let mut subscription = match subscribed {
+            Ok(subscription) => subscription,
+            Err(error) => {
+                let _ = send(&outbox, ended(error)).await;
+                return;
+            }
+        };
+        let first = match subscription.reset {
+            Some((reason, state)) => FromHost::ResumeReset(pb::ResumeReset {
+                handle,
+                epoch: subscription.epoch,
+                reason: reason as i32,
+                state: Some(pb::resume_reset::State::Session(state)),
+            }),
+            None => FromHost::ResumeCurrent(pb::ResumeCurrent { handle }),
+        };
+        if send(&outbox, first).await.is_err() {
+            return;
+        }
+        while let Some(stored) = subscription.replay.recv().await {
+            let sent = match stored {
+                Ok(stored) => send(&outbox, event(stored)).await,
+                Err(error) => {
+                    let _ = send(&outbox, ended(error)).await;
+                    return;
+                }
+            };
+            if sent.is_err() {
+                return;
+            }
+        }
+        for open in subscription.open {
+            if send(&outbox, event(open)).await.is_err() {
+                return;
+            }
+        }
+        loop {
+            match subscription.events.recv().await {
+                Ok(live) => {
+                    if send(&outbox, event(live)).await.is_err() {
+                        return;
+                    }
+                }
+                // This subscriber lost its place: a new reset (rule 6).
+                Err(broadcast::error::RecvError::Lagged(_)) => break,
+                Err(broadcast::error::RecvError::Closed) => return,
+            }
+        }
+        lagged = true;
+    }
 }
 
 fn welcome(host: &Host) -> pb::Welcome {

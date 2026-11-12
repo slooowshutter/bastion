@@ -9,6 +9,7 @@
 pub mod add_clone;
 pub mod add_create;
 pub mod add_open;
+pub mod chats;
 pub mod checkpoint;
 pub mod copy;
 pub mod create;

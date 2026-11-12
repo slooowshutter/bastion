@@ -111,6 +111,37 @@ pub trait Upper: Send + Sync + 'static {
         &self,
         workspace_id: String,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<tokio::sync::watch::Receiver<pb::GitState>, EngineError>> + Send>>;
+    /// A client subscribes to `session:<chat_id>` (CONTRACTS-3.md section
+    /// 11.2). `position` is the one of the subscribe. `lagged` says that
+    /// this subscriber lost its place: the answer is then a reset with the
+    /// reason `TOO_FAR_BEHIND`. An upper engine with no chats answers
+    /// `NOT_FOUND`.
+    fn watch_session(
+        &self,
+        chat_id: String,
+        _position: Option<pb::Position>,
+        _lagged: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<SessionSubscription, EngineError>> + Send>> {
+        Box::pin(async move { Err(EngineError::not_found(format!("no chat {chat_id}"))) })
+    }
+}
+
+/// What a subscriber of a `session:` stream gets, taken in one step, so
+/// that no event is lost or seen twice. It is sent in the order of the
+/// fields.
+pub struct SessionSubscription {
+    /// `DECODER_VERSION * 65536 + (chat.cuts mod 65536)`.
+    pub epoch: u32,
+    /// `Some`: the answer is `resume_reset` with this reason and state.
+    /// `None`: `resume_current`.
+    pub reset: Option<(pb::ResetReason, pb::SessionReset)>,
+    /// The stored events that the subscriber does not hold, read from the
+    /// journal as they are taken. An error ends the subscription.
+    pub replay: tokio::sync::mpsc::Receiver<Result<pb::AgentEvent, EngineError>>,
+    /// Transient events for the items that stream now (rule 5).
+    pub open: Vec<pb::AgentEvent>,
+    /// Every later event, stored and transient.
+    pub events: broadcast::Receiver<pb::AgentEvent>,
 }
 
 /// What a new subscriber of the `host` stream gets, taken in one step, so

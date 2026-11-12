@@ -31,6 +31,8 @@ pub enum StreamName {
     Terminal(String),
     /// "git:<workspace_id>" (part 2)
     Git(String),
+    /// "session:<chat_id>" (part 3)
+    Session(String),
 }
 
 impl StreamName {
@@ -40,18 +42,16 @@ impl StreamName {
         if name == "host" {
             return Some(StreamName::Host);
         }
-        let (id, git) = match name.strip_prefix("term:") {
-            Some(id) => (id, false),
-            None => (name.strip_prefix("git:")?, true),
-        };
+        let (kind, id) = name.split_once(':')?;
         if !is_valid_id(id) {
             return None;
         }
-        Some(if git {
-            StreamName::Git(id.to_string())
-        } else {
-            StreamName::Terminal(id.to_string())
-        })
+        match kind {
+            "term" => Some(StreamName::Terminal(id.to_string())),
+            "git" => Some(StreamName::Git(id.to_string())),
+            "session" => Some(StreamName::Session(id.to_string())),
+            _ => None,
+        }
     }
 }
 
@@ -62,6 +62,7 @@ impl fmt::Display for StreamName {
             StreamName::Host => f.write_str("host"),
             StreamName::Terminal(id) => write!(f, "term:{id}"),
             StreamName::Git(id) => write!(f, "git:{id}"),
+            StreamName::Session(id) => write!(f, "session:{id}"),
         }
     }
 }
@@ -77,6 +78,16 @@ mod tests {
         assert_eq!(StreamName::parse(&name), Some(StreamName::Git(id)));
         assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
         assert_eq!(StreamName::parse("git:not-an-id"), None);
+    }
+
+    #[test]
+    fn e37_a_session_stream_name_is_read_and_written() {
+        let id = new_id();
+        let name = format!("session:{id}");
+        assert_eq!(StreamName::parse(&name), Some(StreamName::Session(id)));
+        assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
+        assert_eq!(StreamName::parse("session:not-an-id"), None);
+        assert_eq!(StreamName::parse("chat:11111111-1111-4111-8111-111111111111"), None);
     }
 
     #[test]

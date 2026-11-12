@@ -1,7 +1,8 @@
 //! Card E31 (lead). The engine above the registry: the commands of part 2
 //! (CONTRACTS-2.md section 5), their stored results, and the events of
 //! projects, workspaces, organizations and logins on the `host` stream.
-//! `create.rs` has the steps of `create_workspace`.
+//! `create.rs` has the steps of `create_workspace`. `chats.rs` (card E37)
+//! has the chats of part 3 and their commands.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -60,6 +61,8 @@ pub(crate) struct Inner {
     pub(crate) lines: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     logins: Mutex<HashMap<String, LoginState>>,
     pub(crate) git: crate::git_stream::GitWatch,
+    /// Part 3: the chats and their agent processes.
+    pub(crate) chats: crate::chats::Chats,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -192,6 +195,10 @@ pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_i
     env
 }
 
+fn done(_: ()) -> Outcome {
+    Outcome::Done(pb::Done {})
+}
+
 fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
     match list.iter_mut().find(|old| same(old)) {
         Some(old) => *old = item.clone(),
@@ -211,6 +218,7 @@ impl Engine {
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
+                chats: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -240,7 +248,9 @@ impl Engine {
                 tracing::warn!(%error, organization = %organization.name, "the git config of an organization could not be written");
             }
         }
-        // 4. The part of the `host` snapshot that part 2 owns.
+        // Part 3: every chat is read from its journal (CONTRACTS-3.md 6.5).
+        engine.load_chats().await?;
+        // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
         // The terminal of a login that lived through the restart, or got a
@@ -474,7 +484,9 @@ impl Engine {
             projects.push(self.pb_project(&row).await);
         }
         let workspaces = self.store(|s| s.workspaces())?;
+        let chats = self.chats_for_snapshot().await?;
         self.registry().publish(|snapshot| {
+            snapshot.chats = chats;
             snapshot.organizations = organizations;
             snapshot.git_logins = logins;
             snapshot.projects = projects;
@@ -635,6 +647,18 @@ impl Engine {
             Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
             Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
             Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
+            // Part 3 (CONTRACTS-3.md section 11.1).
+            Body::CreateChat(create) => self.create_chat(create).await.map(Outcome::Chat),
+            Body::UpdateChat(update) => self.update_chat(update).await.map(Outcome::Chat),
+            Body::SendPrompt(send) => self.send_prompt(send).await.map(Outcome::Prompt),
+            Body::CancelPrompt(cancel) => self.cancel_prompt(cancel).await.map(done),
+            Body::InterruptChat(interrupt) => self.interrupt_chat(interrupt).await.map(done),
+            Body::AnswerApproval(answer) => self.answer_approval(answer).await.map(done),
+            Body::StopChat(stop) => self.stop_chat(&stop.chat_id).await.map(done),
+            Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
+            Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
+            Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
+            Body::RestoreCheckpoint(restore) => self.restore_checkpoint(restore).await.map(Outcome::Checkpoint),
             other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
         }
     }
@@ -1016,6 +1040,8 @@ impl Engine {
                 | Body::CreateOrganization(_)
                 | Body::CreateGitLogin(_)
                 | Body::OpenTerminal(_)
+                | Body::CreateChat(_)
+                | Body::RestoreCheckpoint(_)
         )
     }
 
@@ -1029,7 +1055,7 @@ impl Engine {
             return answer(Err(EngineError::invalid("the command ID is not a UUID of version 4")));
         }
         // As the registry does for the commands of part 1.
-        if self.registry().is_shutting_down() {
+        if self.registry().is_shutting_down() || self.chats_stopping() {
             return answer(Err(EngineError::new(ErrorCode::ShuttingDown, "the engine stops")));
         }
         let Some(body) = command.body else {
@@ -1114,6 +1140,7 @@ impl Upper for Engine {
                 | Some(Body::CheckGitLogin(_))
                 | Some(Body::CopyAgain(_))
                 | Some(Body::DiscardWorkspace(_))
+                | Some(Body::RestoreCheckpoint(_))
         )
     }
 
@@ -1137,6 +1164,16 @@ impl Upper for Engine {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<watch::Receiver<pb::GitState>, EngineError>> + Send>> {
         let engine = self.clone();
         Box::pin(async move { engine.watch_git(&workspace_id).await })
+    }
+
+    fn watch_session(
+        &self,
+        chat_id: String,
+        position: Option<pb::Position>,
+        lagged: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<pitwall_term::registry::SessionSubscription, EngineError>> + Send>> {
+        let engine = self.clone();
+        Box::pin(async move { engine.watch_session(&chat_id, position, lagged).await })
     }
 }
 

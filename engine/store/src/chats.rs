@@ -374,6 +374,20 @@ impl Store {
         Ok(out)
     }
 
+    /// The turn of a chat that holds the event `seq`: the one with the
+    /// highest `first_seq` at or below it. `None`: the event is before the
+    /// first turn (CONTRACTS-3.md section 9 rule 1), or the chat has none.
+    pub fn chat_turn_of_seq(&self, chat_id: &str, seq: u64) -> Result<Option<ChatTurnRow>> {
+        let sql =
+            format!("SELECT {TURN_COLUMNS} FROM chat_turn WHERE chat_id = ?1 AND first_seq <= ?2 ORDER BY turn_no DESC LIMIT 1");
+        let mut stmt = self.conn().prepare(&sql)?;
+        let mut rows = stmt.query(params![chat_id, i64_of(seq, "seq")?])?;
+        match rows.next()? {
+            Some(row) => Ok(Some(turn_of(row)?)),
+            None => Ok(None),
+        }
+    }
+
     /// Removes the turns of a chat whose `turn` note is at or after this
     /// place, and returns how many went (section 6.5, step 1).
     pub fn delete_chat_turns_from(&self, chat_id: &str, segment: u32, offset: u64) -> Result<usize> {
@@ -952,5 +966,24 @@ mod tests {
         store.insert_checkpoint(&checkpoint(&first, 1)).expect("insert");
         store.remove_workspace(&first).expect("its checkpoints go with it");
         assert_eq!(store.highest_checkpoint(&first).expect("none"), 0);
+    }
+
+    #[test]
+    fn e37_the_turn_of_a_sequence_number() {
+        let (store, first, _) = store_with_workspaces();
+        let one = chat(&first, 1);
+        store.insert_chat(&one).expect("insert");
+        // The turns start at the numbers 10, 20 and 30.
+        let turns: Vec<ChatTurnRow> = (1..=3).map(|turn_no| turn(&one.chat_id, turn_no)).collect();
+        for row in &turns {
+            store.insert_chat_turn(row).expect("insert");
+        }
+        let of = |seq| store.chat_turn_of_seq(&one.chat_id, seq).expect("read");
+        assert_eq!(of(9), None, "before the first turn");
+        assert_eq!(of(10), Some(turns[0].clone()));
+        assert_eq!(of(19), Some(turns[0].clone()));
+        assert_eq!(of(20), Some(turns[1].clone()));
+        assert_eq!(of(1_000), Some(turns[2].clone()));
+        assert_eq!(store.chat_turn_of_seq(&new_id(), 50).expect("no such chat"), None);
     }
 }

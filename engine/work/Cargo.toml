@@ -10,6 +10,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+pitwall-agent.workspace = true
 pitwall-core.workspace = true
 pitwall-protocol.workspace = true
 pitwall-store.workspace = true

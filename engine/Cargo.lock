@@ -884,6 +884,7 @@ dependencies = [
 name = "pitwall-work"
 version = "0.1.0"
 dependencies = [
+ "pitwall-agent",
  "pitwall-core",
  "pitwall-protocol",
  "pitwall-store",

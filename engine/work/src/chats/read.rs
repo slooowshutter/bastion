@@ -1,0 +1,327 @@
+//! Card E37. Reading a chat from its journal: the stored events are derived
+//! again, from a turn on (CONTRACTS-3.md section 9 rule 1). `read_events`,
+//! the subscribe of a `session:` stream (section 11) and the usage rows
+//! (section 9 rules 3 and 4) are built on the one helper `read_stored`.
+
+use std::collections::VecDeque;
+use std::path::Path;
+
+use pitwall_agent::claude::decode::Decoder;
+use pitwall_agent::usage::{FoldContext, fold};
+use pitwall_agent::{RecordRef, journal, notes};
+use pitwall_core::limits::{READ_EVENTS_MAX_BYTES, SESSION_REPLAY_TURNS};
+use pitwall_core::{EngineError, Paths};
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_store::{ChatTurnRow, SharedStore, Store};
+use pitwall_term::registry::SessionSubscription;
+use prost::Message;
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use super::{State, epoch_of, journal_error};
+use crate::engine::Engine;
+
+/// How many replayed events wait for a subscriber that reads slowly. The
+/// reader of the journal waits behind them.
+const REPLAY_QUEUE: usize = 64;
+
+/// Where a read starts: the start of a turn, or the start of the journal.
+pub(super) struct Origin {
+    pub decoder: Decoder,
+    pub at: RecordRef,
+    /// The number before the first event.
+    pub seq: u64,
+}
+
+impl Origin {
+    /// The start of the journal, with a new decoder.
+    pub fn start() -> Origin {
+        Origin {
+            decoder: Decoder::new(),
+            at: RecordRef { segment: 1, offset: 0 },
+            seq: 0,
+        }
+    }
+
+    /// The start of a turn, with the decoder of its row. `None`: the start
+    /// of the journal.
+    pub fn of(turn: Option<&ChatTurnRow>) -> Result<Origin, EngineError> {
+        let Some(turn) = turn else {
+            return Ok(Origin::start());
+        };
+        Ok(Origin {
+            decoder: Decoder::from_state(&turn.decoder_state).map_err(|error| EngineError::internal("the state of a turn", error))?,
+            at: RecordRef {
+                segment: turn.segment,
+                offset: turn.offset,
+            },
+            seq: turn.first_seq.saturating_sub(1),
+        })
+    }
+}
+
+/// Reads the stored events of a journal from `origin` on, numbered, up to
+/// the number `last`. Transient events are dropped. `each` returns false to
+/// end the read. The answer is the number of the last event that was read.
+pub(super) fn read_stored(
+    dir: &Path,
+    mut origin: Origin,
+    last: u64,
+    mut each: impl FnMut(pb::AgentEvent) -> bool,
+) -> Result<u64, EngineError> {
+    let mut seq = origin.seq;
+    if seq >= last {
+        return Ok(seq);
+    }
+    for record in journal::read(dir, origin.at).map_err(journal_error)? {
+        let record = record.map_err(journal_error)?;
+        let events = origin
+            .decoder
+            .push(record.source, record.ts_ms, &record.payload, Some(record.at));
+        for mut event in events.into_iter().filter(|event| event.raw_ref.is_some()) {
+            seq += 1;
+            event.seq = seq;
+            if !each(event) || seq >= last {
+                return Ok(seq);
+            }
+        }
+    }
+    Ok(seq)
+}
+
+/// The record at a place of a journal.
+fn record_at(dir: &Path, at: RecordRef) -> Result<journal::Record, EngineError> {
+    journal::read(dir, at)
+        .map_err(journal_error)?
+        .next()
+        .ok_or_else(|| EngineError::internal("the journal of the chat", "it has no record at a place that the store holds"))?
+        .map_err(journal_error)
+}
+
+/// The note of the engine at a place.
+pub(super) fn note_at(dir: &Path, at: RecordRef) -> Result<Value, EngineError> {
+    serde_json::from_slice(&record_at(dir, at)?.payload).map_err(|error| EngineError::internal("a note of the journal", error))
+}
+
+/// The blocks of the `prompt` note or the `turn` note at a place.
+pub(super) fn blocks_at(dir: &Path, at: RecordRef) -> Result<Vec<pb::PromptBlock>, EngineError> {
+    Ok(notes::blocks_of(&note_at(dir, at)?["blocks"]))
+}
+
+/// The size of one event in an encoded `EventList`.
+fn listed_len(event: &pb::AgentEvent) -> usize {
+    let len = event.encoded_len();
+    1 + prost::encoding::encoded_len_varint(len as u64) + len
+}
+
+/// One answer of `read_events`: the stored events that end at `end`, as
+/// many as fit in `READ_EVENTS_MAX_BYTES`, and at least one.
+// ponytail: a page inside a very long turn reads that turn from its start
+// each time. An index of places inside a turn when a chat shows it.
+fn page(store: &SharedStore, dir: &Path, chat_id: &str, end: u64) -> Result<pb::EventList, EngineError> {
+    let mut window: VecDeque<pb::AgentEvent> = VecDeque::new();
+    let mut size = 0;
+    let mut upto = end;
+    loop {
+        let turn = store
+            .lock()
+            .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?
+            .chat_turn_of_seq(chat_id, upto)?;
+        let first = turn.as_ref().map_or(1, |turn| turn.first_seq);
+        // The events of this turn up to `upto`: of those, the end that fits.
+        let mut chunk: VecDeque<pb::AgentEvent> = VecDeque::new();
+        let mut full = false;
+        let read = read_stored(dir, Origin::of(turn.as_ref())?, upto, |event| {
+            size += listed_len(&event);
+            chunk.push_back(event);
+            while size > READ_EVENTS_MAX_BYTES && chunk.len() + window.len() > 1 {
+                let Some(dropped) = chunk.pop_front() else { break };
+                size -= listed_len(&dropped);
+                full = true;
+            }
+            true
+        })?;
+        if read != upto {
+            return Err(EngineError::internal(
+                "the journal of the chat",
+                format!("it holds {read} events where the chat counted {upto}"),
+            ));
+        }
+        // An older turn that does not fit at all leaves the answer as it was.
+        full |= size > READ_EVENTS_MAX_BYTES;
+        while let Some(event) = chunk.pop_back() {
+            window.push_front(event);
+        }
+        if full || first <= 1 {
+            break;
+        }
+        upto = first - 1;
+    }
+    Ok(pb::EventList {
+        first_seq: window.front().map_or(end + 1, |event| event.seq),
+        events: window.into(),
+    })
+}
+
+/// Removes the usage rows of a chat and folds its journal again (section 9
+/// rule 4). The rows are those that the engine writes at each turn end: the
+/// fold runs for each turn, so no more than one turn is in memory. Returns
+/// the count of events that were read.
+pub fn rebuild_usage(store: &Store, paths: &Paths, chat_id: &str) -> Result<u64, EngineError> {
+    let chat = store
+        .chat(chat_id)?
+        .ok_or_else(|| EngineError::not_found(format!("no chat {chat_id}")))?;
+    let workspace = store
+        .workspace(&chat.workspace_id)?
+        .ok_or_else(|| EngineError::not_found("the workspace of the chat is gone"))?;
+    let project = store
+        .project(&workspace.project_id)?
+        .ok_or_else(|| EngineError::not_found("the project of the chat is gone"))?;
+    let mut context = FoldContext {
+        chat_id: chat.chat_id.clone(),
+        organization_id: project.organization_id,
+        workspace_id: chat.workspace_id,
+        agent: chat.agent,
+        agent_version: String::new(),
+        account: chat.account,
+    };
+    store.delete_usage_of_chat(chat_id)?;
+    let mut turn: Vec<pb::AgentEvent> = Vec::new();
+    let mut failed = None;
+    let write = |turn: &mut Vec<pb::AgentEvent>, context: &mut FoldContext| {
+        let written = store.insert_usage(&fold(context, turn));
+        // The rows of the next turn have the version of the newest `init`.
+        for event in turn.drain(..) {
+            if let Some(EventBody::SessionStarted(started)) = event.body {
+                context.agent_version = started.agent_version;
+            }
+        }
+        written
+    };
+    let read = read_stored(&paths.chat(chat_id), Origin::start(), u64::MAX, |event| {
+        let ends = matches!(event.body, Some(EventBody::TurnCompleted(_)));
+        turn.push(event);
+        if ends && let Err(error) = write(&mut turn, &mut context) {
+            failed = Some(error);
+        }
+        failed.is_none()
+    })?;
+    if let Some(error) = failed {
+        return Err(error.into());
+    }
+    write(&mut turn, &mut context)?;
+    Ok(read)
+}
+
+impl State {
+    /// What a subscriber gets first, by rule 2 or 3 of section 11.2: the
+    /// reason of a reset (`None`: the client is current), and the turn at
+    /// whose start the stored events of a reset begin.
+    fn resume(&self, store: &Store, position: Option<&pb::Position>, lagged: bool) -> Result<Resume, EngineError> {
+        let chat_id = &self.row.chat_id;
+        let turn = |turn_no: u32| -> Result<Option<ChatTurnRow>, EngineError> { Ok(store.chat_turns(chat_id, turn_no, turn_no)?.pop()) };
+        // The turn that is `SESSION_REPLAY_TURNS` turns before the newest.
+        let far = match self.turn_no.checked_sub(SESSION_REPLAY_TURNS) {
+            Some(turn_no) if turn_no >= 1 => turn(turn_no)?,
+            _ => None,
+        };
+        let reason = match position {
+            _ if lagged => Some(pb::ResetReason::TooFarBehind),
+            None => Some(pb::ResetReason::First),
+            Some(position) if position.epoch != epoch_of(self.row.cuts) => Some(pb::ResetReason::NewEpoch),
+            Some(position) if position.at > self.row.last_seq => Some(pb::ResetReason::Ahead),
+            Some(position) if far.as_ref().is_some_and(|far| position.at < far.first_seq) => Some(pb::ResetReason::TooFarBehind),
+            Some(_) => None,
+        };
+        let from = match (reason, position) {
+            // A reset: from the turn that is `SESSION_REPLAY_TURNS - 1`
+            // turns before the newest, or from the start.
+            (Some(_), _) => match (self.turn_no + 1).checked_sub(SESSION_REPLAY_TURNS) {
+                Some(turn_no) if turn_no >= 1 => turn(turn_no)?,
+                _ => None,
+            },
+            // Current: from the turn that holds the first missing event.
+            (None, Some(position)) => store.chat_turn_of_seq(chat_id, position.at + 1)?,
+            (None, None) => None,
+        };
+        Ok(Resume { reason, from })
+    }
+}
+
+struct Resume {
+    reason: Option<pb::ResetReason>,
+    from: Option<ChatTurnRow>,
+}
+
+impl Engine {
+    pub(crate) async fn read_events(&self, read: pb::ReadEvents) -> Result<pb::EventList, EngineError> {
+        let chat = self.chat(&read.chat_id)?;
+        let last_seq = chat.state.lock().await.row.last_seq;
+        if read.before_seq < 2 || read.before_seq > last_seq + 1 {
+            return Err(EngineError::invalid(format!(
+                "before_seq is 2 to {}: the chat has {last_seq} events",
+                last_seq + 1
+            )));
+        }
+        let (store, dir) = (self.inner.options.store.clone(), chat.dir.clone());
+        tokio::task::spawn_blocking(move || page(&store, &dir, &read.chat_id, read.before_seq - 1))
+            .await
+            .map_err(|error| EngineError::internal("reading the events of a chat", error))?
+    }
+
+    /// See `Upper::watch_session`. Everything is taken under the lock of
+    /// the chat, so no event is lost or sent twice. The stored events are
+    /// then read from the journal beside the chat.
+    pub(crate) async fn watch_session(
+        &self,
+        chat_id: &str,
+        position: Option<pb::Position>,
+        lagged: bool,
+    ) -> Result<SessionSubscription, EngineError> {
+        let chat = self.chat(chat_id)?;
+        let st = chat.state.lock().await;
+        let resume = self.store(|s| Ok(st.resume(s, position.as_ref(), lagged)))??;
+        let origin = Origin::of(resume.from.as_ref())?;
+        // The subscriber holds every event up to this number.
+        let held = match (resume.reason, &position) {
+            (None, Some(position)) => position.at,
+            _ => origin.seq,
+        };
+        let last = st.row.last_seq;
+        let reset = resume.reason.map(|reason| {
+            let state = pb::SessionReset {
+                seq: held,
+                chat: Some(st.chat()),
+                queue: st.queue.iter().map(|queued| queued.preview.clone()).collect(),
+                pending_approvals: st.pending.iter().map(|pending| pending.event.clone()).collect(),
+            };
+            (reason, state)
+        });
+        let (stored, replay) = mpsc::channel(REPLAY_QUEUE);
+        if held < last {
+            let dir = chat.dir.clone();
+            tokio::task::spawn_blocking(move || {
+                let read = read_stored(&dir, origin, last, |event| {
+                    event.seq <= held || stored.blocking_send(Ok(event)).is_ok()
+                });
+                let error = match read {
+                    Ok(read) if read >= last || stored.is_closed() => return,
+                    Ok(read) => EngineError::internal(
+                        "the journal of the chat",
+                        format!("it holds {read} events where the chat counted {last}"),
+                    ),
+                    Err(error) => error,
+                };
+                let _ = stored.blocking_send(Err(error));
+            });
+        }
+        Ok(SessionSubscription {
+            epoch: epoch_of(st.row.cuts),
+            reset,
+            replay,
+            open: st.open_events(),
+            events: chat.events.subscribe(),
+        })
+    }
+}
