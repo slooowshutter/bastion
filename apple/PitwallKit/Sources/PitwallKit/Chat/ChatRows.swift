@@ -38,10 +38,34 @@ public enum ChatRow: Equatable, Sendable, Identifiable {
 
     /// The `id` of the value that the case holds. No two rows of one list
     /// have the same.
-    public var id: String { notBuilt("A18") }
+    public var id: String {
+        switch self {
+        case .user(let row): return row.id
+        case .text(let row): return row.id
+        case .reasoning(let row): return row.id
+        case .tools(let row): return row.id
+        case .approval(let row): return row.id
+        case .turnEnd(let row): return row.id
+        case .notice(let row): return row.id
+        case .restored(let row): return row.id
+        case .working(let row): return row.id
+        }
+    }
 
     /// The `gapAbove` of the value that the case holds.
-    public var gapAbove: ChatGap { notBuilt("A18") }
+    public var gapAbove: ChatGap {
+        switch self {
+        case .user(let row): return row.gapAbove
+        case .text(let row): return row.gapAbove
+        case .reasoning(let row): return row.gapAbove
+        case .tools(let row): return row.gapAbove
+        case .approval(let row): return row.gapAbove
+        case .turnEnd(let row): return row.gapAbove
+        case .notice(let row): return row.gapAbove
+        case .restored(let row): return row.gapAbove
+        case .working(let row): return row.gapAbove
+        }
+    }
 }
 
 /// A message of the owner.
@@ -494,26 +518,521 @@ public enum ChatRows {
     /// `parent_item_id` of a tool call is not used: the call of a sub-agent
     /// is a line as any other.
     public static func make(_ state: ChatState, timeZone: TimeZone, locale: Locale) -> [ChatRow] {
-        notBuilt("A18")
+        let formatter = dateFormatter(timeZone: timeZone, locale: locale)
+        func formatTime(_ tsMs: UInt64) -> String {
+            formatter.string(from: Date(timeIntervalSince1970: Double(tsMs) / 1000))
+        }
+
+        let approvalsByItem = Dictionary(state.approvals.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
+        let firstApprovalID = state.approvals.first?.id
+
+        var rows: [ChatRow] = []
+        var group: [(item: PWItem, line: ToolLine)] = []
+
+        func flush() {
+            guard let first = group.first else { return }
+            let lines = group.map(\.line)
+            let title: String
+            if group.count > 1 {
+                title = "\(group.count) tool calls"
+            } else if first.item.toolKind == .execute && !first.item.title.isEmpty {
+                title = first.item.title
+            } else {
+                title = "\(lines[0].verb) \(lines[0].name)"
+            }
+            let failed = lines.count { $0.status == .failed || $0.status == .declined }
+            let running = lines.contains { $0.status == .running }
+            rows.append(.tools(ToolsRow(id: first.item.itemID, gapAbove: .none, lines: lines, title: title, failed: failed, running: running)))
+            group = []
+        }
+
+        for entry in state.entries {
+            switch entry.body {
+            case .item(let item):
+                switch item.kind {
+                case .toolCall:
+                    if let approval = approvalsByItem[item.itemID] {
+                        flush()
+                        rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
+                    } else {
+                        group.append((item, toolLine(item)))
+                    }
+                case .userMessage:
+                    flush()
+                    if item.synthetic {
+                        rows.append(.notice(syntheticNotice(item)))
+                    } else {
+                        rows.append(.user(userRow(entry: entry, item: item, entries: state.entries, time: formatTime(entry.tsMs))))
+                    }
+                case .assistantText:
+                    let blocks = ChatMarkdown.blocks(item.text)
+                    if !blocks.isEmpty {
+                        flush()
+                        for (k, block) in blocks.enumerated() {
+                            let streaming = entry.isStreaming && k == blocks.count - 1
+                            rows.append(.text(TextRow(id: "\(item.itemID)#\(k)", gapAbove: .none, block: block, isStreaming: streaming)))
+                        }
+                    }
+                case .reasoning:
+                    flush()
+                    rows.append(.reasoning(reasoningRow(entry: entry, item: item)))
+                default:
+                    break
+                }
+            case .notice(let notice):
+                flush()
+                rows.append(.notice(NoticeRow(id: entry.id, gapAbove: .none, level: notice.level, text: notice.text)))
+            case .checkpoint(let checkpoint):
+                if checkpoint.restored {
+                    flush()
+                    rows.append(.restored(RestoredRow(id: entry.id, gapAbove: .none, n: checkpoint.n, savedAs: checkpoint.savedAs, text: restoredText(checkpoint))))
+                }
+            case .turn(let turn):
+                if let completed = turn.completed {
+                    flush()
+                    rows.append(.turnEnd(turnEndRow(entry: entry, turn: turn, completed: completed, entries: state.entries, time: formatTime(entry.tsMs))))
+                }
+            }
+        }
+        flush()
+
+        let toolItemIDs = Set(state.entries.compactMap { entry -> String? in
+            if case .item(let item) = entry.body, item.kind == .toolCall { return item.itemID }
+            return nil
+        })
+        for approval in state.approvals where !toolItemIDs.contains(approval.itemID) {
+            rows.append(.approval(approvalRow(approval, isFirst: approval.id == firstApprovalID)))
+        }
+
+        let session = state.chat.state
+        if session == .starting || session == .running {
+            let quiet = rows.last.map { row -> Bool in
+                switch row {
+                case .text(let text): return text.isStreaming
+                case .reasoning(let reasoning): return reasoning.isStreaming
+                default: return false
+                }
+            } ?? false
+            if !quiet {
+                rows.append(.working(WorkingRow(id: "working", gapAbove: .none, text: session == .starting ? "Starting Claude" : "Working")))
+            }
+        }
+
+        return applyGaps(rows)
     }
 
     /// The prompts that wait, in the order of `state.queue`.
     public static func queue(_ state: ChatState) -> [ChatQueueRow] {
-        notBuilt("A18")
+        state.queue.map { prompt in
+            let firstText = prompt.blocks.lazy.compactMap { block -> String? in
+                if case .text(let text)? = block.block { return text }
+                return nil
+            }.first ?? ""
+            let text = firstText
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .replacingOccurrences(of: "\n", with: " ")
+            let attachments = prompt.blocks.count { block in
+                if case .attachment? = block.block { return true }
+                return false
+            }
+            return ChatQueueRow(id: prompt.id, text: text, attachments: attachments, sending: prompt.state == .sending, cut: prompt.cut)
+        }
     }
 
     /// A time of the host clock, in milliseconds since 1970, as the chat
     /// shows it: the format `h:mm a` of a `DateFormatter` with this time
     /// zone and this locale. "2:21 PM".
     public static func time(_ tsMs: UInt64, timeZone: TimeZone, locale: Locale) -> String {
-        notBuilt("A18")
+        dateFormatter(timeZone: timeZone, locale: locale).string(from: Date(timeIntervalSince1970: Double(tsMs) / 1000))
     }
 
     /// How long a turn took. `s` is the whole seconds of `ms` (rounded
     /// down). Below one minute: "<s>s" ("48s", "0s"). Below one hour:
     /// "<m>m <s>s" ("2m 5s", "2m 0s"). Else "<h>h <m>m" ("1h 2m").
     public static func duration(_ ms: UInt64) -> String {
-        notBuilt("A18")
+        let seconds = ms / 1000
+        if seconds < 60 { return "\(seconds)s" }
+        if seconds < 3600 { return "\(seconds / 60)m \(seconds % 60)s" }
+        return "\(seconds / 3600)h \((seconds % 3600) / 60)m"
+    }
+
+    // MARK: - The rows of one entry
+
+    private static func dateFormatter(timeZone: TimeZone, locale: Locale) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "h:mm a"
+        formatter.timeZone = timeZone
+        formatter.locale = locale
+        return formatter
+    }
+
+    private static func userRow(entry: ChatEntry, item: PWItem, entries: [ChatEntry], time: String) -> UserRow {
+        var blocks: [ChatTextBlock] = []
+        var attachments: [AttachmentChip] = []
+        for block in item.blocks {
+            switch block.block {
+            case .text(let text)?:
+                blocks.append(contentsOf: ChatMarkdown.blocks(text))
+            case .attachment(let attachment)?:
+                attachments.append(AttachmentChip(name: lastName(attachment.path), path: attachment.path, mediaType: attachment.mediaType))
+            case nil:
+                break
+            }
+        }
+        return UserRow(id: item.itemID, gapAbove: .none, time: time, blocks: blocks, attachments: attachments, restorePoint: restorePoint(entries: entries, forID: entry.id))
+    }
+
+    private static func restorePoint(entries: [ChatEntry], forID id: String) -> UInt32? {
+        guard let start = entries.lastIndex(where: { $0.id == id }) else { return nil }
+        var index = start - 1
+        while index >= 0 {
+            switch entries[index].body {
+            case .checkpoint(let checkpoint):
+                if checkpoint.kind == .beforePrompt && !checkpoint.restored { return checkpoint.n }
+            case .item(let item):
+                if item.kind == .userMessage && !item.synthetic { return nil }
+            default:
+                break
+            }
+            index -= 1
+        }
+        return nil
+    }
+
+    private static func lastName(_ path: String) -> String {
+        guard let slash = path.lastIndex(of: "/") else { return path }
+        return String(path[path.index(after: slash)...])
+    }
+
+    private static func reasoningRow(entry: ChatEntry, item: PWItem) -> ReasoningRow {
+        let redacted = item.redacted
+        let title: String
+        if redacted {
+            title = "Thought, hidden"
+        } else if entry.isStreaming {
+            title = "Thinking"
+        } else {
+            title = "Thought"
+        }
+        return ReasoningRow(
+            id: item.itemID, gapAbove: .none, text: redacted ? "" : item.text, redacted: redacted, isStreaming: entry.isStreaming, title: title, preview: preview(item.text))
+    }
+
+    private static func preview(_ text: String) -> String {
+        for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = trimSpacesAndTabs(line)
+            if !trimmed.isEmpty { return String(trimmed.prefix(120)) }
+        }
+        return ""
+    }
+
+    private static func trimSpacesAndTabs(_ text: Substring) -> Substring {
+        var start = text.startIndex
+        var end = text.endIndex
+        while start < end, text[start] == " " || text[start] == "\t" { start = text.index(after: start) }
+        while end > start {
+            let previous = text.index(before: end)
+            if text[previous] == " " || text[previous] == "\t" { end = previous } else { break }
+        }
+        return text[start..<end]
+    }
+
+    private static func syntheticNotice(_ item: PWItem) -> NoticeRow {
+        let text = item.blocks.compactMap { block -> String? in
+            if case .text(let text)? = block.block { return text }
+            return nil
+        }.joined(separator: "\n")
+        return NoticeRow(id: item.itemID, gapAbove: .none, level: .info, text: text)
+    }
+
+    private static func turnEndRow(entry: ChatEntry, turn: ChatTurn, completed: PWTurnCompleted, entries: [ChatEntry], time: String) -> TurnEndRow {
+        var isError = false
+        let status: String?
+        switch completed.status {
+        case .interrupted: status = "Stopped"
+        case .maxTurns: status = "Stopped at the turn limit"
+        case .failed:
+            isError = true
+            status = completed.errorMessage.isEmpty ? "Failed" : "Failed: \(completed.errorMessage)"
+        default: status = nil
+        }
+        let duration = completed.hasDurationMs ? duration(completed.durationMs) : ""
+        return TurnEndRow(id: entry.id, gapAbove: .none, model: modelName(entry: entry, turn: turn, entries: entries), time: time, duration: duration, status: status, isError: isError)
+    }
+
+    private static func modelName(entry: ChatEntry, turn: ChatTurn, entries: [ChatEntry]) -> String {
+        for candidate in entries.reversed() {
+            if case .item(let item) = candidate.body, item.kind == .assistantText, candidate.turnID == entry.turnID, !item.model.isEmpty {
+                return AgentModels.name(item.model)
+            }
+        }
+        if let first = turn.usage.first, !first.model.isEmpty { return AgentModels.name(first.model) }
+        return ""
+    }
+
+    private static func restoredText(_ checkpoint: PWCheckpointEvent) -> String {
+        "Files restored to checkpoint \(checkpoint.n). What was there before is checkpoint \(checkpoint.savedAs)."
+    }
+
+    private static func toolLine(_ item: PWItem) -> ToolLine {
+        let input = jsonObject(item.inputJson)
+        let isExecute = item.toolKind == .execute
+        let command = isExecute ? (input?["command"] as? String ?? "") : ""
+        return ToolLine(
+            id: item.itemID, verb: verb(item.toolKind), name: toolName(item: item, input: input), isPath: item.toolKind == .read || item.toolKind == .edit,
+            status: status(item.status), command: command, output: item.output, outputCut: item.outputCut, inputJSON: item.inputJson)
+    }
+
+    private static func toolName(item: PWItem, input: [String: Any]?) -> String {
+        if item.toolKind == .execute {
+            let command = input?["command"] as? String ?? ""
+            let firstLine = command.split(separator: "\n", omittingEmptySubsequences: false).first.map(String.init) ?? ""
+            if !firstLine.isEmpty { return firstLine }
+        }
+        if !item.title.isEmpty { return item.title }
+        if item.toolKind == .search {
+            if let pattern = input?["pattern"] as? String, !pattern.isEmpty { return pattern }
+            if let query = input?["query"] as? String, !query.isEmpty { return query }
+        }
+        if let mcp = mcpName(item.name) { return mcp }
+        return item.name
+    }
+
+    private static func mcpName(_ name: String) -> String? {
+        guard name.hasPrefix("mcp__") else { return nil }
+        let rest = name.dropFirst("mcp__".count)
+        guard let range = rest.range(of: "__") else { return nil }
+        let server = rest[..<range.lowerBound]
+        let tool = rest[range.upperBound...]
+        guard !server.isEmpty, !tool.isEmpty else { return nil }
+        return "\(tool) (\(server))"
+    }
+
+    private static func verb(_ kind: PWToolKind) -> String {
+        switch kind {
+        case .read: return "Read"
+        case .edit: return "Edited"
+        case .search: return "Searched"
+        case .execute: return "Ran"
+        case .fetch: return "Fetched"
+        case .agent: return "Asked an agent"
+        case .question: return "Asked"
+        case .planExit: return "Planned"
+        case .mcp: return "Used"
+        default: return "Used"
+        }
+    }
+
+    private static func status(_ status: PWToolStatus) -> ToolLineStatus {
+        switch status {
+        case .pending, .running: return .running
+        case .completed: return .done
+        case .failed: return .failed
+        case .declined: return .declined
+        case .cancelled: return .cancelled
+        case .awaitingApproval: return .waiting
+        default: return .running
+        }
+    }
+
+    private static func jsonObject(_ text: String) -> [String: Any]? {
+        guard !text.isEmpty, let data = text.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+    }
+
+    // MARK: - Approvals
+
+    private static func approvalRow(_ approval: ChatApproval, isFirst: Bool) -> ApprovalRow {
+        ApprovalRow(id: "approval-\(approval.id)", gapAbove: .none, requestID: approval.id, itemID: approval.itemID, summary: approvalSummary(approval.request), isFirst: isFirst)
+    }
+
+    private static func approvalSummary(_ request: PWApprovalRequested) -> ApprovalSummary {
+        let input = jsonObject(request.inputJson)
+        let tool = request.toolName
+        var title = ""
+        var box = ""
+        var boxIsCommand = false
+        var body: String?
+        var detail: String?
+        var matched = false
+
+        if tool == "Bash", let command = input?["command"] as? String {
+            matched = true
+            title = "Run a command"
+            box = command
+            boxIsCommand = true
+            if let description = input?["description"] as? String, !description.isEmpty { detail = description }
+        } else if tool == "Write", let path = input?["file_path"] as? String {
+            matched = true
+            title = "Write a file"
+            box = path
+            if let content = input?["content"] as? String, !content.isEmpty { body = content }
+        } else if tool == "Edit", let path = input?["file_path"] as? String {
+            matched = true
+            title = "Edit a file"
+            box = path
+            let change = change(old: input?["old_string"] as? String, new: input?["new_string"] as? String)
+            if !change.isEmpty { body = change }
+        } else if tool == "MultiEdit", let path = input?["file_path"] as? String {
+            matched = true
+            title = "Edit a file"
+            box = path
+            let change = multiChange(input?["edits"] as? [[String: Any]])
+            if !change.isEmpty { body = change }
+        }
+        if !matched {
+            switch tool {
+            case "Bash": title = "Run a command"
+            case "Write": title = "Write a file"
+            case "Edit", "MultiEdit": title = "Edit a file"
+            default: title = "Use \(request.title.isEmpty ? tool : request.title)"
+            }
+            box = prettyJSON(request.inputJson)
+            if !request.description_p.isEmpty { detail = request.description_p }
+        }
+
+        let rawBody = body
+        let hasHiddenSpace = hiddenRuns(box) || (rawBody.map(hiddenRuns) ?? false)
+        let inputCut = request.inputCut || request.inputJson == #"{"cut":true}"#
+        return ApprovalSummary(
+            title: title, box: mark(box), boxIsCommand: boxIsCommand, body: rawBody.map(mark), detail: detail.map(mark), hasHiddenSpace: hasHiddenSpace, inputCut: inputCut)
+    }
+
+    private static func prettyJSON(_ text: String) -> String {
+        guard let data = text.data(using: .utf8), let object = try? JSONSerialization.jsonObject(with: data) else { return text }
+        let options: JSONSerialization.WritingOptions = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let out = try? JSONSerialization.data(withJSONObject: object, options: options) else { return text }
+        return String(decoding: out, as: UTF8.self)
+    }
+
+    private static func change(old: String?, new: String?) -> String {
+        var lines: [String] = []
+        if let old { for line in textLines(old) { lines.append("- " + line) } }
+        if let new { for line in textLines(new) { lines.append("+ " + line) } }
+        return lines.joined(separator: "\n")
+    }
+
+    private static func multiChange(_ edits: [[String: Any]]?) -> String {
+        guard let edits else { return "" }
+        let changes = edits.map { change(old: $0["old_string"] as? String, new: $0["new_string"] as? String) }.filter { !$0.isEmpty }
+        return changes.joined(separator: "\n\n")
+    }
+
+    private static func textLines(_ text: String) -> [String] {
+        if text.isEmpty { return [] }
+        return text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    }
+
+    private static func mark(_ text: String) -> String {
+        var out = ""
+        for scalar in text.unicodeScalars {
+            if isHiddenScalar(scalar) {
+                out += "⟨U+\(hexPad(scalar.value))⟩"
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
+    private static func hexPad(_ value: UInt32) -> String {
+        var digits = String(value, radix: 16, uppercase: true)
+        while digits.count < 4 { digits = "0" + digits }
+        return digits
+    }
+
+    private static func isHiddenScalar(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.properties.generalCategory {
+        case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned:
+            return scalar != "\n" && scalar != "\t"
+        default:
+            return scalar.properties.isDefaultIgnorableCodePoint
+        }
+    }
+
+    private static func hiddenRuns(_ text: String) -> Bool {
+        let scalars = Array(text.unicodeScalars)
+        var index = 0
+        while index < scalars.count {
+            if isCountedWhitespace(scalars[index]) {
+                var end = index
+                while end < scalars.count, isCountedWhitespace(scalars[end]) { end += 1 }
+                let length = end - index
+                if length > 40 { return true }
+                if length > 3, end == scalars.count || scalars[end] == "\n" { return true }
+                index = end
+            } else {
+                index += 1
+            }
+        }
+        return false
+    }
+
+    private static func isCountedWhitespace(_ scalar: Unicode.Scalar) -> Bool {
+        scalar.properties.isWhitespace && scalar != "\n"
+    }
+
+    // MARK: - The gaps
+
+    private static func applyGaps(_ rows: [ChatRow]) -> [ChatRow] {
+        var result: [ChatRow] = []
+        result.reserveCapacity(rows.count)
+        for index in rows.indices {
+            result.append(setGap(rows[index], gapAbove(rows: rows, index: index)))
+        }
+        return result
+    }
+
+    private static func gapAbove(rows: [ChatRow], index: Int) -> ChatGap {
+        if index == 0 { return .none }
+        let row = rows[index]
+        let previous = rows[index - 1]
+        if isUser(row) || isWorking(row) { return .message }
+        if isUser(previous) || isTurnEnd(previous) { return .message }
+        if case .text(let text) = row, let block = blockIndex(text.id), block > 0 {
+            return isListItem(previous) && isListItem(row) ? .listItem : .paragraph
+        }
+        return .block
+    }
+
+    private static func setGap(_ row: ChatRow, _ gap: ChatGap) -> ChatRow {
+        switch row {
+        case .user(var value): value.gapAbove = gap; return .user(value)
+        case .text(var value): value.gapAbove = gap; return .text(value)
+        case .reasoning(var value): value.gapAbove = gap; return .reasoning(value)
+        case .tools(var value): value.gapAbove = gap; return .tools(value)
+        case .approval(var value): value.gapAbove = gap; return .approval(value)
+        case .turnEnd(var value): value.gapAbove = gap; return .turnEnd(value)
+        case .notice(var value): value.gapAbove = gap; return .notice(value)
+        case .restored(var value): value.gapAbove = gap; return .restored(value)
+        case .working(var value): value.gapAbove = gap; return .working(value)
+        }
+    }
+
+    private static func isUser(_ row: ChatRow) -> Bool {
+        if case .user = row { return true }
+        return false
+    }
+
+    private static func isWorking(_ row: ChatRow) -> Bool {
+        if case .working = row { return true }
+        return false
+    }
+
+    private static func isTurnEnd(_ row: ChatRow) -> Bool {
+        if case .turnEnd = row { return true }
+        return false
+    }
+
+    private static func isListItem(_ row: ChatRow) -> Bool {
+        if case .text(let text) = row, case .listItem = text.block { return true }
+        return false
+    }
+
+    private static func blockIndex(_ id: String) -> Int? {
+        guard let hash = id.lastIndex(of: "#") else { return nil }
+        return Int(id[id.index(after: hash)...])
     }
 }
 
@@ -622,11 +1141,219 @@ public enum ChatMarkdown {
     /// for a text that is not only white space: one `.paragraph` with the
     /// whole text as one plain run. A text of only white space: no block.
     public static func blocks(_ text: String) -> [ChatTextBlock] {
-        notBuilt("A18")
+        if text.allSatisfy(\.isWhitespace) { return [] }
+        var options = AttributedString.MarkdownParsingOptions()
+        options.interpretedSyntax = .full
+        options.failurePolicy = .returnPartiallyParsedIfPossible
+        guard let attributed = try? AttributedString(markdown: text, options: options) else {
+            return [.paragraph([InlineRun(text)])]
+        }
+        let blocks = buildBlocks(attributed)
+        if blocks.isEmpty { return [.paragraph([InlineRun(text)])] }
+        return blocks
+    }
+
+    private static func buildBlocks(_ attributed: AttributedString) -> [ChatTextBlock] {
+        var groups: [[MarkdownRun]] = []
+        var currentKey: Int?
+        var syntheticKey = 0
+        for run in attributed.runs {
+            let rawText = String(attributed.characters[run.range])
+            let inline = run.inlinePresentationIntent
+            let isBreak = (inline?.contains(.softBreak) ?? false) || (inline?.contains(.lineBreak) ?? false)
+            let info = classify(
+                intent: run.presentationIntent, text: isBreak ? "\n" : rawText, style: inlineStyle(inline), link: linkTarget(run.link, imageURL: run.imageURL), syntheticKey: &syntheticKey)
+            if currentKey != info.key {
+                groups.append([])
+                currentKey = info.key
+            }
+            groups[groups.count - 1].append(info)
+        }
+        return groups.compactMap(block)
+    }
+
+    private static func classify(intent: PresentationIntent?, text: String, style: InlineStyle, link: String?, syntheticKey: inout Int) -> MarkdownRun {
+        guard let intent, let first = intent.components.first else {
+            syntheticKey -= 1
+            return MarkdownRun(key: syntheticKey, decision: .paragraph, paragraphID: syntheticKey, text: trimTrailingLineEnds(text), style: style, link: link, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+        }
+        let components = intent.components
+        switch first.kind {
+        case .codeBlock(let hint):
+            return MarkdownRun(key: first.identity, decision: .code(language: hint ?? ""), paragraphID: first.identity, text: text, style: [], link: nil, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+        case .header(let level):
+            return MarkdownRun(key: first.identity, decision: .heading(level: level), paragraphID: first.identity, text: text, style: style, link: link, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+        case .thematicBreak:
+            return MarkdownRun(key: first.identity, decision: .rule, paragraphID: first.identity, text: text, style: [], link: nil, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+        case .tableCell(let column):
+            var key = first.identity
+            var columns = 0
+            var isHeader = false
+            var rowIndex = 0
+            for component in components {
+                switch component.kind {
+                case .table(let list):
+                    key = component.identity
+                    columns = list.count
+                case .tableHeaderRow:
+                    isHeader = true
+                case .tableRow(let index):
+                    rowIndex = index
+                default:
+                    break
+                }
+            }
+            return MarkdownRun(key: key, decision: .table, paragraphID: first.identity, text: text, style: style, link: link, columns: columns, isHeaderCell: isHeader, rowIndex: rowIndex, columnIndex: column)
+        case .paragraph:
+            for (offset, component) in components.enumerated() where offset > 0 {
+                switch component.kind {
+                case .listItem(let ordinal):
+                    let depth = components.count { if case .listItem = $0.kind { return true } else { return false } } - 1
+                    let ordered: Bool
+                    if offset + 1 < components.count {
+                        if case .orderedList = components[offset + 1].kind { ordered = true } else { ordered = false }
+                    } else {
+                        ordered = false
+                    }
+                    return MarkdownRun(
+                        key: component.identity, decision: .listItem(ordinal: ordered ? ordinal : nil, depth: depth), paragraphID: first.identity, text: text, style: style, link: link, columns: 0,
+                        isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+                case .blockQuote:
+                    return MarkdownRun(
+                        key: component.identity, decision: .quote, paragraphID: first.identity, text: text, style: style, link: link, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+                default:
+                    continue
+                }
+            }
+            return MarkdownRun(key: first.identity, decision: .paragraph, paragraphID: first.identity, text: text, style: style, link: link, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+        default:
+            return MarkdownRun(key: first.identity, decision: .paragraph, paragraphID: first.identity, text: text, style: style, link: link, columns: 0, isHeaderCell: false, rowIndex: 0, columnIndex: 0)
+        }
+    }
+
+    private static func block(_ runs: [MarkdownRun]) -> ChatTextBlock? {
+        guard let first = runs.first else { return nil }
+        switch first.decision {
+        case .paragraph:
+            let inline = inlineRuns(runs)
+            return inline.isEmpty ? nil : .paragraph(inline)
+        case .heading(let level):
+            return .heading(level: level, inlineRuns(runs))
+        case .listItem(let ordinal, let depth):
+            return .listItem(ordinal: ordinal, depth: depth, inlineRuns(runs))
+        case .quote:
+            return .quote(inlineRuns(runs))
+        case .rule:
+            return .rule
+        case .code(let language):
+            return .code(language: language, code: codeText(runs))
+        case .table:
+            return buildTable(runs)
+        }
+    }
+
+    private static func inlineRuns(_ runs: [MarkdownRun]) -> [InlineRun] {
+        var out: [InlineRun] = []
+        var lastParagraph = Int.min
+        for run in runs {
+            if run.paragraphID != lastParagraph {
+                if lastParagraph != Int.min { append(&out, "\n", [], nil) }
+                lastParagraph = run.paragraphID
+            }
+            append(&out, run.text, run.style, run.link)
+        }
+        return out
+    }
+
+    private static func codeText(_ runs: [MarkdownRun]) -> String {
+        var text = runs.map(\.text).joined()
+        if text.hasSuffix("\n") { text.removeLast() }
+        return text
+    }
+
+    private static func buildTable(_ runs: [MarkdownRun]) -> ChatTextBlock {
+        let columns = runs.first?.columns ?? 0
+        var header: [[InlineRun]] = Array(repeating: [], count: columns)
+        var rowOrder: [Int] = []
+        var rows: [Int: [[InlineRun]]] = [:]
+        for run in runs {
+            guard run.columnIndex >= 0, run.columnIndex < columns else { continue }
+            if run.isHeaderCell {
+                append(&header[run.columnIndex], run.text, run.style, run.link)
+            } else {
+                if rows[run.rowIndex] == nil {
+                    rows[run.rowIndex] = Array(repeating: [], count: columns)
+                    rowOrder.append(run.rowIndex)
+                }
+                var row = rows[run.rowIndex] ?? []
+                append(&row[run.columnIndex], run.text, run.style, run.link)
+                rows[run.rowIndex] = row
+            }
+        }
+        return .table(header: header, rows: rowOrder.sorted().map { rows[$0] ?? [] })
+    }
+
+    private static func append(_ runs: inout [InlineRun], _ text: String, _ style: InlineStyle, _ link: String?) {
+        guard !text.isEmpty else { return }
+        if var last = runs.last, last.style == style, last.link == link {
+            last.text += text
+            runs[runs.count - 1] = last
+        } else {
+            runs.append(InlineRun(text, style: style, link: link))
+        }
+    }
+
+    private static func inlineStyle(_ inline: InlinePresentationIntent?) -> InlineStyle {
+        guard let inline else { return [] }
+        var style: InlineStyle = []
+        if inline.contains(.stronglyEmphasized) { style.insert(.bold) }
+        if inline.contains(.emphasized) { style.insert(.italic) }
+        if inline.contains(.code) { style.insert(.code) }
+        if inline.contains(.strikethrough) { style.insert(.strike) }
+        return style
+    }
+
+    private static func linkTarget(_ link: URL?, imageURL: URL?) -> String? {
+        guard let url = link ?? imageURL else { return nil }
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" || scheme == "mailto" else { return nil }
+        return url.absoluteString
+    }
+
+    private static func trimTrailingLineEnds(_ text: String) -> String {
+        var text = text
+        while text.hasSuffix("\n") { text.removeLast() }
+        return text
     }
 }
 
 // MARK: - Models
+
+/// One run of a parsed markdown text, with the decision that its
+/// `presentationIntent` gives. `key` is the identity of the component that
+/// decides the block; runs that follow each other with the same key are one
+/// block.
+private struct MarkdownRun {
+    var key: Int
+    var decision: MarkdownDecision
+    var paragraphID: Int
+    var text: String
+    var style: InlineStyle
+    var link: String?
+    var columns: Int
+    var isHeaderCell: Bool
+    var rowIndex: Int
+    var columnIndex: Int
+}
+
+private enum MarkdownDecision: Equatable {
+    case paragraph
+    case heading(level: Int)
+    case listItem(ordinal: Int?, depth: Int)
+    case quote
+    case code(language: String)
+    case rule
+    case table
+}
 
 /// A choice of a picker of the composer.
 public struct AgentChoice: Equatable, Sendable, Identifiable {
@@ -679,12 +1406,29 @@ public enum AgentModels {
     ///    "Sonnet 4".
     /// 3. Any other text: as it is.
     public static func name(_ modelID: String) -> String {
-        notBuilt("A18")
+        if let choice = models.first(where: { $0.id == modelID }) { return choice.name }
+        let parts = modelID.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count >= 3, parts[0] == "claude" else { return modelID }
+        var core = parts
+        if core.count >= 4, let last = core.last, last.count == 8, last.allSatisfy(\.isNumber) {
+            core.removeLast()
+        }
+        guard core.count == 3 || core.count == 4 else { return modelID }
+        let family = core[1]
+        let major = core[2]
+        guard !family.isEmpty, family.allSatisfy(\.isLetter), (1...2).contains(major.count), major.allSatisfy(\.isNumber) else { return modelID }
+        var result = String(family.prefix(1)).uppercased() + String(family.dropFirst()) + " " + major
+        if core.count == 4 {
+            let minor = core[3]
+            guard (1...2).contains(minor.count), minor.allSatisfy(\.isNumber) else { return modelID }
+            result += "." + minor
+        }
+        return result
     }
 
     /// The name of an effort for the owner: the name of the choice of
     /// `efforts` with this `id` (the empty text too). Any other text: as it is.
     public static func effortName(_ effort: String) -> String {
-        notBuilt("A18")
+        efforts.first(where: { $0.id == effort })?.name ?? effort
     }
 }
