@@ -86,8 +86,30 @@ extension Fixture {
     public static func window(drawer: DrawerKind? = nil, panel: Panel? = nil) throws -> FixtureWindow {
         var model = try shellModel()
         model.drawer = drawer
-        let window = FixtureWindow(model: model)
+        let window = FixtureWindow(model: model, state: workState())
         window.work.railClick(workspaceID)
+        if let panel {
+            window.open(panel)
+        }
+        return window
+    }
+
+    /// The window of design 15 (`design/reference/v15-chat.png`): the
+    /// workspace "Standings tie-break" with its three chats, the reference
+    /// chat in the middle, and the two terminals of the design in the
+    /// Terminal drawer. Card A23. `defaults`: where the window keeps the
+    /// selected chat, the seen positions and the drafts. `nil`: in memory.
+    @MainActor
+    public static func chatWindow(drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil) throws -> FixtureWindow {
+        var model = try shellModel()
+        model.tabs = [
+            TerminalTab(id: "t-tests", title: "tests", hostID: "home", status: .live),
+            TerminalTab(id: "t-zsh", title: "zsh", hostID: "this", status: .live),
+        ]
+        model.selectedTabID = "t-tests"
+        model.drawer = drawer
+        let window = FixtureWindow(model: model, state: chatWorkState(), chats: chatStates(), defaults: defaults)
+        window.work.railClick(chatWorkspaceID)
         if let panel {
             window.open(panel)
         }
@@ -199,19 +221,44 @@ public final class FixtureWindow {
     public let shell: FocusShellView
     public let work: WorkController
     private var model: ShellModel
-    private let state = Fixture.workState()
+    /// The chats of the selected workspace (card A23). Nothing is kept
+    /// after the program ends, and nothing is read from the settings.
+    public let chat: ChatController
+    private let state: WorkState
+    private var terminals: [String: SwiftTermSurface] = [:]
+    private var shownTerminalID: String?
 
-    init(model: ShellModel) {
+    /// `chats`: the sample state of a chat, by its ID.
+    init(model: ShellModel, state: WorkState, chats: [String: ChatState] = [:], defaults: UserDefaults? = nil) {
         self.model = model
+        self.state = state
         shell = FocusShellView(model: model)
         work = WorkController(shell: shell)
+        chat = ChatController(shell: shell, defaults: defaults)
         let hosts = model.hosts.map { chip in
             WorkHost(chip: chip, work: chip.id == Fixture.workHostID ? state : WorkState())
         }
         work.hosts = { hosts }
         work.changed = { [weak self] in self?.refresh() }
         work.notice = { text in NSLog("Pitwall: %@", text) }
+        work.chatSheetIsOpen = { [weak self] in self?.chat.hasSheet ?? false }
+        chat.selection = { [weak self] in self?.work.selected }
+        chat.hosts = { hosts }
+        chat.changed = { [weak self] in self?.refresh() }
+        chat.notice = { text in NSLog("Pitwall: %@", text) }
+        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil }
+        chat.sampleState = { chats[$0] }
+        // The times of the reference picture, on every Mac.
+        chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        chat.locale = Locale(identifier: "en_US_POSIX")
         shell.onAction = { [weak self] action in self?.handle(action) }
+        refresh()
+    }
+
+    /// The commands of the chat go to this connection, and the chat on the
+    /// screen is watched there. For a test with a host that it scripts.
+    public func connect(_ connection: Connection) {
+        chat.connection = { _ in connection }
         refresh()
     }
 
@@ -246,10 +293,243 @@ public final class FixtureWindow {
     }
 
     private func refresh() {
-        let decorated = work.decorate(model)
+        chat.follow()
+        let decorated = chat.decorate(work.decorate(model), railHostID: work.currentHostID)
         if shell.model != decorated {
             shell.model = decorated
         }
         work.render()
+        chat.render()
+        showTerminal()
     }
+
+    /// With a chat in the middle, the Terminal drawer shows the sample
+    /// terminal of the selected tab.
+    private func showTerminal() {
+        let id = chat.showsChat && shell.model.drawer == .terminal ? shell.model.selectedTabID : nil
+        guard id != shownTerminalID else { return }
+        shownTerminalID = id
+        guard let id, let lines = Fixture.terminalLines[id] else {
+            shell.setTerminalView(nil)
+            return
+        }
+        if let known = terminals[id] {
+            shell.setTerminalView(known)
+            return
+        }
+        let surface = SwiftTermSurface(frame: NSRect(origin: .zero, size: Theme.Metric.referenceSize))
+        terminals[id] = surface
+        shell.setTerminalView(surface)
+        // The text wraps at the width of the drawer: the view takes its
+        // size first.
+        if shell.frame.isEmpty {
+            shell.frame = NSRect(origin: .zero, size: Theme.Metric.referenceSize)
+        }
+        shell.layoutSubtreeIfNeeded()
+        surface.fit()
+        surface.feed(Data(lines.utf8))
+    }
+}
+
+// Card A23. The sample data of design 15: eleven workspaces whose agents are
+// in every state, the three chats of "Standings tie-break", and the two
+// terminals of the Terminal drawer (`design/explorer/app/test/ide/shared/data.ts`).
+
+extension Fixture {
+    /// The workspace of the reference chat (`ChatSamples.reference()`).
+    public static let chatWorkspaceID = "ws-standings"
+    /// The three chats of that workspace, in the order of their tabs.
+    public static let chatIDs = ["chat-tie-rule", "chat-review", "chat-badge"]
+
+    /// The projects and workspaces of design 15, with the chats of each
+    /// workspace. The rail shows three groups, of 6, 2 and 3 workspaces.
+    public static func chatWorkState() -> WorkState {
+        var state = WorkState()
+        state.gitLogins = [login("l1", "Personal", account: "marc-dev"), login("l2", "Fitfight", account: "fitfight-team")]
+        state.organizations = [
+            organization("o2", "Fitfight", login: "l2", created: 1),
+            organization("o1", "Personal", login: "l1", created: 2),
+            organization("o3", "Amman", login: "l1", created: 3),
+        ]
+        state.projects = [
+            project("p-fitfight", "fitfight", organization: "o2", kind: .git),
+            project("p-pitlane", "pitlane", organization: "o2", kind: .git),
+            project("p-ide", "ide", organization: "o1", kind: .git),
+            project("p-voice", "voice-agent", organization: "o3", kind: .git),
+        ]
+        // Name, branch, project, and the state of the agent of its one chat.
+        let rows: [(String, String, String, String, AgentDot)] = [
+            (chatWorkspaceID, "Standings tie-break", "bern/standings-tie-break", "p-fitfight", .needsYou),
+            ("ws-ide-rebuild", "Conductor IDE rebuild", "bern/conductor-ide-rebuild", "p-fitfight", .working),
+            ("ws-voice-calls", "Voice agent call architecture", "bern/voice-agent-call-architecture", "p-fitfight", .unread),
+            ("ws-strava", "Strava TOS workaround", "bern/strava-tos", "p-fitfight", .working),
+            ("ws-f1", "F1 realtime dashboard", "bern/f1-realtime", "p-pitlane", .idle),
+            ("ws-scaleway", "Scaleway auto scaling database", "bern/scaleway-autoscale", "p-pitlane", .error),
+            ("ws-admin", "Admin charts", "bern/admin-charts", "p-ide", .idle),
+            ("ws-images", "Group image sizes", "bern/group-image-sizes", "p-ide", .unread),
+            ("ws-glossary", "Police Nationale glossary", "amman-v2/glossary", "p-voice", .idle),
+            ("ws-cap", "50+ people challenge", "bern/remove-member-cap", "p-voice", .idle),
+            ("ws-blend", "Blend replacement", "bern/blend-replacement", "p-voice", .idle),
+        ]
+        for (index, row) in rows.enumerated() {
+            // The list shows the newest first, so the first row is the newest.
+            state.workspaces.append(
+                workspace(
+                    row.0, project: row.3, name: row.1, branch: row.2, state: .ready, port: UInt32(41010 + 10 * index),
+                    created: UInt64(rows.count - index)))
+            guard row.0 != chatWorkspaceID else { continue }
+            state.chats.append(chat("chat-\(row.0)", workspace: row.0, title: row.1, created: 1, agent: row.4))
+        }
+        let reference = ChatSamples.reference()
+        var first = reference.chat
+        first.lastSeq = reference.lastSeq
+        first.pendingApprovals = UInt32(reference.approvals.count)
+        state.chats.append(first)
+        state.chats.append(chat(chatIDs[1], workspace: chatWorkspaceID, title: "Review before merge", created: first.createdMs + 1, agent: .working))
+        state.chats.append(chat(chatIDs[2], workspace: chatWorkspaceID, title: "Tie badge copy", created: first.createdMs + 2, agent: .idle))
+        return state
+    }
+
+    /// The sample state of the chats that the fixture can show or whose
+    /// last turn failed.
+    public static func chatStates() -> [String: ChatState] {
+        var states = [chatIDs[0]: ChatSamples.reference()]
+        states[chatIDs[1]] = review()
+        var badge = ChatState()
+        badge.chat = chat(chatIDs[2], workspace: chatWorkspaceID, title: "Tie badge copy", created: 3, agent: .idle)
+        states[chatIDs[2]] = badge
+        // The last turn of this chat failed: its workspace has the error dot.
+        var failed = ChatState()
+        failed.chat = chat("chat-ws-scaleway", workspace: "ws-scaleway", title: "Scaleway auto scaling database", created: 1, agent: .idle)
+        var turn = ChatTurn()
+        var completed = PWTurnCompleted()
+        completed.status = .failed
+        turn.completed = completed
+        failed.entries = [ChatEntry(id: "turn-t1", turnID: "t1", tsMs: 1, body: .turn(turn))]
+        states["chat-ws-scaleway"] = failed
+        return states
+    }
+
+    /// "Review before merge": the agent reads the change of the branch.
+    private static func review() -> ChatState {
+        var state = ChatState()
+        var reset = PWSessionReset()
+        reset.chat = chat(chatIDs[1], workspace: chatWorkspaceID, title: "Review before merge", created: 2, agent: .idle)
+        ChatStore.reset(&state, reset)
+        // 12 Nov 2026, 2:23 PM in UTC.
+        let start: UInt64 = 1_794_493_380_000
+        var seq: UInt64 = 0
+        func stored(_ body: PWAgentEvent.OneOf_Body, item: String = "", after ms: UInt64 = 0) {
+            seq += 1
+            var event = PWAgentEvent()
+            event.seq = seq
+            event.tsMs = start + ms
+            event.turnID = "t1"
+            event.itemID = item
+            event.body = body
+            ChatStore.apply(&state, event)
+        }
+        func completed(_ item: PWItem) -> PWAgentEvent.OneOf_Body {
+            var body = PWItemCompleted()
+            body.item = item
+            return .itemCompleted(body)
+        }
+        var started = PWTurnStarted()
+        started.promptID = "p1"
+        stored(.turnStarted(started))
+        var block = PWPromptBlock()
+        block.text = "Review the tie-break change before I merge it. Look for a case where two ranks could still jump."
+        var prompt = PWItem()
+        prompt.itemID = "prompt-p1"
+        prompt.kind = .userMessage
+        prompt.blocks = [block]
+        stored(completed(prompt), item: prompt.itemID)
+        var running = PWSessionStateChanged()
+        running.state = .running
+        stored(.sessionState(running))
+        var diff = PWItem()
+        diff.itemID = "tool-1"
+        diff.kind = .toolCall
+        diff.name = "Bash"
+        diff.toolKind = .execute
+        diff.title = "Read the change of the branch"
+        diff.status = .completed
+        diff.output = " web/lib/scoring/score-fight.ts      | 12 +++++++-----\n web/lib/scoring/score-fight.test.ts | 24 ++++++++++++++++++++++++\n 2 files changed, 31 insertions(+), 5 deletions(-)"
+        stored(completed(diff), item: diff.itemID, after: 4_000)
+        var text = PWItem()
+        text.itemID = "text-1"
+        text.kind = .assistantText
+        text.text = "The rank itself is right now. I am checking the order of two members with the same total and the same `userId` prefix."
+        stored(completed(text), item: text.itemID, after: 9_000)
+        return state
+    }
+
+    /// A chat record whose agent is in this state, as its host would list it.
+    private static func chat(_ id: String, workspace: String, title: String, created: UInt64, agent: AgentDot) -> PWChat {
+        var chat = PWChat()
+        chat.chatID = id
+        chat.workspaceID = workspace
+        chat.agent = "claude"
+        chat.account = "a"
+        chat.title = title
+        chat.model = "opus"
+        chat.effort = "xhigh"
+        chat.createdMs = created
+        chat.activeMs = created
+        chat.state = .idle
+        switch agent {
+        case .needsYou:
+            chat.state = .requiresAction
+            chat.pendingApprovals = 1
+        case .working:
+            chat.state = .running
+        case .unread:
+            // Nothing of the fixture was seen: any event is a new one.
+            chat.lastSeq = 12
+        case .error, .idle:
+            break
+        }
+        return chat
+    }
+
+    /// What the two terminals of the drawer hold, by the ID of their tab:
+    /// the lines of design 15, in the colors of the sheet.
+    static let terminalLines: [String: String] = {
+        func color(_ hex: UInt32) -> String { "\u{1B}[38;2;\((hex >> 16) & 0xFF);\((hex >> 8) & 0xFF);\(hex & 0xFF)m" }
+        let text = color(0xF4F4F5), body = color(0xD0D0D4), soft = color(0xA0A0A6), mute = color(0x6C6C73)
+        let add = color(0x74D39A), del = color(0xF0766B)
+        func prompt(_ machine: UInt32, _ command: String) -> String {
+            "\(color(machine))standings-tie-break\(mute) git:(\(body)bern/standings-tie-break\(mute)) \(text)\(command)"
+        }
+        let home: UInt32 = 0x4ADE80, this: UInt32 = 0x60A5FA
+        let tests = [
+            prompt(home, "npm test -- lib/scoring"),
+            "\(mute)> fitfight-web@0.1.0 test",
+            "\(mute)> tsx --test lib/scoring/*.test.ts",
+            "",
+            "\(text)▶ competitionRank",
+            "\(add)  ✔ tied members share a rank (0.41ms)",
+            "\(add)  ✔ next rank skips tied places (0.12ms)",
+            "\(text)▶ scoreFight",
+            "\(add)  ✔ ties sort by user id (0.88ms)",
+            "\(add)  ✔ goal is hit at exactly the goal (0.10ms)",
+            "\(add)  ✔ synced today uses the member time zone (1.92ms)",
+            "",
+            "\(soft)ℹ tests 14",
+            "\(add)ℹ pass 14",
+            "\(soft)ℹ fail 0",
+            "\(mute)ℹ duration_ms 412",
+            prompt(home, ""),
+        ]
+        let zsh = [
+            prompt(this, "git status --short"),
+            "\(soft) M web/app/api/v1/fights/[id]/standings/route.ts",
+            "\(soft) M web/lib/scoring/score-fight.test.ts",
+            "\(soft) M web/lib/scoring/score-fight.ts",
+            prompt(this, "curl -s home-mac:3000/api/v1/fights/duel/standings | jq '.standings[0]'"),
+            "\(del)curl: (7) Failed to connect to home-mac port 3000: Connection refused",
+            prompt(this, ""),
+        ]
+        return ["t-tests": tests.joined(separator: "\r\n"), "t-zsh": zsh.joined(separator: "\r\n")]
+    }()
 }
