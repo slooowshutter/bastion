@@ -127,12 +127,13 @@ pub fn check_path(path: &str) -> Result<(), EngineError> {
 ///      so no link can be there.
 ///    - **A link**: its target is read (`read_link`), made absolute from
 ///      the folder that holds the link, and resolved with `canonicalize`.
-///      When that fails (a link to nothing, a loop): `NOT_FOUND`. The link
-///      is followed only when the resolved target is one of the allowed
-///      roots or is inside one (compared part by part, `Path::starts_with`),
-///      **and** no part of the resolved target below that root equals
-///      `.git` with no regard to case. Then the walk goes on from the
-///      resolved target. Any other link: `NOT_FOUND`.
+///      When one of the two fails (a link to nothing, a loop):
+///      `NOT_FOUND`. The link is followed only when, for one of the
+///      allowed roots, the resolved target is that root or is inside it
+///      (compared part by part, `Path::starts_with`) **and** no part of
+///      the resolved target below that root equals `.git` with no regard
+///      to case. Then the walk goes on from the resolved target. Any other
+///      link: `NOT_FOUND`.
 ///    - **Anything else** (a folder, a file, a FIFO, a socket, a device):
 ///      the walk goes on from `next`.
 ///    - Any other error of `symlink_metadata`: `TOOL_FAILED` with
@@ -180,11 +181,12 @@ pub fn git_state(xy: &str) -> pb::FileGitState {
 
 /// `list_files` (3.2): one page of the tree of a workspace.
 ///
-/// `tools.git` is the program. `env` goes to every git run (`crate::tools`:
-/// `run_to_file` for the two long lists, with `TOOL_TIMEOUT`). `tmp` is a
-/// folder that exists, for the output files: name them
-/// `pitwall-files-<new uuid>` and remove them before the function returns,
-/// in every case. `after` is the last path of the page before, and empty
+/// `tools.git` is the program. `env` goes to every git run. Each of the
+/// three git lists below can be long: run them with
+/// `crate::tools::run_to_file` and `TOOL_TIMEOUT`. `tmp` is a folder that
+/// exists, for the output files: name them `pitwall-files-<new uuid>`
+/// (`pitwall_protocol::ids::new_id`) and remove them before the function
+/// returns, in every case. `after` is the last path of the page before, and empty
 /// for the first page. It is compared as bytes and not checked.
 ///
 /// # A project of kind `GIT`
@@ -195,17 +197,26 @@ pub fn git_state(xy: &str) -> pb::FileGitState {
 ///    `git ls-files -s --cached --others --exclude-standard -z`. The output
 ///    is a list of records, each ended by a NUL. A record that starts with
 ///    6 digits, a space, a hex object ID, a space, one digit and a tab is a
-///    **tracked** record `<mode> <object> <stage>\t<path>`: mode `120000`
-///    is the kind `LINK`, `160000` is `SUBMODULE`, any other is `FILE`.
+///    **tracked** record `<mode> <object> <stage>\t<path>` (the ID is one
+///    or more hex digits; a file that git does not track and whose name
+///    looks like such a record is read as one, and that is accepted): mode
+///    `120000` is the kind `LINK`, `160000` is `SUBMODULE`, any other is
+///    `FILE`.
 ///    Every other record is the bare path of an **untracked** entry: a
 ///    path that ends with `/` is a folder that is a git repository of its
 ///    own, and is one entry of the kind `SUBMODULE` whose path has no `/`
 ///    at its end (`nested/` gives `nested`); for any other one
-///    `symlink_metadata` gives the kind: a link is `LINK`, a plain file is
-///    `FILE`, and an entry that is neither, or that is gone, is not listed.
+///    `symlink_metadata` gives the kind: a link is `LINK` (it is not
+///    followed), a plain file is `FILE`, and an entry that is neither, or
+///    that is gone, is not listed. Look only at the untracked paths that
+///    the page needs (to fill it, and to know `more`): never at every path
+///    of a big tree.
 /// 2. **The second source**:
-///    `git status --porcelain=v2 -z --untracked-files=all --no-renames`.
-///    Its records, each ended by a NUL:
+///    `git --no-optional-locks status --porcelain=v2 -z --untracked-files=all --no-renames`
+///    (`--no-optional-locks` is an option of `git`, before `status`: the
+///    app asks for this list again and again while an agent runs git in
+///    the same worktree, and a status that takes the lock of the index
+///    would make that git fail). Its records, each ended by a NUL:
 ///    - `1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>`: the path is what
 ///      follows the 8th space.
 ///    - `u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>`: the path
@@ -213,7 +224,9 @@ pub fn git_state(xy: &str) -> pb::FileGitState {
 ///    - `? <path>`: the state is `UNTRACKED`. A `/` at the end is removed.
 ///    - A record that starts with `#` or `!`, and any other: skipped.
 ///
-///    The state of a `1` record is `git_state(XY)`.
+///    The state of a `1` record is `git_state(XY)`. A path with a `?`
+///    record and another record (a file taken out of the index with
+///    `git rm --cached` and kept on the disk) is `UNTRACKED`.
 /// 3. **The paths** are those of both sources together: a file deleted
 ///    with `git rm` is in the second source only, and is an entry of the
 ///    kind `FILE`. Each path is listed once (git lists a path in conflict
@@ -228,21 +241,31 @@ pub fn git_state(xy: &str) -> pb::FileGitState {
 ///      the worktree is a link to `<main_path>/<shared>`: this one link is
 ///      followed, and only when `resolve(workspace, project, <shared>)`
 ///      allows it. The paths of the entries start with `<shared>/`.
+///      A `<shared>` that `resolve` refuses (a link to another place) is
+///      not walked at all.
+///    - `.context` is walked only when `symlink_metadata` says that it is
+///      a folder: one that is a link is not walked.
 ///    - The walk of both: `read_dir` and `symlink_metadata`. A folder is
-///      entered. A link is never followed and is not listed. A FIFO, a
-///      socket and a device are not listed. A folder that cannot be read
-///      is skipped, with a line in the log. The names of one folder are
-///      taken in byte order. The walk stops when all roots together gave
-///      `FILE_LIST_MAX` entries: `cut` of the answer is then true.
+///      entered, except one whose name equals `.git` with no regard to
+///      case. A link is never followed and is not listed. A FIFO, a socket
+///      and a device are not listed. A folder that cannot be read is
+///      skipped, with a line in the log. The names of one folder are taken
+///      in byte order. The walk stops when all roots together gave
+///      `FILE_LIST_MAX` entries: `cut` of the answer is true when a file
+///      was left out for that.
 ///    - The files of the copy list: one more run,
 ///      `git ls-files --others --ignored --exclude-standard --directory -z`.
 ///      Each record that does not end with `/`, that matches a pattern of
 ///      `project.settings.copy_list` (`crate::copy::matches(pattern, path)`)
-///      and that is a plain file is an entry. They do not count for
-///      `FILE_LIST_MAX`.
+///      and that is a plain file (`symlink_metadata`: a link is not) is an
+///      entry. They do not count for `FILE_LIST_MAX`. A record that is not
+///      UTF-8 matches no pattern, and is not counted in `skipped_names`.
 /// 5. **Names.** A path that is not valid UTF-8 is not listed.
 ///    `skipped_names` is the count of such paths, each counted once, of the
-///    two sources and the roots, in the whole tree (not only in this page).
+///    two sources and the walks, in the whole tree (not only in this
+///    page). In a walk, each file below a folder with such a name counts.
+///    A path that `check_path` would refuse (a name with a tab) is listed
+///    all the same: a read of it is refused.
 /// 6. **The order and the page.** The entries are sorted by the bytes of
 ///    their paths. The page holds the entries whose path is after `after`
 ///    in that order (all of them when `after` is empty), from the first:
@@ -270,9 +293,11 @@ pub fn git_state(xy: &str) -> pb::FileGitState {
 /// whose name equals `.git` with no regard to case, is one of
 /// `pitwall_core::limits::REBUILD_FOLDERS`, or is an entry of
 /// `project.settings.rebuildable` that has no `/` (an entry with a `/` is
-/// compared with the whole relative path of the folder). It stops at
-/// `FILE_LIST_MAX` entries: `cut` is then true. Rules 5 and 6 hold. Each
-/// page walks the folder again.
+/// compared with the whole relative path of the folder). A plain file
+/// whose name starts with `WRITE_PREFIX` is not listed: no exclude file
+/// hides it here. The walk stops at `FILE_LIST_MAX` entries: `cut` is true
+/// when a file was left out for that. Rules 5 and 6 hold. Each page walks
+/// the folder again.
 pub async fn list_files(
     tools: &Tools,
     workspace: &Path,
@@ -289,9 +314,10 @@ pub async fn list_files(
 ///
 /// 1. `resolve(workspace, project, &read.path)`: its error is returned.
 /// 2. `symlink_metadata` of that place. Nothing there (the error kind
-///    `NotFound` or `NotADirectory`): `NOT_FOUND`. Not a plain file (a
-///    folder, a FIFO, a socket, a device): `FAILED_PRECONDITION`. A FIFO
-///    is never opened: an open would wait for ever.
+///    `NotFound` or `NotADirectory`): `NOT_FOUND`. Any other error:
+///    `TOOL_FAILED` with `READ_FAILED`. Not a plain file (a folder, a
+///    FIFO, a socket, a device): `FAILED_PRECONDITION`. A FIFO is never
+///    opened: an open would wait for ever.
 /// 3. **A file of at most `FILE_READ_MAX_BYTES`**: all of it is read.
 ///    `bytes` is the count of bytes read, `revision` is `revision(all)`,
 ///    `text` is true when all of it is valid UTF-8 (an empty file is
@@ -305,7 +331,7 @@ pub async fn list_files(
 ///    is empty, `text` is false, `bytes` is its size, `binary` comes from
 ///    its first `BINARY_SNIFF_BYTES` bytes, and `data` is at most
 ///    `min(read.max_bytes, FILE_READ_MAX_BYTES)` bytes from `read.offset`
-///    (a seek).
+///    (a seek). An offset at or after the end gives no data here too.
 /// 5. The rest of the answer: `path` is `read.path` as it came, `offset` is
 ///    `read.offset`, `mode` is the permission bits of the file (its mode
 ///    and `0o7777`), `written` is false.
@@ -329,11 +355,14 @@ pub async fn read_file(workspace: &Path, project: &ProjectRow, read: &pb::ReadFi
 ///      Nothing there (as in `read_file`): `NOT_FOUND`. Not a plain file: `FAILED_PRECONDITION`.
 ///      A file of more than `FILE_READ_MAX_BYTES`: `FAILED_PRECONDITION`
 ///      (it has no revision, so no write is possible).
-///    - The file is read, and its revision of now is computed. When it is
-///      not `write.base_revision`: **nothing is written**, and the answer
-///      is `Ok` with `written` false, `revision` the one of now, `bytes`
-///      the size of now, and `binary`, `text` and `mode` of the file of
-///      now.
+///    - The file is read, and its revision of now is computed (a read
+///      that fails: `TOOL_FAILED` with `READ_FAILED`; a file that the read
+///      finds bigger than `FILE_READ_MAX_BYTES`: `FAILED_PRECONDITION`).
+///      When the revision is not `write.base_revision`: **nothing is
+///      written**, and the answer is `Ok` with `written` false, `path` as
+///      it came, `revision` the one of now, `bytes` the size of now,
+///      `binary`, `text` and `mode` of the file of now, `offset` 0 and no
+///      `data`.
 /// 3. **With `create` true** (`base_revision` is not read):
 ///    - The parent: `resolve` of the path without its last part gives the
 ///      real folder; for a path of one part it is the resolved folder of
@@ -356,7 +385,10 @@ pub async fn read_file(workspace: &Path, project: &ProjectRow, read: &pb::ReadFi
 ///    `NEW_FILE_MODE` for a new one, set with `set_permissions`. Then
 ///    `sync_all` (the `fsync`), then a rename over the target. On any
 ///    failure the temporary file is removed, and the error is `TOOL_FAILED`
-///    with `WRITE_FAILED`, the cause in the log.
+///    with `WRITE_FAILED`, the cause in the log. The rename replaces the
+///    old file as a whole: a file that cannot be written (mode 0444) is
+///    replaced too, and a hard link to the old file keeps the old bytes.
+///    That is accepted.
 /// 6. **The answer** of a write: `path` is `write.path` as it came,
 ///    `written` true, `revision` is `revision(&write.data)`, `bytes` is the
 ///    length of `write.data`, `offset` 0, no `data`, `binary` and `text`
