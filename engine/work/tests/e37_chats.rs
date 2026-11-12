@@ -1800,3 +1800,501 @@ fn e37_every_event_of_every_fixture_fits_in_a_message() {
     }
     assert!(largest > 0 && largest <= SESSION_EVENT_MAX_BYTES, "{largest}");
 }
+
+// ------------------------------------------- what the engine writes (6.3)
+
+fn update(chat_id: &str, title: Option<&str>, model: Option<&str>, effort: Option<&str>) -> Body {
+    Body::UpdateChat(pb::UpdateChat {
+        chat_id: chat_id.to_string(),
+        title: title.map(str::to_string),
+        model: model.map(str::to_string),
+        effort: effort.map(str::to_string),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_model_change_with_a_live_process_is_sent_before_the_next_prompt() {
+    let w = World::new("model-change", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+
+    // The title of the owner stays: the first prompt does not replace it.
+    let Ok(Outcome::Chat(named)) = w.run(update(&chat_id, Some("My chat"), None, None)).await else {
+        panic!("update_chat");
+    };
+    assert_eq!(named.title, "My chat");
+    assert_eq!(w.refused(update(&chat_id, Some(&"x".repeat(81)), None, None)).await, ErrorCode::InvalidArgument as i32);
+    assert_eq!(w.refused(update(&chat_id, Some("a\nb"), None, None)).await, ErrorCode::InvalidArgument as i32);
+    assert_eq!(w.refused(update(&chat_id, None, Some("-p"), None)).await, ErrorCode::InvalidArgument as i32);
+    assert_eq!(w.refused(update(&new_id(), Some("x"), None, None)).await, ErrorCode::NotFound as i32);
+
+    w.send(&chat_id, "one").await;
+    w.turns(&chat_id, 1).await;
+    assert_eq!(w.sent(&chat_id).len(), 2, "no model was chosen: nothing is sent for it");
+
+    // Only the fields that are set change.
+    let Ok(Outcome::Chat(changed)) = w.run(update(&chat_id, None, Some("sonnet"), Some("high"))).await else {
+        panic!("update_chat");
+    };
+    assert_eq!(
+        (changed.title.as_str(), changed.model.as_str(), changed.effort.as_str()),
+        ("My chat", "sonnet", "high")
+    );
+    let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
+    assert_eq!((row.title.as_str(), row.model.as_str(), row.effort.as_str()), ("My chat", "sonnet", "high"));
+    assert_eq!(w.listed(&chat_id).model, "sonnet");
+    assert_eq!(w.sent(&chat_id).len(), 2, "the line waits for the next prompt");
+
+    w.send(&chat_id, "two").await;
+    let events = w.turns(&chat_id, 2).await;
+    let mut sent = w.sent(&chat_id);
+    assert_eq!(sent.len(), 4);
+    // The line of the fixture, with the request ID of this run.
+    let mut recorded = fixture_sent("model-change")[2].clone();
+    recorded["request_id"] = sent[2]["request_id"].take();
+    sent[2]["request_id"] = recorded["request_id"].clone();
+    assert_eq!(sent[2], recorded);
+    assert_eq!(sent[3]["type"], "user");
+    let models: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::SessionStarted(started)) => Some(started.model.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(models.len(), 2);
+    assert_ne!(models[0], models[1], "the `init` frame of the second turn has the new model");
+    // The same model again: no second line.
+    w.stop().await;
+    assert_eq!(w.starts().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_picture_goes_to_the_agent_and_not_into_the_journal() {
+    let w = World::new("text", "").await;
+    let (workspace, folder) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.script_agent("        pass");
+    std::fs::create_dir_all(folder.join(".context/attachments/1")).expect("folder");
+    std::fs::write(folder.join(".context/attachments/1/shot.png"), b"foobar").expect("the picture");
+    std::fs::write(folder.join(".context/attachments/1/notes.txt"), b"plain text").expect("the file");
+    // The agent can make links in its workspace. The engine follows none out of it.
+    std::os::unix::fs::symlink("/etc/hosts", folder.join(".context/attachments/1/link.png")).expect("link");
+    let attachment = |name: &str, media_type: &str| pb::PromptBlock {
+        block: Some(Block::Attachment(pb::Attachment {
+            path: format!(".context/attachments/1/{name}"),
+            media_type: media_type.to_string(),
+        })),
+    };
+    let refused = w
+        .send_blocks(&chat_id, &new_id(), vec![attachment("link.png", "image/png")])
+        .await
+        .expect_err("a link out of the workspace");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument as i32);
+
+    let blocks = vec![
+        attachment("shot.png", "image/png"),
+        text("What is this?"),
+        attachment("notes.txt", "text/plain"),
+    ];
+    w.send_blocks(&chat_id, &new_id(), blocks.clone()).await.expect("accepted");
+    let events = w.turns(&chat_id, 1).await;
+    // The frame holds the picture, and a text with the path of each file.
+    let frames: Vec<Value> = w.stdin_log().into_iter().filter(|line| line["type"] == "user").collect();
+    assert_eq!(
+        frames,
+        [json!({ "type": "user", "message": { "role": "user", "content": [
+            { "type": "image", "source": { "type": "base64", "media_type": "image/png", "data": "Zm9vYmFy" } },
+            { "type": "text", "text": ".context/attachments/1/shot.png" },
+            { "type": "text", "text": "What is this?" },
+            { "type": "text", "text": ".context/attachments/1/notes.txt" },
+        ] } })]
+    );
+    // The `sent` record says where the picture is, and does not hold it.
+    let sent = w.sent(&chat_id);
+    assert_eq!(
+        sent[1]["message"]["content"][0]["source"]["data"],
+        "6 bytes, in .context/attachments/1/shot.png"
+    );
+    for index in 1..4 {
+        assert_eq!(sent[1]["message"]["content"][index], frames[0]["message"]["content"][index]);
+    }
+    assert!(
+        w.journal(&chat_id)
+            .iter()
+            .all(|record| !String::from_utf8_lossy(&record.payload).contains("Zm9vYmFy"))
+    );
+    // The event holds the paths, relative to the workspace.
+    let message = events
+        .iter()
+        .find_map(|event| match &event.body {
+            Some(EventBody::ItemCompleted(completed)) => completed.item.clone().filter(|item| item.kind() == pb::ItemKind::UserMessage),
+            _ => None,
+        })
+        .expect("the message of the owner");
+    assert_eq!(message.blocks, blocks);
+    w.stop().await;
+}
+
+// ----------------------------------------------------------- the limits
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_one_more_process_than_the_limit_stops_the_one_that_was_idle_the_longest() {
+    let w = World::new("allow", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    // As many chats as processes may run, each in a turn that waits.
+    let mut chats = Vec::new();
+    for _ in 0..AGENT_PROCESSES_MAX {
+        let chat_id = w.chat(&workspace.workspace_id).await;
+        w.send(&chat_id, "go").await;
+        chats.push(chat_id);
+    }
+    let mut requests = Vec::new();
+    for chat_id in &chats {
+        requests.push(request_id_of(&approval_of(&w, chat_id).await));
+    }
+    assert_eq!(w.starts().len(), AGENT_PROCESSES_MAX);
+
+    // One more, and none is idle: the start failed, and the prompt waits.
+    let extra = w.chat(&workspace.workspace_id).await;
+    let prompt_id = w.send(&extra, "go").await;
+    let events = w.wait(&extra, "a notice", |events| has(events, "notice:error")).await;
+    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
+    assert_eq!(
+        notices(&events, pb::NoticeLevel::Error)[0],
+        format!("The agent did not start: {AGENT_PROCESSES_MAX} agent processes run, and none of them is idle. The prompt waits in the queue.")
+    );
+    assert_eq!(w.listed(&extra).queued, 1);
+
+    // Two get idle, the second chat first. The retry stops that one.
+    for index in [1, 0] {
+        w.done(answer(&chats[index], &requests[index], pb::ApprovalOption::AllowOnce, "")).await;
+        w.turns(&chats[index], 1).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    w.done(retry(&extra)).await;
+    approval_of(&w, &extra).await;
+    assert_eq!(delivered(&w.latest(&extra).await), [prompt_id]);
+    let stopped = w
+        .wait(&chats[1], "the end of the idle process", |events| has(events, "state:exited"))
+        .await;
+    assert!(has(&stopped, "session_exited:idle"), "{:?}", kinds(&stopped));
+    assert_eq!(w.listed(&chats[0]).state, SessionState::Idle as i32, "the other idle one runs on");
+    assert_eq!(w.starts().len(), AGENT_PROCESSES_MAX + 1);
+    // The chat whose process was stopped starts a new one at its next prompt.
+    w.done(answer(&chats[2], &requests[2], pb::ApprovalOption::AllowOnce, "")).await;
+    w.turns(&chats[2], 1).await;
+    w.send(&chats[1], "again").await;
+    let again = w
+        .wait(&chats[1], "a second approval request", |events| {
+            kinds(events).iter().filter(|kind| *kind == "approval_requested").count() == 2
+        })
+        .await;
+    assert!(has(&again, "session_exited:idle"));
+    w.stop().await;
+    for chat_id in chats.iter().chain([&extra]) {
+        assert_eq!(w.listed(chat_id).state, SessionState::Exited as i32);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_workspace_has_a_limit_of_chats_and_a_chat_needs_a_ready_workspace() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let id = workspace.workspace_id.clone();
+    let mut subscription = w.registry.subscribe_host();
+    for _ in 0..CHATS_MAX {
+        w.chat(&id).await;
+    }
+    let create = |workspace_id: &str| {
+        Body::CreateChat(pb::CreateChat {
+            workspace_id: workspace_id.to_string(),
+            ..Default::default()
+        })
+    };
+    assert_eq!(w.refused(create(&id)).await, ErrorCode::LimitExceeded as i32);
+    assert_eq!(w.stored(|s| s.chats_of(&id)).len(), CHATS_MAX);
+    // Each new chat came on the `host` stream one time, and is in the snapshot.
+    let mut upserted = 0;
+    while let Ok((_, event)) = subscription.events.try_recv() {
+        if matches!(event, pb::host_event::Event::ChatUpserted(_)) {
+            upserted += 1;
+        }
+    }
+    assert_eq!(upserted, CHATS_MAX);
+    assert_eq!(w.registry.subscribe_host().snapshot.chats.len(), CHATS_MAX);
+
+    // The result of `create_chat` is stored: the same command makes no second chat.
+    let (other, _) = w.folder_workspace("second").await;
+    let command_id = new_id();
+    let first = w.run_with(&command_id, create(&other.workspace_id)).await;
+    let again = w.run_with(&command_id, create(&other.workspace_id)).await;
+    assert!(first.is_ok() && first == again);
+    assert_eq!(w.stored(|s| s.chats_of(&other.workspace_id)).len(), 1);
+
+    // A workspace that is not ready has no chat.
+    let mut failed = other.clone();
+    failed.state = pb::WorkspaceState::Failed as i32;
+    w.stored(|s| s.update_workspace(&failed));
+    assert_eq!(w.refused(create(&other.workspace_id)).await, ErrorCode::FailedPrecondition as i32);
+    w.stop().await;
+}
+
+// -------------------------------------------- the paths of the host (5.6)
+
+/// An event with the content of the agent taken out, by the names of
+/// section 5.6. A notice is content when its record is a frame of the agent.
+fn without_agent_content(mut event: pb::AgentEvent, from_agent: bool) -> pb::AgentEvent {
+    let clear = |item: &mut Option<pb::Item>| {
+        if let Some(item) = item {
+            item.text.clear();
+            item.input_json.clear();
+            item.output.clear();
+            item.title.clear();
+        }
+    };
+    match event.body.as_mut() {
+        Some(EventBody::ItemStarted(body)) => clear(&mut body.item),
+        Some(EventBody::ItemUpdated(body)) => clear(&mut body.item),
+        Some(EventBody::ItemCompleted(body)) => clear(&mut body.item),
+        Some(EventBody::ApprovalRequested(body)) => {
+            body.description.clear();
+            body.input_json.clear();
+        }
+        Some(EventBody::Notice(body)) if from_agent => body.text.clear(),
+        Some(EventBody::TurnCompleted(body)) => body.error_message.clear(),
+        _ => {}
+    }
+    event
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_no_field_that_the_engine_fills_holds_a_path_of_the_host() {
+    let w = World::new("allow", "").await;
+    let (workspace, folder) = w.workspace("alpha").await;
+    let id = workspace.workspace_id.clone();
+    let chat_id = w.chat(&id).await;
+    let needle = w.top.file_name().expect("a name").to_string_lossy().into_owned();
+    let mut seen = Vec::new();
+
+    // A start that fails: the program is a path under the random folder.
+    std::fs::remove_file(w.top.join("claude")).expect("remove");
+    w.send(&chat_id, "one").await;
+    w.wait(&chat_id, "a notice", |events| has(events, "notice:error")).await;
+    // A turn with an approval and an attachment, and both checkpoints.
+    // In the turns that the replay plays again, it waits for no answer.
+    w.replay("allow", "--loop");
+    std::fs::create_dir_all(folder.join(".context/attachments/1")).expect("folder");
+    std::fs::write(folder.join(".context/attachments/1/a.txt"), "x").expect("file");
+    let attachment = pb::PromptBlock {
+        block: Some(Block::Attachment(pb::Attachment {
+            path: ".context/attachments/1/a.txt".to_string(),
+            media_type: "text/plain".to_string(),
+        })),
+    };
+    w.send_blocks(&chat_id, &new_id(), vec![text("two"), attachment]).await.expect("accepted");
+    w.done(retry(&chat_id)).await;
+    let request_id = request_id_of(&approval_of(&w, &chat_id).await);
+    let waiting = w.subscribe(&chat_id, None).await.reset.expect("a reset").1;
+    seen.push(format!("{:?}", waiting.chat));
+    seen.push(format!("{:?}", waiting.queue));
+    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::AllowOnce, "")).await;
+    w.wait(&chat_id, "two turns and their checkpoints", |events| {
+        kinds(events).iter().filter(|kind| *kind == "checkpoint:turn_end").count() == 2
+    })
+    .await;
+    // A checkpoint that fails: git says where, and the notice does not.
+    let hidden = folder.with_extension("hidden");
+    std::fs::rename(folder.join(".git"), &hidden).expect("break the worktree");
+    w.send(&chat_id, "three").await;
+    let events = w
+        .wait(&chat_id, "the notices of the checkpoints", |events| notices(events, pb::NoticeLevel::Warning).len() == 2)
+        .await;
+    assert_eq!(
+        notices(&events, pb::NoticeLevel::Warning),
+        [
+            "The checkpoint before this prompt could not be made. The log of the engine has the cause.",
+            "The checkpoint at the end of this turn could not be made. The log of the engine has the cause.",
+        ]
+    );
+    assert_eq!(completed(&events).len(), 3, "the turn goes on with no checkpoint");
+    std::fs::rename(&hidden, folder.join(".git")).expect("mend the worktree");
+    w.stop().await;
+
+    // Every stored event, the chat, the checkpoints, and the errors of the engine.
+    let agent_records: Vec<(u32, u64)> = w
+        .journal(&chat_id)
+        .iter()
+        .filter(|record| record.source == Source::Agent)
+        .map(|record| (record.at.segment, record.at.offset))
+        .collect();
+    let all = w.latest(&chat_id).await;
+    assert!(all.len() > 60 && has(&all, "session_exited:engine_stop"));
+    for event in all {
+        let place = event.raw_ref.as_ref().map(|at| (at.segment, at.offset)).expect("a place");
+        let from_agent = agent_records.contains(&place);
+        seen.push(format!("{:?}", without_agent_content(event, from_agent)));
+    }
+    seen.push(format!("{:?}", w.listed(&chat_id)));
+    seen.push(format!("{:?}", w.stored(|s| s.checkpoints_of(&id, 99))));
+    for line in &seen {
+        assert!(!line.contains(&needle), "a path of the host: {line}");
+    }
+    // The test can find one: the journal has them, in the frames of the engine.
+    assert!(w.starts()[0]["cwd"].as_str().expect("a path").contains(&needle));
+}
+
+// ------------------------------------------- checkpoints (card E38, 10.6-9)
+
+fn restore(workspace_id: &str, n: u32, chat_id: &str) -> Body {
+    Body::RestoreCheckpoint(pb::RestoreCheckpoint {
+        workspace_id: workspace_id.to_string(),
+        n,
+        chat_id: chat_id.to_string(),
+    })
+}
+
+async fn checkpoints(w: &World, workspace_id: &str) -> Vec<pb::Checkpoint> {
+    let list = Body::ListCheckpoints(pb::ListCheckpoints {
+        workspace_id: workspace_id.to_string(),
+    });
+    match w.run(list).await {
+        Ok(Outcome::Checkpoints(list)) => list.checkpoints,
+        other => panic!("list_checkpoints: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() {
+    let w = World::new("allow", "").await;
+    let (workspace, folder) = w.workspace("alpha").await;
+    let id = workspace.workspace_id.clone();
+    let chat_id = w.chat(&id).await;
+    assert!(checkpoints(&w, &id).await.is_empty());
+    // The turn of this agent makes a file.
+    w.script_agent("        open('made.txt', 'w').write('by the agent\\n')");
+    w.send(&chat_id, "make a file").await;
+    let events = w
+        .wait(&chat_id, "the checkpoint of the turn end", |events| has(events, "checkpoint:turn_end"))
+        .await;
+    let numbers: Vec<(u32, pb::CheckpointKind)> = events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::Checkpoint(checkpoint)) => Some((checkpoint.n, checkpoint.kind())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(numbers, [(1, pb::CheckpointKind::BeforePrompt), (2, pb::CheckpointKind::TurnEnd)]);
+    let turn_id = events
+        .iter()
+        .find(|event| matches!(event.body, Some(EventBody::TurnStarted(_))))
+        .expect("a turn")
+        .turn_id
+        .clone();
+    // The notes know the turn, and the list is the newest first.
+    let notes: Vec<Value> = w
+        .notes(&chat_id)
+        .into_iter()
+        .filter(|note| note["pitwall"] == "checkpoint")
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            json!({ "pitwall": "checkpoint", "n": 1, "kind": "before_prompt", "turn_id": turn_id }),
+            json!({ "pitwall": "checkpoint", "n": 2, "kind": "turn_end", "turn_id": turn_id }),
+        ]
+    );
+    let listed = checkpoints(&w, &id).await;
+    assert_eq!(listed.iter().map(|checkpoint| checkpoint.n).collect::<Vec<_>>(), [2, 1]);
+    assert_eq!(listed[0].kind, pb::CheckpointKind::TurnEnd as i32);
+    assert!(
+        listed
+            .iter()
+            .all(|checkpoint| checkpoint.turn_id == turn_id && checkpoint.branch == workspace.branch && checkpoint.workspace_id == id)
+    );
+    assert_eq!(w.stored(|s| s.checkpoint_seq(&id)), 2);
+    // The ref is there, and the checkpoint of the turn end holds the file.
+    let made = git(&folder, &["ls-tree", "-r", "--name-only", &format!("refs/pitwall/cp/{id}/2")]);
+    assert!(made.lines().any(|line| line == "made.txt"));
+    let before = git(&folder, &["ls-tree", "-r", "--name-only", &format!("refs/pitwall/cp/{id}/1")]);
+    assert!(!before.lines().any(|line| line == "made.txt"));
+
+    // A turn that changes nothing makes no new checkpoint: it finds the one before.
+    w.script_agent("        pass");
+    w.done(stop_chat(&chat_id)).await;
+    w.send(&chat_id, "do nothing").await;
+    let events = w
+        .wait(&chat_id, "the checkpoints of the second turn", |events| {
+            kinds(events).iter().filter(|kind| *kind == "checkpoint:turn_end").count() == 2
+        })
+        .await;
+    let found: Vec<u32> = events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::Checkpoint(checkpoint)) => Some(checkpoint.n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(found, [1, 2, 2, 2]);
+    assert_eq!(checkpoints(&w, &id).await.len(), 2);
+
+    // Refused: no such workspace, no such checkpoint, a chat of another workspace.
+    assert_eq!(w.refused(restore(&new_id(), 1, "")).await, ErrorCode::NotFound as i32);
+    assert_eq!(w.refused(restore(&id, 9, "")).await, ErrorCode::NotFound as i32);
+    assert_eq!(w.refused(restore(&id, 1, &new_id())).await, ErrorCode::NotFound as i32);
+    let (plain, _) = w.folder_workspace("plain").await;
+    let plain_chat = w.chat(&plain.workspace_id).await;
+    assert_eq!(w.refused(restore(&id, 1, &plain_chat)).await, ErrorCode::InvalidArgument as i32);
+    // Refused: a plain folder has no checkpoints.
+    assert_eq!(w.refused(restore(&plain.workspace_id, 1, "")).await, ErrorCode::FailedPrecondition as i32);
+    assert!(checkpoints(&w, &plain.workspace_id).await.is_empty());
+    // Refused: a turn of a chat of that workspace runs.
+    w.replay("allow", "");
+    let busy = w.chat(&id).await;
+    w.send(&busy, "write").await;
+    approval_of(&w, &busy).await;
+    assert_eq!(w.refused(restore(&id, 1, &chat_id)).await, ErrorCode::FailedPrecondition as i32);
+    w.done(stop_chat(&busy)).await;
+    // Refused: the owner changed the branch.
+    git(&folder, &["checkout", "-q", "-b", "other"]);
+    let refused = w.run(restore(&id, 1, &chat_id)).await.expect_err("another branch");
+    assert_eq!(refused.code, ErrorCode::FailedPrecondition as i32);
+    assert!(refused.message.contains("\"other\""), "{}", refused.message);
+    git(&folder, &["checkout", "-q", &workspace.branch]);
+    assert_eq!(checkpoints(&w, &id).await.len(), 2, "a refused restore makes nothing");
+    assert!(folder.join("made.txt").is_file());
+
+    // The restore: the files of checkpoint 1, and the state before it is saved.
+    write(&folder.join("later.txt"), "by the owner\n");
+    let command_id = new_id();
+    let Ok(Outcome::Checkpoint(saved)) = w.run_with(&command_id, restore(&id, 1, &chat_id)).await else {
+        panic!("restore_checkpoint");
+    };
+    assert_eq!((saved.n, saved.kind, saved.turn_id.as_str()), (3, pb::CheckpointKind::BeforeRestore as i32, ""));
+    assert!(!folder.join("made.txt").exists() && !folder.join("later.txt").exists());
+    assert!(folder.join("README.md").is_file());
+    assert_eq!(git(&folder, &["status", "--porcelain"]).trim(), "");
+    let listed = checkpoints(&w, &id).await;
+    assert_eq!(listed.iter().map(|checkpoint| checkpoint.n).collect::<Vec<_>>(), [3, 2, 1]);
+    assert_eq!(listed[0], saved);
+    // The chat where the owner pressed "Restore to here" says so.
+    let events = w.latest(&chat_id).await;
+    let Some(EventBody::Checkpoint(restored)) = &events.last().expect("events").body else {
+        panic!("not a checkpoint event: {:?}", kinds(&events));
+    };
+    assert_eq!((restored.restored, restored.n, restored.saved_as), (true, 1, 3));
+    assert_eq!(w.notes(&chat_id).pop(), Some(json!({ "pitwall": "restore", "n": 1, "saved_as": 3 })));
+    // Its result is stored: the same command restores nothing a second time.
+    write(&folder.join("after.txt"), "kept\n");
+    let again = w.run_with(&command_id, restore(&id, 1, &chat_id)).await;
+    assert_eq!(again, Ok(Outcome::Checkpoint(saved)));
+    assert!(folder.join("after.txt").is_file());
+    assert_eq!(w.latest(&chat_id).await.len(), events.len());
+    // With no chat: no note. A restore to the saved state undoes the restore.
+    std::fs::remove_file(folder.join("after.txt")).expect("remove");
+    assert!(matches!(w.run(restore(&id, 3, "")).await, Ok(Outcome::Checkpoint(_))));
+    assert!(folder.join("made.txt").is_file() && folder.join("later.txt").is_file());
+    assert_eq!(w.latest(&chat_id).await.len(), events.len());
+    assert_eq!(w.stored(|s| s.checkpoint_seq(&id)), w.stored(|s| s.highest_checkpoint(&id)));
+    w.stop().await;
+}
