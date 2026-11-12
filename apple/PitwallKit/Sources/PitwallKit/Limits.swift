@@ -43,6 +43,12 @@ public enum Limits {
     /// most this many. Older events come with `read_events`
     /// (`SESSION_REPLAY_TURNS` of CONTRACTS-3.md section 12).
     public static let sessionReplayTurns = 20
+    /// The data of one `upload_attachment`, in bytes (512 KiB,
+    /// `UPLOAD_CHUNK_MAX_BYTES` of CONTRACTS-3.md section 12).
+    public static let uploadChunkMaxBytes = 524_288
+    /// One attached file, in bytes (32 MiB, `ATTACHMENT_MAX_BYTES` of
+    /// CONTRACTS-3.md section 12).
+    public static let attachmentMaxBytes = 33_554_432
     /// The protocol version of `hello`.
     public static let protocolVersion: UInt32 = 1
     /// The path of the WebSocket on a host.

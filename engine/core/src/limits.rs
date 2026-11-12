@@ -305,3 +305,29 @@ pub const CHECKPOINT_SKIPPED_MAX: usize = 200;
 
 /// Rows of one `list_checkpoints`.
 pub const CHECKPOINT_LIST_MAX: usize = 500;
+
+/// The data of one `upload_attachment` (512 KiB). A message frame is 1 MiB.
+pub const UPLOAD_CHUNK_MAX_BYTES: usize = 524_288;
+
+/// One attached file (32 MiB).
+pub const ATTACHMENT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// An upload that did not end is removed at an engine start after this
+/// (24 hours).
+pub const UPLOAD_PART_MAX_AGE: Duration = Duration::from_secs(86_400);
+
+/// One JSON-RPC message between an agent and the tool hub, both ways.
+pub const HUB_MESSAGE_MAX_BYTES: usize = 262_144;
+
+/// At most one limit probe for an account in this time.
+pub const PROBE_MIN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The wait after a limit probe that gave no window (5 minutes). It is
+/// twice as long after each such probe.
+pub const PROBE_BACKOFF_FIRST: Duration = Duration::from_secs(300);
+
+/// The longest wait between two limit probes that give no window (1 hour).
+pub const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(3_600);
+
+/// The engine waits this long for the answer of a limit probe process.
+pub const PROBE_WAIT: Duration = Duration::from_secs(30);
