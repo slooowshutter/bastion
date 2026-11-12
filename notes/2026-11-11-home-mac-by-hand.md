@@ -15,6 +15,7 @@ The lead did the rest over SSH. The names: "14" is the home Mac, "16" is the lap
 | 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14. Found in I2: the same app started outside its bundle reaches the 14 |
 | 2 | 16 | Add the 14 to the app, one command, then start the app again: see "Pair the app of the 16" below. If macOS asks for your password for the Keychain, type it and choose **Always Allow** | The token of the 14 goes into your Keychain. The lead never runs the app with your Keychain |
 | 3 | 14, in a Pitwall tab of the 14 | The two Claude logins, part D below (D2 and D3). `gh` and Codex are logged in already | A login made over SSH lands in a plaintext file. Test 4 needs both accounts from the engine |
+| 3b | 14, after item 3 | One chat on the 14, from the 16: `ssh charlot-ts`, then `/opt/pitwall/bin/pitwall --root /opt/pitwall chat new <workspace>` and `chat send <chat> "Reply with the single word pong"`, then `chat read <chat>`. Or ask the lead to run it | Part 3 ran with the real `claude` on the 16 only: Claude is not logged in on the 14 |
 | 3a | 16, the app | **Your try of part 2** (its "done when"), after items 1 and 2: see "Try part 2" below. About 10 minutes | The lead ran the same steps with the tool on the 14 and on the 16 (test 16 passed on both). Only you can say that the app does it |
 | 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. This is the "done when" of part 1 | The lead ran the same hour with no viewer and no lid: see the Progress table |
 | 5 | 14 | Drill E3: restart the 14 and log in. Automatic login is off, so the engine starts only after you log in. If a restart must work with nobody there: System Settings > Users & Groups > "Automatically log in as" | The time back to a working engine after a reboot |
@@ -74,7 +75,7 @@ Part 2 is done when you did this on the 14, from the app on the 16:
 4. Press "+" on that project three times, fast. Each workspace must get its city name, its copied files, its link, its own port (in the header) and a "Setup" tab where the command finished.
 5. In a tab of one workspace, type `X=1`. Ask the lead to deploy the engine again (or run `deploy/deploy-host.sh charlot-ts` in the workspace on the 16). Then `echo $X` in the same tab must print 1: a restart of the engine stops no terminal.
 
-The app and the engine of the 14 must be the same build. The lead leaves both at the last commit of the night: the app at `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace.
+The app and the engine of the 14 must be the same build. The lead leaves both at the same build at the end of the night (the final report names it): the app is `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace. To make a matching pair again after any new commit, in the workspace on the 16: `deploy/deploy-host.sh charlot-ts && deploy/build-app.sh`. The second command refuses to build when the engine and the commit are not the same build.
 
 ## What changes on the 16 the next time you start the app (part 2)
 
