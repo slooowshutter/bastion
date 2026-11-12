@@ -451,9 +451,20 @@ public final class ChatModel {
     }
 
     /// Takes the new record of this chat from a message of the `host`
-    /// stream (`chat_upserted`). Any other message changes nothing.
+    /// stream: a `chat_upserted`, or the snapshot of a reset. The snapshot
+    /// counts because a `chat_upserted` that was sent while the connection
+    /// was down never comes, and the stream of the chat itself does not
+    /// hold the record when it resumes. Any other message changes nothing.
     public func receive(_ message: PWHostMessage) {
-        if case .hostEvent(let host)? = message.body, case .chatUpserted(let chat)? = host.event { ChatStore.upsert(&state, chat) }
+        switch message.body {
+        case .hostEvent(let host)?:
+            if case .chatUpserted(let chat)? = host.event { ChatStore.upsert(&state, chat) }
+        case .resumeReset(let reset)?:
+            guard case .host(let host)? = reset.state, let chat = host.snapshot.chats.first(where: { $0.chatID == chatID }) else { return }
+            ChatStore.upsert(&state, chat)
+        default:
+            break
+        }
     }
 
     /// Sends a prompt. It is in the queue at once, as `sending`. An error
