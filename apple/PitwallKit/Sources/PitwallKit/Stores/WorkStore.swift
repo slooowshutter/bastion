@@ -32,7 +32,66 @@ public enum WorkStore {
     /// function does not. Returns true when the state changed.
     @discardableResult
     public static func reduce(_ state: inout WorkState, _ message: PWHostMessage) -> Bool {
-        notBuilt("A10")
+        let before = state
+        switch message.body {
+        case .resumeReset(let reset)?:
+            if case .host(let host)? = reset.state {
+                let snapshot = host.snapshot
+                state.organizations = sortedOrganizations(snapshot.organizations)
+                state.gitLogins = sortedGitLogins(snapshot.gitLogins)
+                state.projects = sortedProjects(snapshot.projects)
+                state.workspaces = sortedWorkspaces(snapshot.workspaces)
+            }
+        case .hostEvent(let hostEvent)?:
+            switch hostEvent.event {
+            case .organizationUpserted(let organization)?:
+                upsert(&state.organizations, organization, id: \.organizationID)
+                state.organizations = sortedOrganizations(state.organizations)
+            case .gitLoginUpserted(let login)?:
+                upsert(&state.gitLogins, login, id: \.gitLoginID)
+                state.gitLogins = sortedGitLogins(state.gitLogins)
+            case .projectUpserted(let project)?:
+                upsert(&state.projects, project, id: \.projectID)
+                state.projects = sortedProjects(state.projects)
+            case .projectRemoved(let removed)?:
+                state.projects.removeAll { $0.projectID == removed.id }
+            case .workspaceUpserted(let workspace)?:
+                upsert(&state.workspaces, workspace, id: \.workspaceID)
+                state.workspaces = sortedWorkspaces(state.workspaces)
+            case .workspaceRemoved(let removed)?:
+                state.workspaces.removeAll { $0.workspaceID == removed.id }
+            default:
+                break
+            }
+        default:
+            break
+        }
+        return state != before
+    }
+
+    /// Replaces the entry with the same ID, or adds it.
+    private static func upsert<T>(_ list: inout [T], _ item: T, id: (T) -> String) {
+        if let index = list.firstIndex(where: { id($0) == id(item) }) {
+            list[index] = item
+        } else {
+            list.append(item)
+        }
+    }
+
+    private static func sortedOrganizations(_ list: [PWOrganization]) -> [PWOrganization] {
+        list.sorted { ($0.createdMs, $0.organizationID) < ($1.createdMs, $1.organizationID) }
+    }
+
+    private static func sortedGitLogins(_ list: [PWGitLogin]) -> [PWGitLogin] {
+        list.sorted { ($0.name.lowercased(), $0.gitLoginID) < ($1.name.lowercased(), $1.gitLoginID) }
+    }
+
+    private static func sortedProjects(_ list: [PWProject]) -> [PWProject] {
+        list.sorted { ($0.name.lowercased(), $0.projectID) < ($1.name.lowercased(), $1.projectID) }
+    }
+
+    private static func sortedWorkspaces(_ list: [PWWorkspace]) -> [PWWorkspace] {
+        list.sorted { ($0.createdMs, $0.workspaceID) < ($1.createdMs, $1.workspaceID) }
     }
 }
 
@@ -109,12 +168,77 @@ public enum WorkspaceList {
     /// not have goes into a last section with an empty ID and the name
     /// "No organization".
     public static func sections(_ state: WorkState) -> [OrganizationSection] {
-        notBuilt("A10")
+        let known = Set(state.organizations.map(\.organizationID))
+        var sections = state.organizations.map { organization in
+            OrganizationSection(
+                id: organization.organizationID,
+                name: organization.name,
+                projects: state.projects
+                    .filter { $0.organizationID == organization.organizationID }
+                    .map { projectSection($0, state: state) }
+            )
+        }
+        let orphans = state.projects.filter { !known.contains($0.organizationID) }
+        if !orphans.isEmpty {
+            sections.append(
+                OrganizationSection(
+                    id: "",
+                    name: "No organization",
+                    projects: orphans.map { projectSection($0, state: state) }
+                )
+            )
+        }
+        return sections
+    }
+
+    private static func projectSection(_ project: PWProject, state: WorkState) -> ProjectSection {
+        let rows = state.workspaces
+            .filter { $0.projectID == project.projectID }
+            .sorted { first, second in
+                let firstStatus = statusIndex(status(first.state))
+                let secondStatus = statusIndex(status(second.state))
+                if firstStatus != secondStatus { return firstStatus < secondStatus }
+                if first.createdMs != second.createdMs { return first.createdMs > second.createdMs }
+                return first.workspaceID < second.workspaceID
+            }
+            .map(row)
+        return ProjectSection(id: project.projectID, name: project.name, isGit: project.kind == .git, rows: rows)
+    }
+
+    private static func row(_ workspace: PWWorkspace) -> WorkspaceRow {
+        let status = status(workspace.state)
+        let detail: String
+        switch status {
+        case .settingUp:
+            detail = stepText(workspace.step)
+        case .failed:
+            let step = stepText(workspace.step)
+            detail = workspace.error.message.isEmpty ? step : step + ": " + workspace.error.message
+        default:
+            detail = ""
+        }
+        return WorkspaceRow(
+            id: workspace.workspaceID,
+            name: workspace.name.isEmpty ? "New workspace" : workspace.name,
+            branch: workspace.branch,
+            status: status,
+            detail: detail,
+            portBase: Int(workspace.portBase)
+        )
+    }
+
+    private static func statusIndex(_ status: WorkspaceStatus) -> Int {
+        WorkspaceStatus.allCases.firstIndex(of: status) ?? 0
     }
 
     /// `PWWorkspaceState` as the app names it.
     public static func status(_ state: PWWorkspaceState) -> WorkspaceStatus {
-        notBuilt("A10")
+        switch state {
+        case .creating: return .settingUp
+        case .ready: return .ready
+        case .failed: return .failed
+        default: return .other
+        }
     }
 
     /// What a step does, for people: NAME "Picking a name", WORKTREE "Making
@@ -122,6 +246,15 @@ public enum WorkspaceList {
     /// CONTEXT "Making .context", PORTS "Taking ports", SETUP "Starting
     /// setup". Any other value: "Working".
     public static func stepText(_ step: PWWorkspaceStep) -> String {
-        notBuilt("A10")
+        switch step {
+        case .name: return "Picking a name"
+        case .worktree: return "Making the worktree"
+        case .copy: return "Copying files"
+        case .shared: return "Linking shared folders"
+        case .context: return "Making .context"
+        case .ports: return "Taking ports"
+        case .setup: return "Starting setup"
+        default: return "Working"
+        }
     }
 }
