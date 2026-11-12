@@ -56,7 +56,8 @@ extension Connection {
     /// One part of a file that the owner attached (CONTRACTS-3.md 15.1).
     /// `AttachmentUpload.send` calls it for each part.
     public func uploadAttachment(_ part: PWUploadAttachment) async throws -> PWUploadStatus {
-        notBuilt("A24")
+        guard case .upload(let status) = try await result(of: .uploadAttachment(part)) else { throw Self.otherKind }
+        return status
     }
 
     /// Takes an accepted prompt out of the queue.
