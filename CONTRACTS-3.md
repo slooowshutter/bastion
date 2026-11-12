@@ -6,9 +6,9 @@ Only the lead changes this file, in a commit of its own. A builder reads the sec
 
 What this file is built on: the frames that `claude` 2.1.322 printed in test D1 (`tests/fixtures/claude-stream/`, seven scenarios) and the result of the limit probe (`tests/fixtures/limit-probe/results.json`). A frame kind that no fixture holds has no rule here: it becomes a `raw` event (section 5.9) until a fixture exists.
 
-This version covers P3.1 to P3.5 and the usage tables of P3.6. The limit probe of P3.6, the tool hub (P3.7), the upload of attachments (P3.8) and the views of the app (P3.9) get their sections when their step starts. Section 13 says what is reserved for them.
+This version covers P3.1 to P3.8. The views of the app (P3.9) are defined by their cards (A18 to A23) and the doc comments of their signature files.
 
-The second version of this file (12 Nov) holds the fixes for the 27 findings of its checker.
+The second version of this file (12 Nov) holds the fixes for the 27 findings of its checker. The third version (12 Nov, lead 3) adds section 15 (the upload of attachments), section 16 (the tool hub) and section 17 (the limit probe), their limits in section 12, and decisions 23 to 31.
 
 ## 1. Words
 
@@ -261,8 +261,11 @@ The command line, in this order:
 <claude> --input-format stream-json --output-format stream-json --verbose
          --include-partial-messages --permission-prompt-tool stdio
          [--model <model>] [--effort <effort>] --append-system-prompt <start instruction>
+         --mcp-config <the hub entry> --allowedTools <the read-only hub tools>
          [--resume <native_session_id>]
 ```
+
+The two hub flags are those of section 16.3 (third version).
 
 - No `-p`: the fixture `no-print` shows the same frames with a pipe as stdin, and Claude's docs say that `--bare` will become the default of `-p`.
 - No `--replay-user-messages` (section 14, decision 4).
@@ -469,6 +472,14 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `CHECKPOINT_FILE_MAX_BYTES` | 10,485,760 (10 MiB) | An untracked file above this is skipped | A 22.4 |
 | `CHECKPOINT_SKIPPED_MAX` | 200 | Skipped files that one checkpoint records | L |
 | `CHECKPOINT_LIST_MAX` | 500 | Rows of one `list_checkpoints` | L |
+| `UPLOAD_CHUNK_MAX_BYTES` | 524,288 | The data of one `upload_attachment` | L |
+| `ATTACHMENT_MAX_BYTES` | 33,554,432 (32 MiB) | One attached file | L |
+| `UPLOAD_PART_MAX_AGE` | 86,400 seconds | An upload that did not end is removed at an engine start after this | L |
+| `HUB_MESSAGE_MAX_BYTES` | 262,144 | One JSON-RPC message between the agent and the hub, both ways | L |
+| `PROBE_MIN_INTERVAL` | 30 seconds | At most one limit probe for an account in this time | A 21 |
+| `PROBE_BACKOFF_FIRST` | 300 seconds | The wait after a probe that gave no window | L |
+| `PROBE_BACKOFF_MAX` | 3,600 seconds | The longest wait between two probes that give no window | L |
+| `PROBE_WAIT` | 30 seconds | For the answer of a probe process | L |
 
 ## 13. Paths, the start instruction, and what is reserved
 
@@ -490,7 +501,7 @@ The folder .context/ is for notes, plans and files that must not be committed. G
 
 A line whose condition is false is left out. For a project of kind `FOLDER` the first line is `You work in the folder of the project "<project name>". It is not a git repository.`
 
-**Reserved.** `PromptBlock.attachment` exists in the schema, and the engine checks its path (7.2), but no command uploads a file yet (P3.8). The tool hub (P3.7) adds `--mcp-config` to the command line of 6.2. The limit probe (P3.6, lead) gets a section of its own before it is built: its process, the rule of one probe in 30 seconds for an account, the mark `shared`, the read of the `<synthetic>` answer, and samples with the triggers `turn_start` and `turn_end`. `doctor` gets the checks `claude` (found, version) and `chats` (every journal opens) with card E37.
+**Since the third version.** The upload of attachments is section 15, the tool hub section 16, the limit probe section 17. `doctor` has the checks `claude` (found, version) and `chats` (every journal opens), from card E37.
 
 ## 14. What the lead decided in P3.0
 
@@ -518,3 +529,119 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | 20 | Every message of part 3 fits in one message frame: texts in events are cut (5.6), a reset holds previews of the queue, and the text of a prompt is at most 512 KiB | CONTRACTS.md section 5 |
 | 21 | A lost end of a journal (a crash of the host before a `sync`) changes the epoch of that chat's stream | The numbers that a client holds can then mean other events |
 | 22 | The content of the agent (tool inputs and outputs, texts) can hold paths of the host and is not under the leak rule. Every field that the engine fills is | An agent names the files that it works on. A terminal shows paths too |
+| 23 | An attachment goes to the host by the command `upload_attachment`, in parts of at most 512 KiB, and a part that came already is answered with the count that the host holds | One path for Local and for a host. A message frame is 1 MiB. A cut connection goes on from where it stopped, with no error |
+| 24 | An attachment is at most 32 MiB. A picture above 5 MiB is sent to the agent as its path (rule of 6.3) | A larger file is a file of the project, not an attachment |
+| 25 | The hub is in the engine. The agent reaches it through `pitwall mcp`, a program that only carries lines between its stdin and stdout and the engine | Part 4 adds the outside MCP servers and their logins to the engine: the hub must be where those live. A stdio server is the one form that every agent takes |
+| 26 | The hub of part 3 has one tool, `workspace_info`. It is read-only, so the engine passes it to `--allowedTools` and the agent uses it with no question | It proves the path for every agent. A question for a tool that reads the name of a branch would be noise. The engine still never answers a question (decision 13): the agent does not ask one |
+| 27 | The limit probe is a one-shot `claude -p` process with `/usage`, for each account, never in the process of a chat | Test 14. A probe in a chat process puts its text in that chat. One-shot: 2 to 3 seconds, and no process to keep alive |
+| 28 | A probe runs at a `send_prompt` that the engine accepted (trigger `turn_start`) and at each `result` (trigger `turn_end`), at most one for an account in 30 seconds, and less often after a probe with no window (5 minutes, then twice as long each time, at most 1 hour) | On 12 Nov the usage service of account a answered no window for about 1.5 hours ("rate limited"). The owner's own tool `claude-lb` asks the same service |
+| 29 | A probe sample is stored with the trigger of the first chat that asked for it. Two turns that share a probe share its row. The mark `shared` of ARCHITECTURE.md section 21 is not stored: the dashboard of part 6 derives it from turns of the same account that overlap | The table holds what was measured, once |
+| 30 | The window of a probe sample keeps the name that `/usage` prints, for example `Current week (all models)` | Rule 5 of section 21: native names. The dashboard of part 6 maps names |
+| 31 | The probe samples go to the store and to `pitwall limits`. The app does not show them in part 3 | The dashboard of part 6 reads them. No view of part 3 has a place for them |
+
+## 15. Attachments (card E39, and card A24 in the app)
+
+### 15.1 The command
+
+`upload_attachment { workspace_id, upload_id, name, media_type, total_bytes, offset, data, last }` gives `upload { path, received, complete }`.
+
+1. `upload_id` is a UUID v4 that the client makes, one for each file. `name` is the name of the file as the owner had it. `media_type` is what the client knows, for example `image/png`; the engine does not look into the bytes.
+2. The engine writes the parts into `<workspace>/.context/attachments/<upload_id>/.part` (folders mode 0700, file mode 0600). The folder `.context` of the workspace exists (CONTRACTS-2.md section 6); the engine makes `attachments/` and the folder of the upload when they are missing.
+3. **Order.** `offset` must be the count of bytes that the engine holds for that upload (`received`). A part with another offset changes nothing and is answered with `received` and `complete` false: the client then sends from `received`. So a part that is sent again after a cut is no error, and nothing is written twice.
+4. `data` is 0 to `UPLOAD_CHUNK_MAX_BYTES` bytes. `total_bytes` is the size of the whole file, the same in every part, at most `ATTACHMENT_MAX_BYTES`. A part that would pass `total_bytes`: `INVALID_ARGUMENT`.
+5. **The end.** A part with `last` true, when `received` then equals `total_bytes`: the engine calls `fsync` on the file, renames `.part` to the clean name (15.2) in the same folder, and answers `complete` true and `path` `.context/attachments/<upload_id>/<clean name>`. `last` true with fewer bytes: `INVALID_ARGUMENT`. A `last` part for an upload that is complete answers the same again.
+6. Errors: `NOT_FOUND` (the workspace), `FAILED_PRECONDITION` (the workspace is not `READY`), `INVALID_ARGUMENT` (an `upload_id` that is not a UUID v4, a `media_type` that is not `<type>/<subtype>` of at most 100 printable ASCII characters with no space, the sizes of rule 4 and 5), `TOOL_FAILED` with a fixed text for a write that failed (the text of the system error can hold a path, and stays in the log).
+7. The result is not stored for a repeated `command_id`: the command is safe to repeat by rule 3.
+8. **Old parts.** At its start the engine removes every `.part` file under `.context/attachments/` of each workspace that is older than `UPLOAD_PART_MAX_AGE`, and the folder of that upload when it is then empty. A complete attachment is never removed by the engine.
+
+### 15.2 The clean name
+
+From `name`: the part after the last `/` or `\`; every control character (below 0x20, and 0x7F) becomes `_`; spaces at both ends are removed; cut to at most 200 bytes of UTF-8 at a character boundary (the extension is kept when the name has one of at most 16 bytes: the cut is made before it). A name that is then empty, `.` or `..`, or that starts with `.`: `attachment` plus the extension when there is one. So the path always has the form of 7.2, and `send_prompt` takes it.
+
+### 15.3 In the app (card A24)
+
+The owner pastes or drops a picture or a file, or picks one with the paperclip. The app reads the bytes (a picture from the pasteboard is written as PNG), makes an `upload_id`, and sends the parts in order. The chip of the attachment shows the share sent. At a cut it asks again from `received`. When `complete` comes, the chip is ready, and a send puts the attachment block (`path`, `media_type`) after the text block of the prompt. Removing a chip does not remove the file on the host.
+
+## 16. The tool hub (cards E40 and the lead's wiring)
+
+### 16.1 The parts
+
+```
+claude ──stdio── pitwall mcp --chat <chat_id> ──local socket── engine (the hub)
+```
+
+`pitwall mcp` is a sub-command of the tool. It connects to the engine as the tool does (the local socket and its token), reads one JSON-RPC message for each line of its stdin, sends each as the command `hub_call { chat_id, message }`, and writes the `reply` of the answer as one line to its stdout when it is not empty. It writes nothing else to stdout: its errors go to stderr. It ends at the end of its stdin, and when the engine closes the connection (exit status 1 then). It keeps the order of the messages: one call at a time.
+
+### 16.2 The hub
+
+The engine answers `hub_call` with `hub_reply { reply }`: a JSON-RPC message, or empty for a notification. `chat_id` must name a chat of the engine (`NOT_FOUND`). A `message` of more than `HUB_MESSAGE_MAX_BYTES` is `INVALID_ARGUMENT`. Every other fault is a JSON-RPC error in `reply`, never an error of the command, so the agent sees it.
+
+The methods (MCP, the version that the agent names):
+
+| Method | Reply |
+|---|---|
+| `initialize` | `protocolVersion`: the one of the request when it is one of `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05`, else `2025-06-18`. `capabilities`: `{"tools":{}}`. `serverInfo`: `{"name":"pitwall","version":<the build of the engine>}` |
+| `notifications/initialized`, any notification (no `id`) | Empty |
+| `ping` | `{}` as the result |
+| `tools/list` | The tools of 16.4, with `name`, `description` and `inputSchema`. No paging: `nextCursor` is not set |
+| `tools/call` | The result of the tool: `{"content":[{"type":"text","text":…}],"isError":false}`. A tool that is not known: the JSON-RPC error -32602 with the message `unknown tool <name>`. A tool that fails: `isError` true and the text of the fault |
+| Any other method | The JSON-RPC error -32601 `method not found` |
+| A line that is not a JSON object, or has no `method` | The JSON-RPC error -32700 or -32600, with `id` null |
+
+The hub is a pure function of the message and of what the engine knows of the chat (its workspace, project, organization, host): `hub::handle(message, &HubContext) -> Option<String>`. The engine fills `HubContext` for each call.
+
+### 16.3 The entry of the agent
+
+The engine adds to the command line of 6.2, at each start of a process:
+
+```
+--mcp-config {"mcpServers":{"pitwall":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
+--allowedTools mcp__pitwall__workspace_info
+```
+
+`<tool>` is the program `pitwall` in the folder of the running `pitwalld` (the two always ship together: `/opt/pitwall/bin`, the `Helpers` of the app bundle, the folder of the Local service). The owner's own MCP servers stay: the engine never passes `--strict-mcp-config` to a chat. The name of the server is `pitwall`, so the tools are `mcp__pitwall__<tool>` for the agent, and `tool_call.source` is `mcp:pitwall` (decision 14).
+
+### 16.4 The tools of part 3
+
+`workspace_info`, with no argument (`inputSchema` `{"type":"object","properties":{}}`). Description: `Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.` The text, one fact on each line:
+
+```
+project: <name>
+host: <name of the host>
+folder: <the folder of the workspace>
+branch: <branch>, made from <start_ref>
+ports: <port> to <port + PORT_BLOCK - 1>   (the line is left out with no port)
+shared folders: <paths joined with ", ">  (left out with none)
+attachments: .context/attachments/
+```
+
+The folder is a path of the host: this is content for the agent, as in a terminal (decision 22), and it never goes into a field that the engine sends to the app.
+
+## 17. The limit probe (P3.6, the lead; card E41 reads the text)
+
+### 17.1 The process
+
+```
+<claude> -p --input-format stream-json --output-format stream-json --verbose --strict-mcp-config --setting-sources ""
+```
+
+In the folder `<root>/state/probe/` (made when missing, empty), with the environment of the engine, the variables of 6.2 removed, and `CLAUDE_CONFIG_DIR` by the rule of section 3.2 for the account. stdin gets one line, `{"type":"user","message":{"role":"user","content":[{"type":"text","text":"/usage"}]}}`, and is closed. The engine reads stdout up to the `result` frame, at most `PROBE_WAIT`, then stops the process as in 6.2 with no wait for its input. Nothing of a probe goes into a journal.
+
+### 17.2 The text
+
+`result` of the frame holds the text that `/usage` prints (fixtures `tests/fixtures/limit-probe/usage-b.txt`, and `usage-a-no-windows.txt` for an account whose usage service did not answer). `usage_text::parse_usage(text, now_ms, zone_file) -> Vec<ProbeWindow>` (card E41, `engine/agent/src/claude/usage_text.rs`):
+
+1. A window is a line of the form `<name>: <percent>% used` with an optional ` · resets <when>` after it. `<name>` has no `:`, `<percent>` is a number with an optional fraction. Every other line is ignored. No such line: no window.
+2. `<when>` is `[<Mon> <day>[, <year>] at ]<hour>[:<minute>](am|pm) (<zone>)`. `<Mon>` is the English short month. With no date: today in that zone, or tomorrow when that time has passed. With no year: the year that puts the date closest to now. `<zone>` is an IANA name; its offset at that local time comes from the zone file `/usr/share/zoneinfo/<zone>` (TZif, versions 1 to 4): `zone_file(<zone>)` gives its bytes (the engine reads the file; a test passes its own). A name with a character other than letters, digits, `_`, `+`, `-` and `/`, or with `..`: no time. A `<when>` that does not fit, or a zone that cannot be read: `resets_at_ms` is not set; the percent is still kept.
+3. The status of a window is `allowed` below 100 percent, `limited` at 100 or more.
+
+### 17.3 When a probe runs
+
+1. At a `send_prompt` that the engine accepted (not a repeat), trigger `turn_start`, and at each `result` of a turn, trigger `turn_end`, for the account of that chat. The probe runs beside the chat: no command and no turn waits for it.
+2. One probe at a time for an account. A request while a probe of that account runs, or within `PROBE_MIN_INTERVAL` of the start of the last one, makes no new probe.
+3. A probe that gives no window, or fails (the program is not found, no `result` in time, an exit with no frame): the next probe of that account waits `PROBE_BACKOFF_FIRST`, then twice as long after each such probe, at most `PROBE_BACKOFF_MAX`. A probe with a window ends the back-off. The engine logs each failure with its cause, once for each change between "works" and "fails".
+4. The engine runs no probe for an account with no chat that sends.
+
+### 17.4 The rows
+
+Each window of a probe is one row of `limit_sample`: `ts_ms` the time of the start of the probe, `account`, `agent` `claude`, `window` the name, `used_percent`, `resets_at_ms`, `status`, `source` `probe`, `trigger` and `chat_id` and `turn_id` of the request that started the probe (`turn_id` empty for `turn_start`: the turn has no ID before its note; the prompt is known by the time). `pitwall limits` prints the newest sample of each window of each account: account, window, percent, reset time, age.

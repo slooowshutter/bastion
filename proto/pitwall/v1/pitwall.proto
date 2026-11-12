@@ -341,6 +341,9 @@ message Command {
     ReadEvents read_events = 29;
     ListCheckpoints list_checkpoints = 30;
     RestoreCheckpoint restore_checkpoint = 31;
+    // Part 3, third version of CONTRACTS-3.md (sections 15 and 16).
+    UploadAttachment upload_attachment = 32;
+    HubCall hub_call = 33;
   }
 }
 
@@ -376,6 +379,10 @@ message CommandResult {
     CheckpointList checkpoints = 15;
     // For restore_checkpoint: the checkpoint that holds the state before the restore.
     Checkpoint checkpoint = 16;
+    // For upload_attachment.
+    UploadStatus upload = 17;
+    // For hub_call.
+    HubReply hub_reply = 18;
   }
 }
 
@@ -868,6 +875,45 @@ message Attachment {
   string path = 1;
   // For example "image/png".
   string media_type = 2;
+}
+
+// One part of a file that the owner attached (CONTRACTS-3.md section 15).
+message UploadAttachment {
+  string workspace_id = 1;
+  // UUID v4, made by the client, one for each file.
+  string upload_id = 2;
+  // The name of the file as the owner had it. The engine cleans it (15.2).
+  string name = 3;
+  // For example "image/png".
+  string media_type = 4;
+  // The size of the whole file. The same in every part.
+  uint64 total_bytes = 5;
+  // The count of bytes that the engine holds for this upload.
+  uint64 offset = 6;
+  // At most UPLOAD_CHUNK_MAX_BYTES.
+  bytes data = 7;
+  // The last part: the file is complete.
+  bool last = 8;
+}
+
+message UploadStatus {
+  // `.context/attachments/<upload_id>/<name>`. Empty until `complete`.
+  string path = 1;
+  // The bytes that the engine holds. The next part starts there.
+  uint64 received = 2;
+  bool complete = 3;
+}
+
+// One JSON-RPC message of an agent to the tool hub (CONTRACTS-3.md section 16).
+message HubCall {
+  string chat_id = 1;
+  // One JSON-RPC message, with no line end.
+  string message = 2;
+}
+
+message HubReply {
+  // One JSON-RPC message. Empty for a notification.
+  string reply = 1;
 }
 
 enum PromptState {
