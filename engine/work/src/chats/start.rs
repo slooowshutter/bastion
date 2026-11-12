@@ -40,8 +40,9 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     let dir = paths.chat(&chat_id);
     // 1. A journal that lost its end: a new epoch, and no row points past the end.
     let mut journal = Journal::open(&dir).map_err(journal_error)?;
+    let cut = journal.cut_at_open() != 0;
     let mut rebuild = false;
-    if journal.cut_at_open() != 0 {
+    if cut {
         let end = journal.end();
         row.cuts += 1;
         store.delete_chat_turns_from(&chat_id, end.segment, end.offset)?;
@@ -49,8 +50,11 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         rebuild = true;
     }
     // 2. The rows of another decoder hold states that this one cannot read.
+    // After a cut the journal is read from its start too: a `turn` note or
+    // a `cancel` note can be in the lost end while the row of its prompt
+    // has its state, and only the notes say what is true.
     let mut newest = store.newest_chat_turn(&chat_id)?;
-    let origin = match newest.as_ref().filter(|turn| turn.decoder_version == DECODER_VERSION) {
+    let origin = match newest.as_ref().filter(|turn| turn.decoder_version == DECODER_VERSION && !cut) {
         Some(turn) => Origin::of(Some(turn)).ok(),
         None => None,
     };
@@ -71,7 +75,8 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     });
     let mut turn_no = newest.map_or(0, |turn| turn.turn_no);
     let (mut decoder, mut seq) = (origin.decoder, origin.seq);
-    let mut in_process = false;
+    // A `turn` note is written to a process that runs.
+    let mut in_process = known.is_some();
     let mut agent_version = String::new();
     for record in journal::read(&dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
@@ -102,17 +107,20 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
                     store.set_chat_prompt_state(&chat_id, prompt_id, pb::PromptState::Delivered)?;
                 }
             }
-            // 5. A `prompt` note with no row gets its row.
-            Some("prompt") if !prompt_id.is_empty() && state_of(prompt_id)?.is_none() => {
-                store.insert_chat_prompt(&ChatPromptRow {
+            // 5. A `prompt` note with no row gets its row. One with a row
+            // is accepted until a note that follows says more.
+            Some("prompt") if !prompt_id.is_empty() => match state_of(prompt_id)? {
+                None => store.insert_chat_prompt(&ChatPromptRow {
                     chat_id: chat_id.clone(),
                     prompt_id: prompt_id.to_string(),
                     state: pb::PromptState::Accepted,
                     segment: record.at.segment,
                     offset: record.at.offset,
                     accepted_ms: record.ts_ms,
-                })?;
-            }
+                })?,
+                Some(pb::PromptState::Accepted) => {}
+                Some(_) => store.set_chat_prompt_state(&chat_id, prompt_id, pb::PromptState::Accepted)?,
+            },
             Some("cancel") if state_of(prompt_id)? == Some(pb::PromptState::Accepted) => {
                 store.set_chat_prompt_state(&chat_id, prompt_id, pb::PromptState::Cancelled)?;
             }

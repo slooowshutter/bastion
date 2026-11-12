@@ -752,3 +752,1051 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
     assert!(!kinds(&events).iter().any(|kind| kind.starts_with("checkpoint") || kind.starts_with("notice")));
     w.stop().await;
 }
+
+// ------------------------------------------------------------ approvals
+
+fn answer(chat_id: &str, request_id: &str, decision: pb::ApprovalOption, message: &str) -> Body {
+    Body::AnswerApproval(pb::AnswerApproval {
+        chat_id: chat_id.to_string(),
+        request_id: request_id.to_string(),
+        decision: decision as i32,
+        message: message.to_string(),
+    })
+}
+
+/// Waits for the approval request of a chat and returns its event.
+async fn approval_of(w: &World, chat_id: &str) -> pb::AgentEvent {
+    let events = w
+        .wait(chat_id, "an approval request", |events| has(events, "approval_requested"))
+        .await;
+    events
+        .into_iter()
+        .find(|event| matches!(event.body, Some(EventBody::ApprovalRequested(_))))
+        .expect("the request")
+}
+
+fn request_id_of(event: &pb::AgentEvent) -> String {
+    match &event.body {
+        Some(EventBody::ApprovalRequested(requested)) => requested.request_id.clone(),
+        other => panic!("not an approval request: {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_an_approval_that_the_owner_allows() {
+    let w = World::new("allow", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "Write the file").await;
+    let requested = approval_of(&w, &chat_id).await;
+    let request_id = request_id_of(&requested);
+    let Some(EventBody::ApprovalRequested(request)) = &requested.body else {
+        panic!("not a request");
+    };
+    assert_eq!(request.tool_name, "Write");
+    assert_eq!(request.options, [pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32]);
+    let waiting = w.listed(&chat_id);
+    assert_eq!((waiting.state, waiting.pending_approvals), (SessionState::RequiresAction as i32, 1));
+
+    // Only "allow once" and "deny" are answers (section 8 rule 3).
+    for decision in [pb::ApprovalOption::AllowSession, pb::ApprovalOption::Unspecified] {
+        assert_eq!(
+            w.refused(answer(&chat_id, &request_id, decision, "")).await,
+            ErrorCode::InvalidArgument as i32
+        );
+    }
+    assert_eq!(
+        w.refused(answer(&new_id(), &request_id, pb::ApprovalOption::AllowOnce, "")).await,
+        ErrorCode::NotFound as i32
+    );
+    // A request that is not pending: done, and nothing changes.
+    w.done(answer(&chat_id, "no-such-request", pb::ApprovalOption::Deny, "")).await;
+    assert_eq!(w.sent(&chat_id).len(), 2, "initialize and the prompt");
+
+    // Two devices press at the same moment: the first one counts.
+    let (first, second) = tokio::join!(
+        w.run(answer(&chat_id, &request_id, pb::ApprovalOption::AllowOnce, "")),
+        w.run(answer(&chat_id, &request_id, pb::ApprovalOption::AllowOnce, ""))
+    );
+    assert!(matches!((first, second), (Ok(Outcome::Done(_)), Ok(Outcome::Done(_)))));
+    let events = w.turns(&chat_id, 1).await;
+    // A late answer of another device changes nothing.
+    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::Deny, "too late")).await;
+    assert_eq!(w.latest(&chat_id).await.len(), events.len());
+
+    // The line that the agent got is the one of the fixture.
+    let sent = w.sent(&chat_id);
+    assert_eq!(sent.len(), 3, "one answer: {sent:?}");
+    assert_eq!(sent[2], fixture_sent("allow")[2]);
+    // The note is before the line.
+    let records = w.journal(&chat_id);
+    let line = records
+        .iter()
+        .position(|record| record.source == Source::Sent && String::from_utf8_lossy(&record.payload).contains("updatedInput"))
+        .expect("the line");
+    let note: Value = serde_json::from_slice(&records[line - 1].payload).expect("JSON");
+    assert_eq!(
+        note,
+        json!({ "pitwall": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user" })
+    );
+    assert_eq!(
+        kinds(&events)
+            .iter()
+            .filter(|kind| kind.starts_with("approval") || kind.contains("tool_call") || kind.starts_with("state:"))
+            .collect::<Vec<_>>(),
+        [
+            "state:starting",
+            "state:running",
+            "item_completed:tool_call:running",
+            "approval_requested",
+            "item_updated:tool_call:awaiting_approval",
+            "state:requires_action",
+            "approval_resolved:allow_once",
+            "item_updated:tool_call:running",
+            "state:running",
+            "item_completed:tool_call:completed",
+            "state:idle",
+        ]
+    );
+    let done = w.listed(&chat_id);
+    assert_eq!((done.state, done.pending_approvals), (SessionState::Idle as i32, 0));
+    let tools = w.stored(|s| s.tool_calls_of(&chat_id));
+    assert_eq!(tools.len(), 1);
+    assert_eq!(
+        (tools[0].tool.as_str(), tools[0].status.as_str(), tools[0].approval.as_deref()),
+        ("Write", "completed", Some("allow_once"))
+    );
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_an_approval_that_the_owner_denies() {
+    let w = World::new("deny", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "Write the file").await;
+    let request_id = request_id_of(&approval_of(&w, &chat_id).await);
+    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::Deny, "The person said no.")).await;
+    let events = w.turns(&chat_id, 1).await;
+    assert_eq!(w.sent(&chat_id)[2], fixture_sent("deny")[2], "the line of the fixture");
+    assert!(has(&events, "approval_resolved:deny") && has(&events, "item_completed:tool_call:declined"));
+    assert_eq!(w.stored(|s| s.tool_calls_of(&chat_id))[0].approval.as_deref(), Some("deny"));
+
+    // With no message, the agent is told the sentence of the contract.
+    let other = w.chat(&workspace.workspace_id).await;
+    w.send(&other, "Write the file").await;
+    let request_id = request_id_of(&approval_of(&w, &other).await);
+    w.done(answer(&other, &request_id, pb::ApprovalOption::Deny, "")).await;
+    w.turns(&other, 1).await;
+    assert_eq!(
+        w.sent(&other)[2]["response"]["response"],
+        json!({ "behavior": "deny", "message": "The user denied this tool use." })
+    );
+    w.stop().await;
+}
+
+// ------------------------------------------------- interrupt, the stream
+
+/// Waits until an item of the chat streams and its text stands still: the
+/// replay of `interrupt` then waits for the interrupt line.
+async fn streaming(w: &World, chat_id: &str) -> Vec<pb::AgentEvent> {
+    let deadline = Instant::now() + PATIENCE;
+    let mut before = Vec::new();
+    loop {
+        let open = w.subscribe(chat_id, None).await.open;
+        if !open.is_empty() && open == before {
+            return open;
+        }
+        before = open;
+        assert!(Instant::now() < deadline, "no item ever streamed");
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+}
+
+fn interrupt(chat_id: &str, cancel_queued: bool) -> Body {
+    Body::InterruptChat(pb::InterruptChat {
+        chat_id: chat_id.to_string(),
+        cancel_queued,
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_an_interrupt_ends_the_turn_and_a_late_subscriber_gets_the_text_so_far() {
+    let w = World::new("interrupt", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // With no turn: done, and nothing is written.
+    w.done(interrupt(&chat_id, false)).await;
+    assert!(w.journal(&chat_id).is_empty());
+    assert_eq!(w.refused(interrupt(&new_id(), false)).await, ErrorCode::NotFound as i32);
+
+    // This subscriber is there from the start: it sees each piece.
+    let mut early = w.subscribe(&chat_id, None).await;
+    w.send(&chat_id, "Count to 400").await;
+    let open = streaming(&w, &chat_id).await;
+    let mut pieces = String::new();
+    let mut live_stored = Vec::new();
+    while let Ok(event) = early.events.try_recv() {
+        match &event.body {
+            Some(EventBody::ItemDelta(delta)) => {
+                assert_eq!((event.seq, &event.raw_ref), (0, &None), "transient");
+                assert_eq!(delta.offset, pieces.len() as u64, "the offset is the bytes before");
+                pieces.push_str(&delta.text);
+            }
+            Some(EventBody::ItemStarted(_)) => assert_eq!(event.seq, 0),
+            _ => live_stored.push(event),
+        }
+    }
+    assert!(pieces.starts_with("1\n2\n3\n"), "{pieces:?}");
+    // The late one gets the item and its text so far, in one piece (rule 5).
+    assert_eq!(open.len(), 2, "{:?}", kinds(&open));
+    assert_eq!(kind(&open[0]), "item_started:assistant_text");
+    let Some(EventBody::ItemDelta(so_far)) = &open[1].body else {
+        panic!("not a delta");
+    };
+    assert_eq!((so_far.text.as_str(), so_far.offset, so_far.cut), (pieces.as_str(), 0, false));
+    assert_eq!(so_far.channel, pb::DeltaChannel::Text as i32);
+    assert!(open.iter().all(|event| event.seq == 0 && event.raw_ref.is_none() && event.item_id == open[0].item_id));
+    // The stored events came live with their numbers, in order, with no gap.
+    assert_eq!(live_stored, w.latest(&chat_id).await);
+
+    // Two prompts wait. The interrupt takes them out of the queue.
+    let (second, third) = (w.send(&chat_id, "two").await, w.send(&chat_id, "three").await);
+    assert_eq!(w.listed(&chat_id).queued, 2);
+    w.done(interrupt(&chat_id, true)).await;
+    let events = w.turns(&chat_id, 1).await;
+    assert_eq!(completed(&events)[0].status(), pb::TurnStatus::Interrupted);
+    assert_eq!(kinds(&events).iter().filter(|kind| *kind == "prompt:cancelled").count(), 2);
+    for prompt_id in [&second, &third] {
+        assert_eq!(
+            w.stored(|s| s.chat_prompt(&chat_id, prompt_id)).expect("the prompt").state,
+            PromptState::Cancelled
+        );
+    }
+    let sent = w.sent(&chat_id);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2]["request"]["subtype"], "interrupt");
+    assert_eq!((&sent[2]["type"], sent[2].as_object().map(|line| line.len())), (&json!("control_request"), Some(3)));
+    // A second interrupt of the same turn writes nothing more.
+    w.done(interrupt(&chat_id, false)).await;
+    assert_eq!(w.sent(&chat_id).len(), 3);
+    let idle = w.listed(&chat_id);
+    assert_eq!((idle.state, idle.queued), (SessionState::Idle as i32, 0));
+    assert!(w.subscribe(&chat_id, None).await.open.is_empty(), "the item that was left is gone");
+
+    // The process lives on: the next prompt runs on it.
+    w.send(&chat_id, "after").await;
+    let events = w.turns(&chat_id, 2).await;
+    assert_eq!(completed(&events)[1].status(), pb::TurnStatus::Completed);
+    assert_eq!(w.starts().len(), 1, "one process for both turns");
+    w.stop().await;
+}
+
+// ------------------------------------------------------------ the queue
+
+fn cancel(chat_id: &str, prompt_id: &str) -> Body {
+    Body::CancelPrompt(pb::CancelPrompt {
+        chat_id: chat_id.to_string(),
+        prompt_id: prompt_id.to_string(),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_prompts_that_come_while_a_turn_runs_wait_and_run_in_order() {
+    let w = World::new("allow", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    let first = w.send(&chat_id, "one").await;
+    // The turn waits for an approval: it runs for as long as the test wants.
+    let request_id = request_id_of(&approval_of(&w, &chat_id).await);
+    let second = w.send(&chat_id, "two").await;
+    let third = w.send(&chat_id, "three").await;
+    let fourth = w.send(&chat_id, "four").await;
+    assert_eq!(w.listed(&chat_id).queued, 3);
+    assert_eq!(delivered(&w.latest(&chat_id).await), [first.clone()], "nothing is sent into a running turn");
+
+    // The same prompt again, after a cut of the connection: nothing changes.
+    let before = w.latest(&chat_id).await.len();
+    let again = w.send_blocks(&chat_id, &second, vec![text("two")]).await.expect("a repeat");
+    assert_eq!((again.state, again.turn_id.as_str()), (PromptState::Accepted as i32, ""));
+    let again = w.send_blocks(&chat_id, &first, vec![text("one")]).await.expect("a repeat");
+    assert_eq!(again.state, PromptState::Delivered as i32);
+    assert_eq!(again.turn_id, w.stored(|s| s.chat_turns(&chat_id, 1, 1))[0].turn_id);
+    assert_eq!((w.latest(&chat_id).await.len(), w.listed(&chat_id).queued), (before, 3));
+
+    // `cancel_prompt`.
+    w.done(cancel(&chat_id, &third)).await;
+    w.done(cancel(&chat_id, &third)).await;
+    assert_eq!(w.refused(cancel(&chat_id, &first)).await, ErrorCode::FailedPrecondition as i32, "it was delivered");
+    assert_eq!(w.refused(cancel(&chat_id, &new_id())).await, ErrorCode::NotFound as i32);
+    assert_eq!(w.listed(&chat_id).queued, 2);
+    assert_eq!(kinds(&w.latest(&chat_id).await).iter().filter(|kind| *kind == "prompt:cancelled").count(), 1);
+
+    // The queue has `PROMPT_QUEUE_MAX` places.
+    let mut filled = Vec::new();
+    for _ in 2..PROMPT_QUEUE_MAX {
+        filled.push(w.send(&chat_id, "more").await);
+    }
+    let one_more = w.send_blocks(&chat_id, &new_id(), vec![text("too many")]).await.expect_err("the queue is full");
+    assert_eq!(one_more.code, ErrorCode::LimitExceeded as i32);
+    for prompt_id in &filled {
+        w.done(cancel(&chat_id, prompt_id)).await;
+    }
+
+    // What a prompt must be (7.2).
+    let attachment = |path: &str| pb::PromptBlock {
+        block: Some(Block::Attachment(pb::Attachment {
+            path: path.to_string(),
+            media_type: "image/png".to_string(),
+        })),
+    };
+    for bad in [
+        vec![],
+        vec![pb::PromptBlock { block: None }],
+        vec![text("x"); 51],
+        vec![text(&"x".repeat(524_289))],
+        vec![attachment(".context/attachments/1/missing.png")],
+        vec![attachment("notes.txt")],
+        vec![attachment(".context/attachments/../../notes.txt")],
+    ] {
+        let refused = w.send_blocks(&chat_id, &new_id(), bad).await.expect_err("a bad prompt");
+        assert_eq!(refused.code, ErrorCode::InvalidArgument as i32);
+    }
+    let refused = w.send_blocks(&chat_id, "not-an-id", vec![text("x")]).await.expect_err("a bad ID");
+    assert_eq!(refused.code, ErrorCode::InvalidArgument as i32);
+    let refused = w.send_blocks(&new_id(), &new_id(), vec![text("x")]).await.expect_err("no chat");
+    assert_eq!(refused.code, ErrorCode::NotFound as i32);
+
+    // The turn ends: the two that wait run one after the other, in order.
+    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::AllowOnce, "")).await;
+    let events = w.turns(&chat_id, 3).await;
+    assert_eq!(delivered(&events), [first, second.clone(), fourth.clone()]);
+    let states: Vec<PromptState> = [&second, &third, &fourth]
+        .iter()
+        .map(|prompt_id| w.stored(|s| s.chat_prompt(&chat_id, prompt_id)).expect("the prompt").state)
+        .collect();
+    assert_eq!(states, [PromptState::Delivered, PromptState::Cancelled, PromptState::Delivered]);
+    assert_eq!(w.listed(&chat_id).queued, 0);
+    assert_eq!(w.starts().len(), 1, "one process");
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    assert_eq!(turns.iter().map(|turn| turn.turn_no).collect::<Vec<_>>(), [1, 2, 3]);
+    // The replay prints the same totals in each `result`: the two turns
+    // that it played again used nothing more, and get no row (5.7).
+    assert_eq!(w.stored(|s| s.usage_turns_of(&chat_id)).len(), 1);
+    w.stop().await;
+}
+
+// ------------------------------------------------ a process that fails
+
+/// The count of frames that the replay of a fixture prints up to the first
+/// one that passes `is`.
+fn frames_until(fixture: &str, is: impl Fn(&Value) -> bool) -> usize {
+    fixture_frames(fixture).iter().position(is).expect("the frame") + 1
+}
+
+fn retry(chat_id: &str) -> Body {
+    Body::RetryChat(pb::RetryChat {
+        chat_id: chat_id.to_string(),
+    })
+}
+
+fn stop_chat(chat_id: &str) -> Body {
+    Body::StopChat(pb::StopChat {
+        chat_id: chat_id.to_string(),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_crash_of_the_agent_fails_the_turn_and_the_queue_waits_for_a_retry() {
+    let after_request = frames_until("allow", |frame| frame["request"]["subtype"] == "can_use_tool");
+    let w = World::new("allow", &format!("--die-after {after_request}")).await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    let first = w.send(&chat_id, "one").await;
+    let second = w.send(&chat_id, "two").await;
+    let events = w
+        .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
+        .await;
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(5).rev().collect();
+    assert_eq!(
+        tail,
+        [
+            "approval_resolved:expired",
+            "item_completed:tool_call:cancelled",
+            "turn_completed:failed",
+            "session_exited:crashed",
+            "state:exited",
+        ]
+    );
+    let failed = completed(&events)[0];
+    assert_eq!((failed.status(), failed.error_category.as_str()), (pb::TurnStatus::Failed, "process_exit"));
+    let exited = events
+        .iter()
+        .find_map(|event| match &event.body {
+            Some(EventBody::SessionExited(exited)) => Some(exited.clone()),
+            _ => None,
+        })
+        .expect("the exit");
+    assert_eq!((exited.code, exited.signal.as_str()), (Some(3), ""));
+    let resolved = events
+        .iter()
+        .find_map(|event| match &event.body {
+            Some(EventBody::ApprovalResolved(resolved)) => Some(resolved.by()),
+            _ => None,
+        })
+        .expect("the approval");
+    assert_eq!(resolved, pb::ApprovalBy::ProcessEnd);
+    let tools = w.stored(|s| s.tool_calls_of(&chat_id));
+    assert_eq!((tools[0].status.as_str(), tools[0].approval.as_deref()), ("cancelled", Some("expired")));
+
+    // The queue does not go on by itself after a crash (7.4).
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let crashed = w.listed(&chat_id);
+    assert_eq!(
+        (crashed.state, crashed.queued, crashed.pending_approvals),
+        (SessionState::Exited as i32, 1, 0)
+    );
+    assert_eq!(w.starts().len(), 1);
+    assert_eq!(delivered(&w.latest(&chat_id).await), [first.clone()]);
+    assert_eq!(
+        w.stored(|s| s.accepted_chat_prompts(&chat_id))
+            .iter()
+            .map(|prompt| prompt.prompt_id.as_str())
+            .collect::<Vec<_>>(),
+        [second.as_str()]
+    );
+
+    // `retry_chat` goes on, in the session of the agent.
+    w.replay("text", "");
+    w.done(retry(&chat_id)).await;
+    let events = w.turns(&chat_id, 2).await;
+    assert_eq!(delivered(&events), [first, second]);
+    assert_eq!(completed(&events)[1].status(), pb::TurnStatus::Completed);
+    let starts = w.starts();
+    assert_eq!(starts.len(), 2);
+    let argv: Vec<&str> = starts[1]["argv"]
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|arg| arg.as_str().expect("text"))
+        .collect();
+    let session_id = fixture_frames("allow")
+        .iter()
+        .find_map(|frame| (frame["subtype"] == "init").then(|| frame["session_id"].as_str().expect("an ID").to_string()))
+        .expect("an init frame");
+    assert_eq!(argv[argv.len() - 2..], ["--resume", session_id.as_str()]);
+    let process: Vec<Value> = w
+        .notes(&chat_id)
+        .into_iter()
+        .filter(|note| note["pitwall"] == "process")
+        .collect();
+    assert_eq!((&process[0]["resume"], &process[1]["resume"]), (&json!(false), &json!(true)));
+    // With no turn and nothing in the queue, a retry does nothing.
+    w.done(retry(&chat_id)).await;
+    assert_eq!(w.refused(retry(&new_id())).await, ErrorCode::NotFound as i32);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    let random = w.top.file_name().expect("a name").to_string_lossy().into_owned();
+
+    // The program is not there.
+    std::fs::remove_file(w.top.join("claude")).expect("remove");
+    let prompt_id = w.send(&chat_id, "one").await;
+    let events = w.wait(&chat_id, "a notice", |events| has(events, "notice:error")).await;
+    assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
+    let said = &notices(&events, pb::NoticeLevel::Error)[0];
+    assert!(said.starts_with("The agent did not start: the agent claude did not start: "), "{said}");
+    assert!(!said.contains(&random), "a notice of the engine holds no path of the host: {said}");
+    let waiting = w.listed(&chat_id);
+    assert_eq!((waiting.state, waiting.queued), (SessionState::Exited as i32, 1));
+    assert_eq!(
+        w.stored(|s| s.chat_prompt(&chat_id, &prompt_id)).expect("the prompt").state,
+        PromptState::Accepted
+    );
+
+    // The program ends before it answers `initialize`.
+    w.claude("#!/bin/sh\necho 'not logged in' >&2\nexit 7\n");
+    w.done(retry(&chat_id)).await;
+    let events = w.wait(&chat_id, "the end of the process", |events| has(events, "state:exited")).await;
+    assert_eq!(
+        kinds(&events)[2..],
+        ["state:starting", "notice:error", "session_exited:crashed", "state:exited"]
+    );
+    assert!(notices(&events, pb::NoticeLevel::Error)[1].starts_with("The agent ended before it answered"));
+    assert_eq!(w.listed(&chat_id).queued, 1);
+
+    // With the program back, a retry runs the prompt that waited.
+    w.replay("text", "");
+    w.done(retry(&chat_id)).await;
+    let events = w.turns(&chat_id, 1).await;
+    assert_eq!(delivered(&events), [prompt_id]);
+    w.stop().await;
+}
+
+/// `AGENT_INIT_WAIT` is 30 seconds: this test takes that long.
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // It reads and says nothing.
+    w.claude("#!/bin/sh\nexec cat > /dev/null\n");
+    let prompt_id = w.send(&chat_id, "one").await;
+    let started = Instant::now();
+    let events = w.wait(&chat_id, "the end of the process", |events| has(events, "state:exited")).await;
+    assert!(started.elapsed() >= Duration::from_secs(29), "the engine waits for the answer");
+    assert_eq!(
+        kinds(&events),
+        ["prompt:accepted", "state:starting", "notice:error", "session_exited:stopped", "state:exited"]
+    );
+    assert!(notices(&events, pb::NoticeLevel::Error)[0].starts_with("The agent did not answer the start request in 30 seconds."));
+    assert_eq!(w.listed(&chat_id).queued, 1, "the prompt stays at the head of the queue");
+    assert_eq!(
+        w.stored(|s| s.chat_prompt(&chat_id, &prompt_id)).expect("the prompt").state,
+        PromptState::Accepted
+    );
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_stop_chat_kills_a_process_that_does_not_listen_and_the_queue_stays() {
+    let w = World::new("allow", "--deaf").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.done(stop_chat(&chat_id)).await;
+    assert!(w.journal(&chat_id).is_empty(), "no process: nothing to stop");
+    assert_eq!(w.refused(stop_chat(&new_id())).await, ErrorCode::NotFound as i32);
+
+    let first = w.send(&chat_id, "one").await;
+    approval_of(&w, &chat_id).await;
+    let second = w.send(&chat_id, "two").await;
+    let started = Instant::now();
+    w.done(stop_chat(&chat_id)).await;
+    // The end of stdin, then SIGTERM, then SIGKILL (6.2).
+    assert!(started.elapsed() >= AGENT_STOP_WAIT + AGENT_KILL_WAIT);
+    // The command answers when the note `exit` is written.
+    let events = w.latest(&chat_id).await;
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(3).rev().collect();
+    assert_eq!(tail, ["turn_completed:failed", "session_exited:stopped", "state:exited"]);
+    let exit = w.notes(&chat_id).pop().expect("a note");
+    assert_eq!(exit, json!({ "pitwall": "exit", "code": null, "signal": "KILL", "reason": "stopped" }));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped = w.listed(&chat_id);
+    assert_eq!((stopped.state, stopped.queued), (SessionState::Exited as i32, 1), "the queue stays, and waits");
+    assert_eq!((w.starts().len(), delivered(&w.latest(&chat_id).await)), (1, vec![first.clone()]));
+
+    w.replay("text", "");
+    w.done(retry(&chat_id)).await;
+    assert_eq!(delivered(&w.turns(&chat_id, 2).await), [first, second]);
+    w.stop().await;
+}
+
+// ------------------------------------------- a restart of the engine (6.5)
+
+fn epoch(cuts: u32) -> u32 {
+    DECODER_VERSION * 65_536 + cuts
+}
+
+/// The file of the first segment of the journal of a chat.
+fn segment(w: &World, chat_id: &str) -> PathBuf {
+    w.journal_dir(chat_id).join("000001.seg")
+}
+
+fn cut_file(path: &Path, len: u64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).expect("open");
+    file.set_len(len).expect("cut");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_planned_stop_ends_every_process_and_the_next_start_changes_nothing() {
+    let mut w = World::new("allow", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "one").await;
+    approval_of(&w, &chat_id).await;
+    let waiting = w.send(&chat_id, "two").await;
+
+    // The planned stop, in the middle of a turn.
+    w.stop().await;
+    let events = w.latest(&chat_id).await;
+    let tail: Vec<String> = kinds(&events).into_iter().rev().take(5).rev().collect();
+    assert_eq!(
+        tail,
+        [
+            "approval_resolved:expired",
+            "item_completed:tool_call:cancelled",
+            "turn_completed:failed",
+            "session_exited:engine_stop",
+            "state:exited",
+        ]
+    );
+    // A command then answers as every other one does.
+    assert_eq!(w.refused(retry(&chat_id)).await, ErrorCode::ShuttingDown as i32);
+    let records = w.journal(&chat_id).len();
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
+    assert_eq!(row.last_seq, events.len() as u64);
+
+    w.restart().await;
+    assert_eq!(w.journal(&chat_id).len(), records, "a clean journal gets no record");
+    assert_eq!(w.latest(&chat_id).await, events, "the same events with the same numbers");
+    assert_eq!(w.events(&chat_id).await, events);
+    assert_eq!(w.stored(|s| s.chat(&chat_id)).expect("the chat"), row);
+    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns);
+    // No cut: the epoch of the stream is the one of before.
+    let current = w
+        .subscribe(
+            &chat_id,
+            Some(pb::Position {
+                epoch: epoch(0),
+                at: events.len() as u64,
+            }),
+        )
+        .await;
+    assert!(current.reset.is_none() && current.epoch == epoch(0));
+    // The queue is still there, and it does not go on by itself.
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let listed = w.listed(&chat_id);
+    assert_eq!(
+        (listed.state, listed.queued, listed.pending_approvals, listed.last_seq),
+        (SessionState::Exited as i32, 1, 0, events.len() as u64)
+    );
+    assert_eq!(w.starts().len(), 1);
+    let reset = w.subscribe(&chat_id, None).await.reset.expect("a reset").1;
+    assert_eq!(reset.queue.len(), 1);
+    assert_eq!((reset.queue[0].prompt_id.as_str(), &reset.queue[0].blocks), (waiting.as_str(), &vec![text("two")]));
+    assert!(reset.pending_approvals.is_empty(), "after a restart every approval is expired");
+
+    // The owner looks, and goes on.
+    w.replay("text", "");
+    w.done(retry(&chat_id)).await;
+    let after = w.turns(&chat_id, 2).await;
+    assert_eq!(after[..events.len()], events[..]);
+    assert_eq!(w.starts()[1]["argv"].as_array().expect("a list").iter().rev().nth(1), Some(&json!("--resume")));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_start_after_a_kill_ends_the_process_of_the_journal_and_gives_a_turn_note_its_row() {
+    let mut w = World::new("text", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "one").await;
+    w.turns(&chat_id, 1).await;
+    w.send(&chat_id, "two").await;
+    let events = w.turns(&chat_id, 2).await;
+    w.stop().await;
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    assert_eq!(turns.len(), 2);
+
+    // As a kill of the engine in the second turn leaves it: the journal
+    // ends before the `result`, at the end of a record, and the rows of
+    // the second turn were not written.
+    let records = w.journal(&chat_id);
+    let results: Vec<&journal::Record> = records
+        .iter()
+        .filter(|record| record.source == Source::Agent && String::from_utf8_lossy(&record.payload).contains("\"type\":\"result\""))
+        .collect();
+    cut_file(&segment(&w, &chat_id), results[1].at.offset);
+    {
+        let store = w.store.lock().expect("lock");
+        store
+            .delete_chat_turns_from(&chat_id, turns[1].segment, turns[1].offset)
+            .expect("the row of the second turn");
+        store
+            .set_chat_prompt_state(&chat_id, &delivered(&events)[1], PromptState::Accepted)
+            .expect("the row of the second prompt");
+    }
+    let kept = records.iter().filter(|record| record.at.offset < results[1].at.offset).count();
+
+    w.restart().await;
+    // One record more: the note `exit` with the reason `crashed`.
+    let after = w.journal(&chat_id);
+    assert_eq!(after.len(), kept + 1);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&after[kept].payload).expect("JSON"),
+        json!({ "pitwall": "exit", "code": null, "signal": null, "reason": "crashed" })
+    );
+    let now = w.latest(&chat_id).await;
+    let tail: Vec<String> = kinds(&now).into_iter().rev().take(3).rev().collect();
+    assert_eq!(tail, ["turn_completed:failed", "session_exited:crashed", "state:exited"]);
+    assert_eq!(completed(&now)[1].error_category, "process_exit");
+    // Before the lost end, the events and their numbers are those of before.
+    let same = now.len() - 3;
+    assert_eq!(now[..same], events[..same]);
+    // The `turn` note of the second turn has its row again, as it was.
+    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns);
+    assert_eq!(
+        w.stored(|s| s.chat_prompt(&chat_id, &delivered(&events)[1])).expect("the prompt").state,
+        PromptState::Delivered,
+        "its turn started: the journal says so"
+    );
+    let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
+    assert_eq!((row.last_seq, row.cuts), (now.len() as u64, 0), "the end of a record is no cut");
+    assert_eq!(w.listed(&chat_id).state, SessionState::Exited as i32);
+    assert_eq!(w.subscribe(&chat_id, None).await.epoch, epoch(0));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_journal_that_lost_its_end_changes_the_epoch_and_the_rows_past_the_end_go() {
+    let mut w = World::new("text", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "one").await;
+    w.turns(&chat_id, 1).await;
+    let second = w.send(&chat_id, "two").await;
+    let events = w.turns(&chat_id, 2).await;
+    w.stop().await;
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    let usage = w.stored(|s| s.limit_samples_of(&chat_id));
+    assert_eq!(usage.len(), 2, "one limit frame in each turn");
+    let old = pb::Position {
+        epoch: epoch(0),
+        at: events.len() as u64,
+    };
+
+    // A crash of the host before a sync: the file ends inside the `turn`
+    // note of the second turn.
+    cut_file(&segment(&w, &chat_id), turns[1].offset + 9);
+    w.restart().await;
+
+    let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
+    assert_eq!(row.cuts, 1);
+    assert_eq!(std::fs::metadata(segment(&w, &chat_id)).expect("the file").len() > turns[1].offset, true);
+    // The row of the turn that is past the end is gone, the other one stays.
+    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns[..1]);
+    // The events before the cut are those of before. Then the process ends.
+    let now = w.latest(&chat_id).await;
+    let before_turn = turns[1].first_seq as usize - 1;
+    assert_eq!(now[..before_turn], events[..before_turn]);
+    assert_eq!(kinds(&now[before_turn..]), ["session_exited:crashed", "state:exited"]);
+    assert_eq!(row.last_seq, now.len() as u64);
+    // The numbers that a client holds can mean other events: a new epoch.
+    let subscription = w.subscribe(&chat_id, Some(old)).await;
+    assert_eq!(subscription.epoch, epoch(1));
+    assert_eq!(subscription.reset.as_ref().map(|reset| reset.0), Some(ResetReason::NewEpoch));
+    // The usage rows were built again from what the journal still holds.
+    assert_eq!(w.stored(|s| s.limit_samples_of(&chat_id)), usage[..1]);
+    // The prompt of the lost turn is in the journal, and its turn is not:
+    // it is accepted again, at the head of the queue. It waits for the owner.
+    assert_eq!(
+        w.stored(|s| s.chat_prompt(&chat_id, &second)).expect("the prompt").state,
+        PromptState::Accepted
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!((w.listed(&chat_id).queued, w.starts().len()), (1, 1));
+    w.done(retry(&chat_id)).await;
+    let after = w.turns(&chat_id, 2).await;
+    assert_eq!(delivered(&after)[1], second);
+
+    // Bytes that are no record at the end: cut, and nothing else is lost.
+    w.stop().await;
+    let whole = w.latest(&chat_id).await;
+    let len = std::fs::metadata(segment(&w, &chat_id)).expect("the file").len();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(segment(&w, &chat_id))
+        .and_then(|mut file| std::io::Write::write_all(&mut file, &[7; 11]))
+        .expect("append");
+    w.restart().await;
+    assert_eq!(std::fs::metadata(segment(&w, &chat_id)).expect("the file").len(), len);
+    assert_eq!(w.stored(|s| s.chat(&chat_id)).expect("the chat").cuts, 2);
+    assert_eq!(w.latest(&chat_id).await, whole);
+    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)).len(), 2);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_rows_of_another_decoder_version_are_made_again() {
+    let mut w = World::new("text", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    for prompt in ["one", "two"] {
+        w.send(&chat_id, prompt).await;
+    }
+    w.turns(&chat_id, 2).await;
+    w.stop().await;
+    let events = w.latest(&chat_id).await;
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    // The newest row is of a decoder that this build does not have.
+    {
+        let store = w.store.lock().expect("lock");
+        store.delete_chat_turns(&chat_id).expect("delete");
+        store.insert_chat_turn(&turns[0]).expect("insert");
+        let mut other = turns[1].clone();
+        other.decoder_version = DECODER_VERSION + 1;
+        other.decoder_state = "{\"of\":\"another decoder\"}".to_string();
+        store.insert_chat_turn(&other).expect("insert");
+    }
+    w.restart().await;
+    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns, "read from the start, each turn has its row again");
+    assert_eq!(w.latest(&chat_id).await, events);
+    assert_eq!(w.stored(|s| s.chat(&chat_id)).expect("the chat").cuts, 0);
+    w.stop().await;
+}
+
+// --------------------------------------------------- the `session:` stream
+
+fn position(at: u64) -> Option<pb::Position> {
+    Some(pb::Position { epoch: epoch(0), at })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_subscriber_gets_a_reset_or_what_it_misses_and_then_each_event() {
+    let w = World::new("allow", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    assert!(w.engine.watch_session(new_id(), None, false).await.is_err_and(|error| error.code == ErrorCode::NotFound));
+
+    // A chat with nothing: a reset at number 0.
+    let mut first = w.subscribe(&chat_id, None).await;
+    let (reason, reset) = first.reset.take().expect("a reset");
+    assert_eq!((reason, reset.seq, first.epoch), (ResetReason::First, 0, epoch(0)));
+    assert_eq!(reset.chat.as_ref().map(|chat| chat.chat_id.as_str()), Some(chat_id.as_str()));
+    assert!(replayed(&mut first).await.is_empty() && first.open.is_empty());
+
+    w.send(&chat_id, "one").await;
+    let requested = approval_of(&w, &chat_id).await;
+    let waiting = w.send(&chat_id, &"é".repeat(5_000)).await;
+    let stored = w.latest(&chat_id).await;
+
+    // Live: the stored events with their numbers, and transient ones between.
+    let mut live = Vec::new();
+    while live.len() < stored.len() {
+        let event = tokio::time::timeout(PATIENCE, first.events.recv())
+            .await
+            .expect("an event")
+            .expect("the stream");
+        if event.seq != 0 {
+            live.push(event);
+        } else {
+            assert!(event.raw_ref.is_none());
+        }
+    }
+    assert_eq!(live, stored);
+
+    // A reset holds the chat, the queue as previews, and the approvals that wait.
+    let mut late = w.subscribe(&chat_id, None).await;
+    let (_, reset) = late.reset.take().expect("a reset");
+    let chat = reset.chat.expect("the chat");
+    assert_eq!(
+        (chat.state, chat.queued, chat.pending_approvals, chat.last_seq),
+        (SessionState::RequiresAction as i32, 1, 1, stored.len() as u64)
+    );
+    assert_eq!(reset.pending_approvals, [requested]);
+    assert_eq!(reset.queue.len(), 1);
+    assert_eq!((reset.queue[0].prompt_id.as_str(), reset.queue[0].cut), (waiting.as_str(), true));
+    assert!(matches!(&reset.queue[0].blocks[0].block, Some(Block::Text(preview)) if preview.len() == 4_096));
+    assert_eq!(replayed(&mut late).await, stored);
+
+    // With a position: `resume_current`, and the events above it.
+    let mut current = w.subscribe(&chat_id, position(4)).await;
+    assert!(current.reset.is_none());
+    assert_eq!(replayed(&mut current).await, stored[4..]);
+    let mut at_the_end = w.subscribe(&chat_id, position(stored.len() as u64)).await;
+    assert!(at_the_end.reset.is_none() && replayed(&mut at_the_end).await.is_empty());
+    // A position past the end, and one of another epoch.
+    let ahead = w.subscribe(&chat_id, position(stored.len() as u64 + 1)).await;
+    assert_eq!(ahead.reset.map(|reset| (reset.0, reset.1.seq)), Some((ResetReason::Ahead, 0)));
+    let other = w
+        .subscribe(
+            &chat_id,
+            Some(pb::Position {
+                epoch: epoch(0) + 1,
+                at: 2,
+            }),
+        )
+        .await;
+    assert_eq!(other.reset.map(|reset| reset.0), Some(ResetReason::NewEpoch));
+
+    // What comes after the subscribe arrives live, after the replay.
+    let request_id = request_id_of(&reset.pending_approvals[0]);
+    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::AllowOnce, "")).await;
+    let all = w.turns(&chat_id, 2).await;
+    let mut live = Vec::new();
+    while live.len() < all.len() - stored.len() {
+        let event = tokio::time::timeout(PATIENCE, current.events.recv())
+            .await
+            .expect("an event")
+            .expect("the stream");
+        if event.seq != 0 {
+            live.push(event);
+        }
+    }
+    assert_eq!(live, all[stored.len()..]);
+    assert_eq!(live.first().map(|event| event.seq), Some(stored.len() as u64 + 1));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_reset_sends_the_newest_turns_and_a_client_far_behind_gets_a_reset() {
+    let w = World::new("text", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    let count = SESSION_REPLAY_TURNS as usize + 2;
+    for turn in 1..=count {
+        w.send(&chat_id, &format!("prompt {turn}")).await;
+        // Not `turns`: a subscribe of this chat does not give every turn.
+        let deadline = Instant::now() + PATIENCE;
+        while w.stored(|s| s.chat_turns(&chat_id, 1, 99)).len() < turn || w.listed(&chat_id).state != SessionState::Idle as i32 {
+            assert!(Instant::now() < deadline, "turn {turn} never ended");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let all = w.events(&chat_id).await;
+    assert_eq!(completed(&all).len(), count);
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    // Turn 22 is the newest. A reset sends 20 turns: from turn 3 on.
+    let from = turns[count - SESSION_REPLAY_TURNS as usize].first_seq;
+    let mut first = w.subscribe(&chat_id, None).await;
+    let (reason, reset) = first.reset.take().expect("a reset");
+    assert_eq!((reason, reset.seq), (ResetReason::First, from - 1));
+    let replay = replayed(&mut first).await;
+    assert_eq!(replay, all[from as usize - 1..]);
+    assert_eq!(delivered(&replay).len(), SESSION_REPLAY_TURNS as usize);
+
+    // The turn that is 20 turns before the newest is turn 2: a client that
+    // holds less than its first event is too far behind.
+    let far = turns[count - 1 - SESSION_REPLAY_TURNS as usize].first_seq;
+    let mut behind = w.subscribe(&chat_id, position(far - 1)).await;
+    let (reason, reset) = behind.reset.take().expect("a reset");
+    assert_eq!((reason, reset.seq), (ResetReason::TooFarBehind, from - 1));
+    assert_eq!(replayed(&mut behind).await, replay);
+    // One event more, and it gets what it misses.
+    let mut near = w.subscribe(&chat_id, position(far)).await;
+    assert!(near.reset.is_none());
+    assert_eq!(replayed(&mut near).await, all[far as usize..]);
+
+    // `read_events` gives the older ones, back to number 1.
+    let read = Body::ReadEvents(pb::ReadEvents {
+        chat_id: chat_id.clone(),
+        before_seq: from,
+    });
+    let Ok(Outcome::Events(older)) = w.run(read).await else {
+        panic!("read_events");
+    };
+    assert_eq!((older.first_seq, &older.events[..]), (1, &all[..from as usize - 1]));
+    w.stop().await;
+}
+
+/// The script agent with one text item of `count` pieces of `size` bytes.
+fn streaming_agent(count: usize, size: usize) -> String {
+    format!("        piece = 'x' * {size}\n        for n in range({count}):\n            text(0, piece)\n        said = piece")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_subscriber_that_reads_too_slowly_loses_its_place_and_gets_a_reset() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // One turn with more events than the queue of a subscriber holds.
+    w.script_agent(&streaming_agent(SESSION_SUBSCRIBER_QUEUE + 500, 1));
+    let mut slow = w.subscribe(&chat_id, None).await;
+    w.send(&chat_id, "a long answer").await;
+    w.turns(&chat_id, 1).await;
+    assert!(matches!(
+        slow.events.recv().await,
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
+    ));
+    // The connection then asks again, and says that it lost its place.
+    let mut again = w
+        .engine
+        .watch_session(chat_id.clone(), None, true)
+        .await
+        .expect("subscribe");
+    let (reason, reset) = again.reset.take().expect("a reset");
+    assert_eq!((reason, reset.seq), (ResetReason::TooFarBehind, 0));
+    assert_eq!(replayed(&mut again).await, w.events(&chat_id).await);
+    // The agent never waited for that subscriber: the turn ended.
+    assert_eq!(w.listed(&chat_id).state, SessionState::Idle as i32);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_read_events_pages_back_to_the_first_event() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // Each answer is 300 KiB: three turns do not fit in one page.
+    w.script_agent(&streaming_agent(1, 300 * 1024));
+    for turn in 1..=3 {
+        w.send(&chat_id, &format!("prompt {turn}")).await;
+        w.turns(&chat_id, turn).await;
+    }
+    let all = w.latest(&chat_id).await;
+    let read = |before_seq: u64| {
+        Body::ReadEvents(pb::ReadEvents {
+            chat_id: chat_id.clone(),
+            before_seq,
+        })
+    };
+    let mut pages = Vec::new();
+    let mut before = all.len() as u64 + 1;
+    let mut paged = Vec::new();
+    while before > 1 {
+        let Ok(Outcome::Events(list)) = w.run(read(before)).await else {
+            panic!("read_events");
+        };
+        let size: usize = list.events.iter().map(|event| event.encoded_len()).sum();
+        assert!(size <= READ_EVENTS_MAX_BYTES || list.events.len() == 1, "a page fits");
+        assert_eq!(list.events.first().map(|event| event.seq), Some(list.first_seq));
+        assert_eq!(list.events.last().map(|event| event.seq), Some(before - 1), "it ends at before_seq - 1");
+        before = list.first_seq;
+        pages.push(list.events.len());
+        paged.splice(0..0, list.events);
+    }
+    assert!(pages.len() >= 2, "more than one page: {pages:?}");
+    assert_eq!(paged, all, "the pages are exactly the stored list");
+    // A page is as full as it can be: one event more would not fit.
+    let Ok(Outcome::Events(newest)) = w.run(read(all.len() as u64 + 1)).await else {
+        panic!("read_events");
+    };
+    let with_one_more: usize = all[newest.first_seq as usize - 2..].iter().map(|event| event.encoded_len()).sum();
+    assert!(with_one_more > READ_EVENTS_MAX_BYTES);
+
+    for bad in [0, 1, all.len() as u64 + 2] {
+        assert_eq!(w.refused(read(bad)).await, ErrorCode::InvalidArgument as i32, "before_seq {bad}");
+    }
+    let no_chat = Body::ReadEvents(pb::ReadEvents {
+        chat_id: new_id(),
+        before_seq: 2,
+    });
+    assert_eq!(w.refused(no_chat).await, ErrorCode::NotFound as i32);
+    w.stop().await;
+}
+
+/// Every fixture through the decoder, as the engine feeds it: no event is
+/// larger than a `session_event` may be (5.6).
+#[test]
+fn e37_every_event_of_every_fixture_fits_in_a_message() {
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(format!("{FIXTURES}/manifest.json")).expect("the manifest")).expect("JSON");
+    let scenarios = manifest["scenarios"].as_object().expect("the scenarios");
+    assert_eq!(scenarios.len(), 7);
+    let mut largest = 0;
+    for name in scenarios.keys() {
+        let mut decoder = Decoder::new();
+        let mut offset = 0;
+        let mut events = decoder.push(Source::Engine, 1, &notes::turn("t1", "p1", &[text("go")]), Some(RecordRef { segment: 1, offset }));
+        for frame in fixture_frames(name) {
+            offset += 100;
+            let at = (frame["type"] != "stream_event").then_some(RecordRef { segment: 1, offset });
+            events.extend(decoder.push(Source::Agent, 2, frame.to_string().as_bytes(), at));
+        }
+        assert!(events.len() > 5, "{name}");
+        for event in events {
+            let message = pb::SessionEvent {
+                handle: u32::MAX,
+                event: Some(event),
+            };
+            largest = largest.max(message.encoded_len());
+        }
+    }
+    assert!(largest > 0 && largest <= SESSION_EVENT_MAX_BYTES, "{largest}");
+}

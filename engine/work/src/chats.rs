@@ -316,6 +316,20 @@ fn is_attachment_path(path: &str) -> bool {
     parts.len() == 2 && parts.iter().all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains('\0'))
 }
 
+/// The file of an attachment of a workspace, with every link resolved.
+/// `None` when the path has another form, when there is no such file, or
+/// when a link leads out of `.context/attachments/` of the workspace: the
+/// agent can make links in its workspace, and the engine must not read a
+/// file of the host for it.
+fn attachment_file(folder: &std::path::Path, path: &str) -> Option<PathBuf> {
+    if !is_attachment_path(path) {
+        return None;
+    }
+    let inside = folder.canonicalize().ok()?.join(".context/attachments");
+    let file = folder.join(path).canonicalize().ok()?;
+    (file.starts_with(&inside) && file.is_file()).then_some(file)
+}
+
 /// A model or an effort goes on the command line of the agent as one
 /// argument: it must not look like a flag.
 fn check_argument(what: &str, value: &str) -> Result<(), EngineError> {
@@ -1070,7 +1084,12 @@ impl Engine {
                 }
                 Some(Block::Attachment(attachment)) => {
                     if IMAGE_TYPES.contains(&attachment.media_type.as_str()) {
-                        match tokio::fs::read(folder.join(&attachment.path)).await {
+                        // Checked again: the file can have changed since the prompt was accepted.
+                        let read = match attachment_file(&folder, &attachment.path) {
+                            Some(file) => tokio::fs::read(file).await,
+                            None => Err(std::io::ErrorKind::NotFound.into()),
+                        };
+                        match read {
                             Ok(bytes) => {
                                 let source = |data: String| json!({ "type": "image", "source": { "type": "base64", "media_type": attachment.media_type, "data": data } });
                                 journaled.push(source(format!("{} bytes, in {}", bytes.len(), attachment.path)));
@@ -1210,10 +1229,7 @@ impl Engine {
                 Some(Block::Attachment(attachment)) => {
                     let workspace = self.workspace(workspace_id)?;
                     let folder = workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace);
-                    // A link is not a file of the workspace.
-                    let is_file = is_attachment_path(&attachment.path)
-                        && std::fs::symlink_metadata(folder.join(&attachment.path)).is_ok_and(|meta| meta.is_file());
-                    if !is_file {
+                    if attachment_file(&folder, &attachment.path).is_none() {
                         return Err(EngineError::invalid(
                             "an attachment is a file .context/attachments/<id>/<name> of the workspace",
                         ));
