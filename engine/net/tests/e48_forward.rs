@@ -282,6 +282,8 @@ async fn e48_a_path_that_is_no_forward_is_not_found() {
         format!("/v1/fwd/{}/{}", id.to_uppercase(), target.port()),
         format!("/v1/fwd/not-an-id/{}", target.port()),
         format!("/v1/fwd/../socket/{}", target.port()),
+        format!("/v1/fwd/%ff/{}", target.port()),
+        format!("/v1/fwd/{id}/%ff"),
         format!("/v2/fwd/{id}/{}", target.port()),
         format!("/v1/forward/{id}/{}", target.port()),
         format!("/{id}/{}", target.port()),

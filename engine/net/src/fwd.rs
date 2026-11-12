@@ -108,10 +108,14 @@ fn port_of(text: &str) -> Option<u16> {
 pub(crate) async fn upgrade<I: PeerIdentity>(
     State(shared): State<Arc<Shared<I>>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    Path((workspace_id, port)): Path<(String, String)>,
+    path: Result<Path<(String, String)>, axum::extract::rejection::PathRejection>,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, axum::extract::ws::rejection::WebSocketUpgradeRejection>,
 ) -> Response {
+    // A path that does not even decode (`%ff`) is a path that is not known.
+    let Ok(Path((workspace_id, port))) = path else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
     let Some(port) = port_of(&port).filter(|_| is_valid_id(&workspace_id)) else {
         return StatusCode::NOT_FOUND.into_response();
     };
