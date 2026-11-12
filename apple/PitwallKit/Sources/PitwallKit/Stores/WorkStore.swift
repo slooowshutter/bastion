@@ -3,6 +3,7 @@ import Foundation
 // Card A10. The projects, workspaces, organizations and GitHub logins of a
 // host, as the app keeps them, and the list that the app shows. Pure
 // functions. CONTRACTS-2.md sections 3 and 5 (the events of the `host` stream).
+// Card A17 added the chats (CONTRACTS-3.md section 3.1).
 
 /// What one host said about its projects and workspaces.
 public struct WorkState: Equatable, Sendable {
@@ -14,16 +15,25 @@ public struct WorkState: Equatable, Sendable {
     public var projects: [PWProject] = []
     /// In the order of `createdMs`, then of the ID.
     public var workspaces: [PWWorkspace] = []
+    /// Part 3. In the order of `activeMs`, newest first, then of the ID.
+    public var chats: [PWChat] = []
 
     public init() {}
+
+    /// The chats of one workspace, in the order of `chats`. Each has its
+    /// title, its state and the counts of what waits (`queued`,
+    /// `pendingApprovals`).
+    public func chats(ofWorkspace workspaceID: String) -> [PWChat] {
+        chats.filter { $0.workspaceID == workspaceID }
+    }
 }
 
 public enum WorkStore {
     /// Applies one message of a host.
     ///
-    /// - `resume_reset` with a `host` state: the four lists are replaced by
+    /// - `resume_reset` with a `host` state: the five lists are replaced by
     ///   the lists of the snapshot, sorted as `WorkState` says.
-    /// - `host_event` with an event of part 2: an `*_upserted` replaces the
+    /// - `host_event` with an event of part 2 or a chat: an `*_upserted` replaces the
     ///   entry with the same ID or adds it, and the list is sorted again. A
     ///   `*_removed` removes the entry. To remove what is not there is no error.
     /// - Anything else changes nothing.
@@ -41,6 +51,7 @@ public enum WorkStore {
                 state.gitLogins = sortedGitLogins(snapshot.gitLogins)
                 state.projects = sortedProjects(snapshot.projects)
                 state.workspaces = sortedWorkspaces(snapshot.workspaces)
+                state.chats = sortedChats(snapshot.chats)
             }
         case .hostEvent(let hostEvent)?:
             switch hostEvent.event {
@@ -60,6 +71,11 @@ public enum WorkStore {
                 state.workspaces = sortedWorkspaces(state.workspaces)
             case .workspaceRemoved(let removed)?:
                 state.workspaces.removeAll { $0.workspaceID == removed.id }
+            case .chatUpserted(let chat)?:
+                upsert(&state.chats, chat, id: \.chatID)
+                state.chats = sortedChats(state.chats)
+            case .chatRemoved(let removed)?:
+                state.chats.removeAll { $0.chatID == removed.id }
             default:
                 break
             }
@@ -88,6 +104,10 @@ public enum WorkStore {
 
     private static func sortedProjects(_ list: [PWProject]) -> [PWProject] {
         list.sorted { ($0.name.lowercased(), $0.projectID) < ($1.name.lowercased(), $1.projectID) }
+    }
+
+    private static func sortedChats(_ list: [PWChat]) -> [PWChat] {
+        list.sorted { $0.activeMs != $1.activeMs ? $0.activeMs > $1.activeMs : $0.chatID < $1.chatID }
     }
 
     private static func sortedWorkspaces(_ list: [PWWorkspace]) -> [PWWorkspace] {

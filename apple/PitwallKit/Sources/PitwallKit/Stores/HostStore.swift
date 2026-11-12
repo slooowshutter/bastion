@@ -172,8 +172,8 @@ public enum HostStore {
         case .terminalRemoved(let removed):
             // A removal of a terminal that is not there is no error.
             terminals.removeAll { $0.id == removed.terminalID }
-        // The events of part 2 belong to `WorkStore` (card A10). They change
-        // no terminal. The chats of part 3 get their own store.
+        // The events of part 2 and the chats of part 3 belong to `WorkStore`
+        // (cards A10 and A17). They change no terminal.
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
              .chatUpserted, .chatRemoved, .none:
             break
