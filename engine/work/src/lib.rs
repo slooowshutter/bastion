@@ -14,6 +14,7 @@ pub mod create;
 pub mod engine;
 pub mod folders;
 pub mod git;
+mod git_stream;
 pub mod logins;
 pub mod names;
 pub mod project_file;

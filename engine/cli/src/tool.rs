@@ -239,6 +239,37 @@ pub async fn host_snapshot(client: &mut Client) -> Result<pb::HostSnapshot, Stri
     Ok(snapshot)
 }
 
+/// The state of the `git:` stream of a workspace: the first one, or with
+/// `fetched` the first one after a fetch ended.
+pub async fn git_state(client: &mut Client, workspace_id: &str, fetched: bool) -> Result<pb::GitState, String> {
+    // A handle is used one time in a connection: `host_snapshot` took `HANDLE`.
+    const GIT_HANDLE: u16 = HANDLE + 1;
+    let stream = StreamName::Git(workspace_id.to_string());
+    client.subscribe(GIT_HANDLE, &stream, None).await.map_err(text_of)?;
+    let state = loop {
+        let state = match client.next().await.map_err(text_of)?.ok_or("the engine closed the connection")? {
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::ResumeReset(reset)),
+            }) if reset.handle == u32::from(GIT_HANDLE) => match reset.state {
+                Some(pb::resume_reset::State::Git(git)) => git.state.unwrap_or_default(),
+                other => return Err(format!("the reset of the git stream holds {other:?}")),
+            },
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::GitEvent(event)),
+            }) if event.handle == u32::from(GIT_HANDLE) => event.state.unwrap_or_default(),
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::StreamError(error)),
+            }) if error.handle == u32::from(GIT_HANDLE) => return Err(error.error.unwrap_or_default().message),
+            _ => continue,
+        };
+        if !fetched || state.fetched_ms > 0 || !state.fetch_error.is_empty() {
+            break state;
+        }
+    };
+    client.unsubscribe(GIT_HANDLE).await.map_err(text_of)?;
+    Ok(state)
+}
+
 /// The folder token of a path of this host, found as the folder picker of
 /// the app finds it: up from the home folder to the top of the disk, then
 /// down by the names. A name that starts with a dot is not listed, so a

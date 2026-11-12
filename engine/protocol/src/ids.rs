@@ -29,6 +29,8 @@ pub enum StreamName {
     Host,
     /// "term:<terminal_id>"
     Terminal(String),
+    /// "git:<workspace_id>" (part 2)
+    Git(String),
 }
 
 impl StreamName {
@@ -38,12 +40,18 @@ impl StreamName {
         if name == "host" {
             return Some(StreamName::Host);
         }
-        let id = name.strip_prefix("term:")?;
-        if is_valid_id(id) {
-            Some(StreamName::Terminal(id.to_string()))
-        } else {
-            None
+        let (id, git) = match name.strip_prefix("term:") {
+            Some(id) => (id, false),
+            None => (name.strip_prefix("git:")?, true),
+        };
+        if !is_valid_id(id) {
+            return None;
         }
+        Some(if git {
+            StreamName::Git(id.to_string())
+        } else {
+            StreamName::Terminal(id.to_string())
+        })
     }
 }
 
@@ -53,6 +61,7 @@ impl fmt::Display for StreamName {
         match self {
             StreamName::Host => f.write_str("host"),
             StreamName::Terminal(id) => write!(f, "term:{id}"),
+            StreamName::Git(id) => write!(f, "git:{id}"),
         }
     }
 }
@@ -60,6 +69,15 @@ impl fmt::Display for StreamName {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e31_a_git_stream_name_is_read_and_written() {
+        let id = new_id();
+        let name = format!("git:{id}");
+        assert_eq!(StreamName::parse(&name), Some(StreamName::Git(id)));
+        assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
+        assert_eq!(StreamName::parse("git:not-an-id"), None);
+    }
 
     #[test]
     fn e02_new_id_is_version_4_lower_case_and_unique() {

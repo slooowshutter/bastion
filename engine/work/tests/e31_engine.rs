@@ -1003,3 +1003,102 @@ async fn e31_no_typed_field_of_the_host_stream_holds_a_path_of_the_host() {
     );
     w.registry.shutdown().await;
 }
+
+/// CONTRACTS-2.md section 9.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_the_git_stream_counts_behind_and_ahead_and_fetches_at_a_subscribe() {
+    let w = World::new().await;
+    let project = w.project("alpha", "").await;
+    let created = w.create(&project.project_id).await;
+    let workspace = w.settled(&created.workspace_id).await;
+    assert_eq!(workspace.state, WorkspaceState::Ready as i32, "{workspace:?}");
+    let id = workspace.workspace_id.clone();
+    let folder = w.folder(&id);
+
+    // Another clone pushes one commit to origin.
+    let other = w.top.join("other");
+    git(&w.top, &["clone", "-q", w.top.join("alpha.git").to_str().expect("utf-8"), "other"]);
+    write(&other.join("new.txt"), "x\n");
+    git(&other, &["add", "."]);
+    git(&other, &["commit", "-q", "-m", "from another clone"]);
+    git(&other, &["push", "-q", "origin", "main"]);
+
+    // The answer of the subscribe waits for no fetch.
+    let mut states = w.engine.watch_git(id.clone()).await.expect("subscribe");
+    let first = states.borrow_and_update().clone();
+    assert_eq!(
+        (first.branch.as_str(), first.behind, first.ahead, first.fetched_ms),
+        (workspace.branch.as_str(), 0, 0, 0)
+    );
+    // The subscribe started a fetch: then the commit of origin counts.
+    tokio::time::timeout(PATIENCE, states.changed())
+        .await
+        .expect("an event after the fetch")
+        .expect("open");
+    let second = states.borrow_and_update().clone();
+    assert_eq!((second.behind, second.ahead, second.fetch_error.as_str()), (1, 0, ""));
+    assert!(second.fetched_ms > 0);
+
+    // A commit in the worktree counts at the next subscribe, with no new
+    // fetch, and the first subscriber gets it as an event.
+    write(&folder.join("mine.txt"), "x\n");
+    git(&folder, &["add", "mine.txt"]);
+    git(&folder, &["commit", "-q", "-m", "mine"]);
+    let again = w.engine.watch_git(id.clone()).await.expect("a second subscribe");
+    let third = again.borrow().clone();
+    assert_eq!((third.behind, third.ahead, third.fetched_ms), (1, 1, second.fetched_ms));
+    tokio::time::timeout(PATIENCE, states.changed())
+        .await
+        .expect("an event for the first subscriber")
+        .expect("open");
+    assert_eq!(*states.borrow(), third);
+
+    // The errors of a subscribe.
+    let error = w.engine.watch_git(new_id()).await.expect_err("no such workspace");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    let notes = w.top.join("home/notes");
+    write(&notes.join("todo.txt"), "x\n");
+    let token = w.token(&notes).await;
+    let Ok(Outcome::Project(plain)) = w
+        .run(Body::OpenProject(pb::OpenProject {
+            folder_token: token,
+            organization_id: String::new(),
+        }))
+        .await
+    else {
+        panic!("open");
+    };
+    let only = w.store.lock().expect("lock").workspaces_of(&plain.project_id).expect("list");
+    let error = w
+        .engine
+        .watch_git(only[0].workspace_id.clone())
+        .await
+        .expect_err("a plain folder has no git state");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    w.registry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_fetch_that_fails_is_named_and_the_numbers_stay() {
+    let w = World::new().await;
+    let project = w.project("alpha", "").await;
+    let created = w.create(&project.project_id).await;
+    let workspace = w.settled(&created.workspace_id).await;
+    assert_eq!(workspace.state, WorkspaceState::Ready as i32, "{workspace:?}");
+    let folder = w.folder(&workspace.workspace_id);
+    write(&folder.join("mine.txt"), "x\n");
+    git(&folder, &["add", "mine.txt"]);
+    git(&folder, &["commit", "-q", "-m", "mine"]);
+    std::fs::rename(w.top.join("alpha.git"), w.top.join("gone.git")).expect("origin goes away");
+
+    let mut states = w.engine.watch_git(workspace.workspace_id.clone()).await.expect("subscribe");
+    assert_eq!(states.borrow_and_update().ahead, 1);
+    tokio::time::timeout(PATIENCE, states.changed())
+        .await
+        .expect("an event after the fetch")
+        .expect("open");
+    let state = states.borrow().clone();
+    assert_eq!((state.behind, state.ahead, state.fetched_ms), (0, 1, 0));
+    assert!(!state.fetch_error.is_empty(), "the error of git is in the state");
+    w.registry.shutdown().await;
+}

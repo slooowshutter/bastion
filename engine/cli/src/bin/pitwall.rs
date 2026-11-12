@@ -73,7 +73,7 @@ enum ProjectCommand {
 
 #[derive(Subcommand)]
 enum WorkspaceCommand {
-    /// Lists the workspaces: ID, state, step, first port, name, and the error of a failed one.
+    /// Lists the workspaces: ID, state, step, first port, name, Setup terminal, and the error of a failed one.
     List,
     /// Makes a workspace of a project and prints its ID. The steps run after that.
     Create {
@@ -88,6 +88,13 @@ enum WorkspaceCommand {
     Discard { id: String },
     /// Replaces the copied files of a workspace by the files of the main folder.
     CopyAgain { id: String },
+    /// Prints the branch of a workspace, and how far it is behind and ahead of origin.
+    Git {
+        id: String,
+        /// Wait for the fetch that the engine starts.
+        #[arg(long)]
+        fetched: bool,
+    },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -349,9 +356,13 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
                     .map(|s| s.as_str_name().trim_start_matches("WORKSPACE_STEP_").to_lowercase())
                     .unwrap_or_default();
                 let error = workspace.error.as_ref().map(|e| e.message.replace('\n', " ")).unwrap_or_default();
+                let setup = match workspace.setup_terminal_id.as_str() {
+                    "" => "-",
+                    id => id,
+                };
                 println!(
-                    "{}  {:<8}  {:<11}  {:>5}  {}  {}",
-                    workspace.workspace_id, state, step, workspace.port_base, workspace.name, error
+                    "{}  {:<8}  {:<11}  {:>5}  {}  {}  {}",
+                    workspace.workspace_id, state, step, workspace.port_base, workspace.name, setup, error
                 );
             }
         }
@@ -375,6 +386,13 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
         }
         WorkspaceCommand::CopyAgain { id } => {
             print(tool::command(&mut client, Body::CopyAgain(pb::CopyAgain { workspace_id: find(&id)? })).await?)?
+        }
+        WorkspaceCommand::Git { id, fetched } => {
+            let state = tool::git_state(&mut client, &find(&id)?, fetched).await?;
+            println!(
+                "{}  behind {}  ahead {}  {}",
+                state.branch, state.behind, state.ahead, state.fetch_error
+            );
         }
     }
     client.close().await;

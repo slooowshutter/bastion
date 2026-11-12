@@ -325,6 +325,10 @@ async fn subscribe_to(
             task: tokio::spawn(host_stream(host.registry.clone(), handle, outbox.clone())),
             session: None,
         },
+        StreamName::Git(id) => Subscription {
+            task: tokio::spawn(git_stream(host.registry.clone(), id, handle, outbox.clone())),
+            session: None,
+        },
         StreamName::Terminal(id) => {
             let Some(session) = host.registry.session(&id) else {
                 return send(outbox, refuse(EngineError::not_found(format!("no terminal {id}")))).await;
@@ -407,6 +411,54 @@ async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
             }
         }
     }
+}
+
+/// The `git:` stream of one subscriber: the state of now, then each new
+/// state (CONTRACTS-2.md section 9).
+async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    let ended = |error: EngineError| {
+        FromHost::StreamError(pb::StreamError {
+            handle,
+            error: Some(error.to_pb()),
+            ended: true,
+        })
+    };
+    let watched = match registry.upper() {
+        Some(upper) => upper.watch_git(workspace_id.clone()).await,
+        None => Err(EngineError::not_found(format!("no workspace {workspace_id}"))),
+    };
+    let mut states = match watched {
+        Ok(states) => states,
+        Err(error) => {
+            let _ = send(&outbox, ended(error)).await;
+            return;
+        }
+    };
+    let mut seq = 0;
+    let state = states.borrow_and_update().clone();
+    let reset = pb::ResumeReset {
+        handle,
+        epoch: registry.epoch(),
+        reason: pb::ResetReason::SnapshotOnly as i32,
+        state: Some(pb::resume_reset::State::Git(pb::GitReset { seq, state: Some(state) })),
+    };
+    if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
+        return;
+    }
+    while states.changed().await.is_ok() {
+        seq += 1;
+        let state = states.borrow_and_update().clone();
+        let event = pb::GitEvent {
+            handle,
+            seq,
+            state: Some(state),
+        };
+        if send(&outbox, FromHost::GitEvent(event)).await.is_err() {
+            return;
+        }
+    }
+    let _ = send(&outbox, ended(EngineError::not_found("the workspace is gone"))).await;
 }
 
 fn welcome(host: &Host) -> pb::Welcome {

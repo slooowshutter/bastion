@@ -103,6 +103,13 @@ pub trait Upper: Send + Sync + 'static {
     /// A client subscribes to the `host` stream: what the upper engine
     /// reads from the disk (the project files) is read again first.
     fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+    /// A client subscribes to `git:<workspace_id>` (CONTRACTS-2.md section
+    /// 9). The receiver holds the state of now, and then each new state.
+    /// It ends when the workspace is gone.
+    fn watch_git(
+        &self,
+        workspace_id: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<tokio::sync::watch::Receiver<pb::GitState>, EngineError>> + Send>>;
 }
 
 /// What a new subscriber of the `host` stream gets, taken in one step, so
@@ -293,6 +300,11 @@ impl Registry {
     /// The ID of this host. It is made once and kept in the state file.
     pub fn host_id(&self) -> String {
         self.lock_state().host_id.clone()
+    }
+
+    /// The start count of the engine: the epoch of `host` and of `git:`.
+    pub fn epoch(&self) -> u32 {
+        self.lock_state().starts
     }
 
     /// Runs a command and returns its result. A command ID with a stored

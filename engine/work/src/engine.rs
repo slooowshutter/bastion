@@ -58,6 +58,7 @@ pub(crate) struct Inner {
     /// workspaces run one after the other, because git locks the repository.
     pub(crate) lines: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     logins: Mutex<HashMap<String, LoginState>>,
+    pub(crate) git: crate::git_stream::GitWatch,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -204,6 +205,7 @@ impl Engine {
                 running: Mutex::new(HashMap::new()),
                 lines: Mutex::new(HashMap::new()),
                 logins: Mutex::new(HashMap::new()),
+                git: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -327,28 +329,12 @@ impl Engine {
     }
 
     fn orphans(&self) -> Result<Vec<String>, EngineError> {
-        let workspaces = self.store(|s| s.workspaces())?;
-        let mut found = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(self.paths().workspaces()) {
-            for entry in entries.flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if !workspaces.iter().any(|w| w.workspace_id == name) {
-                    found.push(format!("the folder w/{name} has no workspace"));
-                }
-            }
-        }
-        for workspace in &workspaces {
-            let is_git = self
-                .store(|s| s.project(&workspace.project_id))?
-                .is_some_and(|p| p.kind == pb::ProjectKind::Git);
-            if is_git && workspace.state == pb::WorkspaceState::Ready as i32 && !self.paths().workspace(&workspace.workspace_id).is_dir() {
-                found.push(format!("the workspace {} has no folder", workspace.name));
-            }
-        }
-        Ok(found)
+        self.store(|s| Ok(Engine::orphans_of(s, self.paths())))
     }
 
-    /// The orphans of CONTRACTS-2.md 6.6, for `pitwall doctor`.
+    /// The orphans of CONTRACTS-2.md 6.6: a folder in `w/` with no
+    /// workspace, and a ready workspace of a git project with no folder.
+    /// Also for `pitwall doctor`.
     pub fn orphans_of(store: &Store, paths: &Paths) -> Vec<String> {
         let workspaces = store.workspaces().unwrap_or_default();
         let mut found = Vec::new();
@@ -358,6 +344,12 @@ impl Engine {
                 if !workspaces.iter().any(|w| w.workspace_id == name) {
                     found.push(format!("the folder w/{name} has no workspace"));
                 }
+            }
+        }
+        for workspace in &workspaces {
+            let is_git = matches!(store.project(&workspace.project_id), Ok(Some(p)) if p.kind == pb::ProjectKind::Git);
+            if is_git && workspace.state == pb::WorkspaceState::Ready as i32 && !paths.workspace(&workspace.workspace_id).is_dir() {
+                found.push(format!("the workspace {} has no folder", workspace.name));
             }
         }
         found
@@ -1024,6 +1016,14 @@ impl Upper for Engine {
                 tracing::warn!(%error, "the projects could not be read again for a new subscriber");
             }
         })
+    }
+
+    fn watch_git(
+        &self,
+        workspace_id: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<watch::Receiver<pb::GitState>, EngineError>> + Send>> {
+        let engine = self.clone();
+        Box::pin(async move { engine.watch_git(&workspace_id).await })
     }
 }
 

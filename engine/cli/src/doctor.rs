@@ -27,7 +27,7 @@ pub async fn run_checks(paths: &Paths) -> Vec<Check> {
 /// The checks that part 2 adds (CONTRACTS-2.md section 11), after the four
 /// of `run_checks`: `store` and `keeper`. Card E31 adds `workspaces` and `tools`.
 pub async fn run_checks_part2(paths: &Paths) -> Vec<Check> {
-    vec![store(paths), keeper(paths).await]
+    vec![store(paths), keeper(paths).await, workspaces(paths), tools().await]
 }
 
 /// The database opens, and its version is the one of this build.
@@ -73,6 +73,61 @@ async fn keeper(paths: &Paths) -> Check {
             "keeper",
             format!("the socket {} is there and no Keeper answers: {error}", socket.display()),
         ),
+    }
+}
+
+/// No orphan of CONTRACTS-2.md 6.6. Nothing is ever deleted for one.
+fn workspaces(paths: &Paths) -> Check {
+    let store = match pitwall_store::Store::open_read_only(&paths.store()) {
+        Ok(store) => store,
+        Err(error) => return failed("workspaces", error),
+    };
+    let count = match store.workspaces() {
+        Ok(all) => all.len(),
+        Err(error) => return failed("workspaces", error),
+    };
+    let orphans = pitwall_work::engine::Engine::orphans_of(&store, paths);
+    if orphans.is_empty() {
+        check("workspaces", true, format!("{count} workspaces, no orphan"))
+    } else {
+        failed("workspaces", orphans.join(". "))
+    }
+}
+
+/// `major.minor` in the first line of `git --version`.
+fn git_version(line: &str) -> Option<(u32, u32)> {
+    let mut numbers = line.split_whitespace().nth(2)?.split('.');
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
+/// `git` and `gh` are in the PATH of this command, and git is 2.31 or
+/// later (the engine uses `rev-parse --path-format`).
+// ponytail: the PATH of this command, not the one of the engine. Under
+// launchd the two can differ: the deploy script writes the PATH of the job.
+async fn tools() -> Check {
+    let tools = match pitwall_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default()) {
+        Ok(tools) => tools,
+        Err(error) => return failed("tools", error),
+    };
+    let mut lines = Vec::new();
+    for program in [&tools.git, &tools.gh] {
+        let run = pitwall_work::tools::run(
+            program,
+            &["--version"],
+            std::path::Path::new("/"),
+            &[],
+            pitwall_core::limits::TOOL_TIMEOUT,
+        )
+        .await;
+        match run {
+            Ok(done) if done.success() => lines.push(done.stdout.lines().next().unwrap_or_default().to_string()),
+            Ok(done) => return failed("tools", format!("{} --version failed: {}", program.display(), done.stderr.trim())),
+            Err(error) => return failed("tools", error),
+        }
+    }
+    match git_version(&lines[0]) {
+        Some(version) if version >= (2, 31) => check("tools", true, lines.join(", ")),
+        _ => failed("tools", format!("git must be 2.31 or later: {}", lines[0])),
     }
 }
 

@@ -425,6 +425,8 @@ Added to CONTRACTS.md section 9.1:
 
 `pitwall doctor` gets four checks: `store` (the database opens and its version is the one of this build), `keeper` (the Keeper answers `list`, and the detail shows how many descriptors it holds), `workspaces` (no orphan of 6.6), and `tools` (`git` and `gh` are found, and the detail shows their versions. `git` must be 2.31 or later: the engine uses `rev-parse --path-format`).
 
+The tool `pitwall workspace git <id> [--fetched]` prints one state of the `git:` stream, and `pitwall workspace list` shows the Setup terminal of each workspace. The `tools` check of doctor looks in the PATH of the command, not in the PATH of the engine.
+
 The command line: `pitwalld --role keeper --root <dir>`.
 
 ## 12. What the lead decided in P2.0
