@@ -883,7 +883,10 @@ impl Engine {
             // The first of the three moments at which the queue goes on (7.4).
             self.start_head(chat, &mut st).await;
         }
-        self.publish_chat(&mut st);
+        // A partial frame changes nothing that the `host` stream holds.
+        if recorded.at.is_some() {
+            self.publish_chat(&mut st);
+        }
     }
 
     async fn on_exit(&self, chat: &Arc<Chat>, generation: u64, code: Option<i32>, signal: Option<String>) {
@@ -913,19 +916,22 @@ impl Engine {
     }
 
     /// Stops the process of a chat, and returns when its note `exit` is
-    /// written. The stop can take seconds: the lock is free for it.
+    /// written. The stop can take seconds: the lock is free for it. A
+    /// process that another stop took already is waited for.
     async fn stop_process(&self, chat: &Arc<Chat>, mut st: MutexGuard<'_, State>, reason: &'static str) {
-        let Some(mut process) = st.process.take() else { return };
-        let generation = match st.run.as_mut() {
-            Some(run) => {
-                run.reason = Some(reason);
-                run.generation
-            }
-            None => 0,
+        let Some(generation) = st.run.as_ref().map(|run| run.generation) else {
+            return;
         };
+        let process = st.process.take();
+        if let (Some(run), true) = (st.run.as_mut(), process.is_some()) {
+            run.reason = Some(reason);
+        }
         self.free_slot(&chat.chat_id);
         drop(st);
-        process.stop().await;
+        if let Some(mut process) = process {
+            process.stop().await;
+        }
+        // The reader task of the process writes the note.
         let mut exited = chat.exited.subscribe();
         let _ = exited.wait_for(|newest| *newest >= generation).await;
     }
@@ -990,7 +996,8 @@ impl Engine {
     /// Starts the head of the queue when no turn runs (section 7.4). A
     /// start that fails is a notice in the chat, and the prompt stays.
     async fn start_head(&self, chat: &Arc<Chat>, st: &mut State) {
-        if st.turn.is_some() || st.queue.is_empty() {
+        // In a planned stop nothing starts, and that is no notice.
+        if st.turn.is_some() || st.queue.is_empty() || self.chats_stopping() {
             return;
         }
         match (&st.run, st.process.is_some()) {
