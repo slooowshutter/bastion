@@ -1,0 +1,42 @@
+{
+ "name": "hub-resume",
+ "asked": "with `instructions` (one file outside the workspace) beside `permission` in OPENCODE_CONFIG_CONTENT, and the hub entry `pitwall` (a stand-in server) in `mcpServers` of `session/new`: process 1, a prompt that calls the tool `workspace_info` and says the code word of the instruction file; a `session/request_permission` is answered with `once`. Process 2: `session/resume` with the same `mcpServers`, then a prompt that asks for what the first answered. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/Users/owner/pitwall-build/p5-turns/acp-hub-resume",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 95.789,
+   "status": 0,
+   "ended_by": "stdin closed"
+  },
+  {
+   "p": 2,
+   "t": 212.525,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 19,
+ "kinds": {
+  "notification session/update agent_message_chunk": 5,
+  "notification session/update available_commands_update": 2,
+  "notification session/update tool_call": 1,
+  "notification session/update tool_call_update": 2,
+  "notification session/update usage_update": 2,
+  "response": 7
+ },
+ "saved": {
+  "session": "ses_e2f21a4eeffewnpUFLRsL0OAbR",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 212.526
+}
