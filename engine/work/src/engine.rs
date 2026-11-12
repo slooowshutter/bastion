@@ -71,6 +71,11 @@ pub struct Engine {
     pub(crate) inner: Arc<Inner>,
 }
 
+/// The ID of the login "gh of this host" (`host_login`): a fixed UUID v4.
+pub const HOST_LOGIN_ID: &str = "00000000-0000-4000-8000-00000000c1a0";
+/// Its name in the lists of the app.
+pub const HOST_LOGIN_NAME: &str = "gh of this host";
+
 pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -259,6 +264,10 @@ impl Engine {
             if !row.git_login_id.is_empty() {
                 engine.check_when_ended(&row.git_login_id, &row.terminal_id);
             }
+        }
+        // 4b. The login of the host user's own `gh` (CONTRACTS-2.md 7, 12 Nov).
+        if let Err(error) = engine.host_login() {
+            tracing::warn!(%error, "the login of the gh of this host could not be offered");
         }
         // 5. Every login is asked if it works, beside the start.
         for login in engine.store(|s| s.git_logins())? {
@@ -871,6 +880,36 @@ impl Engine {
         self.write_gitconfig(&organization)?;
         self.publish_organization(&organization);
         Ok(organization)
+    }
+
+    /// The login "gh of this host": the host user's own `gh` (its folder
+    /// `~/.config/gh`), so a login that exists needs no new one (decision
+    /// B12; the owner had `gh` logged in on both Macs and was stuck at
+    /// "Clone" on 12 Nov). Its folder in `state/gh/` is a link to that
+    /// folder, so every path that sets `GH_CONFIG_DIR` works unchanged. Made
+    /// at each start when `~/.config/gh` exists; never removed.
+    fn host_login(&self) -> Result<(), EngineError> {
+        let own = self.inner.options.home.join(".config/gh");
+        if !own.is_dir() {
+            return Ok(());
+        }
+        let link = self.paths().gh_login(HOST_LOGIN_ID);
+        if std::fs::symlink_metadata(&link).is_err() {
+            if let Some(parent) = link.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| EngineError::internal("the folder of the logins", error))?;
+            }
+            std::os::unix::fs::symlink(&own, &link).map_err(|error| EngineError::internal("the link of the gh of this host", error))?;
+        }
+        if self.store(|s| s.git_login(HOST_LOGIN_ID))?.is_none() {
+            self.store(|s| {
+                s.insert_git_login(&GitLoginRow {
+                    git_login_id: HOST_LOGIN_ID.to_string(),
+                    name: HOST_LOGIN_NAME.to_string(),
+                    created_ms: now_ms(),
+                })
+            })?;
+        }
+        Ok(())
     }
 
     async fn create_git_login(&self, name: &str) -> Result<pb::GitLogin, EngineError> {

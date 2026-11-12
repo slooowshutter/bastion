@@ -1428,3 +1428,42 @@ async fn e31_a_login_whose_terminal_cannot_open_leaves_nothing_behind() {
     assert!(w.run(create()).await.is_ok(), "the name is free for a second try");
     w.registry.shutdown().await;
 }
+
+/// The login of the host user's own `gh` (12 Nov: the owner had `gh` logged
+/// in and was stuck at "Clone" with "No login"): with `~/.config/gh` there,
+/// the engine offers "gh of this host", whose folder is a link to it.
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_the_gh_of_the_host_is_a_login_that_needs_no_new_one() {
+    let gh = r#"case "$1 $2" in
+  "auth status") if [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then echo "  ✓ Logged in to github.com account ana-lima (keyring)"; exit 0; fi; exit 1 ;;
+  *) exit 9 ;;
+esac"#;
+    let w = World::with_gh(gh).await;
+    let own = w.top.join("home/.config/gh");
+    std::fs::create_dir_all(&own).expect("the gh folder of the host user");
+    std::fs::write(own.join("hosts.yml"), "github.com:\n").expect("hosts.yml");
+    // A start finds it.
+    w.registry.shutdown().await;
+    let (engine, _registry) = World::start(&w.top, &w.store, gh).await;
+    let login = w
+        .store
+        .lock()
+        .expect("lock")
+        .git_login(pitwall_work::engine::HOST_LOGIN_ID)
+        .expect("store")
+        .expect("the login of the host");
+    assert_eq!(login.name, pitwall_work::engine::HOST_LOGIN_NAME);
+    let link = w.top.join("root/state/gh").join(pitwall_work::engine::HOST_LOGIN_ID);
+    assert_eq!(std::fs::read_link(&link).expect("a link"), own);
+    let command = pb::Command {
+        command_id: new_id(),
+        body: Some(Body::CheckGitLogin(pb::CheckGitLogin {
+            git_login_id: login.git_login_id.clone(),
+        })),
+    };
+    let Some(Outcome::GitLogin(checked)) = engine.execute(command, true).await.result else {
+        panic!("check")
+    };
+    assert_eq!(checked.state, pb::GitLoginState::LoggedIn as i32);
+    assert_eq!(checked.account, "ana-lima");
+}
