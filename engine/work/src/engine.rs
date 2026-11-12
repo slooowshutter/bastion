@@ -111,6 +111,10 @@ fn check_branch_prefix(prefix: &str) -> Result<(), EngineError> {
 
 /// True for an origin that is a path of the host: it is never sent (3.2).
 fn is_host_path(origin: &str) -> bool {
+    // `file:///Users/...` is a path of the host with a scheme before it.
+    if origin.get(..7).is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://")) {
+        return true;
+    }
     if origin.is_empty() || origin.contains("://") {
         return false;
     }
@@ -1147,4 +1151,27 @@ pub(crate) async fn copy_step(engine: &Engine, project: &ProjectRow, worktree: &
         tracing::warn!(%path, "the workspace holds something that is not a plain file at a path of the copy list. Nothing was written there");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CONTRACTS-2.md 3.2: an origin that is a path of the host is never
+    /// sent. `git clone file:///...` gives such an origin with a scheme.
+    #[test]
+    fn e31_a_file_origin_is_a_path_of_the_host() {
+        assert!(is_host_path("file:///Users/ana/repos/alpha.git"));
+        assert!(is_host_path("FILE:///Users/ana/repos/alpha.git"));
+        assert!(is_host_path("/Users/ana/repos/alpha.git"));
+        assert!(is_host_path("../alpha.git"));
+        for sent in [
+            "",
+            "https://github.com/a/b",
+            "ssh://git@github.com/a/b",
+            "git@github.com:a/b.git",
+        ] {
+            assert!(!is_host_path(sent), "{sent}");
+        }
+    }
 }
