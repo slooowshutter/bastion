@@ -45,8 +45,8 @@ pub struct Place<'a> {
     /// False: the project has no origin.
     pub has_origin: bool,
     /// A folder that exists, for the output of git. A file there is named
-    /// `pitwall-diff-<new uuid>` and is removed before the function
-    /// returns, in every case.
+    /// `pitwall-diff-<new uuid>` (`pitwall_protocol::ids::new_id`) and is
+    /// removed before the function returns, in every case.
     pub tmp: &'a Path,
 }
 
@@ -69,12 +69,18 @@ pub struct Base {
 ///    branch, looked for as `refs/heads/<base_branch>^{commit}`.
 /// 2. That ref does not exist: `FAILED_PRECONDITION` with the message
 ///    `the branch has no common commit with <name>`, exactly.
-/// 3. **The merge base**: `git merge-base <full ref of the base> HEAD`,
-///    run in `place.worktree`. Status 0: the ID that it printed, trimmed. Status
-///    1 (no common commit, unrelated histories): the same
-///    `FAILED_PRECONDITION` with the same message. A `HEAD` with no commit
-///    is that case too.
-/// 4. Any other failure of git: `TOOL_FAILED` with `DIFF_FAILED`.
+/// 3. A `HEAD` with no commit (`commit_of` of `HEAD` is `None`): the same
+///    `FAILED_PRECONDITION` with the same message. (Git ends with the
+///    status 128 there, not 1: look before the merge base.)
+/// 4. **The merge base**: `git merge-base <full ref of the base> HEAD`,
+///    run in `place.worktree`. Status 0: the ID that it printed, trimmed.
+///    Status 1 (no common commit, unrelated histories): the same
+///    `FAILED_PRECONDITION` with the same message.
+/// 5. Any other failure of git: `TOOL_FAILED` with `DIFF_FAILED`. That is
+///    so for every `Err` of `commit_of`, `run` and `run_to_file` in this
+///    file, and for an output file that cannot be read: their messages
+///    hold what git printed or a path of the host. Never pass one on with
+///    `?`: log it, and answer `DIFF_FAILED`.
 pub async fn base_of(place: Place<'_>) -> Result<Base, EngineError> {
     not_built("E43")
 }
@@ -114,10 +120,14 @@ pub async fn base_of(place: Place<'_>) -> Result<Base, EngineError> {
 ///   `binary` is true. With no numstat record for the path: both `None`
 ///   and `binary` false.
 ///
-/// A record that cannot be read (a raw record with fewer than five fields,
-/// a path that is missing at the end, a count that is no number and not
-/// `-`) ends the reading: the entries read so far are the answer. Empty
-/// input gives no entry.
+/// A record that cannot be read ends the reading: the entries read so far
+/// are the answer, and the record adds none. Such a record is: a raw
+/// record with fewer than five fields or with an empty fifth field; a path
+/// that is missing, or that has no NUL after it, at the end of the input;
+/// a count that is not only ASCII digits and not `-`, or that does not fit
+/// a `u32`; a `-` for one count only. A numstat record of a path that no
+/// raw record has is skipped, and the reading goes on. Empty input gives
+/// no entry.
 pub fn parse_raw_numstat(bytes: &[u8]) -> Vec<pb::DiffEntry> {
     not_built("E43")
 }
@@ -164,13 +174,14 @@ pub async fn diff_workspace(place: Place<'_>, tree: &WorktreeTree) -> Result<pb:
 ///    `git -c core.quotePath=false --literal-pathspecs diff --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ -U3 -M <merge base> <tree_id> -- [<old_path>] <path>`.
 ///    `old_path` is an argument of its own before `path`, and is left out
 ///    when it is empty. Without it git prints a renamed file as a new one.
-/// 4. **A binary file**: when the output has a line that starts with
-///    `Binary files ` and no line that starts with `@@`, the text is empty
-///    and `cut` is false.
+/// 4. **A binary file**: when the bytes that rule 6 reads have a line that
+///    starts with `Binary files ` and no line that starts with `@@`, the
+///    text is empty and `cut` is false.
 /// 5. **The text**: the output with every byte sequence that is not UTF-8
 ///    replaced (`String::from_utf8_lossy`). When it has more than
 ///    `DIFF_FILE_MAX_BYTES` bytes it is cut after the last line end (`\n`)
-///    at or below `DIFF_FILE_MAX_BYTES` bytes, and `cut` is true. With no
+///    among its first `DIFF_FILE_MAX_BYTES` bytes (the text keeps that
+///    line end), and `cut` is true. With no
 ///    line end there, it is cut at the last character boundary at or below
 ///    the limit. The cut comes after the replacement, so `text` never has
 ///    more than `DIFF_FILE_MAX_BYTES` bytes.
@@ -178,7 +189,9 @@ pub async fn diff_workspace(place: Place<'_>, tree: &WorktreeTree) -> Result<pb:
 ///    file, read at most `DIFF_FILE_MAX_BYTES` plus 4 bytes. That is enough
 ///    to know the text and `cut`.
 /// 7. A path that the diff does not hold gives an empty text, `cut` false,
-///    and no error. `path` of the answer is `path` as it came.
+///    and no error. `path` of the answer is `path` as it came. A `path`
+///    that names a folder gives the diffs of the files below it, one after
+///    the other: the app sends paths of `diff_workspace` only.
 pub async fn diff_file(place: Place<'_>, tree_id: &str, path: &str, old_path: &str) -> Result<pb::FileDiff, EngineError> {
     not_built("E43")
 }

@@ -17,6 +17,15 @@
 //! names only the path that the client sent. The text of a system error
 //! and what git printed go to the log with `tracing::warn!`.
 //!
+//! **No race between the check of a path and its use** (CONTRACTS-6.md
+//! 3.1, from the security review of the skeleton). An agent runs in the
+//! same folder and can swap a file for a link between the moment when the
+//! engine looks at a path and the moment when it opens it. So no function
+//! here opens a path of a client with `std::fs::File::open`, `read`,
+//! `write`, `OpenOptions` or `tokio::fs`: every open of a file that exists
+//! goes through `open_checked`, and every new file through
+//! `create_exclusive`. Both never follow a link at the last part.
+//!
 //! `check_path` is the lead's and is written. Every other function is a
 //! stub of card E42.
 //!
@@ -146,6 +155,50 @@ pub fn check_path(path: &str) -> Result<(), EngineError> {
 /// inside an allowed root. The message of `NOT_FOUND` never holds the
 /// target of a link.
 pub fn resolve(workspace: &Path, project: &ProjectRow, path: &str) -> Result<PathBuf, EngineError> {
+    not_built("E42")
+}
+
+/// Opens, to read, the plain file that a check found at `place`, and makes
+/// sure that it is still that file (3.1, "no race"). Not async.
+///
+/// `place` is an answer of `resolve` (a real place, after links). `seen` is
+/// what `symlink_metadata(place)` gave when the caller checked that it is
+/// a plain file.
+///
+/// 1. `rustix::fs::open(place, OFlags::RDONLY | OFlags::NOFOLLOW |
+///    OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())`. `NOFOLLOW`: a
+///    link that took the place of the file is not followed (the open
+///    fails). `NONBLOCK`: a FIFO that took its place does not make the
+///    open wait.
+/// 2. The open fails with `LOOP` (a link is there now), `NOENT` or
+///    `NOTDIR`: `NOT_FOUND`. Any other failure: `TOOL_FAILED` with
+///    `READ_FAILED`, the cause in the log.
+/// 3. `rustix::fs::fstat` of the open file. Its device (`st_dev`) and its
+///    inode (`st_ino`) must equal `seen.dev()` and `seen.ino()`
+///    (`std::os::unix::fs::MetadataExt`), and it must be a plain file. Else
+///    `NOT_FOUND`: another file is at the place now.
+/// 4. The answer is the open file (`std::fs::File::from` of the owned
+///    file descriptor: no `unsafe`). The caller reads from it, and takes
+///    the size and the mode from `file.metadata()`, never from the path
+///    again.
+pub fn open_checked(place: &Path, seen: &std::fs::Metadata) -> Result<std::fs::File, EngineError> {
+    not_built("E42")
+}
+
+/// Makes a new file at `place` with the permission bits `mode`, open to
+/// write (3.1, "no race"; 3.4 rule 3). Not async.
+///
+/// `rustix::fs::open(place, OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL |
+/// OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::from_raw_mode(0o600))`, then
+/// `set_permissions` on the open file to `mode` (so the umask of the
+/// engine does not change it, and nobody reads half a write of a private
+/// file before that).
+///
+/// Anything at `place`, also a link, also a link to nothing: the error of
+/// the open (`EXIST`) is `ALREADY_EXISTS`, and nothing is written through
+/// the link. Any other failure: `TOOL_FAILED` with `WRITE_FAILED`, the
+/// cause in the log; a file that this call made is removed.
+pub fn create_exclusive(place: &Path, mode: u32) -> Result<std::fs::File, EngineError> {
     not_built("E42")
 }
 
@@ -318,7 +371,10 @@ pub async fn list_files(
 ///    `TOOL_FAILED` with `READ_FAILED`. Not a plain file (a folder, a
 ///    FIFO, a socket, a device): `FAILED_PRECONDITION`. A FIFO is never
 ///    opened: an open would wait for ever.
-/// 3. **A file of at most `FILE_READ_MAX_BYTES`**: all of it is read.
+/// 3. `open_checked(place, &metadata of step 2)`: its error is returned.
+///    Everything below reads the open file, and its size and mode come
+///    from the metadata of the open file.
+/// 4. **A file of at most `FILE_READ_MAX_BYTES`**: all of it is read.
 ///    `bytes` is the count of bytes read, `revision` is `revision(all)`,
 ///    `text` is true when all of it is valid UTF-8 (an empty file is
 ///    text), `binary` is true when its first `BINARY_SNIFF_BYTES` bytes
@@ -326,13 +382,13 @@ pub async fn list_files(
 ///    `min(read.max_bytes, FILE_READ_MAX_BYTES)` bytes. An offset at or
 ///    after the end gives no data, and is no error. `max_bytes` 0 gives no
 ///    data: a cheap look at the revision.
-/// 4. **A bigger file** (by the size of step 2, or when the read finds more
+/// 5. **A bigger file** (by the size of step 3, or when the read finds more
 ///    than `FILE_READ_MAX_BYTES` bytes): it is never read whole. `revision`
 ///    is empty, `text` is false, `bytes` is its size, `binary` comes from
 ///    its first `BINARY_SNIFF_BYTES` bytes, and `data` is at most
 ///    `min(read.max_bytes, FILE_READ_MAX_BYTES)` bytes from `read.offset`
 ///    (a seek). An offset at or after the end gives no data here too.
-/// 5. The rest of the answer: `path` is `read.path` as it came, `offset` is
+/// 6. The rest of the answer: `path` is `read.path` as it came, `offset` is
 ///    `read.offset`, `mode` is the permission bits of the file (its mode
 ///    and `0o7777`), `written` is false.
 ///
@@ -355,7 +411,8 @@ pub async fn read_file(workspace: &Path, project: &ProjectRow, read: &pb::ReadFi
 ///      Nothing there (as in `read_file`): `NOT_FOUND`. Not a plain file: `FAILED_PRECONDITION`.
 ///      A file of more than `FILE_READ_MAX_BYTES`: `FAILED_PRECONDITION`
 ///      (it has no revision, so no write is possible).
-///    - The file is read, and its revision of now is computed (a read
+///    - The file is opened with `open_checked` (its error is returned),
+///      read, and its revision of now is computed (a read
 ///      that fails: `TOOL_FAILED` with `READ_FAILED`; a file that the read
 ///      finds bigger than `FILE_READ_MAX_BYTES`: `FAILED_PRECONDITION`).
 ///      When the revision is not `write.base_revision`: **nothing is
@@ -369,7 +426,9 @@ pub async fn read_file(workspace: &Path, project: &ProjectRow, read: &pb::ReadFi
 ///      the workspace. The target is that folder joined with the last
 ///      part.
 ///    - `symlink_metadata` of the target finds anything, also a folder,
-///      also a link, also a link to nothing: `ALREADY_EXISTS`.
+///      also a link, also a link to nothing: `ALREADY_EXISTS`. A file
+///      that appears there after this look is replaced by the rename of
+///      step 5: that is the window of rule 5 of 3.4.
 ///    - The folders of the parent that are missing are made, each with
 ///      the mode `NEW_FOLDER_MODE` (set it after the folder is made: the
 ///      umask of the engine must not change it). A part of the parent that
@@ -380,10 +439,13 @@ pub async fn read_file(workspace: &Path, project: &ProjectRow, read: &pb::ReadFi
 ///    stays: another write can be using it. A failure here is a line in
 ///    the log, not an error.
 /// 5. **The write.** A new file `<folder of the target>/<WRITE_PREFIX><uuid>`
-///    (the real folder, after links), opened with `create_new`. It gets
-///    `write.data`, then the mode of the old file (its permission bits), or
-///    `NEW_FILE_MODE` for a new one, set with `set_permissions`. Then
-///    `sync_all` (the `fsync`), then a rename over the target. On any
+///    (the real folder, after links; `pitwall_protocol::ids::new_id`), made
+///    with `create_exclusive` with the mode of the old file (its permission
+///    bits, from the open file of step 2), or `NEW_FILE_MODE` for a new
+///    one. It gets `write.data`, then `sync_all` (the `fsync`), then
+///    `std::fs::rename` of that temporary name over the target, both in
+///    that one real folder. A rename never follows a link at the target:
+///    a link that took its place is replaced, not written through. On any
 ///    failure the temporary file is removed, and the error is `TOOL_FAILED`
 ///    with `WRITE_FAILED`, the cause in the log. The rename replaces the
 ///    old file as a whole: a file that cannot be written (mode 0444) is

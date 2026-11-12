@@ -171,12 +171,14 @@ impl Store {
     ///   `model`.
     /// - `shared_turns`: how many distinct turns of the group are
     ///   **shared**. The time of a turn is from `end - duration` to `end`,
-    ///   both included: `end` is the highest `ts_ms` of its rows, and
-    ///   `duration` the highest `duration_ms` of its rows that is not NULL
-    ///   (0 when all are NULL). A turn is shared when the table
-    ///   `usage_turn` holds a row of **another** `chat_id`, with the same
-    ///   `account` and the same `agent`, whose time (`ts_ms - duration_ms`
-    ///   to `ts_ms`, NULL as 0) has a moment in common with it:
+    ///   both included: `end` is the highest `ts_ms` of its rows in the
+    ///   group, and `duration` the highest `duration_ms` of its rows in
+    ///   the group that is not NULL (0 when all are NULL). A start below 0
+    ///   is 0. A turn is shared when the table `usage_turn` holds a row of
+    ///   **another** `chat_id` (a second turn of the same chat does not
+    ///   count), with the `account` and the `agent` of one of its rows in
+    ///   the group, whose time (`ts_ms - duration_ms` to `ts_ms`, NULL as
+    ///   0) has a moment in common with it:
     ///   `other.start <= turn.end` and `turn.start <= other.end`. The
     ///   other row is looked for in the whole table: the range and the
     ///   filters of the query do not apply to it.
@@ -204,8 +206,13 @@ impl Store {
     /// `USAGE_REPORT_BYTES`. The first row is always taken. `cut` is true
     /// when a row was left out.
     ///
-    /// A number of a table that does not fit (a negative `ts_ms`) is
-    /// `StoreError::Corrupt`.
+    /// A sum that does not fit a `u64` stays at `u64::MAX`
+    /// (`saturating_add`).
+    ///
+    /// A number of a row that was read and that does not fit (a negative
+    /// `duration_ms`, count of tokens or `output_bytes`) is
+    /// `StoreError::Corrupt`. (A negative `ts_ms` is below every range: its
+    /// row is never read.)
     pub fn usage_query(&self, query: &pb::UsageQuery) -> Result<pb::UsageReport> {
         not_built("E47")
     }
@@ -238,7 +245,8 @@ impl Store {
     ///    one `ts_ms`, and the client asks again with `from_ms` = the last
     ///    `ts_ms` plus 1.
     ///
-    /// A number of the table that does not fit is `StoreError::Corrupt`.
+    /// A number of a row that was read and that does not fit (a negative
+    /// `resets_at_ms`) is `StoreError::Corrupt`.
     pub fn limit_history(&self, query: &pb::LimitHistory) -> Result<pb::LimitSamples> {
         not_built("E47")
     }

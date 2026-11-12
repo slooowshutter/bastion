@@ -11,7 +11,6 @@ mod common;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::{git, git_env, repo, with_origin, write};
@@ -305,6 +304,7 @@ fn e44_the_porcelain_line_of_a_refused_push_says_why() {
         "To /tmp/o.git\n!\trefs/heads/feat:refs/heads/feat\t[rejected] (fetch first)\nDone\n",
         "To /tmp/o.git\n!\trefs/heads/feat:refs/heads/feat\t[rejected] (non-fast-forward)\nDone\n",
         "To /tmp/o.git\n!\trefs/heads/feat:refs/heads/feat\t[rejected] (stale info)\nDone\n",
+        "To /tmp/o.git\n!\trefs/heads/feat:refs/heads/feat\t[rejected] (remote ref updated since checkout)\nDone\n",
         "!\trefs/heads/a/b:refs/heads/a/b\t[rejected] (fetch first)",
     ];
     for output in moved {
@@ -618,10 +618,17 @@ async fn e44_a_push_runs_the_hooks() {
     w.commit("one.txt");
     let hook = w.main.join(".git/hooks/pre-push");
     let marker = w.top.join("hook-ran");
-    write(&hook, &format!("#!/bin/sh\necho ran >> '{}'\nexit 0\n", marker.display()));
+    write(
+        &hook,
+        &format!("#!/bin/sh\necho \"$GH_CONFIG_DIR\" >> '{}'\nexit 0\n", marker.display()),
+    );
     std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
     push(w.place(), false).await.expect("a push");
-    assert!(marker.exists(), "the pre-push hook did not run");
+    // The hook ran, and git had the environment of the workspace.
+    assert_eq!(
+        std::fs::read_to_string(&marker).expect("the pre-push hook ran").trim(),
+        w.top.join("gh-login").to_str().expect("utf-8")
+    );
 
     // A hook that says no stops the push: git could not push.
     write(&hook, "#!/bin/sh\necho 'the tests fail in /Users/ana/secret' >&2\nexit 1\n");
@@ -651,6 +658,12 @@ async fn e44_a_push_to_a_branch_that_moved_at_origin_is_a_failed_precondition() 
     // After a fetch the branch is behind: the same answer with no force.
     git(&w.ws, &["fetch", "-q", "origin"]);
     let error = push(w.place(), false).await.expect_err("behind");
+    assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, ORIGIN_MOVED));
+    // And a force push now: the lease alone would hold (the fetch made it
+    // fresh), and `--force-if-includes` keeps the commit of the other one.
+    let error = push(w.place(), true)
+        .await
+        .expect_err("the commit of origin was never in this branch");
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, ORIGIN_MOVED));
     assert_eq!(branch_at(&w.origin, "caracas"), Some(theirs));
 }
@@ -853,7 +866,9 @@ async fn e44_create_gives_the_open_pull_request_that_the_branch_has_already() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e44_create_refuses_a_branch_with_no_commit_and_a_bad_title_before_anything_runs() {
     let w = World::new();
-    // The branch is where origin/main is.
+    // The branch is where origin/main is. A bad title is refused first.
+    let error = create_pull_request(w.place(), "", "", false).await.expect_err("a bad title");
+    assert_eq!(error.code, ErrorCode::InvalidArgument);
     let error = create_pull_request(w.place(), "A title", "", false).await.expect_err("no commit");
     assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, NO_COMMIT));
     assert_eq!(NO_COMMIT, "the branch has no commit to propose");
@@ -1241,8 +1256,10 @@ async fn e44_a_round_that_fails_sets_pr_error_and_stops_no_stream() {
     assert_eq!(state.pr_error, NOT_LOGGED_IN);
     assert_eq!(state.pull_request, None);
     // The stream goes on: a commit is counted at the next look.
-    assert_eq!(state.branch, workspace.branch);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert!(states.has_changed().is_ok(), "the stream is open");
+    assert_eq!((state.branch.as_str(), state.unpushed), (workspace.branch.as_str(), 0));
+    commit_in(&w.folder(id), "one.txt");
+    let mut again = w.engine.watch_git(id.clone()).await.expect("a second subscribe");
+    let state = state_where(&mut again, |state| state.unpushed == 1).await;
+    assert_eq!(state.pr_error, NOT_LOGGED_IN);
     w.registry.shutdown().await;
 }

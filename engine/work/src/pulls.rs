@@ -115,6 +115,7 @@ pub enum PushRefusal {
 /// !\trefs/heads/feat:refs/heads/feat\t[rejected] (fetch first)
 /// !\trefs/heads/feat:refs/heads/feat\t[rejected] (non-fast-forward)
 /// !\trefs/heads/feat:refs/heads/feat\t[rejected] (stale info)
+/// !\trefs/heads/feat:refs/heads/feat\t[rejected] (remote ref updated since checkout)
 /// !\trefs/heads/feat:refs/heads/feat\t[remote rejected] (pre-receive hook declined)
 /// ```
 ///
@@ -122,7 +123,10 @@ pub enum PushRefusal {
 /// and `Done`, and every other line, are skipped.
 ///
 /// - `Moved`: a `!` line whose summary starts with `[rejected]` and holds
-///   `non-fast-forward`, `fetch first` or `stale info`.
+///   `non-fast-forward`, `fetch first`, `stale info` or `remote ref updated
+///   since checkout` (the last one is `--force-if-includes` that stops a
+///   force push: origin has a commit that this worktree fetched and never
+///   had in its branch).
 /// - `Refused`: there is a `!` line, and none of them is as above.
 /// - `Other`: there is no `!` line.
 pub fn push_refusal(porcelain: &str) -> PushRefusal {
@@ -164,7 +168,8 @@ pub struct CheckCounts {
 /// `null`: `Err` with the code `TOOL_FAILED` and the message `GH_FAILED`.
 ///
 /// **The kind of an entry**: its `__typename` is `CheckRun` or
-/// `StatusContext`. With no `__typename`, an entry with a `context` is a
+/// `StatusContext`. With no `__typename` (the key is missing, or its value
+/// is no text or an empty text), an entry that has the key `context` is a
 /// `StatusContext`, any other a `CheckRun`. An entry with another
 /// `__typename`, and an entry that is not an object, are skipped. A field
 /// that is missing or not a text is read as an empty text.
@@ -220,14 +225,16 @@ pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineErro
 ///   `number` above 0, or with an empty `headRefName`, is skipped.
 /// - An entry with `isCrossRepository` true is dropped: its head is in a
 ///   fork.
-/// - **For each branch**: an entry whose `state` is `OPEN` counts first.
+/// - **For each branch**: an entry whose `state` is `OPEN` (also a missing
+///   one, see below) counts first.
 ///   With none, and among several open ones, the newest by `updatedAt`
 ///   (compared as bytes; with the same one, the higher `number`).
 /// - **The state**: `OPEN` with `isDraft` true is `DRAFT`; `OPEN` is
 ///   `OPEN`; `MERGED` is `MERGED`; `CLOSED` is `CLOSED`; any other word is
 ///   `PULL_REQUEST_STATE_UNSPECIFIED`. Words are compared with no regard
 ///   to case. A list of `--state open` asked without `state` has none:
-///   a missing `state` is read as `OPEN`.
+///   a missing `state` is read as `OPEN`. A `number` that is no whole
+///   number of 1 to `u32::MAX` makes the entry one with no number.
 /// - `url`: one that does not start with `https://` is replaced by an
 ///   empty text.
 /// - `checks` is empty, the three counts are 0 and `existed` is false:
@@ -248,7 +255,9 @@ pub struct Place<'a> {
     pub env: &'a Env,
     /// `<owner>/<name>`, from `github_repo`: the value of every `--repo`.
     pub repo: &'a str,
-    /// The branch of the workspace.
+    /// The branch of the workspace. Never empty: the caller refuses a
+    /// workspace with no branch. It is what is pushed and what a pull
+    /// request is of, also when `HEAD` of the worktree names another one.
     pub branch: &'a str,
     /// `settings.base_branch` of the project: the base of a new pull
     /// request.
@@ -267,7 +276,8 @@ pub struct Place<'a> {
 /// 2. `pull_requests_of` of its output; the entry of `place.branch`. None:
 ///    `Ok(None)`.
 /// 3. Else its checks: `gh pr view <number> --repo <repo> --json statusCheckRollup`
-///    with `run_to_file` into `tmp` (the output can be long), then
+///    with `run_to_file` into a new file `<tmp>/<OUTPUT_PREFIX><uuid>`
+///    (the output can be long; `pitwall_protocol::ids::new_id`), then
 ///    `checks_of`. They fill `checks`, `checks_passed`, `checks_failed` and
 ///    `checks_pending` of the pull request.
 ///
@@ -318,29 +328,37 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    `title` has no character or more than `PR_TITLE_MAX` characters
 ///    (`chars().count()`), or holds a control character
 ///    (`char::is_control`); `body` has more than `PR_BODY_MAX_BYTES` bytes.
-/// 2. `git rev-list --count origin/<base_branch>..HEAD` in the worktree.
-///    A count of 0, a status that is not 0 (no such ref) and an output that
-///    is no number: `FAILED_PRECONDITION` with `NO_COMMIT`.
+///    The message says which rule, in your words, and holds neither the
+///    title nor the body.
+/// 2. `git rev-list --count origin/<base_branch>..HEAD` in the
+///    worktree (`run`, `TOOL_TIMEOUT`). A count of 0, a status that is not
+///    0 (no such ref) and an output that is no number: `FAILED_PRECONDITION`
+///    with `NO_COMMIT`. A run that did not start or did not end:
+///    `TOOL_FAILED` with `PUSH_FAILED`.
 /// 3. `push(place, false)`. Its error is returned as it is.
 /// 4. `open_pull_request(place)`. `Some`: that one is the answer, with
 ///    `existed` true. Its error is returned.
 /// 5. Else the body goes into a new file `<tmp>/<BODY_PREFIX><uuid>` of
 ///    mode 0600 (made with that mode: the body is private), and
 ///    `gh pr create --repo <repo> --base <base_branch> --head <branch> --title=<title> --body-file <file>`
-///    runs, with `--draft` as the last argument when `draft` is true. The
-///    title is one argument with its flag (`--title=…`), so a title that
-///    starts with `-` is no option. The body file is removed after the
-///    run, in every case.
+///    runs (`run`, `TOOL_TIMEOUT`), with `--draft` as the last argument
+///    when `draft` is true. The title is one argument with its flag
+///    (`--title=…`), so a title that starts with `-` is no option. The
+///    body file is removed after the run, in every case. A body file that
+///    cannot be made or written: `TOOL_FAILED` with `GH_FAILED`.
 /// 6. `gh pr create` prints the address of the new pull request as the
-///    last line of its output that is not empty:
-///    `https://github.com/<owner>/<name>/pull/<number>`. The number is the
-///    digits after its last `/`. No such number: `TOOL_FAILED` with
+///    last line of its output that is not empty. That line, trimmed, must
+///    start with `https://` and end with `/pull/<digits>`, and the digits
+///    are the number, above 0. Anything else: `TOOL_FAILED` with
 ///    `GH_FAILED`.
 /// 7. **The read back**: `gh pr view <number> --repo <repo> --json number,url,state,isDraft,statusCheckRollup`
 ///    with `run_to_file` into `tmp`. The answer is built from that one
 ///    object: `number`, `url` and the state by the rules of
 ///    `pull_requests_of`, the checks and the counts by `checks_of`.
-///    `existed` is false.
+///    `existed` is false. An object with no `number` above 0:
+///    `TOOL_FAILED` with `GH_FAILED`. When this read fails the pull
+///    request exists all the same: the error is returned, and the next
+///    click of the owner finds it with `existed` true.
 pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
     not_built("E44")
 }

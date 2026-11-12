@@ -26,7 +26,7 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::{ErrorCode, FileGitState, FileKind, WorkspaceState};
 use pitwall_store::ProjectRow;
-use pitwall_work::files::{check_path, git_state, list_files, read_file, resolve, revision, write_file};
+use pitwall_work::files::{check_path, create_exclusive, git_state, list_files, open_checked, read_file, resolve, revision, write_file};
 use pitwall_work::tools::Tools;
 use prost::Message;
 
@@ -446,6 +446,12 @@ async fn e42_the_list_has_every_path_once_with_its_state_in_byte_order() {
     link("src/a.txt", &w.ws.join("ln"));
     git(&w.ws, &["add", "ln"]);
     write(&w.ws.join("Upper.txt"), "U\n");
+    write(&w.ws.join("a b/c d.txt"), "spaces\n");
+    git(&w.ws, &["add", "a b/c d.txt"]);
+    write(&w.ws.join("a b/c d.txt"), "spaces, changed\n");
+    // A link that git does not track, to a file outside: it is not followed.
+    write(&w.top.join("outside/secret.txt"), "a secret that is long\n");
+    link(w.top.join("outside/secret.txt"), &w.ws.join("ln2"));
     write(&w.ws.join("build.log"), "ignored\n");
     Command::new("mkfifo").arg(w.ws.join("pipe")).status().expect("mkfifo");
 
@@ -458,9 +464,11 @@ async fn e42_the_list_has_every_path_once_with_its_state_in_byte_order() {
             file(".gitignore", Clean, 12),
             file("README.md", Deleted, 0),
             file("Upper.txt", Untracked, 2),
+            file("a b/c d.txt", Modified, 16),
             file("both.txt", Modified, 12),
             file("intent.txt", Added, 6),
             entry("ln", FileKind::Link, Added, 0),
+            entry("ln2", FileKind::Link, Untracked, 0),
             file("new/untracked.txt", Untracked, 4),
             file("src/a.txt", Modified, 13),
             file("src/b.txt", Deleted, 0),
@@ -579,6 +587,8 @@ async fn e42_the_roots_are_listed_though_git_ignores_them() {
     write(&w.ws.join("build.log"), "ignored and no root\n");
     // Links inside a root are not followed and not listed.
     write(&w.top.join("outside/secret.txt"), "secret\n");
+    // A link with a name of the copy list is no file of the copy list.
+    link(w.top.join("outside/secret.txt"), &w.ws.join(".env.link"));
     link(w.top.join("outside"), &w.ws.join(".context/out"));
     link(w.top.join("outside/secret.txt"), &w.main.join("data/out.txt"));
 
@@ -689,7 +699,10 @@ async fn e42_a_plain_folder_lists_its_files_with_no_git() {
     write(&folder.join("a/one.md"), "1\n");
     write(&folder.join("a/Two.md"), "22\n");
     write(&folder.join(".git/config"), "[core]\n");
-    write(&folder.join(".GIT/x"), "x\n");
+    // On a disk that tells the two apart, this is a folder of its own.
+    write(&folder.join("a/.GIT/x"), "x\n");
+    // A leftover of a write: no exclude file hides it in a plain folder.
+    write(&folder.join("a/.pitwall-write-left"), "half");
     write(&folder.join("node_modules/pkg/index.js"), "js\n");
     write(&folder.join("a/target/debug/out"), "out\n");
     write(&folder.join("a/dist/app.js"), "built\n");
@@ -821,6 +834,13 @@ async fn e42_a_file_above_the_read_limit_has_no_revision() {
     assert_eq!(end.offset, max as u64);
     let middle = w.read("big.txt", 5, 7).await.expect("read");
     assert_eq!(middle.data, &content[5..12]);
+    // After its end: no data, no error. A NUL at its start: binary.
+    assert!(w.read("big.txt", u64::MAX, 10).await.expect("read").data.is_empty());
+    let mut zeros = content.clone();
+    zeros[3] = 0;
+    std::fs::write(w.ws.join("big.bin"), &zeros).expect("write");
+    let big = w.read("big.bin", 0, 0).await.expect("read");
+    assert_eq!((big.binary, big.revision.as_str()), (true, ""));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -899,6 +919,8 @@ async fn e42_a_write_with_the_revision_that_was_read_replaces_the_file() {
 async fn e42_a_write_with_an_old_revision_writes_nothing_and_says_the_revision_of_now() {
     let w = World::new();
     let target = w.ws.join("src/a.txt");
+    // Git made the file with the umask of the one who runs the tests.
+    set_mode(&target, 0o644);
     let read = w.read("src/a.txt", 0, 100).await.expect("read");
     // An agent writes the file in between.
     std::fs::write(&target, "the agent was here\n").expect("write");
@@ -1224,4 +1246,166 @@ async fn e42_the_engine_serves_the_files_of_a_plain_folder() {
     assert!(written.written);
     assert_eq!(std::fs::read(folder.join("todo.md")).expect("read"), b"- two\n");
     w.registry.shutdown().await;
+}
+
+// ------------------------------------- 3.1 no race between check and use
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e42_the_link_of_a_shared_folder_that_points_elsewhere_is_not_walked() {
+    let w = World::new();
+    // An agent replaced the link of the shared folder.
+    write(&w.top.join("outside/secret.txt"), "secret\n");
+    std::fs::remove_file(w.ws.join("data")).expect("the link");
+    link(w.top.join("outside"), &w.ws.join("data"));
+    let list = w.list("").await;
+    assert!(list.entries.iter().all(|e| !e.path.starts_with("data/")), "{:?}", list.entries);
+    // And a link into the git folder of a shared folder is not found.
+    std::fs::remove_file(w.ws.join("data")).expect("the link");
+    link(w.main.join("data"), &w.ws.join("data"));
+    write(&w.main.join("data/.git/config"), "[core]\n");
+    write(&w.main.join("data/set.csv"), "1\n");
+    link(w.main.join("data/.git/config"), &w.ws.join("cfg"));
+    assert_eq!(code_of(w.resolve("cfg")), ErrorCode::NotFound);
+    let list = w.list("").await;
+    let shared: Vec<&str> = list
+        .entries
+        .iter()
+        .map(|e| e.path.as_str())
+        .filter(|p| p.starts_with("data/"))
+        .collect();
+    assert_eq!(shared, ["data/set.csv"], "a walk does not enter a .git folder");
+}
+
+#[test]
+fn e42_open_checked_gives_only_the_file_that_the_check_saw() {
+    use std::io::Read;
+    let w = World::new();
+    let place = w.ws.join("src/a.txt");
+    let seen = std::fs::symlink_metadata(&place).expect("the look");
+    let mut text = String::new();
+    open_checked(&place, &seen)
+        .expect("the same file")
+        .read_to_string(&mut text)
+        .expect("read");
+    assert_eq!(text, "a1\n");
+
+    // Another file took the place: another inode.
+    std::fs::rename(&place, w.ws.join("src/moved.txt")).expect("move");
+    write(&place, "other\n");
+    assert_eq!(code_of(open_checked(&place, &seen)), ErrorCode::NotFound);
+    // A link took the place, also one to the very file that the check saw.
+    write(&w.top.join("outside/secret.txt"), "secret\n");
+    for target in [w.top.join("outside/secret.txt"), w.ws.join("src/moved.txt")] {
+        std::fs::remove_file(&place).expect("remove");
+        link(target, &place);
+        assert_eq!(code_of(open_checked(&place, &seen)), ErrorCode::NotFound);
+    }
+    // Nothing is there.
+    std::fs::remove_file(&place).expect("remove");
+    assert_eq!(code_of(open_checked(&place, &seen)), ErrorCode::NotFound);
+    // A pipe took the place: the open does not wait for a writer.
+    Command::new("mkfifo").arg(&place).status().expect("mkfifo");
+    let (done, waited) = std::sync::mpsc::channel();
+    let (place_then, seen_then) = (place.clone(), seen.clone());
+    std::thread::spawn(move || done.send(open_checked(&place_then, &seen_then).map(|_| ())));
+    let opened = waited.recv_timeout(Duration::from_secs(20)).expect("the open of a pipe returns");
+    assert_eq!(code_of(opened), ErrorCode::NotFound);
+    // The file is back at its place: it is the one of the check again.
+    std::fs::remove_file(&place).expect("remove");
+    std::fs::rename(w.ws.join("src/moved.txt"), &place).expect("move back");
+    assert!(open_checked(&place, &seen).is_ok());
+}
+
+#[test]
+fn e42_create_exclusive_makes_a_new_file_and_never_writes_through_a_link() {
+    use std::io::Write;
+    let w = World::new();
+    let place = w.ws.join("src/.pitwall-write-test");
+    let mut file = create_exclusive(&place, 0o640).expect("a new file");
+    file.write_all(b"new").expect("write");
+    drop(file);
+    assert_eq!(std::fs::read(&place).expect("read"), b"new");
+    assert_eq!(mode_of(&place), 0o640, "the mode that was asked for, whatever the umask is");
+    assert_eq!(
+        mode_of(&{
+            let other = w.ws.join("src/.pitwall-write-open");
+            drop(create_exclusive(&other, 0o666).expect("a new file"));
+            other
+        }),
+        0o666
+    );
+
+    // Something is there: a file, a link to a file outside, a link to nothing.
+    write(&w.top.join("outside/secret.txt"), "secret\n");
+    link(w.top.join("outside/secret.txt"), &w.ws.join("src/to-secret"));
+    link(w.top.join("outside/not-yet.txt"), &w.ws.join("src/dangling"));
+    for name in [".pitwall-write-test", "to-secret", "dangling", "a.txt"] {
+        let error = create_exclusive(&w.ws.join("src").join(name), 0o644).expect_err(name);
+        assert_eq!(error.code, ErrorCode::AlreadyExists, "{name}");
+    }
+    assert_eq!(std::fs::read(w.top.join("outside/secret.txt")).expect("read"), b"secret\n");
+    assert!(!w.top.join("outside/not-yet.txt").exists(), "nothing was made through the link");
+    assert_eq!(std::fs::read(&place).expect("read"), b"new");
+    // A folder that is missing.
+    let error = create_exclusive(&w.ws.join("none/x"), 0o644).expect_err("no folder");
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(!error.message.contains(w.top.to_str().expect("utf-8")), "{}", error.message);
+}
+
+/// An agent swaps a file for a link to a file outside, again and again,
+/// while the owner reads and writes it. Whatever the moment: no byte of the
+/// file outside is read, and none is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn e42_a_file_that_is_swapped_for_a_link_never_gives_or_takes_the_bytes_outside() {
+    let w = World::new();
+    let secret = w.top.join("outside/secret.txt");
+    write(&secret, "the secret\n");
+    let target = w.ws.join("swap.txt");
+    write(&target, "inside\n");
+    let inside = revision(b"inside\n");
+
+    // A look that finds the link: not found, or not a plain file.
+    let refused = |error: &EngineError| matches!(error.code, ErrorCode::NotFound | ErrorCode::FailedPrecondition);
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let swapper = {
+        let (stop, target, secret, spare) = (stop.clone(), target.clone(), secret.clone(), w.ws.join("swap.spare"));
+        std::thread::spawn(move || {
+            let mut swaps = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                // A rename puts the link, and then a plain file, at the place in one step.
+                let _ = std::fs::remove_file(&spare);
+                std::os::unix::fs::symlink(&secret, &spare).expect("link");
+                std::fs::rename(&spare, &target).expect("swap in the link");
+                std::fs::write(&spare, "inside\n").expect("write");
+                std::fs::rename(&spare, &target).expect("swap in the file");
+                swaps += 1;
+            }
+            swaps
+        })
+    };
+    let (mut reads, mut writes) = (0, 0);
+    for round in 0..400 {
+        match w.read("swap.txt", 0, 100).await {
+            Ok(read) => {
+                assert_eq!(read.data, b"inside\n", "bytes of the file outside were read");
+                assert_eq!(read.revision, inside);
+                reads += 1;
+            }
+            Err(error) => assert!(refused(&error), "{error}"),
+        }
+        if round % 4 == 0 {
+            match w.write("swap.txt", &inside, b"inside\n", false).await {
+                Ok(_) => writes += 1,
+                Err(error) => assert!(refused(&error), "{error}"),
+            }
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let swaps = swapper.join().expect("the swapper");
+    assert_eq!(
+        std::fs::read(&secret).expect("read"),
+        b"the secret\n",
+        "the file outside was written"
+    );
+    assert!(swaps > 0 && reads + writes > 0, "{swaps} swaps, {reads} reads, {writes} writes");
 }

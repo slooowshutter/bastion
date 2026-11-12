@@ -455,6 +455,9 @@ fn e47_a_turn_is_shared_when_a_turn_of_another_chat_on_the_same_account_overlaps
         // No duration: one moment, inside a long turn of another chat.
         span("chat-8", "moment", T + 4 * HOUR, None),
         span("chat-9", "long", T + 4 * HOUR + 60_000, Some(120_000)),
+        // Two turns of one chat at the same time, and no other chat: not shared.
+        span("chat-10", "same-chat-a", T + 5 * HOUR, Some(1_000)),
+        span("chat-10", "same-chat-b", T + 5 * HOUR + 500, Some(1_000)),
     ]);
     let shared: Vec<(String, u64)> = rows(&store, &query(&[UsageKey::Turn]))
         .iter()
@@ -465,6 +468,8 @@ fn e47_a_turn_is_shared_when_a_turn_of_another_chat_on_the_same_account_overlaps
         pairs(&[
             ("chat-1/overlaps", 1),
             ("chat-1/own", 1),
+            ("chat-10/same-chat-a", 0),
+            ("chat-10/same-chat-b", 0),
             ("chat-2/overlaps", 1),
             ("chat-3/alone", 0),
             ("chat-4/touches-a", 1),
@@ -480,7 +485,7 @@ fn e47_a_turn_is_shared_when_a_turn_of_another_chat_on_the_same_account_overlaps
     );
     // A group counts its shared turns.
     let total = &rows(&store, &query(&[]))[0];
-    assert_eq!((total.turns, total.shared_turns), (12, 7));
+    assert_eq!((total.turns, total.shared_turns), (14, 7));
     // The other turn counts also when the range and the filters leave it out.
     let mut narrow = query(&[UsageKey::Chat]);
     (narrow.from_ms, narrow.to_ms) = (T, T + 1_001);

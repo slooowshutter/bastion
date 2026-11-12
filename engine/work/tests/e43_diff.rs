@@ -249,8 +249,7 @@ fn e43_the_reader_never_panics_and_keeps_what_it_read() {
     for tail in tails {
         let mut output = good.to_vec();
         output.extend_from_slice(tail);
-        let read = parse_raw_numstat(&output);
-        assert_eq!(read.first(), one.first(), "{:?}", String::from_utf8_lossy(tail));
+        assert_eq!(parse_raw_numstat(&output), one, "{:?}", String::from_utf8_lossy(tail));
     }
     // A numstat record that cannot be read ends the reading: the entry stays, with no count.
     for tail in [
@@ -702,7 +701,7 @@ async fn e43_the_engine_gives_the_diff_of_a_ready_workspace() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn e43_the_engine_refuses_a_plain_folder_and_a_workspace_that_is_not_ready() {
+async fn p60_the_engine_refuses_a_diff_of_a_plain_folder_and_of_a_workspace_that_is_not_ready() {
     let w = EngineWorld::new("exit 1").await;
     let folder = w.top.join("home/Code/notes");
     write(&folder.join("todo.md"), "- one\n");
@@ -724,4 +723,113 @@ async fn e43_the_engine_refuses_a_plain_folder_and_a_workspace_that_is_not_ready
         }
     }
     w.registry.shutdown().await;
+}
+
+// ------------------------------- proposed by the reference builder of E43
+
+/// A `git` that fails one subcommand with status 128 and a path of the host.
+fn git_failing(w: &mut World, subcommand: &str) {
+    let script = w.top.join("bad-git");
+    let text = format!(
+        "#!/bin/sh\nif [ \"$1\" = \"{subcommand}\" ]; then echo 'fatal: {}/secret' >&2; exit 128; fi\nexec '{}' \"$@\"\n",
+        w.top.display(),
+        w.tools.git.display()
+    );
+    std::fs::write(&script, text).expect("script");
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+    w.tools.git = script;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e43_the_settings_of_the_owner_do_not_change_the_diff() {
+    let w = World::new();
+    // The base gets a file of nine lines with a name that is not ASCII.
+    write(&w.main.join("caf\u{e9}.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    git(&w.main, &["add", "."]);
+    git(&w.main, &["commit", "-q", "-m", "nine lines"]);
+    git(&w.main, &["push", "-q", "origin", "main"]);
+    git(&w.ws, &["merge", "-q", "--ff-only", "origin/main"]);
+    work(&w);
+    write(&w.ws.join("renamed.txt"), "one\ntwo\nthree\nfour\n");
+    let plain_list = w.diff().await;
+    let plain_rename = w.file("renamed.txt", "old.txt").await.expect("a diff").text;
+    write(&w.ws.join("caf\u{e9}.txt"), "1\n2\n3\n4\nfive\n6\n7\n8\n9\n");
+    let plain_text = w.text("caf\u{e9}.txt").await;
+    assert!(
+        plain_text.starts_with("diff --git a/caf\u{e9}.txt b/caf\u{e9}.txt\n"),
+        "{plain_text}"
+    );
+    assert!(
+        plain_text.contains("@@ -2,7 +2,7 @@\n 2\n 3\n 4\n-5\n+five\n 6\n 7\n 8\n"),
+        "{plain_text}"
+    );
+
+    let external = w.top.join("external-diff");
+    std::fs::write(&external, "#!/bin/sh\necho EXTERNAL\n").expect("script");
+    std::fs::set_permissions(&external, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+    for (key, value) in [
+        ("diff.renames", "false"),
+        ("color.ui", "always"),
+        ("color.diff", "always"),
+        ("diff.noprefix", "true"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.context", "1"),
+        ("core.quotePath", "true"),
+        ("diff.external", external.to_str().expect("utf-8")),
+        ("diff.upper.textconv", "tr a-z A-Z <"),
+    ] {
+        git(&w.main, &["config", key, value]);
+    }
+    write(&w.main.join(".git/info/attributes"), "*.txt diff=upper\n");
+    assert_eq!(w.text("caf\u{e9}.txt").await, plain_text);
+    assert_eq!(w.file("renamed.txt", "old.txt").await.expect("a diff").text, plain_rename);
+    write(&w.ws.join("caf\u{e9}.txt"), "1\n2\n3\n4\n5\n6\n7\n8\n9\n");
+    assert_eq!(w.diff().await, plain_list);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e43_a_failure_of_git_in_the_base_is_the_fixed_text() {
+    for subcommand in ["rev-parse", "merge-base"] {
+        let mut w = World::new();
+        let tree = w.tree().await;
+        git_failing(&mut w, subcommand);
+        let error = base_of(w.place()).await.expect_err("git failed");
+        assert_eq!(error.code, ErrorCode::ToolFailed, "{subcommand}");
+        assert_eq!(error.message, "git could not make the diff", "{subcommand}");
+        let error = diff_workspace(w.place(), &tree).await.expect_err("git failed");
+        assert_eq!(error.message, "git could not make the diff", "{subcommand}");
+        let error = diff_file(w.place(), &tree.tree_id, "src/a.txt", "").await.expect_err("git failed");
+        assert_eq!(error.message, "git could not make the diff", "{subcommand}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e43_a_head_with_no_commit_has_no_common_commit() {
+    let w = World::new();
+    git(&w.ws, &["checkout", "-q", "--orphan", "lonely"]);
+    let error = base_of(w.place()).await.expect_err("no commit");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    assert_eq!(error.message, "the branch has no common commit with origin/main");
+}
+
+#[test]
+fn e43_a_record_that_cannot_be_read_adds_no_entry() {
+    let good = b":100644 100644 1111111 2222222 M\0a.txt\0";
+    let tails: [&[u8]; 7] = [
+        b":100644 100644",
+        b":100644 100644 3333333 4444444 M",
+        b":100644 100644 3333333 4444444 M\0",
+        b":100644 100644 3333333 4444444 R100\0only-one-path\0",
+        b":100644 100644 3333333\0b.txt\0",
+        b":\0",
+        b":::::\0\0\0",
+    ];
+    for tail in tails {
+        let mut output = good.to_vec();
+        output.extend_from_slice(tail);
+        assert_eq!(parse_raw_numstat(&output).len(), 1, "{:?}", String::from_utf8_lossy(tail));
+    }
+    // A numstat record of a path with no raw record changes nothing, and the reading goes on.
+    let read = parse_raw_numstat(b":100644 100644 1111111 2222222 M\0a.txt\x009\t9\tother\x001\t2\ta.txt\0");
+    assert_eq!(read, [changed("a.txt", DiffStatus::Modified, 1, 2)]);
 }

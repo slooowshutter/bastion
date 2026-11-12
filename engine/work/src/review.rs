@@ -139,6 +139,9 @@ impl Engine {
         let ready = self.ready_git(&ask.workspace_id)?;
         // The cheap refusal first: a bad path makes no tree.
         files::check_path(&ask.path)?;
+        if !ask.old_path.is_empty() {
+            files::check_path(&ask.old_path)?;
+        }
         let tree = self.tree_for_diff(&ready).await?;
         let env = self.project_env(&ready.project)?;
         let place = diff::Place {
@@ -159,6 +162,10 @@ impl Engine {
     fn github(&self, ready: &Ready) -> Result<(String, Vec<(String, String)>), EngineError> {
         let repo = pulls::github_repo(&ready.project.origin_url)
             .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "this project has no GitHub origin"))?;
+        // `git push origin :` would push every branch that origin has.
+        if ready.workspace.branch.is_empty() {
+            return Err(failed(ErrorCode::FailedPrecondition, "this workspace has no branch"));
+        }
         let login = self.login_of(&ready.project.organization_id)?;
         if login.is_empty() {
             return Err(failed(
