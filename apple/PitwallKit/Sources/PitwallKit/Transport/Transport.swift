@@ -174,23 +174,32 @@ public struct WebSocketDialer: TransportDialer {
 }
 
 extension WebSocketDialer {
-    /// A host that a plain `ws://` may reach: an IPv4 address in
-    /// 100.64.0.0/10 (Tailscale), an IPv6 address in fd7a:115c:a1e0::/48
-    /// (Tailscale), a name that ends in `.ts.net` (MagicDNS), a name with no
-    /// dot (a MagicDNS short name), or the loopback (`localhost`,
-    /// 127.0.0.0/8, `::1`).
+    /// A host that a plain `ws://` may reach, in canonical form only: an
+    /// IPv4 address in 100.64.0.0/10 (Tailscale) or 127.0.0.0/8, written as
+    /// four decimal numbers with no leading zero; an IPv6 address in
+    /// fd7a:115c:a1e0::/48 (Tailscale) or `::1`, with no zone; a full
+    /// MagicDNS name that ends in `.ts.net`; or `localhost`. A short name, a
+    /// number alone or a hex form is refused: the system can resolve it to
+    /// any address (security review of 12 Nov).
     public static func isPlainAllowed(host: String) -> Bool {
         let name = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
         if name == "localhost" || name == "::1" { return true }
-        if name.hasSuffix(".ts.net") { return true }
+        if name.contains(":") {
+            return name.hasPrefix("fd7a:115c:a1e0:") && !name.contains("%")
+                && name.allSatisfy { $0.isHexDigit || $0 == ":" }
+        }
         let parts = name.split(separator: ".", omittingEmptySubsequences: false)
-        if parts.count == 4, let octets = Optional(parts.compactMap { UInt8($0) }), octets.count == 4 {
+        if parts.count == 4, parts.allSatisfy({ $0.allSatisfy(\.isASCII) && $0.allSatisfy(\.isNumber) }) {
+            let canonical = parts.allSatisfy { $0 == "0" || ($0.count <= 3 && $0.first != "0") }
+            let octets = parts.compactMap { UInt8($0) }
+            guard canonical, octets.count == 4 else { return false }
             return octets[0] == 127 || (octets[0] == 100 && (64...127).contains(octets[1]))
         }
-        if name.contains(":") {
-            return name.hasPrefix("fd7a:115c:a1e0:")
+        // A MagicDNS name: labels of letters, digits and "-", ending in ts.net.
+        let labelsOK = parts.count >= 3 && parts.allSatisfy { label in
+            !label.isEmpty && label.allSatisfy { ($0.isASCII && ($0.isLetter || $0.isNumber)) || $0 == "-" }
         }
-        return !name.isEmpty && !name.contains(".")
+        return labelsOK && name.hasSuffix(".ts.net")
     }
 }
 
