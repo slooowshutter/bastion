@@ -99,6 +99,8 @@ public final class AppModel {
         var listener: Task<Void, Never>
         var connectionState = ConnectionState.disconnected
         var state = HostState()
+        /// The projects and workspaces of the host (part 2).
+        var work = WorkState()
         /// The terminals whose stream is behind.
         var catchingUp: Set<String> = []
         /// The terminals that this connection watches.
@@ -108,6 +110,8 @@ public final class AppModel {
     }
 
     public let shell: FocusShellView
+    /// The workspaces, the list, the sheets and their commands (card A16).
+    public let work: WorkController
     private let config: AppConfig
     private let tokens: any TokenStore
     private let engine: LocalEngine
@@ -136,7 +140,20 @@ public final class AppModel {
             model: ShellModel(
                 title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [],
                 selectedTabID: nil, drawer: nil))
+        self.work = WorkController(shell: shell)
         shell.onAction = { [weak self] action in self?.handle(action) }
+        work.hosts = { [weak self] in self?.workHosts() ?? [] }
+        work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
+        work.changed = { [weak self] in self?.render() }
+        work.notice = { [weak self] text in self?.notice(text) }
+        work.showTerminal = { [weak self] terminalID in
+            self?.openedTabID = terminalID
+            self?.render()
+        }
+        work.focusTerminal = { [weak self] in
+            guard let self, let id = self.selectedTabID, let view = self.surface(of: id) else { return }
+            self.shell.window?.makeFirstResponder(view)
+        }
     }
 
     /// The app as people run it: the tokens of its hosts are in the Keychain.
@@ -249,6 +266,7 @@ public final class AppModel {
                 // there ends with a new snapshot at the next connection.
                 notice("\(host.record.name): an event of the terminal list is missing")
             }
+            WorkStore.reduce(&host.work, message)
             hosts[hostID] = host
             followTerminals(of: hostID)
         case .terminalReset(let terminalID, let cols, let rows):
@@ -370,14 +388,23 @@ public final class AppModel {
         case .closeDrawer:
             drawer = nil
             render()
-        case .selectRailItem, .railButton, .search:
+        case .selectRailItem(let id):
+            work.railClick(id)
+        case .railButton:
+            work.toggleList()
+        case .search:
             break
         }
     }
 
-    /// The "+" of the tab bar: with one machine, a terminal there. With more,
+    /// The "+" of the tab bar. With a workspace selected: a terminal in that
+    /// workspace. Else, with one machine, a terminal there, and with more,
     /// the menu of the machines.
     public func addTab() {
+        if let selected = work.selected {
+            Task { try? await self.newTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID) }
+            return
+        }
         let inputs = tabInputs()
         if inputs.count <= 1 {
             // One machine: no menu. While it is not connected, nothing opens.
@@ -395,12 +422,15 @@ public final class AppModel {
         menu.popUp(positioning: nil, at: place, in: shell)
     }
 
-    /// Opens a terminal on a host and selects its tab. Returns its ID.
+    /// Opens a terminal on a host and selects its tab. Returns its ID. With
+    /// `workspaceID`, the terminal starts in the folder of that workspace,
+    /// with its environment (CONTRACTS-2.md section 3.4).
     @discardableResult
-    public func newTerminal(onHost hostID: String, folder: String = "") async throws -> String {
+    public func newTerminal(onHost hostID: String, folder: String = "", workspaceID: String = "") async throws -> String {
         guard let host = hosts[hostID] else { throw AppError.noSuchHost(hostID) }
         var open = PWOpenTerminal()
         open.folder = folder
+        open.workspaceID = workspaceID
         let result = try await host.connection.run(.openTerminal(open))
         switch result.result {
         case .terminal(let info):
@@ -452,6 +482,31 @@ public final class AppModel {
             try await Task.sleep(for: .milliseconds(50))
         }
         throw AppError.host("\(name) was not ready in 15 seconds")
+    }
+
+    /// For a try by a script: adds the folder at `path` as a project of the
+    /// Local engine. With `newWorkspace` it also makes one workspace there,
+    /// waits until it is ready (at most 60 seconds) and opens a terminal in it.
+    public func openProject(atPath path: String, newWorkspace: Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(15)
+        while !hosts.values.contains(where: { $0.record.isLocal && $0.connectionState == .ready && $0.state.epoch != nil }) {
+            guard ContinuousClock.now < deadline else { throw AppError.host("the Local engine was not ready in 15 seconds") }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let hostID = hosts.values.first(where: { $0.record.isLocal })?.record.id else { return }
+        let projectID = try await work.openProject(atPath: path, onHost: hostID)
+        guard newWorkspace else { return }
+        guard let workspaceID = await work.newWorkspace(projectID: projectID, onHost: hostID) else {
+            throw AppError.host(lastNotice ?? "no workspace was made")
+        }
+        let ready = ContinuousClock.now + .seconds(60)
+        while work.selected?.workspace.state != .ready {
+            guard ContinuousClock.now < ready, work.selected?.workspace.state != .failed else {
+                throw AppError.host("the workspace was not ready: \(work.selected?.workspace.error.message ?? "60 seconds are over")")
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await newTerminal(onHost: hostID, workspaceID: workspaceID)
     }
 
     /// At the start of the app: one terminal on the Local engine when no
@@ -559,6 +614,15 @@ public final class AppModel {
 
     // MARK: - The model of the shell
 
+    private func workHosts() -> [WorkHost] {
+        order.compactMap { id in
+            guard let host = hosts[id] else { return nil }
+            let record = host.record
+            return WorkHost(
+                chip: HostChip(id: record.id, name: record.name, shortName: record.shortName, colorHex: record.colorHex), work: host.work)
+        }
+    }
+
     private func tabInputs() -> [HostTabsInput] {
         order.compactMap { id in
             guard let host = hosts[id] else { return nil }
@@ -573,7 +637,23 @@ public final class AppModel {
     /// the selected tab.
     private func render() {
         let inputs = tabInputs()
-        let tabs = TerminalTabs.tabs(for: inputs)
+        // The tab bar shows the terminals of the selected workspace. With no
+        // workspace: the terminals that belong to none.
+        let workspace = work.selected
+        let workspaceID = workspace?.workspace.workspaceID ?? ""
+        let shown = inputs.map { input in
+            var input = input
+            input.state.terminals.removeAll { $0.workspaceID != workspaceID }
+            return input
+        }
+        // A terminal that the host named ("Setup", "GitHub login") shows that name.
+        let names = Dictionary(
+            shown.flatMap(\.state.terminals).filter { !$0.name.isEmpty }.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let tabs = TerminalTabs.tabs(for: shown).map { tab in
+            var tab = tab
+            if let name = names[tab.id] { tab.title = name }
+            return tab
+        }
         // A terminal that was just opened is selected before the list of
         // its host holds it: the event of the list comes a moment later.
         if let opened = openedTabID, tabs.contains(where: { $0.id == opened }) {
@@ -581,16 +661,18 @@ public final class AppModel {
             openedTabID = nil
         }
         if !tabs.contains(where: { $0.id == selectedTabID }) {
-            selectedTabID = tabs.last?.id
+            // Back in a workspace: the tab that was selected there last.
+            selectedTabID = tabs.first { $0.id == lastTabs[workspaceID] }?.id ?? tabs.last?.id
         }
+        lastTabs[workspaceID] = selectedTabID
         let selected = tabs.first { $0.id == selectedTabID }
         let terminal = hosts.values.flatMap(\.state.terminals).first { $0.id == selectedTabID }
-        let model = ShellModel(
+        let base = ShellModel(
             title: selected?.title ?? "Pitwall",
             subtitle: terminal?.folder ?? "",
             hosts: inputs.map(\.chip),
             headerHostID: selected?.hostID ?? inputs.first?.chip.id,
-            // Part 1 has no workspaces yet. The rail shows the machines.
+            // A host with no workspace yet: the rail shows the machines.
             rail: inputs.isEmpty
                 ? []
                 : [
@@ -605,9 +687,21 @@ public final class AppModel {
             tabs: tabs,
             selectedTabID: selected?.id,
             drawer: drawer)
+        // The rail of the workspaces and the header of the selected one.
+        let model = work.decorate(base)
         if shell.model != model {
+            // The shell builds its views again, and the terminal leaves the
+            // window for a moment. It keeps the keyboard when it had it:
+            // the steps of a new workspace change the model while the owner
+            // types.
+            let shownView = shownTerminalID.flatMap { surface(of: $0) }
+            let hadKeyboard = shownView.map { (shell.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
             shell.model = model
+            if hadKeyboard, let shownView {
+                shell.window?.makeFirstResponder(shownView)
+            }
         }
+        work.render()
         let view = selected.flatMap { surface(of: $0.id) }
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
@@ -620,6 +714,9 @@ public final class AppModel {
     }
 
     private var shownTerminalID: String?
+    /// The tab that was selected last in each workspace. The key "" is for
+    /// the terminals of no workspace.
+    private var lastTabs: [String: String] = [:]
 
     /// Called after each change of the model. For tests.
     public var onChange: (@MainActor () -> Void)?

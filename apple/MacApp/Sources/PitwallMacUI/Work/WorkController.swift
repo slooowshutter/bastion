@@ -1,0 +1,994 @@
+import AppKit
+import PitwallKit
+
+// Card A16 (lead). The views of part 2 joined to the hosts: which workspace
+// is selected, the list panel, the sheets and their commands, and the bar of
+// a workspace that is not ready. `AppModel` owns one controller and gives it
+// the hosts. The fixture mode gives it sample data. CONTRACTS-2.md section 5,
+// ARCHITECTURE.md section 20.
+
+/// The identifiers of the views that this card adds, for tests.
+public enum WorkShellID {
+    /// The panel with the full list.
+    public static let panel = "work.panel"
+    /// One host chip at the top of the panel.
+    public static func host(_ id: String) -> String { "work.host.\(id)" }
+    /// The dimmed backdrop of a sheet. It exists only while a sheet is open.
+    public static let sheet = "work.sheet"
+    /// The error of the host under the fields of the organization sheet.
+    public static let sheetError = "work.sheet.error"
+    public static let discardText = "discard.text"
+    public static let discardCancel = "discard.cancel"
+    public static let discardConfirm = "discard.confirm"
+}
+
+/// The numbers of the panel and of the sheets.
+enum WorkMetric {
+    static let panelWidth: CGFloat = 320
+    static let chipRowHeight: CGFloat = 44
+    static let chipHeight: CGFloat = 24
+    static let sheetRadius: CGFloat = 12
+    static let discardSize = NSSize(width: 460, height: 124)
+}
+
+/// What the controller knows about one host.
+public struct WorkHost: Equatable, Sendable {
+    public var chip: HostChip
+    public var work: WorkState
+
+    public init(chip: HostChip, work: WorkState) {
+        self.chip = chip
+        self.work = work
+    }
+}
+
+/// The selected workspace, with its project and its host.
+public struct WorkSelection: Equatable, Sendable {
+    public var hostID: String
+    public var workspace: PWWorkspace
+    public var project: PWProject?
+}
+
+/// Why a command did not work: the text of the host, or of the connection.
+struct CommandFailure: Error, Equatable {
+    var message: String
+}
+
+@MainActor
+public final class WorkController {
+    /// The sheet over the window. One at a time.
+    public enum Sheet: Equatable, Sendable {
+        case addProject(AddProjectModel)
+        case projectSettings(ProjectSettingsForm, error: String?)
+        case organizationSettings(OrganizationForm, error: String?)
+        /// The question before `discard_workspace`.
+        case discard(workspaceID: String)
+    }
+
+    private let shell: FocusShellView
+
+    /// The hosts in their order, with what each said about its work.
+    var hosts: @MainActor () -> [WorkHost] = { [] }
+    /// The connection to a host. `nil`: there is none.
+    var connection: @MainActor (String) -> Connection? = { _ in nil }
+    /// Called after each change: the owner draws the shell again and calls `render`.
+    var changed: @MainActor () -> Void = {}
+    var notice: @MainActor (String) -> Void = { _ in }
+    /// Selects the tab of this terminal as soon as it exists.
+    var showTerminal: @MainActor (String) -> Void = { _ in }
+    /// Gives the keyboard back to the terminal after a sheet.
+    var focusTerminal: @MainActor () -> Void = {}
+
+    /// The workspace that the window shows. `nil`: none, the window shows
+    /// the terminals that belong to no workspace.
+    public private(set) var selectedWorkspaceID: String?
+    /// The host that the owner picked in the panel.
+    private var pickedHostID: String?
+    /// True while the panel with the full list is open.
+    public private(set) var isListOpen = false
+    public private(set) var sheet: Sheet?
+    /// The host that the open sheet talks to.
+    private var sheetHostID = ""
+    /// Counts the sheets, so that an answer for a sheet that is closed
+    /// changes nothing.
+    private var sheetNumber = 0
+
+    private var bar: WorkspaceBarView?
+    private var panel: WorkPanelView?
+    private var overlay: SheetOverlay?
+
+    public init(shell: FocusShellView) {
+        self.shell = shell
+    }
+
+    // MARK: - What the window shows
+
+    /// The selected workspace as its host has it now. `nil` when none is
+    /// selected, and until the host names a workspace that was just made.
+    public var selected: WorkSelection? {
+        guard let id = selectedWorkspaceID else { return nil }
+        for host in hosts() {
+            if let workspace = host.work.workspaces.first(where: { $0.workspaceID == id }) {
+                return WorkSelection(
+                    hostID: host.chip.id, workspace: workspace,
+                    project: host.work.projects.first { $0.projectID == workspace.projectID })
+            }
+        }
+        return nil
+    }
+
+    /// The host whose work the rail and the list show: the one that the
+    /// owner picked, else the host of the selected workspace, else the first
+    /// host that has a project, else the first host.
+    public var currentHostID: String? {
+        let all = hosts()
+        if let picked = pickedHostID, all.contains(where: { $0.chip.id == picked }) { return picked }
+        if let selected { return selected.hostID }
+        return (all.first { !$0.work.projects.isEmpty } ?? all.first)?.chip.id
+    }
+
+    /// The full list of the current host.
+    public var sections: [OrganizationSection] {
+        guard let state = work(of: currentHostID) else { return [] }
+        return WorkspaceList.sections(state)
+    }
+
+    /// The model of the shell with the workspaces in its rail, and with the
+    /// header of the selected workspace. A host with no workspace keeps the
+    /// rail that the model has.
+    public func decorate(_ model: ShellModel) -> ShellModel {
+        var model = model
+        let rail = RailBuilder.groups(sections, selected: selectedWorkspaceID)
+        if !rail.isEmpty {
+            model.rail = rail
+        }
+        if let selected {
+            model = WorkspaceHeader.apply(to: model, workspace: selected.workspace, project: selected.project, hostID: selected.hostID)
+        }
+        return model
+    }
+
+    /// Puts the bar, the panel and the sheet into the shell, as the state
+    /// says now. A view that is there already is kept and gets the new data.
+    public func render() {
+        renderBar()
+        renderPanel()
+        renderSheet()
+    }
+
+    private func renderBar() {
+        guard let selected, let model = WorkspaceBarModel.make(selected.workspace) else {
+            bar = nil
+            shell.setBar(nil)
+            return
+        }
+        if let bar {
+            if bar.model != model { bar.model = model }
+        } else {
+            let view = WorkspaceBarView(model: model)
+            view.onAction = { [weak self] action in self?.send(action) }
+            bar = view
+        }
+        shell.setBar(bar, height: WorkspaceBarView.height)
+    }
+
+    private func renderPanel() {
+        guard isListOpen else {
+            panel = nil
+            shell.setPanel(nil)
+            return
+        }
+        let view: WorkPanelView
+        if let panel {
+            view = panel
+        } else {
+            view = WorkPanelView()
+            view.onSelectHost = { [weak self] id in self?.selectHost(id) }
+            view.list.onAction = { [weak self] action in self?.send(action) }
+            panel = view
+        }
+        view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        shell.setPanel(view, width: WorkMetric.panelWidth)
+    }
+
+    private func renderSheet() {
+        let state = work(of: sheetHostID) ?? WorkState()
+        // The lists of the host can change while a sheet is open.
+        if case .addProject(var model) = sheet {
+            model.organizations = state.organizations
+            model.logins = state.gitLogins
+            sheet = .addProject(model)
+        }
+        switch sheet {
+        case nil:
+            overlay = nil
+            shell.setSheet(nil)
+        case .addProject(let model):
+            if let view = overlay?.content as? AddProjectSheet {
+                if view.model != model { view.model = model }
+            } else {
+                let view = AddProjectSheet(model: model)
+                view.onAction = { [weak self] action in self?.send(action) }
+                present(view, size: AddProjectSheet.size)
+            }
+        case .projectSettings(let form, let error):
+            if let view = overlay?.content as? ProjectSettingsSheet {
+                if view.form != form { view.form = form }
+                if view.hostError != error { view.hostError = error }
+            } else {
+                let project = state.projects.first { $0.projectID == form.projectID }
+                let view = ProjectSettingsSheet(
+                    form: form, organizations: state.organizations,
+                    sourceText: ProjectSettingsForm.sourceText(project?.settingsSource ?? .unspecified, error: project?.settingsError ?? ""))
+                view.hostError = error
+                view.onAction = { [weak self] action in self?.send(action) }
+                present(view, size: ProjectSettingsSheet.size)
+            }
+        case .organizationSettings(let form, let error):
+            if let view = overlay?.content as? OrganizationSettingsSheet {
+                if view.form != form { view.form = form }
+                if view.logins != state.gitLogins { view.logins = state.gitLogins }
+            } else {
+                let view = OrganizationSettingsSheet(form: form, logins: state.gitLogins)
+                view.onAction = { [weak self] action in self?.send(action) }
+                present(view, size: OrganizationSettingsSheet.size)
+            }
+            overlay?.error = error
+        case .discard:
+            if !(overlay?.content is DiscardSheet) {
+                let view = DiscardSheet()
+                view.onCancel = { [weak self] in self?.cancelDiscard() }
+                view.onConfirm = { [weak self] in self?.confirmDiscard() }
+                present(view, size: WorkMetric.discardSize)
+            }
+        }
+    }
+
+    private func present(_ content: NSView, size: NSSize) {
+        let view = SheetOverlay(content: content, size: size)
+        view.onCancel = { [weak self] in self?.closeSheet() }
+        overlay = view
+        shell.setSheet(view)
+        // The keys go to the sheet now, not to the terminal under it.
+        shell.window?.makeFirstResponder(view)
+    }
+
+    // MARK: - What the person does
+
+    /// The button at the bottom of the rail: opens and closes the list.
+    public func toggleList() {
+        isListOpen.toggle()
+        changed()
+    }
+
+    /// A chip at the top of the list: the list and the rail show this host.
+    public func selectHost(_ hostID: String) {
+        pickedHostID = hostID
+        changed()
+    }
+
+    /// A click on a dot of the rail. The dot of the selected workspace lets
+    /// go of it: the window shows the terminals of no workspace again. A dot
+    /// that is no workspace (the rail of the machines) does nothing.
+    public func railClick(_ id: String) {
+        guard let hostID = currentHostID, let state = work(of: hostID), state.workspaces.contains(where: { $0.workspaceID == id }) else {
+            return
+        }
+        if selectedWorkspaceID == id {
+            selectedWorkspaceID = nil
+        } else {
+            selectedWorkspaceID = id
+            pickedHostID = hostID
+        }
+        changed()
+    }
+
+    public func send(_ action: WorkspaceListAction) {
+        guard let hostID = currentHostID else { return }
+        switch action {
+        case .select(let workspaceID):
+            selectedWorkspaceID = workspaceID
+            pickedHostID = hostID
+            isListOpen = false
+            changed()
+        case .newWorkspace(let projectID):
+            Task { await self.newWorkspace(projectID: projectID, onHost: hostID) }
+        case .addProject:
+            openAddProject(onHost: hostID)
+        case .retry(let workspaceID):
+            Task { await self.retry(workspaceID, onHost: hostID) }
+        case .discard(let workspaceID):
+            open(.discard(workspaceID: workspaceID), onHost: hostID)
+        case .projectSettings(let projectID):
+            guard let project = work(of: hostID)?.projects.first(where: { $0.projectID == projectID }) else { return }
+            open(.projectSettings(ProjectSettingsForm(project: project), error: nil), onHost: hostID)
+        case .organizationSettings(let organizationID):
+            // The section "No organization" has no organization to change.
+            guard let organization = work(of: hostID)?.organizations.first(where: { $0.organizationID == organizationID }) else { return }
+            open(.organizationSettings(OrganizationForm(organization: organization), error: nil), onHost: hostID)
+        }
+    }
+
+    /// The bar of the selected workspace.
+    public func send(_ action: WorkspaceBarAction) {
+        guard let hostID = selected?.hostID else { return }
+        switch action {
+        case .retry(let workspaceID):
+            Task { await self.retry(workspaceID, onHost: hostID) }
+        case .discard(let workspaceID):
+            open(.discard(workspaceID: workspaceID), onHost: hostID)
+        }
+    }
+
+    /// Makes a workspace in a project and selects it. Returns its ID, or
+    /// `nil` when the host refused: the notice says why.
+    @discardableResult
+    public func newWorkspace(projectID: String, onHost hostID: String) async -> String? {
+        var create = PWCreateWorkspace()
+        create.projectID = projectID
+        switch await run(.createWorkspace(create), onHost: hostID) {
+        case .success(.workspace(let workspace)):
+            selectedWorkspaceID = workspace.workspaceID
+            pickedHostID = hostID
+            changed()
+            return workspace.workspaceID
+        case .success:
+            notice("\(name(of: hostID)) did not make a workspace: an answer with no workspace")
+        case .failure(let failure):
+            notice("\(name(of: hostID)) did not make a workspace: \(failure.message)")
+        }
+        return nil
+    }
+
+    private func retry(_ workspaceID: String, onHost hostID: String) async {
+        var retry = PWRetryWorkspace()
+        retry.workspaceID = workspaceID
+        if case .failure(let failure) = await run(.retryWorkspace(retry), onHost: hostID) {
+            notice("\(name(of: hostID)) did not try the workspace again: \(failure.message)")
+        }
+    }
+
+    /// "Discard" of the question: sends `discard_workspace` and closes the question.
+    public func confirmDiscard() {
+        guard case .discard(let workspaceID) = sheet else { return }
+        let hostID = sheetHostID
+        closeSheet()
+        Task {
+            var discard = PWDiscardWorkspace()
+            discard.workspaceID = workspaceID
+            if case .failure(let failure) = await self.run(.discardWorkspace(discard), onHost: hostID) {
+                self.notice("\(self.name(of: hostID)) did not discard the workspace: \(failure.message)")
+            }
+        }
+    }
+
+    /// "Cancel" of the question: nothing is removed.
+    public func cancelDiscard() {
+        guard case .discard = sheet else { return }
+        closeSheet()
+    }
+
+    // MARK: - Add a project
+
+    private func openAddProject(onHost hostID: String) {
+        let state = work(of: hostID) ?? WorkState()
+        var model = AddProjectModel()
+        model.organizations = state.organizations
+        model.logins = state.gitLogins
+        if let first = state.organizations.first {
+            model.organizationID = first.organizationID
+            // The login of the organization, when the host still has it.
+            if state.gitLogins.contains(where: { $0.gitLoginID == first.gitLoginID }) {
+                model.loginID = first.gitLoginID
+            }
+        }
+        open(.addProject(model), onHost: hostID)
+        // An empty token is the home folder of the host user.
+        listFolder("")
+    }
+
+    public func send(_ action: AddProjectAction) {
+        guard case .addProject = sheet else { return }
+        switch action {
+        case .setMode(let mode):
+            changeAdd { $0.mode = mode }
+            loadRepos()
+        case .setOrganization(let id):
+            changeAdd { $0.organizationID = id }
+        case .listFolder(let token):
+            listFolder(token)
+        case .selectFolder(let token):
+            changeAdd { $0.picker.selectedToken = token }
+        case .setLogin(let id):
+            changeAdd {
+                $0.loginID = id
+                $0.repos = []
+                $0.selectedRepo = nil
+            }
+            loadRepos()
+        case .setRepoOwner(let owner):
+            changeAdd {
+                $0.repoOwner = owner
+                $0.repos = []
+                $0.selectedRepo = nil
+            }
+            loadRepos()
+        case .setRepoFilter(let filter):
+            changeAdd { $0.repoFilter = filter }
+        case .selectRepo(let repo):
+            changeAdd { $0.selectedRepo = repo }
+        case .setNewName(let name):
+            changeAdd { $0.newName = name }
+        case .setPrivate(let isPrivate):
+            changeAdd { $0.isPrivate = isPrivate }
+        case .confirm(let request):
+            confirm(request)
+        case .cancel:
+            closeSheet()
+        }
+    }
+
+    /// Changes the model of the sheet "Add a project", when sheet `number`
+    /// is still the one that is open.
+    private func changeAdd(sheet number: Int? = nil, _ change: (inout AddProjectModel) -> Void) {
+        guard number == nil || number == sheetNumber, case .addProject(var model) = sheet else { return }
+        change(&model)
+        sheet = .addProject(model)
+        changed()
+    }
+
+    private func listFolder(_ token: String) {
+        let number = sheetNumber
+        let hostID = sheetHostID
+        changeAdd {
+            $0.picker.loading = true
+            $0.picker.error = nil
+        }
+        Task {
+            var list = PWListFolder()
+            list.folderToken = token
+            let result = await self.run(.listFolder(list), onHost: hostID)
+            self.changeAdd(sheet: number) { model in
+                switch result {
+                case .success(.folder(let folder)):
+                    model.picker.show(folder)
+                case .success:
+                    model.picker.loading = false
+                    model.picker.error = "The host sent no folder list."
+                case .failure(let failure):
+                    model.picker.loading = false
+                    model.picker.error = failure.message
+                }
+            }
+        }
+    }
+
+    /// Lists the repositories of the chosen login, for the way "Clone from
+    /// GitHub". Without a login that is logged in there is nothing to ask.
+    private func loadRepos() {
+        guard case .addProject(let model) = sheet, model.mode == .clone,
+            let login = model.logins.first(where: { $0.gitLoginID == model.loginID }), login.state == .loggedIn
+        else { return }
+        let number = sheetNumber
+        let hostID = sheetHostID
+        var list = PWListRepos()
+        list.gitLoginID = model.loginID
+        list.owner = model.repoOwner
+        Task {
+            let result = await self.run(.listRepos(list), onHost: hostID)
+            self.changeAdd(sheet: number) { model in
+                // The owner picked another login or owner in between.
+                guard model.loginID == list.gitLoginID, model.repoOwner == list.owner else { return }
+                switch result {
+                case .success(.repos(let repos)):
+                    model.repos = repos.repos
+                    model.error = nil
+                case .success:
+                    model.error = "The host sent no repository list."
+                case .failure(let failure):
+                    model.error = failure.message
+                }
+            }
+        }
+    }
+
+    private func confirm(_ request: AddProjectRequest) {
+        let body: PWCommand.OneOf_Body
+        switch request {
+        case .open(let folderToken, let organizationID):
+            var open = PWOpenProject()
+            open.folderToken = folderToken
+            open.organizationID = organizationID
+            body = .openProject(open)
+        case .clone(let gitLoginID, let repo, let organizationID):
+            var clone = PWCloneProject()
+            clone.gitLoginID = gitLoginID
+            clone.repo = repo
+            clone.organizationID = organizationID
+            body = .cloneProject(clone)
+        case .create(let name, let gitLoginID, let isPrivate, let organizationID):
+            var create = PWCreateProject()
+            create.name = name
+            create.gitLoginID = gitLoginID
+            create.private = isPrivate
+            create.organizationID = organizationID
+            body = .createProject(create)
+        }
+        let number = sheetNumber
+        let hostID = sheetHostID
+        changeAdd {
+            $0.busy = true
+            $0.error = nil
+        }
+        Task {
+            switch await self.run(body, onHost: hostID) {
+            case .success(.project):
+                if number == self.sheetNumber { self.closeSheet() }
+            case .success:
+                self.changeAdd(sheet: number) {
+                    $0.busy = false
+                    $0.error = "The host sent no project."
+                }
+            case .failure(let failure):
+                self.changeAdd(sheet: number) {
+                    $0.busy = false
+                    $0.error = failure.message
+                }
+            }
+        }
+    }
+
+    /// For a try by a script: adds the folder at `path` as a project of a
+    /// host, as the sheet does it. It walks the folder lists of the host
+    /// from the top of the disk down by the names of the path, and opens
+    /// the folder in the first organization. Returns the ID of the project.
+    public func openProject(atPath path: String, onHost hostID: String) async throws -> String {
+        func list(_ token: String) async throws -> PWFolderList {
+            var command = PWListFolder()
+            command.folderToken = token
+            switch await run(.listFolder(command), onHost: hostID) {
+            case .success(.folder(let folder)): return folder
+            case .success: throw AppError.host("an answer with no folder list")
+            case .failure(let failure): throw AppError.host(failure.message)
+            }
+        }
+        var folder = try await list("")
+        while !folder.crumbs.isEmpty {
+            folder = try await list(folder.parentToken)
+        }
+        for name in URL(fileURLWithPath: path).resolvingSymlinksInPath().pathComponents.dropFirst() {
+            guard let entry = folder.entries.first(where: { $0.name == name }) else {
+                throw AppError.host("no folder \(name) in /\(folder.crumbs.joined(separator: "/"))")
+            }
+            folder = try await list(entry.folderToken)
+        }
+        var open = PWOpenProject()
+        open.folderToken = folder.folderToken
+        open.organizationID = work(of: hostID)?.organizations.first?.organizationID ?? ""
+        switch await run(.openProject(open), onHost: hostID) {
+        case .success(.project(let project)): return project.projectID
+        case .success: throw AppError.host("an answer with no project")
+        case .failure(let failure): throw AppError.host(failure.message)
+        }
+    }
+
+    // MARK: - The settings of a project
+
+    public func send(_ action: ProjectSettingsAction) {
+        guard case .projectSettings = sheet else { return }
+        switch action {
+        case .change(let next):
+            sheet = .projectSettings(next, error: nil)
+            changed()
+        case .save(let update):
+            let number = sheetNumber
+            let hostID = sheetHostID
+            Task {
+                switch await self.run(.updateProject(update), onHost: hostID) {
+                case .success(.project):
+                    if number == self.sheetNumber { self.closeSheet() }
+                case .success:
+                    self.failProjectSettings(sheet: number, "The host sent no project.")
+                case .failure(let failure):
+                    self.failProjectSettings(sheet: number, failure.message)
+                }
+            }
+        case .cancel:
+            closeSheet()
+        }
+    }
+
+    private func failProjectSettings(sheet number: Int, _ message: String) {
+        // The form of now: the owner may have typed on while the host worked.
+        guard number == sheetNumber, case .projectSettings(let form, _) = sheet else { return }
+        sheet = .projectSettings(form, error: message)
+        changed()
+    }
+
+    // MARK: - The settings of an organization
+
+    public func send(_ action: OrganizationSettingsAction) {
+        guard case .organizationSettings = sheet else { return }
+        let number = sheetNumber
+        let hostID = sheetHostID
+        switch action {
+        case .change(let next):
+            sheet = .organizationSettings(next, error: nil)
+            changed()
+        case .save(let update):
+            Task {
+                switch await self.run(.updateOrganization(update), onHost: hostID) {
+                case .success(.organization):
+                    if number == self.sheetNumber { self.closeSheet() }
+                case .success:
+                    self.failOrganizationSettings(sheet: number, "The host sent no organization.")
+                case .failure(let failure):
+                    self.failOrganizationSettings(sheet: number, failure.message)
+                }
+            }
+        case .newLogin(let name):
+            var create = PWCreateGitLogin()
+            create.name = name
+            Task {
+                switch await self.run(.createGitLogin(create), onHost: hostID) {
+                case .success(.gitLogin(let login)):
+                    guard number == self.sheetNumber else { return }
+                    // The host opened the terminal "GitHub login". It belongs
+                    // to no workspace, so the window shows that group of
+                    // tabs, with nothing over it: the owner types
+                    // `gh auth login` there.
+                    self.selectedWorkspaceID = nil
+                    self.isListOpen = false
+                    self.showTerminal(login.terminalID)
+                    self.closeSheet()
+                case .success:
+                    self.failOrganizationSettings(sheet: number, "The host sent no login.")
+                case .failure(let failure):
+                    self.failOrganizationSettings(sheet: number, failure.message)
+                }
+            }
+        case .checkLogin(let gitLoginID):
+            guard !gitLoginID.isEmpty else { return }
+            var check = PWCheckGitLogin()
+            check.gitLoginID = gitLoginID
+            Task {
+                // The answer itself comes as an event of the host: the menu
+                // of the sheet shows the new state of the login.
+                if case .failure(let failure) = await self.run(.checkGitLogin(check), onHost: hostID) {
+                    self.failOrganizationSettings(sheet: number, failure.message)
+                }
+            }
+        case .cancel:
+            closeSheet()
+        }
+    }
+
+    private func failOrganizationSettings(sheet number: Int, _ message: String) {
+        guard number == sheetNumber, case .organizationSettings(let form, _) = sheet else { return }
+        sheet = .organizationSettings(form, error: message)
+        changed()
+    }
+
+    // MARK: - Sheets and commands
+
+    /// Opens a sheet. For the fixture mode too, which shows a sheet with no host.
+    func open(_ sheet: Sheet, onHost hostID: String) {
+        self.sheet = sheet
+        sheetHostID = hostID
+        sheetNumber += 1
+        changed()
+    }
+
+    private func closeSheet() {
+        guard sheet != nil else { return }
+        sheet = nil
+        sheetNumber += 1
+        changed()
+        focusTerminal()
+    }
+
+    private func work(of hostID: String?) -> WorkState? {
+        hosts().first { $0.chip.id == hostID }?.work
+    }
+
+    private func name(of hostID: String) -> String {
+        hosts().first { $0.chip.id == hostID }?.chip.name ?? "The host"
+    }
+
+    /// Sends a command to a host and waits for its result.
+    private func run(_ command: PWCommand.OneOf_Body, onHost hostID: String) async -> Result<PWCommandResult.OneOf_Result, CommandFailure> {
+        guard let connection = connection(hostID) else {
+            return .failure(CommandFailure(message: "no connection to this host"))
+        }
+        do {
+            let result = try await connection.run(command)
+            switch result.result {
+            case .error(let error)?:
+                return .failure(CommandFailure(message: error.message))
+            case let result?:
+                return .success(result)
+            case nil:
+                return .failure(CommandFailure(message: "an answer with no result"))
+            }
+        } catch {
+            return .failure(CommandFailure(message: "\(error)"))
+        }
+    }
+}
+
+// MARK: - The views
+
+/// The panel over the left part of the window: the host chips when there is
+/// more than one host, and the full list under them.
+@MainActor
+final class WorkPanelView: FlippedView {
+    let list = WorkspaceListView(sections: [], selectedWorkspaceID: nil)
+    var onSelectHost: (@MainActor (String) -> Void)?
+
+    private var chips: [HostChipButton] = []
+    private var shownHosts: [HostChip] = []
+    private var shownHostID: String?
+    private let chipLine = shellLine()
+    private let edgeLine = shellLine()
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkShellID.panel)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        // The list draws on the color of the panel, not on the window.
+        list.layer?.backgroundColor = Theme.Color.surface.cgColor
+        addSubview(list)
+        addSubview(chipLine)
+        addSubview(edgeLine)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("WorkPanelView is made in code")
+    }
+
+    /// A click in the panel never reaches the terminal under it.
+    override func mouseDown(with event: NSEvent) {}
+
+    func show(hosts: [HostChip], currentHostID: String?, sections: [OrganizationSection], selectedWorkspaceID: String?) {
+        if hosts != shownHosts || currentHostID != shownHostID {
+            shownHosts = hosts
+            shownHostID = currentHostID
+            for chip in chips {
+                chip.removeFromSuperview()
+            }
+            // One host needs no choice.
+            chips = hosts.count > 1
+                ? hosts.map { host in
+                    let chip = HostChipButton(host: host, selected: host.id == currentHostID)
+                    chip.onClick = { [weak self] in self?.onSelectHost?(host.id) }
+                    addSubview(chip)
+                    return chip
+                }
+                : []
+            needsLayout = true
+        }
+        if list.sections != sections { list.sections = sections }
+        if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width - 1
+        var top: CGFloat = 0
+        if !chips.isEmpty {
+            var x: CGFloat = 16
+            for chip in chips {
+                let chipWidth = chip.measuredWidth()
+                chip.frame = NSRect(
+                    x: x, y: (WorkMetric.chipRowHeight - WorkMetric.chipHeight) / 2, width: chipWidth, height: WorkMetric.chipHeight)
+                x += chipWidth + 6
+            }
+            top = WorkMetric.chipRowHeight
+        }
+        chipLine.isHidden = chips.isEmpty
+        chipLine.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
+        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top))
+        edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
+    }
+}
+
+/// One host at the top of the panel: its dot and its name. The chip of the
+/// host that the list shows is raised.
+@MainActor
+private final class HostChipButton: ShellButton {
+    private let dot = NSView()
+    private let label: NSTextField
+
+    init(host: HostChip, selected: Bool) {
+        label = shellLabel(
+            host.name, font: Theme.Font.ui(Theme.Metric.headerMetaSize, selected ? .medium : .regular),
+            color: selected ? Theme.Color.text : Theme.Color.soft)
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkShellID.host(host.id))
+        toolTip = host.name
+        layer?.cornerRadius = WorkMetric.chipHeight / 2
+        layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
+        layer?.borderWidth = selected ? 0 : 1
+        layer?.borderColor = Theme.Color.line.cgColor
+        dot.wantsLayer = true
+        dot.layer?.backgroundColor = (NSColor(hexString: host.colorHex) ?? Theme.Color.mute).cgColor
+        dot.layer?.cornerRadius = Theme.Metric.tabDot / 2
+        addSubview(dot)
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("HostChipButton is made in code")
+    }
+
+    func measuredWidth() -> CGFloat {
+        10 + Theme.Metric.tabDot + 6 + fittedSize(label).width + 10
+    }
+
+    override func layout() {
+        super.layout()
+        let side = Theme.Metric.tabDot
+        let size = fittedSize(label)
+        dot.frame = NSRect(x: 10, y: (bounds.height - side) / 2, width: side, height: side)
+        label.frame = NSRect(x: 10 + side + 6, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+    }
+}
+
+/// A sheet over the window: a dimmed backdrop that takes every click, and
+/// the sheet in its middle. It is a plain view of the shell, so the app
+/// never waits in a modal session.
+@MainActor
+final class SheetOverlay: FlippedView {
+    let content: NSView
+    private let size: NSSize
+    private let errorField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.del)
+    /// Escape closes the sheet.
+    var onCancel: (@MainActor () -> Void)?
+
+    /// An error of the host for a sheet that has no place of its own for
+    /// one. It shows at the bottom left of the sheet, beside its buttons.
+    var error: String? {
+        didSet {
+            errorField.stringValue = error ?? ""
+            errorField.isHidden = error == nil
+            needsLayout = true
+        }
+    }
+
+    init(content: NSView, size: NSSize) {
+        self.content = content
+        self.size = size
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheet)
+        wantsLayer = true
+        layer?.backgroundColor = NSColor.black.withAlphaComponent(0.6).cgColor
+
+        content.wantsLayer = true
+        content.layer?.cornerRadius = WorkMetric.sheetRadius
+        content.layer?.masksToBounds = true
+        content.layer?.borderWidth = 1
+        content.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        addSubview(content)
+
+        errorField.identifier = NSUserInterfaceItemIdentifier(WorkShellID.sheetError)
+        errorField.isHidden = true
+        addSubview(errorField)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("SheetOverlay is made in code")
+    }
+
+    override var acceptsFirstResponder: Bool { true }
+
+    /// A click beside the sheet does nothing, and never reaches the window under it.
+    override func mouseDown(with event: NSEvent) {}
+
+    override func scrollWheel(with event: NSEvent) {}
+
+    override func cancelOperation(_ sender: Any?) {
+        onCancel?()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        // Key code 53 is Escape. Every other key stops here: the terminal
+        // under the sheet must not get it.
+        if event.keyCode == 53 {
+            onCancel?()
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let width = min(size.width, bounds.width)
+        let height = min(size.height, bounds.height)
+        content.frame = NSRect(
+            x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
+        // On the row of the buttons of the sheet, left of them.
+        let errorSize = fittedSize(errorField)
+        errorField.frame = NSRect(
+            x: content.frame.minX + 24, y: content.frame.maxY - 24 - 14 - errorSize.height / 2,
+            width: max(0, min(errorSize.width, width - 48 - 170)), height: errorSize.height)
+    }
+}
+
+/// The question before a workspace is discarded: one line and two buttons.
+@MainActor
+final class DiscardSheet: FlippedView {
+    var onCancel: (@MainActor () -> Void)?
+    var onConfirm: (@MainActor () -> Void)?
+
+    private let textField = shellLabel(
+        "Discard this workspace? Files that were made in it are removed.",
+        font: Theme.Font.ui(Theme.Metric.headerTitleSize), color: Theme.Color.text)
+    private let cancelButton = DiscardButton(title: "Cancel", identifier: WorkShellID.discardCancel, color: Theme.Color.body)
+    private let confirmButton = DiscardButton(title: "Discard", identifier: WorkShellID.discardConfirm, color: Theme.Color.del)
+
+    init() {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        textField.identifier = NSUserInterfaceItemIdentifier(WorkShellID.discardText)
+        cancelButton.onClick = { [weak self] in self?.onCancel?() }
+        confirmButton.onClick = { [weak self] in self?.onConfirm?() }
+        addSubview(textField)
+        addSubview(cancelButton)
+        addSubview(confirmButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("DiscardSheet is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        let pad: CGFloat = 24
+        let textSize = fittedSize(textField)
+        textField.frame = NSRect(x: pad, y: pad, width: bounds.width - 2 * pad, height: textSize.height)
+
+        let buttonHeight: CGFloat = 28
+        let confirmWidth = confirmButton.measuredWidth()
+        let cancelWidth = cancelButton.measuredWidth()
+        let y = bounds.height - pad - buttonHeight
+        confirmButton.frame = NSRect(x: bounds.width - pad - confirmWidth, y: y, width: confirmWidth, height: buttonHeight)
+        cancelButton.frame = NSRect(x: confirmButton.frame.minX - 8 - cancelWidth, y: y, width: cancelWidth, height: buttonHeight)
+    }
+}
+
+/// A button of the question: a dark pill with a title.
+@MainActor
+private final class DiscardButton: NSButton {
+    var onClick: (@MainActor () -> Void)?
+
+    init(title: String, identifier: String, color: NSColor) {
+        super.init(frame: .zero)
+        self.identifier = NSUserInterfaceItemIdentifier(identifier)
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = 6
+        attributedTitle = NSAttributedString(
+            string: title, attributes: [.font: Theme.Font.ui(Theme.Metric.headerTitleSize, .medium), .foregroundColor: color])
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("DiscardButton is made in code")
+    }
+
+    func measuredWidth() -> CGFloat {
+        max(72, shellTextSize(title, font: Theme.Font.ui(Theme.Metric.headerTitleSize, .medium)).width + 28)
+    }
+
+    @objc private func fire() {
+        onClick?()
+    }
+}
