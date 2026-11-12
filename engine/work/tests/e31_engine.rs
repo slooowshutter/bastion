@@ -166,6 +166,19 @@ impl World {
         }
     }
 
+    /// Saves the settings of a project as they are: the owner approves its
+    /// setup command.
+    async fn approve(&self, project: &pb::Project) {
+        let update = Body::UpdateProject(pb::UpdateProject {
+            project_id: project.project_id.clone(),
+            name: project.name.clone(),
+            organization_id: project.organization_id.clone(),
+            settings: project.settings.clone(),
+            branch_prefix: project.branch_prefix.clone(),
+        });
+        assert!(self.run(update).await.is_ok());
+    }
+
     fn workspace(&self, id: &str) -> pb::Workspace {
         self.store
             .lock()
@@ -215,6 +228,11 @@ async fn e31_three_workspaces_at_the_same_time_each_get_everything() {
     let project = w.project("alpha", SETTINGS).await;
     assert_eq!(project.settings_source, pb::SettingsSource::File as i32);
     let main = w.top.join("home/Code/alpha");
+    // The owner saves the settings of the project on this host: that
+    // approves its setup command.
+    w.approve(&project).await;
+    git(&main, &["commit", "-q", "-am", "the saved settings"]);
+    git(&main, &["push", "-q", "origin", "main"]);
 
     let (a, b, c) = tokio::join!(
         w.create(&project.project_id),
@@ -813,6 +831,58 @@ esac"#;
         .expect("input");
     let said = wait_for_file(&w.folder(&workspace.workspace_id).join("who.out")).await;
     assert_eq!(said, format!("ana@work.example\n{}\n", folder.display()));
+    w.registry.shutdown().await;
+}
+
+/// Found by the checker of P2.0 and by the security review of this code: a
+/// `pitwall.json` that came with a clone could run a command on the host.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_setup_command_that_the_owner_did_not_approve_is_typed_and_not_run() {
+    let w = World::new().await;
+    let project = w.project("alpha", r#"{"setupCommand": "echo ran > setup.out"}"#).await;
+    let workspace = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    assert_eq!(workspace.state, WorkspaceState::Ready as i32, "{workspace:?}");
+    let folder = w.folder(&workspace.workspace_id);
+    let session = w
+        .registry
+        .session(&workspace.setup_terminal_id)
+        .expect("the Setup terminal is there");
+    // The command stands at the prompt, for the owner to read.
+    let deadline = std::time::Instant::now() + PATIENCE;
+    loop {
+        let snapshot = session.snapshot().await.expect("snapshot");
+        if String::from_utf8_lossy(&snapshot.bytes).contains("echo ran > setup.out") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command never showed in the Setup terminal"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!folder.join("setup.out").exists(), "a command that nobody approved ran");
+    // The owner presses Return: now it runs.
+    let epoch = session.status().borrow().epoch;
+    session.input(epoch, b"\n").await.expect("the Return of the owner");
+    assert_eq!(wait_for_file(&folder.join("setup.out")).await, "ran\n");
+
+    // After he saved the settings, the next workspace runs it by itself.
+    w.approve(&project).await;
+    let second = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    assert_eq!(wait_for_file(&w.folder(&second.workspace_id).join("setup.out")).await, "ran\n");
+    // A teammate changes the command in the file: it waits again.
+    write(
+        &w.top.join("home/Code/alpha/pitwall.json"),
+        r#"{"setupCommand": "echo changed > setup.out"}"#,
+    );
+    let third = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    assert_eq!(third.state, WorkspaceState::Ready as i32);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !w.folder(&third.workspace_id).join("setup.out").exists(),
+        "a changed command ran with no approval"
+    );
     w.registry.shutdown().await;
 }
 

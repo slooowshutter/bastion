@@ -682,6 +682,10 @@ impl Engine {
             // The file first: when it cannot be written (a broken file is
             // never written over), the store keeps the old values too.
             project_file::write(Path::new(&row.main_path), &settings)?;
+            // The owner saved this setup command on this host: it may run
+            // by itself from now on (section 6.1, step 7).
+            let command = settings.setup_command.trim().to_string();
+            self.store(|s| s.approve_setup(&row.project_id, &command))?;
             row.settings = settings;
         }
         self.store(|s| s.update_project(&row))?;

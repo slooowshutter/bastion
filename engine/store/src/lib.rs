@@ -163,6 +163,31 @@ impl Store {
         )?)
     }
 
+    /// The setup command of a project that the owner approved on this host
+    /// (CONTRACTS-2.md section 6.1, step 7). Empty: none.
+    pub fn approved_setup(&self, project_id: &str) -> Result<String> {
+        use rusqlite::OptionalExtension;
+        let approved: Option<String> = self
+            .conn
+            .query_row("SELECT setup_approved FROM project WHERE project_id = ?1", [project_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        approved.ok_or_else(|| StoreError::NotFound(format!("project {project_id}")))
+    }
+
+    /// Records that the owner approved this setup command.
+    pub fn approve_setup(&self, project_id: &str, command: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE project SET setup_approved = ?2 WHERE project_id = ?1",
+            rusqlite::params![project_id, command],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("project {project_id}")));
+        }
+        Ok(())
+    }
+
     /// For the table files of this crate.
     // Not used until the first table card is merged.
     #[allow(dead_code)]

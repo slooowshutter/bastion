@@ -315,13 +315,18 @@ impl Engine {
         workspace.setup_terminal_id = terminal.terminal_id.clone();
         self.store(|s| s.update_workspace(workspace))?;
         // Typed into the login shell, as the owner would: he sees it run.
+        // A command that the owner did not approve on this host (it came
+        // with a clone, or a teammate changed it in `pitwall.json`) is typed
+        // and NOT entered: the owner reads it in the Setup tab and presses
+        // Return himself. A repository must not run a command here unseen.
+        let command = project.settings.setup_command.trim();
+        let approved = self.store(|s| s.approved_setup(&project.project_id))? == command;
+        let typed = if approved { format!("{command}\n") } else { command.to_string() };
         let session = self
             .registry()
             .session(&terminal.terminal_id)
             .ok_or_else(|| EngineError::internal("the Setup terminal", "it is gone"))?;
-        session
-            .input(terminal.epoch, format!("{}\n", project.settings.setup_command.trim()).as_bytes())
-            .await
+        session.input(terminal.epoch, typed.as_bytes()).await
     }
 
     pub(crate) async fn discard_workspace(&self, workspace_id: &str) -> Result<(), EngineError> {

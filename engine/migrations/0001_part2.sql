@@ -44,6 +44,10 @@ CREATE TABLE project (
     copy_list       TEXT NOT NULL,
     shared_folders  TEXT NOT NULL,
     setup_command   TEXT NOT NULL DEFAULT '',
+    -- The setup command that the owner approved on this host. A setup
+    -- command with another text is typed into the Setup terminal and not
+    -- entered (CONTRACTS-2.md section 6.1, step 7).
+    setup_approved  TEXT NOT NULL DEFAULT '',
     rebuildable     TEXT NOT NULL,
     branch_prefix   TEXT NOT NULL DEFAULT '',
     created_ms      INTEGER NOT NULL
