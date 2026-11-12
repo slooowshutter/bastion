@@ -65,6 +65,8 @@ pub(crate) struct Inner {
     pub(crate) git: crate::git_stream::GitWatch,
     /// Part 3: the chats and their agent processes.
     pub(crate) chats: crate::chats::Chats,
+    /// Part 6: the scans of the ports that listen.
+    pub(crate) ports: crate::ports::Scans,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -252,6 +254,7 @@ impl Engine {
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
                 chats: Default::default(),
+                ports: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -286,6 +289,8 @@ impl Engine {
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
+        // Part 6: the ports of the workspaces, while a client watches.
+        tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
         // The terminal of a login that lived through the restart, or got a
         // new shell: its end is still the sign to ask `gh` again.
         for row in engine.store(|s| s.terminals())? {
@@ -1239,7 +1244,21 @@ impl Upper for Engine {
             if let Err(error) = engine.refresh_projects().await {
                 tracing::warn!(%error, "the projects could not be read again for a new subscriber");
             }
+            // The ports too: a new subscriber does not wait for the next
+            // look of `PORT_SCAN_INTERVAL` to see them.
+            if let Err(error) = engine.publish_ports().await {
+                tracing::warn!(%error, "the ports could not be scanned for a new subscriber");
+            }
         })
+    }
+
+    fn forward_target(
+        &self,
+        workspace_id: String,
+        port: u16,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<std::net::SocketAddr>, EngineError>> + Send>> {
+        let engine = self.clone();
+        Box::pin(async move { engine.forward_target(&workspace_id, port).await })
     }
 
     fn watch_git(

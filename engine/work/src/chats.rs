@@ -51,6 +51,8 @@ use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::prompt_block::Block;
 use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow};
+use pitwall_term::procinfo;
+use pitwall_term::pty::ProcessIdentity;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, MutexGuard, broadcast, mpsc, watch};
 
@@ -77,6 +79,9 @@ pub(crate) struct Chats {
     /// The agent processes that run, by chat ID. `Some`: the process is
     /// ready and no turn runs, since that moment.
     slots: Mutex<HashMap<String, Option<Instant>>>,
+    /// Part 6: the process of each slot, with its workspace: the roots of
+    /// the process trees of CONTRACTS-6.md 11.1.
+    processes: Mutex<HashMap<String, (String, ProcessIdentity)>>,
     /// The planned stop began: no process starts any more.
     stopping: AtomicBool,
     /// The limit probes of each account (section 17).
@@ -681,9 +686,26 @@ impl Engine {
         }
     }
 
+    /// The agent processes that run, each with the ID of its workspace. One
+    /// that ended is left out, also when the system gave its ID to another
+    /// process since: the start time must still be the same.
+    pub(crate) fn agent_processes(&self) -> Vec<(String, u32)> {
+        let Ok(processes) = self.chats().processes.lock() else {
+            return Vec::new();
+        };
+        processes
+            .values()
+            .filter(|(_, agent)| agent.start_time != 0 && procinfo::start_time(agent.pid).is_ok_and(|now| now == agent.start_time))
+            .map(|(workspace_id, agent)| (workspace_id.clone(), agent.pid))
+            .collect()
+    }
+
     fn free_slot(&self, chat_id: &str) {
         if let Ok(mut slots) = self.chats().slots.lock() {
             slots.remove(chat_id);
+        }
+        if let Ok(mut processes) = self.chats().processes.lock() {
+            processes.remove(chat_id);
         }
     }
 
@@ -910,6 +932,9 @@ impl Engine {
             });
             let (id, mut process) = stopped.ok_or_else(full)?;
             slots.remove(&id);
+            if let Ok(mut processes) = self.chats().processes.lock() {
+                processes.remove(&id);
+            }
             // The reader task of that process writes its note `exit`.
             tokio::spawn(async move { process.stop().await });
         }
@@ -945,6 +970,14 @@ impl Engine {
                 return Err(EngineError::new(error.code, error.message.replace(&spec.program[0], AGENT)));
             }
         };
+        // A start time of 0: the process ended already, and is no root.
+        let identity = ProcessIdentity {
+            pid: process.pid(),
+            start_time: procinfo::start_time(process.pid()).unwrap_or(0),
+        };
+        if let Ok(mut processes) = self.chats().processes.lock() {
+            processes.insert(chat.chat_id.clone(), (chat.workspace_id.clone(), identity));
+        }
         st.started += 1;
         let generation = st.started;
         let init_id = new_id();
