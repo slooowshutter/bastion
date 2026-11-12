@@ -123,3 +123,15 @@ Outcome: the first message was meant for another conversation; nothing is built 
 (The planning session reads the first words as "I cannot continue testing the app".)
 
 Outcome: the lead deploys without waiting, and builds on: part 6 in full, then 5, 4, 8, 7 (the planning session's default order; the owner named none). No redesign of the screens that exist until one UX pass with the owner at the end; new screens have no dead end, every empty or blocked state says what to do with a button, and nothing must be set up before the first useful action. Test 13 runs again overnight, lighter, on the account with the most room, stopped at half of a 5-hour window.
+
+## Note 54: "go on" after a break in the connection (to lead 3, about 19:00)
+
+> go on sorry i had internet hiccup for a bit
+
+Outcome: the lead goes on with part 6 and the part 5 contract; nothing changes.
+
+## Note 59: "go on" (to lead 3, about 22:00)
+
+> go on
+
+Outcome: the lead goes on. Account b had just hit its weekly Fable limit (resets 15 Nov, 23:00), which stopped the two lead-card agents E46 and E48.

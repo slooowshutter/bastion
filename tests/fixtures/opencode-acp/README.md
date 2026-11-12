@@ -173,3 +173,13 @@ Every kind that is in the recordings, with its count over all scenarios and one 
 - session/update `tool_call` (3): `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_e2fa54212ffeHKDre7J8clh4UW","update":{"sessionUpdate":"tool_call","toolCallId":"call_5a31a2ed044848bc94c9f140","title":"bash","kind":"execute","status":"pending","locations":[{"path":"/private/tmp/pw-p5rec/acp-permission-allow"}],"rawInput":{"cwd":"/private/tm …`
 - session/update `usage_update` (8): `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_e2fa429efffefx52F0eA1DGqNb","update":{"sessionUpdate":"usage_update","used":0,"size":200000,"cost":{"amount":0,"currency":"USD"}}}}`
 - session/update `user_message_chunk` (1): `{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses_e2fa3af45ffeVnf6N7e4NZqpNM","update":{"sessionUpdate":"user_message_chunk","messageId":"msg_1d05c5238001gfT4t2Zu6k4fAm","content":{"type":"text","text":"Remember this word: marmalade. Reply with only: ok"}}}}`
+
+## Second set (12 Nov 2026, for the second version of CONTRACTS-5.md)
+
+One more scenario, two model turns, the same version and the same free model. The repository was under the home folder, outside `/tmp` and `$TMPDIR`, and is removed. It ran once and to its end.
+
+| Scenario | What the host did | What happened |
+|---|---|---|
+| `hub-resume` | `OPENCODE_CONFIG_CONTENT` with `permission` (`bash` and `edit` on `ask`), `instructions` (one file outside the workspace) and the owner's `gitnexus` off. `session/new` with `mcpServers: [{"name":"pitwall","command":"python3","args":[…],"env":[]}]` (the stand-in `tests/codex-stream/hub_stand_in.py`). Process 1: a prompt that calls `workspace_info` and says the code word of the instruction file. Process 2: `session/resume` with the same `mcpServers`, then a prompt | The tool call has the title `pitwall_workspace_info` and the kind `other`, `rawInput` `{}`, and its output in `content` and `rawOutput.output`. **No `session/request_permission` came: an MCP tool runs with no question.** The agent said the code word, so `instructions` of the variable reached it. Process 2 answered with both words of the first turn: a prompt after `session/resume` works, and the session kept its model |
+
+Usage of the two answers: `{"inputTokens":127,"outputTokens":17,"totalTokens":17168,"cachedReadTokens":17024}` (a turn with a tool call: again only its last request) and `{"inputTokens":14789,"outputTokens":10,"totalTokens":17231,"cachedReadTokens":2432}`. Cost 0. One more session is in the owner's OpenCode database.

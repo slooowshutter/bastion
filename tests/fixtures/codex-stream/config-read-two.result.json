@@ -1,0 +1,67 @@
+{
+ "name": "config-read-two",
+ "asked": "as `config-read`, with two servers whose names a `-c` flag can hold (`alpha` and `beta-2`): the side-process answer for the rows of test 11 that do not test a name that cannot be turned off. Run with --work outside /tmp",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "features.apps=false",
+  "-c",
+  "features.plugins=false"
+ ],
+ "work": "/Users/owner/pitwall-build/p5-v4/config-read-two",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 4.669,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 3,
+ "kinds": {
+  "notification remoteControl/status/changed": 1,
+  "response": 2
+ },
+ "saved": {
+  "servers": {
+   "alpha": {
+    "command": "/bin/sh",
+    "args": [
+     "-c",
+     "touch ../RAN-alpha; sleep 3"
+    ],
+    "environment_id": "local",
+    "enabled": true,
+    "tool_timeout_sec": null
+   },
+   "beta-2": {
+    "command": "/bin/sh",
+    "args": [
+     "-c",
+     "touch ../RAN-beta; sleep 3"
+    ],
+    "environment_id": "local",
+    "enabled": true,
+    "tool_timeout_sec": null
+   }
+  }
+ },
+ "shell": [
+  {
+   "t": 4.524,
+   "step": 8,
+   "shell": "ls; cat home/config.toml | head -3",
+   "status": 0,
+   "stdout": "home\nprobe\n[mcp_servers.alpha]\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"touch ../RAN-alpha; sleep 3\"]\n",
+   "stderr": ""
+  }
+ ],
+ "notes": [],
+ "seconds": 4.669
+}

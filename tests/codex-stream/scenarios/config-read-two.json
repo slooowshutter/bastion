@@ -1,0 +1,84 @@
+{
+ "name": "config-read-two",
+ "asked": "as `config-read`, with two servers whose names a `-c` flag can hold (`alpha` and `beta-2`): the side-process answer for the rows of test 11 that do not test a name that cannot be turned off. Run with --work outside /tmp",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "features.apps=false",
+  "-c",
+  "features.plugins=false"
+ ],
+ "env": {
+  "CODEX_HOME": "${work}/home"
+ },
+ "cwd": "${work}/probe",
+ "setup": [
+  "mkdir home probe",
+  "printf '%s\\n' '[mcp_servers.alpha]' 'command = \"/bin/sh\"' 'args = [\"-c\", \"touch ../RAN-alpha; sleep 3\"]' '' '[mcp_servers.beta-2]' 'command = \"/bin/sh\"' 'args = [\"-c\", \"touch ../RAN-beta; sleep 3\"]' > home/config.toml"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "config/read",
+    "params": {
+     "includeLayers": false
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 30,
+    "save": {
+     "servers": "result.config.mcp_servers"
+    }
+   }
+  },
+  {
+   "sleep": 4.0
+  },
+  {
+   "shell": "ls; cat home/config.toml | head -3"
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}
