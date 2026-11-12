@@ -115,3 +115,11 @@ Outcome: the lead went on: the Documents permission fault of the 14 (a clone tha
 > go on with what you were doing
 
 Outcome: the first message was meant for another conversation; nothing is built from it here. The lead went on.
+
+## Note 47: stop testing, build everything, then one UX pass (relayed by the planning session, about 16:00)
+
+> Yeah, tu peux nous   continue testing the app because it's a very much big pain to use. It's really awful to be honest. I'm really struggling. The UX is absolutely horrendous. But that's fine. I'm okay with it. I can still manage to navigate and see some panels and see that things work. I'm gonna do agent continue building including design and all that. And then I'll test it because I don't want to test something now and give all the feedback about the UI while it's still building and it hasn't finished building stuff. You know? So I'm going to keep building build, do everything and then we're going to come back to  attention some stuff. Because yeah, it's a pain creating new project here, creating organization, putting the project the GitHub inside the organization and everything. It's all a bit weird, too much too much to do for the user. It's a pain
+
+(The planning session reads the first words as "I cannot continue testing the app".)
+
+Outcome: the lead deploys without waiting, and builds on: part 6 in full, then 5, 4, 8, 7 (the planning session's default order; the owner named none). No redesign of the screens that exist until one UX pass with the owner at the end; new screens have no dead end, every empty or blocked state says what to do with a button, and nothing must be set up before the first useful action. Test 13 runs again overnight, lighter, on the account with the most room, stopped at half of a 5-hour window.
