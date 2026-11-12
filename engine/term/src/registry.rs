@@ -89,6 +89,22 @@ impl RegistryOptions {
     }
 }
 
+/// The engine above the registry: it runs the commands of part 2
+/// (CONTRACTS-2.md section 5). The crate `pitwall-work` has it. The registry
+/// only knows that it can be there.
+pub trait Upper: Send + Sync + 'static {
+    /// True when the upper engine runs this command, and not the registry.
+    /// `local` says that the command came on the local socket.
+    fn takes(&self, command: &pb::Command, local: bool) -> bool;
+    /// True for a command that may take long: it runs beside the later
+    /// commands of its connection.
+    fn beside(&self, command: &pb::Command) -> bool;
+    fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>>;
+    /// A client subscribes to the `host` stream: what the upper engine
+    /// reads from the disk (the project files) is read again first.
+    fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
+}
+
 /// What a new subscriber of the `host` stream gets, taken in one step, so
 /// that no event is lost or seen twice.
 pub struct HostSubscription {
@@ -140,6 +156,9 @@ struct State {
     host_terminals: Vec<pb::TerminalInfo>,
     host_tx: broadcast::Sender<(u64, pb::host_event::Event)>,
     shutting_down: bool,
+    /// What part 2 adds to the `host` snapshot: organizations, logins,
+    /// projects and workspaces. Its `terminals` stay empty.
+    extra: pb::HostSnapshot,
 }
 
 struct Inner {
@@ -154,6 +173,8 @@ struct Inner {
     write_lock: AsyncMutex<()>,
     /// The connection to the Keeper. `None`: no Keeper answers now.
     keeper: AsyncMutex<Option<Arc<KeeperClient>>>,
+    /// The engine above, when there is one.
+    upper: std::sync::OnceLock<Arc<dyn Upper>>,
 }
 
 /// The registry. Cheap to clone. All clones are the same registry.
@@ -222,6 +243,7 @@ impl Registry {
             host_terminals: Vec::new(),
             host_tx,
             shutting_down: false,
+            extra: pb::HostSnapshot::default(),
         };
         let registry = Registry {
             inner: Arc::new(Inner {
@@ -230,6 +252,7 @@ impl Registry {
                 gate: AsyncMutex::new(()),
                 write_lock: AsyncMutex::new(()),
                 keeper: AsyncMutex::new(None),
+                upper: std::sync::OnceLock::new(),
             }),
         };
         registry.connect_keeper().await;
@@ -354,11 +377,37 @@ impl Registry {
             seq: state.host_seq,
             snapshot: pb::HostSnapshot {
                 terminals: state.host_terminals.clone(),
-                ..Default::default()
+                ..state.extra.clone()
             },
             // Subscribed while the lock is held, so no event can pass unseen.
             events: state.host_tx.subscribe(),
         }
+    }
+
+    /// Sets the engine above the registry. Only the first call counts.
+    pub fn set_upper(&self, upper: Arc<dyn Upper>) {
+        let _ = self.inner.upper.set(upper);
+    }
+
+    pub fn upper(&self) -> Option<Arc<dyn Upper>> {
+        self.inner.upper.get().cloned()
+    }
+
+    /// One change of part 2 on the `host` stream. `change` gets the part of
+    /// the snapshot that part 2 owns, changes it, and returns the event of
+    /// that change, or `None` when nothing changed. Both happen in one step,
+    /// so a subscriber never sees an event that its snapshot already holds.
+    pub fn publish(&self, change: impl FnOnce(&mut pb::HostSnapshot) -> Option<Event>) {
+        let mut state = self.lock_state();
+        if let Some(event) = change(&mut state.extra) {
+            state.host_seq = state.host_seq.saturating_add(1);
+            let _ = state.host_tx.send((state.host_seq, event));
+        }
+    }
+
+    /// The paths of this engine.
+    pub fn paths(&self) -> &Paths {
+        &self.inner.options.paths
     }
 
     /// The planned stop: stops every terminal, writes the state file, and

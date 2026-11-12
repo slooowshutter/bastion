@@ -77,7 +77,7 @@ pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, v
     // Commands run one at a time, in the order of their arrival, in a task of
     // their own: a slow command holds up neither the pings nor the order.
     let (commands, waiting) = mpsc::channel::<pb::Command>(COMMAND_QUEUE);
-    tokio::spawn(command_loop(host.registry.clone(), waiting, outbox.clone()));
+    tokio::spawn(command_loop(host.registry.clone(), via == Via::Local, waiting, outbox.clone()));
 
     let end = run(&mut rx, &outbox, &commands, &peer, via, host, &mut subscriptions).await;
     for (_, subscription) in subscriptions.live.drain() {
@@ -125,9 +125,23 @@ async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
 }
 
 /// Runs the commands of one connection in the order of their arrival.
-async fn command_loop(registry: Registry, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
+async fn command_loop(registry: Registry, local: bool, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
     while let Some(command) = waiting.recv().await {
-        let result = registry.execute(command).await;
+        // The commands of part 2 belong to the engine above the registry
+        // (CONTRACTS-2.md section 5). One that may take long (a clone of
+        // half an hour) runs beside the later commands of this connection.
+        let result = match registry.upper().filter(|upper| upper.takes(&command, local)) {
+            Some(upper) if upper.beside(&command) => {
+                let outbox = outbox.clone();
+                tokio::spawn(async move {
+                    let result = upper.execute(command, local).await;
+                    let _ = send(&outbox, FromHost::CommandResult(result)).await;
+                });
+                continue;
+            }
+            Some(upper) => upper.execute(command, local).await,
+            None => registry.execute(command).await,
+        };
         let _ = send(&outbox, FromHost::CommandResult(result)).await;
     }
 }
@@ -349,6 +363,11 @@ async fn subscribe_to(
 /// The `host` stream of one subscriber: a full snapshot, then each event.
 async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
     let handle = u32::from(handle);
+    // Part 2: a project file that changed on disk counts from now on
+    // (CONTRACTS-2.md section 4).
+    if let Some(upper) = registry.upper() {
+        upper.refresh().await;
+    }
     loop {
         let mut subscription = registry.subscribe_host();
         let reset = pb::ResumeReset {

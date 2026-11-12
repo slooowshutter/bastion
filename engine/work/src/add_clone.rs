@@ -23,7 +23,7 @@ pub async fn list_repos(
     login_env: &crate::git::Env,
     cwd: &Path,
     owner: &str,
-    is_project: &dyn Fn(&str) -> bool,
+    is_project: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Vec<pb::Repo>, EngineError> {
     not_built("E27")
 }

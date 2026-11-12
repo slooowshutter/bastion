@@ -138,10 +138,31 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
         .unwrap_or(0);
     let store =
         pitwall_store::Store::open(&paths.store(), now_ms).map_err(|error| format!("the store {}: {error}", paths.store().display()))?;
+    let store = std::sync::Arc::new(Mutex::new(store));
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("the engine has no HOME")?;
     let mut options = RegistryOptions::new(paths.clone());
-    options.store = Some(std::sync::Arc::new(Mutex::new(store)));
+    options.store = Some(store.clone());
     options.keeper_socket = Some(paths.keeper_socket());
+    options.restart_place = Some(pitwall_work::engine::restart_place(store.clone(), paths.clone(), home.clone()));
     let registry = Registry::load(options).await.map_err(|e| e.message)?;
+    // The engine of part 2, above the registry: projects and workspaces
+    // (CONTRACTS-2.md section 5). `git` and `gh` come from the PATH of the
+    // engine. With one of them missing, the commands that need it say so.
+    let tools = pitwall_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default());
+    if let Err(error) = &tools {
+        tracing::warn!(%error, "projects need git and gh");
+    }
+    pitwall_work::engine::Engine::start(pitwall_work::engine::EngineOptions {
+        paths: paths.clone(),
+        store,
+        registry: registry.clone(),
+        tools,
+        documents_synced: finder_syncs("FXICloudDriveDocuments").await,
+        desktop_synced: finder_syncs("FXICloudDriveDesktop").await,
+        home,
+    })
+    .await
+    .map_err(|e| e.message)?;
 
     let (stopping, stopped) = watch::channel(false);
     let host = Host {
@@ -211,6 +232,21 @@ async fn parent_gone(with_parent: bool) {
     let mut buf = [0u8; 256];
     // What the parent writes means nothing. Only the end counts.
     while matches!(tokio::io::AsyncReadExt::read(&mut stdin, &mut buf).await, Ok(n) if n > 0) {}
+}
+
+/// True when the Finder setting says that iCloud syncs that folder
+/// (CONTRACTS-2.md section 5.4). On Linux, and when the setting cannot be
+/// read, the answer is false.
+async fn finder_syncs(key: &str) -> bool {
+    if !cfg!(target_os = "macos") {
+        return false;
+    }
+    let read = tokio::process::Command::new("/usr/bin/defaults")
+        .args(["read", "com.apple.finder", key])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .await;
+    matches!(read, Ok(output) if String::from_utf8_lossy(&output.stdout).trim() == "1")
 }
 
 /// The role `keeper` (CONTRACTS-2.md section 8.1): holds PTY masters for the

@@ -209,6 +209,73 @@ pub fn text_of(error: ClientError) -> String {
     }
 }
 
+// ------------------------------------------------------------------ part 2
+// Projects and workspaces from the command line (CONTRACTS-2.md section 5).
+// For tests with no app, and for the owner when the app is broken.
+
+/// Runs one command of part 2 and returns what the engine answered.
+pub async fn command(client: &mut Client, body: Body) -> Result<Outcome, String> {
+    run(client, body).await
+}
+
+/// The state of the `host` stream of this moment.
+pub async fn host_snapshot(client: &mut Client) -> Result<pb::HostSnapshot, String> {
+    client.subscribe(HANDLE, &StreamName::Host, None).await.map_err(text_of)?;
+    let snapshot = loop {
+        match client.next().await.map_err(text_of)?.ok_or("the engine closed the connection")? {
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::ResumeReset(reset)),
+            }) if reset.handle == u32::from(HANDLE) => match reset.state {
+                Some(pb::resume_reset::State::Host(host)) => break host.snapshot.unwrap_or_default(),
+                other => return Err(format!("the reset of the host stream holds {other:?}")),
+            },
+            Incoming::Message(pb::HostMessage {
+                body: Some(FromHost::StreamError(error)),
+            }) if error.handle == u32::from(HANDLE) => return Err(error.error.unwrap_or_default().message),
+            _ => {}
+        }
+    };
+    client.unsubscribe(HANDLE).await.map_err(text_of)?;
+    Ok(snapshot)
+}
+
+/// The folder token of a path of this host, found as the folder picker of
+/// the app finds it: up from the home folder to the top of the disk, then
+/// down by the names. A name that starts with a dot is not listed, so a
+/// path through one cannot be named this way.
+pub async fn folder_token(client: &mut Client, path: &std::path::Path) -> Result<String, String> {
+    let list = |token: String| Body::ListFolder(pb::ListFolder { folder_token: token });
+    let folder = |outcome: Outcome| match outcome {
+        Outcome::Folder(folder) => Ok(folder),
+        other => Err(format!("the engine answered {other:?}")),
+    };
+    let mut here = folder(run(client, list(String::new())).await?)?;
+    while !here.parent_token.is_empty() {
+        here = folder(run(client, list(here.parent_token.clone())).await?)?;
+    }
+    for part in path.components() {
+        let std::path::Component::Normal(name) = part else { continue };
+        let name = name.to_string_lossy();
+        let entry = here
+            .entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .ok_or(format!("no folder {name} on the way to {}", path.display()))?;
+        here = folder(run(client, list(entry.folder_token.clone())).await?)?;
+    }
+    Ok(here.folder_token)
+}
+
+/// The one item whose ID starts with `start`.
+pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what: &str) -> Result<&'a T, String> {
+    let mut fits = items.iter().filter(|item| id_of(item).starts_with(start));
+    match (fits.next(), fits.next()) {
+        (Some(one), None) if !start.is_empty() => Ok(one),
+        (None, _) => Err(format!("no {what} {start}")),
+        _ => Err(format!("more than one {what} starts with {start}")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -23,6 +23,7 @@ pitwall-net.workspace = true
 pitwall-protocol.workspace = true
 pitwall-store.workspace = true
 pitwall-term.workspace = true
+pitwall-work.workspace = true
 clap.workspace = true
 prost.workspace = true
 prost-reflect.workspace = true

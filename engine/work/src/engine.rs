@@ -1,0 +1,1035 @@
+//! Card E31 (lead). The engine above the registry: the commands of part 2
+//! (CONTRACTS-2.md section 5), their stored results, and the events of
+//! projects, workspaces, organizations and logins on the `host` stream.
+//! `create.rs` has the steps of `create_workspace`.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use pitwall_core::{EngineError, Paths, limits};
+use pitwall_protocol::ids::{is_valid_id, new_id};
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
+use pitwall_protocol::pb::command::Body;
+use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_protocol::pb::host_event::Event;
+use pitwall_store::{GitLoginRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
+use pitwall_term::registry::{OpenSpec, Registry, RestartPlace, Upper};
+use prost::Message;
+use tokio::sync::{Mutex as AsyncMutex, watch};
+
+use crate::add_open::AddContext;
+use crate::folders::FolderTokens;
+use crate::tools::Tools;
+use crate::{add_clone, add_create, add_open, copy, folders, git, logins, project_file};
+
+/// What an engine is made of.
+#[derive(Clone)]
+pub struct EngineOptions {
+    pub paths: Paths,
+    pub store: SharedStore,
+    pub registry: Registry,
+    /// `None` when `git` or `gh` is not installed: the commands that need
+    /// them then answer `NOT_FOUND` and say which.
+    pub tools: Result<Tools, EngineError>,
+    /// The home folder of the host user.
+    pub home: PathBuf,
+    /// The two Finder settings of CONTRACTS-2.md 5.4.
+    pub documents_synced: bool,
+    pub desktop_synced: bool,
+}
+
+/// What the engine knows about a login beside its row: `gh` says the rest.
+#[derive(Debug, Clone, Default)]
+struct LoginState {
+    state: i32,
+    account: String,
+    terminal_id: String,
+}
+
+pub(crate) struct Inner {
+    pub(crate) options: EngineOptions,
+    tokens: Mutex<FolderTokens>,
+    /// The commands that run now, by their ID: a second command with the
+    /// same ID waits for the result of the first.
+    running: Mutex<HashMap<String, watch::Receiver<Option<pb::CommandResult>>>>,
+    /// One line for each project: the steps NAME and WORKTREE of its
+    /// workspaces run one after the other, because git locks the repository.
+    pub(crate) lines: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    logins: Mutex<HashMap<String, LoginState>>,
+}
+
+/// The engine of part 2. Cheap to clone. All clones are the same engine.
+#[derive(Clone)]
+pub struct Engine {
+    pub(crate) inner: Arc<Inner>,
+}
+
+pub(crate) fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+pub(crate) fn failed(code: ErrorCode, message: impl Into<String>) -> EngineError {
+    EngineError::new(code, message)
+}
+
+/// The rule of a name of an organization, a login or a project (3.1).
+fn check_name(what: &str, name: &str) -> Result<String, EngineError> {
+    let name = name.trim();
+    let count = name.chars().count();
+    if count == 0 || count > 64 || name.contains('/') || name.chars().any(char::is_control) {
+        return Err(EngineError::invalid(format!(
+            "the name of {what} must have 1 to 64 characters, with no / and no control character"
+        )));
+    }
+    Ok(name.to_string())
+}
+
+/// The rule of a branch prefix (3.1).
+fn check_branch_prefix(prefix: &str) -> Result<(), EngineError> {
+    let fine = prefix.chars().count() <= 32
+        && prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '/' | '-'))
+        && !prefix.contains("..")
+        && !prefix.starts_with('-')
+        && !prefix.starts_with('/');
+    if fine {
+        Ok(())
+    } else {
+        Err(EngineError::invalid(
+            "the branch prefix has at most 32 characters of A-Z a-z 0-9 . _ / -, with no .., and it does not start with - or /",
+        ))
+    }
+}
+
+/// True for an origin that is a path of the host: it is never sent (3.2).
+fn is_host_path(origin: &str) -> bool {
+    if origin.is_empty() || origin.contains("://") {
+        return false;
+    }
+    // `git@github.com:a/b` has an `@` before its `:`.
+    !matches!((origin.find('@'), origin.find(':')), (Some(at), Some(colon)) if at < colon)
+}
+
+/// "owner/name" of an origin at github.com, in lower case (5.2).
+fn github_repo(origin: &str) -> Option<String> {
+    let rest = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"]
+        .iter()
+        .find_map(|head| origin.strip_prefix(head))?;
+    let rest = rest.strip_suffix(".git").unwrap_or(rest).trim_end_matches('/');
+    (rest.split('/').count() == 2).then(|| rest.to_lowercase())
+}
+
+/// The place and the variables of a terminal that starts again after an
+/// engine start: a terminal of a workspace in its folder with its
+/// environment, the terminal of a login with `GH_CONFIG_DIR`.
+pub fn restart_place(store: SharedStore, paths: Paths, home: PathBuf) -> RestartPlace {
+    Arc::new(move |row: &TerminalRow| {
+        if !row.git_login_id.is_empty() {
+            return Ok((home.clone(), logins::login_env(&paths.gh_login(&row.git_login_id))));
+        }
+        let store = store
+            .lock()
+            .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+        let workspace = store
+            .workspace(&row.workspace_id)?
+            .ok_or_else(|| EngineError::not_found("the workspace of the terminal is gone"))?;
+        let project = store
+            .project(&workspace.project_id)?
+            .ok_or_else(|| EngineError::not_found("the project of the terminal is gone"))?;
+        let organization = store.organization(&project.organization_id)?;
+        let login = organization.map(|o| o.git_login_id).unwrap_or_default();
+        Ok((
+            workspace_folder(&paths, &project, &workspace),
+            workspace_env(&paths, &project, &workspace, &login),
+        ))
+    })
+}
+
+/// The folder of a workspace: its worktree, or the main folder for the one
+/// workspace of a plain folder.
+pub(crate) fn workspace_folder(paths: &Paths, project: &ProjectRow, workspace: &pb::Workspace) -> PathBuf {
+    match project.kind {
+        pb::ProjectKind::Folder => PathBuf::from(&project.main_path),
+        _ => paths.workspace(&workspace.workspace_id),
+    }
+}
+
+/// The variables of every process of a workspace (CONTRACTS-2.md 3.4).
+pub(crate) fn workspace_env(paths: &Paths, project: &ProjectRow, workspace: &pb::Workspace, git_login_id: &str) -> Vec<(String, String)> {
+    let mut env = vec![
+        ("PITWALL_WORKSPACE".to_string(), workspace.name.clone()),
+        ("PITWALL_PROJECT_ROOT".to_string(), project.main_path.clone()),
+    ];
+    if project.kind == pb::ProjectKind::Git {
+        env.push(("PITWALL_PORT".to_string(), workspace.port_base.to_string()));
+        env.push(("PITWALL_BASE_BRANCH".to_string(), project.settings.base_branch.clone()));
+    }
+    env.extend(organization_env(paths, &project.organization_id, git_login_id));
+    env
+}
+
+/// `GIT_CONFIG_GLOBAL` of an organization, and `GH_CONFIG_DIR` of its login.
+pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_id: &str) -> Vec<(String, String)> {
+    let mut env = vec![(
+        "GIT_CONFIG_GLOBAL".to_string(),
+        paths.gitconfig(organization_id).to_string_lossy().into_owned(),
+    )];
+    if !git_login_id.is_empty() {
+        env.extend(logins::login_env(&paths.gh_login(git_login_id)));
+    }
+    env
+}
+
+fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
+    match list.iter_mut().find(|old| same(old)) {
+        Some(old) => *old = item.clone(),
+        None => list.push(item.clone()),
+    }
+}
+
+impl Engine {
+    /// Makes the engine, does the work of a start (CONTRACTS-2.md 6.6 and
+    /// 7), and sets itself above the registry.
+    pub async fn start(options: EngineOptions) -> Result<Engine, EngineError> {
+        let engine = Engine {
+            inner: Arc::new(Inner {
+                options,
+                tokens: Mutex::new(FolderTokens::new()),
+                running: Mutex::new(HashMap::new()),
+                lines: Mutex::new(HashMap::new()),
+                logins: Mutex::new(HashMap::new()),
+            }),
+        };
+        // 1. A workspace that was being made when the engine stopped.
+        let creating: Vec<pb::Workspace> = engine
+            .store(|s| s.workspaces())?
+            .into_iter()
+            .filter(|w| w.state == pb::WorkspaceState::Creating as i32)
+            .collect();
+        for mut workspace in creating {
+            workspace.state = pb::WorkspaceState::Failed as i32;
+            workspace.error = Some(pb::Error {
+                code: ErrorCode::Internal as i32,
+                message: "the engine stopped during this step".to_string(),
+            });
+            engine.store(|s| s.update_workspace(&workspace))?;
+        }
+        for intent in engine.store(|s| s.open_intents())? {
+            engine.store(|s| s.close_intent(&intent.intent_id, now_ms()))?;
+        }
+        // 2. Orphans are named, never removed.
+        for orphan in engine.orphans()? {
+            tracing::warn!(%orphan, "an orphan of a workspace. Nothing is deleted");
+        }
+        // 3. The git config of every organization.
+        for organization in engine.store(|s| s.organizations())? {
+            if let Err(error) = engine.write_gitconfig(&organization) {
+                tracing::warn!(%error, organization = %organization.name, "the git config of an organization could not be written");
+            }
+        }
+        // 4. The part of the `host` snapshot that part 2 owns.
+        engine.publish_everything().await?;
+        engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
+        // 5. Every login is asked if it works, beside the start.
+        for login in engine.store(|s| s.git_logins())? {
+            let engine = engine.clone();
+            tokio::spawn(async move {
+                if let Err(error) = engine.check_login(&login.git_login_id).await {
+                    tracing::warn!(%error, login = %login.name, "a GitHub login could not be checked");
+                }
+            });
+        }
+        Ok(engine)
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    pub(crate) fn paths(&self) -> &Paths {
+        &self.inner.options.paths
+    }
+
+    pub(crate) fn registry(&self) -> &Registry {
+        &self.inner.options.registry
+    }
+
+    pub(crate) fn tools(&self) -> Result<&Tools, EngineError> {
+        self.inner.options.tools.as_ref().map_err(Clone::clone)
+    }
+
+    /// One short call of the store, with the lock held for it only.
+    pub(crate) fn store<T>(&self, call: impl FnOnce(&Store) -> Result<T, StoreError>) -> Result<T, EngineError> {
+        let store = self
+            .inner
+            .options
+            .store
+            .lock()
+            .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+        Ok(call(&store)?)
+    }
+
+    pub(crate) fn project(&self, project_id: &str) -> Result<ProjectRow, EngineError> {
+        self.store(|s| s.project(project_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no project {project_id}")))
+    }
+
+    pub(crate) fn workspace(&self, workspace_id: &str) -> Result<pb::Workspace, EngineError> {
+        self.store(|s| s.workspace(workspace_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no workspace {workspace_id}")))
+    }
+
+    /// The login of the organization of a project. Empty: none.
+    pub(crate) fn login_of(&self, organization_id: &str) -> Result<String, EngineError> {
+        Ok(self
+            .store(|s| s.organization(organization_id))?
+            .map(|o| o.git_login_id)
+            .unwrap_or_default())
+    }
+
+    /// The environment of a tool that the engine runs for a project (section 7).
+    pub(crate) fn project_env(&self, project: &ProjectRow) -> Result<Vec<(String, String)>, EngineError> {
+        let login = self.login_of(&project.organization_id)?;
+        Ok(organization_env(self.paths(), &project.organization_id, &login))
+    }
+
+    fn add_context(&self) -> Result<AddContext, EngineError> {
+        Ok(AddContext {
+            store: self.inner.options.store.clone(),
+            tools: self.tools()?.clone(),
+            root: self.paths().root().to_path_buf(),
+            home: self.inner.options.home.clone(),
+            documents_synced: self.inner.options.documents_synced,
+            desktop_synced: self.inner.options.desktop_synced,
+            now_ms: now_ms(),
+        })
+    }
+
+    /// The projects folder of this host (CONTRACTS-2.md 5.1).
+    fn projects_folder(&self) -> PathBuf {
+        let named = std::fs::read(self.paths().settings_file())
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
+            .and_then(|settings| settings["projects_folder"].as_str().map(PathBuf::from));
+        if let Some(named) = named {
+            return named;
+        }
+        let documents = self.inner.options.home.join("Documents/Code");
+        if documents.is_dir() {
+            documents
+        } else {
+            self.inner.options.home.join("Code")
+        }
+    }
+
+    fn orphans(&self) -> Result<Vec<String>, EngineError> {
+        let workspaces = self.store(|s| s.workspaces())?;
+        let mut found = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.paths().workspaces()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !workspaces.iter().any(|w| w.workspace_id == name) {
+                    found.push(format!("the folder w/{name} has no workspace"));
+                }
+            }
+        }
+        for workspace in &workspaces {
+            let is_git = self
+                .store(|s| s.project(&workspace.project_id))?
+                .is_some_and(|p| p.kind == pb::ProjectKind::Git);
+            if is_git && workspace.state == pb::WorkspaceState::Ready as i32 && !self.paths().workspace(&workspace.workspace_id).is_dir() {
+                found.push(format!("the workspace {} has no folder", workspace.name));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The orphans of CONTRACTS-2.md 6.6, for `pitwall doctor`.
+    pub fn orphans_of(store: &Store, paths: &Paths) -> Vec<String> {
+        let workspaces = store.workspaces().unwrap_or_default();
+        let mut found = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(paths.workspaces()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if !workspaces.iter().any(|w| w.workspace_id == name) {
+                    found.push(format!("the folder w/{name} has no workspace"));
+                }
+            }
+        }
+        found
+    }
+
+    // ------------------------------------------------- the `host` stream
+
+    /// A project as a client sees it, with the state of its project file.
+    pub(crate) async fn pb_project(&self, row: &ProjectRow) -> pb::Project {
+        let main = Path::new(&row.main_path);
+        let (source, error) = match project_file::read(main) {
+            project_file::FileState::Missing => (pb::SettingsSource::Engine, String::new()),
+            project_file::FileState::Broken(reason) => (pb::SettingsSource::FileBroken, reason),
+            project_file::FileState::Good(_) => {
+                let changed = match (row.kind, self.tools(), self.project_env(row)) {
+                    (pb::ProjectKind::Git, Ok(tools), Ok(env)) => git::is_changed(tools, main, project_file::PROJECT_FILE, &env)
+                        .await
+                        .unwrap_or(false),
+                    _ => false,
+                };
+                (
+                    if changed {
+                        pb::SettingsSource::FileChanged
+                    } else {
+                        pb::SettingsSource::File
+                    },
+                    String::new(),
+                )
+            }
+        };
+        pb::Project {
+            project_id: row.project_id.clone(),
+            name: row.name.clone(),
+            organization_id: row.organization_id.clone(),
+            kind: row.kind as i32,
+            origin_url: if is_host_path(&row.origin_url) {
+                String::new()
+            } else {
+                row.origin_url.clone()
+            },
+            settings: Some(row.settings.clone()),
+            settings_source: source as i32,
+            settings_error: error,
+            branch_prefix: row.branch_prefix.clone(),
+            created_ms: row.created_ms,
+            folder_name: main.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        }
+    }
+
+    /// Reads the project file again and takes its values into the store
+    /// (section 4, "When it is read"). Returns the row of now.
+    pub(crate) async fn refresh_project(&self, mut row: ProjectRow) -> Result<ProjectRow, EngineError> {
+        let main = Path::new(&row.main_path);
+        if let project_file::FileState::Good(mut settings) = project_file::read(main) {
+            if settings.base_branch.is_empty() {
+                // The file names none: the branch that HEAD names now.
+                settings.base_branch = match (row.kind, self.tools()) {
+                    (pb::ProjectKind::Git, Ok(tools)) => git::head_branch(tools, main, &self.project_env(&row)?)
+                        .await
+                        .unwrap_or_else(|_| "main".to_string()),
+                    _ => "main".to_string(),
+                };
+            }
+            if settings != row.settings {
+                row.settings = settings;
+                self.store(|s| s.update_project(&row))?;
+            }
+        }
+        Ok(row)
+    }
+
+    fn pb_login(&self, row: &GitLoginRow) -> pb::GitLogin {
+        let state = self
+            .inner
+            .logins
+            .lock()
+            .map(|logins| logins.get(&row.git_login_id).cloned().unwrap_or_default())
+            .unwrap_or_default();
+        pb::GitLogin {
+            git_login_id: row.git_login_id.clone(),
+            name: row.name.clone(),
+            state: if state.state == 0 {
+                pb::GitLoginState::LoggedOut as i32
+            } else {
+                state.state
+            },
+            account: state.account,
+            terminal_id: state.terminal_id,
+        }
+    }
+
+    /// Fills the part 2 half of the snapshot from the store. Each project
+    /// file is read again. Called at a start and when a client subscribes.
+    pub async fn publish_everything(&self) -> Result<(), EngineError> {
+        let organizations = self.store(|s| s.organizations())?;
+        let logins: Vec<pb::GitLogin> = self.store(|s| s.git_logins())?.iter().map(|row| self.pb_login(row)).collect();
+        let mut projects = Vec::new();
+        for row in self.store(|s| s.projects())? {
+            let row = self.refresh_project(row).await?;
+            projects.push(self.pb_project(&row).await);
+        }
+        let workspaces = self.store(|s| s.workspaces())?;
+        self.registry().publish(|snapshot| {
+            snapshot.organizations = organizations;
+            snapshot.git_logins = logins;
+            // A project whose settings changed on disk gets its event.
+            let changed: Vec<pb::Project> = projects
+                .iter()
+                .filter(|new| snapshot.projects.iter().any(|old| old.project_id == new.project_id && old != *new))
+                .cloned()
+                .collect();
+            snapshot.projects = projects;
+            snapshot.workspaces = workspaces;
+            changed.into_iter().next().map(Event::ProjectUpserted)
+        });
+        Ok(())
+    }
+
+    pub(crate) async fn publish_project(&self, row: &ProjectRow) -> pb::Project {
+        let project = self.pb_project(row).await;
+        self.registry().publish(|snapshot| {
+            upsert(&mut snapshot.projects, &project, |old| old.project_id == project.project_id);
+            Some(Event::ProjectUpserted(project.clone()))
+        });
+        project
+    }
+
+    pub(crate) fn publish_workspace(&self, workspace: &pb::Workspace) {
+        self.registry().publish(|snapshot| {
+            upsert(&mut snapshot.workspaces, workspace, |old| {
+                old.workspace_id == workspace.workspace_id
+            });
+            Some(Event::WorkspaceUpserted(workspace.clone()))
+        });
+    }
+
+    fn publish_organization(&self, organization: &pb::Organization) {
+        self.registry().publish(|snapshot| {
+            upsert(&mut snapshot.organizations, organization, |old| {
+                old.organization_id == organization.organization_id
+            });
+            Some(Event::OrganizationUpserted(organization.clone()))
+        });
+    }
+
+    fn publish_login(&self, login: &pb::GitLogin) {
+        self.registry().publish(|snapshot| {
+            upsert(&mut snapshot.git_logins, login, |old| old.git_login_id == login.git_login_id);
+            Some(Event::GitLoginUpserted(login.clone()))
+        });
+    }
+
+    // ---------------------------------------------------------- commands
+
+    async fn run(&self, body: Body, local: bool) -> Result<Outcome, EngineError> {
+        match body {
+            Body::ListFolder(list) => self.list_folder(&list.folder_token).map(Outcome::Folder),
+            Body::OpenProject(open) => {
+                let folder = self.folder_of(&open.folder_token)?;
+                let context = self.add_context()?;
+                let env = organization_env(self.paths(), &self.organization_or_first(&open.organization_id)?, "");
+                let row = add_open::open_project(&context, &folder, &open.organization_id, &env).await?;
+                self.added(&row).await
+            }
+            Body::ListRepos(list) => {
+                let env = self.logged_in_env(&list.git_login_id).await?;
+                let origins: Vec<String> = self
+                    .store(|s| s.projects())?
+                    .iter()
+                    .filter_map(|p| github_repo(&p.origin_url))
+                    .collect();
+                let repos = add_clone::list_repos(self.tools()?, &env, &self.inner.options.home, &list.owner, &|name| {
+                    origins.contains(&name.to_lowercase())
+                })
+                .await?;
+                Ok(Outcome::Repos(pb::RepoList { repos }))
+            }
+            Body::CloneProject(clone) => {
+                let mut env = self.logged_in_env(&clone.git_login_id).await?;
+                env.extend(organization_env(
+                    self.paths(),
+                    &self.organization_or_first(&clone.organization_id)?,
+                    "",
+                ));
+                let row = add_clone::clone_project(
+                    &self.add_context()?,
+                    &env,
+                    &clone.repo,
+                    &self.projects_folder(),
+                    &clone.organization_id,
+                )
+                .await?;
+                self.added(&row).await
+            }
+            Body::CreateProject(create) => {
+                let login_env = if create.git_login_id.is_empty() {
+                    None
+                } else {
+                    Some(self.logged_in_env(&create.git_login_id).await?)
+                };
+                let env = organization_env(
+                    self.paths(),
+                    &self.organization_or_first(&create.organization_id)?,
+                    &create.git_login_id,
+                );
+                let created = add_create::create_project(
+                    &self.add_context()?,
+                    &create.name,
+                    login_env.as_deref(),
+                    create.private,
+                    &self.projects_folder(),
+                    &create.organization_id,
+                    &env,
+                )
+                .await?;
+                let outcome = self.added(&created.project).await?;
+                match created.github_error {
+                    // The local project is there and registered. The owner must know that GitHub has none.
+                    Some(reason) => Err(failed(
+                        ErrorCode::ToolFailed,
+                        format!("the project was made on this host, and GitHub did not take it: {reason}"),
+                    )),
+                    None => Ok(outcome),
+                }
+            }
+            Body::UpdateProject(update) => self.update_project(update).await.map(Outcome::Project),
+            Body::RemoveProject(remove) => self.remove_project(&remove.project_id).await.map(|()| Outcome::Done(pb::Done {})),
+            Body::CreateWorkspace(create) => self.create_workspace(create).await.map(Outcome::Workspace),
+            Body::RetryWorkspace(retry) => self.retry_workspace(&retry.workspace_id).await.map(Outcome::Workspace),
+            Body::DiscardWorkspace(discard) => self
+                .discard_workspace(&discard.workspace_id)
+                .await
+                .map(|()| Outcome::Done(pb::Done {})),
+            Body::CopyAgain(copy) => self.copy_again(&copy.workspace_id).await.map(Outcome::Workspace),
+            Body::CreateOrganization(create) => self.create_organization(create).map(Outcome::Organization),
+            Body::UpdateOrganization(update) => self
+                .update_organization(update.organization.unwrap_or_default())
+                .map(Outcome::Organization),
+            Body::CreateGitLogin(create) => self.create_git_login(&create.name).await.map(Outcome::GitLogin),
+            Body::CheckGitLogin(check) => self.check_login(&check.git_login_id).await.map(Outcome::GitLogin),
+            Body::OpenTerminal(open) => self.open_terminal(open, local).await.map(Outcome::Terminal),
+            other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
+        }
+    }
+
+    fn folder_of(&self, token: &str) -> Result<PathBuf, EngineError> {
+        if token.is_empty() {
+            return Ok(self.inner.options.home.clone());
+        }
+        let tokens = self
+            .inner
+            .tokens
+            .lock()
+            .map_err(|_| EngineError::internal("the folder tokens", "their lock is poisoned"))?;
+        tokens
+            .folder_of(token)
+            .ok_or_else(|| EngineError::not_found("this folder token is not known to this engine. List the folder again"))
+    }
+
+    fn list_folder(&self, token: &str) -> Result<pb::FolderList, EngineError> {
+        let folder = self.folder_of(token)?;
+        let mains: Vec<PathBuf> = self
+            .store(|s| s.projects())?
+            .into_iter()
+            .map(|p| PathBuf::from(p.main_path))
+            .collect();
+        let mut tokens = self
+            .inner
+            .tokens
+            .lock()
+            .map_err(|_| EngineError::internal("the folder tokens", "their lock is poisoned"))?;
+        folders::list_folder(&mut tokens, &folder, &|entry| {
+            std::fs::canonicalize(entry).is_ok_and(|resolved| mains.contains(&resolved))
+        })
+    }
+
+    fn organization_or_first(&self, organization_id: &str) -> Result<String, EngineError> {
+        if organization_id.is_empty() {
+            self.store(|s| s.first_organization_id())
+        } else {
+            Ok(organization_id.to_string())
+        }
+    }
+
+    /// The environment of a login that works: `GH_CONFIG_DIR`. `NOT_FOUND`
+    /// for no such login, `FAILED_PRECONDITION` when it is logged out.
+    async fn logged_in_env(&self, git_login_id: &str) -> Result<Vec<(String, String)>, EngineError> {
+        self.store(|s| s.git_login(git_login_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no GitHub login {git_login_id}")))?;
+        let folder = self.paths().gh_login(git_login_id);
+        let (state, _) = logins::check(self.tools()?, &folder).await?;
+        if state != pb::GitLoginState::LoggedIn {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "this GitHub login is logged out. Log in first, in its terminal",
+            ));
+        }
+        Ok(logins::login_env(&folder))
+    }
+
+    /// After a project was added: its event, and the workspace of a plain folder.
+    async fn added(&self, row: &ProjectRow) -> Result<Outcome, EngineError> {
+        let project = self.publish_project(row).await;
+        for workspace in self.store(|s| s.workspaces_of(&row.project_id))? {
+            self.publish_workspace(&workspace);
+        }
+        Ok(Outcome::Project(project))
+    }
+
+    async fn update_project(&self, update: pb::UpdateProject) -> Result<pb::Project, EngineError> {
+        let mut row = self.project(&update.project_id)?;
+        row.name = check_name("a project", &update.name)?;
+        check_branch_prefix(&update.branch_prefix)?;
+        row.branch_prefix = update.branch_prefix;
+        row.organization_id = self.organization_or_first(&update.organization_id)?;
+        if self.store(|s| s.organization(&row.organization_id))?.is_none() {
+            return Err(EngineError::not_found(format!("no organization {}", row.organization_id)));
+        }
+        if let Some(settings) = update.settings {
+            project_file::check_settings(&settings)?;
+            project_file::check_branch_name(&settings.base_branch)?;
+            // The file first: when it cannot be written (a broken file is
+            // never written over), the store keeps the old values too.
+            project_file::write(Path::new(&row.main_path), &settings)?;
+            row.settings = settings;
+        }
+        self.store(|s| s.update_project(&row))?;
+        Ok(self.publish_project(&row).await)
+    }
+
+    async fn remove_project(&self, project_id: &str) -> Result<(), EngineError> {
+        let row = self.project(project_id)?;
+        let workspaces = self.store(|s| s.workspaces_of(project_id))?;
+        if row.kind == pb::ProjectKind::Git && !workspaces.is_empty() {
+            return Err(failed(ErrorCode::FailedPrecondition, "this project still has workspaces"));
+        }
+        // The one workspace of a plain folder goes with it. No file is touched.
+        for workspace in workspaces {
+            for terminal in self.registry().terminals_of(&workspace.workspace_id) {
+                self.registry().close(&terminal).await;
+            }
+            self.store(|s| s.remove_workspace(&workspace.workspace_id))?;
+            self.registry().publish(|snapshot| {
+                snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
+                Some(Event::WorkspaceRemoved(pb::Removed {
+                    id: workspace.workspace_id.clone(),
+                }))
+            });
+        }
+        self.store(|s| s.remove_project(project_id))?;
+        self.registry().publish(|snapshot| {
+            snapshot.projects.retain(|old| old.project_id != project_id);
+            Some(Event::ProjectRemoved(pb::Removed {
+                id: project_id.to_string(),
+            }))
+        });
+        Ok(())
+    }
+
+    // ---------------------------------------- organizations and logins
+
+    fn write_gitconfig(&self, organization: &pb::Organization) -> Result<(), EngineError> {
+        let gh = if organization.git_login_id.is_empty() {
+            None
+        } else {
+            self.tools().ok().map(|tools| tools.gh.clone())
+        };
+        let text = logins::gitconfig_text(
+            &self.inner.options.home,
+            &organization.git_name,
+            &organization.git_email,
+            gh.as_deref(),
+        )?;
+        logins::write_gitconfig(&self.paths().gitconfig(&organization.organization_id), &text)
+    }
+
+    fn create_organization(&self, create: pb::CreateOrganization) -> Result<pb::Organization, EngineError> {
+        if !is_valid_id(&create.organization_id) {
+            return Err(EngineError::invalid("the ID of an organization is a UUID of version 4"));
+        }
+        let organization = pb::Organization {
+            organization_id: create.organization_id,
+            name: check_name("an organization", &create.name)?,
+            created_ms: now_ms(),
+            ..Default::default()
+        };
+        self.store(|s| s.insert_organization(&organization))?;
+        self.write_gitconfig(&organization)?;
+        self.publish_organization(&organization);
+        Ok(organization)
+    }
+
+    fn update_organization(&self, mut organization: pb::Organization) -> Result<pb::Organization, EngineError> {
+        organization.name = check_name("an organization", &organization.name)?;
+        for account in &organization.accounts {
+            check_name("an account", &account.name)?;
+            if !is_valid_id(&account.account_id) || !["claude", "codex", "acp"].contains(&account.agent.as_str()) {
+                return Err(EngineError::invalid(
+                    "an account has a UUID as its ID, and its agent is claude, codex or acp",
+                ));
+            }
+        }
+        // The text of the git config says if the identity is fine, before anything is stored.
+        logins::gitconfig_text(&self.inner.options.home, &organization.git_name, &organization.git_email, None)?;
+        self.store(|s| s.update_organization(&organization))?;
+        let organization = self
+            .store(|s| s.organization(&organization.organization_id))?
+            .ok_or_else(|| EngineError::not_found("the organization is gone"))?;
+        self.write_gitconfig(&organization)?;
+        self.publish_organization(&organization);
+        Ok(organization)
+    }
+
+    async fn create_git_login(&self, name: &str) -> Result<pb::GitLogin, EngineError> {
+        let row = GitLoginRow {
+            git_login_id: new_id(),
+            name: check_name("a GitHub login", name)?,
+            created_ms: now_ms(),
+        };
+        self.store(|s| s.insert_git_login(&row))?;
+        let folder = self.paths().gh_login(&row.git_login_id);
+        logins::make_login_folder(&folder)?;
+        // The owner types `gh auth login` in this terminal. It is the flow
+        // of the vendor: the engine reads no token and writes none.
+        let terminal = self
+            .registry()
+            .open(OpenSpec {
+                cwd: self.inner.options.home.clone(),
+                env: logins::login_env(&folder),
+                name: "GitHub login".to_string(),
+                folder_private: true,
+                git_login_id: row.git_login_id.clone(),
+                ..OpenSpec::default()
+            })
+            .await?;
+        if let Ok(mut logins) = self.inner.logins.lock() {
+            logins.insert(
+                row.git_login_id.clone(),
+                LoginState {
+                    state: pb::GitLoginState::LoggedOut as i32,
+                    account: String::new(),
+                    terminal_id: terminal.terminal_id,
+                },
+            );
+        }
+        let login = self.pb_login(&row);
+        self.publish_login(&login);
+        Ok(login)
+    }
+
+    pub(crate) async fn check_login(&self, git_login_id: &str) -> Result<pb::GitLogin, EngineError> {
+        let row = self
+            .store(|s| s.git_login(git_login_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no GitHub login {git_login_id}")))?;
+        let (state, account) = logins::check(self.tools()?, &self.paths().gh_login(git_login_id)).await?;
+        if let Ok(mut logins) = self.inner.logins.lock() {
+            let entry = logins.entry(git_login_id.to_string()).or_default();
+            entry.state = state as i32;
+            entry.account = account;
+        }
+        let login = self.pb_login(&row);
+        self.publish_login(&login);
+        Ok(login)
+    }
+
+    // ------------------------------------------------------- terminals
+
+    async fn open_terminal(&self, open: pb::OpenTerminal, local: bool) -> Result<pb::TerminalInfo, EngineError> {
+        let named = [
+            !open.folder.is_empty(),
+            !open.workspace_id.is_empty(),
+            !open.folder_token.is_empty(),
+        ]
+        .iter()
+        .filter(|set| **set)
+        .count();
+        if named > 1 {
+            return Err(EngineError::invalid("at most one of folder, workspace_id and folder_token"));
+        }
+        if !open.workspace_id.is_empty() {
+            let workspace = self.workspace(&open.workspace_id)?;
+            let project = self.project(&workspace.project_id)?;
+            let has_folder = project.kind == pb::ProjectKind::Folder
+                || workspace.state == pb::WorkspaceState::Ready as i32
+                || (workspace.step > pb::WorkspaceStep::Worktree as i32 && self.paths().workspace(&workspace.workspace_id).is_dir());
+            if !has_folder {
+                return Err(failed(ErrorCode::FailedPrecondition, "this workspace has no folder yet"));
+            }
+            let login = self.login_of(&project.organization_id)?;
+            return self
+                .registry()
+                .open(OpenSpec {
+                    cwd: workspace_folder(self.paths(), &project, &workspace),
+                    env: workspace_env(self.paths(), &project, &workspace, &login),
+                    cols: open.cols,
+                    rows: open.rows,
+                    workspace_id: workspace.workspace_id,
+                    ..OpenSpec::default()
+                })
+                .await;
+        }
+        if !open.folder_token.is_empty() {
+            return self
+                .registry()
+                .open(OpenSpec {
+                    cwd: self.folder_of(&open.folder_token)?,
+                    cols: open.cols,
+                    rows: open.rows,
+                    folder_private: true,
+                    ..OpenSpec::default()
+                })
+                .await;
+        }
+        // A typed path: only the tool on the local socket may send one.
+        if !local && !open.folder.is_empty() {
+            return Err(EngineError::invalid(
+                "a client on the network names a folder by its token, not by its path",
+            ));
+        }
+        let result = self
+            .registry()
+            .execute(pb::Command {
+                command_id: new_id(),
+                body: Some(Body::OpenTerminal(open)),
+            })
+            .await;
+        match result.result {
+            Some(Outcome::Terminal(info)) => Ok(info),
+            Some(Outcome::Error(error)) => Err(EngineError::new(
+                ErrorCode::try_from(error.code).unwrap_or(ErrorCode::Internal),
+                error.message,
+            )),
+            other => Err(EngineError::internal("open_terminal", format!("the registry answered {other:?}"))),
+        }
+    }
+
+    /// The commands whose result is stored for 7 days (section 5).
+    fn is_stored(body: &Body) -> bool {
+        matches!(
+            body,
+            Body::OpenProject(_)
+                | Body::CloneProject(_)
+                | Body::CreateProject(_)
+                | Body::RemoveProject(_)
+                | Body::CreateWorkspace(_)
+                | Body::RetryWorkspace(_)
+                | Body::DiscardWorkspace(_)
+                | Body::CopyAgain(_)
+                | Body::CreateOrganization(_)
+                | Body::CreateGitLogin(_)
+                | Body::OpenTerminal(_)
+        )
+    }
+
+    async fn execute_command(&self, command: pb::Command, local: bool) -> pb::CommandResult {
+        let command_id = command.command_id.clone();
+        let answer = |result: Result<Outcome, EngineError>| pb::CommandResult {
+            command_id: command_id.clone(),
+            result: Some(result.unwrap_or_else(|error| Outcome::Error(error.to_pb()))),
+        };
+        if !is_valid_id(&command_id) {
+            return answer(Err(EngineError::invalid("the command ID is not a UUID of version 4")));
+        }
+        let Some(body) = command.body else {
+            return answer(Err(EngineError::invalid("the command has no body")));
+        };
+        let stored = Engine::is_stored(&body);
+        let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
+        if stored
+            && let Ok(Some(bytes)) = self.store(|s| s.stored_result(&command_id, now_ms(), ttl))
+            && let Ok(result) = pb::CommandResult::decode(bytes.as_slice())
+        {
+            return result;
+        }
+        // A command with the ID of one that runs now waits for that one.
+        let (done, waiting) = {
+            let Ok(mut running) = self.inner.running.lock() else {
+                return answer(Err(EngineError::internal("the commands", "their lock is poisoned")));
+            };
+            match running.get(&command_id) {
+                Some(waiting) => (None, Some(waiting.clone())),
+                None => {
+                    let (done, waiting) = watch::channel(None);
+                    running.insert(command_id.clone(), waiting);
+                    (Some(done), None)
+                }
+            }
+        };
+        if let Some(mut waiting) = waiting {
+            return match waiting.wait_for(Option::is_some).await {
+                Ok(result) => result
+                    .clone()
+                    .unwrap_or_else(|| answer(Err(EngineError::internal("a command", "no result")))),
+                Err(_) => answer(Err(EngineError::internal(
+                    "a command",
+                    "the first run of this ID ended with no result",
+                ))),
+            };
+        }
+        let result = answer(self.run(body, local).await);
+        if stored && let Err(error) = self.store(|s| s.store_result(&command_id, now_ms(), &result.encode_to_vec())) {
+            tracing::error!(%error, "the result of a command could not be stored");
+        }
+        if let Some(done) = done {
+            let _ = done.send(Some(result.clone()));
+        }
+        if let Ok(mut running) = self.inner.running.lock() {
+            running.remove(&command_id);
+        }
+        result
+    }
+}
+
+impl Upper for Engine {
+    fn takes(&self, command: &pb::Command, _local: bool) -> bool {
+        !matches!(
+            command.body,
+            Some(Body::ResizeTerminal(_)) | Some(Body::CloseTerminal(_)) | Some(Body::ListTerminals(_)) | None
+        )
+    }
+
+    fn beside(&self, command: &pb::Command) -> bool {
+        matches!(
+            command.body,
+            Some(Body::ListRepos(_))
+                | Some(Body::CloneProject(_))
+                | Some(Body::CreateProject(_))
+                | Some(Body::CheckGitLogin(_))
+                | Some(Body::CopyAgain(_))
+                | Some(Body::DiscardWorkspace(_))
+        )
+    }
+
+    fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
+        let engine = self.clone();
+        Box::pin(async move { engine.execute_command(command, local).await })
+    }
+
+    fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        let engine = self.clone();
+        Box::pin(async move {
+            if let Err(error) = engine.publish_everything().await {
+                tracing::warn!(%error, "the projects could not be read again for a new subscriber");
+            }
+        })
+    }
+}
+
+/// The copy step of a workspace, for `create.rs` and `copy_again`.
+pub(crate) async fn copy_step(engine: &Engine, project: &ProjectRow, worktree: &Path, replace: bool) -> Result<(), EngineError> {
+    let env = engine.project_env(project)?;
+    let tracked = git::tracked(engine.tools()?, worktree, &env).await?;
+    let options = copy::CopyOptions {
+        patterns: project.settings.copy_list.clone(),
+        skip_names: copy::REBUILDABLE_DEFAULT
+            .iter()
+            .map(|name| name.to_string())
+            .chain(project.settings.rebuildable.iter().cloned())
+            .collect(),
+        shared_folders: project.settings.shared_folders.clone(),
+        tracked,
+        replace,
+    };
+    let (main, worktree) = (PathBuf::from(&project.main_path), worktree.to_path_buf());
+    let report = tokio::task::spawn_blocking(move || copy::copy_files(&main, &worktree, &options))
+        .await
+        .map_err(|error| EngineError::internal("the copy step", error))??;
+    for path in &report.too_big {
+        tracing::warn!(%path, "a file of the copy list is over the size limit and was left out");
+    }
+    for path in &report.left_alone {
+        tracing::warn!(%path, "the workspace holds something that is not a plain file at a path of the copy list. Nothing was written there");
+    }
+    Ok(())
+}

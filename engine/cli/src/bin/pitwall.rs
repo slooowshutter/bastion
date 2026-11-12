@@ -49,6 +49,45 @@ enum Command {
         #[command(subcommand)]
         command: TermCommand,
     },
+    /// The projects of this host.
+    Project {
+        #[command(subcommand)]
+        command: ProjectCommand,
+    },
+    /// The workspaces of this host.
+    Workspace {
+        #[command(subcommand)]
+        command: WorkspaceCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ProjectCommand {
+    /// Lists the projects: ID, kind, name.
+    List,
+    /// Registers a folder of this host as a project and prints its ID.
+    Open { folder: PathBuf },
+    /// Removes the record of a project that has no workspace. No file is touched.
+    Remove { id: String },
+}
+
+#[derive(Subcommand)]
+enum WorkspaceCommand {
+    /// Lists the workspaces: ID, state, step, first port, name, and the error of a failed one.
+    List,
+    /// Makes a workspace of a project and prints its ID. The steps run after that.
+    Create {
+        project: String,
+        /// Start from this branch of origin, not from the base branch.
+        #[arg(long)]
+        branch: Option<String>,
+    },
+    /// Runs the steps of a failed workspace again.
+    Retry { id: String },
+    /// Removes a workspace whose creation failed.
+    Discard { id: String },
+    /// Replaces the copied files of a workspace by the files of the main folder.
+    CopyAgain { id: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -79,6 +118,9 @@ enum TermCommand {
         /// Default: the home folder.
         #[arg(long, default_value = "")]
         folder: String,
+        /// In the folder of this workspace, with its environment.
+        #[arg(long, conflicts_with = "folder")]
+        workspace: Option<String>,
     },
     /// Sends the text and a line end.
     Input { id: String, text: String },
@@ -118,6 +160,8 @@ async fn run() -> ExitCode {
         Command::Frames { from, files, .. } => print_frames(from, &files),
         Command::Token { command } => token(&paths, command),
         Command::Term { command } => term(&paths, command).await,
+        Command::Project { command } => project(&paths, command).await,
+        Command::Workspace { command } => workspace(&paths, command).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -203,7 +247,21 @@ async fn term(paths: &Paths, command: TermCommand) -> Result<(), String> {
                 );
             }
         }
-        TermCommand::Open { folder } => println!("{}", tool::open(&mut client, &folder).await?.terminal_id),
+        TermCommand::Open { folder, workspace: None } => println!("{}", tool::open(&mut client, &folder).await?.terminal_id),
+        TermCommand::Open {
+            workspace: Some(start), ..
+        } => {
+            let snapshot = tool::host_snapshot(&mut client).await?;
+            let workspace = tool::pick(&snapshot.workspaces, |w| &w.workspace_id, &start, "workspace")?;
+            let body = pb::command::Body::OpenTerminal(pb::OpenTerminal {
+                workspace_id: workspace.workspace_id.clone(),
+                ..Default::default()
+            });
+            match tool::command(&mut client, body).await? {
+                pb::command_result::Result::Terminal(info) => println!("{}", info.terminal_id),
+                other => return Err(format!("the engine answered {other:?}")),
+            }
+        }
         TermCommand::Input { id, text } => {
             let terminal = tool::find(&mut client, &id).await?;
             tool::input(&mut client, &terminal.terminal_id, &text).await?;
@@ -219,6 +277,104 @@ async fn term(paths: &Paths, command: TermCommand) -> Result<(), String> {
         TermCommand::Attach { id } => {
             let terminal = tool::find(&mut client, &id).await?;
             return attach::attach(client, &terminal.terminal_id).await.map_err(tool::text_of);
+        }
+    }
+    client.close().await;
+    Ok(())
+}
+
+async fn project(paths: &Paths, command: ProjectCommand) -> Result<(), String> {
+    use pb::command::Body;
+    use pb::command_result::Result as Outcome;
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    match command {
+        ProjectCommand::List => {
+            for project in tool::host_snapshot(&mut client).await?.projects {
+                let kind = if project.kind == pb::ProjectKind::Folder as i32 {
+                    "folder"
+                } else {
+                    "git"
+                };
+                println!("{}  {:<6}  {}", project.project_id, kind, project.name);
+            }
+        }
+        ProjectCommand::Open { folder } => {
+            let folder = std::fs::canonicalize(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
+            let token = tool::folder_token(&mut client, &folder).await?;
+            let body = Body::OpenProject(pb::OpenProject {
+                folder_token: token,
+                organization_id: String::new(),
+            });
+            match tool::command(&mut client, body).await? {
+                Outcome::Project(project) => println!("{}", project.project_id),
+                other => return Err(format!("the engine answered {other:?}")),
+            }
+        }
+        ProjectCommand::Remove { id } => {
+            let snapshot = tool::host_snapshot(&mut client).await?;
+            let project = tool::pick(&snapshot.projects, |p| &p.project_id, &id, "project")?;
+            tool::command(
+                &mut client,
+                Body::RemoveProject(pb::RemoveProject {
+                    project_id: project.project_id.clone(),
+                }),
+            )
+            .await?;
+        }
+    }
+    client.close().await;
+    Ok(())
+}
+
+async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), String> {
+    use pb::command::Body;
+    use pb::command_result::Result as Outcome;
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    let snapshot = tool::host_snapshot(&mut client).await?;
+    let find = |start: &str| tool::pick(&snapshot.workspaces, |w| &w.workspace_id, start, "workspace").map(|w| w.workspace_id.clone());
+    let print = |outcome: Outcome| match outcome {
+        Outcome::Workspace(workspace) => {
+            println!("{}", workspace.workspace_id);
+            Ok(())
+        }
+        other => Err(format!("the engine answered {other:?}")),
+    };
+    match command {
+        WorkspaceCommand::List => {
+            for workspace in &snapshot.workspaces {
+                let state = pb::WorkspaceState::try_from(workspace.state)
+                    .map(|s| s.as_str_name().trim_start_matches("WORKSPACE_STATE_").to_lowercase())
+                    .unwrap_or_default();
+                let step = pb::WorkspaceStep::try_from(workspace.step)
+                    .map(|s| s.as_str_name().trim_start_matches("WORKSPACE_STEP_").to_lowercase())
+                    .unwrap_or_default();
+                let error = workspace.error.as_ref().map(|e| e.message.replace('\n', " ")).unwrap_or_default();
+                println!(
+                    "{}  {:<8}  {:<11}  {:>5}  {}  {}",
+                    workspace.workspace_id, state, step, workspace.port_base, workspace.name, error
+                );
+            }
+        }
+        WorkspaceCommand::Create { project, branch } => {
+            let project = tool::pick(&snapshot.projects, |p| &p.project_id, &project, "project")?;
+            let body = Body::CreateWorkspace(pb::CreateWorkspace {
+                project_id: project.project_id.clone(),
+                start: branch.map(pb::create_workspace::Start::Branch),
+            });
+            print(tool::command(&mut client, body).await?)?;
+        }
+        WorkspaceCommand::Retry { id } => {
+            print(tool::command(&mut client, Body::RetryWorkspace(pb::RetryWorkspace { workspace_id: find(&id)? })).await?)?
+        }
+        WorkspaceCommand::Discard { id } => {
+            tool::command(
+                &mut client,
+                Body::DiscardWorkspace(pb::DiscardWorkspace { workspace_id: find(&id)? }),
+            )
+            .await?;
+        }
+        WorkspaceCommand::CopyAgain { id } => {
+            print(tool::command(&mut client, Body::CopyAgain(pb::CopyAgain { workspace_id: find(&id)? })).await?)?
         }
     }
     client.close().await;
