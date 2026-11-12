@@ -538,6 +538,38 @@ async fn e48_a_listener_on_ipv6_loopback_only_has_that_target() {
     assert_eq!(p.w.registry.subscribe_host().snapshot.ports[0].ports[0].address, "::1");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn e48_a_shell_that_ended_is_no_root_of_a_tree() {
+    let p = Ports::new().await;
+    let of_one = |p: &Ports| {
+        let all = p.w.registry.workspace_processes();
+        all.into_iter().filter(|(id, _)| *id == p.one.workspace_id).count()
+    };
+    // The Setup terminal of the workspace, when it has one, counts too.
+    let before = of_one(&p);
+    let Ok(Outcome::Terminal(terminal)) =
+        p.w.run(Body::OpenTerminal(pb::OpenTerminal {
+            workspace_id: p.one.workspace_id.clone(),
+            ..Default::default()
+        }))
+        .await
+    else {
+        panic!("open_terminal");
+    };
+    assert_eq!(of_one(&p), before + 1);
+    // The shell ends. The terminal stays in the list of the engine, with
+    // the process ID that the system can give to any other process now.
+    let session = p.w.registry.session(&terminal.terminal_id).expect("the session");
+    session.input(terminal.epoch, b"exit\n").await.expect("input");
+    let deadline = Instant::now() + PATIENCE;
+    while pitwall_term::procinfo::start_time(session.process().pid).is_ok() {
+        assert!(Instant::now() < deadline, "the shell never ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(p.w.registry.session(&terminal.terminal_id).is_some(), "the terminal is still there");
+    assert_eq!(of_one(&p), before);
+}
+
 /// Binds a free port of the block of a workspace in this test process,
 /// which is in no process tree of the workspace.
 fn bind_in_block(workspace: &pb::Workspace) -> (TcpListener, u16) {

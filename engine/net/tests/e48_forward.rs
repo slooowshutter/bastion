@@ -226,6 +226,25 @@ where
     }
 }
 
+/// Reads the WebSocket to its end, so that its pongs go out all the time:
+/// the forward then ends for the reason of the test, and not for a missed
+/// pong. One limit for the whole wait: a forward that lives on fails here.
+async fn ends<S>(socket: &mut S)
+where
+    S: futures_util::Stream<Item = Result<Message, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    within("the end of the forward", async {
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Binary(bytes))) => panic!("{} bytes came through a forward that must end", bytes.len()),
+                Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
+                Some(Ok(_)) => {}
+            }
+        }
+    })
+    .await;
+}
+
 // ------------------------------------------------------------ the checks
 
 #[tokio::test(flavor = "multi_thread")]
@@ -632,11 +651,11 @@ async fn e48_a_message_over_one_chunk_or_a_text_message_ends_the_forward() {
         let (mut socket, _) = tokio_tungstenite::connect_async(request).await.expect("the forward");
         let (mut stream, _) = within("the connection to the port", listener.accept()).await.expect("accept");
         socket.send(bad).await.expect("send");
-        // Not one byte of it reaches the port, and the connection ends.
+        // The forward ends, and not one byte of the message reaches the port.
+        ends(&mut socket).await;
         let mut got = Vec::new();
         let _ = within("the end of the connection to the port", stream.read_to_end(&mut got)).await;
         assert!(got.is_empty(), "{} bytes of a bad message reached the port", got.len());
-        assert_eq!(next_data(&mut socket).await, None);
     }
 }
 
@@ -648,7 +667,7 @@ async fn e48_a_stop_of_the_engine_ends_the_forward() {
     let mut socket = fwd::dial(&host.to(address.port())).await.expect("the forward");
     let (mut stream, _) = within("the connection to the port", listener.accept()).await.expect("accept");
     host.stopping.send(true).expect("the stop");
-    assert_eq!(next_data(&mut socket).await, None);
+    ends(&mut socket).await;
     let mut rest = Vec::new();
     let _ = within("the end of the connection to the port", stream.read_to_end(&mut rest)).await;
 }
