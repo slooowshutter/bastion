@@ -244,6 +244,11 @@ pub const AGENT_STOP_WAIT: Duration = Duration::from_secs(5);
 /// After `SIGTERM` to an agent, before `SIGKILL`.
 pub const AGENT_KILL_WAIT: Duration = Duration::from_secs(2);
 
+/// A planned stop of the engine waits this long for its agent processes,
+/// then it goes on: `AGENT_STOP_WAIT` and `AGENT_KILL_WAIT`, and a margin of
+/// 5 seconds for the rest of a group, the last output and the note `exit`.
+pub const AGENTS_STOP_MAX: Duration = Duration::from_secs(12);
+
 /// The engine waits this long for the `result` after an interrupt. Then it
 /// stops the process.
 pub const AGENT_INTERRUPT_WAIT: Duration = Duration::from_secs(15);

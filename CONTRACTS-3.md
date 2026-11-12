@@ -257,12 +257,12 @@ The command line, in this order:
 - `<claude>`: the value of `claude_path` in `state/settings.json`, else the first `claude` in the `PATH` of the engine.
 - The folder of the process is the folder of the workspace. Its environment is the environment of the engine plus the variables of the workspace (CONTRACTS-2.md 3.4 and 7), with two changes. Every variable of the engine whose name is `CLAUDECODE` or starts with `CLAUDE_CODE_` is removed: an engine that a developer started inside another agent must not pass that agent's settings on. `CLAUDE_CONFIG_DIR` is set or removed by section 3.2. stdin and stdout are pipes. stderr is a pipe that the engine reads into its log with the chat ID, at most `AGENT_STDERR_LINE_MAX` bytes of a line.
 - The process is the leader of its own process group.
-- At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`, at most `AGENT_INIT_WAIT`. No answer: the process is stopped, and the start failed (7.3).
+- At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`, at most `AGENT_INIT_WAIT`. No answer, or an answer with the subtype `error`: the process is stopped, and the start failed (7.3).
 - A line of stdout longer than `JOURNAL_RECORD_MAX_BYTES` is dropped with a warning in the log, and the read goes on at the next line end.
 - **Stop.** The engine closes stdin and waits `AGENT_STOP_WAIT`. Then `SIGTERM` to the process group, `AGENT_KILL_WAIT`, then `SIGKILL`. A process that ended by itself after stdin closed can leave background commands in its group: the group then gets `SIGTERM` all the same, and `SIGKILL` after `AGENT_KILL_WAIT` when a member is still there.
 - **The end of a process.** The engine waits for the process and reads its stdout at the same time. After the process ended, it reads stdout for at most `TOOL_DRAIN` more (CONTRACTS-2.md), then it writes the note `exit`: a process outside the group that holds the pipe open does not hold the chat.
 - **Idle stop.** A process whose chat is `IDLE`, with no prompt in the queue, for `AGENT_IDLE_STOP`, is stopped with the reason `idle`. The next prompt starts one with `--resume`. (Section 14, decision 16, for background tasks.)
-- **Engine stop.** A planned stop of the engine stops every agent process (reason `engine_stop`). Agent processes do not live through an engine restart in part 3: the Keeper holds terminals only. A turn that ran is `FAILED` with `process_exit`, and the owner sends the prompt again. Section 14, decision 6.
+- **Engine stop.** A planned stop of the engine stops every agent process (reason `engine_stop`). It waits for them at most `AGENTS_STOP_MAX`: then it logs the chats whose process did not stop, and goes on. Agent processes do not live through an engine restart in part 3: the Keeper holds terminals only. A turn that ran is `FAILED` with `process_exit`, and the owner sends the prompt again. Section 14, decision 6.
 - At most `AGENT_PROCESSES_MAX` processes at one time. One more: the engine first stops the idle process that was idle the longest. With none idle, the start failed (7.3).
 
 ### 6.3 What the engine writes to the agent
@@ -437,6 +437,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `AGENT_INIT_WAIT` | 30 seconds | For the answer to `initialize` | L |
 | `AGENT_STOP_WAIT` | 5 seconds | After stdin closed, before `SIGTERM` | L |
 | `AGENT_KILL_WAIT` | 2 seconds | After `SIGTERM`, before `SIGKILL` | L |
+| `AGENTS_STOP_MAX` | 12 seconds | A planned stop of the engine waits this long for the agent processes: `AGENT_STOP_WAIT` and `AGENT_KILL_WAIT`, and a margin of 5 seconds | L |
 | `AGENT_INTERRUPT_WAIT` | 15 seconds | For the `result` after an interrupt | L |
 | `AGENT_IDLE_STOP` | 3,600 seconds | An idle process is stopped | A 7.2 |
 | `AGENT_STDERR_LINE_MAX` | 4,096 bytes | Of one stderr line in the log of the engine | L |

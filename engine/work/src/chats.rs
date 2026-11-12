@@ -35,8 +35,9 @@ use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    AGENT_IDLE_STOP, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES,
-    PORT_BLOCK, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
+    AGENT_IDLE_STOP, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX, CHAT_TITLE_MAX, CHATS_MAX,
+    OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES,
+    SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -875,7 +876,11 @@ impl Engine {
                 self.start_head(chat, &mut st).await;
             }
             // The decoder made the notice of the error. The start failed.
-            Some(false) => return self.stop_process(chat, st, "stopped").await,
+            // This is the reader task, which writes the note `exit`: it
+            // must not wait for that note.
+            Some(false) => {
+                self.begin_stop(chat, &mut st, "stopped");
+            }
             None => {}
         }
         if recorded.turn_completed {
@@ -915,23 +920,31 @@ impl Engine {
         self.publish_chat(&mut st);
     }
 
-    /// Stops the process of a chat, and returns when its note `exit` is
-    /// written. The stop can take seconds: the lock is free for it. A
-    /// process that another stop took already is waited for.
-    async fn stop_process(&self, chat: &Arc<Chat>, mut st: MutexGuard<'_, State>, reason: &'static str) {
-        let Some(generation) = st.run.as_ref().map(|run| run.generation) else {
-            return;
-        };
-        let process = st.process.take();
-        if let (Some(run), true) = (st.run.as_mut(), process.is_some()) {
-            run.reason = Some(reason);
+    /// Takes the process of a chat out and stops it in a task of its own:
+    /// a stop can take seconds, and the lock is free for it. The reader
+    /// task of the process writes the note `exit`. The answer is the number
+    /// of the process that is being stopped, also when another stop took it
+    /// already. `None`: the chat has no process.
+    fn begin_stop(&self, chat: &Chat, st: &mut State, reason: &'static str) -> Option<u64> {
+        let generation = st.run.as_ref()?.generation;
+        if let Some(mut process) = st.process.take() {
+            if let Some(run) = st.run.as_mut() {
+                run.reason = Some(reason);
+            }
+            tokio::spawn(async move { process.stop().await });
         }
         self.free_slot(&chat.chat_id);
+        Some(generation)
+    }
+
+    /// Stops the process of a chat, and returns when its note `exit` is
+    /// written. Never for the reader task of that process: it writes the
+    /// note.
+    async fn stop_process(&self, chat: &Arc<Chat>, mut st: MutexGuard<'_, State>, reason: &'static str) {
+        let Some(generation) = self.begin_stop(chat, &mut st, reason) else {
+            return;
+        };
         drop(st);
-        if let Some(mut process) = process {
-            process.stop().await;
-        }
-        // The reader task of the process writes the note.
         let mut exited = chat.exited.subscribe();
         let _ = exited.wait_for(|newest| *newest >= generation).await;
     }
@@ -970,23 +983,29 @@ impl Engine {
 
     /// The planned stop of the engine: every agent process is stopped with
     /// the reason `engine_stop` (section 6.2). `pitwalld` calls it before
-    /// the registry shuts down.
+    /// the registry shuts down. It returns after `AGENTS_STOP_MAX` at the
+    /// latest: a chat that is busy for longer must not hold the engine.
     pub async fn stop_agents(&self) {
         self.chats().stopping.store(true, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + AGENTS_STOP_MAX;
         let stops: Vec<_> = self
             .all_chats()
             .into_iter()
             .map(|chat| {
-                let engine = self.clone();
-                tokio::spawn(async move {
+                let (engine, chat_id) = (self.clone(), chat.chat_id.clone());
+                let stop = tokio::spawn(async move {
                     let st = chat.state.lock().await;
                     engine.stop_process(&chat, st, "engine_stop").await;
-                })
+                });
+                (chat_id, stop)
             })
             .collect();
-        for stop in stops {
-            if let Err(error) = stop.await {
-                tracing::error!(%error, "the stop of an agent process failed");
+        for (chat, stop) in stops {
+            match tokio::time::timeout_at(deadline, stop).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%error, %chat, "the stop of an agent process failed"),
+                // Its task goes on, for as long as the engine still lives.
+                Err(_) => tracing::error!(%chat, "the agent process of a chat did not stop in time: the engine goes on"),
             }
         }
     }

@@ -15,8 +15,8 @@ use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
 use pitwall_agent::{RecordRef, Source, journal, notes};
 use pitwall_core::Paths;
 use pitwall_core::limits::{
-    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, CHATS_MAX, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES, SESSION_EVENT_MAX_BYTES,
-    SESSION_REPLAY_TURNS, SESSION_SUBSCRIBER_QUEUE,
+    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, CHATS_MAX, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES,
+    SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -2440,4 +2440,88 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     assert_eq!(w.latest(&chat_id).await.len(), events.len());
     assert_eq!(w.stored(|s| s.checkpoint_seq(&id)), w.stored(|s| s.highest_checkpoint(&id)));
     w.stop().await;
+}
+
+// ------------------------------------------- the fixes of the checker of part 3
+
+/// An agent that answers `initialize` with an error, and reads on.
+const REFUSING_AGENT: &str = r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    got = json.loads(line)
+    if got.get("type") == "control_request":
+        answer = {"subtype": "error", "request_id": got["request_id"], "error": "not today"}
+        sys.stdout.write(json.dumps({"type": "control_response", "response": answer}) + "\n")
+        sys.stdout.flush()
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_an_error_answer_to_initialize_stops_the_process_and_nothing_hangs() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.claude(REFUSING_AGENT);
+    let prompt_id = w.send(&chat_id, "one").await;
+    let ended = w.wait(&chat_id, "the end of the process", |events| has(events, "state:exited"));
+    let events = tokio::time::timeout(Duration::from_secs(20), ended)
+        .await
+        .expect("the process that refused the start is stopped, and its end is written");
+    assert_eq!(
+        kinds(&events),
+        [
+            "prompt:accepted",
+            "state:starting",
+            "notice:error",
+            "session_exited:stopped",
+            "state:exited"
+        ]
+    );
+    assert_eq!(notices(&events, pb::NoticeLevel::Error), ["not today"]);
+    assert_eq!(w.listed(&chat_id).queued, 1, "the prompt stays at the head of the queue");
+    assert_eq!(
+        w.stored(|s| s.chat_prompt(&chat_id, &prompt_id)).expect("the prompt").state,
+        PromptState::Accepted
+    );
+    // The chat still takes commands, and the engine stops.
+    tokio::time::timeout(Duration::from_secs(5), w.done(stop_chat(&chat_id)))
+        .await
+        .expect("stop_chat answers");
+    tokio::time::timeout(Duration::from_secs(5), w.stop())
+        .await
+        .expect("the engine stops");
+}
+
+/// `AGENTS_STOP_MAX` is 12 seconds: this test takes that long.
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_the_stop_of_the_engine_does_not_wait_for_ever_for_a_chat_that_is_busy() {
+    let w = World::new("text", "").await;
+    let (workspace, folder) = w.workspace("alpha").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    // A checkpoint that does not end: a filter of git waits until the file
+    // `hold` is gone. The chat holds its lock over that checkpoint.
+    let (hold, seen) = (w.top.join("hold"), w.top.join("seen"));
+    write(&hold, "");
+    let filter = format!(
+        "touch '{}'; while [ -e '{}' ]; do sleep 0.1; done; cat",
+        seen.display(),
+        hold.display()
+    );
+    git(&folder, &["config", "filter.hold.clean", &filter]);
+    write(&folder.join(".gitattributes"), "*.held filter=hold\n");
+    write(&folder.join("new.held"), "new\n");
+    w.send(&chat_id, "one").await;
+    let deadline = Instant::now() + PATIENCE;
+    while !seen.exists() {
+        assert!(Instant::now() < deadline, "the checkpoint never started");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let started = Instant::now();
+    let stopped = tokio::time::timeout(AGENTS_STOP_MAX + Duration::from_secs(10), w.engine.stop_agents()).await;
+    let took = started.elapsed();
+    std::fs::remove_file(&hold).expect("remove");
+    assert!(stopped.is_ok(), "the stop of the agents has an upper time limit");
+    assert!(took >= AGENTS_STOP_MAX, "it waits for the chat that long: {took:?}");
+    assert!(took < AGENTS_STOP_MAX + Duration::from_secs(3), "{took:?}");
+    w.registry.shutdown().await;
 }
