@@ -281,6 +281,6 @@ on_target launchctl bootstrap "gui/$uid" "$plist"
 # doctor is green with no Keeper: a Local engine of the app has none by
 # design. A host must have one, so the deploy fails when the `keeper` line
 # does not say that the Keeper holds descriptors.
-job_path="$(sed -n '/<key>PATH<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$template")"
+job_path="$(sed -n '/<key>PATH<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$template" | sed "s|@HOME@|$home|g")"
 # shellcheck disable=SC2016
 on_target /bin/sh -c 'PATH="$3"; export PATH; i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; out="$("$1" --root "$2" doctor)"; status=$?; printf "%s\n" "$out"; [ "$status" = 0 ] || exit "$status"; printf "%s\n" "$out" | grep "the Keeper holds" > /dev/null || { echo "deploy-host.sh: no Keeper holds the terminals of this engine. Look at state/keeper.log" >&2; exit 1; }' sh "$root/bin/pitwall" "$root" "$job_path"
