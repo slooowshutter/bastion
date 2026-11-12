@@ -15,11 +15,6 @@
 //! seconds. The private helpers that turn a date into days since
 //! 1970-01-01 and back are part of this card.
 
-// The stubs do not use their arguments. Card E41 removes this line.
-#![allow(unused_variables)]
-
-use pitwall_core::not_built;
-
 /// One limit window of the text of `/usage`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeWindow {
@@ -32,6 +27,14 @@ pub struct ProbeWindow {
     /// "allowed" below 100, "limited" at 100 or more.
     pub status: &'static str,
 }
+
+/// The separator between the percent and the reset time: a space, the middle
+/// dot U+00B7, a space, `resets`, a space.
+const RESETS_SEP: &str = " \u{b7} resets ";
+
+const MS_PER_SECOND: i64 = 1_000;
+const SECONDS_PER_DAY: i64 = 86_400;
+const MS_PER_DAY: i64 = SECONDS_PER_DAY * MS_PER_SECOND;
 
 /// Reads the windows out of the text of `/usage` (section 17.2). One
 /// `ProbeWindow` for each line that is a window, in the order of the text.
@@ -115,7 +118,334 @@ pub struct ProbeWindow {
 ///   one of the three that is closest to `now_ms`, before or after it. With
 ///   two at the same distance, the later one. With none left, no time.
 pub fn parse_usage(text: &str, now_ms: u64, zone_file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Vec<ProbeWindow> {
-    not_built("E41")
+    let mut windows = Vec::new();
+    for raw in text.lines() {
+        if let Some(window) = parse_window_line(raw.trim(), now_ms, zone_file) {
+            windows.push(window);
+        }
+    }
+    windows
+}
+
+/// A line after `str::trim`, or `None` when it is not a window line.
+fn parse_window_line(line: &str, now_ms: u64, zone_file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<ProbeWindow> {
+    let colon = line.find(':')?;
+    let name = &line[..colon];
+    if name.is_empty() {
+        return None;
+    }
+    // After the `:` comes one space, then the percent.
+    let rest = line[colon + 1..].strip_prefix(' ')?;
+    let (used_percent, rest) = parse_percent(rest)?;
+    let rest = rest.strip_prefix("% used")?;
+
+    let resets_at_ms = if rest.is_empty() {
+        None
+    } else {
+        // Another text after `% used` is not a window line at all.
+        let when = rest.strip_prefix(RESETS_SEP)?;
+        parse_when(when, now_ms, zone_file)
+    };
+
+    let status = if used_percent < 100.0 { "allowed" } else { "limited" };
+    Some(ProbeWindow {
+        name: name.to_string(),
+        used_percent,
+        resets_at_ms,
+        status,
+    })
+}
+
+/// One or more digits, then optionally `.` and one or more digits. Gives the
+/// number and the text that follows it.
+fn parse_percent(text: &str) -> Option<(f64, &str)> {
+    let int_end = text.find(|c: char| !c.is_ascii_digit()).unwrap_or(text.len());
+    if int_end == 0 {
+        return None;
+    }
+    let int_part = &text[..int_end];
+    let after = &text[int_end..];
+    if let Some(frac) = after.strip_prefix('.') {
+        let frac_end = frac.find(|c: char| !c.is_ascii_digit()).unwrap_or(frac.len());
+        if frac_end == 0 {
+            return None;
+        }
+        let value: f64 = format!("{int_part}.{}", &frac[..frac_end]).parse().ok()?;
+        return Some((value, &frac[frac_end..]));
+    }
+    let value: f64 = int_part.parse().ok()?;
+    Some((value, after))
+}
+
+/// The date parts of a `<when>`, with the clock in 24 hours.
+enum WhenParts {
+    /// `<hour>[:<minute>](am|pm)`: today (or tomorrow) in the zone.
+    Time { hour: u8, minute: u8 },
+    /// `<Mon> <day> at ...`: the closest year that holds the day.
+    MonthDay { month: u8, day: u8, hour: u8, minute: u8 },
+    /// `<Mon> <day>, <year> at ...`.
+    FullDate {
+        year: i64,
+        month: u8,
+        day: u8,
+        hour: u8,
+        minute: u8,
+    },
+}
+
+/// The time in milliseconds since 1970 UTC of `<when>` in its zone, or
+/// `None` when it does not fit, its zone is bad, or its file cannot be read.
+fn parse_when(when: &str, now_ms: u64, zone_file: &dyn Fn(&str) -> Option<Vec<u8>>) -> Option<u64> {
+    let open = when.rfind(" (")?;
+    if !when.ends_with(')') || open + 2 > when.len() - 1 {
+        return None;
+    }
+    let zone = &when[open + 2..when.len() - 1];
+    if !valid_zone(zone) {
+        return None;
+    }
+    let parts = parse_when_head(&when[..open])?;
+
+    // `zone_file` is called once for the window, and only for a good head.
+    let file = zone_file(zone)?;
+    let now = now_ms as i64;
+
+    match parts {
+        WhenParts::Time { hour, minute } => {
+            let offset = utc_offset_seconds(&file, now)?;
+            let local_days = (now + offset as i64 * MS_PER_SECOND).div_euclid(MS_PER_DAY);
+            let (year, month, day) = civil_from_days(local_days);
+            let mut candidate = local_to_utc(&file, year, month, day, hour, minute)?;
+            if candidate < now {
+                let (year, month, day) = civil_from_days(local_days + 1);
+                candidate = local_to_utc(&file, year, month, day, hour, minute)?;
+            }
+            to_reset(candidate)
+        }
+        WhenParts::MonthDay { month, day, hour, minute } => {
+            let offset = utc_offset_seconds(&file, now)?;
+            let local_days = (now + offset as i64 * MS_PER_SECOND).div_euclid(MS_PER_DAY);
+            let (year, _, _) = civil_from_days(local_days);
+            let mut best: Option<i64> = None;
+            for candidate_year in [year - 1, year, year + 1] {
+                if !month_has_day(candidate_year, month, day) {
+                    continue;
+                }
+                let Some(candidate) = local_to_utc(&file, candidate_year, month, day, hour, minute) else {
+                    continue;
+                };
+                best = Some(match best {
+                    None => candidate,
+                    Some(current) => {
+                        let current_gap = (current - now).abs();
+                        let candidate_gap = (candidate - now).abs();
+                        // Closest; with two at the same distance, the later one.
+                        if candidate_gap < current_gap || (candidate_gap == current_gap && candidate > current) {
+                            candidate
+                        } else {
+                            current
+                        }
+                    }
+                });
+            }
+            to_reset(best?)
+        }
+        WhenParts::FullDate {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        } => {
+            if !month_has_day(year, month, day) {
+                return None;
+            }
+            let candidate = local_to_utc(&file, year, month, day, hour, minute)?;
+            to_reset(candidate)
+        }
+    }
+}
+
+/// A time before 1970 gives no reset time.
+fn to_reset(candidate: i64) -> Option<u64> {
+    if candidate < 0 { None } else { Some(candidate as u64) }
+}
+
+/// The date and time of the zone as if it were UTC, then moved to UTC by the
+/// offset around that local time (two steps, so a skipped hour still works).
+fn local_to_utc(file: &[u8], year: i64, month: u8, day: u8, hour: u8, minute: u8) -> Option<i64> {
+    let days = days_from_civil(year, month as i64, day as i64);
+    let local_ms = days * MS_PER_DAY + (hour as i64 * 3_600 + minute as i64 * 60) * MS_PER_SECOND;
+    let first = utc_offset_seconds(file, local_ms)?;
+    let second = utc_offset_seconds(file, local_ms - first as i64 * MS_PER_SECOND)?;
+    Some(local_ms - second as i64 * MS_PER_SECOND)
+}
+
+/// The head of a `<when>`, without the zone.
+fn parse_when_head(head: &str) -> Option<WhenParts> {
+    let (date, time) = match head.split_once(" at ") {
+        Some((date, time)) => (Some(date), time),
+        None => (None, head),
+    };
+    let (hour, minute) = parse_clock(time)?;
+    let Some(date) = date else {
+        return Some(WhenParts::Time { hour, minute });
+    };
+    if let Some((month_day, year)) = date.split_once(", ") {
+        let year = parse_year(year)?;
+        let (month, day) = parse_month_day(month_day)?;
+        Some(WhenParts::FullDate {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        })
+    } else {
+        let (month, day) = parse_month_day(date)?;
+        Some(WhenParts::MonthDay { month, day, hour, minute })
+    }
+}
+
+/// `<hour>[:<minute>](am|pm)` to a clock in 24 hours.
+fn parse_clock(text: &str) -> Option<(u8, u8)> {
+    let (bare, pm) = if let Some(bare) = text.strip_suffix("am") {
+        (bare, false)
+    } else {
+        let bare = text.strip_suffix("pm")?;
+        (bare, true)
+    };
+
+    let (hour_text, minute_text) = match bare.split_once(':') {
+        Some((hour, minute)) => (hour, Some(minute)),
+        None => (bare, None),
+    };
+    if hour_text.is_empty() || hour_text.len() > 2 || !hour_text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let hour: u32 = hour_text.parse().ok()?;
+    if !(1..=12).contains(&hour) {
+        return None;
+    }
+
+    let minute = match minute_text {
+        None => 0,
+        Some(minute) => {
+            if minute.len() != 2 || !minute.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let minute: u32 = minute.parse().ok()?;
+            if minute > 59 {
+                return None;
+            }
+            minute
+        }
+    };
+
+    let hour = match (pm, hour) {
+        (false, 12) => 0,
+        (false, hour) => hour,
+        (true, 12) => 12,
+        (true, hour) => hour + 12,
+    };
+    Some((hour as u8, minute as u8))
+}
+
+/// `<Mon> <day>` to a month and a day of 1 to 31.
+fn parse_month_day(text: &str) -> Option<(u8, u8)> {
+    let (month, day) = text.split_once(' ')?;
+    let month = month_number(month)?;
+    if day.is_empty() || day.len() > 2 || !day.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let day: u32 = day.parse().ok()?;
+    if !(1..=31).contains(&day) {
+        return None;
+    }
+    Some((month, day as u8))
+}
+
+fn parse_year(text: &str) -> Option<i64> {
+    if text.len() != 4 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn month_number(name: &str) -> Option<u8> {
+    Some(match name {
+        "Jan" => 1,
+        "Feb" => 2,
+        "Mar" => 3,
+        "Apr" => 4,
+        "May" => 5,
+        "Jun" => 6,
+        "Jul" => 7,
+        "Aug" => 8,
+        "Sep" => 9,
+        "Oct" => 10,
+        "Nov" => 11,
+        "Dec" => 12,
+        _ => return None,
+    })
+}
+
+/// An IANA zone name: not empty, only letters, digits, `_`, `+`, `-` and `/`,
+/// no `..`, and no leading `/`.
+fn valid_zone(zone: &str) -> bool {
+    if zone.is_empty() || zone.starts_with('/') || zone.contains("..") {
+        return false;
+    }
+    zone.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'+' | b'-' | b'/'))
+}
+
+fn is_leap_year(year: i64) -> bool {
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn month_has_day(year: i64, month: u8, day: u8) -> bool {
+    !(1..=12).contains(&month) || day >= 1 && day <= days_in_month(year, month)
+}
+
+/// Days since 1970-01-01 of a civil date (Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+/// The civil date of days since 1970-01-01.
+fn civil_from_days(days: i64) -> (i64, u8, u8) {
+    let days = days + 719_468;
+    let era = if days >= 0 { days } else { days - 146_096 } / 146_097;
+    let day_of_era = days - era * 146_097;
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_prime + 2) / 5 + 1;
+    let month = if month_prime < 10 { month_prime + 3 } else { month_prime - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    (year, month as u8, day as u8)
 }
 
 /// The offset from UTC, in seconds, of the zone of a TZif file at the UTC
@@ -162,5 +492,218 @@ pub fn parse_usage(text: &str, now_ms: u64, zone_file: &dyn Fn(&str) -> Option<V
 /// huge is a short file: no sum overflows, and nothing is allocated from a
 /// count.
 pub fn utc_offset_seconds(tzif: &[u8], utc_ms: i64) -> Option<i32> {
-    not_built("E41")
+    let part = read_part(tzif)?;
+
+    let at_second = utc_ms.div_euclid(1_000);
+    let mut type_index: usize = 0;
+    if part.timecnt > 0 {
+        let mut chosen: Option<usize> = None;
+        for index in 0..part.timecnt {
+            let at = part.transitions_at + index * part.time_size;
+            let transition = if part.time_size == 4 {
+                be_i32(&tzif[at..at + 4]) as i64
+            } else {
+                be_i64(&tzif[at..at + 8])
+            };
+            if transition <= at_second {
+                chosen = Some(index);
+            } else {
+                break;
+            }
+        }
+        if let Some(index) = chosen {
+            type_index = tzif[part.typeidx_at + index] as usize;
+        }
+    }
+
+    if type_index >= part.typecnt {
+        return None;
+    }
+    let at = part.types_at + type_index * 6;
+    Some(be_i32(&tzif[at..at + 4]))
+}
+
+/// The part of a TZif file that holds the offset, as positions into the
+/// bytes. No data is copied from a count.
+struct TzifPart {
+    timecnt: usize,
+    transitions_at: usize,
+    /// 4 for the first part, 8 for the second part.
+    time_size: usize,
+    typeidx_at: usize,
+    typecnt: usize,
+    types_at: usize,
+}
+
+/// The part of the file that is read: the first for version 1, the second
+/// for every other version.
+fn read_part(tzif: &[u8]) -> Option<TzifPart> {
+    if tzif.len() < 44 || &tzif[..4] != b"TZif" {
+        return None;
+    }
+    let version = tzif[4];
+    if !matches!(version, 0 | b'2' | b'3' | b'4') {
+        return None;
+    }
+
+    let (first, first_end) = parse_part(tzif, 0, 4, 8)?;
+    if version == 0 {
+        return if first.typecnt == 0 { None } else { Some(first) };
+    }
+
+    let (second, _) = parse_part(tzif, first_end, 8, 12)?;
+    if second.typecnt == 0 {
+        return None;
+    }
+    Some(second)
+}
+
+/// Reads one part at `at` with its counts, checking that the bytes hold it.
+/// Gives the part and the position just after it.
+fn parse_part(tzif: &[u8], at: usize, time_size: usize, leap_size: usize) -> Option<(TzifPart, usize)> {
+    let head_end = at.checked_add(44)?;
+    if tzif.len() < head_end {
+        return None;
+    }
+    let head = &tzif[at..head_end];
+    if &head[..4] != b"TZif" {
+        return None;
+    }
+
+    let isutcnt = be_u32(&head[20..24]) as u64;
+    let isstdcnt = be_u32(&head[24..28]) as u64;
+    let leapcnt = be_u32(&head[28..32]) as u64;
+    let timecnt = be_u32(&head[32..36]) as u64;
+    let typecnt = be_u32(&head[36..40]) as u64;
+    let charcnt = be_u32(&head[40..44]) as u64;
+
+    let mut end = head_end as u64;
+    let transitions_at = end;
+    end = end.checked_add(timecnt.checked_mul(time_size as u64)?)?;
+    let typeidx_at = end;
+    end = end.checked_add(timecnt)?;
+    let types_at = end;
+    end = end.checked_add(typecnt.checked_mul(6)?)?;
+    end = end.checked_add(charcnt)?;
+    end = end.checked_add(leapcnt.checked_mul(leap_size as u64)?)?;
+    end = end.checked_add(isstdcnt)?;
+    end = end.checked_add(isutcnt)?;
+    if end > tzif.len() as u64 {
+        return None;
+    }
+
+    Some((
+        TzifPart {
+            timecnt: timecnt as usize,
+            transitions_at: transitions_at as usize,
+            time_size,
+            typeidx_at: typeidx_at as usize,
+            typecnt: typecnt as usize,
+            types_at: types_at as usize,
+        },
+        end as usize,
+    ))
+}
+
+fn be_u32(bytes: &[u8]) -> u32 {
+    u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn be_i32(bytes: &[u8]) -> i32 {
+    i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn be_i64(bytes: &[u8]) -> i64 {
+    i64::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7]])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    /// 12 Nov 2026, 10:00 UTC: 11:00 in `Europe/Paris`.
+    const NOW: u64 = 1_794_477_600_000;
+    const MINUTE: u64 = 60_000;
+    const HOUR: u64 = 60 * MINUTE;
+
+    fn zone(name: &str) -> Option<Vec<u8>> {
+        std::fs::read(format!("/usr/share/zoneinfo/{name}")).ok()
+    }
+
+    fn windows(text: &str, now_ms: u64) -> Vec<ProbeWindow> {
+        parse_usage(text, now_ms, &zone)
+    }
+
+    fn reset_at(when: &str, now_ms: u64) -> Option<u64> {
+        let text = format!("Current week (all models): 14% used \u{b7} resets {when}");
+        let windows = windows(&text, now_ms);
+        assert_eq!(windows.len(), 1, "{when:?} is still a window");
+        windows[0].resets_at_ms
+    }
+
+    fn reset(when: &str) -> Option<u64> {
+        reset_at(when, NOW)
+    }
+
+    #[test]
+    fn e41_a_skipped_hour_of_summer_time_still_gives_a_time() {
+        // 29 Mar 2026: Paris jumps from 02:00 to 03:00 local, so 2:30am
+        // does not exist as a clock time. It still gives a time, no panic.
+        assert!(reset("Mar 29 at 2:30am (Europe/Paris)").is_some());
+    }
+
+    #[test]
+    fn e41_a_time_that_passed_is_tomorrow() {
+        // 12:00 UTC is 13:00 in Paris. 12:39pm has passed, so it is the
+        // next day: 13 Nov 2026 12:39 local is 11:39 UTC.
+        assert_eq!(reset_at("12:39pm (Europe/Paris)", NOW + 2 * HOUR), Some(1_794_569_940_000));
+    }
+
+    #[test]
+    fn e41_a_winter_day_read_in_january_is_the_last_year() {
+        // 2 Jan 2027 12:00 UTC. 31 Dec 2026 23:00 is closer than 31 Dec 2027.
+        let now = 1_798_848_000_000;
+        assert_eq!(reset_at("Dec 31 at 11pm (UTC)", now), Some(1_798_758_000_000));
+    }
+
+    #[test]
+    fn e41_a_bad_zone_name_reads_no_file() {
+        let calls = Cell::new(0);
+        let read = |_: &str| {
+            calls.set(calls.get() + 1);
+            zone("Europe/Paris")
+        };
+        let windows = parse_usage("W: 1% used \u{b7} resets Nov 15 at 11pm (../../etc/passwd)", NOW, &read);
+        assert_eq!(windows[0].resets_at_ms, None);
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn e41_a_fractional_percent_is_kept() {
+        let windows = windows("E: 7.5% used", NOW);
+        assert_eq!(windows.len(), 1);
+        assert_eq!(windows[0].used_percent, 7.5);
+    }
+
+    #[test]
+    fn e41_a_version_one_zone_file_works() {
+        // A version 1 TZif: the first part only, one type at UTC+1, no
+        // transitions.
+        let mut file = Vec::new();
+        file.extend_from_slice(b"TZif");
+        file.push(0); // version 1
+        file.extend_from_slice(&[0; 15]);
+        file.extend_from_slice(&0u32.to_be_bytes()); // isutcnt
+        file.extend_from_slice(&0u32.to_be_bytes()); // isstdcnt
+        file.extend_from_slice(&0u32.to_be_bytes()); // leapcnt
+        file.extend_from_slice(&0u32.to_be_bytes()); // timecnt
+        file.extend_from_slice(&1u32.to_be_bytes()); // typecnt
+        file.extend_from_slice(&0u32.to_be_bytes()); // charcnt
+        file.extend_from_slice(&3_600i32.to_be_bytes()); // offset
+        file.extend_from_slice(&[0; 2]); // two bytes not read
+        assert_eq!(file.len(), 50);
+        assert_eq!(utc_offset_seconds(&file, 0), Some(3_600));
+        assert_eq!(utc_offset_seconds(&file, -1), Some(3_600));
+    }
 }
