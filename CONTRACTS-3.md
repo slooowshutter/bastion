@@ -259,7 +259,8 @@ The command line, in this order:
 - The process is the leader of its own process group.
 - At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`, at most `AGENT_INIT_WAIT`. No answer: the process is stopped, and the start failed (7.3).
 - A line of stdout longer than `JOURNAL_RECORD_MAX_BYTES` is dropped with a warning in the log, and the read goes on at the next line end.
-- **Stop.** The engine closes stdin and waits `AGENT_STOP_WAIT`. Then `SIGTERM` to the process group, `AGENT_KILL_WAIT`, then `SIGKILL`.
+- **Stop.** The engine closes stdin and waits `AGENT_STOP_WAIT`. Then `SIGTERM` to the process group, `AGENT_KILL_WAIT`, then `SIGKILL`. A process that ended by itself after stdin closed can leave background commands in its group: the group then gets `SIGTERM` all the same, and `SIGKILL` after `AGENT_KILL_WAIT` when a member is still there.
+- **The end of a process.** The engine waits for the process and reads its stdout at the same time. After the process ended, it reads stdout for at most `TOOL_DRAIN` more (CONTRACTS-2.md), then it writes the note `exit`: a process outside the group that holds the pipe open does not hold the chat.
 - **Idle stop.** A process whose chat is `IDLE`, with no prompt in the queue, for `AGENT_IDLE_STOP`, is stopped with the reason `idle`. The next prompt starts one with `--resume`. (Section 14, decision 16, for background tasks.)
 - **Engine stop.** A planned stop of the engine stops every agent process (reason `engine_stop`). Agent processes do not live through an engine restart in part 3: the Keeper holds terminals only. A turn that ran is `FAILED` with `process_exit`, and the owner sends the prompt again. Section 14, decision 6.
 - At most `AGENT_PROCESSES_MAX` processes at one time. One more: the engine first stops the idle process that was idle the longest. With none idle, the start failed (7.3).

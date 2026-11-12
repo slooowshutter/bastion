@@ -7,7 +7,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES};
+use pitwall_core::limits::{AGENT_KILL_WAIT, AGENT_STDERR_LINE_MAX, AGENT_STOP_WAIT, JOURNAL_RECORD_MAX_BYTES, TOOL_DRAIN};
 use pitwall_protocol::pb::ErrorCode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{ChildStdin, Command};
@@ -69,7 +69,8 @@ pub enum Output {
     Line(Vec<u8>),
     /// A line longer than `JOURNAL_RECORD_MAX_BYTES` was dropped.
     TooLong,
-    /// The process ended, and stdout was read to its end.
+    /// The process ended, and stdout was read to its end, or for
+    /// `TOOL_DRAIN` after the end when something else holds it open.
     Exit { code: Option<i32>, signal: Option<String> },
 }
 
@@ -130,10 +131,27 @@ impl AgentProcess {
             }));
         }
         tokio::spawn(async move {
-            if let Some(stdout) = stdout {
-                read_lines(stdout, &lines).await;
-            }
-            let (code, signal) = match child.wait().await {
+            let read = async {
+                if let Some(stdout) = stdout {
+                    read_lines(stdout, &lines).await;
+                }
+            };
+            tokio::pin!(read);
+            let ended = tokio::select! {
+                _ = &mut read => None,
+                status = child.wait() => Some(status),
+            };
+            let status = match ended {
+                Some(status) => {
+                    let _ = set_exited.send(true);
+                    // A process that the agent left behind, outside its
+                    // group, can hold the pipe open for ever.
+                    let _ = tokio::time::timeout(TOOL_DRAIN, &mut read).await;
+                    status
+                }
+                None => child.wait().await,
+            };
+            let (code, signal) = match status {
                 Ok(status) => {
                     use std::os::unix::process::ExitStatusExt;
                     (status.code(), status.signal().map(signal_name))
@@ -173,19 +191,33 @@ impl AgentProcess {
     }
 
     /// Stops the process: stdin is closed, then `SIGTERM` to its group after
-    /// `AGENT_STOP_WAIT`, then `SIGKILL` after `AGENT_KILL_WAIT`. Returns
-    /// when the process ended. Its `Exit` comes on the receiver as always.
+    /// `AGENT_STOP_WAIT`, then `SIGKILL` after `AGENT_KILL_WAIT`. When the
+    /// process ended by itself, what is left of its group gets the same two
+    /// signals. Returns when the process ended. Its `Exit` comes on the
+    /// receiver as always.
     pub async fn stop(&mut self) {
         self.stdin = None;
-        if self.wait_exit(AGENT_STOP_WAIT).await {
+        if !self.wait_exit(AGENT_STOP_WAIT).await {
+            self.signal(rustix::process::Signal::TERM);
+            if !self.wait_exit(AGENT_KILL_WAIT).await {
+                self.signal(rustix::process::Signal::KILL);
+                self.wait_exit(Duration::from_secs(60)).await;
+                return;
+            }
+        }
+        // The leader ended, by itself or by `SIGTERM`. A background command
+        // of the agent can live on in its group: it ends with the agent.
+        if !self.signal(rustix::process::Signal::TERM) {
             return;
         }
-        self.signal(rustix::process::Signal::TERM);
-        if self.wait_exit(AGENT_KILL_WAIT).await {
-            return;
+        let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
+        while self.group_lives() {
+            if tokio::time::Instant::now() >= deadline {
+                self.signal(rustix::process::Signal::KILL);
+                return;
+            }
+            tokio::time::sleep(GROUP_LOOK).await;
         }
-        self.signal(rustix::process::Signal::KILL);
-        self.wait_exit(Duration::from_secs(60)).await;
     }
 
     async fn wait_exit(&mut self, limit: Duration) -> bool {
@@ -199,18 +231,32 @@ impl AgentProcess {
         tokio::time::timeout(limit, ended).await.is_ok()
     }
 
-    fn signal(&self, signal: rustix::process::Signal) {
-        // Not after the end: the number could belong to another process.
-        if *self.exited.borrow() {
-            return;
-        }
-        if let Some(group) = rustix::process::Pid::from_raw(self.pid as i32)
-            && let Err(error) = rustix::process::kill_process_group(group, signal)
-        {
-            tracing::warn!(%error, pid = self.pid, "a signal to an agent process failed");
+    /// A signal to the group of the process. False: the group has no member.
+    ///
+    /// Also after the end of the leader: the number of a group is not given
+    /// to another process while the group has a member.
+    fn signal(&self, signal: rustix::process::Signal) -> bool {
+        let Some(group) = rustix::process::Pid::from_raw(self.pid as i32) else {
+            return false;
+        };
+        match rustix::process::kill_process_group(group, signal) {
+            Ok(()) => true,
+            Err(rustix::io::Errno::SRCH) => false,
+            Err(error) => {
+                tracing::warn!(%error, pid = self.pid, "a signal to the group of an agent process failed");
+                false
+            }
         }
     }
+
+    /// True while the group of the process has a member.
+    fn group_lives(&self) -> bool {
+        rustix::process::Pid::from_raw(self.pid as i32).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
+    }
 }
+
+/// Between two looks at the group of a process that was told to end.
+const GROUP_LOOK: Duration = Duration::from_millis(50);
 
 fn signal_name(number: i32) -> String {
     match number {
@@ -427,6 +473,88 @@ mod tests {
         reader.await.expect("reader");
         assert_eq!(got.recv().await.as_deref(), Some(&b"next"[..]));
         assert_eq!(got.recv().await, None);
+    }
+
+    fn alive(pid: i32) -> bool {
+        rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+    }
+
+    async fn first_number(output: &mut mpsc::Receiver<Output>) -> i32 {
+        let Some(Output::Line(line)) = output.recv().await else {
+            panic!("no process ID");
+        };
+        String::from_utf8_lossy(&line).trim().parse().expect("a number")
+    }
+
+    #[tokio::test]
+    async fn e36_the_end_is_reported_when_a_process_outside_the_group_holds_stdout() {
+        // A session of its own: no signal to the group reaches it, and it
+        // holds the stdout of the agent open.
+        let script = "perl -MPOSIX -e 'setsid(); sleep 60' & echo $!; exit 4";
+        let (mut process, mut output) = AgentProcess::start(&spec(script), "chat").expect("start");
+        let holder = first_number(&mut output).await;
+        let started = std::time::Instant::now();
+        let exit = tokio::time::timeout(Duration::from_secs(20), output.recv()).await;
+        let _ = rustix::process::kill_process(
+            rustix::process::Pid::from_raw(holder).expect("a process ID"),
+            rustix::process::Signal::KILL,
+        );
+        assert_eq!(
+            exit.expect("the end of the agent is reported while its stdout is still open"),
+            Some(Output::Exit {
+                code: Some(4),
+                signal: None
+            })
+        );
+        assert!(started.elapsed() < pitwall_core::limits::TOOL_DRAIN + Duration::from_secs(3));
+        // A stop after the end returns at once.
+        tokio::time::timeout(Duration::from_secs(1), process.stop()).await.expect("stop");
+    }
+
+    #[tokio::test]
+    async fn e36_a_stop_ends_the_group_of_a_leader_that_ended_by_itself() {
+        // The agent ends at the end of its stdin. Its background command
+        // holds no pipe, and nothing tells it to end.
+        let script = "sleep 300 > /dev/null 2>&1 & echo $!; cat > /dev/null";
+        let (mut process, mut output) = AgentProcess::start(&spec(script), "chat").expect("start");
+        let background = first_number(&mut output).await;
+        process.stop().await;
+        assert_eq!(
+            all(output).await.last(),
+            Some(&Output::Exit {
+                code: Some(0),
+                signal: None
+            })
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let lives = alive(background);
+        if lives {
+            let _ = rustix::process::kill_process(
+                rustix::process::Pid::from_raw(background).expect("a process ID"),
+                rustix::process::Signal::KILL,
+            );
+        }
+        assert!(!lives, "the background command {background} of the agent lives on after the stop");
+    }
+
+    #[tokio::test]
+    async fn e36_a_stop_kills_a_member_of_the_group_that_ignores_sigterm() {
+        let script = "(trap '' TERM; while :; do sleep 1; done) > /dev/null 2>&1 & echo $!; cat > /dev/null";
+        let (mut process, mut output) = AgentProcess::start(&spec(script), "chat").expect("start");
+        let background = first_number(&mut output).await;
+        let started = std::time::Instant::now();
+        process.stop().await;
+        let waited = started.elapsed();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let lives = alive(background);
+        if lives {
+            let _ = rustix::process::kill_process(
+                rustix::process::Pid::from_raw(background).expect("a process ID"),
+                rustix::process::Signal::KILL,
+            );
+        }
+        assert!(!lives, "the background command {background} of the agent lives on after the stop");
+        assert!(waited >= AGENT_KILL_WAIT, "SIGKILL comes after the wait");
     }
 
     #[tokio::test]
