@@ -177,6 +177,9 @@ public enum HostStore {
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
              .chatUpserted, .chatRemoved, .none:
             break
+        // Part 6: the ports of a workspace (card A33). They change no terminal.
+        case .workspacePorts:
+            break
         }
     }
 }

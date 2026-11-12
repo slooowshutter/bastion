@@ -2048,6 +2048,7 @@ fn update(chat_id: &str, title: Option<&str>, model: Option<&str>, effort: Optio
         title: title.map(str::to_string),
         model: model.map(str::to_string),
         effort: effort.map(str::to_string),
+        account: None,
     })
 }
 

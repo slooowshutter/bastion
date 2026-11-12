@@ -141,29 +141,58 @@ pub async fn take(
     Ok(take_all(tools, worktree, env, workspace_id, kind, turn_id, known_n).await?.0)
 }
 
-/// `take`, and the path of every entry that was left out, as git printed
-/// it: `Taken.skipped` holds at most `CHECKPOINT_SKIPPED_MAX` of them.
-async fn take_all(
-    tools: &Tools,
-    worktree: &Path,
-    env: &Env,
-    workspace_id: &str,
-    kind: pb::CheckpointKind,
-    turn_id: &str,
-    known_n: u32,
-) -> Result<(Taken, Vec<Vec<u8>>), EngineError> {
+/// The worktree tree of CONTRACTS-6.md section 1: what `worktree_tree` gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorktreeTree {
+    /// The ID of the git tree. No commit and no ref point at it.
+    pub tree_id: String,
+    /// Untracked files that are too big to be inside: path and size. At most
+    /// `CHECKPOINT_SKIPPED_MAX`, then one entry with the path `…` whose
+    /// `bytes` is the count of the rest.
+    pub skipped: Vec<pb::SkippedFile>,
+}
+
+/// The git tree of the worktree as it is now, made as a checkpoint makes
+/// it: every change of a tracked file, and every file that git does not
+/// track and does not ignore, of `CHECKPOINT_FILE_MAX_BYTES` or less. No
+/// commit and no ref are made. The index, the branch and `git status` of
+/// the owner do not change.
+///
+/// The caller holds the line of the workspace (CONTRACTS-3.md 10.6): this
+/// removes the scratch files that a killed checkpoint left, so it must not
+/// run beside a checkpoint or a restore of the same workspace. In the
+/// engine, call `Engine::worktree_tree`, which takes the line.
+///
+/// `FAILED_PRECONDITION`: the worktree has no commit yet. A git command
+/// that fails: `TOOL_FAILED`, with what git printed (the caller hides it
+/// from a client).
+pub async fn worktree_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<WorktreeTree, EngineError> {
+    let now = tree_now(tools, worktree, env).await?;
+    Ok(WorktreeTree {
+        tree_id: now.tree,
+        skipped: now.skipped,
+    })
+}
+
+/// What `tree_now` made.
+struct TreeNow {
+    /// `HEAD` of the worktree.
+    head_id: String,
+    tree: String,
+    skipped: Vec<pb::SkippedFile>,
+    /// The path of every entry that was left out, as git printed it.
+    left_out: Vec<Vec<u8>>,
+}
+
+/// The tree of the worktree as it is now, written with an index of its
+/// own. `take_all` and `worktree_tree` share it.
+async fn tree_now(tools: &Tools, worktree: &Path, env: &Env) -> Result<TreeNow, EngineError> {
     let head_id = commit_of(tools, worktree, env, "HEAD")
         .await?
         .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the workspace has no commit yet"))?;
-    let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)
-        .await?
-        .stdout
-        .trim()
-        .to_string();
     let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
     sweep(&git_dir);
     let scratch = Scratch::new(&git_dir);
-
     // Everything below works on an index of its own. It starts as the
     // owner's index, which knows the size and time of each file: `add -u`
     // then reads only the files that changed (test 17: 50,000 files, 2.3 s
@@ -241,6 +270,37 @@ async fn take_all(
         git(tools, worktree, &own, &["--literal-pathspecs", "add", &from, "--pathspec-file-nul"]).await?;
     }
     let tree = git(tools, worktree, &own, &["write-tree"]).await?;
+
+    Ok(TreeNow {
+        head_id,
+        tree,
+        skipped,
+        left_out,
+    })
+}
+
+/// `take`, and the path of every entry that was left out, as git printed
+/// it: `Taken.skipped` holds at most `CHECKPOINT_SKIPPED_MAX` of them.
+async fn take_all(
+    tools: &Tools,
+    worktree: &Path,
+    env: &Env,
+    workspace_id: &str,
+    kind: pb::CheckpointKind,
+    turn_id: &str,
+    known_n: u32,
+) -> Result<(Taken, Vec<Vec<u8>>), EngineError> {
+    let TreeNow {
+        head_id,
+        tree,
+        skipped,
+        left_out,
+    } = tree_now(tools, worktree, env).await?;
+    let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)
+        .await?
+        .stdout
+        .trim()
+        .to_string();
 
     let before = highest_ref(tools, worktree, env, workspace_id).await?;
     let before_commit = match before {

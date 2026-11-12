@@ -164,11 +164,7 @@ fn is_host_path(origin: &str) -> bool {
 
 /// "owner/name" of an origin at github.com, in lower case (5.2).
 fn github_repo(origin: &str) -> Option<String> {
-    let rest = ["https://github.com/", "git@github.com:", "ssh://git@github.com/"]
-        .iter()
-        .find_map(|head| origin.strip_prefix(head))?;
-    let rest = rest.strip_suffix(".git").unwrap_or(rest).trim_end_matches('/');
-    (rest.split('/').count() == 2).then(|| rest.to_lowercase())
+    crate::pulls::github_repo(origin).map(|repo| repo.to_lowercase())
 }
 
 /// The place and the variables of a terminal that starts again after an
@@ -717,6 +713,18 @@ impl Engine {
                 "the tool hub answers only on the local socket of the host",
             )),
             Body::HubCall(call) => self.hub_call(call).await.map(Outcome::HubReply),
+            // Part 6 (CONTRACTS-6.md section 2). `review.rs` has the wiring
+            // of the cards E42, E43 and E44; card E47 is in the store.
+            Body::ListFiles(list) => self.list_files(list).await.map(Outcome::Files),
+            Body::ReadFile(read) => self.read_file(read).await.map(Outcome::File),
+            Body::WriteFile(write) => self.write_file(write).await.map(Outcome::File),
+            Body::DiffWorkspace(ask) => self.diff_workspace(ask).await.map(Outcome::Diff),
+            Body::DiffFile(ask) => self.diff_file(ask).await.map(Outcome::FileDiff),
+            Body::PushBranch(push) => self.push_branch(push).await,
+            Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
+            Body::UsageQuery(query) => self.store(|s| s.usage_query(&query)).map(Outcome::UsageReport),
+            Body::LimitHistory(query) => self.store(|s| s.limit_history(&query)).map(Outcome::LimitSamples),
+            // The other commands of part 6 wait for their cards (E45).
             other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
         }
     }
@@ -911,6 +919,9 @@ impl Engine {
                 ));
             }
         }
+        if !["", "automatic", "manual"].contains(&organization.account_change.as_str()) {
+            return Err(EngineError::invalid("account_change is automatic or manual"));
+        }
         // The text of the git config says if the identity is fine, before anything is stored.
         logins::gitconfig_text(&self.inner.options.home, &organization.git_name, &organization.git_email, None)?;
         self.store(|s| s.update_organization(&organization))?;
@@ -1100,6 +1111,10 @@ impl Engine {
                 | Body::OpenTerminal(_)
                 | Body::CreateChat(_)
                 | Body::RestoreCheckpoint(_)
+                // Part 6 (the table of CONTRACTS-6.md section 2).
+                | Body::WriteFile(_)
+                | Body::PushBranch(_)
+                | Body::CreatePullRequest(_)
         )
     }
 
@@ -1201,6 +1216,15 @@ impl Upper for Engine {
                 | Some(Body::RestoreCheckpoint(_))
                 // A process that does not listen takes seconds to stop.
                 | Some(Body::StopChat(_))
+                // Part 6 (the table of CONTRACTS-6.md section 2): git and
+                // `gh` take their time, and a big query of the usage too.
+                | Some(Body::ListFiles(_))
+                | Some(Body::DiffWorkspace(_))
+                | Some(Body::DiffFile(_))
+                | Some(Body::PushBranch(_))
+                | Some(Body::CreatePullRequest(_))
+                | Some(Body::UsageQuery(_))
+                | Some(Body::LimitHistory(_))
         )
     }
 

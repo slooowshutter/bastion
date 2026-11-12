@@ -1,5 +1,5 @@
-//! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10 and
-//! of CONTRACTS-3.md section 12. Code never writes one of these numbers a
+//! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
+//! CONTRACTS-3.md section 12 and of CONTRACTS-6.md section 14. Code never writes one of these numbers a
 //! second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
@@ -345,3 +345,113 @@ pub const PROBE_WAIT: Duration = Duration::from_secs(30);
 /// A look at a folder of the owner before a command uses it (CONTRACTS-2.md
 /// 5.4): macOS can hold it behind a question on the screen of the host.
 pub const FOLDER_ACCESS_WAIT: Duration = Duration::from_secs(5);
+
+// ------------------------------------------------ part 6 (CONTRACTS-6.md 14)
+
+/// Entries of one `list_files`.
+pub const FILE_LIST_PAGE: usize = 5_000;
+
+/// Encoded entries of one `list_files` (768 KiB).
+pub const FILE_LIST_PAGE_BYTES: usize = 786_432;
+
+/// Files of the roots of one `list_files`, or of a project of kind `FOLDER`.
+pub const FILE_LIST_MAX: usize = 200_000;
+
+/// The data of one `read_file` (512 KiB). A bigger file has no revision and
+/// opens read-only.
+pub const FILE_READ_MAX_BYTES: u64 = 524_288;
+
+/// The data of one `write_file` (512 KiB).
+pub const FILE_WRITE_MAX_BYTES: usize = 524_288;
+
+/// The app reads the revision of the open file this often.
+pub const FILE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// The app reads the list and the diff this often, while they are shown.
+pub const LIST_POLL_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Files of one `diff_workspace`.
+pub const DIFF_FILES_MAX: usize = 2_000;
+
+/// Encoded files of one `diff_workspace` (768 KiB).
+pub const DIFF_LIST_BYTES: usize = 786_432;
+
+/// The text of one `diff_file` (512 KiB).
+pub const DIFF_FILE_MAX_BYTES: usize = 524_288;
+
+/// A push, with its hooks.
+pub const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Characters of the title of a pull request.
+pub const PR_TITLE_MAX: usize = 256;
+
+/// The body of a pull request (64 KiB).
+pub const PR_BODY_MAX_BYTES: usize = 65_536;
+
+/// Between two asks of the pull requests of a project.
+pub const PR_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Pull requests of one ask.
+pub const PR_LIST_MAX: usize = 200;
+
+/// Checks of one pull request in the `git:` stream.
+pub const CHECKS_MAX: usize = 100;
+
+/// Entries of `lost` of one `preview_archive`.
+pub const LOST_LIST_MAX: usize = 1_000;
+
+/// Encoded entries of `lost` (384 KiB). The choices of an archive repeat
+/// its paths: both fit in a frame.
+pub const LOST_LIST_BYTES: usize = 393_216;
+
+/// A NUL in these first bytes makes a file binary (the rule of git).
+pub const BINARY_SNIFF_BYTES: usize = 8_000;
+
+/// A `.pitwall-write-*` file older than this is a leftover of a crash.
+pub const WRITE_LEFTOVER_AGE: Duration = Duration::from_secs(3_600);
+
+/// Ports listed for one workspace.
+pub const PORTS_MAX: usize = 64;
+
+/// Folder names that a build makes again (ARCHITECTURE.md 22.6).
+pub const REBUILD_FOLDERS: [&str; 11] = [
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    ".next",
+    ".turbo",
+    "DerivedData",
+    "__pycache__",
+    ".pytest_cache",
+    ".gradle",
+    "Pods",
+];
+
+/// Between two notifications of one chat, in the app.
+pub const NOTIFY_MIN_GAP: Duration = Duration::from_secs(30);
+
+/// A limit sample newer than this counts when the engine looks for the
+/// next account at a limit (15 minutes).
+pub const LIMIT_SAMPLE_FRESH: Duration = Duration::from_secs(900);
+
+/// Rows of one `usage_query`.
+pub const USAGE_ROWS_MAX: usize = 5_000;
+
+/// Encoded rows of one `usage_query` (768 KiB).
+pub const USAGE_REPORT_BYTES: usize = 786_432;
+
+/// Encoded samples of one `limit_history` (768 KiB).
+pub const LIMIT_REPORT_BYTES: usize = 786_432;
+
+/// Between two looks at the ports that listen.
+pub const PORT_SCAN_INTERVAL: Duration = Duration::from_secs(5);
+
+/// One WebSocket message of a forward (64 KiB).
+pub const FORWARD_CHUNK_BYTES: usize = 65_536;
+
+/// Forwards of one app.
+pub const FORWARDS_MAX: usize = 20;
+
+/// Connections of one forward.
+pub const FORWARD_CONNECTIONS_MAX: usize = 64;

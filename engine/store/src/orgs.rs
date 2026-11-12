@@ -118,7 +118,7 @@ impl Store {
     /// organizations are in the order of `created_ms`, then of their ID.
     pub fn organizations(&self) -> Result<Vec<pb::Organization>> {
         let mut stmt = self.conn().prepare(
-            "SELECT organization_id, name, git_login_id, git_name, git_email, created_ms
+            "SELECT organization_id, name, git_login_id, git_name, git_email, created_ms, account_change
              FROM organization ORDER BY created_ms, organization_id",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -129,11 +129,12 @@ impl Store {
                 row.get::<_, String>(3)?,
                 row.get::<_, String>(4)?,
                 row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
             ))
         })?;
         let mut organizations = Vec::new();
         for row in rows {
-            let (organization_id, name, git_login_id, git_name, git_email, created_ms) = row?;
+            let (organization_id, name, git_login_id, git_name, git_email, created_ms, account_change) = row?;
             let mut organization = pb::Organization {
                 organization_id,
                 name,
@@ -142,6 +143,7 @@ impl Store {
                 git_email,
                 accounts: Vec::new(),
                 created_ms: ms_to_u64(created_ms)?,
+                account_change,
             };
             organization.accounts = self.orgs_accounts_of(&organization.organization_id)?;
             organizations.push(organization);
@@ -154,7 +156,7 @@ impl Store {
         let row = self
             .conn()
             .query_row(
-                "SELECT organization_id, name, git_login_id, git_name, git_email, created_ms
+                "SELECT organization_id, name, git_login_id, git_name, git_email, created_ms, account_change
                  FROM organization WHERE organization_id = ?1",
                 [organization_id],
                 |row| {
@@ -165,11 +167,12 @@ impl Store {
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
                         row.get::<_, i64>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((organization_id, name, git_login_id, git_name, git_email, created_ms)) = row else {
+        let Some((organization_id, name, git_login_id, git_name, git_email, created_ms, account_change)) = row else {
             return Ok(None);
         };
         let mut organization = pb::Organization {
@@ -180,6 +183,7 @@ impl Store {
             git_email,
             accounts: Vec::new(),
             created_ms: ms_to_u64(created_ms)?,
+            account_change,
         };
         organization.accounts = self.orgs_accounts_of(&organization.organization_id)?;
         Ok(Some(organization))
@@ -193,7 +197,10 @@ impl Store {
             .ok_or_else(|| StoreError::NotFound("no organization".into()))
     }
 
-    /// A new organization, with its accounts. `Exists` when the ID or the
+    /// A new organization, with its accounts. `account_change` is stored as
+    /// it is given: `manual`, or `automatic`, or empty, which means
+    /// `automatic` too (CONTRACTS-6.md 9.2). A row from before part 6 reads
+    /// as `automatic`. `Exists` when the ID or the
     /// name is taken. `NotFound` when `git_login_id` is not empty and names
     /// no login. An empty `git_login_id` is stored as NULL.
     pub fn insert_organization(&self, organization: &pb::Organization) -> Result<()> {
@@ -205,8 +212,8 @@ impl Store {
         };
         tx.execute(
             "INSERT INTO organization
-             (organization_id, name, git_login_id, git_name, git_email, created_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+             (organization_id, name, git_login_id, git_name, git_email, created_ms, account_change)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             rusqlite::params![
                 organization.organization_id,
                 organization.name,
@@ -214,6 +221,7 @@ impl Store {
                 organization.git_name,
                 organization.git_email,
                 ms_to_i64(organization.created_ms)?,
+                organization.account_change,
             ],
         )
         .map_err(|error| {
@@ -228,7 +236,8 @@ impl Store {
         Ok(())
     }
 
-    /// Replaces the name, the login, the git identity and the whole list of
+    /// Replaces the name, the login, the git identity, `account_change` (as
+    /// it is given) and the whole list of
     /// accounts (their `position` is their place in the list), in one
     /// transaction. `created_ms` stays. `NotFound` for no such organization
     /// or login, `Exists` for a name that another organization has.
@@ -242,7 +251,7 @@ impl Store {
         let changed = tx
             .execute(
                 "UPDATE organization
-                 SET name = ?2, git_login_id = ?3, git_name = ?4, git_email = ?5
+                 SET name = ?2, git_login_id = ?3, git_name = ?4, git_email = ?5, account_change = ?6
                  WHERE organization_id = ?1",
                 rusqlite::params![
                     organization.organization_id,
@@ -250,6 +259,7 @@ impl Store {
                     login,
                     organization.git_name,
                     organization.git_email,
+                    organization.account_change,
                 ],
             )
             .map_err(|error| {

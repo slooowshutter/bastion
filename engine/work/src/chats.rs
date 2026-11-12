@@ -547,6 +547,8 @@ impl State {
             created_ms: self.row.created_ms,
             active_ms: self.row.active_ms,
             queued: self.queue.len() as u32,
+            // Card E46 sets it in `LIMIT_WAIT` (CONTRACTS-6.md 9.2).
+            resets_at_ms: 0,
         }
     }
 
@@ -1470,6 +1472,15 @@ impl Engine {
 
     pub(crate) async fn update_chat(&self, update: pb::UpdateChat) -> Result<pb::Chat, EngineError> {
         let chat = self.chat(&update.chat_id)?;
+        // Card E46 (CONTRACTS-6.md 9.1) builds the change of account. Until
+        // then it is refused: a change that is dropped in silence would
+        // let the owner think that the chat is on the other account.
+        if update.account.is_some() {
+            return Err(EngineError::internal(
+                "update_chat",
+                "the change of account is not built yet (card E46)",
+            ));
+        }
         if let Some(title) = &update.title {
             check_title(title)?;
         }

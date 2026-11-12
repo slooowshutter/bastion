@@ -516,6 +516,10 @@ public nonisolated enum PWWorkspaceStep: SwiftProtobuf.Enum, Swift.CaseIterable 
   case context // = 5
   case ports // = 6
   case setup // = 7
+
+  /// Part 6: the step of ARCHIVING and RESTORING (CONTRACTS-6.md 7.1).
+  case archive // = 8
+  case restore // = 9
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -532,6 +536,8 @@ public nonisolated enum PWWorkspaceStep: SwiftProtobuf.Enum, Swift.CaseIterable 
     case 5: self = .context
     case 6: self = .ports
     case 7: self = .setup
+    case 8: self = .archive
+    case 9: self = .restore
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -546,6 +552,8 @@ public nonisolated enum PWWorkspaceStep: SwiftProtobuf.Enum, Swift.CaseIterable 
     case .context: return 5
     case .ports: return 6
     case .setup: return 7
+    case .archive: return 8
+    case .restore: return 9
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -560,6 +568,8 @@ public nonisolated enum PWWorkspaceStep: SwiftProtobuf.Enum, Swift.CaseIterable 
     .context,
     .ports,
     .setup,
+    .archive,
+    .restore,
   ]
 
 }
@@ -1134,6 +1144,9 @@ public nonisolated enum PWCheckpointKind: SwiftProtobuf.Enum, Swift.CaseIterable
   case beforePrompt // = 1
   case turnEnd // = 2
   case beforeRestore // = 3
+
+  /// Part 6: the last state of a workspace before its archive.
+  case beforeArchive // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -1146,6 +1159,7 @@ public nonisolated enum PWCheckpointKind: SwiftProtobuf.Enum, Swift.CaseIterable
     case 1: self = .beforePrompt
     case 2: self = .turnEnd
     case 3: self = .beforeRestore
+    case 4: self = .beforeArchive
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -1156,6 +1170,7 @@ public nonisolated enum PWCheckpointKind: SwiftProtobuf.Enum, Swift.CaseIterable
     case .beforePrompt: return 1
     case .turnEnd: return 2
     case .beforeRestore: return 3
+    case .beforeArchive: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -1166,6 +1181,437 @@ public nonisolated enum PWCheckpointKind: SwiftProtobuf.Enum, Swift.CaseIterable
     .beforePrompt,
     .turnEnd,
     .beforeRestore,
+    .beforeArchive,
+  ]
+
+}
+
+public nonisolated enum PWFileKind: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case file // = 1
+  case link // = 2
+  case submodule // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .file
+    case 2: self = .link
+    case 3: self = .submodule
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .file: return 1
+    case .link: return 2
+    case .submodule: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWFileKind] = [
+    .unspecified,
+    .file,
+    .link,
+    .submodule,
+  ]
+
+}
+
+public nonisolated enum PWFileGitState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case clean // = 1
+  case modified // = 2
+  case added // = 3
+  case deleted // = 4
+  case renamed // = 5
+  case untracked // = 6
+  case conflict // = 7
+
+  /// A root that git ignores: `.context/`, a shared folder, a file of the copy list.
+  case ignored // = 8
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .clean
+    case 2: self = .modified
+    case 3: self = .added
+    case 4: self = .deleted
+    case 5: self = .renamed
+    case 6: self = .untracked
+    case 7: self = .conflict
+    case 8: self = .ignored
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .clean: return 1
+    case .modified: return 2
+    case .added: return 3
+    case .deleted: return 4
+    case .renamed: return 5
+    case .untracked: return 6
+    case .conflict: return 7
+    case .ignored: return 8
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWFileGitState] = [
+    .unspecified,
+    .clean,
+    .modified,
+    .added,
+    .deleted,
+    .renamed,
+    .untracked,
+    .conflict,
+    .ignored,
+  ]
+
+}
+
+public nonisolated enum PWDiffStatus: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case added // = 1
+  case modified // = 2
+  case deleted // = 3
+  case renamed // = 4
+  case typeChanged // = 5
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .added
+    case 2: self = .modified
+    case 3: self = .deleted
+    case 4: self = .renamed
+    case 5: self = .typeChanged
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .added: return 1
+    case .modified: return 2
+    case .deleted: return 3
+    case .renamed: return 4
+    case .typeChanged: return 5
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWDiffStatus] = [
+    .unspecified,
+    .added,
+    .modified,
+    .deleted,
+    .renamed,
+    .typeChanged,
+  ]
+
+}
+
+public nonisolated enum PWPullRequestState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case `open` // = 1
+  case draft // = 2
+  case merged // = 3
+  case closed // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .open
+    case 2: self = .draft
+    case 3: self = .merged
+    case 4: self = .closed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .open: return 1
+    case .draft: return 2
+    case .merged: return 3
+    case .closed: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWPullRequestState] = [
+    .unspecified,
+    .open,
+    .draft,
+    .merged,
+    .closed,
+  ]
+
+}
+
+public nonisolated enum PWCheckState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case pending // = 1
+  case passed // = 2
+  case failed // = 3
+  case skipped // = 4
+  case cancelled // = 5
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .pending
+    case 2: self = .passed
+    case 3: self = .failed
+    case 4: self = .skipped
+    case 5: self = .cancelled
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .pending: return 1
+    case .passed: return 2
+    case .failed: return 3
+    case .skipped: return 4
+    case .cancelled: return 5
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWCheckState] = [
+    .unspecified,
+    .pending,
+    .passed,
+    .failed,
+    .skipped,
+    .cancelled,
+  ]
+
+}
+
+public nonisolated enum PWLostWhy: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// Not in git and above CHECKPOINT_FILE_MAX_BYTES.
+  case tooLarge // = 1
+
+  /// Ignored by git, and not in a folder that a build makes again.
+  case ignored // = 2
+
+  /// A file of the copy list whose bytes are not those of the master.
+  case changedCopy // = 3
+
+  /// A folder that is a git repository of its own.
+  case nestedRepo // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .tooLarge
+    case 2: self = .ignored
+    case 3: self = .changedCopy
+    case 4: self = .nestedRepo
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .tooLarge: return 1
+    case .ignored: return 2
+    case .changedCopy: return 3
+    case .nestedRepo: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWLostWhy] = [
+    .unspecified,
+    .tooLarge,
+    .ignored,
+    .changedCopy,
+    .nestedRepo,
+  ]
+
+}
+
+public nonisolated enum PWLostChoice: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case moveToShared // = 1
+  case keep // = 2
+  case delete // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .moveToShared
+    case 2: self = .keep
+    case 3: self = .delete
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .moveToShared: return 1
+    case .keep: return 2
+    case .delete: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWLostChoice] = [
+    .unspecified,
+    .moveToShared,
+    .keep,
+    .delete,
+  ]
+
+}
+
+public nonisolated enum PWUsageKey: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case day // = 1
+  case hour // = 2
+  case weekday // = 3
+  case agent // = 4
+  case account // = 5
+  case model // = 6
+  case organization // = 7
+  case workspace // = 8
+  case tool // = 9
+  case dayHour // = 10
+  case chat // = 11
+  case turn // = 12
+  case source // = 13
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .day
+    case 2: self = .hour
+    case 3: self = .weekday
+    case 4: self = .agent
+    case 5: self = .account
+    case 6: self = .model
+    case 7: self = .organization
+    case 8: self = .workspace
+    case 9: self = .tool
+    case 10: self = .dayHour
+    case 11: self = .chat
+    case 12: self = .turn
+    case 13: self = .source
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .day: return 1
+    case .hour: return 2
+    case .weekday: return 3
+    case .agent: return 4
+    case .account: return 5
+    case .model: return 6
+    case .organization: return 7
+    case .workspace: return 8
+    case .tool: return 9
+    case .dayHour: return 10
+    case .chat: return 11
+    case .turn: return 12
+    case .source: return 13
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWUsageKey] = [
+    .unspecified,
+    .day,
+    .hour,
+    .weekday,
+    .agent,
+    .account,
+    .model,
+    .organization,
+    .workspace,
+    .tool,
+    .dayHour,
+    .chat,
+    .turn,
+    .source,
   ]
 
 }
@@ -1770,6 +2216,9 @@ public nonisolated struct PWHostSnapshot: Sendable {
   /// Part 3.
   public var chats: [PWChat] = []
 
+  /// Part 6.
+  public var ports: [PWWorkspacePorts] = []
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -1876,6 +2325,15 @@ public nonisolated struct PWHostEvent: @unchecked Sendable {
     set {_uniqueStorage()._event = .chatRemoved(newValue)}
   }
 
+  /// Part 6: sent when the list of a workspace changed.
+  public var workspacePorts: PWWorkspacePorts {
+    get {
+      if case .workspacePorts(let v)? = _storage._event {return v}
+      return PWWorkspacePorts()
+    }
+    set {_uniqueStorage()._event = .workspacePorts(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Event: Equatable, Sendable {
@@ -1889,6 +2347,8 @@ public nonisolated struct PWHostEvent: @unchecked Sendable {
     case workspaceRemoved(PWRemoved)
     case chatUpserted(PWChat)
     case chatRemoved(PWRemoved)
+    /// Part 6: sent when the list of a workspace changed.
+    case workspacePorts(PWWorkspacePorts)
 
   }
 
@@ -2278,6 +2738,111 @@ public nonisolated struct PWCommand: Sendable {
     set {body = .hubCall(newValue)}
   }
 
+  /// Part 6 (CONTRACTS-6.md).
+  public var listFiles: PWListFiles {
+    get {
+      if case .listFiles(let v)? = body {return v}
+      return PWListFiles()
+    }
+    set {body = .listFiles(newValue)}
+  }
+
+  public var readFile: PWReadFile {
+    get {
+      if case .readFile(let v)? = body {return v}
+      return PWReadFile()
+    }
+    set {body = .readFile(newValue)}
+  }
+
+  public var writeFile: PWWriteFile {
+    get {
+      if case .writeFile(let v)? = body {return v}
+      return PWWriteFile()
+    }
+    set {body = .writeFile(newValue)}
+  }
+
+  public var diffWorkspace: PWDiffWorkspace {
+    get {
+      if case .diffWorkspace(let v)? = body {return v}
+      return PWDiffWorkspace()
+    }
+    set {body = .diffWorkspace(newValue)}
+  }
+
+  public var diffFile: PWDiffFile {
+    get {
+      if case .diffFile(let v)? = body {return v}
+      return PWDiffFile()
+    }
+    set {body = .diffFile(newValue)}
+  }
+
+  public var createPullRequest: PWCreatePullRequest {
+    get {
+      if case .createPullRequest(let v)? = body {return v}
+      return PWCreatePullRequest()
+    }
+    set {body = .createPullRequest(newValue)}
+  }
+
+  public var previewArchive: PWPreviewArchive {
+    get {
+      if case .previewArchive(let v)? = body {return v}
+      return PWPreviewArchive()
+    }
+    set {body = .previewArchive(newValue)}
+  }
+
+  public var archiveWorkspace: PWArchiveWorkspace {
+    get {
+      if case .archiveWorkspace(let v)? = body {return v}
+      return PWArchiveWorkspace()
+    }
+    set {body = .archiveWorkspace(newValue)}
+  }
+
+  public var restoreWorkspace: PWRestoreWorkspace {
+    get {
+      if case .restoreWorkspace(let v)? = body {return v}
+      return PWRestoreWorkspace()
+    }
+    set {body = .restoreWorkspace(newValue)}
+  }
+
+  public var deleteWorkspace: PWDeleteWorkspace {
+    get {
+      if case .deleteWorkspace(let v)? = body {return v}
+      return PWDeleteWorkspace()
+    }
+    set {body = .deleteWorkspace(newValue)}
+  }
+
+  public var usageQuery: PWUsageQuery {
+    get {
+      if case .usageQuery(let v)? = body {return v}
+      return PWUsageQuery()
+    }
+    set {body = .usageQuery(newValue)}
+  }
+
+  public var limitHistory: PWLimitHistory {
+    get {
+      if case .limitHistory(let v)? = body {return v}
+      return PWLimitHistory()
+    }
+    set {body = .limitHistory(newValue)}
+  }
+
+  public var pushBranch: PWPushBranch {
+    get {
+      if case .pushBranch(let v)? = body {return v}
+      return PWPushBranch()
+    }
+    set {body = .pushBranch(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -2316,6 +2881,20 @@ public nonisolated struct PWCommand: Sendable {
     /// Part 3, third version of CONTRACTS-3.md (sections 15 and 16).
     case uploadAttachment(PWUploadAttachment)
     case hubCall(PWHubCall)
+    /// Part 6 (CONTRACTS-6.md).
+    case listFiles(PWListFiles)
+    case readFile(PWReadFile)
+    case writeFile(PWWriteFile)
+    case diffWorkspace(PWDiffWorkspace)
+    case diffFile(PWDiffFile)
+    case createPullRequest(PWCreatePullRequest)
+    case previewArchive(PWPreviewArchive)
+    case archiveWorkspace(PWArchiveWorkspace)
+    case restoreWorkspace(PWRestoreWorkspace)
+    case deleteWorkspace(PWDeleteWorkspace)
+    case usageQuery(PWUsageQuery)
+    case limitHistory(PWLimitHistory)
+    case pushBranch(PWPushBranch)
 
   }
 
@@ -2489,6 +3068,72 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .hubReply(newValue)}
   }
 
+  /// Part 6.
+  public var files: PWFileList {
+    get {
+      if case .files(let v)? = _storage._result {return v}
+      return PWFileList()
+    }
+    set {_uniqueStorage()._result = .files(newValue)}
+  }
+
+  /// For read_file and write_file.
+  public var file: PWFileContent {
+    get {
+      if case .file(let v)? = _storage._result {return v}
+      return PWFileContent()
+    }
+    set {_uniqueStorage()._result = .file(newValue)}
+  }
+
+  public var diff: PWWorkspaceDiff {
+    get {
+      if case .diff(let v)? = _storage._result {return v}
+      return PWWorkspaceDiff()
+    }
+    set {_uniqueStorage()._result = .diff(newValue)}
+  }
+
+  public var fileDiff: PWFileDiff {
+    get {
+      if case .fileDiff(let v)? = _storage._result {return v}
+      return PWFileDiff()
+    }
+    set {_uniqueStorage()._result = .fileDiff(newValue)}
+  }
+
+  public var pullRequest: PWPullRequest {
+    get {
+      if case .pullRequest(let v)? = _storage._result {return v}
+      return PWPullRequest()
+    }
+    set {_uniqueStorage()._result = .pullRequest(newValue)}
+  }
+
+  public var archivePreview: PWArchivePreview {
+    get {
+      if case .archivePreview(let v)? = _storage._result {return v}
+      return PWArchivePreview()
+    }
+    set {_uniqueStorage()._result = .archivePreview(newValue)}
+  }
+
+  public var usageReport: PWUsageReport {
+    get {
+      if case .usageReport(let v)? = _storage._result {return v}
+      return PWUsageReport()
+    }
+    set {_uniqueStorage()._result = .usageReport(newValue)}
+  }
+
+  public var limitSamples: PWLimitSamples {
+    get {
+      if case .limitSamples(let v)? = _storage._result {return v}
+      return PWLimitSamples()
+    }
+    set {_uniqueStorage()._result = .limitSamples(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -2525,6 +3170,16 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     case upload(PWUploadStatus)
     /// For hub_call.
     case hubReply(PWHubReply)
+    /// Part 6.
+    case files(PWFileList)
+    /// For read_file and write_file.
+    case file(PWFileContent)
+    case diff(PWWorkspaceDiff)
+    case fileDiff(PWFileDiff)
+    case pullRequest(PWPullRequest)
+    case archivePreview(PWArchivePreview)
+    case usageReport(PWUsageReport)
+    case limitSamples(PWLimitSamples)
 
   }
 
@@ -2675,6 +3330,10 @@ public nonisolated struct PWOrganization: Sendable {
   public var accounts: [PWAgentAccount] = []
 
   public var createdMs: UInt64 = 0
+
+  /// Part 6: "automatic" (the default, also when empty) or "manual": the
+  /// change of account of a chat at a limit (CONTRACTS-6.md 9.2).
+  public var accountChange: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3124,6 +3783,9 @@ public nonisolated struct PWWorkspace: Sendable {
 
   public var createdMs: UInt64 = 0
 
+  /// Part 6: when the workspace was archived. 0: it is not.
+  public var archivedMs: UInt64 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3170,6 +3832,16 @@ public nonisolated struct PWCreateWorkspace: Sendable {
     set {start = .workspaceID(newValue)}
   }
 
+  /// Part 6: the worktree is on this branch itself, with no new branch
+  /// (the move off Conductor, CONTRACTS-6.md section 13).
+  public var existingBranch: String {
+    get {
+      if case .existingBranch(let v)? = start {return v}
+      return String()
+    }
+    set {start = .existingBranch(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   /// What the workspace starts from. None set: the base branch of the project.
@@ -3180,6 +3852,9 @@ public nonisolated struct PWCreateWorkspace: Sendable {
     case pullRequest(UInt32)
     /// The branch of another workspace of the same project.
     case workspaceID(String)
+    /// Part 6: the worktree is on this branch itself, with no new branch
+    /// (the move off Conductor, CONTRACTS-6.md section 13).
+    case existingBranch(String)
 
   }
 
@@ -3250,58 +3925,85 @@ public nonisolated struct PWGitState: Sendable {
   /// The project has no origin: nothing is ever fetched.
   public var noOrigin: Bool = false
 
+  /// Part 6: the newest pull request of the branch. Unset: none.
+  public var pullRequest: PWPullRequest {
+    get {_pullRequest ?? PWPullRequest()}
+    set {_pullRequest = newValue}
+  }
+  /// Returns true if `pullRequest` has been explicitly set.
+  public var hasPullRequest: Bool {self._pullRequest != nil}
+  /// Clears the value of `pullRequest`. Subsequent reads from it will return its default value.
+  public mutating func clearPullRequest() {self._pullRequest = nil}
+
+  /// Why the last ask for the pull requests failed. Empty when it worked.
+  public var prError: String = String()
+
+  /// Commits of the branch that `origin/<branch>` does not have.
+  public var unpushed: UInt32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _pullRequest: PWPullRequest? = nil
 }
 
 /// The next `git_event` has `seq + 1`.
-public nonisolated struct PWGitReset: Sendable {
+public nonisolated struct PWGitReset: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var seq: UInt64 = 0
+  public var seq: UInt64 {
+    get {_storage._seq}
+    set {_uniqueStorage()._seq = newValue}
+  }
 
   public var state: PWGitState {
-    get {_state ?? PWGitState()}
-    set {_state = newValue}
+    get {_storage._state ?? PWGitState()}
+    set {_uniqueStorage()._state = newValue}
   }
   /// Returns true if `state` has been explicitly set.
-  public var hasState: Bool {self._state != nil}
+  public var hasState: Bool {_storage._state != nil}
   /// Clears the value of `state`. Subsequent reads from it will return its default value.
-  public mutating func clearState() {self._state = nil}
+  public mutating func clearState() {_uniqueStorage()._state = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _state: PWGitState? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
-public nonisolated struct PWGitEvent: Sendable {
+public nonisolated struct PWGitEvent: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  public var handle: UInt32 = 0
+  public var handle: UInt32 {
+    get {_storage._handle}
+    set {_uniqueStorage()._handle = newValue}
+  }
 
-  public var seq: UInt64 = 0
+  public var seq: UInt64 {
+    get {_storage._seq}
+    set {_uniqueStorage()._seq = newValue}
+  }
 
   public var state: PWGitState {
-    get {_state ?? PWGitState()}
-    set {_state = newValue}
+    get {_storage._state ?? PWGitState()}
+    set {_uniqueStorage()._state = newValue}
   }
   /// Returns true if `state` has been explicitly set.
-  public var hasState: Bool {self._state != nil}
+  public var hasState: Bool {_storage._state != nil}
   /// Clears the value of `state`. Subsequent reads from it will return its default value.
-  public mutating func clearState() {self._state = nil}
+  public mutating func clearState() {_uniqueStorage()._state = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
 
-  fileprivate var _state: PWGitState? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 public nonisolated struct PWChat: Sendable {
@@ -3343,6 +4045,9 @@ public nonisolated struct PWChat: Sendable {
 
   /// Accepted prompts that wait in the queue.
   public var queued: UInt32 = 0
+
+  /// Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
+  public var resetsAtMs: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4047,6 +4752,9 @@ public nonisolated struct PWTurnCompleted: Sendable {
   /// Clears the value of `numTurns`. Subsequent reads from it will return its default value.
   public mutating func clearNumTurns() {self._numTurns = nil}
 
+  /// Part 6: the turn ended at a usage limit of the account (CONTRACTS-6.md 9.2).
+  public var limit: Bool = false
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4420,6 +5128,17 @@ public nonisolated struct PWUpdateChat: Sendable {
   /// Clears the value of `effort`. Subsequent reads from it will return its default value.
   public mutating func clearEffort() {self._effort = nil}
 
+  /// Part 6: the name of another account of the organization for the agent
+  /// of the chat, or "a" (CONTRACTS-6.md 9.1).
+  public var account: String {
+    get {_account ?? String()}
+    set {_account = newValue}
+  }
+  /// Returns true if `account` has been explicitly set.
+  public var hasAccount: Bool {self._account != nil}
+  /// Clears the value of `account`. Subsequent reads from it will return its default value.
+  public mutating func clearAccount() {self._account = nil}
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4427,6 +5146,7 @@ public nonisolated struct PWUpdateChat: Sendable {
   fileprivate var _title: String? = nil
   fileprivate var _model: String? = nil
   fileprivate var _effort: String? = nil
+  fileprivate var _account: String? = nil
 }
 
 public nonisolated struct PWSendPrompt: Sendable {
@@ -4626,6 +5346,724 @@ public nonisolated struct PWRestoreCheckpoint: Sendable {
   public init() {}
 }
 
+public nonisolated struct PWListFiles: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  /// The last path of the page before. Empty: from the first.
+  public var after: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWFileEntry: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Relative to the folder of the workspace, with "/" between parts.
+  public var path: String = String()
+
+  public var kind: PWFileKind = .unspecified
+
+  public var git: PWFileGitState = .unspecified
+
+  public var bytes: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWFileList: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var entries: [PWFileEntry] = []
+
+  public var more: Bool = false
+
+  /// A project of kind FOLDER, or the roots, with more than FILE_LIST_MAX files.
+  public var cut: Bool = false
+
+  /// Paths that are not UTF-8: not listed.
+  public var skippedNames: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWReadFile: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var path: String = String()
+
+  public var offset: UInt64 = 0
+
+  /// At most FILE_READ_MAX_BYTES count.
+  public var maxBytes: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWFileContent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var path: String = String()
+
+  /// The SHA-256 of the whole file, 64 hex characters. Empty above FILE_READ_MAX_BYTES.
+  public var revision: String = String()
+
+  /// The size of the whole file.
+  public var bytes: UInt64 = 0
+
+  public var offset: UInt64 = 0
+
+  public var data: Data = Data()
+
+  public var binary: Bool = false
+
+  public var mode: UInt32 = 0
+
+  /// The whole file is valid UTF-8. Set only with `revision`.
+  public var text: Bool = false
+
+  /// For write_file: false when the file had another revision than
+  /// `base_revision`. Nothing was written; `revision` is the one now.
+  public var written: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWWriteFile: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var path: String = String()
+
+  /// The revision that the owner read. Empty with `create`.
+  public var baseRevision: String = String()
+
+  public var data: Data = Data()
+
+  public var create: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWDiffWorkspace: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWDiffEntry: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var path: String = String()
+
+  /// Set for a rename.
+  public var oldPath: String = String()
+
+  public var status: PWDiffStatus = .unspecified
+
+  /// Lines. Not set for a binary file.
+  public var added: UInt32 {
+    get {_added ?? 0}
+    set {_added = newValue}
+  }
+  /// Returns true if `added` has been explicitly set.
+  public var hasAdded: Bool {self._added != nil}
+  /// Clears the value of `added`. Subsequent reads from it will return its default value.
+  public mutating func clearAdded() {self._added = nil}
+
+  public var removed: UInt32 {
+    get {_removed ?? 0}
+    set {_removed = newValue}
+  }
+  /// Returns true if `removed` has been explicitly set.
+  public var hasRemoved: Bool {self._removed != nil}
+  /// Clears the value of `removed`. Subsequent reads from it will return its default value.
+  public mutating func clearRemoved() {self._removed = nil}
+
+  public var binary: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _added: UInt32? = nil
+  fileprivate var _removed: UInt32? = nil
+}
+
+public nonisolated struct PWWorkspaceDiff: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// For example "origin/main".
+  public var base: String = String()
+
+  /// A commit ID.
+  public var mergeBase: String = String()
+
+  public var files: [PWDiffEntry] = []
+
+  public var added: UInt64 = 0
+
+  public var removed: UInt64 = 0
+
+  /// Untracked files above CHECKPOINT_FILE_MAX_BYTES: not in the diff.
+  public var skipped: [PWSkippedFile] = []
+
+  public var cut: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWDiffFile: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var path: String = String()
+
+  /// For a rename: the old path, as `diff_workspace` gave it.
+  public var oldPath: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWFileDiff: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var path: String = String()
+
+  /// A unified diff, as git prints it.
+  public var text: String = String()
+
+  public var cut: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWPushBranch: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  /// With lease only, after the owner confirmed it (CONTRACTS-6.md 5.2).
+  public var force: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWCreatePullRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var title: String = String()
+
+  public var body: String = String()
+
+  public var draft: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWCheck: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var name: String = String()
+
+  public var state: PWCheckState = .unspecified
+
+  public var url: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWPullRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// For create_pull_request: the branch had this one already. Nothing was made.
+  public var existed: Bool = false
+
+  public var number: UInt32 = 0
+
+  public var url: String = String()
+
+  public var state: PWPullRequestState = .unspecified
+
+  public var checks: [PWCheck] = []
+
+  public var checksPassed: UInt32 = 0
+
+  public var checksFailed: UInt32 = 0
+
+  public var checksPending: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWPreviewArchive: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWLostFile: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// "…" for the entry that counts the rest.
+  public var path: String = String()
+
+  public var bytes: UInt64 = 0
+
+  public var why: PWLostWhy = .unspecified
+
+  /// For the entry "…": how many files it stands for.
+  public var count: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWArchivePreview: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var lost: [PWLostFile] = []
+
+  /// Chats with a turn that runs.
+  public var runningChats: [String] = []
+
+  /// Terminals that are alive.
+  public var liveTerminals: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWArchiveChoice: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var path: String = String()
+
+  public var choice: PWLostChoice = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWArchiveWorkspace: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  /// One for each path of `lost` of the preview.
+  public var choices: [PWArchiveChoice] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWRestoreWorkspace: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWDeleteWorkspace: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  /// The name of the workspace, typed by the owner.
+  public var name: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWUsageFilter: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var key: PWUsageKey = .unspecified
+
+  public var values: [String] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWUsageQuery: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var fromMs: UInt64 = 0
+
+  public var toMs: UInt64 = 0
+
+  public var groupBy: [PWUsageKey] = []
+
+  public var filter: [PWUsageFilter] = []
+
+  /// The time zone of the client, for days and hours.
+  public var utcOffsetMinutes: Int32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWUsageSum: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var value: UInt64 = 0
+
+  /// How many rows had a value. 0: not reported.
+  public var reported: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWUsageRow: @unchecked Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// One value for each key of `group_by`, in its order.
+  public var keys: [String] {
+    get {_storage._keys}
+    set {_uniqueStorage()._keys = newValue}
+  }
+
+  public var turns: UInt64 {
+    get {_storage._turns}
+    set {_uniqueStorage()._turns = newValue}
+  }
+
+  public var inputNew: PWUsageSum {
+    get {_storage._inputNew ?? PWUsageSum()}
+    set {_uniqueStorage()._inputNew = newValue}
+  }
+  /// Returns true if `inputNew` has been explicitly set.
+  public var hasInputNew: Bool {_storage._inputNew != nil}
+  /// Clears the value of `inputNew`. Subsequent reads from it will return its default value.
+  public mutating func clearInputNew() {_uniqueStorage()._inputNew = nil}
+
+  public var cacheRead: PWUsageSum {
+    get {_storage._cacheRead ?? PWUsageSum()}
+    set {_uniqueStorage()._cacheRead = newValue}
+  }
+  /// Returns true if `cacheRead` has been explicitly set.
+  public var hasCacheRead: Bool {_storage._cacheRead != nil}
+  /// Clears the value of `cacheRead`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheRead() {_uniqueStorage()._cacheRead = nil}
+
+  public var cacheWrite: PWUsageSum {
+    get {_storage._cacheWrite ?? PWUsageSum()}
+    set {_uniqueStorage()._cacheWrite = newValue}
+  }
+  /// Returns true if `cacheWrite` has been explicitly set.
+  public var hasCacheWrite: Bool {_storage._cacheWrite != nil}
+  /// Clears the value of `cacheWrite`. Subsequent reads from it will return its default value.
+  public mutating func clearCacheWrite() {_uniqueStorage()._cacheWrite = nil}
+
+  public var output: PWUsageSum {
+    get {_storage._output ?? PWUsageSum()}
+    set {_uniqueStorage()._output = newValue}
+  }
+  /// Returns true if `output` has been explicitly set.
+  public var hasOutput: Bool {_storage._output != nil}
+  /// Clears the value of `output`. Subsequent reads from it will return its default value.
+  public mutating func clearOutput() {_uniqueStorage()._output = nil}
+
+  public var reasoning: PWUsageSum {
+    get {_storage._reasoning ?? PWUsageSum()}
+    set {_uniqueStorage()._reasoning = newValue}
+  }
+  /// Returns true if `reasoning` has been explicitly set.
+  public var hasReasoning: Bool {_storage._reasoning != nil}
+  /// Clears the value of `reasoning`. Subsequent reads from it will return its default value.
+  public mutating func clearReasoning() {_uniqueStorage()._reasoning = nil}
+
+  public var costReportedUsd: Double {
+    get {_storage._costReportedUsd}
+    set {_uniqueStorage()._costReportedUsd = newValue}
+  }
+
+  public var durationMs: UInt64 {
+    get {_storage._durationMs}
+    set {_uniqueStorage()._durationMs = newValue}
+  }
+
+  /// For a row of tools.
+  public var calls: UInt64 {
+    get {_storage._calls}
+    set {_uniqueStorage()._calls = newValue}
+  }
+
+  public var failures: UInt64 {
+    get {_storage._failures}
+    set {_uniqueStorage()._failures = newValue}
+  }
+
+  public var outputBytes: UInt64 {
+    get {_storage._outputBytes}
+    set {_uniqueStorage()._outputBytes = newValue}
+  }
+
+  /// Turns that overlapped a turn of another chat on the same account.
+  public var sharedTurns: UInt64 {
+    get {_storage._sharedTurns}
+    set {_uniqueStorage()._sharedTurns = newValue}
+  }
+
+  /// For a row of one turn (TURN in group_by): its end, its chat and turn.
+  public var tsMs: UInt64 {
+    get {_storage._tsMs}
+    set {_uniqueStorage()._tsMs = newValue}
+  }
+
+  public var chatID: String {
+    get {_storage._chatID}
+    set {_uniqueStorage()._chatID = newValue}
+  }
+
+  public var turnID: String {
+    get {_storage._turnID}
+    set {_uniqueStorage()._turnID = newValue}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+public nonisolated struct PWUsageReport: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var rows: [PWUsageRow] = []
+
+  /// More rows than USAGE_ROWS_MAX.
+  public var cut: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWLimitHistory: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var fromMs: UInt64 = 0
+
+  public var toMs: UInt64 = 0
+
+  /// Empty: every account.
+  public var account: String = String()
+
+  /// Above 0: only the newest sample of each window in each bucket.
+  public var bucketMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWLimitSample: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var tsMs: UInt64 = 0
+
+  public var account: String = String()
+
+  public var agent: String = String()
+
+  public var window: String = String()
+
+  public var usedPercent: Double {
+    get {_usedPercent ?? 0}
+    set {_usedPercent = newValue}
+  }
+  /// Returns true if `usedPercent` has been explicitly set.
+  public var hasUsedPercent: Bool {self._usedPercent != nil}
+  /// Clears the value of `usedPercent`. Subsequent reads from it will return its default value.
+  public mutating func clearUsedPercent() {self._usedPercent = nil}
+
+  /// 0: not known.
+  public var resetsAtMs: UInt64 = 0
+
+  public var status: String = String()
+
+  public var source: String = String()
+
+  public var trigger: String = String()
+
+  /// session, weekly_all, weekly_<x>, or the native name (CONTRACTS-6.md 10.2).
+  public var standardWindow: String = String()
+
+  /// The chat and turn whose start or end asked for the sample. Empty: none.
+  public var chatID: String = String()
+
+  public var turnID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _usedPercent: Double? = nil
+}
+
+public nonisolated struct PWLimitSamples: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var samples: [PWLimitSample] = []
+
+  public var cut: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The ports that listen in the process trees of a workspace, or in its
+/// port block (CONTRACTS-6.md 11.1).
+public nonisolated struct PWListeningPort: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var port: UInt32 = 0
+
+  public var address: String = String()
+
+  public var pid: UInt32 = 0
+
+  public var command: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWWorkspacePorts: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var workspaceID: String = String()
+
+  public var ports: [PWListeningPort] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "pitwall.v1"
@@ -4663,7 +6101,7 @@ nonisolated extension PWWorkspaceState: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension PWWorkspaceStep: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0WORKSPACE_STEP_UNSPECIFIED\0\u{1}WORKSPACE_STEP_NAME\0\u{1}WORKSPACE_STEP_WORKTREE\0\u{1}WORKSPACE_STEP_COPY\0\u{1}WORKSPACE_STEP_SHARED\0\u{1}WORKSPACE_STEP_CONTEXT\0\u{1}WORKSPACE_STEP_PORTS\0\u{1}WORKSPACE_STEP_SETUP\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0WORKSPACE_STEP_UNSPECIFIED\0\u{1}WORKSPACE_STEP_NAME\0\u{1}WORKSPACE_STEP_WORKTREE\0\u{1}WORKSPACE_STEP_COPY\0\u{1}WORKSPACE_STEP_SHARED\0\u{1}WORKSPACE_STEP_CONTEXT\0\u{1}WORKSPACE_STEP_PORTS\0\u{1}WORKSPACE_STEP_SETUP\0\u{1}WORKSPACE_STEP_ARCHIVE\0\u{1}WORKSPACE_STEP_RESTORE\0")
 }
 
 nonisolated extension PWSessionState: SwiftProtobuf._ProtoNameProviding {
@@ -4711,7 +6149,39 @@ nonisolated extension PWTurnStatus: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension PWCheckpointKind: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CHECKPOINT_KIND_UNSPECIFIED\0\u{1}CHECKPOINT_KIND_BEFORE_PROMPT\0\u{1}CHECKPOINT_KIND_TURN_END\0\u{1}CHECKPOINT_KIND_BEFORE_RESTORE\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CHECKPOINT_KIND_UNSPECIFIED\0\u{1}CHECKPOINT_KIND_BEFORE_PROMPT\0\u{1}CHECKPOINT_KIND_TURN_END\0\u{1}CHECKPOINT_KIND_BEFORE_RESTORE\0\u{1}CHECKPOINT_KIND_BEFORE_ARCHIVE\0")
+}
+
+nonisolated extension PWFileKind: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FILE_KIND_UNSPECIFIED\0\u{1}FILE_KIND_FILE\0\u{1}FILE_KIND_LINK\0\u{1}FILE_KIND_SUBMODULE\0")
+}
+
+nonisolated extension PWFileGitState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0FILE_GIT_STATE_UNSPECIFIED\0\u{1}FILE_GIT_STATE_CLEAN\0\u{1}FILE_GIT_STATE_MODIFIED\0\u{1}FILE_GIT_STATE_ADDED\0\u{1}FILE_GIT_STATE_DELETED\0\u{1}FILE_GIT_STATE_RENAMED\0\u{1}FILE_GIT_STATE_UNTRACKED\0\u{1}FILE_GIT_STATE_CONFLICT\0\u{1}FILE_GIT_STATE_IGNORED\0")
+}
+
+nonisolated extension PWDiffStatus: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DIFF_STATUS_UNSPECIFIED\0\u{1}DIFF_STATUS_ADDED\0\u{1}DIFF_STATUS_MODIFIED\0\u{1}DIFF_STATUS_DELETED\0\u{1}DIFF_STATUS_RENAMED\0\u{1}DIFF_STATUS_TYPE_CHANGED\0")
+}
+
+nonisolated extension PWPullRequestState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PULL_REQUEST_STATE_UNSPECIFIED\0\u{1}PULL_REQUEST_STATE_OPEN\0\u{1}PULL_REQUEST_STATE_DRAFT\0\u{1}PULL_REQUEST_STATE_MERGED\0\u{1}PULL_REQUEST_STATE_CLOSED\0")
+}
+
+nonisolated extension PWCheckState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CHECK_STATE_UNSPECIFIED\0\u{1}CHECK_STATE_PENDING\0\u{1}CHECK_STATE_PASSED\0\u{1}CHECK_STATE_FAILED\0\u{1}CHECK_STATE_SKIPPED\0\u{1}CHECK_STATE_CANCELLED\0")
+}
+
+nonisolated extension PWLostWhy: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LOST_WHY_UNSPECIFIED\0\u{1}LOST_WHY_TOO_LARGE\0\u{1}LOST_WHY_IGNORED\0\u{1}LOST_WHY_CHANGED_COPY\0\u{1}LOST_WHY_NESTED_REPO\0")
+}
+
+nonisolated extension PWLostChoice: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LOST_CHOICE_UNSPECIFIED\0\u{1}LOST_CHOICE_MOVE_TO_SHARED\0\u{1}LOST_CHOICE_KEEP\0\u{1}LOST_CHOICE_DELETE\0")
+}
+
+nonisolated extension PWUsageKey: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0USAGE_KEY_UNSPECIFIED\0\u{1}USAGE_KEY_DAY\0\u{1}USAGE_KEY_HOUR\0\u{1}USAGE_KEY_WEEKDAY\0\u{1}USAGE_KEY_AGENT\0\u{1}USAGE_KEY_ACCOUNT\0\u{1}USAGE_KEY_MODEL\0\u{1}USAGE_KEY_ORGANIZATION\0\u{1}USAGE_KEY_WORKSPACE\0\u{1}USAGE_KEY_TOOL\0\u{1}USAGE_KEY_DAY_HOUR\0\u{1}USAGE_KEY_CHAT\0\u{1}USAGE_KEY_TURN\0\u{1}USAGE_KEY_SOURCE\0")
 }
 
 nonisolated extension PWClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -5827,7 +7297,7 @@ nonisolated extension PWStreamError: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostSnapshot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}terminals\0\u{1}organizations\0\u{3}git_logins\0\u{1}projects\0\u{1}workspaces\0\u{1}chats\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}terminals\0\u{1}organizations\0\u{3}git_logins\0\u{1}projects\0\u{1}workspaces\0\u{1}chats\0\u{1}ports\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5841,6 +7311,7 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 4: try { try decoder.decodeRepeatedMessageField(value: &self.projects) }()
       case 5: try { try decoder.decodeRepeatedMessageField(value: &self.workspaces) }()
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.chats) }()
+      case 7: try { try decoder.decodeRepeatedMessageField(value: &self.ports) }()
       default: break
       }
     }
@@ -5865,6 +7336,9 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.chats.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.chats, fieldNumber: 6)
     }
+    if !self.ports.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.ports, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -5875,6 +7349,7 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.projects != rhs.projects {return false}
     if lhs.workspaces != rhs.workspaces {return false}
     if lhs.chats != rhs.chats {return false}
+    if lhs.ports != rhs.ports {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -5882,7 +7357,7 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension PWHostEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0")
 
   fileprivate class _StorageClass {
     var _handle: UInt32 = 0
@@ -6051,6 +7526,19 @@ nonisolated extension PWHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
             _storage._event = .chatRemoved(v)
           }
         }()
+        case 13: try {
+          var v: PWWorkspacePorts?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .workspacePorts(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .workspacePorts(v)
+          }
+        }()
         default: break
         }
       }
@@ -6109,6 +7597,10 @@ nonisolated extension PWHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
       case .chatRemoved?: try {
         guard case .chatRemoved(let v)? = _storage._event else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+      }()
+      case .workspacePorts?: try {
+        guard case .workspacePorts(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
       }()
       case nil: break
       }
@@ -6323,7 +7815,7 @@ nonisolated extension PWExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6748,6 +8240,175 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .hubCall(v)
         }
       }()
+      case 34: try {
+        var v: PWListFiles?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .listFiles(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .listFiles(v)
+        }
+      }()
+      case 35: try {
+        var v: PWReadFile?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .readFile(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .readFile(v)
+        }
+      }()
+      case 36: try {
+        var v: PWWriteFile?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .writeFile(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .writeFile(v)
+        }
+      }()
+      case 37: try {
+        var v: PWDiffWorkspace?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .diffWorkspace(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .diffWorkspace(v)
+        }
+      }()
+      case 38: try {
+        var v: PWDiffFile?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .diffFile(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .diffFile(v)
+        }
+      }()
+      case 39: try {
+        var v: PWCreatePullRequest?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .createPullRequest(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .createPullRequest(v)
+        }
+      }()
+      case 40: try {
+        var v: PWPreviewArchive?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .previewArchive(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .previewArchive(v)
+        }
+      }()
+      case 41: try {
+        var v: PWArchiveWorkspace?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .archiveWorkspace(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .archiveWorkspace(v)
+        }
+      }()
+      case 42: try {
+        var v: PWRestoreWorkspace?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .restoreWorkspace(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .restoreWorkspace(v)
+        }
+      }()
+      case 43: try {
+        var v: PWDeleteWorkspace?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .deleteWorkspace(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .deleteWorkspace(v)
+        }
+      }()
+      case 44: try {
+        var v: PWUsageQuery?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .usageQuery(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .usageQuery(v)
+        }
+      }()
+      case 45: try {
+        var v: PWLimitHistory?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .limitHistory(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .limitHistory(v)
+        }
+      }()
+      case 46: try {
+        var v: PWPushBranch?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .pushBranch(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .pushBranch(v)
+        }
+      }()
       default: break
       }
     }
@@ -6890,6 +8551,58 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .hubCall(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
     }()
+    case .listFiles?: try {
+      guard case .listFiles(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 34)
+    }()
+    case .readFile?: try {
+      guard case .readFile(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 35)
+    }()
+    case .writeFile?: try {
+      guard case .writeFile(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 36)
+    }()
+    case .diffWorkspace?: try {
+      guard case .diffWorkspace(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 37)
+    }()
+    case .diffFile?: try {
+      guard case .diffFile(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 38)
+    }()
+    case .createPullRequest?: try {
+      guard case .createPullRequest(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 39)
+    }()
+    case .previewArchive?: try {
+      guard case .previewArchive(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 40)
+    }()
+    case .archiveWorkspace?: try {
+      guard case .archiveWorkspace(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 41)
+    }()
+    case .restoreWorkspace?: try {
+      guard case .restoreWorkspace(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 42)
+    }()
+    case .deleteWorkspace?: try {
+      guard case .deleteWorkspace(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 43)
+    }()
+    case .usageQuery?: try {
+      guard case .usageQuery(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 44)
+    }()
+    case .limitHistory?: try {
+      guard case .limitHistory(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 45)
+    }()
+    case .pushBranch?: try {
+      guard case .pushBranch(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 46)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -6905,7 +8618,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -7162,6 +8875,110 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .hubReply(v)
           }
         }()
+        case 19: try {
+          var v: PWFileList?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .files(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .files(v)
+          }
+        }()
+        case 20: try {
+          var v: PWFileContent?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .file(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .file(v)
+          }
+        }()
+        case 21: try {
+          var v: PWWorkspaceDiff?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .diff(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .diff(v)
+          }
+        }()
+        case 22: try {
+          var v: PWFileDiff?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .fileDiff(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .fileDiff(v)
+          }
+        }()
+        case 23: try {
+          var v: PWPullRequest?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .pullRequest(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .pullRequest(v)
+          }
+        }()
+        case 24: try {
+          var v: PWArchivePreview?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .archivePreview(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .archivePreview(v)
+          }
+        }()
+        case 25: try {
+          var v: PWUsageReport?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .usageReport(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .usageReport(v)
+          }
+        }()
+        case 26: try {
+          var v: PWLimitSamples?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .limitSamples(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .limitSamples(v)
+          }
+        }()
         default: break
         }
       }
@@ -7245,6 +9062,38 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case .hubReply?: try {
         guard case .hubReply(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+      }()
+      case .files?: try {
+        guard case .files(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+      }()
+      case .file?: try {
+        guard case .file(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+      }()
+      case .diff?: try {
+        guard case .diff(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+      }()
+      case .fileDiff?: try {
+        guard case .fileDiff(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
+      }()
+      case .pullRequest?: try {
+        guard case .pullRequest(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 23)
+      }()
+      case .archivePreview?: try {
+        guard case .archivePreview(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 24)
+      }()
+      case .usageReport?: try {
+        guard case .usageReport(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 25)
+      }()
+      case .limitSamples?: try {
+        guard case .limitSamples(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
       }()
       case nil: break
       }
@@ -7523,7 +9372,7 @@ nonisolated extension PWRemoved: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Organization"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}organization_id\0\u{1}name\0\u{3}git_login_id\0\u{3}git_name\0\u{3}git_email\0\u{1}accounts\0\u{3}created_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}organization_id\0\u{1}name\0\u{3}git_login_id\0\u{3}git_name\0\u{3}git_email\0\u{1}accounts\0\u{3}created_ms\0\u{3}account_change\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -7538,6 +9387,7 @@ nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 5: try { try decoder.decodeSingularStringField(value: &self.gitEmail) }()
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.accounts) }()
       case 7: try { try decoder.decodeSingularUInt64Field(value: &self.createdMs) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.accountChange) }()
       default: break
       }
     }
@@ -7565,6 +9415,9 @@ nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if self.createdMs != 0 {
       try visitor.visitSingularUInt64Field(value: self.createdMs, fieldNumber: 7)
     }
+    if !self.accountChange.isEmpty {
+      try visitor.visitSingularStringField(value: self.accountChange, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -7576,6 +9429,7 @@ nonisolated extension PWOrganization: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.gitEmail != rhs.gitEmail {return false}
     if lhs.accounts != rhs.accounts {return false}
     if lhs.createdMs != rhs.createdMs {return false}
+    if lhs.accountChange != rhs.accountChange {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8380,7 +10234,7 @@ nonisolated extension PWRemoveProject: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension PWWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Workspace"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}project_id\0\u{1}name\0\u{1}branch\0\u{3}start_ref\0\u{1}state\0\u{1}step\0\u{1}error\0\u{3}port_base\0\u{3}setup_terminal_id\0\u{3}created_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{3}project_id\0\u{1}name\0\u{1}branch\0\u{3}start_ref\0\u{1}state\0\u{1}step\0\u{1}error\0\u{3}port_base\0\u{3}setup_terminal_id\0\u{3}created_ms\0\u{3}archived_ms\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8399,6 +10253,7 @@ nonisolated extension PWWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
       case 9: try { try decoder.decodeSingularUInt32Field(value: &self.portBase) }()
       case 10: try { try decoder.decodeSingularStringField(value: &self.setupTerminalID) }()
       case 11: try { try decoder.decodeSingularUInt64Field(value: &self.createdMs) }()
+      case 12: try { try decoder.decodeSingularUInt64Field(value: &self.archivedMs) }()
       default: break
       }
     }
@@ -8442,6 +10297,9 @@ nonisolated extension PWWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
     if self.createdMs != 0 {
       try visitor.visitSingularUInt64Field(value: self.createdMs, fieldNumber: 11)
     }
+    if self.archivedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.archivedMs, fieldNumber: 12)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -8457,6 +10315,7 @@ nonisolated extension PWWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs.portBase != rhs.portBase {return false}
     if lhs.setupTerminalID != rhs.setupTerminalID {return false}
     if lhs.createdMs != rhs.createdMs {return false}
+    if lhs.archivedMs != rhs.archivedMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8464,7 +10323,7 @@ nonisolated extension PWWorkspace: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension PWCreateWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CreateWorkspace"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}branch\0\u{3}pull_request\0\u{3}workspace_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}project_id\0\u{1}branch\0\u{3}pull_request\0\u{3}workspace_id\0\u{3}existing_branch\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8497,6 +10356,14 @@ nonisolated extension PWCreateWorkspace: SwiftProtobuf.Message, SwiftProtobuf._M
           self.start = .workspaceID(v)
         }
       }()
+      case 5: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.start != nil {try decoder.handleConflictingOneOf()}
+          self.start = .existingBranch(v)
+        }
+      }()
       default: break
       }
     }
@@ -8522,6 +10389,10 @@ nonisolated extension PWCreateWorkspace: SwiftProtobuf.Message, SwiftProtobuf._M
     case .workspaceID?: try {
       guard case .workspaceID(let v)? = self.start else { preconditionFailure() }
       try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    }()
+    case .existingBranch?: try {
+      guard case .existingBranch(let v)? = self.start else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
     }()
     case nil: break
     }
@@ -8628,7 +10499,7 @@ nonisolated extension PWCopyAgain: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".GitState"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}branch\0\u{1}behind\0\u{1}ahead\0\u{3}fetched_ms\0\u{3}fetch_error\0\u{3}no_origin\0\u{3}pull_request\0\u{3}pr_error\0\u{1}unpushed\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8642,12 +10513,19 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self.fetchedMs) }()
       case 5: try { try decoder.decodeSingularStringField(value: &self.fetchError) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.noOrigin) }()
+      case 7: try { try decoder.decodeSingularMessageField(value: &self._pullRequest) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.prError) }()
+      case 9: try { try decoder.decodeSingularUInt32Field(value: &self.unpushed) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.branch.isEmpty {
       try visitor.visitSingularStringField(value: self.branch, fieldNumber: 1)
     }
@@ -8666,6 +10544,15 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if self.noOrigin != false {
       try visitor.visitSingularBoolField(value: self.noOrigin, fieldNumber: 6)
     }
+    try { if let v = self._pullRequest {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    } }()
+    if !self.prError.isEmpty {
+      try visitor.visitSingularStringField(value: self.prError, fieldNumber: 8)
+    }
+    if self.unpushed != 0 {
+      try visitor.visitSingularUInt32Field(value: self.unpushed, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -8676,6 +10563,9 @@ nonisolated extension PWGitState: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.fetchedMs != rhs.fetchedMs {return false}
     if lhs.fetchError != rhs.fetchError {return false}
     if lhs.noOrigin != rhs.noOrigin {return false}
+    if lhs._pullRequest != rhs._pullRequest {return false}
+    if lhs.prError != rhs.prError {return false}
+    if lhs.unpushed != rhs.unpushed {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8685,36 +10575,74 @@ nonisolated extension PWGitReset: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   public static let protoMessageName: String = _protobuf_package + ".GitReset"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{1}state\0")
 
+  fileprivate class _StorageClass {
+    var _seq: UInt64 = 0
+    var _state: PWGitState? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _seq = source._seq
+      _state = source._state
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.seq) }()
-      case 2: try { try decoder.decodeSingularMessageField(value: &self._state) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularUInt64Field(value: &_storage._seq) }()
+        case 2: try { try decoder.decodeSingularMessageField(value: &_storage._state) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if self.seq != 0 {
-      try visitor.visitSingularUInt64Field(value: self.seq, fieldNumber: 1)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._seq != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._seq, fieldNumber: 1)
+      }
+      try { if let v = _storage._state {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+      } }()
     }
-    try { if let v = self._state {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWGitReset, rhs: PWGitReset) -> Bool {
-    if lhs.seq != rhs.seq {return false}
-    if lhs._state != rhs._state {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._seq != rhs_storage._seq {return false}
+        if _storage._state != rhs_storage._state {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8724,41 +10652,81 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   public static let protoMessageName: String = _protobuf_package + ".GitEvent"
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{1}state\0")
 
+  fileprivate class _StorageClass {
+    var _handle: UInt32 = 0
+    var _seq: UInt64 = 0
+    var _state: PWGitState? = nil
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _handle = source._handle
+      _seq = source._seq
+      _state = source._state
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.handle) }()
-      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.seq) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._state) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularUInt32Field(value: &_storage._handle) }()
+        case 2: try { try decoder.decodeSingularUInt64Field(value: &_storage._seq) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._state) }()
+        default: break
+        }
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if self.handle != 0 {
-      try visitor.visitSingularUInt32Field(value: self.handle, fieldNumber: 1)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if _storage._handle != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._handle, fieldNumber: 1)
+      }
+      if _storage._seq != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._seq, fieldNumber: 2)
+      }
+      try { if let v = _storage._state {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
     }
-    if self.seq != 0 {
-      try visitor.visitSingularUInt64Field(value: self.seq, fieldNumber: 2)
-    }
-    try { if let v = self._state {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWGitEvent, rhs: PWGitEvent) -> Bool {
-    if lhs.handle != rhs.handle {return false}
-    if lhs.seq != rhs.seq {return false}
-    if lhs._state != rhs._state {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._handle != rhs_storage._handle {return false}
+        if _storage._seq != rhs_storage._seq {return false}
+        if _storage._state != rhs_storage._state {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8766,7 +10734,7 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8788,6 +10756,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       case 12: try { try decoder.decodeSingularUInt64Field(value: &self.createdMs) }()
       case 13: try { try decoder.decodeSingularUInt64Field(value: &self.activeMs) }()
       case 14: try { try decoder.decodeSingularUInt32Field(value: &self.queued) }()
+      case 15: try { try decoder.decodeSingularUInt64Field(value: &self.resetsAtMs) }()
       default: break
       }
     }
@@ -8836,6 +10805,9 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     if self.queued != 0 {
       try visitor.visitSingularUInt32Field(value: self.queued, fieldNumber: 14)
     }
+    if self.resetsAtMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.resetsAtMs, fieldNumber: 15)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -8854,6 +10826,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     if lhs.createdMs != rhs.createdMs {return false}
     if lhs.activeMs != rhs.activeMs {return false}
     if lhs.queued != rhs.queued {return false}
+    if lhs.resetsAtMs != rhs.resetsAtMs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -10085,7 +12058,7 @@ nonisolated extension PWNotice: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
 
 nonisolated extension PWTurnCompleted: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".TurnCompleted"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}status\0\u{3}error_category\0\u{3}error_message\0\u{3}duration_ms\0\u{3}num_turns\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}status\0\u{3}error_category\0\u{3}error_message\0\u{3}duration_ms\0\u{3}num_turns\0\u{1}limit\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10098,6 +12071,7 @@ nonisolated extension PWTurnCompleted: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case 3: try { try decoder.decodeSingularStringField(value: &self.errorMessage) }()
       case 4: try { try decoder.decodeSingularUInt64Field(value: &self._durationMs) }()
       case 5: try { try decoder.decodeSingularUInt32Field(value: &self._numTurns) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.limit) }()
       default: break
       }
     }
@@ -10123,6 +12097,9 @@ nonisolated extension PWTurnCompleted: SwiftProtobuf.Message, SwiftProtobuf._Mes
     try { if let v = self._numTurns {
       try visitor.visitSingularUInt32Field(value: v, fieldNumber: 5)
     } }()
+    if self.limit != false {
+      try visitor.visitSingularBoolField(value: self.limit, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -10132,6 +12109,7 @@ nonisolated extension PWTurnCompleted: SwiftProtobuf.Message, SwiftProtobuf._Mes
     if lhs.errorMessage != rhs.errorMessage {return false}
     if lhs._durationMs != rhs._durationMs {return false}
     if lhs._numTurns != rhs._numTurns {return false}
+    if lhs.limit != rhs.limit {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -10780,7 +12758,7 @@ nonisolated extension PWCreateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".UpdateChat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}model\0\u{1}effort\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{1}account\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10792,6 +12770,7 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
       case 2: try { try decoder.decodeSingularStringField(value: &self._title) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self._model) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self._effort) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self._account) }()
       default: break
       }
     }
@@ -10814,6 +12793,9 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
     try { if let v = self._effort {
       try visitor.visitSingularStringField(value: v, fieldNumber: 4)
     } }()
+    try { if let v = self._account {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 5)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -10822,6 +12804,7 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if lhs._title != rhs._title {return false}
     if lhs._model != rhs._model {return false}
     if lhs._effort != rhs._effort {return false}
+    if lhs._account != rhs._account {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -11302,6 +13285,1539 @@ nonisolated extension PWRestoreCheckpoint: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.workspaceID != rhs.workspaceID {return false}
     if lhs.n != rhs.n {return false}
     if lhs.chatID != rhs.chatID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWListFiles: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListFiles"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}after\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.after) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.after.isEmpty {
+      try visitor.visitSingularStringField(value: self.after, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWListFiles, rhs: PWListFiles) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.after != rhs.after {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWFileEntry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FileEntry"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}kind\0\u{1}git\0\u{1}bytes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.git) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.bytes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if self.kind != .unspecified {
+      try visitor.visitSingularEnumField(value: self.kind, fieldNumber: 2)
+    }
+    if self.git != .unspecified {
+      try visitor.visitSingularEnumField(value: self.git, fieldNumber: 3)
+    }
+    if self.bytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.bytes, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWFileEntry, rhs: PWFileEntry) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.kind != rhs.kind {return false}
+    if lhs.git != rhs.git {return false}
+    if lhs.bytes != rhs.bytes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWFileList: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FileList"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}entries\0\u{1}more\0\u{1}cut\0\u{3}skipped_names\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.entries) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.more) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.skippedNames) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.entries.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.entries, fieldNumber: 1)
+    }
+    if self.more != false {
+      try visitor.visitSingularBoolField(value: self.more, fieldNumber: 2)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 3)
+    }
+    if self.skippedNames != 0 {
+      try visitor.visitSingularUInt32Field(value: self.skippedNames, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWFileList, rhs: PWFileList) -> Bool {
+    if lhs.entries != rhs.entries {return false}
+    if lhs.more != rhs.more {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.skippedNames != rhs.skippedNames {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWReadFile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReadFile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}path\0\u{1}offset\0\u{3}max_bytes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.offset) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.maxBytes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 2)
+    }
+    if self.offset != 0 {
+      try visitor.visitSingularUInt64Field(value: self.offset, fieldNumber: 3)
+    }
+    if self.maxBytes != 0 {
+      try visitor.visitSingularUInt32Field(value: self.maxBytes, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWReadFile, rhs: PWReadFile) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.path != rhs.path {return false}
+    if lhs.offset != rhs.offset {return false}
+    if lhs.maxBytes != rhs.maxBytes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWFileContent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FileContent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}revision\0\u{1}bytes\0\u{1}offset\0\u{1}data\0\u{1}binary\0\u{1}mode\0\u{1}written\0\u{1}text\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.revision) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.bytes) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.offset) }()
+      case 5: try { try decoder.decodeSingularBytesField(value: &self.data) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.binary) }()
+      case 7: try { try decoder.decodeSingularUInt32Field(value: &self.mode) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.written) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.text) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if !self.revision.isEmpty {
+      try visitor.visitSingularStringField(value: self.revision, fieldNumber: 2)
+    }
+    if self.bytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.bytes, fieldNumber: 3)
+    }
+    if self.offset != 0 {
+      try visitor.visitSingularUInt64Field(value: self.offset, fieldNumber: 4)
+    }
+    if !self.data.isEmpty {
+      try visitor.visitSingularBytesField(value: self.data, fieldNumber: 5)
+    }
+    if self.binary != false {
+      try visitor.visitSingularBoolField(value: self.binary, fieldNumber: 6)
+    }
+    if self.mode != 0 {
+      try visitor.visitSingularUInt32Field(value: self.mode, fieldNumber: 7)
+    }
+    if self.written != false {
+      try visitor.visitSingularBoolField(value: self.written, fieldNumber: 8)
+    }
+    if self.text != false {
+      try visitor.visitSingularBoolField(value: self.text, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWFileContent, rhs: PWFileContent) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.revision != rhs.revision {return false}
+    if lhs.bytes != rhs.bytes {return false}
+    if lhs.offset != rhs.offset {return false}
+    if lhs.data != rhs.data {return false}
+    if lhs.binary != rhs.binary {return false}
+    if lhs.mode != rhs.mode {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.written != rhs.written {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWWriteFile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WriteFile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}path\0\u{3}base_revision\0\u{1}data\0\u{1}create\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.baseRevision) }()
+      case 4: try { try decoder.decodeSingularBytesField(value: &self.data) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.create) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 2)
+    }
+    if !self.baseRevision.isEmpty {
+      try visitor.visitSingularStringField(value: self.baseRevision, fieldNumber: 3)
+    }
+    if !self.data.isEmpty {
+      try visitor.visitSingularBytesField(value: self.data, fieldNumber: 4)
+    }
+    if self.create != false {
+      try visitor.visitSingularBoolField(value: self.create, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWWriteFile, rhs: PWWriteFile) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.path != rhs.path {return false}
+    if lhs.baseRevision != rhs.baseRevision {return false}
+    if lhs.data != rhs.data {return false}
+    if lhs.create != rhs.create {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDiffWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DiffWorkspace"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDiffWorkspace, rhs: PWDiffWorkspace) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDiffEntry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DiffEntry"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{3}old_path\0\u{1}status\0\u{1}added\0\u{1}removed\0\u{1}binary\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.oldPath) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.status) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self._added) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self._removed) }()
+      case 6: try { try decoder.decodeSingularBoolField(value: &self.binary) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if !self.oldPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.oldPath, fieldNumber: 2)
+    }
+    if self.status != .unspecified {
+      try visitor.visitSingularEnumField(value: self.status, fieldNumber: 3)
+    }
+    try { if let v = self._added {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 4)
+    } }()
+    try { if let v = self._removed {
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 5)
+    } }()
+    if self.binary != false {
+      try visitor.visitSingularBoolField(value: self.binary, fieldNumber: 6)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDiffEntry, rhs: PWDiffEntry) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.oldPath != rhs.oldPath {return false}
+    if lhs.status != rhs.status {return false}
+    if lhs._added != rhs._added {return false}
+    if lhs._removed != rhs._removed {return false}
+    if lhs.binary != rhs.binary {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWWorkspaceDiff: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WorkspaceDiff"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}base\0\u{3}merge_base\0\u{1}files\0\u{1}added\0\u{1}removed\0\u{1}skipped\0\u{1}cut\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.base) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.mergeBase) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.files) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.added) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.removed) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.skipped) }()
+      case 7: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.base.isEmpty {
+      try visitor.visitSingularStringField(value: self.base, fieldNumber: 1)
+    }
+    if !self.mergeBase.isEmpty {
+      try visitor.visitSingularStringField(value: self.mergeBase, fieldNumber: 2)
+    }
+    if !self.files.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.files, fieldNumber: 3)
+    }
+    if self.added != 0 {
+      try visitor.visitSingularUInt64Field(value: self.added, fieldNumber: 4)
+    }
+    if self.removed != 0 {
+      try visitor.visitSingularUInt64Field(value: self.removed, fieldNumber: 5)
+    }
+    if !self.skipped.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.skipped, fieldNumber: 6)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWWorkspaceDiff, rhs: PWWorkspaceDiff) -> Bool {
+    if lhs.base != rhs.base {return false}
+    if lhs.mergeBase != rhs.mergeBase {return false}
+    if lhs.files != rhs.files {return false}
+    if lhs.added != rhs.added {return false}
+    if lhs.removed != rhs.removed {return false}
+    if lhs.skipped != rhs.skipped {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDiffFile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DiffFile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}path\0\u{3}old_path\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.oldPath) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 2)
+    }
+    if !self.oldPath.isEmpty {
+      try visitor.visitSingularStringField(value: self.oldPath, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDiffFile, rhs: PWDiffFile) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.path != rhs.path {return false}
+    if lhs.oldPath != rhs.oldPath {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWFileDiff: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FileDiff"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}text\0\u{1}cut\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if !self.text.isEmpty {
+      try visitor.visitSingularStringField(value: self.text, fieldNumber: 2)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWFileDiff, rhs: PWFileDiff) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.text != rhs.text {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWPushBranch: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PushBranch"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}force\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.force) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if self.force != false {
+      try visitor.visitSingularBoolField(value: self.force, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWPushBranch, rhs: PWPushBranch) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.force != rhs.force {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWCreatePullRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".CreatePullRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}title\0\u{1}body\0\u{1}draft\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.body) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.draft) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
+    }
+    if !self.body.isEmpty {
+      try visitor.visitSingularStringField(value: self.body, fieldNumber: 3)
+    }
+    if self.draft != false {
+      try visitor.visitSingularBoolField(value: self.draft, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWCreatePullRequest, rhs: PWCreatePullRequest) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.body != rhs.body {return false}
+    if lhs.draft != rhs.draft {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWCheck: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".Check"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}state\0\u{1}url\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.url) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 2)
+    }
+    if !self.url.isEmpty {
+      try visitor.visitSingularStringField(value: self.url, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWCheck, rhs: PWCheck) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.url != rhs.url {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWPullRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PullRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}number\0\u{1}url\0\u{1}state\0\u{1}checks\0\u{3}checks_passed\0\u{3}checks_failed\0\u{3}checks_pending\0\u{1}existed\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.number) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.url) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.checks) }()
+      case 5: try { try decoder.decodeSingularUInt32Field(value: &self.checksPassed) }()
+      case 6: try { try decoder.decodeSingularUInt32Field(value: &self.checksFailed) }()
+      case 7: try { try decoder.decodeSingularUInt32Field(value: &self.checksPending) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.existed) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.number != 0 {
+      try visitor.visitSingularUInt32Field(value: self.number, fieldNumber: 1)
+    }
+    if !self.url.isEmpty {
+      try visitor.visitSingularStringField(value: self.url, fieldNumber: 2)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 3)
+    }
+    if !self.checks.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.checks, fieldNumber: 4)
+    }
+    if self.checksPassed != 0 {
+      try visitor.visitSingularUInt32Field(value: self.checksPassed, fieldNumber: 5)
+    }
+    if self.checksFailed != 0 {
+      try visitor.visitSingularUInt32Field(value: self.checksFailed, fieldNumber: 6)
+    }
+    if self.checksPending != 0 {
+      try visitor.visitSingularUInt32Field(value: self.checksPending, fieldNumber: 7)
+    }
+    if self.existed != false {
+      try visitor.visitSingularBoolField(value: self.existed, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWPullRequest, rhs: PWPullRequest) -> Bool {
+    if lhs.existed != rhs.existed {return false}
+    if lhs.number != rhs.number {return false}
+    if lhs.url != rhs.url {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.checks != rhs.checks {return false}
+    if lhs.checksPassed != rhs.checksPassed {return false}
+    if lhs.checksFailed != rhs.checksFailed {return false}
+    if lhs.checksPending != rhs.checksPending {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWPreviewArchive: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".PreviewArchive"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWPreviewArchive, rhs: PWPreviewArchive) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWLostFile: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".LostFile"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}bytes\0\u{1}why\0\u{1}count\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.bytes) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.why) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.count) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if self.bytes != 0 {
+      try visitor.visitSingularUInt64Field(value: self.bytes, fieldNumber: 2)
+    }
+    if self.why != .unspecified {
+      try visitor.visitSingularEnumField(value: self.why, fieldNumber: 3)
+    }
+    if self.count != 0 {
+      try visitor.visitSingularUInt32Field(value: self.count, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWLostFile, rhs: PWLostFile) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.bytes != rhs.bytes {return false}
+    if lhs.why != rhs.why {return false}
+    if lhs.count != rhs.count {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWArchivePreview: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ArchivePreview"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}lost\0\u{3}running_chats\0\u{3}live_terminals\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.lost) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.runningChats) }()
+      case 3: try { try decoder.decodeRepeatedStringField(value: &self.liveTerminals) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.lost.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.lost, fieldNumber: 1)
+    }
+    if !self.runningChats.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.runningChats, fieldNumber: 2)
+    }
+    if !self.liveTerminals.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.liveTerminals, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWArchivePreview, rhs: PWArchivePreview) -> Bool {
+    if lhs.lost != rhs.lost {return false}
+    if lhs.runningChats != rhs.runningChats {return false}
+    if lhs.liveTerminals != rhs.liveTerminals {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWArchiveChoice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ArchiveChoice"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}path\0\u{1}choice\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.path) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.choice) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.path.isEmpty {
+      try visitor.visitSingularStringField(value: self.path, fieldNumber: 1)
+    }
+    if self.choice != .unspecified {
+      try visitor.visitSingularEnumField(value: self.choice, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWArchiveChoice, rhs: PWArchiveChoice) -> Bool {
+    if lhs.path != rhs.path {return false}
+    if lhs.choice != rhs.choice {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWArchiveWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ArchiveWorkspace"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}choices\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.choices) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.choices.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.choices, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWArchiveWorkspace, rhs: PWArchiveWorkspace) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.choices != rhs.choices {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWRestoreWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RestoreWorkspace"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWRestoreWorkspace, rhs: PWRestoreWorkspace) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDeleteWorkspace: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeleteWorkspace"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDeleteWorkspace, rhs: PWDeleteWorkspace) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUsageFilter: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsageFilter"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{1}values\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.key) }()
+      case 2: try { try decoder.decodeRepeatedStringField(value: &self.values) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.key != .unspecified {
+      try visitor.visitSingularEnumField(value: self.key, fieldNumber: 1)
+    }
+    if !self.values.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.values, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUsageFilter, rhs: PWUsageFilter) -> Bool {
+    if lhs.key != rhs.key {return false}
+    if lhs.values != rhs.values {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUsageQuery: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsageQuery"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}from_ms\0\u{3}to_ms\0\u{3}group_by\0\u{1}filter\0\u{3}utc_offset_minutes\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.fromMs) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.toMs) }()
+      case 3: try { try decoder.decodeRepeatedEnumField(value: &self.groupBy) }()
+      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.filter) }()
+      case 5: try { try decoder.decodeSingularInt32Field(value: &self.utcOffsetMinutes) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.fromMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.fromMs, fieldNumber: 1)
+    }
+    if self.toMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.toMs, fieldNumber: 2)
+    }
+    if !self.groupBy.isEmpty {
+      try visitor.visitPackedEnumField(value: self.groupBy, fieldNumber: 3)
+    }
+    if !self.filter.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.filter, fieldNumber: 4)
+    }
+    if self.utcOffsetMinutes != 0 {
+      try visitor.visitSingularInt32Field(value: self.utcOffsetMinutes, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUsageQuery, rhs: PWUsageQuery) -> Bool {
+    if lhs.fromMs != rhs.fromMs {return false}
+    if lhs.toMs != rhs.toMs {return false}
+    if lhs.groupBy != rhs.groupBy {return false}
+    if lhs.filter != rhs.filter {return false}
+    if lhs.utcOffsetMinutes != rhs.utcOffsetMinutes {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUsageSum: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsageSum"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0\u{1}reported\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.value) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.reported) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.value != 0 {
+      try visitor.visitSingularUInt64Field(value: self.value, fieldNumber: 1)
+    }
+    if self.reported != 0 {
+      try visitor.visitSingularUInt64Field(value: self.reported, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUsageSum, rhs: PWUsageSum) -> Bool {
+    if lhs.value != rhs.value {return false}
+    if lhs.reported != rhs.reported {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUsageRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsageRow"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}keys\0\u{1}turns\0\u{3}input_new\0\u{3}cache_read\0\u{3}cache_write\0\u{1}output\0\u{1}reasoning\0\u{3}cost_reported_usd\0\u{3}duration_ms\0\u{1}calls\0\u{1}failures\0\u{3}output_bytes\0\u{3}shared_turns\0\u{3}ts_ms\0\u{3}chat_id\0\u{3}turn_id\0")
+
+  fileprivate class _StorageClass {
+    var _keys: [String] = []
+    var _turns: UInt64 = 0
+    var _inputNew: PWUsageSum? = nil
+    var _cacheRead: PWUsageSum? = nil
+    var _cacheWrite: PWUsageSum? = nil
+    var _output: PWUsageSum? = nil
+    var _reasoning: PWUsageSum? = nil
+    var _costReportedUsd: Double = 0
+    var _durationMs: UInt64 = 0
+    var _calls: UInt64 = 0
+    var _failures: UInt64 = 0
+    var _outputBytes: UInt64 = 0
+    var _sharedTurns: UInt64 = 0
+    var _tsMs: UInt64 = 0
+    var _chatID: String = String()
+    var _turnID: String = String()
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _keys = source._keys
+      _turns = source._turns
+      _inputNew = source._inputNew
+      _cacheRead = source._cacheRead
+      _cacheWrite = source._cacheWrite
+      _output = source._output
+      _reasoning = source._reasoning
+      _costReportedUsd = source._costReportedUsd
+      _durationMs = source._durationMs
+      _calls = source._calls
+      _failures = source._failures
+      _outputBytes = source._outputBytes
+      _sharedTurns = source._sharedTurns
+      _tsMs = source._tsMs
+      _chatID = source._chatID
+      _turnID = source._turnID
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeRepeatedStringField(value: &_storage._keys) }()
+        case 2: try { try decoder.decodeSingularUInt64Field(value: &_storage._turns) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._inputNew) }()
+        case 4: try { try decoder.decodeSingularMessageField(value: &_storage._cacheRead) }()
+        case 5: try { try decoder.decodeSingularMessageField(value: &_storage._cacheWrite) }()
+        case 6: try { try decoder.decodeSingularMessageField(value: &_storage._output) }()
+        case 7: try { try decoder.decodeSingularMessageField(value: &_storage._reasoning) }()
+        case 8: try { try decoder.decodeSingularDoubleField(value: &_storage._costReportedUsd) }()
+        case 9: try { try decoder.decodeSingularUInt64Field(value: &_storage._durationMs) }()
+        case 10: try { try decoder.decodeSingularUInt64Field(value: &_storage._calls) }()
+        case 11: try { try decoder.decodeSingularUInt64Field(value: &_storage._failures) }()
+        case 12: try { try decoder.decodeSingularUInt64Field(value: &_storage._outputBytes) }()
+        case 13: try { try decoder.decodeSingularUInt64Field(value: &_storage._sharedTurns) }()
+        case 14: try { try decoder.decodeSingularUInt64Field(value: &_storage._tsMs) }()
+        case 15: try { try decoder.decodeSingularStringField(value: &_storage._chatID) }()
+        case 16: try { try decoder.decodeSingularStringField(value: &_storage._turnID) }()
+        default: break
+        }
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._keys.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._keys, fieldNumber: 1)
+      }
+      if _storage._turns != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._turns, fieldNumber: 2)
+      }
+      try { if let v = _storage._inputNew {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      try { if let v = _storage._cacheRead {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+      } }()
+      try { if let v = _storage._cacheWrite {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+      } }()
+      try { if let v = _storage._output {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+      } }()
+      try { if let v = _storage._reasoning {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+      } }()
+      if _storage._costReportedUsd.bitPattern != 0 {
+        try visitor.visitSingularDoubleField(value: _storage._costReportedUsd, fieldNumber: 8)
+      }
+      if _storage._durationMs != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._durationMs, fieldNumber: 9)
+      }
+      if _storage._calls != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._calls, fieldNumber: 10)
+      }
+      if _storage._failures != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._failures, fieldNumber: 11)
+      }
+      if _storage._outputBytes != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._outputBytes, fieldNumber: 12)
+      }
+      if _storage._sharedTurns != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._sharedTurns, fieldNumber: 13)
+      }
+      if _storage._tsMs != 0 {
+        try visitor.visitSingularUInt64Field(value: _storage._tsMs, fieldNumber: 14)
+      }
+      if !_storage._chatID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._chatID, fieldNumber: 15)
+      }
+      if !_storage._turnID.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._turnID, fieldNumber: 16)
+      }
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUsageRow, rhs: PWUsageRow) -> Bool {
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._keys != rhs_storage._keys {return false}
+        if _storage._turns != rhs_storage._turns {return false}
+        if _storage._inputNew != rhs_storage._inputNew {return false}
+        if _storage._cacheRead != rhs_storage._cacheRead {return false}
+        if _storage._cacheWrite != rhs_storage._cacheWrite {return false}
+        if _storage._output != rhs_storage._output {return false}
+        if _storage._reasoning != rhs_storage._reasoning {return false}
+        if _storage._costReportedUsd != rhs_storage._costReportedUsd {return false}
+        if _storage._durationMs != rhs_storage._durationMs {return false}
+        if _storage._calls != rhs_storage._calls {return false}
+        if _storage._failures != rhs_storage._failures {return false}
+        if _storage._outputBytes != rhs_storage._outputBytes {return false}
+        if _storage._sharedTurns != rhs_storage._sharedTurns {return false}
+        if _storage._tsMs != rhs_storage._tsMs {return false}
+        if _storage._chatID != rhs_storage._chatID {return false}
+        if _storage._turnID != rhs_storage._turnID {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUsageReport: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UsageReport"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}rows\0\u{1}cut\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.rows.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.rows, fieldNumber: 1)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUsageReport, rhs: PWUsageReport) -> Bool {
+    if lhs.rows != rhs.rows {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWLimitHistory: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".LimitHistory"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}from_ms\0\u{3}to_ms\0\u{1}account\0\u{3}bucket_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.fromMs) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.toMs) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.account) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.bucketMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.fromMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.fromMs, fieldNumber: 1)
+    }
+    if self.toMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.toMs, fieldNumber: 2)
+    }
+    if !self.account.isEmpty {
+      try visitor.visitSingularStringField(value: self.account, fieldNumber: 3)
+    }
+    if self.bucketMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.bucketMs, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWLimitHistory, rhs: PWLimitHistory) -> Bool {
+    if lhs.fromMs != rhs.fromMs {return false}
+    if lhs.toMs != rhs.toMs {return false}
+    if lhs.account != rhs.account {return false}
+    if lhs.bucketMs != rhs.bucketMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWLimitSample: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".LimitSample"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}ts_ms\0\u{1}account\0\u{1}agent\0\u{1}window\0\u{3}used_percent\0\u{3}resets_at_ms\0\u{1}status\0\u{1}source\0\u{1}trigger\0\u{3}standard_window\0\u{3}chat_id\0\u{3}turn_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt64Field(value: &self.tsMs) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.account) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.agent) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.window) }()
+      case 5: try { try decoder.decodeSingularDoubleField(value: &self._usedPercent) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.resetsAtMs) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.status) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.source) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self.trigger) }()
+      case 10: try { try decoder.decodeSingularStringField(value: &self.standardWindow) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      case 12: try { try decoder.decodeSingularStringField(value: &self.turnID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.tsMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.tsMs, fieldNumber: 1)
+    }
+    if !self.account.isEmpty {
+      try visitor.visitSingularStringField(value: self.account, fieldNumber: 2)
+    }
+    if !self.agent.isEmpty {
+      try visitor.visitSingularStringField(value: self.agent, fieldNumber: 3)
+    }
+    if !self.window.isEmpty {
+      try visitor.visitSingularStringField(value: self.window, fieldNumber: 4)
+    }
+    try { if let v = self._usedPercent {
+      try visitor.visitSingularDoubleField(value: v, fieldNumber: 5)
+    } }()
+    if self.resetsAtMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.resetsAtMs, fieldNumber: 6)
+    }
+    if !self.status.isEmpty {
+      try visitor.visitSingularStringField(value: self.status, fieldNumber: 7)
+    }
+    if !self.source.isEmpty {
+      try visitor.visitSingularStringField(value: self.source, fieldNumber: 8)
+    }
+    if !self.trigger.isEmpty {
+      try visitor.visitSingularStringField(value: self.trigger, fieldNumber: 9)
+    }
+    if !self.standardWindow.isEmpty {
+      try visitor.visitSingularStringField(value: self.standardWindow, fieldNumber: 10)
+    }
+    if !self.chatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 11)
+    }
+    if !self.turnID.isEmpty {
+      try visitor.visitSingularStringField(value: self.turnID, fieldNumber: 12)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWLimitSample, rhs: PWLimitSample) -> Bool {
+    if lhs.tsMs != rhs.tsMs {return false}
+    if lhs.account != rhs.account {return false}
+    if lhs.agent != rhs.agent {return false}
+    if lhs.window != rhs.window {return false}
+    if lhs._usedPercent != rhs._usedPercent {return false}
+    if lhs.resetsAtMs != rhs.resetsAtMs {return false}
+    if lhs.status != rhs.status {return false}
+    if lhs.source != rhs.source {return false}
+    if lhs.trigger != rhs.trigger {return false}
+    if lhs.standardWindow != rhs.standardWindow {return false}
+    if lhs.chatID != rhs.chatID {return false}
+    if lhs.turnID != rhs.turnID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWLimitSamples: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".LimitSamples"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}samples\0\u{1}cut\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.samples) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.samples.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.samples, fieldNumber: 1)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWLimitSamples, rhs: PWLimitSamples) -> Bool {
+    if lhs.samples != rhs.samples {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWListeningPort: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListeningPort"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}port\0\u{1}address\0\u{1}pid\0\u{1}command\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.port) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.address) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.pid) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.command) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.port != 0 {
+      try visitor.visitSingularUInt32Field(value: self.port, fieldNumber: 1)
+    }
+    if !self.address.isEmpty {
+      try visitor.visitSingularStringField(value: self.address, fieldNumber: 2)
+    }
+    if self.pid != 0 {
+      try visitor.visitSingularUInt32Field(value: self.pid, fieldNumber: 3)
+    }
+    if !self.command.isEmpty {
+      try visitor.visitSingularStringField(value: self.command, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWListeningPort, rhs: PWListeningPort) -> Bool {
+    if lhs.port != rhs.port {return false}
+    if lhs.address != rhs.address {return false}
+    if lhs.pid != rhs.pid {return false}
+    if lhs.command != rhs.command {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWWorkspacePorts: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".WorkspacePorts"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}ports\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.ports) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 1)
+    }
+    if !self.ports.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.ports, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWWorkspacePorts, rhs: PWWorkspacePorts) -> Bool {
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.ports != rhs.ports {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
