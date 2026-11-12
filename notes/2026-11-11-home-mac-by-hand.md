@@ -54,6 +54,11 @@ Part 3, third version of `CONTRACTS-3.md` (section 14, decisions 23 to 31), and 
 | 6-6 | At a usage limit, the chat moves to your next account by itself; after real work the agent gets "Continue."; samples choose the account | Ask you first, always |
 | 6-7 | Archive: one choice for each ignored folder, "keep" by default | A choice for each file |
 | 6-8 | A port forward reaches the ports of the workspace's processes and of its port block, nothing else on the host | |
+| 5-1 | A Codex chat runs `git commit` with no question: the engine opens the git folders to its sandbox (hooks and config stay closed) | Ask before each commit |
+| 5-2 | A Codex chat uses the engine's approval and sandbox settings, not the ones in your `~/.codex/config.toml` | Your own settings |
+| 5-3 | OpenCode asks before a command and an edit (its own default allows everything) | Let it run freely |
+| 5-4 | Your own MCP servers start in Codex and OpenCode chats too, as in Claude chats | Only the Pitwall hub |
+| 5-5 | The key of an OpenAI-compatible service stays in the engine's environment or the agent's own login until part 4 brings a protected store | |
 
 ### Decisions of part 3 that you may want another way
 
