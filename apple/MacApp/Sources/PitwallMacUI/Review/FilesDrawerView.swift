@@ -43,7 +43,25 @@ public struct FilesDrawerModel: Equatable, Sendable {
     ///   (`cut`); "1 name is not valid UTF-8 and is not listed." or "<n>
     ///   names are not valid UTF-8 and are not listed." (`skippedNames`).
     public static func make(items: [FileItem], expanded: Set<String>, filter: String, selectedPath: String?, cut: Bool, skippedNames: Int) -> FilesDrawerModel {
-        notBuilt("A25a")
+        var model = FilesDrawerModel()
+        let hasFilter = filter.contains { !$0.isWhitespace }
+        model.rows = hasFilter ? FileTree.filtered(items, query: filter) : FileTree.rows(items, expanded: expanded)
+        model.selectedPath = selectedPath
+        if items.isEmpty {
+            model.emptyText = "No files."
+        } else if hasFilter, model.rows.isEmpty {
+            model.emptyText = "No file fits \"\(filter.trimmingCharacters(in: .whitespacesAndNewlines))\"."
+        }
+        var notes: [String] = []
+        if cut { notes.append("The list is cut: this folder has too many files.") }
+        if skippedNames > 0 {
+            notes.append(
+                skippedNames == 1
+                    ? "1 name is not valid UTF-8 and is not listed."
+                    : "\(skippedNames) names are not valid UTF-8 and are not listed.")
+        }
+        model.note = notes.joined(separator: " ")
+        return model
     }
 }
 
@@ -147,18 +165,100 @@ public enum FilesID {
 /// owner gives a new model.
 @MainActor
 public final class FilesDrawerView: NSView {
+    private var storedModel: FilesDrawerModel
+    private var sentFilter = ""
+    private var hoveredID: String?
+
+    private let filterBox = FlippedView()
+    private let filterIconView = NSImageView()
+    private let filterField = NSTextField()
+    private let scroll = NSScrollView()
+    private let table = NSTableView()
+    private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("files.column"))
+    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
+    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.emptySize), color: Theme.Color.mute)
+
     /// What the view shows. A new value never sends an action and never
     /// changes the text of the filter. A new value keeps the place of the
     /// scroll: the table is reloaded, not made again.
     public var model: FilesDrawerModel {
-        get { notBuilt("A25a") }
-        set { notBuilt("A25a") }
+        get { storedModel }
+        set { apply(newValue) }
     }
 
     public var onAction: (@MainActor (FilesDrawerAction) -> Void)?
 
     public init(model: FilesDrawerModel) {
-        notBuilt("A25a")
+        storedModel = model
+        super.init(frame: .zero)
+
+        filterBox.wantsLayer = true
+        filterBox.layer?.backgroundColor = Theme.Color.raised.cgColor
+        filterBox.layer?.cornerRadius = Theme.Review.rowRadius
+        addSubview(filterBox)
+
+        filterIconView.image = symbolImage("magnifyingglass", size: Theme.Review.filterIcon)
+        filterIconView.contentTintColor = Theme.Color.mute
+        filterIconView.imageScaling = .scaleProportionallyDown
+        filterBox.addSubview(filterIconView)
+
+        filterField.identifier = NSUserInterfaceItemIdentifier(FilesID.filter)
+        filterField.isBordered = false
+        filterField.isBezeled = false
+        filterField.drawsBackground = false
+        filterField.isEditable = true
+        filterField.isSelectable = true
+        filterField.focusRingType = .none
+        filterField.font = Theme.Font.ui(Theme.Review.filterTextSize)
+        filterField.textColor = Theme.Color.text
+        filterField.placeholderString = "Filter files"
+        filterField.lineBreakMode = .byTruncatingTail
+        filterField.cell?.usesSingleLineMode = true
+        filterField.target = self
+        filterField.action = #selector(filterTextChanged(_:))
+        filterBox.addSubview(filterField)
+        NotificationCenter.default.addObserver(self, selector: #selector(filterTextChanged(_:)), name: NSControl.textDidChangeNotification, object: filterField)
+
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 0, bottom: Theme.Review.bodyPaddingBottom, right: 0)
+
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.style = .plain
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.headerView = nil
+        table.rowHeight = Theme.Review.treeRowHeight
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.selectionHighlightStyle = .none
+        table.backgroundColor = .clear
+        table.gridStyleMask = []
+        table.usesAutomaticRowHeights = false
+        table.focusRingType = .none
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = false
+        table.allowsMultipleSelection = false
+        table.allowsEmptySelection = true
+        table.identifier = NSUserInterfaceItemIdentifier(FilesID.table)
+        table.delegate = self
+        table.dataSource = self
+        table.target = self
+        table.action = #selector(tableClicked(_:))
+        scroll.documentView = table
+        addSubview(scroll)
+
+        noteLabel.identifier = NSUserInterfaceItemIdentifier(FilesID.note)
+        addSubview(noteLabel)
+        emptyLabel.identifier = NSUserInterfaceItemIdentifier(FilesID.empty)
+        emptyLabel.alignment = .center
+        addSubview(emptyLabel)
+
+        apply(storedModel)
     }
 
     @available(*, unavailable)
@@ -166,12 +266,55 @@ public final class FilesDrawerView: NSView {
         fatalError("FilesDrawerView is made in code")
     }
 
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    public override var isFlipped: Bool { true }
+
+    public override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        let pad = Theme.Review.bodyPaddingX
+        let contentWidth = max(0, width - 2 * pad)
+
+        filterBox.frame = NSRect(x: pad, y: 0, width: contentWidth, height: Theme.Review.filterHeight)
+        let icon = Theme.Review.filterIcon
+        filterIconView.frame = NSRect(x: Theme.Review.filterPaddingX, y: (Theme.Review.filterHeight - icon) / 2, width: icon, height: icon)
+        let fieldX = Theme.Review.filterPaddingX + icon + Theme.Review.filterGap
+        let fieldSize = fittedSize(filterField)
+        filterField.frame = NSRect(
+            x: fieldX, y: (Theme.Review.filterHeight - fieldSize.height) / 2,
+            width: max(0, contentWidth - fieldX - Theme.Review.filterPaddingX), height: fieldSize.height)
+
+        let listTop = Theme.Review.filterHeight + Theme.Review.filterBottom
+        let hasNote = !storedModel.note.isEmpty
+        let listBottom = hasNote ? max(listTop, height - Theme.Review.noteHeight) : height
+        scroll.frame = NSRect(x: pad, y: listTop, width: contentWidth, height: max(0, listBottom - listTop))
+        if contentWidth > 0 {
+            column.width = contentWidth
+            table.frame.size.width = contentWidth
+        }
+
+        noteLabel.frame = NSRect(x: pad, y: height - Theme.Review.noteHeight, width: contentWidth, height: Theme.Review.noteHeight)
+
+        let emptySize = fittedSize(emptyLabel)
+        emptyLabel.frame = NSRect(x: 0, y: listTop + Theme.Review.emptyTop, width: width, height: emptySize.height)
+    }
+
     /// The color of a name and of its mark, by the state of the file:
     /// `clean`: `soft`. `modified` and `renamed`: `amber` (design 15,
     /// line 622). `added` and `untracked`: `add`. `deleted` and
     /// `conflict`: `del`. `ignored`: `mute`. A folder is `clean`.
     public static func color(for state: FileState) -> NSColor {
-        notBuilt("A25a")
+        switch state {
+        case .clean: Theme.Color.soft
+        case .modified, .renamed: Theme.Color.amber
+        case .added, .untracked: Theme.Color.add
+        case .deleted, .conflict: Theme.Color.del
+        case .ignored: Theme.Color.mute
+        }
     }
 
     /// What a click on the row at this place of `model.rows` does: a
@@ -179,12 +322,217 @@ public final class FilesDrawerView: NSView {
     /// place outside the rows does nothing. The action of the table calls
     /// it with its `clickedRow`.
     public func activate(row: Int) {
-        notBuilt("A25a")
+        guard row >= 0, row < storedModel.rows.count else { return }
+        let target = storedModel.rows[row]
+        onAction?(target.kind == .folder ? .toggleFolder(target.id) : .open(target.id))
     }
 
     /// Puts the keyboard in the filter field (the owner calls it when the
     /// drawer opens).
     public func focusFilter() {
-        notBuilt("A25a")
+        window?.makeFirstResponder(filterField)
+    }
+
+    /// The row under the pointer: its `id`, or `nil` when the pointer left
+    /// the list. The view draws `hoverWash` behind it and sends nothing.
+    public func setHover(_ id: String?) {
+        hoveredID = id
+        let range = table.rows(in: table.visibleRect)
+        guard range.location != NSNotFound else { return }
+        for row in range.location..<(range.location + range.length) {
+            guard row >= 0, row < storedModel.rows.count else { continue }
+            guard let view = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? FileRowView else { continue }
+            view.setHovered(storedModel.rows[row].id == id)
+        }
+    }
+
+    /// Writes the model into the views, reloads the table and keeps the
+    /// place of the scroll. Sends no action.
+    private func apply(_ newModel: FilesDrawerModel) {
+        storedModel = newModel
+        noteLabel.stringValue = newModel.note
+        emptyLabel.stringValue = newModel.emptyText
+        let origin = scroll.contentView.bounds.origin
+        table.reloadData()
+        scroll.contentView.scroll(to: origin)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        // A headless table makes the views of its visible rows only when a
+        // scroll or a display asks for them. Give the rows on the screen
+        // their views now, so the owner sees the new list at once.
+        fillVisibleRows()
+        applyVisibility()
+        needsLayout = true
+    }
+
+    /// Gives the rows on the screen their views, and only them: a table of
+    /// 200,000 rows never makes 200,000 views.
+    private func fillVisibleRows() {
+        let range = table.rows(in: table.visibleRect)
+        guard range.location != NSNotFound else { return }
+        for row in range.location..<(range.location + range.length) {
+            guard row >= 0, row < storedModel.rows.count else { continue }
+            _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+        }
+    }
+
+    private func applyVisibility() {
+        let hasRows = !storedModel.rows.isEmpty
+        scroll.isHidden = !hasRows
+        emptyLabel.isHidden = hasRows
+        noteLabel.isHidden = storedModel.note.isEmpty
+    }
+
+    @objc private func filterTextChanged(_ sender: Any?) {
+        let text = filterField.stringValue
+        guard text != sentFilter else { return }
+        sentFilter = text
+        onAction?(.filterChanged(text))
+    }
+
+    @objc private func tableClicked(_ sender: Any?) {
+        activate(row: table.clickedRow)
+    }
+
+    /// The image of an SF Symbol, drawn as a template so its color is the
+    /// one of its view.
+    private func symbolImage(_ name: String, size: CGFloat) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        return image
+    }
+}
+
+extension FilesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        storedModel.rows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < storedModel.rows.count else { return nil }
+        let target = storedModel.rows[row]
+        let view = FileRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: Theme.Review.treeRowHeight))
+        view.configure(target, selected: target.id == storedModel.selectedPath, hovered: target.id == hoveredID)
+        return view
+    }
+}
+
+/// One row of the list. Its parts are the chevron, the icon, the name, the
+/// folder (in the list of the filter) and the mark, centered in the height.
+@MainActor
+private final class FileRowView: FlippedView {
+    private let chevronView = NSImageView()
+    private let iconView = NSImageView()
+    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.treeTextSize), color: Theme.Color.soft)
+    private let dirField = shellLabel("", font: Theme.Font.ui(Theme.Review.treeDirSize), color: Theme.Color.mute)
+    private let markField = shellLabel("", font: Theme.Font.mono(Theme.Review.treeMarkSize), color: Theme.Color.soft)
+
+    private var depth = 0
+    private var isSelected = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = Theme.Review.rowRadius
+        for view in [chevronView, iconView] {
+            view.imageScaling = .scaleProportionallyDown
+            addSubview(view)
+        }
+        addSubview(nameField)
+        addSubview(dirField)
+        addSubview(markField)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("FileRowView is made in code")
+    }
+
+    func configure(_ row: FileTreeRow, selected: Bool, hovered: Bool) {
+        depth = row.depth
+        isSelected = selected
+        identifier = NSUserInterfaceItemIdentifier(FilesID.row(row.id))
+        nameField.identifier = NSUserInterfaceItemIdentifier(FilesID.name(row.id))
+        dirField.identifier = NSUserInterfaceItemIdentifier(FilesID.dir(row.id))
+        markField.identifier = NSUserInterfaceItemIdentifier(FilesID.mark(row.id))
+
+        nameField.stringValue = row.name
+        nameField.textColor = selected ? Theme.Color.text : FilesDrawerView.color(for: row.state)
+
+        chevronView.image = row.kind == .folder ? image(row.isOpen ? "chevron.down" : "chevron.right", size: Theme.Review.treeChevron) : nil
+        chevronView.contentTintColor = Theme.Color.faint
+
+        let (symbol, color) = icon(row)
+        iconView.image = image(symbol, size: Theme.Review.treeIcon)
+        iconView.contentTintColor = color
+
+        dirField.stringValue = row.dir
+        if row.dir.isEmpty {
+            dirField.removeFromSuperview()
+        } else if dirField.superview == nil {
+            addSubview(dirField)
+        }
+
+        markField.stringValue = row.state.mark
+        markField.textColor = FilesDrawerView.color(for: row.state)
+        if row.state.mark.isEmpty {
+            markField.removeFromSuperview()
+        } else if markField.superview == nil {
+            addSubview(markField)
+        }
+
+        setHovered(hovered)
+        needsLayout = true
+    }
+
+    func setHovered(_ hovered: Bool) {
+        let color: NSColor? = hovered ? Theme.Color.hoverWash : (isSelected ? Theme.Color.hover : nil)
+        layer?.backgroundColor = color?.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let height = bounds.height
+        let width = bounds.width
+        var x = Theme.Review.treeIndentBase + CGFloat(depth) * Theme.Review.treeIndentStep
+
+        chevronView.frame = NSRect(x: x, y: (height - Theme.Review.treeChevron) / 2, width: Theme.Review.treeChevron, height: Theme.Review.treeChevron)
+        x += Theme.Review.treeChevron + Theme.Review.treeGap
+        iconView.frame = NSRect(x: x, y: (height - Theme.Review.treeIcon) / 2, width: Theme.Review.treeIcon, height: Theme.Review.treeIcon)
+        x += Theme.Review.treeIcon + Theme.Review.treeGap
+
+        let markSize = fittedSize(markField)
+        let markX = width - Theme.Review.treeRowPaddingRight - markSize.width
+        markField.frame = NSRect(x: markX, y: (height - markSize.height) / 2, width: markSize.width, height: markSize.height)
+
+        let nameSize = fittedSize(nameField)
+        let nameMax = max(0, markX - Theme.Review.treeGap - x)
+        let nameWidth = min(nameSize.width, nameMax)
+        nameField.frame = NSRect(x: x, y: (height - nameSize.height) / 2, width: nameWidth, height: nameSize.height)
+
+        if dirField.superview != nil {
+            let dirSize = fittedSize(dirField)
+            let dirX = nameField.frame.maxX + Theme.Review.treeGap
+            dirField.frame = NSRect(x: dirX, y: (height - dirSize.height) / 2, width: max(0, markX - Theme.Review.treeGap - dirX), height: dirSize.height)
+        }
+    }
+
+    private func icon(_ row: FileTreeRow) -> (String, NSColor) {
+        switch row.kind {
+        case .folder: ("folder", Theme.Color.mute)
+        case .submodule: ("shippingbox", Theme.Color.mute)
+        case .link: ("arrow.up.right.square", Theme.Color.soft)
+        case .file:
+            if row.name.hasSuffix(".md") { ("doc.text", Theme.Color.soft) }
+            else if row.name.hasSuffix(".json") { ("curlybraces", Theme.Color.soft) }
+            else { ("doc", Theme.Color.soft) }
+        }
+    }
+
+    private func image(_ name: String, size: CGFloat) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        return image
     }
 }
