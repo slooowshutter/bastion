@@ -63,8 +63,28 @@ public enum Snapshotter {
 
     /// The color of the pixel at `point`, in points from the top left of the
     /// view. For tests that check a color of the sheet.
+    ///
+    /// It reads the bytes of the pixel in the color space of the picture.
+    /// `colorAt` is not used: it tags the bytes of a decoded PNG as Generic
+    /// RGB, and the change to sRGB then makes a dark gray brighter by about
+    /// 5/255 (found by card A29).
     public static func color(in png: Data, at point: NSPoint, scale: CGFloat = 2) -> NSColor? {
         guard let bitmap = NSBitmapImageRep(data: png) else { return nil }
-        return bitmap.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB)
+        let x = Int(point.x * scale)
+        let y = Int(point.y * scale)
+        guard (0..<bitmap.pixelsWide).contains(x), (0..<bitmap.pixelsHigh).contains(y) else { return nil }
+        var raw = [Int](repeating: 0, count: bitmap.samplesPerPixel)
+        bitmap.getPixel(&raw, atX: x, y: y)
+        let top = CGFloat((1 << bitmap.bitsPerSample) - 1)
+        var parts = raw.map { CGFloat($0) / top }
+        if bitmap.hasAlpha {
+            // NSColor wants the alpha last and not multiplied in.
+            if bitmap.bitmapFormat.contains(.alphaFirst) { parts.append(parts.removeFirst()) }
+            let alpha = parts[parts.count - 1]
+            if !bitmap.bitmapFormat.contains(.alphaNonpremultiplied), alpha > 0 {
+                for index in 0..<(parts.count - 1) { parts[index] = min(1, parts[index] / alpha) }
+            }
+        }
+        return NSColor(colorSpace: bitmap.colorSpace, components: &parts, count: parts.count).usingColorSpace(.sRGB)
     }
 }
