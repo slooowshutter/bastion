@@ -93,7 +93,8 @@
 use std::collections::BTreeMap;
 
 use pitwall_core::limits::{
-    ITEM_TEXT_EVENT_MAX_BYTES, PROMPT_PREVIEW_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX,
+    EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, ITEM_TEXT_EVENT_MAX_BYTES,
+    PROMPT_PREVIEW_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX,
 };
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
@@ -106,7 +107,9 @@ use crate::notes;
 /// Changes when the same records can give other stored events. It is the
 /// epoch of every `session:` stream (CONTRACTS-3.md section 11.2), and the
 /// column `chat_turn.decoder_version`.
-pub const DECODER_VERSION: u32 = 1;
+///
+/// 2: every field of an event that a frame fills has a limit (section 5.6).
+pub const DECODER_VERSION: u32 = 2;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -285,11 +288,13 @@ impl Decoder {
         if !parsed.is_object() {
             return vec![raw_event(ts_ms, "not_json", raw_ref)];
         }
-        match source {
+        let mut events = match source {
             Source::Engine => self.push_note(&parsed, ts_ms, raw_ref),
             Source::Sent => self.push_sent(&parsed, ts_ms, raw_ref),
             Source::Agent => self.push_frame(&parsed, ts_ms, raw_ref),
-        }
+        };
+        events.iter_mut().for_each(bound);
+        events
     }
 
     // ------------------------------------------------------------ the turn
@@ -1377,6 +1382,155 @@ fn make(ts_ms: u64, turn_id: &str, item_id: &str, raw_ref: Option<pb::RecordRef>
         item_id: item_id.to_string(),
         raw_ref,
         body: Some(body),
+    }
+}
+
+/// Cuts a text at a character border at or below `max` bytes. True when
+/// it was longer.
+fn shorten(text: &mut String, max: usize) -> bool {
+    if text.len() <= max {
+        return false;
+    }
+    let mut end = max;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    true
+}
+
+/// An ID, a name, a model, a status or a path: `EVENT_NAME_MAX_BYTES`.
+fn bound_name(name: &mut String) {
+    shorten(name, EVENT_NAME_MAX_BYTES);
+}
+
+/// A title: `TOOL_TITLE_MAX` characters.
+fn bound_title(title: &mut String) {
+    if let Some((end, _)) = title.char_indices().nth(TOOL_TITLE_MAX) {
+        title.truncate(end);
+    }
+}
+
+/// The blocks of one message: at most `EVENT_LIST_MAX` of them, and all
+/// together at most `ITEM_BLOCKS_EVENT_MAX_BYTES`. A block that passes the
+/// total is cut, and the blocks after it are left out. True when something
+/// was cut or left out.
+fn bound_blocks(blocks: &mut Vec<pb::PromptBlock>) -> bool {
+    let mut left = ITEM_BLOCKS_EVENT_MAX_BYTES;
+    let mut cut = false;
+    let mut kept = 0;
+    for block in blocks.iter_mut().take(EVENT_LIST_MAX) {
+        if left == 0 {
+            break;
+        }
+        left -= match &mut block.block {
+            Some(pb::prompt_block::Block::Text(text)) => {
+                cut |= shorten(text, left);
+                text.len()
+            }
+            Some(pb::prompt_block::Block::Attachment(attachment)) => {
+                bound_name(&mut attachment.path);
+                bound_name(&mut attachment.media_type);
+                (attachment.path.len() + attachment.media_type.len()).min(left)
+            }
+            None => 0,
+        };
+        kept += 1;
+    }
+    cut |= kept < blocks.len();
+    blocks.truncate(kept);
+    cut
+}
+
+fn bound_item(item: &mut pb::Item) {
+    for name in [&mut item.item_id, &mut item.model, &mut item.name, &mut item.parent_item_id] {
+        bound_name(name);
+    }
+    bound_title(&mut item.title);
+    item.text_cut |= shorten(&mut item.text, ITEM_TEXT_EVENT_MAX_BYTES);
+    item.output_cut |= shorten(&mut item.output, TOOL_OUTPUT_EVENT_MAX_BYTES);
+    if item.input_json.len() > TOOL_INPUT_EVENT_MAX_BYTES {
+        item.input_json = CUT_INPUT.to_string();
+        item.input_cut = true;
+    }
+    item.text_cut |= bound_blocks(&mut item.blocks);
+}
+
+/// Section 5.6: an encoded `SessionEvent` is at most
+/// `SESSION_EVENT_MAX_BYTES`, whatever the agent prints. The long texts
+/// are cut where they are made. This is the last step for every event: it
+/// cuts every other field that a frame or a note fills, and every list.
+/// The start is kept. It is here, in the decoder, so that the live chat
+/// and the chat that is read again are the same.
+fn bound(event: &mut pb::AgentEvent) {
+    bound_name(&mut event.turn_id);
+    bound_name(&mut event.item_id);
+    match &mut event.body {
+        Some(Body::SessionStarted(started)) => {
+            for name in [
+                &mut started.native_session_id,
+                &mut started.agent_version,
+                &mut started.model,
+                &mut started.permission_mode,
+            ] {
+                bound_name(name);
+            }
+            for list in [&mut started.tools, &mut started.commands, &mut started.capabilities] {
+                list.truncate(EVENT_LIST_MAX);
+                list.iter_mut().for_each(bound_name);
+            }
+        }
+        Some(Body::TurnStarted(started)) => bound_name(&mut started.prompt_id),
+        Some(Body::Prompt(prompt)) => {
+            bound_name(&mut prompt.prompt_id);
+            prompt.cut |= bound_blocks(&mut prompt.blocks);
+        }
+        Some(Body::ItemStarted(pb::ItemStarted { item: Some(item) }))
+        | Some(Body::ItemUpdated(pb::ItemUpdated { item: Some(item) }))
+        | Some(Body::ItemCompleted(pb::ItemCompleted { item: Some(item) })) => bound_item(item),
+        // The client drops the deltas that follow (their offset does not
+        // fit), and the item waits for its `item_completed` (5.5).
+        Some(Body::ItemDelta(delta)) => {
+            shorten(&mut delta.text, ITEM_TEXT_EVENT_MAX_BYTES);
+        }
+        Some(Body::ApprovalRequested(requested)) => {
+            bound_name(&mut requested.request_id);
+            bound_name(&mut requested.tool_name);
+            bound_title(&mut requested.title);
+            shorten(&mut requested.description, EVENT_TEXT_MAX_BYTES);
+        }
+        Some(Body::ApprovalResolved(resolved)) => bound_name(&mut resolved.request_id),
+        Some(Body::UsageUpdated(usage)) => {
+            bound_name(&mut usage.model);
+            usage.turn.truncate(EVENT_LIST_MAX);
+            usage.turn.iter_mut().for_each(|entry| bound_name(&mut entry.model));
+        }
+        Some(Body::RatelimitUpdated(limits)) => {
+            bound_name(&mut limits.source);
+            limits.windows.truncate(EVENT_LIST_MAX);
+            for window in &mut limits.windows {
+                bound_name(&mut window.id);
+                bound_name(&mut window.status);
+            }
+        }
+        Some(Body::Notice(notice)) => {
+            shorten(&mut notice.text, EVENT_TEXT_MAX_BYTES);
+        }
+        Some(Body::TurnCompleted(completed)) => {
+            bound_name(&mut completed.error_category);
+            shorten(&mut completed.error_message, EVENT_TEXT_MAX_BYTES);
+        }
+        Some(Body::SessionExited(exited)) => {
+            bound_name(&mut exited.signal);
+            bound_name(&mut exited.reason);
+        }
+        Some(Body::Raw(raw)) => bound_name(&mut raw.native_type),
+        Some(Body::ItemStarted(_))
+        | Some(Body::ItemUpdated(_))
+        | Some(Body::ItemCompleted(_))
+        | Some(Body::SessionState(_))
+        | Some(Body::Checkpoint(_))
+        | None => {}
     }
 }
 

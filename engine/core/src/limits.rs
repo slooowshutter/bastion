@@ -200,6 +200,24 @@ pub const SESSION_EVENT_MAX_BYTES: usize = 917_504;
 /// a prompt, in an event (512 KiB). The start is kept.
 pub const ITEM_TEXT_EVENT_MAX_BYTES: usize = 524_288;
 
+/// A notice, the description of an approval, or the error message of a
+/// turn, in an event (64 KiB). The start is kept.
+pub const EVENT_TEXT_MAX_BYTES: usize = 65_536;
+
+/// An ID, a name, a model, a version, a status or a path that an event takes
+/// from a frame or a note. The start is kept.
+pub const EVENT_NAME_MAX_BYTES: usize = 512;
+
+/// Entries of one list of an event: the tools, the commands or the
+/// capabilities of a session, the windows of a limit frame, the models of
+/// a usage, the blocks of a message. The first ones are kept.
+pub const EVENT_LIST_MAX: usize = 512;
+
+/// The blocks of one message in an event, all together: their texts, and
+/// the paths and media types of their attachments (768 KiB). A prompt that
+/// the engine accepted is below it. The first blocks are kept.
+pub const ITEM_BLOCKS_EVENT_MAX_BYTES: usize = 786_432;
+
 /// The text of one block of an accepted prompt, in its event and in a reset.
 pub const PROMPT_PREVIEW_MAX_BYTES: usize = 4_096;
 

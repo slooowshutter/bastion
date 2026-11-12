@@ -2326,3 +2326,307 @@ fn e34_two_approvals_wait_and_the_state_is_running_after_the_last_answer() {
     assert_eq!(kinds(&second), ["approval_resolved", "session_state"]);
     assert_eq!(state_of(&second[1]), pb::SessionState::Running);
 }
+
+// ------------------------------------------------------------ sizes (5.6)
+
+/// The size of an event on the wire, with the largest number that the
+/// engine can give it.
+fn wire_size(event: &pb::AgentEvent) -> usize {
+    use prost::Message;
+    let event = pb::AgentEvent {
+        seq: u64::MAX,
+        ..event.clone()
+    };
+    pb::SessionEvent {
+        handle: u32::MAX,
+        event: Some(event),
+    }
+    .encoded_len()
+}
+
+/// Frames and notes that an agent with a fault, or a hostile one, could
+/// print: every field that the decoder takes is far too long, and every
+/// list far too many.
+fn hostile_records() -> Vec<(&'static str, Source, Value)> {
+    let huge = "é".repeat(1024 * 1024);
+    let long = "x".repeat(300_000);
+    let many: Vec<Value> = (0..100_000).map(|n| json!(format!("mcp__server__tool_number_{n:06}"))).collect();
+    let names: Vec<Value> = (0..2_000).map(|_| json!(huge[..2_000].to_string())).collect();
+    let mut windows = serde_json::Map::new();
+    let mut models = serde_json::Map::new();
+    for n in 0..50_000 {
+        windows.insert(
+            format!("window_{n}_{}", &long[..200]),
+            json!({ "utilization": 0.5, "resetsAt": 1, "status": long[..200] }),
+        );
+        models.insert(
+            format!("model_{n}_{}", &long[..200]),
+            json!({ "inputTokens": n, "outputTokens": n, "cacheReadInputTokens": n, "cacheCreationInputTokens": n, "costUSD": 0.5, "contextWindow": 1 }),
+        );
+    }
+    let attachment = json!({ "type": "attachment", "path": huge, "media_type": huge });
+    vec![
+        (
+            "a notice of the engine",
+            Source::Engine,
+            json!({ "pitwall": "notice", "level": "error", "text": huge }),
+        ),
+        (
+            "a prompt with long names",
+            Source::Engine,
+            json!({ "pitwall": "prompt", "prompt_id": huge, "blocks": [attachment, { "type": "text", "text": huge }] }),
+        ),
+        (
+            "a turn with long names",
+            Source::Engine,
+            json!({ "pitwall": "turn", "turn_id": huge, "prompt_id": huge, "blocks": [attachment, { "type": "text", "text": huge }] }),
+        ),
+        (
+            "an error answer",
+            Source::Agent,
+            json!({ "type": "control_response", "response": { "subtype": "error", "request_id": huge, "error": huge } }),
+        ),
+        (
+            "an approval",
+            Source::Agent,
+            json!({ "type": "control_request", "request_id": huge, "request": {
+                "subtype": "can_use_tool", "tool_name": huge, "display_name": huge, "description": huge,
+                "tool_use_id": huge, "input": { "command": long },
+            } }),
+        ),
+        (
+            "an approval that is taken back",
+            Source::Agent,
+            json!({ "type": "control_cancel_request", "request_id": huge }),
+        ),
+        (
+            "a frame of an unknown kind",
+            Source::Agent,
+            json!({ "type": huge, "subtype": huge }),
+        ),
+        (
+            "a system frame of an unknown kind",
+            Source::Agent,
+            json!({ "type": "system", "subtype": huge }),
+        ),
+        ("a note of an unknown kind", Source::Engine, json!({ "pitwall": huge })),
+        (
+            "init with long lists",
+            Source::Agent,
+            json!({ "type": "system", "subtype": "init", "session_id": huge, "claude_code_version": huge, "model": huge,
+                "permissionMode": huge, "tools": many, "slash_commands": many, "capabilities": many }),
+        ),
+        (
+            "init with long names",
+            Source::Agent,
+            json!({ "type": "system", "subtype": "init", "session_id": "s", "tools": names, "slash_commands": names, "capabilities": names }),
+        ),
+        (
+            "the start of a streaming tool call",
+            Source::Agent,
+            json!({ "type": "stream_event", "event": { "type": "message_start", "message": { "id": huge } } }),
+        ),
+        (
+            "a streaming block",
+            Source::Agent,
+            json!({ "type": "stream_event", "event": { "type": "content_block_start", "index": 0,
+                "content_block": { "type": "tool_use", "id": huge, "name": huge, "input": {} } } }),
+        ),
+        (
+            "a streaming piece",
+            Source::Agent,
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 0,
+                "delta": { "type": "input_json_delta", "partial_json": huge } } }),
+        ),
+        (
+            "a streaming text",
+            Source::Agent,
+            json!({ "type": "stream_event", "event": { "type": "content_block_start", "index": 1, "content_block": { "type": "text", "text": "" } } }),
+        ),
+        (
+            "a streaming text piece",
+            Source::Agent,
+            json!({ "type": "stream_event", "event": { "type": "content_block_delta", "index": 1, "delta": { "type": "text_delta", "text": huge } } }),
+        ),
+        (
+            "a text",
+            Source::Agent,
+            json!({ "type": "assistant", "uuid": huge, "parent_tool_use_id": huge,
+                "message": { "id": huge, "model": huge, "content": [{ "type": "text", "text": huge }], "usage": { "input_tokens": 1 } } }),
+        ),
+        (
+            "a tool call",
+            Source::Agent,
+            json!({ "type": "assistant", "uuid": "u", "parent_tool_use_id": huge,
+                "message": { "id": "m", "model": huge, "content": [{ "type": "tool_use", "id": huge, "name": huge,
+                    "input": { "description": huge, "command": huge } }] } }),
+        ),
+        (
+            "a tool result",
+            Source::Agent,
+            json!({ "type": "user", "message": { "content": [{ "type": "tool_result", "tool_use_id": huge, "content": huge }] } }),
+        ),
+        (
+            "a message of the agent itself",
+            Source::Agent,
+            json!({ "type": "assistant", "uuid": "u", "message": { "id": "m", "model": "<synthetic>", "content": [{ "type": "text", "text": huge }] } }),
+        ),
+        (
+            "a user message with many long blocks",
+            Source::Agent,
+            json!({ "type": "user", "uuid": huge, "message": { "content": (0..20).map(|_| json!({ "type": "text", "text": long })).collect::<Vec<_>>() } }),
+        ),
+        (
+            "a user message with very many blocks",
+            Source::Agent,
+            json!({ "type": "user", "uuid": "u", "message": { "content": (0..300_000).map(|_| json!({ "type": "text", "text": "" })).collect::<Vec<_>>() } }),
+        ),
+        (
+            "a user message of one text",
+            Source::Agent,
+            json!({ "type": "user", "uuid": "u", "message": { "content": huge } }),
+        ),
+        (
+            "a limit frame with many windows",
+            Source::Agent,
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "unifiedWindows": windows } }),
+        ),
+        (
+            "a limit frame with long names",
+            Source::Agent,
+            json!({ "type": "rate_limit_event", "rate_limit_info": { "rateLimitType": huge, "status": huge, "resetsAt": 1 } }),
+        ),
+        (
+            "a result that failed",
+            Source::Agent,
+            json!({ "type": "result", "subtype": "error_during_execution", "uuid": huge, "errors": [huge, huge, huge], "modelUsage": models }),
+        ),
+        (
+            "the end of the process",
+            Source::Engine,
+            json!({ "pitwall": "exit", "code": 1, "signal": huge, "reason": huge }),
+        ),
+    ]
+}
+
+#[test]
+fn e34_every_event_of_every_fixture_and_of_hostile_frames_fits_in_a_session_event() {
+    use pitwall_core::limits::SESSION_EVENT_MAX_BYTES;
+    assert!(SESSION_EVENT_MAX_BYTES < pitwall_protocol::frame::MAX_MESSAGE_FRAME);
+    let mut largest = 0;
+    let mut count = 0;
+    for name in ["text", "allow", "deny", "image", "interrupt", "model-change", "no-print"] {
+        for event in play(&scenario(name)).all() {
+            largest = largest.max(wire_size(&event));
+            count += 1;
+        }
+    }
+    assert!(count > 100, "the fixtures were read: {count}");
+    assert!(largest <= SESSION_EVENT_MAX_BYTES, "an event of a fixture has {largest} bytes");
+
+    // Outside a turn and in one, journaled and not: the same limit.
+    let mut too_large = Vec::new();
+    let records: Vec<(&str, Source, bool, Vec<u8>)> = hostile_records()
+        .into_iter()
+        .map(|(what, source, record)| (what, source, record["type"] == "stream_event", bytes(&record)))
+        .collect();
+    for in_turn in [false, true] {
+        for journaled in [true, false] {
+            let mut live = if in_turn { Live::in_a_turn() } else { Live::new() };
+            for (what, source, streamed, record) in &records {
+                let stored = journaled && !streamed;
+                for event in live.push(*source, record, stored) {
+                    let size = wire_size(&event);
+                    if size > SESSION_EVENT_MAX_BYTES {
+                        too_large.push(format!("{what}: {} of {size} bytes", kind(&event)));
+                    }
+                }
+            }
+            // The state of the decoder is still read back.
+            Decoder::from_state(&live.decoder.state()).expect("the state");
+        }
+    }
+    too_large.sort();
+    too_large.dedup();
+    assert!(
+        too_large.is_empty(),
+        "events above SESSION_EVENT_MAX_BYTES:\n{}",
+        too_large.join("\n")
+    );
+}
+
+#[test]
+fn e34_what_a_frame_fills_is_cut_at_the_limits_of_an_event() {
+    use pitwall_core::limits::{EVENT_LIST_MAX, EVENT_NAME_MAX_BYTES, EVENT_TEXT_MAX_BYTES, ITEM_BLOCKS_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
+    let mut live = Live::in_a_turn();
+    let long = "é".repeat(200_000);
+
+    // A notice, from a note and from a frame: the start is kept.
+    let events = live.note(notes::notice(pb::NoticeLevel::Error, &long));
+    let Some(Body::Notice(notice)) = &events[0].body else {
+        panic!("not a notice");
+    };
+    assert_eq!(notice.text.len(), EVENT_TEXT_MAX_BYTES);
+    assert!(long.starts_with(&notice.text));
+    // A short one is as it was.
+    let events = live.note(notes::notice(pb::NoticeLevel::Info, "short"));
+    assert!(matches!(&events[0].body, Some(Body::Notice(notice)) if notice.text == "short"));
+
+    // An approval: the names, the title and the description.
+    let events = live.agent(&json!({ "type": "control_request", "request_id": "req-1", "request": {
+        "subtype": "can_use_tool", "tool_name": long, "display_name": long, "description": long,
+        "tool_use_id": "tool-1", "input": {},
+    } }));
+    let Some(Body::ApprovalRequested(requested)) = &events[0].body else {
+        panic!("not an approval");
+    };
+    assert_eq!(requested.request_id, "req-1");
+    assert!(requested.tool_name.len() <= EVENT_NAME_MAX_BYTES && long.starts_with(&requested.tool_name));
+    assert_eq!(requested.title.chars().count(), TOOL_TITLE_MAX);
+    assert_eq!(requested.description.len(), EVENT_TEXT_MAX_BYTES);
+
+    // The lists of `init`: the first entries.
+    let tools: Vec<String> = (0..EVENT_LIST_MAX + 10).map(|n| format!("tool-{n}")).collect();
+    let events =
+        live.agent(&json!({ "type": "system", "subtype": "init", "session_id": "s-1", "tools": tools, "slash_commands": ["a", "b"] }));
+    let Some(Body::SessionStarted(started)) = &events[0].body else {
+        panic!("not session_started");
+    };
+    assert_eq!(started.tools, tools[..EVENT_LIST_MAX]);
+    assert_eq!(started.commands, ["a", "b"]);
+
+    // A message of the agent's own with many blocks: the blocks share one
+    // total, and the rest is left out.
+    let block = "b".repeat(ITEM_BLOCKS_EVENT_MAX_BYTES / 2 + 10);
+    let events = live.agent(&json!({ "type": "user", "uuid": "u-1", "message": { "content": [
+        { "type": "text", "text": block }, { "type": "text", "text": block }, { "type": "text", "text": "last" },
+    ] } }));
+    let item = completed(&events[0]);
+    let sizes: Vec<usize> = item
+        .blocks
+        .iter()
+        .map(|block| match &block.block {
+            Some(pb::prompt_block::Block::Text(text)) => text.len(),
+            _ => panic!("not a text"),
+        })
+        .collect();
+    assert_eq!(sizes, [block.len(), ITEM_BLOCKS_EVENT_MAX_BYTES - block.len()]);
+    assert!(item.text_cut);
+
+    // The message of a turn that failed.
+    let events = live.agent(&json!({ "type": "result", "subtype": "error_during_execution", "errors": [long, long] }));
+    let failed = events
+        .iter()
+        .find_map(|event| match &event.body {
+            Some(Body::TurnCompleted(completed)) => Some(completed),
+            _ => None,
+        })
+        .expect("turn_completed");
+    assert_eq!(failed.error_message.len(), EVENT_TEXT_MAX_BYTES);
+
+    // The native type of a frame that the decoder has no rule for.
+    let events = live.agent(&json!({ "type": long }));
+    assert!(
+        matches!(&events[0].body, Some(Body::Raw(raw)) if raw.native_type.len() <= EVENT_NAME_MAX_BYTES && long.starts_with(&raw.native_type))
+    );
+}

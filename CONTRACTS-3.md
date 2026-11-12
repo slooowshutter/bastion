@@ -194,7 +194,20 @@ A client keeps items by `item_id`. `item_started` adds an item. `item_delta` add
 
 ### 5.6 Sizes and paths
 
-An encoded `SessionEvent` is at most `SESSION_EVENT_MAX_BYTES`, which is below the limit of a message frame (CONTRACTS.md section 5). The decoder cuts the texts that can be long: `output` of a tool call (5.3), `input_json` (at `TOOL_INPUT_EVENT_MAX_BYTES`: the JSON is then replaced by the text `{"cut":true}` and `input_cut` is true), the text of an `assistant_text` or `reasoning` item and of a text block of a `user_message` (at `ITEM_TEXT_EVENT_MAX_BYTES`: the start is kept, and `text_cut` is true). An image is never in an event: an attachment block holds a path. The journal keeps everything.
+An encoded `SessionEvent` is at most `SESSION_EVENT_MAX_BYTES`, which is below the limit of a message frame (CONTRACTS.md section 5). This holds for every frame, also for one of an agent with a fault: **the decoder gives every field of an event that a frame or a note fills a limit, and every list a count.** It does so as its last step for each event, so the live chat and the chat that is read again are the same. The start of a text is kept, and the first entries of a list. The journal keeps everything.
+
+| What | Limit |
+|---|---|
+| `output` of a tool call (5.3) | `TOOL_OUTPUT_EVENT_MAX_BYTES`, and `output_cut` is true |
+| `input_json` of a tool call and of an approval | `TOOL_INPUT_EVENT_MAX_BYTES`: the JSON is then replaced by the text `{"cut":true}`, and `input_cut` is true |
+| The text of an `assistant_text` or `reasoning` item, of one text block of a `user_message`, and of one `item_delta` | `ITEM_TEXT_EVENT_MAX_BYTES`, and `text_cut` of the item is true. A delta that was cut has no mark: the deltas after it have an offset that does not fit, and the item waits for its `item_completed` (5.5) |
+| The blocks of one message, all together (their texts, and the paths and media types of their attachments), in an item and in a `prompt` event | `ITEM_BLOCKS_EVENT_MAX_BYTES` and `EVENT_LIST_MAX` blocks. The block that passes the total is cut, the blocks after it are left out, and `text_cut` (or `cut` of the `prompt` event) is true. A prompt that the engine accepted (7.2) is below both |
+| The text of a `notice`, `description` of an approval, `error_message` of `turn_completed` | `EVENT_TEXT_MAX_BYTES` |
+| `title` of a tool call and of an approval | `TOOL_TITLE_MAX` characters |
+| Every other text: `turn_id`, `item_id`, an ID, a tool name, a model, a version, a permission mode, a status, the ID of a limit window, `native_type` of a `raw` event, the path and the media type of an attachment, a signal, a reason | `EVENT_NAME_MAX_BYTES` |
+| The lists: `tools`, `commands` and `capabilities` of `session_started`, the windows of `ratelimit_updated`, the models of `usage_updated` | `EVENT_LIST_MAX` entries each |
+
+An image is never in an event: an attachment block holds a path. `DECODER_VERSION` is 2 since these limits.
 
 **Paths of the host.** The rule of CONTRACTS-2.md 5.3 holds for every field that the engine fills: `Attachment.path` (relative), `SkippedFile.path` (relative), `branch`, a notice of the engine, an error message. The content of the agent is not under that rule, as the bytes of a terminal are not: `Item.text`, `input_json`, `output`, `title`, `ApprovalRequested.description` and `input_json`, a notice that comes from a frame, `TurnCompleted.error_message`. An agent names the files that it works on. The leak test of part 3 checks every other field. The decoder takes no path from `init` (`cwd`, `memory_paths`, `messaging_socket_path`) and nothing from the account of the `initialize` answer.
 
@@ -330,7 +343,7 @@ Writes the interrupt line (6.3) when a turn runs, else it does nothing and answe
 
 ## 8. Approvals
 
-1. `control_request` `can_use_tool` gives `approval_requested`: `request_id` (of the frame), `tool_name`, `title` (`display_name`, else the tool name), `description`, `input_json` (cut as in 5.6), `item_id` (the `tool_use_id`), and the options `ALLOW_ONCE` and `DENY`.
+1. `control_request` `can_use_tool` gives `approval_requested`: `request_id` (of the frame), `tool_name`, `title` (`display_name`, else the tool name), `description`, `input_json` (all cut as in 5.6), `item_id` (the `tool_use_id`), and the options `ALLOW_ONCE` and `DENY`.
 2. `answer_approval { chat_id, request_id, decision, message }`. For a pending request the engine writes the note `approval` (the outcome, by `USER`) first, then the line to the agent:
    - `ALLOW_ONCE`: `{"type":"control_response","response":{"subtype":"success","request_id":…,"response":{"behavior":"allow","updatedInput":<the input of the request>}}}`
    - `DENY`: `…"response":{"behavior":"deny","message":<message, or "The user denied this tool use.">}}}`
@@ -426,6 +439,10 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `JOURNAL_SEGMENT_MAX_BYTES` | 67,108,864 (64 MiB) | A segment at which the next one starts | L |
 | `SESSION_EVENT_MAX_BYTES` | 917,504 | One encoded `SessionEvent`. Below `MAX_MESSAGE_FRAME` (1,048,576) | L |
 | `ITEM_TEXT_EVENT_MAX_BYTES` | 524,288 | The text of a text or reasoning item, or of one text block of a prompt, in an event | L |
+| `ITEM_BLOCKS_EVENT_MAX_BYTES` | 786,432 | The blocks of one message in an event, all together | L |
+| `EVENT_TEXT_MAX_BYTES` | 65,536 | A notice, the description of an approval, or the error message of a turn, in an event | L |
+| `EVENT_NAME_MAX_BYTES` | 512 | An ID, a name, a model, a version, a status or a path that an event takes from a frame or a note | L |
+| `EVENT_LIST_MAX` | 512 | Entries of one list of an event (tools, commands, capabilities, limit windows, models, blocks) | L |
 | `PROMPT_PREVIEW_MAX_BYTES` | 4,096 | The text of one block of an accepted prompt in its event and in a reset | L |
 | `TOOL_OUTPUT_EVENT_MAX_BYTES` | 262,144 | The output of a tool call in an event. The start is kept | L |
 | `TOOL_INPUT_EVENT_MAX_BYTES` | 262,144 | The input of a tool call in an event | L |
