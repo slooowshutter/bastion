@@ -644,11 +644,11 @@ mod tests {
         // must be gone (lead, 12 Nov: this failed at a load average of 300).
         let mut written = None;
         for _ in 0..40 {
-            if let Ok(text) = std::fs::read_to_string(&pid_file) {
-                if text.ends_with('\n') {
-                    written = Some(text);
-                    break;
-                }
+            if let Ok(text) = std::fs::read_to_string(&pid_file)
+                && text.ends_with('\n')
+            {
+                written = Some(text);
+                break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
