@@ -91,7 +91,38 @@ public enum NotifyRule {
     public static func notifications(
         previous: [String: AgentDot]?, current: [ChatDotInfo], onScreenChatID: String?, appActive: Bool, lastNotified: [String: Date], now: Date
     ) -> [ChatNotification] {
-        notBuilt("A31")
+        guard let previous else { return [] }
+        var out: [ChatNotification] = []
+        for info in current {
+            guard let before = previous[info.id], before != info.dot else { continue }
+            if appActive, onScreenChatID == info.id { continue }
+            if let last = lastNotified[info.id], now.timeIntervalSince(last) < Limits.notifyMinGap { continue }
+
+            let kind: ChatNotification.Kind
+            let body: String
+            switch (before, info.dot) {
+            case (_, .needsYou):
+                kind = .needsYou
+                body = info.approvalTool.isEmpty ? "" : "Approve or deny: \(info.approvalTool)"
+            case (.working, .unread):
+                kind = .finished
+                body = ""
+            case (.working, .error):
+                kind = .failed
+                body = ""
+            default:
+                continue
+            }
+
+            let workspace = info.workspaceName.isEmpty ? "New workspace" : info.workspaceName
+            let chatTitle = info.chatTitle.isEmpty ? "New chat" : info.chatTitle
+            let word = kind == .needsYou ? "needs you" : (kind == .finished ? "finished" : "failed")
+            out.append(
+                ChatNotification(
+                    chatID: info.id, workspaceID: info.workspaceID, kind: kind,
+                    title: "\(workspace) · \(chatTitle) \(word)", body: body))
+        }
+        return out
     }
 }
 
@@ -110,18 +141,35 @@ public enum NextUnread {
     /// current chat is never the answer. With `currentChatID` `nil` or not
     /// in the rail: the first chat of that dot from the top.
     public static func next(rail: [ChatDotInfo], currentChatID: String?) -> String? {
-        notBuilt("A31")
+        guard let currentIndex = currentChatID.flatMap({ id in rail.firstIndex(where: { $0.id == id }) }) else {
+            for dot in [AgentDot.needsYou, .unread, .error] {
+                if let hit = rail.first(where: { $0.dot == dot && $0.id != currentChatID }) { return hit.id }
+            }
+            return nil
+        }
+        for dot in [AgentDot.needsYou, .unread, .error] {
+            let indices = rail.indices.filter { rail[$0].dot == dot && rail[$0].id != currentChatID }
+            guard !indices.isEmpty else { continue }
+            if let after = indices.first(where: { $0 > currentIndex }) { return rail[after].id }
+            return rail[indices[0]].id
+        }
+        return nil
     }
 
     /// The count of chats whose dot is `.needsYou`, `.unread` or `.error`,
     /// the one on the screen included. The rail shows it beside its bottom
     /// button when it is above 0.
     public static func count(rail: [ChatDotInfo]) -> Int {
-        notBuilt("A31")
+        rail.reduce(0) { total, info in
+            switch info.dot {
+            case .needsYou, .unread, .error: total + 1
+            default: total
+            }
+        }
     }
 
     /// The text of that count: the number, and "99+" above 99.
     public static func countText(_ count: Int) -> String {
-        notBuilt("A31")
+        count > 99 ? "99+" : "\(count)"
     }
 }
