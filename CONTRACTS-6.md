@@ -379,6 +379,14 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | 14 | The Files drawer lists `.context/`, the shared folders and the files of the copy list, though git ignores them | Owner question 5, by default: the owner opens them most |
 | 15 | A forward reaches the ports of the workspace's process trees and of its port block, scanned again at each connection | Owner question 8, by default. Never any other port of the host's loopback |
 | 16 | Delete is only for an archived workspace, with its name typed | Nothing else in the product deletes work (ARCHITECTURE.md 22.6) |
+| 17 | A force push that `--force-if-includes` stops (`remote ref updated since checkout`) answers like a moved origin: `FAILED_PRECONDITION` `origin has commits that this branch does not have` | Found by the skeleton (12 Nov); same meaning for the owner: fetch, look, then push again |
+| 18 | 5.3 rule 1 counts the commits of the branch that `push_branch` sends: `git rev-list --count <base>..refs/heads/<branch>`, not `HEAD` | An agent can switch the branch of a worktree; the count must match what goes to origin |
+| 19 | The `INVALID_ARGUMENT` errors of 5.3 say which field: `the title is empty`, `the title is too long`, `the body is too long`. A failure to read the PR back after it was made: `done` with no PR, and the next round of the `git:` stream shows it | The PR exists on GitHub; reporting a failure would make the owner create a second one |
+| 20 | `diff_workspace` and the merge base with a `HEAD` that has no commit: the engine looks for a commit first and answers `FAILED_PRECONDITION` `the workspace has no commit yet` | `git merge-base` ends with 128 there, not 1 |
+| 21 | 10.1 `shared_turns`: a turn counts with every row it has in the group (its span is from its first to its last row, its account the account of its rows). `cost_reported_usd` is the sum of the reported costs; the answer also gives `cost_rows`, the number of rows that reported one | The dashboard must say "reported for n of m turns" |
+| 22 | 3.2 `cut` is true when a file was left out, also at exactly `FILE_LIST_MAX` files with one more waiting | One meaning for the app: "there is more" |
+| 23 | 3.1 opens of a client path go through `open_checked` and `create_exclusive` only. Known gap: a parent folder swapped for a link between the check and the temporary file of a write is not caught; an `openat` on a folder descriptor closes it, and is the fix if a test shows it | The window is small and needs an agent racing the app inside its own workspace |
+| 24 | `fetch_error` of the `git:` stream sends one of three fixed texts (`origin could not be reached`, `origin refused the login`, `git could not fetch`), never a line of git's output | The error-text rule of section 2; the last line of stderr can hold a URL with a token. Fixed by the lead in the wiring card A35 |
 
 ## 17. The cards
 
