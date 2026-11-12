@@ -20,6 +20,7 @@ Everything else is done by the lead: the build, the deploy, the device token, th
 | 6 | 16 | Drill E5: NordVPN on, then tell the lead | The two routes around NordVPN of test 2 |
 | 7 | 16 | E1: Shift+Enter in `claude`, a paste, and your dictation tool, in a Pitwall tab | Needs a person at the keyboard |
 | 8 | Browser | Tailscale admin page: disable key expiry for the 14 (A4). It expires on 17 Apr 2027 | Not urgent |
+| 9 | 16, System Settings | **Optional, speeds up the build:** Privacy & Security → Developer Tools → add Conductor (the app that runs the lead and its builders). macOS then skips its malware check on the first run of programs that Conductor starts. Today (12 Nov, 20:10) that check had a queue: a new 2-line script waited 94 s before it ran, so tests that start a new program time out and builds slow down. Your choice: it lowers one protection for programs started from that app | The lead does not change a security setting |
 
 ### Decisions that the lead took and that you may want another way (part 2)
 
