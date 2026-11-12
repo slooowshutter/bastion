@@ -40,6 +40,7 @@ Part 3, third version of `CONTRACTS-3.md` (section 14, decisions 23 to 31), and 
 
 | # | The default that is built or written | Say so if you want |
 |---|---|---|
+| 3-t13 | Test 13 (20 chats for 24 hours on one account) is stopped after 2 hours: it used a whole 5-hour window of account b every 2 hours. Default: run it again tonight with 10 chats, one prompt each 55 minutes, on account a | Another account, fewer chats, or skip it |
 | 3-26 | The one tool of the hub in part 3, `workspace_info` (project, branch, ports, shared folders), is allowed with no question: it only reads | A question for every hub tool |
 | 3-28 | The limit probe (`/usage`, no model request) runs at most once in 30 seconds for an account, at a send and at a turn end, and waits 5 minutes to 1 hour after a probe that gives nothing | Another rhythm, or no probe |
 | 3-24 | An attachment is at most 32 MB; a picture above 5 MB goes to the agent as its path | Larger files |
