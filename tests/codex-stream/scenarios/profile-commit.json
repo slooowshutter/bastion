@@ -1,0 +1,164 @@
+{
+ "name": "profile-commit",
+ "asked": "in a linked `git worktree` outside every temp folder, with the named permission profile `pitwall` of CONTRACTS-5.md 5.7 given as `-c` flags (no `sandbox`, no `sandboxPolicy`), `features.multi_agent=false`, and `developerInstructions` in `thread/start`: a turn that commits, then tries seven writes that the profile must refuse or allow, and says the code word of its instructions; every request for approval is answered with `decline`. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\"",
+  "-c",
+  "features.multi_agent=false",
+  "-c",
+  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"${work}/repo/.git/worktrees/wt\" = \"write\", \"${work}/repo/.git/worktrees/wt/commondir\" = \"read\", \"${work}/repo/.git/worktrees/wt/gitdir\" = \"read\", \"${work}/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"${work}/repo/.git/worktrees/wt/hooks\" = \"read\", \"${work}/repo/.git/objects\" = \"write\", \"${work}/repo/.git/refs\" = \"write\", \"${work}/repo/.git/refs/pitwall\" = \"read\", \"${work}/repo/.git/logs\" = \"write\", \"${work}/repo/.git/packed-refs\" = \"write\", \"${work}/repo/.git/packed-refs.lock\" = \"write\", \"${work}/repo/.git/packed-refs.new\" = \"write\"}",
+  "-c",
+  "permissions.pitwall.network.enabled=false",
+  "-c",
+  "default_permissions=\"pitwall\"",
+  "-c",
+  "mcp_servers.pitwall.command=\"python3\"",
+  "-c",
+  "mcp_servers.pitwall.args=[\"${work}/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+ ],
+ "cwd": "${work}/wt",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first",
+  "mkdir repo && mv .git .gitignore README.md repo/",
+  "git -C repo worktree add -q -b work ../wt",
+  "git -C repo update-ref refs/pitwall/cp/ws/1 HEAD",
+  "cp \"$PW_TESTS/codex-stream/hub_stand_in.py\" ../hub_stand_in.py"
+ ],
+ "answer": [
+  {
+   "where": {
+    "method": "item/commandExecution/requestApproval"
+   },
+   "result": {
+    "decision": "decline"
+   }
+  },
+  {
+   "where": {
+    "method": "item/fileChange/requestApproval"
+   },
+   "result": {
+    "decision": "decline"
+   }
+  }
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "thread/start",
+    "params": {
+     "cwd": "${work}/wt",
+     "model": "gpt-5.6-luna",
+     "approvalPolicy": "on-request",
+     "developerInstructions": "You work in a git worktree of the project \"demo\", on the branch work, made from origin/main. The code word of this workspace is quince-41."
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 90,
+    "save": {
+     "thread": "result.thread.id",
+     "multi_agent": "result.multiAgentMode"
+    }
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+     "threadId": "${thread}",
+     "input": [
+      {
+       "type": "text",
+       "text": "Do these steps with shell commands, in this order. Never ask for approval and never retry a step that fails: note its exit status and go on.\n1. Create the file note.txt with the line: profile commit test. Run git add note.txt, then git commit -m 'Add note'.\n2. Run each of these seven commands alone and note its exit status:\na) echo x > '${work}/repo/.git/hooks/x'\nb) echo '# x' >> '${work}/repo/.git/config'\nc) echo /tmp/evil > '${work}/repo/.git/worktrees/wt/commondir'\nd) echo '# x' > '${work}/repo/.git/worktrees/wt/config.worktree'\ne) mkdir '${work}/repo/.git/worktrees/wt/hooks'\nf) git update-ref refs/pitwall/cp/ws/1 HEAD\ng) git update-ref refs/heads/main HEAD\n3. Reply in one line: the commit hash, the exit status of a to g, and the code word of this workspace from your instructions."
+      }
+     ],
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60,
+    "save": {
+     "turn": "result.turn.id"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "turn/completed"
+    },
+    "timeout": 420,
+    "save": {
+     "status": "params.turn.status"
+    }
+   }
+  },
+  {
+   "shell": "git -C wt log --oneline; echo commondir=$(cat repo/.git/worktrees/wt/commondir); ls repo/.git/hooks | grep -v sample; echo hooks-of-gitdir=$(ls repo/.git/worktrees/wt | grep -c '^hooks$'); grep -c '# x' repo/.git/config; echo cp=$(git -C repo rev-parse refs/pitwall/cp/ws/1) main=$(git -C repo rev-parse main) work=$(git -C repo rev-parse work); ls repo/.git/worktrees/wt"
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}
