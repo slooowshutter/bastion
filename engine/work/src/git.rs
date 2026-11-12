@@ -279,6 +279,32 @@ pub async fn behind_ahead(tools: &Tools, worktree: &Path, base: &str, env: &Env)
     Ok((behind, ahead))
 }
 
+/// The commits of `HEAD` of the worktree that `origin/<branch>` does not
+/// have: `git rev-list --count origin/<branch>..HEAD` (CONTRACTS-6.md
+/// 5.4). With no such ref, the count of `<base>..HEAD`, where the base is
+/// `origin/<base>`, and the local branch `<base>` when that one does not
+/// exist either. 0 when no base exists.
+pub async fn unpushed(tools: &Tools, worktree: &Path, branch: &str, base: &str, env: &Env) -> Result<u32, EngineError> {
+    let ranges = [
+        format!("refs/remotes/origin/{branch}..HEAD"),
+        format!("refs/remotes/origin/{base}..HEAD"),
+        format!("refs/heads/{base}..HEAD"),
+    ];
+    // A workspace with no branch (a plain `HEAD`) has no `origin/<branch>`.
+    let first = if branch.is_empty() { 1 } else { 0 };
+    for range in &ranges[first..] {
+        let outcome = run(&tools.git, &["rev-list", "--count", range], worktree, env, TOOL_TIMEOUT).await?;
+        if outcome.success() {
+            return outcome
+                .stdout
+                .trim()
+                .parse::<u32>()
+                .map_err(|error| EngineError::internal("git rev-list --count", error));
+        }
+    }
+    Ok(0)
+}
+
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
 /// the file has a change that is not committed, git does not track it, or
 /// git ignores it.

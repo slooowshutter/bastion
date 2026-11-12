@@ -1,7 +1,7 @@
 //! Projects and workspaces of the engine: what the engine does on the disk
 //! and with `git` and `gh` (CONTRACTS-2.md sections 3 to 7).
 //!
-//! `tools.rs`, `engine.rs` and `create.rs` are the lead's. Each other file
+//! `tools.rs`, `engine.rs`, `create.rs` and `review.rs` are the lead's. Each other file
 //! belongs to one card, named in its head. The files that only touch the disk (`names`, `copy`, `shared`,
 //! `project_file`, `folders`) are not async: their caller decides on which
 //! thread they run. That is the exception to rule 9 of AGENTS.md for them.
@@ -14,13 +14,17 @@ pub mod chats;
 pub mod checkpoint;
 pub mod copy;
 pub mod create;
+pub mod diff;
 pub mod engine;
+pub mod files;
 pub mod folders;
 pub mod git;
 mod git_stream;
 pub mod logins;
 pub mod names;
 pub mod project_file;
+pub mod pulls;
+mod review;
 pub mod shared;
 pub mod tools;
 

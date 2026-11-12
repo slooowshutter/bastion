@@ -1,19 +1,21 @@
 //! Card E31 (lead). The `git:` stream of a workspace: how far its branch
 //! is behind and ahead of `origin/<base branch>` (CONTRACTS-2.md section 9).
+//! Part 6 adds the commits that are not pushed and the pull request of the
+//! branch (CONTRACTS-6.md 5.4): `pulls.rs` (card E44) asks GitHub.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Instant;
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{FETCH_INTERVAL, GIT_STATE_INTERVAL, TOOL_TIMEOUT};
+use pitwall_core::limits::{FETCH_INTERVAL, GIT_STATE_INTERVAL, PR_INTERVAL, TOOL_TIMEOUT};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use tokio::sync::{Notify, watch};
 
 use crate::engine::{Engine, failed, now_ms};
-use crate::git;
 use crate::tools::run;
+use crate::{git, pulls};
 
 /// The last fetch of one project.
 #[derive(Clone, Default)]
@@ -25,13 +27,27 @@ struct Fetched {
     error: String,
 }
 
+/// The last ask for the pull requests of one project (CONTRACTS-6.md 5.4).
+#[derive(Clone, Default)]
+struct Asked {
+    /// When it started. The next one starts `PR_INTERVAL` later.
+    started: Option<Instant>,
+    /// The pull request of each branch, as the last ask that worked gave it.
+    by_branch: HashMap<String, pb::PullRequest>,
+    /// Why the last ask failed. Empty: it worked.
+    error: String,
+}
+
 #[derive(Default)]
 pub(crate) struct GitWatch {
     /// One sender for each workspace that a client watches.
     watched: Mutex<HashMap<String, watch::Sender<pb::GitState>>>,
     /// By project ID.
     fetches: Mutex<HashMap<String, Fetched>>,
-    /// A fetch ended: every watched workspace is looked at again.
+    /// By project ID.
+    pulls: Mutex<HashMap<String, Asked>>,
+    /// A fetch or an ask for the pull requests ended: every watched
+    /// workspace is looked at again.
     fetched: Notify,
 }
 
@@ -59,7 +75,20 @@ impl Engine {
             .get(&project.project_id)
             .cloned()
             .unwrap_or_default();
+        let unpushed = git::unpushed(self.tools()?, &folder, &workspace.branch, &project.settings.base_branch, &env).await?;
+        let asked = self
+            .inner
+            .git
+            .pulls
+            .lock()
+            .map_err(poisoned)?
+            .get(&project.project_id)
+            .cloned()
+            .unwrap_or_default();
         Ok(pb::GitState {
+            pull_request: asked.by_branch.get(&workspace.branch).cloned(),
+            pr_error: asked.error,
+            unpushed,
             branch: workspace.branch,
             behind,
             ahead,
@@ -116,6 +145,85 @@ impl Engine {
         Ok(())
     }
 
+    /// Starts one round of CONTRACTS-6.md 5.4 for the project of the
+    /// workspace, beside the caller, when the last one started
+    /// `PR_INTERVAL` ago or more. Only for a project with a GitHub origin
+    /// whose organization has a login: no other project is ever asked for.
+    fn pulls_if_old(&self, workspace_id: &str) -> Result<(), EngineError> {
+        let project = self.project(&self.workspace(workspace_id)?.project_id)?;
+        let Some(repo) = pulls::github_repo(&project.origin_url) else {
+            return Ok(());
+        };
+        if self.login_of(&project.organization_id)?.is_empty() {
+            return Ok(());
+        }
+        {
+            let mut asks = self.inner.git.pulls.lock().map_err(poisoned)?;
+            let asked = asks.entry(project.project_id.clone()).or_default();
+            if asked.started.is_some_and(|at| at.elapsed() < PR_INTERVAL) {
+                return Ok(());
+            }
+            asked.started = Some(Instant::now());
+        }
+        // The branches whose checks are read: those of the watched
+        // workspaces of this project.
+        let watched: Vec<String> = self.inner.git.watched.lock().map_err(poisoned)?.keys().cloned().collect();
+        let branches: Vec<String> = watched
+            .iter()
+            .filter_map(|id| self.workspace(id).ok())
+            .filter(|workspace| workspace.project_id == project.project_id && !workspace.branch.is_empty())
+            .map(|workspace| workspace.branch)
+            .collect();
+        let engine = self.clone();
+        // Beside the loop: `gh` can take its whole time limit, and the
+        // loop goes on with `behind` and `ahead`.
+        tokio::spawn(async move {
+            let round = async {
+                let env = engine.project_env(&project)?;
+                let tmp = engine.tmp_folder()?;
+                let main = std::path::Path::new(&project.main_path);
+                pulls::round(engine.tools()?, main, &env, &repo, &branches, &tmp).await
+            };
+            let result = round.await;
+            if let Ok(mut asks) = engine.inner.git.pulls.lock() {
+                let asked = asks.entry(project.project_id.clone()).or_default();
+                match result {
+                    Ok(by_branch) => {
+                        asked.by_branch = by_branch;
+                        asked.error.clear();
+                    }
+                    // A failed ask keeps the old state (5.4 rule 7).
+                    Err(error) => {
+                        tracing::warn!(%error, project = %project.name, "the pull requests of a project could not be read");
+                        // Only a fixed text goes to a client.
+                        asked.error = [pulls::NO_ANSWER, pulls::NOT_LOGGED_IN]
+                            .into_iter()
+                            .find(|text| *text == error.message)
+                            .unwrap_or(pulls::GH_FAILED)
+                            .to_string();
+                    }
+                }
+            }
+            engine.inner.git.fetched.notify_waiters();
+        });
+        Ok(())
+    }
+
+    /// A command pushed the branch of a workspace, or made or found its
+    /// pull request: the `git:` streams show it at once, and not only
+    /// after the next round. `None` changes no pull request.
+    pub(crate) fn pushed(&self, project_id: &str, branch: &str, pull_request: Option<&pb::PullRequest>) {
+        if let Some(pull_request) = pull_request
+            && let Ok(mut asks) = self.inner.git.pulls.lock()
+        {
+            asks.entry(project_id.to_string())
+                .or_default()
+                .by_branch
+                .insert(branch.to_string(), pull_request.clone());
+        }
+        self.inner.git.fetched.notify_waiters();
+    }
+
     /// See `Upper::watch_git`.
     pub(crate) async fn watch_git(&self, workspace_id: &str) -> Result<watch::Receiver<pb::GitState>, EngineError> {
         let state = self.git_state(workspace_id).await?;
@@ -134,7 +242,12 @@ impl Engine {
     async fn git_loop(self, workspace_id: String, sender: watch::Sender<pb::GitState>) {
         loop {
             let state = match self.fetch_if_old(&workspace_id).await {
-                Ok(()) => self.git_state(&workspace_id).await,
+                Ok(()) => {
+                    if let Err(error) = self.pulls_if_old(&workspace_id) {
+                        tracing::warn!(%error, workspace = %workspace_id, "the round of the pull requests could not start");
+                    }
+                    self.git_state(&workspace_id).await
+                }
                 Err(error) => Err(error),
             };
             match state {

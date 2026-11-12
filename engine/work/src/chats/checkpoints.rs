@@ -14,7 +14,7 @@ use pitwall_store::{CheckpointRow, ProjectRow};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{Chat, State};
-use crate::checkpoint::{self, Taken};
+use crate::checkpoint::{self, Taken, WorktreeTree};
 use crate::engine::{Engine, failed, now_ms, workspace_folder};
 use crate::tools::run;
 
@@ -77,6 +77,16 @@ impl Engine {
         let taken = checkpoint::take(self.tools()?, &folder, &self.project_env(project)?, id, kind, turn_id, known).await?;
         self.keep_checkpoint(id, &taken, kind, turn_id)?;
         Ok(taken)
+    }
+
+    /// The worktree tree of a workspace of a git project (CONTRACTS-6.md
+    /// section 1), made under the line of the workspace: a diff never
+    /// removes the temporary index of a checkpoint that runs.
+    pub(crate) async fn worktree_tree(&self, workspace: &pb::Workspace, project: &ProjectRow) -> Result<WorktreeTree, EngineError> {
+        let line = self.checkpoint_line(&workspace.workspace_id);
+        let _one_at_a_time = line.lock().await;
+        let folder = workspace_folder(self.paths(), project, workspace);
+        checkpoint::worktree_tree(self.tools()?, &folder, &self.project_env(project)?).await
     }
 
     /// The checkpoint of a turn and its note in the chat (section 6.4,
