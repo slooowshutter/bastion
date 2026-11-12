@@ -339,3 +339,7 @@ pub const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(3_600);
 
 /// The engine waits this long for the answer of a limit probe process.
 pub const PROBE_WAIT: Duration = Duration::from_secs(30);
+
+/// A look at a folder of the owner before a command uses it (CONTRACTS-2.md
+/// 5.4): macOS can hold it behind a question on the screen of the host.
+pub const FOLDER_ACCESS_WAIT: Duration = Duration::from_secs(5);

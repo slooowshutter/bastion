@@ -188,6 +188,10 @@ The projects folder of a host is `~/Documents/Code` when that folder exists, els
 
 No typed field of a message from the host holds an absolute path of the host. The test (card P2.9) runs the full set of commands of this section against an engine whose root, home folder and projects folder are under a folder with a random name, records every frame from the host, decodes it, and fails when any string field of any message holds `/<that random name>`. Excluded by name: the free text `Error.message`, `Project.settings_error`, `GitState.fetch_error`, `TerminalInfo.title` and the terminal bytes, and the names for people `FolderList.crumbs` and `FolderEntry.name`. `TerminalInfo.folder` is the one field of part 1 that holds a path (CONTRACTS.md section 13, item 9). From part 2 it is empty for a terminal that was opened with `workspace_id` or `folder_token`.
 
+### 5.3b Folders that macOS protects (added 12 Nov)
+
+macOS asks the owner, on the screen of the host, before a program may read `~/Documents` (and the other folders that it protects). A program that touches such a folder waits until the click, and the client sees nothing: a clone into `~/Documents/Code` hung on the 14. So `list_folder`, `open_project`, `clone_project` and `create_project` first read the folder they use, in `FOLDER_ACCESS_WAIT`. No answer in that time: `FAILED_PRECONDITION` with the text "macOS asks on the screen of the host for access to this folder (Documents). Click Allow there, then try again". A refusal of macOS: `FAILED_PRECONDITION` that names System Settings > Privacy & Security > Files and Folders. The texts hold no path. A folder that does not exist yet passes.
+
 ### 5.4 Folders that are refused
 
 `open_project`, `clone_project` and `create_project` refuse a main folder that iCloud syncs (ARCHITECTURE.md section 4.4). The check, on macOS only: the resolved path is inside `~/Library/Mobile Documents`, or it is inside `~/Documents` or `~/Desktop` while `defaults read com.apple.finder FXICloudDriveDocuments` or `FXICloudDriveDesktop` prints 1 for that folder. The error is `FAILED_PRECONDITION` and names the setting to switch off. They also refuse a folder inside the root of the engine. (ARCHITECTURE.md section 4.4 also wants a host with the setting on to be refused as a whole. Part 2 refuses the folders that the setting syncs, which is what the incident of 10 Nov needs: section 12, item 18.)
@@ -400,6 +404,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `CLONE_TIMEOUT` | 1,800 seconds | `gh repo clone` | L |
 | `TOOL_OUTPUT_MAX_BYTES` | 65,536 | What the engine keeps of the output of a tool. The end is kept | L |
 | `TOOL_DRAIN` | 1 second | After a tool ended, the engine reads its output this much longer. A process that the tool left behind can hold the pipe open | L |
+| `FOLDER_ACCESS_WAIT` | 5 seconds | The look at a folder of the owner before a command uses it (5.3b) | L |
 | `GIT_STATE_INTERVAL` | 30 seconds | Between two looks at `behind` and `ahead` of a workspace that a client watches | L |
 | `FETCH_INTERVAL` | 600 seconds | Between two fetches of a project | A 22.5 |
 | `KEEPER_MAX` | 1,024 | Descriptors that the Keeper holds | L |
