@@ -35,7 +35,8 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     }
     /// The tick "Run this command by itself in new workspaces" (CONTRACTS-2.md
     /// section 12, item 22). True: the owner approves the setup command of
-    /// this form.
+    /// this form. False on a save of the settings: the host takes a stored
+    /// approval back.
     public var approveSetup: Bool
     /// One folder name for each line.
     public var rebuildable: String
@@ -107,11 +108,12 @@ public struct ProjectSettingsForm: Equatable, Sendable {
     /// The base branch must not be empty and must hold no space and no
     /// control character. The setup command is trimmed. `settings` is set in
     /// the command (`hasSettings`) only when the five settings of the form
-    /// differ from `saved`, or when an approval is asked. An approval is
-    /// asked (`approveSetup` of the command) when the tick is set for a
-    /// setup command that is not empty and that the host has not approved
-    /// yet: the host takes the approved text from the settings of the same
-    /// request.
+    /// differ from `saved`, or when the tick is not what the host has for
+    /// this command. Whenever `settings` is set, `approveSetup` of the
+    /// command is the tick as it stands (never set for an empty command):
+    /// the host stores the approval for the text of the same request when
+    /// it is true, and removes a stored approval when it is false
+    /// (CONTRACTS-2.md section 6.1, step 7).
     public func update() -> Result<PWUpdateProject, Problem> {
         guard isValidName(name) else { return .failure(.name) }
         guard !baseBranch.isEmpty, !baseBranch.contains(" "), !Self.holdsControl(baseBranch) else {
@@ -139,14 +141,15 @@ public struct ProjectSettingsForm: Equatable, Sendable {
         command.branchPrefix = branchPrefix
 
         let trimmedSetup = trimmedSetupCommand
-        let alreadyApproved = savedApproved && trimmedSetup == saved.setupCommand
-        let asksApproval = approveSetup && !trimmedSetup.isEmpty && !alreadyApproved
+        // An empty command has no tick: there is nothing to approve.
+        let tick = approveSetup && !trimmedSetup.isEmpty
+        let hostHasTick = savedApproved && !trimmedSetup.isEmpty && trimmedSetup == saved.setupCommand
         let settingsChanged = baseBranch != saved.baseBranch
             || copyLines != saved.copyList
             || sharedLines != saved.sharedFolders
             || trimmedSetup != saved.setupCommand
             || rebuildLines != saved.rebuildable
-        if settingsChanged || asksApproval {
+        if settingsChanged || tick != hostHasTick {
             var settings = PWProjectSettings()
             settings.baseBranch = baseBranch
             settings.copyList = copyLines
@@ -154,7 +157,7 @@ public struct ProjectSettingsForm: Equatable, Sendable {
             settings.setupCommand = trimmedSetup
             settings.rebuildable = rebuildLines
             command.settings = settings
-            command.approveSetup = asksApproval
+            command.approveSetup = tick
         }
         return .success(command)
     }

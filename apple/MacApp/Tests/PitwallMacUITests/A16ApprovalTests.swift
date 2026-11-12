@@ -75,6 +75,31 @@ private func project(setup: String = "npm install", approved: Bool = false) -> P
     form.setupCommand = "npm install"
     #expect(form.approveSetup)
     #expect(try !form.update().get().hasSettings)
+
+    // The tick is the state that the host stores (CONTRACTS-2.md section
+    // 6.1, step 7): a save of another setting sends it again as it stands.
+    form.copyList = ".env*\nkeys.json"
+    let other = try form.update().get()
+    #expect(other.hasSettings && other.approveSetup, "a save with the tick on must not take the approval back")
+}
+
+@Test func a16_takingTheTickAwayAndSavingTakesTheApprovalBack() throws {
+    var form = ProjectSettingsForm(project: project(approved: true))
+    form.approveSetup = false
+    // The tick alone counts as a change of the settings: the host must hear of it.
+    let update = try form.update().get()
+    #expect(update.hasSettings && !update.approveSetup && update.settings.setupCommand == "npm install")
+
+    // The tick back on: the form says what the host has, and nothing is sent.
+    form.approveSetup = true
+    #expect(try !form.update().get().hasSettings)
+
+    // A project with no command shows no tick, so it has none to send.
+    var none = ProjectSettingsForm(project: project(setup: "", approved: true))
+    #expect(try !none.update().get().hasSettings)
+    none.copyList = ".env*\nkeys.json"
+    let saved = try none.update().get()
+    #expect(saved.hasSettings && !saved.approveSetup)
 }
 
 @MainActor @Test func a16_theSheetShowsTheTickOnlyForACommand() throws {
