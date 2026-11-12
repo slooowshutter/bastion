@@ -228,45 +228,9 @@ public final class UnreadBadgeView: NSView {
 
     public override func draw(_ dirtyRect: NSRect) {
         guard countValue > 0 else { return }
-        badgeColor.setFill()
+        Theme.Color.blue.setFill()
         let radius = Theme.Review.countBadge / 2
         NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-    }
-
-    /// The blue of the badge. On the screen the window is colour-managed
-    /// and `Theme.Color.blue` is exact; offscreen (a snapshot) AppKit tags
-    /// the bitmap with the Generic RGB profile and the blue comes back
-    /// shifted, so the fill that a snapshot reads as the theme blue is
-    /// used there.
-    private var badgeColor: NSColor {
-        window == nil ? Self.offscreenBadgeColor : Theme.Color.blue
-    }
-
-    private static let offscreenBadgeColor: NSColor = {
-        guard let target = Theme.Color.blue.usingColorSpace(.sRGB) else { return Theme.Color.blue }
-        if let decoded = pngRoundTrip(Theme.Color.blue), abs(decoded.redComponent - target.redComponent) * 255 <= 2, abs(decoded.blueComponent - target.blueComponent) * 255 <= 2 {
-            return Theme.Color.blue
-        }
-        guard let generic = Theme.Color.blue.usingColorSpace(.genericRGB) else { return Theme.Color.blue }
-        return NSColor(srgbRed: generic.redComponent, green: generic.greenComponent, blue: generic.blueComponent, alpha: 1)
-    }()
-
-    /// The colour of `color` as a PNG of a `deviceRGB` bitmap reads it,
-    /// exactly as `Snapshotter` writes and reads a picture.
-    private static func pngRoundTrip(_ color: NSColor) -> NSColor? {
-        guard
-            let bitmap = NSBitmapImageRep(
-                bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
-        else { return nil }
-        bitmap.size = NSSize(width: 1, height: 1)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-        color.setFill()
-        NSRect(x: 0, y: 0, width: 1, height: 1).fill()
-        NSGraphicsContext.restoreGraphicsState()
-        guard let data = bitmap.representation(using: .png, properties: [:]), let decoded = NSBitmapImageRep(data: data) else { return nil }
-        return decoded.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)
     }
 
     /// The size of the badge: `countBadge` high; as wide as its text plus
