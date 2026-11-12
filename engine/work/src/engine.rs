@@ -16,6 +16,7 @@ use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{GitLoginRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
 use pitwall_term::registry::{OpenSpec, Registry, RestartPlace, Upper};
+use pitwall_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
@@ -238,6 +239,13 @@ impl Engine {
         // 4. The part of the `host` snapshot that part 2 owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
+        // The terminal of a login that lived through the restart, or got a
+        // new shell: its end is still the sign to ask `gh` again.
+        for row in engine.store(|s| s.terminals())? {
+            if !row.git_login_id.is_empty() {
+                engine.check_when_ended(&row.git_login_id, &row.terminal_id);
+            }
+        }
         // 5. Every login is asked if it works, beside the start.
         for login in engine.store(|s| s.git_logins())? {
             let engine = engine.clone();
@@ -836,20 +844,38 @@ impl Engine {
         };
         self.store(|s| s.insert_git_login(&row))?;
         let folder = self.paths().gh_login(&row.git_login_id);
-        logins::make_login_folder(&folder)?;
-        // The owner types `gh auth login` in this terminal. It is the flow
-        // of the vendor: the engine reads no token and writes none.
-        let terminal = self
-            .registry()
-            .open(OpenSpec {
-                cwd: self.inner.options.home.clone(),
-                env: logins::login_env(&folder),
-                name: "GitHub login".to_string(),
-                folder_private: true,
-                git_login_id: row.git_login_id.clone(),
-                ..OpenSpec::default()
-            })
-            .await?;
+        let opened = async {
+            logins::make_login_folder(&folder)?;
+            // The owner types `gh auth login` in this terminal. It is the
+            // flow of the vendor: the engine reads no token and writes none.
+            self.registry()
+                .open(OpenSpec {
+                    cwd: self.inner.options.home.clone(),
+                    env: logins::login_env(&folder),
+                    name: "GitHub login".to_string(),
+                    folder_private: true,
+                    git_login_id: row.git_login_id.clone(),
+                    ..OpenSpec::default()
+                })
+                .await
+        };
+        let terminal = match opened.await {
+            Ok(terminal) => terminal,
+            Err(error) => {
+                // A login with no terminal is of no use, and its row would
+                // hold the name: the row and the folder go again.
+                if let Err(error) = self.store(|s| s.remove_git_login(&row.git_login_id)) {
+                    tracing::warn!(%error, "the row of a login that did not start could not be removed");
+                }
+                if let Err(error) = tokio::fs::remove_dir_all(&folder).await
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(%error, "the folder of a login that did not start could not be removed");
+                }
+                return Err(error);
+            }
+        };
+        self.check_when_ended(&row.git_login_id, &terminal.terminal_id);
         if let Ok(mut logins) = self.inner.logins.lock() {
             logins.insert(
                 row.git_login_id.clone(),
@@ -863,6 +889,26 @@ impl Engine {
         let login = self.pb_login(&row);
         self.publish_login(&login);
         Ok(login)
+    }
+
+    /// Asks `gh` again when the terminal of a login ends: the owner typed
+    /// `gh auth login` there (CONTRACTS-2.md section 7).
+    fn check_when_ended(&self, git_login_id: &str, terminal_id: &str) {
+        let Some(session) = self.registry().session(terminal_id) else {
+            return;
+        };
+        let (engine, git_login_id, mut status) = (self.clone(), git_login_id.to_string(), session.status());
+        tokio::spawn(async move {
+            // An error here: the terminal was closed. Then it ended too.
+            let _ = status.wait_for(|status| status.state == SessionState::Exited).await;
+            // A planned stop ends every terminal. That is no login.
+            if engine.registry().is_shutting_down() {
+                return;
+            }
+            if let Err(error) = engine.check_login(&git_login_id).await {
+                tracing::warn!(%error, "a GitHub login could not be checked after its terminal ended");
+            }
+        });
     }
 
     pub(crate) async fn check_login(&self, git_login_id: &str) -> Result<pb::GitLogin, EngineError> {

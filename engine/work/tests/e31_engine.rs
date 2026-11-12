@@ -1370,3 +1370,61 @@ async fn e31_a_file_in_the_folder_of_the_workspaces_is_no_orphan() {
     );
     w.registry.shutdown().await;
 }
+
+/// A gh that is logged in when the folder of the login holds `hosts.yml`.
+const GH_LOGIN: &str = r#"case "$1 $2" in
+  "auth status") if [ -f "$GH_CONFIG_DIR/hosts.yml" ]; then echo "  ✓ Logged in to github.com account ana-lima (keyring)"; exit 0; fi; echo "not logged in" >&2; exit 1 ;;
+  *) echo "unexpected: $*" >&2; exit 9 ;;
+esac"#;
+
+/// CONTRACTS-2.md section 7: the engine checks a login when its terminal
+/// ends. The owner types `gh auth login` there and then `exit`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_login_is_checked_when_its_terminal_ends() {
+    let w = World::with_gh(GH_LOGIN).await;
+    let Ok(Outcome::GitLogin(login)) = w.run(Body::CreateGitLogin(pb::CreateGitLogin { name: "personal".into() })).await else {
+        panic!("create login")
+    };
+    assert_eq!(login.state, pb::GitLoginState::LoggedOut as i32);
+    // The owner "logs in" and leaves the shell.
+    write(&w.top.join("root/state/gh").join(&login.git_login_id).join("hosts.yml"), "x\n");
+    let session = w.registry.session(&login.terminal_id).expect("the login terminal");
+    session
+        .input(session.status().borrow().epoch, b"exit\n")
+        .await
+        .expect("input");
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let logins = w.registry.subscribe_host().snapshot.git_logins;
+        if logins[0].state == pb::GitLoginState::LoggedIn as i32 {
+            assert_eq!(logins[0].account, "ana-lima");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the login was not checked after its terminal ended"
+        );
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    w.registry.shutdown().await;
+}
+
+/// A login whose terminal cannot open leaves nothing behind: no row that
+/// holds its name, and no folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_login_whose_terminal_cannot_open_leaves_nothing_behind() {
+    let w = World::with_gh(GH_LOGIN).await;
+    let create = || Body::CreateGitLogin(pb::CreateGitLogin { name: "personal".into() });
+    // The terminal starts in the home folder: it is away for a moment.
+    std::fs::rename(w.top.join("home"), w.top.join("away")).expect("the home folder goes away");
+    assert_eq!(
+        w.run(create()).await.expect_err("no folder for the terminal").code,
+        ErrorCode::NotFound as i32
+    );
+    assert!(w.store.lock().expect("lock").git_logins().expect("list").is_empty());
+    let folders = std::fs::read_dir(w.top.join("root/state/gh")).map_or(0, |entries| entries.count());
+    assert_eq!(folders, 0, "the folder of the login stayed");
+    std::fs::rename(w.top.join("away"), w.top.join("home")).expect("the home folder is back");
+    assert!(w.run(create()).await.is_ok(), "the name is free for a second try");
+    w.registry.shutdown().await;
+}

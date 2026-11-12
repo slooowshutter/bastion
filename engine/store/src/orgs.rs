@@ -324,6 +324,14 @@ impl Store {
         Ok(())
     }
 
+    /// Removes a login that was never used: the one whose terminal did not
+    /// open. No error when it is not there.
+    pub fn remove_git_login(&self, git_login_id: &str) -> Result<()> {
+        self.conn()
+            .execute("DELETE FROM git_login WHERE git_login_id = ?1", [git_login_id])?;
+        Ok(())
+    }
+
     /// The organizations that use this login, in the order of `organizations()`.
     pub fn organizations_of_login(&self, git_login_id: &str) -> Result<Vec<pb::Organization>> {
         Ok(self
