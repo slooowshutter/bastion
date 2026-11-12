@@ -400,6 +400,12 @@ public final class WorkController {
                 model.loginID = first.gitLoginID
             }
         }
+        // With no login of the organization: the first login that works
+        // (for example "gh of this host"), so Clone has a way forward (the
+        // owner was stuck at "No login", 12 Nov).
+        if model.loginID.isEmpty, let working = state.gitLogins.first(where: { $0.state == .loggedIn }) {
+            model.loginID = working.gitLoginID
+        }
         open(.addProject(model), onHost: hostID)
         // An empty token is the home folder of the host user.
         listFolder("")
