@@ -1321,6 +1321,45 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     w.stop().await;
 }
 
+/// The limit probe (CONTRACTS-3.md section 17) through the engine: a send
+/// starts one `-p` process with `/usage`, and its windows become rows with
+/// the source `probe` and the trigger `turn_start`. The turn end within 30
+/// seconds makes no second probe.
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_a_send_stores_the_windows_of_a_limit_probe() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    let usage = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/limit-probe/usage-b.txt");
+    w.claude(&format!(
+        "#!/bin/sh\nif [ \"$1\" = -p ]; then echo probe >> '{top}/probes'; PITWALL_FAKE_USAGE='{usage}' exec python3 '{REPLAY}' \"$@\"; fi\nexec python3 '{REPLAY}' --fixture text \"$@\"\n",
+        top = w.top.display(),
+        usage = usage.display(),
+    ));
+    w.send(&chat_id, "one").await;
+    w.turns(&chat_id, 1).await;
+    let mut rows = Vec::new();
+    for _ in 0..100 {
+        rows = w.stored(|s| s.limit_samples_of(&chat_id));
+        if rows.iter().any(|row| row.source == "probe") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let probe: Vec<_> = rows.iter().filter(|row| row.source == "probe").collect();
+    assert_eq!(
+        probe.iter().map(|row| row.window.as_str()).collect::<Vec<_>>(),
+        ["Current week (Fable)", "Current week (all models)"],
+        "the windows of usage-b.txt: {rows:?}"
+    );
+    assert!(probe.iter().all(|row| row.trigger == "turn_start" && row.status == "allowed" && row.resets_at_ms.is_some()));
+    assert_eq!(probe[1].used_percent, Some(14.0));
+    let probes = std::fs::read_to_string(w.top.join("probes")).unwrap_or_default();
+    assert_eq!(probes.lines().count(), 1, "one probe in 30 seconds for an account");
+    assert_eq!(w.stored(|s| s.latest_limits()).iter().filter(|row| row.source == "probe").count(), 2);
+    w.stop().await;
+}
+
 /// Checker finding M2 (12 Nov): `hub_call` from a device would give it the
 /// folder of the workspace on the host. Only the local socket gets the hub.
 #[tokio::test(flavor = "multi_thread")]
