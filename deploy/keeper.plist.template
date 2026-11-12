@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- The Keeper of one engine (CONTRACTS-2.md section 8.1). It is a job of its
+     own, so that it lives through a restart, an update and a crash of the
+     engine. It is started one time and never restarted by a deploy. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>@LABEL@</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>@ROOT@/bin/pitwalld</string>
+        <string>--role</string>
+        <string>keeper</string>
+        <string>--root</string>
+        <string>@ROOT@</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>1</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
+    <key>AbandonProcessGroup</key>
+    <true/>
+    <key>SoftResourceLimits</key>
+    <dict>
+        <key>NumberOfFiles</key>
+        <integer>4096</integer>
+    </dict>
+    <key>WorkingDirectory</key>
+    <string>@HOME@</string>
+    <key>StandardOutPath</key>
+    <string>@ROOT@/state/keeper.out.log</string>
+    <key>StandardErrorPath</key>
+    <string>@ROOT@/state/keeper.err.log</string>
+</dict>
+</plist>

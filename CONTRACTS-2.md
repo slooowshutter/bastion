@@ -327,7 +327,8 @@ response:  "PWK" 0x01 | status (1 byte) | count (2 bytes) | count times (id leng
 - A request is read whole before it is answered: the 6 bytes of its head, then exactly `id length` bytes. A descriptor travels with the first byte of the request (`put`) or of the response (`take`).
 - A request whose first three bytes are not "PWK": the Keeper closes that connection with no response. A request with another fourth byte than `0x01`: one response with status `bad` in the format of version 1, and the Keeper closes that connection. So an engine of a later build that speaks another version sees `bad` and runs with no Keeper, and a Keeper is never asked to guess.
 - Every descriptor that arrives and is not kept (a request that takes none, a second one, a `bad` request) is closed at once.
-- A connection that sends no whole request for `KEEPER_WAIT` is closed. One slow client never holds the others for longer.
+- Between two requests a connection may be quiet for as long as its engine runs. A request that is not whole `KEEPER_WAIT` after its first byte: the Keeper closes that connection.
+- An ID that is longer than `KEEPER_ID_MAX` is read to its end and answered with `bad`. The connection stays.
 - The Keeper serves several connections. It handles the requests of all of them one at a time.
 - The Keeper does not check what a descriptor is. It ends only by a signal. On SIGTERM it closes everything and ends with status 0.
 

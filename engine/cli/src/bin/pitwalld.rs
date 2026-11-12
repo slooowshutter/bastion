@@ -34,6 +34,7 @@ struct Args {
     #[arg(long)]
     build: bool,
     /// `host`: the local socket and the tailnet. `local`: the local socket only.
+    /// `keeper`: no engine at all, the Keeper of the engine of this root.
     #[arg(long, value_enum, required_unless_present = "build")]
     role: Option<Role>,
     /// The folder of this engine. Its files are in `<root>/state`.
@@ -56,6 +57,7 @@ struct Args {
 enum Role {
     Host,
     Local,
+    Keeper,
 }
 
 fn main() -> ExitCode {
@@ -75,13 +77,16 @@ fn main() -> ExitCode {
         Ok(runtime) => runtime,
         Err(error) => return fail(&format!("the runtime did not start: {error}")),
     };
-    let result = runtime.block_on(run(role, Paths::new(root), args.port, args.name, args.with_parent));
+    let result = match role {
+        Role::Keeper => runtime.block_on(run_keeper(Paths::new(root))),
+        _ => runtime.block_on(run(role, Paths::new(root), args.port, args.name, args.with_parent)),
+    };
     // Tasks that still block (a terminal that reads) must not hold the exit.
     runtime.shutdown_background();
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            tracing::error!(%error, "the engine ends with an error");
+            tracing::error!(%error, "pitwalld ends with an error");
             fail(&error)
         }
     }
@@ -105,7 +110,8 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     // The role `host` needs its tailnet addresses before anything else: an
     // engine that cannot listen there does not start (section 11.1, check 1).
     let tailnet = match role {
-        Role::Local => None,
+        // The role `keeper` never comes here: `main` runs `run_keeper`.
+        Role::Local | Role::Keeper => None,
         Role::Host => {
             let me = TailscaleIdentity::load().await.map_err(|e| e.message)?;
             let addresses: Vec<SocketAddr> = me.addresses.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
@@ -196,6 +202,44 @@ async fn parent_gone(with_parent: bool) {
     while matches!(tokio::io::AsyncReadExt::read(&mut stdin, &mut buf).await, Ok(n) if n > 0) {}
 }
 
+/// The role `keeper` (CONTRACTS-2.md section 8.1): holds PTY masters for the
+/// engine of this root, on `state/keeper.sock`, until SIGTERM or SIGINT.
+async fn run_keeper(paths: Paths) -> Result<(), String> {
+    make_state_folder(&paths)?;
+    start_log_at(paths.keeper_log())?;
+    let socket = paths.keeper_socket();
+    // A socket file with a Keeper behind it: this one must not take its
+    // place, or every terminal that it holds would be lost.
+    if tokio::net::UnixStream::connect(&socket).await.is_ok() {
+        return Err(format!("another Keeper runs on {}", socket.display()));
+    }
+    match std::fs::remove_file(&socket) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("the old socket {}: {error}", socket.display())),
+    }
+    let listener = tokio::net::UnixListener::bind(&socket).map_err(|error| format!("the socket {}: {error}", socket.display()))?;
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))
+        .map_err(|error| format!("the mode of {}: {error}", socket.display()))?;
+    let mut terminate = signal(SignalKind::terminate()).map_err(|error| format!("the signal handler: {error}"))?;
+    let mut interrupt = signal(SignalKind::interrupt()).map_err(|error| format!("the signal handler: {error}"))?;
+    // A hang-up must not end the Keeper: with this handler in place the
+    // signal does nothing.
+    let _hangup = signal(SignalKind::hangup()).map_err(|error| format!("the signal handler: {error}"))?;
+    tracing::info!(build = BUILD, socket = %socket.display(), "the Keeper runs");
+    pitwall_term::keeper::serve(listener, async {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+    .await;
+    if let Err(error) = std::fs::remove_file(&socket) {
+        tracing::warn!(%error, "the socket of the Keeper could not be removed");
+    }
+    Ok(())
+}
+
 /// Takes connections on the local socket until the engine stops. It gives the
 /// listener back, so the socket file stays until the very end of the stop.
 async fn accept_local(listener: LocalListener, host: Host) -> LocalListener {
@@ -231,7 +275,10 @@ fn make_state_folder(paths: &Paths) -> Result<(), String> {
 /// The log goes to `state/pitwalld.log`. `PITWALL_LOG` sets the level, for
 /// example `debug` or `pitwall_net=trace`.
 fn start_log(paths: &Paths) -> Result<(), String> {
-    let path = paths.log_file();
+    start_log_at(paths.log_file())
+}
+
+fn start_log_at(path: PathBuf) -> Result<(), String> {
     if std::fs::metadata(&path).is_ok_and(|meta| meta.len() > LOG_MAX_BYTES) {
         let _ = std::fs::rename(&path, path.with_extension("log.1"));
     }

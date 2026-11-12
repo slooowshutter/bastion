@@ -1,6 +1,7 @@
 #!/bin/bash
 # Test D5 (IMPLEMENTATION.md section 10, first half of test 5 of ARCHITECTURE.md
-# section 16): a Keeper under its own LaunchAgent holds a PTY. An engine under
+# section 16): the real Keeper (`pitwalld --role keeper`, card E29) under its
+# own LaunchAgent holds a PTY. A small stand-in engine under
 # another LaunchAgent takes it over a Unix socket. The engine is restarted 20
 # times in the planned way (bootout and bootstrap, as deploy-host.sh does) and
 # 20 times with kill -9, while a shell prints at full speed.
@@ -20,7 +21,7 @@ uid="$(id -u)"
 keeper_label="dev.pitwall.d5-keeper.test"
 engine_label="dev.pitwall.d5-engine.test"
 agents="$HOME/Library/LaunchAgents"
-sock="$root/keeper.sock"
+sock="$root/state/keeper.sock"
 restarts="${D5_RESTARTS:-20}"
 
 cleanup() {
@@ -33,9 +34,10 @@ cleanup() {
 trap cleanup EXIT
 cleanup
 
-(cd "$repo/engine" && cargo build -q -p pitwall-term --example d5_keeper)
+(cd "$repo/engine" && cargo build -q -p pitwall-term --example d5_keeper && cargo build -q -p pitwall-cli --bin pitwalld)
 mkdir -p "$root"
 cp "$repo/engine/target/debug/examples/d5_keeper" "$root/d5_keeper"
+cp "$repo/engine/target/debug/pitwalld" "$root/pitwalld"
 bin="$root/d5_keeper"
 
 # The same keys as deploy/launchagent.plist.template.
@@ -71,7 +73,7 @@ engine_runs() { [ -n "$(engine_pid)" ]; }
 engine_gone() { ! launchctl print "gui/$uid/$engine_label" >/dev/null 2>&1; }
 log_grows() { local a b; a=$(stat -f %z "$root/log"); sleep 0.05; b=$(stat -f %z "$root/log"); [ "$b" -gt "$a" ]; }
 
-plist "$keeper_label" false "$bin" keeper "$sock"
+plist "$keeper_label" false "$root/pitwalld" --role keeper --root "$root"
 plist "$engine_label" false "$bin" engine "$sock" "$root"
 launchctl bootstrap "gui/$uid" "$agents/$keeper_label.plist"
 wait_for test -S "$sock"
@@ -116,9 +118,9 @@ kill -0 "$child" || { echo "D5 FAILED: the shell is not the same process at the 
 
 echo "D5: engine processes: $(wc -l < "$root/runs" | tr -d ' '), lines before the kill -9 part: $planned_lines, log bytes: $(stat -f %z "$root/log")"
 "$bin" verify "$root" "$planned_lines"
-[ "$("$bin" list "$sock")" = "ok t1" ] || { echo "D5 FAILED: the Keeper lost the descriptor" >&2; exit 1; }
+[ "$("$bin" list "$sock")" = "t1" ] || { echo "D5 FAILED: the Keeper lost the descriptor" >&2; exit 1; }
 "$bin" drop "$sock" t1 >/dev/null
-[ "$("$bin" list "$sock")" = "ok" ] || { echo "D5 FAILED: the Keeper still holds a descriptor" >&2; exit 1; }
+[ "$("$bin" list "$sock")" = "" ] || { echo "D5 FAILED: the Keeper still holds a descriptor" >&2; exit 1; }
 # With the last master closed, the kernel hangs the shell up.
 kill -9 "$child" 2>/dev/null || true
 echo "D5 PASSED"

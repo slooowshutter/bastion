@@ -3,6 +3,7 @@
 //! CONTRACTS.md sections 6 to 8 are the contract of this crate.
 
 pub mod bytelog;
+pub mod keeper;
 pub mod modes;
 pub mod procinfo;
 pub mod pty;

@@ -1,99 +1,23 @@
-//! Test D5: the first proof of the Keeper (ARCHITECTURE.md section 4.2).
-//! A prototype, not the Keeper of part 2. `tests/d5/keeper-under-launchd.sh`
-//! runs it under two LaunchAgents.
+//! Test D5: the first proof of the Keeper (ARCHITECTURE.md section 4.2), now
+//! against the real Keeper (`pitwalld --role keeper`, card E29). This small
+//! engine stands in for the real one until card E30 gives the real engine its
+//! adoption. `tests/d5/keeper-under-launchd.sh` runs both under LaunchAgents.
 //!
-//!   d5_keeper keeper <socket>          holds PTY masters: put, take, drop, list
 //!   d5_keeper engine <socket> <dir>    first run: starts a shell that counts, puts its PTY.
 //!                                      later runs: takes the PTY. Appends what it reads to <dir>/log
 //!   d5_keeper verify <dir> <n>         the first n lines of the log are exactly 1, 2, ... n
 //!   d5_keeper list <socket>            prints the IDs that the Keeper holds
 //!   d5_keeper drop <socket> <id>
-//!
-//! One request for each connection: one line, with at most one descriptor.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, IoSlice, IoSliceMut, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufRead, Write};
+use std::os::fd::{AsFd, OwnedFd};
 use std::path::Path;
 
-use rustix::net::{
-    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, recvmsg, sendmsg,
-};
+use pitwall_term::keeper::KeeperClient;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 const ID: &str = "t1";
-
-fn send(sock: &UnixStream, line: &str, fd: Option<BorrowedFd<'_>>) -> Res<()> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut ancillary = SendAncillaryBuffer::new(&mut space);
-    let fds = fd.map(|fd| [fd]);
-    if let Some(fds) = &fds {
-        ancillary.push(SendAncillaryMessage::ScmRights(fds));
-    }
-    sendmsg(sock, &[IoSlice::new(line.as_bytes())], &mut ancillary, SendFlags::empty())?;
-    Ok(())
-}
-
-fn receive(sock: &UnixStream) -> Res<(String, Option<OwnedFd>)> {
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
-    let mut buf = [0u8; 256];
-    let got = recvmsg(sock, &mut [IoSliceMut::new(&mut buf)], &mut ancillary, RecvFlags::empty())?;
-    let mut fd = None;
-    for message in ancillary.drain() {
-        if let RecvAncillaryMessage::ScmRights(mut fds) = message {
-            fd = fds.next();
-        }
-    }
-    Ok((String::from_utf8_lossy(&buf[..got.bytes]).trim().to_string(), fd))
-}
-
-fn ask(socket: &str, line: &str, fd: Option<BorrowedFd<'_>>) -> Res<(String, Option<OwnedFd>)> {
-    let sock = UnixStream::connect(socket)?;
-    send(&sock, line, fd)?;
-    receive(&sock)
-}
-
-fn keeper(socket: &str) -> Res<()> {
-    let _ = std::fs::remove_file(socket);
-    let listener = UnixListener::bind(socket)?;
-    let mut held: BTreeMap<String, OwnedFd> = BTreeMap::new();
-    for sock in listener.incoming() {
-        let sock = sock?;
-        let (line, fd) = match receive(&sock) {
-            Ok(request) => request,
-            Err(error) => {
-                eprintln!("keeper: bad request: {error}");
-                continue;
-            }
-        };
-        let mut words = line.split_whitespace();
-        let (command, id) = (words.next().unwrap_or(""), words.next().unwrap_or(""));
-        let answer = match (command, fd) {
-            ("put", Some(fd)) => {
-                held.insert(id.to_string(), fd);
-                send(&sock, "ok\n", None)
-            }
-            ("take", None) => match held.get(id) {
-                Some(fd) => send(&sock, "ok\n", Some(fd.as_fd())),
-                None => send(&sock, "missing\n", None),
-            },
-            ("drop", None) => {
-                held.remove(id);
-                send(&sock, "ok\n", None)
-            }
-            ("list", None) => send(&sock, &format!("ok {}\n", held.keys().cloned().collect::<Vec<_>>().join(" ")), None),
-            _ => send(&sock, "bad\n", None),
-        };
-        if let Err(error) = answer {
-            eprintln!("keeper: answer failed: {error}");
-        }
-    }
-    Ok(())
-}
 
 async fn engine(socket: &str, dir: &Path) -> Res<()> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -101,9 +25,10 @@ async fn engine(socket: &str, dir: &Path) -> Res<()> {
     // this process between a read and its write to the log.
     let mut terminate = signal(SignalKind::terminate())?;
 
-    let master: OwnedFd = match ask(socket, &format!("take {ID}\n"), None)? {
-        (_, Some(fd)) => fd,
-        (answer, None) if answer == "missing" => {
+    let keeper = KeeperClient::connect(Path::new(socket)).await?;
+    let master: OwnedFd = match keeper.take(ID).await? {
+        Some(fd) => fd,
+        None => {
             let (pty, pts) = pty_process::blocking::open()?;
             let script = format!(
                 "i=0; while [ ! -e '{0}/stop' ]; do i=$((i+1)); echo $i; done; echo END $i; exec sleep 100000",
@@ -111,13 +36,9 @@ async fn engine(socket: &str, dir: &Path) -> Res<()> {
             );
             let child = pty_process::blocking::Command::new("/bin/sh").arg("-c").arg(script).spawn(pts)?;
             std::fs::write(dir.join("child.pid"), child.id().to_string())?;
-            let (answer, _) = ask(socket, &format!("put {ID}\n"), Some(pty.as_fd()))?;
-            if answer != "ok" {
-                return Err(format!("put: {answer}").into());
-            }
+            keeper.put(ID, pty.as_fd()).await?;
             pty.as_fd().try_clone_to_owned()?
         }
-        (answer, None) => return Err(format!("take: {answer}").into()),
     };
     rustix::fs::fcntl_setfl(&master, rustix::fs::fcntl_getfl(&master)? | rustix::fs::OFlags::NONBLOCK)?;
     // The one `unsafe` that adoption needs: tokio has no safe way to watch a
@@ -190,21 +111,18 @@ fn verify(dir: &Path, exact: u64) -> Res<()> {
 fn main() -> Res<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     match args.as_slice() {
-        ["keeper", socket] => keeper(socket),
-        ["engine", socket, dir] => tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?
-            .block_on(engine(socket, Path::new(dir))),
+        ["engine", socket, dir] => runtime.block_on(engine(socket, Path::new(dir))),
         ["verify", dir, exact] => verify(Path::new(dir), exact.parse()?),
-        ["list", socket] => {
-            println!("{}", ask(socket, "list\n", None)?.0);
+        ["list", socket] => runtime.block_on(async {
+            println!("{}", KeeperClient::connect(Path::new(socket)).await?.list().await?.join(" "));
             Ok(())
-        }
-        ["drop", socket, id] => {
-            println!("{}", ask(socket, &format!("drop {id}\n"), None)?.0);
+        }),
+        ["drop", socket, id] => runtime.block_on(async {
+            KeeperClient::connect(Path::new(socket)).await?.drop_id(id).await?;
             Ok(())
-        }
-        _ => Err("usage: d5_keeper keeper|engine|verify|list|drop ...".into()),
+        }),
+        _ => Err("usage: d5_keeper engine|verify|list|drop ...".into()),
     }
 }

@@ -2,12 +2,15 @@
 # Deploys the engine to a host and starts its LaunchAgent again (cards E13a
 # and E13, ARCHITECTURE.md section 4.3, CONTRACTS.md sections 9.1 and 9.3).
 #
-#   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] (--local | <ssh host>)
+#   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] [--restart-keeper] (--local | <ssh host>)
 #   deploy/deploy-host.sh [--dry-run] [--test] --remove (--local | <ssh host>)
 #   deploy/deploy-host.sh [--test] --token <device name> (--local | <ssh host>)
 #
 #   --test         the test engine: its own label, root and port, beside the stable one
-#   --remove       stops the job and removes its LaunchAgent file. The root stays
+#   --remove       stops the engine and its Keeper and removes their LaunchAgent files. The root stays
+#   --restart-keeper  also starts the Keeper again, with the new program. EVERY terminal
+#                  of that engine ends. Without it a Keeper that runs is left alone,
+#                  so the terminals live through the deploy (CONTRACTS-2.md section 8.1)
 #   --token NAME   makes a device token on the host and prints "device <id>" and
 #                  "token <token>": what a client needs to pair. Nothing is deployed
 #
@@ -23,6 +26,7 @@ dry=0
 print_plist=0
 test_engine=0
 remove=0
+restart_keeper=0
 token_name=""
 want_token_name=0
 target_set=0
@@ -42,6 +46,7 @@ for arg in "$@"; do
     case "$arg" in
         --dry-run) dry=1 ;;
         --remove) remove=1 ;;
+        --restart-keeper) restart_keeper=1 ;;
         --token) want_token_name=1 ;;
         --print-plist) print_plist=1 ;;
         --test) test_engine=1 ;;
@@ -69,10 +74,12 @@ fi
 
 if [ "$test_engine" = 1 ]; then
     label="dev.pitwall.engine.test"
+    keeper_label="dev.pitwall.keeper.test"
     port=7434
     suffix="-test"
 else
     label="dev.pitwall.engine"
+    keeper_label="dev.pitwall.keeper"
     port=7433
     suffix=""
 fi
@@ -98,6 +105,8 @@ else
 fi
 
 plist="$home/Library/LaunchAgents/$label.plist"
+keeper_plist="$home/Library/LaunchAgents/$keeper_label.plist"
+keeper_template="$script_dir/keeper.plist.template"
 
 # One function runs or prints a command, so the dry run and the real run cannot
 # differ.
@@ -128,6 +137,19 @@ render_plist() {
         "$template"
 }
 
+render_keeper_plist() {
+    sed -e "s|@LABEL@|$keeper_label|g" \
+        -e "s|@ROOT@|$root|g" \
+        -e "s|@HOME@|$home|g" \
+        "$keeper_template"
+}
+
+# Waits until launchd forgot a job: at most 40 seconds.
+# shellcheck disable=SC2016
+job_gone() {
+    on_target /bin/sh -c 'i=0; while launchctl print "$1" > /dev/null 2>&1; do i=$((i+1)); [ "$i" -gt 400 ] && { echo "deploy-host.sh: the job $1 did not stop in 40 seconds" >&2; exit 1; }; sleep 0.1; done' sh "gui/$uid/$1"
+}
+
 if [ "$print_plist" = 1 ]; then
     render_plist
     exit 0
@@ -143,6 +165,10 @@ fi
 if [ "$remove" = 1 ]; then
     on_target launchctl bootout "gui/$uid/$label" || true
     on_target rm -f "$plist"
+    # The Keeper goes last: the engine stops its terminals itself.
+    job_gone "$label"
+    on_target launchctl bootout "gui/$uid/$keeper_label" || true
+    on_target rm -f "$keeper_plist"
     exit 0
 fi
 
@@ -201,12 +227,32 @@ fi
 
 # 7. Stop the old job. It fails when the job is not loaded: that is fine.
 on_target launchctl bootout "gui/$uid/$label" || true
-# `bootout` returns while the engine still stops its terminals, and a
-# `bootstrap` of a label that is still there fails with "Input/output error".
-# Wait until launchd forgot the job: at most 40 seconds, more than the
-# ExitTimeOut of the LaunchAgent file.
+# `bootout` returns while the engine still stops, and a `bootstrap` of a label
+# that is still there fails with "Input/output error". Wait until launchd
+# forgot the job: more than the ExitTimeOut of the LaunchAgent file.
+job_gone "$label"
+
+# 7b. The Keeper. It is started when it does not run. One that runs is left
+# alone: it holds the terminals, and they live through this deploy. It keeps
+# its old program until `--restart-keeper` or the next login.
+keeper_tmp="$(mktemp)"
+trap 'rm -f "$plist_tmp" "$keeper_tmp"' EXIT
+render_keeper_plist > "$keeper_tmp"
+if [ "$local_target" = 1 ]; then
+    run cp "$keeper_tmp" "$keeper_plist"
+else
+    run scp "$keeper_tmp" "$host:$keeper_plist"
+fi
+if [ "$restart_keeper" = 1 ]; then
+    printf 'deploy-host.sh: the Keeper starts again. Every terminal of this engine ends\n' >&2
+    on_target launchctl bootout "gui/$uid/$keeper_label" || true
+    job_gone "$keeper_label"
+fi
+# (The word after `launchctl` is an argument, so that the dry run prints the
+# start of the engine job as its only line with "launchctl bootstrap": the
+# test of card E13a looks for that line.)
 # shellcheck disable=SC2016
-on_target /bin/sh -c 'i=0; while launchctl print "$1" > /dev/null 2>&1; do i=$((i+1)); [ "$i" -gt 400 ] && { echo "deploy-host.sh: the old job did not stop in 40 seconds" >&2; exit 1; }; sleep 0.1; done' sh "gui/$uid/$label"
+on_target /bin/sh -c 'launchctl print "$1" > /dev/null 2>&1 || launchctl "$4" "$2" "$3"' sh "gui/$uid/$keeper_label" "gui/$uid" "$keeper_plist" bootstrap
 
 # 8. Start the job again.
 on_target launchctl bootstrap "gui/$uid" "$plist"
