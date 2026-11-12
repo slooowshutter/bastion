@@ -473,9 +473,10 @@ public final class ChatListView: NSView {
     public var isAtBottom: Bool {
         guard !tableRows.isEmpty else { return true }
         let clip = scroll.contentView
-        let docHeight = table.frame.height
+        // The bottom content inset is part of the end (card A23 found it lost).
+        let docHeight = table.frame.height + scroll.contentInsets.bottom
         let visible = clip.documentVisibleRect
-        if docHeight <= visible.height + 2 { return true }
+        if docHeight + scroll.contentInsets.top <= clip.bounds.height + 2 { return true }
         return docHeight - visible.maxY <= Theme.Chat.stickDistance
     }
 
@@ -561,7 +562,10 @@ public final class ChatListView: NSView {
 
     private func scrollToBottomRaw() {
         let clip = scroll.contentView
-        let maxY = max(0, table.frame.height - clip.bounds.height)
+        // With content insets the clip view scrolls from -top to
+        // height + bottom - visible height: the bottom inset stays under the
+        // last row (lost before, when the chat was taller than the list).
+        let maxY = max(-scroll.contentInsets.top, table.frame.height + scroll.contentInsets.bottom - clip.bounds.height)
         clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: maxY))
         scroll.reflectScrolledClipView(clip)
     }

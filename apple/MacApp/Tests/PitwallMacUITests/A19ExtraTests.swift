@@ -123,3 +123,18 @@ private func scrollViews(_ root: NSView?) -> [NSScrollView] {
     #expect(board.string(forType: .string) == code)
     #expect(bench.seen.actions.isEmpty, "Copy sends no action")
 }
+
+/// The lead, after the merge (found by card A23): when the chat is taller
+/// than the list, the end of the chat keeps the bottom inset under the last
+/// row, so the last card does not touch the composer.
+@MainActor @Test func a19_theEndKeepsTheBottomInsetWhenTheChatIsTaller() throws {
+    let bench = Bench(chatRows(ChatSamples.reference()), size: NSSize(width: 1512, height: 600))
+    bench.list.scrollToBottom()
+    bench.settle()
+    let table = bench.list.tableView
+    let clip = try #require(table.enclosingScrollView?.contentView)
+    #expect(table.frame.height > clip.bounds.height, "the chat is taller than the list")
+    let lastRow = table.rect(ofRow: table.numberOfRows - 1)
+    #expect(clip.bounds.maxY - lastRow.maxY >= Theme.Chat.bottomPadding - 1, "the bottom inset is under the last row")
+    #expect(bench.list.isAtBottom)
+}
