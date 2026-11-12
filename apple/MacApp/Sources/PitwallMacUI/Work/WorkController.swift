@@ -79,6 +79,9 @@ public final class WorkController {
     var showTerminal: @MainActor (String) -> Void = { _ in }
     /// Gives the keyboard back to the terminal after a sheet.
     var focusTerminal: @MainActor () -> Void = {}
+    /// True while the chat has its own sheet over the window (card A23):
+    /// this controller then leaves the sheet of the shell alone.
+    var chatSheetIsOpen: @MainActor () -> Bool = { false }
 
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
@@ -203,7 +206,9 @@ public final class WorkController {
         switch sheet {
         case nil:
             overlay = nil
-            shell.setSheet(nil)
+            if !chatSheetIsOpen() {
+                shell.setSheet(nil)
+            }
         case .addProject(let model):
             if let view = overlay?.content as? AddProjectSheet {
                 if view.model != model { view.model = model }

@@ -97,6 +97,8 @@ public final class AppModel {
         var record: HostRecord
         var connection: Connection
         var listener: Task<Void, Never>
+        /// Reads the events of the chats of this connection (card A23).
+        var chatListener: Task<Void, Never>
         var connectionState = ConnectionState.disconnected
         var state = HostState()
         /// The projects and workspaces of the host (part 2).
@@ -112,6 +114,8 @@ public final class AppModel {
     public let shell: FocusShellView
     /// The workspaces, the list, the sheets and their commands (card A16).
     public let work: WorkController
+    /// The chat of the selected workspace (card A23).
+    public let chat: ChatController
     private let config: AppConfig
     private let tokens: any TokenStore
     private let engine: LocalEngine
@@ -130,7 +134,9 @@ public final class AppModel {
     /// The last notice for the person, for the log and for tests.
     public private(set) var lastNotice: String?
 
-    public init(config: AppConfig, tokens: any TokenStore) {
+    /// `defaults`: where the chat screen keeps the selected chat, the seen
+    /// position and the draft of each chat.
+    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard) {
         self.config = config
         self.tokens = tokens
         self.engine = LocalEngine(
@@ -141,6 +147,7 @@ public final class AppModel {
                 title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [],
                 selectedTabID: nil, drawer: nil))
         self.work = WorkController(shell: shell)
+        self.chat = ChatController(shell: shell, defaults: defaults)
         shell.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -150,9 +157,24 @@ public final class AppModel {
             self?.openedTabID = terminalID
             self?.render()
         }
-        work.focusTerminal = { [weak self] in
-            guard let self, let id = self.selectedTabID, let view = self.surface(of: id) else { return }
-            self.shell.window?.makeFirstResponder(view)
+        work.focusTerminal = { [weak self] in self?.focusContent() }
+        work.chatSheetIsOpen = { [weak self] in self?.chat.hasSheet ?? false }
+        chat.selection = { [weak self] in self?.work.selected }
+        chat.hosts = { [weak self] in self?.workHosts() ?? [] }
+        chat.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
+        chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
+        chat.changed = { [weak self] in self?.render() }
+        chat.notice = { [weak self] text in self?.notice(text) }
+        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil }
+    }
+
+    /// Gives the keyboard to what the window shows: the terminal, when it
+    /// is on the screen, else the composer of the chat.
+    private func focusContent() {
+        if let id = selectedTabID, let view = surface(of: id), view.window != nil {
+            shell.window?.makeFirstResponder(view)
+        } else {
+            chat.focusComposer()
         }
     }
 
@@ -160,7 +182,10 @@ public final class AppModel {
     /// With `tokensFile`, for a try: the tokens are in that file.
     public convenience init(config: AppConfig, tokensFile: URL? = nil) {
         if let tokensFile {
-            self.init(config: config, tokens: FileTokenStore(url: tokensFile))
+            // A try keeps what it remembers of its chats away from the
+            // settings of the installed app.
+            self.init(
+                config: config, tokens: FileTokenStore(url: tokensFile), defaults: UserDefaults(suiteName: "dev.pitwall.try") ?? .standard)
         } else {
             self.init(config: config, tokens: KeychainTokenStore(service: AppModel.keychainService))
         }
@@ -194,6 +219,7 @@ public final class AppModel {
             guard let host = hosts[id] else { continue }
             await host.connection.stop()
             host.listener.cancel()
+            host.chatListener.cancel()
         }
         hosts = [:]
         await engine.stop()
@@ -237,7 +263,12 @@ public final class AppModel {
                 self?.handle(event, from: id)
             }
         }
-        hosts[id] = Host(record: record, connection: connection, listener: listener)
+        let chatListener = Task { [weak self] in
+            for await event in connection.chatEvents {
+                self?.chat.receive(event, from: id)
+            }
+        }
+        hosts[id] = Host(record: record, connection: connection, listener: listener, chatListener: chatListener)
         await connection.start()
         if !record.isLocal {
             warnWhenUnreachable(id)
@@ -268,6 +299,7 @@ public final class AppModel {
             }
             WorkStore.reduce(&host.work, message)
             hosts[hostID] = host
+            chat.receive(message, from: hostID)
             followTerminals(of: hostID)
         case .terminalReset(let terminalID, let cols, let rows):
             views.surface(for: terminalID).reset(cols: cols, rows: rows)
@@ -362,6 +394,7 @@ public final class AppModel {
             do {
                 await host.connection.stop()
                 host.listener.cancel()
+                host.chatListener.cancel()
                 try self.tokens.setToken(nil, forHost: record.id)
                 await self.engine.stop()
                 let fresh = try await self.startLocalEngine(record)
@@ -385,9 +418,12 @@ public final class AppModel {
         case .toggleDrawer(let kind):
             drawer = drawer == kind ? nil : kind
             render()
+            // With a chat in the middle, the keyboard follows the Terminal drawer.
+            if chat.showsChat { focusContent() }
         case .closeDrawer:
             drawer = nil
             render()
+            if chat.showsChat { focusContent() }
         case .selectRailItem(let id):
             work.railClick(id)
         case .railButton:
@@ -641,6 +677,9 @@ public final class AppModel {
         // workspace: the terminals that belong to none.
         let workspace = work.selected
         let workspaceID = workspace?.workspace.workspaceID ?? ""
+        // The chat of the workspace fills the middle (card A23): its
+        // terminals are in the Terminal drawer then.
+        chat.follow()
         let shown = inputs.map { input in
             var input = input
             input.state.terminals.removeAll { $0.workspaceID != workspaceID }
@@ -654,11 +693,19 @@ public final class AppModel {
             if let name = names[tab.id] { tab.title = name }
             return tab
         }
+        // The terminal "Setup" of a workspace shows by itself one time: the
+        // owner sees what the setup command prints.
+        if let setup = workspace?.workspace.setupTerminalID, !setup.isEmpty, tabs.contains(where: { $0.id == setup }), !setupsShown.contains(setup) {
+            setupsShown.insert(setup)
+            if chat.showsChat { openedTabID = setup }
+        }
         // A terminal that was just opened is selected before the list of
         // its host holds it: the event of the list comes a moment later.
         if let opened = openedTabID, tabs.contains(where: { $0.id == opened }) {
             selectedTabID = opened
             openedTabID = nil
+            // Behind a chat it would open unseen.
+            if chat.showsChat { drawer = .terminal }
         }
         if !tabs.contains(where: { $0.id == selectedTabID }) {
             // Back in a workspace: the tab that was selected there last.
@@ -687,33 +734,37 @@ public final class AppModel {
             tabs: tabs,
             selectedTabID: selected?.id,
             drawer: drawer)
-        // The rail of the workspaces and the header of the selected one.
-        let model = work.decorate(base)
+        // The rail of the workspaces and the header of the selected one,
+        // then the dots of the agents and the header of a chat.
+        let model = chat.decorate(work.decorate(base), railHostID: work.currentHostID)
+        // The shell builds its views again, and the terminal leaves the
+        // window for a moment. It keeps the keyboard when it had it: the
+        // steps of a new workspace change the model while the owner types.
+        let shownView = shownTerminalID.flatMap { surface(of: $0) }
+        let hadKeyboard = shownView.map { (shell.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
         if shell.model != model {
-            // The shell builds its views again, and the terminal leaves the
-            // window for a moment. It keeps the keyboard when it had it:
-            // the steps of a new workspace change the model while the owner
-            // types.
-            let shownView = shownTerminalID.flatMap { surface(of: $0) }
-            let hadKeyboard = shownView.map { (shell.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
             shell.model = model
-            if hadKeyboard, let shownView {
-                shell.window?.makeFirstResponder(shownView)
-            }
         }
         work.render()
+        chat.render()
+        if hadKeyboard, let shownView, shownView.window != nil {
+            shell.window?.makeFirstResponder(shownView)
+        }
         let view = selected.flatMap { surface(of: $0.id) }
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
             shell.setTerminalView(view)
-            // Under an open sheet the keyboard stays with the sheet.
-            if let view, work.sheet == nil {
+            // Under an open sheet the keyboard stays with the sheet. A
+            // terminal in a closed drawer is not on the screen.
+            if let view, view.window != nil, work.sheet == nil, !chat.hasSheet {
                 shell.window?.makeFirstResponder(view)
             }
         }
         onChange?()
     }
 
+    /// The "Setup" terminals that showed by themselves already.
+    private var setupsShown: Set<String> = []
     private var shownTerminalID: String?
     /// The tab that was selected last in each workspace. The key "" is for
     /// the terminals of no workspace.
