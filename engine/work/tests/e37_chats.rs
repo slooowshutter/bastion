@@ -15,8 +15,9 @@ use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
 use pitwall_agent::{RecordRef, Source, journal, notes};
 use pitwall_core::Paths;
 use pitwall_core::limits::{
-    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, CHATS_MAX, JOURNAL_SEGMENT_MAX_BYTES, PROMPT_QUEUE_MAX,
-    READ_EVENTS_MAX_BYTES, SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS, SESSION_SUBSCRIBER_QUEUE,
+    AGENT_KILL_WAIT, AGENT_PROCESSES_MAX, AGENT_STOP_WAIT, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHATS_MAX,
+    JOURNAL_SEGMENT_MAX_BYTES, PROMPT_QUEUE_MAX, READ_EVENTS_MAX_BYTES, SESSION_EVENT_MAX_BYTES, SESSION_REPLAY_TURNS,
+    SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -2776,3 +2777,48 @@ async fn e37_a_model_set_back_to_the_default_stops_the_process_and_the_next_one_
 
 /// What a turn of the script agent does to end when the file `go` is there.
 const UNTIL_GO: &str = "        import time\n        while not os.path.exists(os.path.join(top, \"go\")):\n            time.sleep(0.05)";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_picture_above_the_limit_goes_to_the_agent_as_its_path() {
+    let w = World::new("text", "").await;
+    let (workspace, folder) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.script_agent("        pass");
+    std::fs::create_dir_all(folder.join(".context/attachments/1")).expect("folder");
+    let big = vec![7u8; ATTACHMENT_IMAGE_MAX_BYTES as usize + 1];
+    std::fs::write(folder.join(".context/attachments/1/big.png"), &big).expect("the picture");
+    std::fs::write(folder.join(".context/attachments/1/full.png"), &big[1..]).expect("the picture");
+    std::fs::write(folder.join(".context/attachments/1/shot.png"), b"foobar").expect("the picture");
+    let attachment = |name: &str| pb::PromptBlock {
+        block: Some(Block::Attachment(pb::Attachment {
+            path: format!(".context/attachments/1/{name}"),
+            media_type: "image/png".to_string(),
+        })),
+    };
+    let blocks = vec![attachment("big.png"), attachment("shot.png"), attachment("full.png")];
+    w.send_blocks(&chat_id, &new_id(), blocks).await.expect("accepted");
+    w.turns(&chat_id, 1).await;
+    let frames: Vec<Value> = w.stdin_log().into_iter().filter(|line| line["type"] == "user").collect();
+    let content = frames[0]["message"]["content"].as_array().expect("a list");
+    let shape: Vec<(&str, usize)> = content
+        .iter()
+        .map(|block| {
+            let kind = block["type"].as_str().expect("a type");
+            let size = block["source"]["data"].as_str().map_or(0, str::len);
+            (kind, size)
+        })
+        .collect();
+    // The picture above the limit is its path only. One at the limit is sent.
+    assert_eq!(
+        shape,
+        [
+            ("text", 0),
+            ("image", 8),
+            ("text", 0),
+            ("image", (ATTACHMENT_IMAGE_MAX_BYTES as usize).div_ceil(3) * 4),
+            ("text", 0)
+        ]
+    );
+    assert_eq!(content[0], json!({ "type": "text", "text": ".context/attachments/1/big.png" }));
+    w.stop().await;
+}

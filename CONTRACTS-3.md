@@ -274,6 +274,8 @@ The command line, in this order:
 | A model change | `{"type":"control_request","request_id":"<id>","request":{"subtype":"set_model","model":"<model>"}}` |
 | An answer to `can_use_tool` | Section 8 |
 
+A picture is an attachment with the media type `image/png`, `image/jpeg`, `image/gif` or `image/webp`, of at most `ATTACHMENT_IMAGE_MAX_BYTES`. A picture above that limit, and one that cannot be read, is not sent as a picture: only the text block with its path is sent, as for a file that is not a picture. The engine reads and encodes the pictures of a prompt before it takes the lock of the chat for the turn, so a big picture holds no command of the chat.
+
 Every line that the engine writes is journaled as a `sent` record first, then written. One writer task for each process writes the lines, in order: no command of a chat waits for the pipe. A line that is not written within `AGENT_STOP_WAIT` means that the agent does not read: the engine writes a note `notice` with the level `error` and stops the process (6.2, reason `stopped`). The base64 data of an image is replaced in the `sent` record by `"data":"<n> bytes, in <path>"`: the picture is in `.context/attachments/`, and the journal must not hold it a second time.
 
 ### 6.4 The order of one turn
@@ -432,6 +434,7 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `CHATS_MAX` | 200 | Chats of one workspace | L |
 | `PROMPT_BLOCKS_MAX` | 50 | Blocks of one prompt | L |
 | `PROMPT_TEXT_MAX_BYTES` | 524,288 | The text of one prompt, all blocks together | L |
+| `ATTACHMENT_IMAGE_MAX_BYTES` | 5,242,880 (5 MiB) | An attached picture above this goes to the agent as its path, not as a picture | L |
 | `PROMPT_QUEUE_MAX` | 20 | Accepted prompts of one chat that wait | L |
 | `AGENT_PROCESSES_MAX` | 20 | Agent processes at one time (test 13 runs 20) | A 16 |
 | `AGENT_INIT_WAIT` | 30 seconds | For the answer to `initialize` | L |

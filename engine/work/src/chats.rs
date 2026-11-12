@@ -36,9 +36,9 @@ use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    AGENT_IDLE_STOP, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX, CHAT_TITLE_MAX, CHATS_MAX,
-    OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES,
-    SESSION_SUBSCRIBER_QUEUE,
+    AGENT_IDLE_STOP, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES,
+    CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX,
+    PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -119,6 +119,11 @@ pub(crate) struct State {
     open: Vec<OpenItem>,
     /// What the `host` stream holds of this chat.
     published: Option<pb::Chat>,
+    /// A task reads the pictures of the head of the queue, beside the lock.
+    loading: bool,
+    /// The pictures of one prompt, read and encoded: its ID, and the base64
+    /// data of each picture by its path.
+    loaded: Option<(String, HashMap<String, Picture>)>,
     /// The owner asked for the head of the queue (`send_prompt`,
     /// `retry_chat`) while the process was being stopped.
     want_start: bool,
@@ -135,6 +140,14 @@ struct Pending {
     request_id: String,
     input: Value,
     event: pb::AgentEvent,
+}
+
+/// An attached picture, ready for the user frame.
+struct Picture {
+    /// The size of the file.
+    bytes: usize,
+    /// The file in base64.
+    data: String,
 }
 
 struct Run {
@@ -352,6 +365,71 @@ fn attachment_file(folder: &std::path::Path, path: &str) -> Option<PathBuf> {
     let inside = folder.canonicalize().ok()?.join(".context/attachments");
     let file = folder.join(path).canonicalize().ok()?;
     (file.starts_with(&inside) && file.is_file()).then_some(file)
+}
+
+/// The paths of the pictures of a prompt.
+fn pictures_of(blocks: &[pb::PromptBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|block| match &block.block {
+            Some(Block::Attachment(attachment)) if IMAGE_TYPES.contains(&attachment.media_type.as_str()) => Some(attachment.path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An attached picture, read and encoded. `None`: it is above
+/// `ATTACHMENT_IMAGE_MAX_BYTES`, and goes to the agent as its path.
+async fn read_picture(folder: &std::path::Path, path: &str) -> std::io::Result<Option<Picture>> {
+    use tokio::io::AsyncReadExt;
+    // Checked again: the file can have changed since the prompt was accepted.
+    let file = attachment_file(folder, path).ok_or(std::io::ErrorKind::NotFound)?;
+    let mut bytes = Vec::new();
+    // One byte more than the limit tells a bigger file, however it grows.
+    tokio::fs::File::open(file)
+        .await?
+        .take(ATTACHMENT_IMAGE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > ATTACHMENT_IMAGE_MAX_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(Picture {
+        bytes: bytes.len(),
+        data: base64(&bytes),
+    }))
+}
+
+/// The user frame of a prompt (section 6.3), and what the `sent` record
+/// holds when the frame has a picture: the base64 data is replaced. A
+/// picture that is not in `pictures` (too big, or not read) is its path only.
+fn user_frame(blocks: &[pb::PromptBlock], pictures: &HashMap<String, Picture>) -> (Vec<u8>, Option<Vec<u8>>) {
+    let (mut content, mut journaled, mut has_picture) = (Vec::new(), Vec::new(), false);
+    for block in blocks {
+        match &block.block {
+            Some(Block::Text(text)) => {
+                content.push(json!({ "type": "text", "text": text }));
+                journaled.push(json!({ "type": "text", "text": text }));
+            }
+            Some(Block::Attachment(attachment)) => {
+                if let Some(picture) = pictures.get(&attachment.path) {
+                    let source = |data: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": attachment.media_type, "data": data } });
+                    journaled.push(source(&format!("{} bytes, in {}", picture.bytes, attachment.path)));
+                    content.push(source(&picture.data));
+                    has_picture = true;
+                }
+                content.push(json!({ "type": "text", "text": attachment.path }));
+                journaled.push(json!({ "type": "text", "text": attachment.path }));
+            }
+            None => {}
+        }
+    }
+    let frame = |content: Vec<Value>| {
+        json!({ "type": "user", "message": { "role": "user", "content": content } })
+            .to_string()
+            .into_bytes()
+    };
+    (frame(content), has_picture.then(|| frame(journaled)))
 }
 
 /// A model or an effort goes on the command line of the agent as one
@@ -1096,6 +1174,9 @@ impl Engine {
                 st.want_start = true;
             }
             (Some(run), true) if run.ready => {
+                if !self.pictures_ready(chat, st) {
+                    return;
+                }
                 // Before the checkpoint: a restore must see the turn.
                 chat.in_turn.store(true, Ordering::SeqCst);
                 if let Err(error) = self.deliver(chat, st).await {
@@ -1114,6 +1195,62 @@ impl Engine {
             // It is being stopped: its end comes here again.
             (Some(_), false) => st.want_start |= asked,
         }
+    }
+
+    /// True when the head of the queue can be given to the agent: it has
+    /// no picture, or its pictures are read. Else a task reads them, with
+    /// no lock of the chat held over a file of megabytes, and comes back
+    /// to `start_head`.
+    fn pictures_ready(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+        let Some(head) = st.queue.first() else { return true };
+        let paths = pictures_of(&head.preview.blocks);
+        if paths.is_empty() || st.loaded.as_ref().is_some_and(|(prompt_id, _)| *prompt_id == head.row.prompt_id) {
+            return true;
+        }
+        if !std::mem::replace(&mut st.loading, true) {
+            tokio::spawn(self.clone().load_pictures(chat.clone(), head.row.prompt_id.clone(), paths));
+        }
+        false
+    }
+
+    /// Reads the pictures of one prompt, then gives the head of the queue
+    /// to a process that is ready. It starts no process: the owner can
+    /// have stopped the chat in between.
+    ///
+    /// A boxed future, as `start_process`: `start_head` starts this task,
+    /// and this task comes back to `start_head`.
+    fn load_pictures(
+        self,
+        chat: Arc<Chat>,
+        prompt_id: String,
+        paths: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let folder = self
+                .workspace(&chat.workspace_id)
+                .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)));
+            let mut pictures = HashMap::new();
+            match folder {
+                Ok(folder) => {
+                    for path in paths {
+                        match read_picture(&folder, &path).await {
+                            Ok(Some(picture)) => {
+                                pictures.insert(path, picture);
+                            }
+                            Ok(None) => tracing::info!(%path, "an attached picture is above the limit: the agent gets its path"),
+                            // The agent still gets the path, and says what it finds there.
+                            Err(error) => tracing::warn!(%error, %path, "an attached picture could not be read"),
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, chat = %chat.chat_id, "the folder of the pictures of a prompt"),
+            }
+            let mut st = chat.state.lock().await;
+            st.loading = false;
+            st.loaded = Some((prompt_id, pictures));
+            self.start_head(&chat, &mut st, false).await;
+            self.publish_chat(&mut st);
+        })
     }
 
     /// The blocks of an accepted prompt, from its `prompt` note.
@@ -1167,52 +1304,12 @@ impl Engine {
         })?;
         st.turn_no = row.turn_no;
         st.queue.remove(0);
-        let (line, journaled) = self.user_frame(st, &blocks).await?;
-        self.send_line(chat, st, &line, journaled.as_deref()).await
-    }
-
-    /// The user frame of a prompt (section 6.3), and what the `sent` record
-    /// holds when the frame has a picture: the base64 data is replaced.
-    async fn user_frame(&self, st: &State, blocks: &[pb::PromptBlock]) -> Result<(Vec<u8>, Option<Vec<u8>>), EngineError> {
-        let workspace = self.workspace(&st.row.workspace_id)?;
-        let folder = workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace);
-        let (mut content, mut journaled, mut has_picture) = (Vec::new(), Vec::new(), false);
-        for block in blocks {
-            match &block.block {
-                Some(Block::Text(text)) => {
-                    content.push(json!({ "type": "text", "text": text }));
-                    journaled.push(json!({ "type": "text", "text": text }));
-                }
-                Some(Block::Attachment(attachment)) => {
-                    if IMAGE_TYPES.contains(&attachment.media_type.as_str()) {
-                        // Checked again: the file can have changed since the prompt was accepted.
-                        let read = match attachment_file(&folder, &attachment.path) {
-                            Some(file) => tokio::fs::read(file).await,
-                            None => Err(std::io::ErrorKind::NotFound.into()),
-                        };
-                        match read {
-                            Ok(bytes) => {
-                                let source = |data: String| json!({ "type": "image", "source": { "type": "base64", "media_type": attachment.media_type, "data": data } });
-                                journaled.push(source(format!("{} bytes, in {}", bytes.len(), attachment.path)));
-                                content.push(source(base64(&bytes)));
-                                has_picture = true;
-                            }
-                            // The agent still gets the path, and says what it finds there.
-                            Err(error) => tracing::warn!(%error, path = %attachment.path, "an attached picture could not be read"),
-                        }
-                    }
-                    content.push(json!({ "type": "text", "text": attachment.path }));
-                    journaled.push(json!({ "type": "text", "text": attachment.path }));
-                }
-                None => {}
-            }
-        }
-        let frame = |content: Vec<Value>| {
-            json!({ "type": "user", "message": { "role": "user", "content": content } })
-                .to_string()
-                .into_bytes()
+        let pictures = match st.loaded.take() {
+            Some((prompt_id, pictures)) if prompt_id == head.prompt_id => pictures,
+            _ => HashMap::new(),
         };
-        Ok((frame(content), has_picture.then(|| frame(journaled))))
+        let (line, journaled) = user_frame(&blocks, &pictures);
+        self.send_line(chat, st, &line, journaled.as_deref()).await
     }
 
     /// A turn ended: by the `result` of the agent, or by the end of its
@@ -1567,6 +1664,8 @@ impl State {
             agent_version: String::new(),
             open: Vec::new(),
             published: None,
+            loading: false,
+            loaded: None,
             want_start: false,
         }
     }

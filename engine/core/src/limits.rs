@@ -229,6 +229,10 @@ pub const PROMPT_BLOCKS_MAX: usize = 50;
 /// The text of one prompt, all its text blocks together (512 KiB).
 pub const PROMPT_TEXT_MAX_BYTES: usize = 524_288;
 
+/// An attached picture above this is not sent to the agent as a picture:
+/// its path is sent as text (5 MiB).
+pub const ATTACHMENT_IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
 /// Accepted prompts of one chat that wait for their turn.
 pub const PROMPT_QUEUE_MAX: usize = 20;
 
