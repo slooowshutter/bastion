@@ -3,7 +3,7 @@
 //! This file is the lead's: it opens the database and runs the migrations.
 //! Each table has its own file, written by one card: `orgs.rs` (E15),
 //! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
-//! `usage.rs` (E35). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
+//! `usage.rs` (E35) and `usage_query.rs` (E47). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
 //! blocking call, and its caller decides on which thread it runs. That is the
@@ -21,6 +21,7 @@ pub mod orgs;
 pub mod projects;
 pub mod terminals;
 pub mod usage;
+pub mod usage_query;
 pub mod workspaces;
 
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
@@ -32,9 +33,10 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
+    include_str!("../../migrations/0003_part6.sql"),
 ];
 
 /// The number of the last migration of this build.
@@ -58,6 +60,9 @@ pub enum StoreError {
     /// The state does not allow it, for example a project with workspaces.
     #[error("{0}")]
     Refused(String),
+    /// A value of the caller that the contract does not allow.
+    #[error("{0}")]
+    Invalid(String),
     /// No port block, or another limit of CONTRACTS-2.md section 10.
     #[error("{0}")]
     Full(String),
@@ -77,6 +82,7 @@ impl From<StoreError> for EngineError {
             StoreError::NotFound(_) => ErrorCode::NotFound,
             StoreError::Exists(_) => ErrorCode::AlreadyExists,
             StoreError::Refused(_) => ErrorCode::FailedPrecondition,
+            StoreError::Invalid(_) => ErrorCode::InvalidArgument,
             StoreError::Full(_) => ErrorCode::LimitExceeded,
             StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Sql(_) => ErrorCode::Internal,
         };
@@ -213,8 +219,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 2);
-        assert_eq!(SCHEMA_VERSION, 2);
+        assert_eq!(store.version().expect("version"), 3);
+        assert_eq!(SCHEMA_VERSION, 3);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -247,7 +253,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 2 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 3 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -269,7 +275,7 @@ mod tests {
         drop(conn);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 2);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
         let name: String = store
             .conn()
             .query_row("SELECT name FROM organization", [], |row| row.get(0))
@@ -294,7 +300,77 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 2);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+    }
+
+    /// CONTRACTS-6.md 7.1: migration 0003.
+    #[test]
+    fn p60_a_store_of_part_3_moves_to_version_3_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        // A store as a build of part 3 left it: the first two files.
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(MIGRATIONS[0]).expect("the first file");
+        conn.execute_batch(MIGRATIONS[1]).expect("the second file");
+        conn.pragma_update(None, "user_version", 2).expect("set");
+        conn.execute_batch(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5);
+             INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list,
+                 shared_folders, rebuildable, created_ms) VALUES ('p', 'app', 'o', 'git', '/x', 'main', '[]', '[]', '[]', 6);
+             INSERT INTO workspace (workspace_id, project_id, name, state, created_ms) VALUES ('w', 'p', 'caracas', 2, 7);",
+        )
+        .expect("rows of part 3");
+        drop(conn);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), 3);
+        assert_eq!(SCHEMA_VERSION, 3);
+        // The old rows read with the defaults of the new columns.
+        let organization = store.organization("o").expect("read").expect("the organization");
+        assert_eq!(
+            (organization.name.as_str(), organization.account_change.as_str()),
+            ("Old", "automatic")
+        );
+        let workspace = store.workspace("w").expect("read").expect("the workspace");
+        assert_eq!((workspace.name.as_str(), workspace.archived_ms), ("caracas", 0));
+        let (checkpoint, choices, archived): (Option<i64>, Option<String>, Option<i64>) = store
+            .conn()
+            .query_row(
+                "SELECT archive_checkpoint, archive_choices, archived_ms FROM workspace WHERE workspace_id = 'w'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("the three columns");
+        assert_eq!((checkpoint, choices, archived), (None, None, None));
+
+        // The new values are written and read back.
+        let mut workspace = workspace;
+        workspace.archived_ms = 8_000;
+        store.update_workspace(&workspace).expect("update");
+        assert_eq!(store.workspace("w").expect("read").expect("the workspace").archived_ms, 8_000);
+        workspace.archived_ms = 0;
+        store.update_workspace(&workspace).expect("update");
+        let archived: Option<i64> = store
+            .conn()
+            .query_row("SELECT archived_ms FROM workspace", [], |row| row.get(0))
+            .expect("the column");
+        assert_eq!(archived, None, "0 is stored as NULL");
+        let mut organization = organization;
+        organization.account_change = "manual".into();
+        store.update_organization(&organization).expect("update");
+        assert_eq!(store.organization("o").expect("read").expect("it").account_change, "manual");
+        organization.account_change = String::new();
+        store.update_organization(&organization).expect("update");
+        assert_eq!(
+            store.organization("o").expect("read").expect("it").account_change,
+            "",
+            "an empty value is kept: it means automatic too"
+        );
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), 3);
     }
 
     #[test]
