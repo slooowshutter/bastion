@@ -46,13 +46,57 @@ public enum AttachmentUpload {
         through send: @Sendable (PWUploadAttachment) async throws -> PWUploadStatus,
         progress: @Sendable (Double) -> Void
     ) async throws -> PWAttachment {
-        notBuilt("A24")
+        guard data.count <= Limits.attachmentMaxBytes else {
+            throw AttachmentUploadError.tooLarge(bytes: data.count)
+        }
+        let total = data.count
+        // Where the next part starts. It follows `received` of each answer.
+        var sent = 0
+        // How many answers in a row gave no new byte.
+        var idle = 0
+        while true {
+            let end = min(sent + Limits.uploadChunkMaxBytes, total)
+            var part = PWUploadAttachment()
+            part.workspaceID = workspaceID
+            part.uploadID = uploadID
+            part.name = name
+            part.mediaType = mediaType
+            part.totalBytes = UInt64(total)
+            part.offset = UInt64(sent)
+            part.data = data.subdata(in: sent..<end)
+            part.last = end == total
+
+            let status = try await send(part)
+            if status.complete {
+                guard !status.path.isEmpty else { throw AttachmentUploadError.noPath }
+                progress(1)
+                var attachment = PWAttachment()
+                attachment.path = status.path
+                attachment.mediaType = mediaType
+                return attachment
+            }
+            let received = min(Int(status.received), total)
+            if total > 0 {
+                progress(min(Double(received) / Double(total), 0.999))
+            }
+            if received > sent {
+                idle = 0
+            } else {
+                idle += 1
+                if idle >= 3 { throw AttachmentUploadError.noProgress }
+            }
+            sent = received
+        }
     }
 
     /// The media type for a file name, by its extension, with no regard to
     /// case: the preferred MIME type of `UTType(filenameExtension:)`, else
     /// `application/octet-stream` (also for a name with no extension).
     public static func mediaType(forFileName name: String) -> String {
-        notBuilt("A24")
+        let ext = (name as NSString).pathExtension.lowercased()
+        guard !ext.isEmpty, let type = UTType(filenameExtension: ext), let mime = type.preferredMIMEType else {
+            return "application/octet-stream"
+        }
+        return mime
     }
 }
