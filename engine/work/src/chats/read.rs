@@ -76,9 +76,7 @@ pub(super) fn read_stored(
     }
     for record in journal::read(dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
-        let events = origin
-            .decoder
-            .push(record.source, record.ts_ms, &record.payload, Some(record.at));
+        let events = origin.decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
         for mut event in events.into_iter().filter(|event| event.raw_ref.is_some()) {
             seq += 1;
             event.seq = seq;
@@ -162,6 +160,41 @@ fn page(store: &SharedStore, dir: &Path, chat_id: &str, end: u64) -> Result<pb::
         first_seq: window.front().map_or(end + 1, |event| event.seq),
         events: window.into(),
     })
+}
+
+/// A record that the decoder has no rule for: its `raw` event, and what
+/// the journal holds there (section 5.9).
+pub struct RawRecord {
+    pub seq: u64,
+    pub native_type: String,
+    pub segment: u32,
+    pub offset: u64,
+    pub payload: Vec<u8>,
+}
+
+/// The records of the `raw` events of a chat, read from its journal. For
+/// `pitwall chat raw`: that is how a new frame kind is found.
+pub fn raw_records(paths: &Paths, chat_id: &str) -> Result<Vec<RawRecord>, EngineError> {
+    let dir = paths.chat(chat_id);
+    let mut found = Vec::new();
+    read_stored(&dir, Origin::start(), u64::MAX, |event| {
+        if let (Some(EventBody::Raw(raw)), Some(at)) = (&event.body, &event.raw_ref) {
+            found.push((event.seq, raw.native_type.clone(), RecordRef::from(*at)));
+        }
+        true
+    })?;
+    found
+        .into_iter()
+        .map(|(seq, native_type, at)| {
+            Ok(RawRecord {
+                seq,
+                native_type,
+                segment: at.segment,
+                offset: at.offset,
+                payload: record_at(&dir, at)?.payload,
+            })
+        })
+        .collect()
 }
 
 /// Removes the usage rows of a chat and folds its journal again (section 9

@@ -152,7 +152,7 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     if let Err(error) = &tools {
         tracing::warn!(%error, "projects need git and gh");
     }
-    pitwall_work::engine::Engine::start(pitwall_work::engine::EngineOptions {
+    let engine = pitwall_work::engine::Engine::start(pitwall_work::engine::EngineOptions {
         paths: paths.clone(),
         store,
         registry: registry.clone(),
@@ -205,7 +205,8 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     };
 
     // The planned stop (section 9.3): no new connection, `goodbye` to every
-    // client, every terminal stopped, the state file, then the socket.
+    // client, every agent process and every terminal stopped, the state
+    // file, then the socket.
     tracing::info!("the engine stops");
     tailnet_task.abort();
     let _ = tailnet_task.await;
@@ -215,6 +216,9 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     if tokio::time::timeout(GOODBYE_WAIT, stopping.closed()).await.is_err() {
         tracing::warn!("a connection did not end in time");
     }
+    // Part 3: an agent process does not live through a restart of the
+    // engine (CONTRACTS-3.md 6.2). Each one is stopped, and its chat says so.
+    engine.stop_agents().await;
     registry.shutdown().await;
     drop(local);
     tracing::info!("the engine stopped");

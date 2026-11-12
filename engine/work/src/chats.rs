@@ -50,7 +50,7 @@ use tokio::sync::{Mutex as AsyncMutex, MutexGuard, broadcast, mpsc, watch};
 
 use crate::engine::{Engine, failed, now_ms, workspace_env, workspace_folder};
 
-pub use read::rebuild_usage;
+pub use read::{RawRecord, raw_records, rebuild_usage};
 pub use start::check_journal;
 
 /// The agent of every chat of part 3.
@@ -264,6 +264,24 @@ fn find_in_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
         .find(|program| std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
 }
 
+/// The program of the agent: `claude_path` of `state/settings.json`, else
+/// the first `claude` in the `PATH` of this process (section 6.2).
+pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
+    let named = std::fs::read(paths.settings_file())
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|settings| settings["claude_path"].as_str().map(str::to_string));
+    if let Some(named) = named {
+        return Ok(named);
+    }
+    std::env::var_os("PATH")
+        .and_then(|path| find_in_path(&path))
+        .map(|program| program.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            EngineError::not_found("claude is not installed: it is not in the PATH, and state/settings.json names no claude_path")
+        })
+}
+
 /// The title that a chat gets from its first prompt: the first line of its
 /// first text, at most `CHAT_TITLE_MAX` characters.
 fn title_of(blocks: &[pb::PromptBlock]) -> String {
@@ -313,7 +331,10 @@ fn is_attachment_path(path: &str) -> bool {
         return false;
     };
     let parts: Vec<&str> = rest.split('/').collect();
-    parts.len() == 2 && parts.iter().all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains('\0'))
+    parts.len() == 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains('\0'))
 }
 
 /// The file of an attachment of a workspace, with every link resolved.
@@ -681,7 +702,10 @@ impl Engine {
         }
         if was_in_turn || st.turn.is_some() {
             st.turn_events.append(&mut stored);
-        } else if stored.iter().any(|event| matches!(event.body, Some(EventBody::RatelimitUpdated(_)))) {
+        } else if stored
+            .iter()
+            .any(|event| matches!(event.body, Some(EventBody::RatelimitUpdated(_))))
+        {
             // Outside a turn the rows of a record are written at once: a
             // limit frame can come after the `result`.
             self.store_usage(st, &st.agent_version, &stored);
@@ -714,30 +738,12 @@ impl Engine {
 
     // -------------------------------------------------------- the process
 
-    /// `claude_path` of `state/settings.json`, else the first `claude` in
-    /// the `PATH` of the engine (section 6.2).
-    fn claude_program(&self) -> Result<String, EngineError> {
-        let named = std::fs::read(self.paths().settings_file())
-            .ok()
-            .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-            .and_then(|settings| settings["claude_path"].as_str().map(str::to_string));
-        if let Some(named) = named {
-            return Ok(named);
-        }
-        std::env::var_os("PATH")
-            .and_then(|path| find_in_path(&path))
-            .map(|program| program.to_string_lossy().into_owned())
-            .ok_or_else(|| {
-                EngineError::not_found("claude is not installed: it is not in the PATH of the engine, and state/settings.json names no claude_path")
-            })
-    }
-
     fn agent_spec(&self, st: &State) -> Result<Spec, EngineError> {
         let workspace = self.workspace(&st.row.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         let login = self.login_of(&project.organization_id)?;
         Ok(Spec {
-            program: vec![self.claude_program()?],
+            program: vec![claude_program(self.paths())?],
             cwd: workspace_folder(self.paths(), &project, &workspace),
             env: workspace_env(self.paths(), &project, &workspace, &login),
             config_dir: config_dir(&self.inner.options.home, &st.row.account),
@@ -1365,11 +1371,7 @@ impl Engine {
                 self.cancel_queued(&chat, &mut st, &prompt_id)?;
             }
         }
-        let open = st
-            .turn
-            .as_ref()
-            .filter(|turn| !turn.interrupted)
-            .map(|turn| turn.turn_id.clone());
+        let open = st.turn.as_ref().filter(|turn| !turn.interrupted).map(|turn| turn.turn_id.clone());
         if let Some(turn_id) = open
             && st.process.is_some()
         {
@@ -1517,14 +1519,8 @@ mod tests {
              A dev server must listen on the port in $PITWALL_PORT (4010). The 10 ports from it are free for this workspace."
         );
         // A line whose condition is false is left out.
-        let plain = pb::Workspace {
-            port_base: 0,
-            ..workspace
-        };
-        assert_eq!(
-            start_instruction(&project(pb::ProjectKind::Git, &[]), &plain).lines().count(),
-            2
-        );
+        let plain = pb::Workspace { port_base: 0, ..workspace };
+        assert_eq!(start_instruction(&project(pb::ProjectKind::Git, &[]), &plain).lines().count(), 2);
     }
 
     #[test]

@@ -139,7 +139,12 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         let at = journal.append(Source::Engine, ts, &note).map_err(journal_error)?;
         journal.sync().map_err(journal_error)?;
         row.active_ms = ts;
-        count(decoder.push(Source::Engine, ts, &note, Some(at)), &mut seq, &mut row, &mut agent_version);
+        count(
+            decoder.push(Source::Engine, ts, &note, Some(at)),
+            &mut seq,
+            &mut row,
+            &mut agent_version,
+        );
     }
     row.last_seq = seq;
     store.update_chat(&row)?;
@@ -174,7 +179,10 @@ pub fn check_journal(dir: &Path) -> Result<(u64, u64), EngineError> {
     for record in journal::read(dir, RecordRef { segment: 1, offset: 0 }).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
         records += 1;
-        end = Some((record.at.segment, record.at.offset + (JOURNAL_RECORD_HEAD + record.payload.len()) as u64));
+        end = Some((
+            record.at.segment,
+            record.at.offset + (JOURNAL_RECORD_HEAD + record.payload.len()) as u64,
+        ));
     }
     let newest = std::fs::read_dir(dir)
         .map_err(|error| EngineError::internal("the folder of a journal", error))?

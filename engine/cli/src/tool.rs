@@ -309,6 +309,229 @@ pub async fn folder_token(client: &mut Client, path: &std::path::Path) -> Result
     Ok(here.folder_token)
 }
 
+// ------------------------------------------------------------------ part 3
+// Chats from the command line (CONTRACTS-3.md section 11). For tests with
+// no app, and for the owner when the app is broken.
+
+/// The handle of the `session:` subscription. A handle is used one time in
+/// a connection, and `host_snapshot` took `HANDLE`.
+const SESSION_HANDLE: u16 = HANDLE + 2;
+
+/// The words of an enum value of the schema after its prefix, in lower case.
+fn word(name: &str, prefix: &str) -> String {
+    name.trim_start_matches(prefix).to_lowercase()
+}
+
+/// A text on one line, at most 200 characters.
+fn short(text: &str) -> String {
+    let line: String = text.chars().map(|c| if c.is_control() { ' ' } else { c }).take(200).collect();
+    line.trim().to_string()
+}
+
+fn first_text(blocks: &[pb::PromptBlock]) -> String {
+    use pb::prompt_block::Block;
+    let parts: Vec<String> = blocks
+        .iter()
+        .filter_map(|block| match &block.block {
+            Some(Block::Text(text)) => Some(text.clone()),
+            Some(Block::Attachment(attachment)) => Some(format!("[{}]", attachment.path)),
+            None => None,
+        })
+        .collect();
+    short(&parts.join(" "))
+}
+
+fn item_text(item: &Option<pb::Item>) -> String {
+    let Some(item) = item else { return String::new() };
+    let kind = word(item.kind().as_str_name(), "ITEM_KIND_");
+    match item.kind() {
+        pb::ItemKind::UserMessage => format!("{kind}  {}", first_text(&item.blocks)),
+        pb::ItemKind::ToolCall => format!(
+            "{kind}  {} {}  {}  {}",
+            item.name,
+            word(item.status().as_str_name(), "TOOL_STATUS_"),
+            item.title,
+            short(&item.output)
+        ),
+        _ => format!("{kind}  {}", short(&item.text)),
+    }
+}
+
+/// One line for one stored event of a chat: its number, its kind, and the
+/// short text that is of use.
+pub fn event_line(event: &pb::AgentEvent) -> String {
+    use pb::agent_event::Body as Event;
+    let (kind, text) = match &event.body {
+        Some(Event::SessionStarted(started)) => ("session_started", format!("{}  {}", started.agent_version, started.model)),
+        Some(Event::SessionState(state)) => ("session_state", word(state.state().as_str_name(), "SESSION_STATE_")),
+        Some(Event::TurnStarted(started)) => ("turn_started", format!("turn {}  prompt {}", event.turn_id, started.prompt_id)),
+        Some(Event::Prompt(prompt)) => (
+            "prompt",
+            format!(
+                "{}  {}  {}",
+                word(prompt.state().as_str_name(), "PROMPT_STATE_"),
+                prompt.prompt_id,
+                first_text(&prompt.blocks)
+            ),
+        ),
+        Some(Event::ItemStarted(started)) => ("item_started", item_text(&started.item)),
+        Some(Event::ItemDelta(delta)) => ("item_delta", short(&delta.text)),
+        Some(Event::ItemUpdated(updated)) => ("item_updated", item_text(&updated.item)),
+        Some(Event::ItemCompleted(completed)) => ("item_completed", item_text(&completed.item)),
+        Some(Event::ApprovalRequested(requested)) => (
+            "approval_requested",
+            format!(
+                "{}  {}  {}",
+                requested.request_id,
+                requested.tool_name,
+                short(&requested.description)
+            ),
+        ),
+        Some(Event::ApprovalResolved(resolved)) => (
+            "approval_resolved",
+            format!(
+                "{}  {} by {}",
+                resolved.request_id,
+                word(resolved.outcome().as_str_name(), "APPROVAL_OUTCOME_"),
+                word(resolved.by().as_str_name(), "APPROVAL_BY_")
+            ),
+        ),
+        Some(Event::UsageUpdated(usage)) => (
+            "usage_updated",
+            match usage.context_used {
+                Some(used) => format!("context {used}  {}", usage.model),
+                None => usage
+                    .turn
+                    .iter()
+                    .map(|model| {
+                        format!(
+                            "{} in {} out {}",
+                            model.model,
+                            model.input_new.unwrap_or(0),
+                            model.output.unwrap_or(0)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            },
+        ),
+        Some(Event::RatelimitUpdated(limits)) => (
+            "ratelimit_updated",
+            limits
+                .windows
+                .iter()
+                .map(|window| match window.used_percent {
+                    Some(used) => format!("{} {used:.0}% {}", window.id, window.status),
+                    None => format!("{} {}", window.id, window.status),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+        ),
+        Some(Event::Notice(notice)) => (
+            "notice",
+            format!("{}  {}", word(notice.level().as_str_name(), "NOTICE_LEVEL_"), short(&notice.text)),
+        ),
+        Some(Event::TurnCompleted(completed)) => (
+            "turn_completed",
+            format!(
+                "{}  {}  {}",
+                word(completed.status().as_str_name(), "TURN_STATUS_"),
+                completed.error_category,
+                short(&completed.error_message)
+            )
+            .trim()
+            .to_string(),
+        ),
+        Some(Event::SessionExited(exited)) => (
+            "session_exited",
+            format!(
+                "{}  {}{}",
+                exited.reason,
+                exited.code.map(|code| format!("status {code}")).unwrap_or_default(),
+                exited.signal
+            ),
+        ),
+        Some(Event::Checkpoint(checkpoint)) if checkpoint.restored => (
+            "checkpoint",
+            format!("restored to {}  saved as {}", checkpoint.n, checkpoint.saved_as),
+        ),
+        Some(Event::Checkpoint(checkpoint)) => (
+            "checkpoint",
+            format!("{}  {}", checkpoint.n, word(checkpoint.kind().as_str_name(), "CHECKPOINT_KIND_")),
+        ),
+        Some(Event::Raw(raw)) => ("raw", raw.native_type.clone()),
+        None => ("empty", String::new()),
+    };
+    format!("{:>6}  {kind:<18}  {text}", event.seq).trim_end().to_string()
+}
+
+/// Gives every stored event of a chat to `print`, oldest first. With
+/// `follow` it then stays on the stream until the turn that runs ends: by
+/// its `turn_completed`, or by the end of the process. A chat with no turn
+/// and nothing in its queue has nothing to follow.
+pub async fn chat_read(client: &mut Client, chat_id: &str, follow: bool, mut print: impl FnMut(&pb::AgentEvent)) -> Result<(), String> {
+    let handle = u32::from(SESSION_HANDLE);
+    let stream = StreamName::Session(chat_id.to_string());
+    client.subscribe(SESSION_HANDLE, &stream, None).await.map_err(text_of)?;
+    // What the stream says first: where its events start, and the chat.
+    let mut reset = None;
+    // The number of the last event that was printed.
+    let mut seq = 0;
+    let (mut last, mut waits, mut ended) = (0, false, false);
+    while reset.is_none() || seq < last || (follow && waits && !ended) {
+        let message = match client.next().await.map_err(text_of)?.ok_or("the engine closed the connection")? {
+            Incoming::Message(pb::HostMessage { body: Some(body) }) => body,
+            _ => continue,
+        };
+        match message {
+            FromHost::ResumeReset(first) if first.handle == handle => {
+                let Some(pb::resume_reset::State::Session(state)) = first.state else {
+                    return Err("the reset of a session stream holds no session".to_string());
+                };
+                let chat = state.chat.clone().unwrap_or_default();
+                // A reset sends the newest turns. The older events are read in pages.
+                let mut older = Vec::new();
+                let mut before = state.seq + 1;
+                while before > seq + 1 {
+                    let read = Body::ReadEvents(pb::ReadEvents {
+                        chat_id: chat_id.to_string(),
+                        before_seq: before,
+                    });
+                    let list = match run(client, read).await? {
+                        Outcome::Events(list) => list,
+                        other => return Err(format!("the engine answered {other:?}")),
+                    };
+                    if list.events.is_empty() {
+                        break;
+                    }
+                    before = list.first_seq;
+                    older.splice(0..0, list.events);
+                }
+                older.iter().filter(|event| event.seq > seq).for_each(&mut print);
+                seq = seq.max(state.seq);
+                last = chat.last_seq;
+                let idle = matches!(chat.state(), pb::SessionState::Idle | pb::SessionState::Exited);
+                waits = !idle || chat.queued > 0;
+                reset = Some(state);
+            }
+            // A transient event has the number 0: a part of an answer that streams.
+            FromHost::SessionEvent(pb::SessionEvent {
+                handle: of,
+                event: Some(event),
+            }) if of == handle && event.seq > seq => {
+                print(&event);
+                seq = event.seq;
+                use pb::agent_event::Body as Event;
+                ended |= seq > last && matches!(event.body, Some(Event::TurnCompleted(_) | Event::SessionExited(_)));
+            }
+            FromHost::StreamError(error) if error.handle == handle => return Err(error.error.unwrap_or_default().message),
+            _ => {}
+        }
+    }
+    client.unsubscribe(SESSION_HANDLE).await.map_err(text_of)?;
+    Ok(())
+}
+
 /// The one item whose ID starts with `start`.
 pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what: &str) -> Result<&'a T, String> {
     let mut fits = items.iter().filter(|item| id_of(item).starts_with(start));
@@ -344,6 +567,43 @@ mod tests {
         };
         assert!(!error.contains("the token of the tool"), "{error}");
         writer.await.expect("writer");
+    }
+
+    #[test]
+    fn e37_an_event_is_one_line_with_its_number_its_kind_and_its_text() {
+        use pb::agent_event::Body as Event;
+        let line = |seq, body| {
+            event_line(&pb::AgentEvent {
+                seq,
+                body: Some(body),
+                ..Default::default()
+            })
+        };
+        let said = pb::Item {
+            kind: pb::ItemKind::AssistantText as i32,
+            text: "ready\nand more".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            line(12, Event::ItemCompleted(pb::ItemCompleted { item: Some(said) })),
+            "    12  item_completed      assistant_text  ready and more"
+        );
+        let asked = pb::ApprovalRequested {
+            request_id: "r1".to_string(),
+            tool_name: "Write".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(line(3, Event::ApprovalRequested(asked)), "     3  approval_requested  r1  Write");
+        let done = pb::TurnCompleted {
+            status: pb::TurnStatus::Completed as i32,
+            ..Default::default()
+        };
+        assert_eq!(line(40, Event::TurnCompleted(done)), "    40  turn_completed      completed");
+        let long = pb::Notice {
+            level: pb::NoticeLevel::Error as i32,
+            text: "x".repeat(500),
+        };
+        assert_eq!(line(1, Event::Notice(long)).len(), 28 + 7 + 200);
     }
 
     fn terminal(id: &str) -> pb::TerminalInfo {

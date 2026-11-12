@@ -59,6 +59,65 @@ enum Command {
         #[command(subcommand)]
         command: WorkspaceCommand,
     },
+    /// The chats of this host.
+    Chat {
+        #[command(subcommand)]
+        command: ChatCommand,
+    },
+    /// The checkpoints of a workspace.
+    Checkpoint {
+        #[command(subcommand)]
+        command: CheckpointCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum ChatCommand {
+    /// Lists the chats: ID, state, prompts that wait, approvals that wait, workspace, title.
+    List,
+    /// Makes a chat in a workspace and prints its ID.
+    New {
+        workspace: String,
+        /// Default: the model of the agent.
+        #[arg(long)]
+        model: Option<String>,
+        /// Default: the first claude account of the organization, else "a".
+        #[arg(long)]
+        account: Option<String>,
+    },
+    /// Sends a prompt and prints its ID.
+    Send { chat: String, text: String },
+    /// Prints the stored events: number, kind, text.
+    Read {
+        chat: String,
+        /// Stay until the turn that runs ends.
+        #[arg(long)]
+        follow: bool,
+    },
+    /// Allows one tool use that waits. `chat read` shows the request ID.
+    Allow { chat: String, request: String },
+    /// Denies one tool use that waits. The message is for the agent.
+    Deny {
+        chat: String,
+        request: String,
+        message: Option<String>,
+    },
+    /// Interrupts the turn that runs.
+    Interrupt { chat: String },
+    /// Stops the agent process of a chat. Its queue stays.
+    Stop { chat: String },
+    /// Prints the records that the engine has no rule for. Needs no running engine.
+    Raw { chat: String },
+    /// Removes the usage rows of a chat and makes them again from its journal.
+    RebuildUsage { chat: String },
+}
+
+#[derive(Subcommand)]
+enum CheckpointCommand {
+    /// Lists the checkpoints of a workspace, the newest first: number, kind, branch, turn.
+    List { workspace: String },
+    /// Puts the files of a workspace back to a checkpoint. Prints the number that holds the state before.
+    Restore { workspace: String, n: u32 },
 }
 
 #[derive(Subcommand)]
@@ -169,6 +228,8 @@ async fn run() -> ExitCode {
         Command::Term { command } => term(&paths, command).await,
         Command::Project { command } => project(&paths, command).await,
         Command::Workspace { command } => workspace(&paths, command).await,
+        Command::Chat { command } => chat(&paths, command).await,
+        Command::Checkpoint { command } => checkpoint(&paths, command).await,
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -185,6 +246,7 @@ fn fail(message: &str) -> ExitCode {
 async fn run_doctor(paths: &Paths) -> ExitCode {
     let mut checks = doctor::run_checks(paths).await;
     checks.extend(doctor::run_checks_part2(paths).await);
+    checks.extend(doctor::run_checks_part3(paths).await);
     for check in &checks {
         println!("{:<4} {:<15} {}", if check.ok { "ok" } else { "FAIL" }, check.name, check.detail);
     }
@@ -393,6 +455,182 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
                 "{}  behind {}  ahead {}  {}",
                 state.branch, state.behind, state.ahead, state.fetch_error
             );
+        }
+    }
+    client.close().await;
+    Ok(())
+}
+
+/// The chat of the store whose ID starts with `start`, for the commands
+/// that read the files of the root with no engine.
+fn stored_chat(store: &pitwall_store::Store, start: &str) -> Result<String, String> {
+    let chats = store.chats().map_err(|error| error.to_string())?;
+    tool::pick(&chats, |chat| &chat.chat_id, start, "chat").map(|chat| chat.chat_id.clone())
+}
+
+async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
+    use pb::command::Body;
+    use pb::command_result::Result as Outcome;
+    // Two commands read the files of the root: the journal is the only
+    // place that holds a record, and the usage rows are made from it.
+    match &command {
+        ChatCommand::Raw { chat } => {
+            let store = pitwall_store::Store::open_read_only(&paths.store()).map_err(|error| error.to_string())?;
+            let chat_id = stored_chat(&store, chat)?;
+            for record in pitwall_work::chats::raw_records(paths, &chat_id).map_err(|error| error.message)? {
+                println!(
+                    "{:>6}  {}  {}:{}  {}",
+                    record.seq,
+                    record.native_type,
+                    record.segment,
+                    record.offset,
+                    String::from_utf8_lossy(&record.payload)
+                );
+            }
+            return Ok(());
+        }
+        ChatCommand::RebuildUsage { chat } => {
+            // `open` makes a store that is missing: this command must not.
+            if !paths.store().exists() {
+                return Err(format!("no store at {}", paths.store().display()));
+            }
+            let store = pitwall_store::Store::open(&paths.store(), 0).map_err(|error| error.to_string())?;
+            let chat_id = stored_chat(&store, chat)?;
+            let events = pitwall_work::chats::rebuild_usage(&store, paths, &chat_id).map_err(|error| error.message)?;
+            println!("the usage rows of {chat_id} were made again from {events} events");
+            return Ok(());
+        }
+        _ => {}
+    }
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    let snapshot = tool::host_snapshot(&mut client).await?;
+    let find = |start: &str| tool::pick(&snapshot.chats, |c| &c.chat_id, start, "chat").map(|c| c.chat_id.clone());
+    match command {
+        ChatCommand::List => {
+            for chat in &snapshot.chats {
+                let state = chat.state().as_str_name().trim_start_matches("SESSION_STATE_").to_lowercase();
+                let workspace = snapshot
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.workspace_id == chat.workspace_id)
+                    .map(|workspace| workspace.name.as_str())
+                    .unwrap_or("-");
+                println!(
+                    "{}  {:<15}  {:>2} wait  {:>2} to approve  {}  {}",
+                    chat.chat_id, state, chat.queued, chat.pending_approvals, workspace, chat.title
+                );
+            }
+        }
+        ChatCommand::New { workspace, model, account } => {
+            let workspace = tool::pick(&snapshot.workspaces, |w| &w.workspace_id, &workspace, "workspace")?;
+            let body = Body::CreateChat(pb::CreateChat {
+                workspace_id: workspace.workspace_id.clone(),
+                account: account.unwrap_or_default(),
+                model: model.unwrap_or_default(),
+                effort: String::new(),
+            });
+            match tool::command(&mut client, body).await? {
+                Outcome::Chat(chat) => println!("{}", chat.chat_id),
+                other => return Err(format!("the engine answered {other:?}")),
+            }
+        }
+        ChatCommand::Send { chat, text } => {
+            let body = Body::SendPrompt(pb::SendPrompt {
+                chat_id: find(&chat)?,
+                prompt_id: new_id(),
+                blocks: vec![pb::PromptBlock {
+                    block: Some(pb::prompt_block::Block::Text(text)),
+                }],
+            });
+            match tool::command(&mut client, body).await? {
+                Outcome::Prompt(prompt) => println!("{}", prompt.prompt_id),
+                other => return Err(format!("the engine answered {other:?}")),
+            }
+        }
+        ChatCommand::Read { chat, follow } => {
+            tool::chat_read(&mut client, &find(&chat)?, follow, |event| println!("{}", tool::event_line(event))).await?;
+        }
+        ChatCommand::Allow { chat, request } => {
+            let body = Body::AnswerApproval(pb::AnswerApproval {
+                chat_id: find(&chat)?,
+                request_id: request,
+                decision: pb::ApprovalOption::AllowOnce as i32,
+                message: String::new(),
+            });
+            tool::command(&mut client, body).await?;
+        }
+        ChatCommand::Deny { chat, request, message } => {
+            let body = Body::AnswerApproval(pb::AnswerApproval {
+                chat_id: find(&chat)?,
+                request_id: request,
+                decision: pb::ApprovalOption::Deny as i32,
+                message: message.unwrap_or_default(),
+            });
+            tool::command(&mut client, body).await?;
+        }
+        ChatCommand::Interrupt { chat } => {
+            let body = Body::InterruptChat(pb::InterruptChat {
+                chat_id: find(&chat)?,
+                cancel_queued: false,
+            });
+            tool::command(&mut client, body).await?;
+        }
+        ChatCommand::Stop { chat } => {
+            tool::command(&mut client, Body::StopChat(pb::StopChat { chat_id: find(&chat)? })).await?;
+        }
+        ChatCommand::Raw { .. } | ChatCommand::RebuildUsage { .. } => {}
+    }
+    client.close().await;
+    Ok(())
+}
+
+async fn checkpoint(paths: &Paths, command: CheckpointCommand) -> Result<(), String> {
+    use pb::command::Body;
+    use pb::command_result::Result as Outcome;
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    let snapshot = tool::host_snapshot(&mut client).await?;
+    let find = |start: &str| tool::pick(&snapshot.workspaces, |w| &w.workspace_id, start, "workspace").map(|w| w.workspace_id.clone());
+    let kind = |checkpoint: &pb::Checkpoint| {
+        checkpoint
+            .kind()
+            .as_str_name()
+            .trim_start_matches("CHECKPOINT_KIND_")
+            .to_lowercase()
+    };
+    match command {
+        CheckpointCommand::List { workspace } => {
+            let body = Body::ListCheckpoints(pb::ListCheckpoints {
+                workspace_id: find(&workspace)?,
+            });
+            let list = match tool::command(&mut client, body).await? {
+                Outcome::Checkpoints(list) => list,
+                other => return Err(format!("the engine answered {other:?}")),
+            };
+            for checkpoint in &list.checkpoints {
+                let turn = match checkpoint.turn_id.as_str() {
+                    "" => "-",
+                    turn_id => turn_id,
+                };
+                println!(
+                    "{:>4}  {:<14}  {}  {}  {} skipped",
+                    checkpoint.n,
+                    kind(checkpoint),
+                    checkpoint.branch,
+                    turn,
+                    checkpoint.skipped.len()
+                );
+            }
+        }
+        CheckpointCommand::Restore { workspace, n } => {
+            let body = Body::RestoreCheckpoint(pb::RestoreCheckpoint {
+                workspace_id: find(&workspace)?,
+                n,
+                chat_id: String::new(),
+            });
+            match tool::command(&mut client, body).await? {
+                Outcome::Checkpoint(saved) => println!("restored to {n}. The state before is checkpoint {}", saved.n),
+                other => return Err(format!("the engine answered {other:?}")),
+            }
         }
     }
     client.close().await;

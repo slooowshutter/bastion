@@ -30,6 +30,74 @@ pub async fn run_checks_part2(paths: &Paths) -> Vec<Check> {
     vec![store(paths), keeper(paths).await, workspaces(paths), tools().await]
 }
 
+/// The checks that part 3 adds (CONTRACTS-3.md section 13): `claude` and
+/// `chats`.
+pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
+    vec![claude(paths).await, chats(paths)]
+}
+
+/// The agent is found, and `claude --version` prints its version. That
+/// asks the vendor nothing: it uses no usage of an account.
+// ponytail: the PATH of this command, as for `tools`.
+async fn claude(paths: &Paths) -> Check {
+    let program = match pitwall_work::chats::claude_program(paths) {
+        Ok(program) => program,
+        Err(error) => return failed("claude", format!("{}. No chat can run", error.message)),
+    };
+    let run = pitwall_work::tools::run(
+        Path::new(&program),
+        &["--version"],
+        Path::new("/"),
+        &[],
+        pitwall_core::limits::TOOL_TIMEOUT,
+    )
+    .await;
+    match run {
+        Ok(done) if done.success() && !done.stdout.trim().is_empty() => check(
+            "claude",
+            true,
+            format!("{program}: {}", done.stdout.lines().next().unwrap_or_default().trim()),
+        ),
+        Ok(done) => failed("claude", format!("{program} --version printed no version: {}", done.stderr.trim())),
+        Err(error) => failed("claude", format!("{program} --version did not run: {}", error.message)),
+    }
+}
+
+/// The journal of every chat reads to its end, and none has a torn end.
+/// Nothing is changed: the engine cuts a torn end at its next start.
+// ponytail: every journal is read in full. A check of the newest segment
+// only when the chats of a host make this slow.
+fn chats(paths: &Paths) -> Check {
+    let chats = match pitwall_store::Store::open_read_only(&paths.store()).and_then(|store| store.chats()) {
+        Ok(chats) => chats,
+        Err(error) => return failed("chats", error),
+    };
+    let (mut records, mut faults) = (0, Vec::new());
+    for chat in &chats {
+        match pitwall_work::chats::check_journal(&paths.chat(&chat.chat_id)) {
+            Ok((count, 0)) => records += count,
+            Ok((_, torn)) => faults.push(format!(
+                "the journal of chat {} has {torn} bytes that are no record at its end",
+                chat.chat_id
+            )),
+            Err(error) => faults.push(format!("the journal of chat {} does not read: {}", chat.chat_id, error.message)),
+        }
+    }
+    let cut = chats.iter().filter(|chat| chat.cuts > 0).count();
+    if faults.is_empty() {
+        check(
+            "chats",
+            true,
+            format!(
+                "{} chats, {records} records, every journal reads. {cut} lost an end before",
+                chats.len()
+            ),
+        )
+    } else {
+        failed("chats", faults.join(". "))
+    }
+}
+
 /// The database opens, and its version is the one of this build.
 fn store(paths: &Paths) -> Check {
     let path = paths.store();

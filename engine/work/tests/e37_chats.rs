@@ -453,15 +453,24 @@ fn kind(event: &pb::AgentEvent) -> String {
         let item = item.clone().unwrap_or_default();
         let kind = item.kind().as_str_name().trim_start_matches("ITEM_KIND_").to_lowercase();
         match item.kind() {
-            pb::ItemKind::ToolCall => format!("{kind}:{}", item.status().as_str_name().trim_start_matches("TOOL_STATUS_").to_lowercase()),
+            pb::ItemKind::ToolCall => format!(
+                "{kind}:{}",
+                item.status().as_str_name().trim_start_matches("TOOL_STATUS_").to_lowercase()
+            ),
             _ => kind,
         }
     };
     match event.body.as_ref().expect("a body") {
         EventBody::SessionStarted(_) => "session_started".to_string(),
-        EventBody::SessionState(state) => format!("state:{}", state.state().as_str_name().trim_start_matches("SESSION_STATE_").to_lowercase()),
+        EventBody::SessionState(state) => format!(
+            "state:{}",
+            state.state().as_str_name().trim_start_matches("SESSION_STATE_").to_lowercase()
+        ),
         EventBody::TurnStarted(_) => "turn_started".to_string(),
-        EventBody::Prompt(prompt) => format!("prompt:{}", prompt.state().as_str_name().trim_start_matches("PROMPT_STATE_").to_lowercase()),
+        EventBody::Prompt(prompt) => format!(
+            "prompt:{}",
+            prompt.state().as_str_name().trim_start_matches("PROMPT_STATE_").to_lowercase()
+        ),
         EventBody::ItemStarted(started) => format!("item_started:{}", status(&started.item)),
         EventBody::ItemDelta(_) => "item_delta".to_string(),
         EventBody::ItemUpdated(updated) => format!("item_updated:{}", status(&updated.item)),
@@ -469,7 +478,11 @@ fn kind(event: &pb::AgentEvent) -> String {
         EventBody::ApprovalRequested(_) => "approval_requested".to_string(),
         EventBody::ApprovalResolved(resolved) => format!(
             "approval_resolved:{}",
-            resolved.outcome().as_str_name().trim_start_matches("APPROVAL_OUTCOME_").to_lowercase()
+            resolved
+                .outcome()
+                .as_str_name()
+                .trim_start_matches("APPROVAL_OUTCOME_")
+                .to_lowercase()
         ),
         EventBody::UsageUpdated(_) => "usage_updated".to_string(),
         EventBody::RatelimitUpdated(_) => "ratelimit_updated".to_string(),
@@ -567,7 +580,9 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     let prompt_id = w.send(&chat_id, "Say ready\nand nothing else").await;
     w.turns(&chat_id, 1).await;
     let events = w
-        .wait(&chat_id, "the checkpoint of the turn end", |events| has(events, "checkpoint:turn_end"))
+        .wait(&chat_id, "the checkpoint of the turn end", |events| {
+            has(events, "checkpoint:turn_end")
+        })
         .await;
     assert_eq!(events, w.events(&chat_id).await, "a subscribe and read_events give the same list");
     assert_eq!(
@@ -609,7 +624,10 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     let listed = w.listed(&chat_id);
     assert_eq!(listed.state, SessionState::Idle as i32);
     assert_eq!((listed.queued, listed.pending_approvals), (0, 0));
-    assert_eq!((listed.title.as_str(), listed.native_session_id.as_str()), ("Say ready", session_id.as_str()));
+    assert_eq!(
+        (listed.title.as_str(), listed.native_session_id.as_str()),
+        ("Say ready", session_id.as_str())
+    );
 
     // The row of the turn: the place of its note, and the number of its first event.
     let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
@@ -636,8 +654,14 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     // The usage rows of the turn.
     let usage = w.stored(|s| s.usage_turns_of(&chat_id));
     assert_eq!(usage.len(), 1);
-    assert_eq!((usage[0].turn_id.as_str(), usage[0].status.as_str()), (turn_started.turn_id.as_str(), "completed"));
-    assert_eq!((usage[0].account.as_str(), usage[0].workspace_id.as_str()), ("a", workspace.workspace_id.as_str()));
+    assert_eq!(
+        (usage[0].turn_id.as_str(), usage[0].status.as_str()),
+        (turn_started.turn_id.as_str(), "completed")
+    );
+    assert_eq!(
+        (usage[0].account.as_str(), usage[0].workspace_id.as_str()),
+        ("a", workspace.workspace_id.as_str())
+    );
     assert_eq!(usage[0].agent_version, "2.1.322");
     assert!(usage[0].output.is_some_and(|output| output > 0));
     assert_eq!(w.stored(|s| s.limit_samples_of(&chat_id)).len(), 1);
@@ -657,7 +681,10 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
         json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "text", "text": "Say ready\nand nothing else" }] } })
     );
     let process = &w.notes(&chat_id)[1];
-    assert_eq!((&process["pitwall"], &process["resume"], &process["account"]), (&json!("process"), &json!(false), &json!("a")));
+    assert_eq!(
+        (&process["pitwall"], &process["resume"], &process["account"]),
+        (&json!("process"), &json!(false), &json!("a"))
+    );
 
     // How the process was started.
     let starts = w.starts();
@@ -714,7 +741,10 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
     assert!(w.run(update).await.is_ok());
     // With no account: the first one of the organization for claude.
     let chat = w.chat_with(id, "", "opus", "high").await;
-    assert_eq!((chat.account.as_str(), chat.model.as_str(), chat.effort.as_str()), ("b", "opus", "high"));
+    assert_eq!(
+        (chat.account.as_str(), chat.model.as_str(), chat.effort.as_str()),
+        ("b", "opus", "high")
+    );
     assert_eq!(w.chat_with(id, "a", "", "").await.account, "a");
     assert_eq!(w.chat_with(id, "c", "", "").await.account, "c");
     let create = |workspace_id: &str, account: &str, model: &str| {
@@ -746,10 +776,18 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
          The folder .context/ is for notes, plans and files that must not be committed. Git ignores it. \
          Files that the user attached are in .context/attachments/."
     );
-    assert_eq!(starts[0]["config_dir"], json!(w.top.join("home/.claude-b")), "account b: its own config folder");
+    assert_eq!(
+        starts[0]["config_dir"],
+        json!(w.top.join("home/.claude-b")),
+        "account b: its own config folder"
+    );
     // A plain folder has no checkpoint, and that is no notice.
     let events = w.latest(&chat.chat_id).await;
-    assert!(!kinds(&events).iter().any(|kind| kind.starts_with("checkpoint") || kind.starts_with("notice")));
+    assert!(
+        !kinds(&events)
+            .iter()
+            .any(|kind| kind.starts_with("checkpoint") || kind.starts_with("notice"))
+    );
     w.stop().await;
 }
 
@@ -794,7 +832,10 @@ async fn e37_an_approval_that_the_owner_allows() {
         panic!("not a request");
     };
     assert_eq!(request.tool_name, "Write");
-    assert_eq!(request.options, [pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32]);
+    assert_eq!(
+        request.options,
+        [pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32]
+    );
     let waiting = w.listed(&chat_id);
     assert_eq!((waiting.state, waiting.pending_approvals), (SessionState::RequiresAction as i32, 1));
 
@@ -876,7 +917,8 @@ async fn e37_an_approval_that_the_owner_denies() {
     let chat_id = w.chat(&workspace.workspace_id).await;
     w.send(&chat_id, "Write the file").await;
     let request_id = request_id_of(&approval_of(&w, &chat_id).await);
-    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::Deny, "The person said no.")).await;
+    w.done(answer(&chat_id, &request_id, pb::ApprovalOption::Deny, "The person said no."))
+        .await;
     let events = w.turns(&chat_id, 1).await;
     assert_eq!(w.sent(&chat_id)[2], fixture_sent("deny")[2], "the line of the fixture");
     assert!(has(&events, "approval_resolved:deny") && has(&events, "item_completed:tool_call:declined"));
@@ -956,7 +998,10 @@ async fn e37_an_interrupt_ends_the_turn_and_a_late_subscriber_gets_the_text_so_f
     };
     assert_eq!((so_far.text.as_str(), so_far.offset, so_far.cut), (pieces.as_str(), 0, false));
     assert_eq!(so_far.channel, pb::DeltaChannel::Text as i32);
-    assert!(open.iter().all(|event| event.seq == 0 && event.raw_ref.is_none() && event.item_id == open[0].item_id));
+    assert!(
+        open.iter()
+            .all(|event| event.seq == 0 && event.raw_ref.is_none() && event.item_id == open[0].item_id)
+    );
     // The stored events came live with their numbers, in order, with no gap.
     assert_eq!(live_stored, w.latest(&chat_id).await);
 
@@ -976,7 +1021,10 @@ async fn e37_an_interrupt_ends_the_turn_and_a_late_subscriber_gets_the_text_so_f
     let sent = w.sent(&chat_id);
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[2]["request"]["subtype"], "interrupt");
-    assert_eq!((&sent[2]["type"], sent[2].as_object().map(|line| line.len())), (&json!("control_request"), Some(3)));
+    assert_eq!(
+        (&sent[2]["type"], sent[2].as_object().map(|line| line.len())),
+        (&json!("control_request"), Some(3))
+    );
     // A second interrupt of the same turn writes nothing more.
     w.done(interrupt(&chat_id, false)).await;
     assert_eq!(w.sent(&chat_id).len(), 3);
@@ -1013,7 +1061,11 @@ async fn e37_prompts_that_come_while_a_turn_runs_wait_and_run_in_order() {
     let third = w.send(&chat_id, "three").await;
     let fourth = w.send(&chat_id, "four").await;
     assert_eq!(w.listed(&chat_id).queued, 3);
-    assert_eq!(delivered(&w.latest(&chat_id).await), [first.clone()], "nothing is sent into a running turn");
+    assert_eq!(
+        delivered(&w.latest(&chat_id).await),
+        std::slice::from_ref(&first),
+        "nothing is sent into a running turn"
+    );
 
     // The same prompt again, after a cut of the connection: nothing changes.
     let before = w.latest(&chat_id).await.len();
@@ -1027,17 +1079,30 @@ async fn e37_prompts_that_come_while_a_turn_runs_wait_and_run_in_order() {
     // `cancel_prompt`.
     w.done(cancel(&chat_id, &third)).await;
     w.done(cancel(&chat_id, &third)).await;
-    assert_eq!(w.refused(cancel(&chat_id, &first)).await, ErrorCode::FailedPrecondition as i32, "it was delivered");
+    assert_eq!(
+        w.refused(cancel(&chat_id, &first)).await,
+        ErrorCode::FailedPrecondition as i32,
+        "it was delivered"
+    );
     assert_eq!(w.refused(cancel(&chat_id, &new_id())).await, ErrorCode::NotFound as i32);
     assert_eq!(w.listed(&chat_id).queued, 2);
-    assert_eq!(kinds(&w.latest(&chat_id).await).iter().filter(|kind| *kind == "prompt:cancelled").count(), 1);
+    assert_eq!(
+        kinds(&w.latest(&chat_id).await)
+            .iter()
+            .filter(|kind| *kind == "prompt:cancelled")
+            .count(),
+        1
+    );
 
     // The queue has `PROMPT_QUEUE_MAX` places.
     let mut filled = Vec::new();
     for _ in 2..PROMPT_QUEUE_MAX {
         filled.push(w.send(&chat_id, "more").await);
     }
-    let one_more = w.send_blocks(&chat_id, &new_id(), vec![text("too many")]).await.expect_err("the queue is full");
+    let one_more = w
+        .send_blocks(&chat_id, &new_id(), vec![text("too many")])
+        .await
+        .expect_err("the queue is full");
     assert_eq!(one_more.code, ErrorCode::LimitExceeded as i32);
     for prompt_id in &filled {
         w.done(cancel(&chat_id, prompt_id)).await;
@@ -1129,7 +1194,10 @@ async fn e37_a_crash_of_the_agent_fails_the_turn_and_the_queue_waits_for_a_retry
         ]
     );
     let failed = completed(&events)[0];
-    assert_eq!((failed.status(), failed.error_category.as_str()), (pb::TurnStatus::Failed, "process_exit"));
+    assert_eq!(
+        (failed.status(), failed.error_category.as_str()),
+        (pb::TurnStatus::Failed, "process_exit")
+    );
     let exited = events
         .iter()
         .find_map(|event| match &event.body {
@@ -1147,7 +1215,10 @@ async fn e37_a_crash_of_the_agent_fails_the_turn_and_the_queue_waits_for_a_retry
         .expect("the approval");
     assert_eq!(resolved, pb::ApprovalBy::ProcessEnd);
     let tools = w.stored(|s| s.tool_calls_of(&chat_id));
-    assert_eq!((tools[0].status.as_str(), tools[0].approval.as_deref()), ("cancelled", Some("expired")));
+    assert_eq!(
+        (tools[0].status.as_str(), tools[0].approval.as_deref()),
+        ("cancelled", Some("expired"))
+    );
 
     // The queue does not go on by itself after a crash (7.4).
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1157,7 +1228,7 @@ async fn e37_a_crash_of_the_agent_fails_the_turn_and_the_queue_waits_for_a_retry
         (SessionState::Exited as i32, 1, 0)
     );
     assert_eq!(w.starts().len(), 1);
-    assert_eq!(delivered(&w.latest(&chat_id).await), [first.clone()]);
+    assert_eq!(delivered(&w.latest(&chat_id).await), std::slice::from_ref(&first));
     assert_eq!(
         w.stored(|s| s.accepted_chat_prompts(&chat_id))
             .iter()
@@ -1185,11 +1256,7 @@ async fn e37_a_crash_of_the_agent_fails_the_turn_and_the_queue_waits_for_a_retry
         .find_map(|frame| (frame["subtype"] == "init").then(|| frame["session_id"].as_str().expect("an ID").to_string()))
         .expect("an init frame");
     assert_eq!(argv[argv.len() - 2..], ["--resume", session_id.as_str()]);
-    let process: Vec<Value> = w
-        .notes(&chat_id)
-        .into_iter()
-        .filter(|note| note["pitwall"] == "process")
-        .collect();
+    let process: Vec<Value> = w.notes(&chat_id).into_iter().filter(|note| note["pitwall"] == "process").collect();
     assert_eq!((&process[0]["resume"], &process[1]["resume"]), (&json!(false), &json!(true)));
     // With no turn and nothing in the queue, a retry does nothing.
     w.done(retry(&chat_id)).await;
@@ -1210,7 +1277,10 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     let events = w.wait(&chat_id, "a notice", |events| has(events, "notice:error")).await;
     assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
     let said = &notices(&events, pb::NoticeLevel::Error)[0];
-    assert!(said.starts_with("The agent did not start: the agent claude did not start: "), "{said}");
+    assert!(
+        said.starts_with("The agent did not start: the agent claude did not start: "),
+        "{said}"
+    );
     assert!(!said.contains(&random), "a notice of the engine holds no path of the host: {said}");
     let waiting = w.listed(&chat_id);
     assert_eq!((waiting.state, waiting.queued), (SessionState::Exited as i32, 1));
@@ -1222,7 +1292,9 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     // The program ends before it answers `initialize`.
     w.claude("#!/bin/sh\necho 'not logged in' >&2\nexit 7\n");
     w.done(retry(&chat_id)).await;
-    let events = w.wait(&chat_id, "the end of the process", |events| has(events, "state:exited")).await;
+    let events = w
+        .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
+        .await;
     assert_eq!(
         kinds(&events)[2..],
         ["state:starting", "notice:error", "session_exited:crashed", "state:exited"]
@@ -1248,11 +1320,19 @@ async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {
     w.claude("#!/bin/sh\nexec cat > /dev/null\n");
     let prompt_id = w.send(&chat_id, "one").await;
     let started = Instant::now();
-    let events = w.wait(&chat_id, "the end of the process", |events| has(events, "state:exited")).await;
+    let events = w
+        .wait(&chat_id, "the end of the process", |events| has(events, "state:exited"))
+        .await;
     assert!(started.elapsed() >= Duration::from_secs(29), "the engine waits for the answer");
     assert_eq!(
         kinds(&events),
-        ["prompt:accepted", "state:starting", "notice:error", "session_exited:stopped", "state:exited"]
+        [
+            "prompt:accepted",
+            "state:starting",
+            "notice:error",
+            "session_exited:stopped",
+            "state:exited"
+        ]
     );
     assert!(notices(&events, pb::NoticeLevel::Error)[0].starts_with("The agent did not answer the start request in 30 seconds."));
     assert_eq!(w.listed(&chat_id).queued, 1, "the prompt stays at the head of the queue");
@@ -1284,10 +1364,17 @@ async fn e37_stop_chat_kills_a_process_that_does_not_listen_and_the_queue_stays(
     let tail: Vec<String> = kinds(&events).into_iter().rev().take(3).rev().collect();
     assert_eq!(tail, ["turn_completed:failed", "session_exited:stopped", "state:exited"]);
     let exit = w.notes(&chat_id).pop().expect("a note");
-    assert_eq!(exit, json!({ "pitwall": "exit", "code": null, "signal": "KILL", "reason": "stopped" }));
+    assert_eq!(
+        exit,
+        json!({ "pitwall": "exit", "code": null, "signal": "KILL", "reason": "stopped" })
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     let stopped = w.listed(&chat_id);
-    assert_eq!((stopped.state, stopped.queued), (SessionState::Exited as i32, 1), "the queue stays, and waits");
+    assert_eq!(
+        (stopped.state, stopped.queued),
+        (SessionState::Exited as i32, 1),
+        "the queue stays, and waits"
+    );
     assert_eq!((w.starts().len(), delivered(&w.latest(&chat_id).await)), (1, vec![first.clone()]));
 
     w.replay("text", "");
@@ -1369,7 +1456,10 @@ async fn e37_a_planned_stop_ends_every_process_and_the_next_start_changes_nothin
     assert_eq!(w.starts().len(), 1);
     let reset = w.subscribe(&chat_id, None).await.reset.expect("a reset").1;
     assert_eq!(reset.queue.len(), 1);
-    assert_eq!((reset.queue[0].prompt_id.as_str(), &reset.queue[0].blocks), (waiting.as_str(), &vec![text("two")]));
+    assert_eq!(
+        (reset.queue[0].prompt_id.as_str(), &reset.queue[0].blocks),
+        (waiting.as_str(), &vec![text("two")])
+    );
     assert!(reset.pending_approvals.is_empty(), "after a restart every approval is expired");
 
     // The owner looks, and goes on.
@@ -1377,7 +1467,10 @@ async fn e37_a_planned_stop_ends_every_process_and_the_next_start_changes_nothin
     w.done(retry(&chat_id)).await;
     let after = w.turns(&chat_id, 2).await;
     assert_eq!(after[..events.len()], events[..]);
-    assert_eq!(w.starts()[1]["argv"].as_array().expect("a list").iter().rev().nth(1), Some(&json!("--resume")));
+    assert_eq!(
+        w.starts()[1]["argv"].as_array().expect("a list").iter().rev().nth(1),
+        Some(&json!("--resume"))
+    );
     w.stop().await;
 }
 
@@ -1432,7 +1525,9 @@ async fn e37_a_start_after_a_kill_ends_the_process_of_the_journal_and_gives_a_tu
     // The `turn` note of the second turn has its row again, as it was.
     assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns);
     assert_eq!(
-        w.stored(|s| s.chat_prompt(&chat_id, &delivered(&events)[1])).expect("the prompt").state,
+        w.stored(|s| s.chat_prompt(&chat_id, &delivered(&events)[1]))
+            .expect("the prompt")
+            .state,
         PromptState::Delivered,
         "its turn started: the journal says so"
     );
@@ -1468,7 +1563,8 @@ async fn e37_a_journal_that_lost_its_end_changes_the_epoch_and_the_rows_past_the
 
     let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
     assert_eq!(row.cuts, 1);
-    assert_eq!(std::fs::metadata(segment(&w, &chat_id)).expect("the file").len() > turns[1].offset, true);
+    // The note `exit` is written at the place of the cut.
+    assert!(std::fs::metadata(segment(&w, &chat_id)).expect("the file").len() > turns[1].offset);
     // The row of the turn that is past the end is gone, the other one stays.
     assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns[..1]);
     // The events before the cut are those of before. Then the process ends.
@@ -1535,7 +1631,11 @@ async fn e37_rows_of_another_decoder_version_are_made_again() {
         store.insert_chat_turn(&other).expect("insert");
     }
     w.restart().await;
-    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns, "read from the start, each turn has its row again");
+    assert_eq!(
+        w.stored(|s| s.chat_turns(&chat_id, 1, 99)),
+        turns,
+        "read from the start, each turn has its row again"
+    );
     assert_eq!(w.latest(&chat_id).await, events);
     assert_eq!(w.stored(|s| s.chat(&chat_id)).expect("the chat").cuts, 0);
     w.stop().await;
@@ -1552,7 +1652,12 @@ async fn e37_a_subscriber_gets_a_reset_or_what_it_misses_and_then_each_event() {
     let w = World::new("allow", "--loop").await;
     let (workspace, _) = w.folder_workspace("plain").await;
     let chat_id = w.chat(&workspace.workspace_id).await;
-    assert!(w.engine.watch_session(new_id(), None, false).await.is_err_and(|error| error.code == ErrorCode::NotFound));
+    assert!(
+        w.engine
+            .watch_session(new_id(), None, false)
+            .await
+            .is_err_and(|error| error.code == ErrorCode::NotFound)
+    );
 
     // A chat with nothing: a reset at number 0.
     let mut first = w.subscribe(&chat_id, None).await;
@@ -1705,11 +1810,7 @@ async fn e37_a_subscriber_that_reads_too_slowly_loses_its_place_and_gets_a_reset
         Err(tokio::sync::broadcast::error::RecvError::Lagged(_))
     ));
     // The connection then asks again, and says that it lost its place.
-    let mut again = w
-        .engine
-        .watch_session(chat_id.clone(), None, true)
-        .await
-        .expect("subscribe");
+    let mut again = w.engine.watch_session(chat_id.clone(), None, true).await.expect("subscribe");
     let (reason, reset) = again.reset.take().expect("a reset");
     assert_eq!((reason, reset.seq), (ResetReason::TooFarBehind, 0));
     assert_eq!(replayed(&mut again).await, w.events(&chat_id).await);
@@ -1746,7 +1847,11 @@ async fn e37_read_events_pages_back_to_the_first_event() {
         let size: usize = list.events.iter().map(|event| event.encoded_len()).sum();
         assert!(size <= READ_EVENTS_MAX_BYTES || list.events.len() == 1, "a page fits");
         assert_eq!(list.events.first().map(|event| event.seq), Some(list.first_seq));
-        assert_eq!(list.events.last().map(|event| event.seq), Some(before - 1), "it ends at before_seq - 1");
+        assert_eq!(
+            list.events.last().map(|event| event.seq),
+            Some(before - 1),
+            "it ends at before_seq - 1"
+        );
         before = list.first_seq;
         pages.push(list.events.len());
         paged.splice(0..0, list.events);
@@ -1783,7 +1888,12 @@ fn e37_every_event_of_every_fixture_fits_in_a_message() {
     for name in scenarios.keys() {
         let mut decoder = Decoder::new();
         let mut offset = 0;
-        let mut events = decoder.push(Source::Engine, 1, &notes::turn("t1", "p1", &[text("go")]), Some(RecordRef { segment: 1, offset }));
+        let mut events = decoder.push(
+            Source::Engine,
+            1,
+            &notes::turn("t1", "p1", &[text("go")]),
+            Some(RecordRef { segment: 1, offset }),
+        );
         for frame in fixture_frames(name) {
             offset += 100;
             let at = (frame["type"] != "stream_event").then_some(RecordRef { segment: 1, offset });
@@ -1823,10 +1933,22 @@ async fn e37_a_model_change_with_a_live_process_is_sent_before_the_next_prompt()
         panic!("update_chat");
     };
     assert_eq!(named.title, "My chat");
-    assert_eq!(w.refused(update(&chat_id, Some(&"x".repeat(81)), None, None)).await, ErrorCode::InvalidArgument as i32);
-    assert_eq!(w.refused(update(&chat_id, Some("a\nb"), None, None)).await, ErrorCode::InvalidArgument as i32);
-    assert_eq!(w.refused(update(&chat_id, None, Some("-p"), None)).await, ErrorCode::InvalidArgument as i32);
-    assert_eq!(w.refused(update(&new_id(), Some("x"), None, None)).await, ErrorCode::NotFound as i32);
+    assert_eq!(
+        w.refused(update(&chat_id, Some(&"x".repeat(81)), None, None)).await,
+        ErrorCode::InvalidArgument as i32
+    );
+    assert_eq!(
+        w.refused(update(&chat_id, Some("a\nb"), None, None)).await,
+        ErrorCode::InvalidArgument as i32
+    );
+    assert_eq!(
+        w.refused(update(&chat_id, None, Some("-p"), None)).await,
+        ErrorCode::InvalidArgument as i32
+    );
+    assert_eq!(
+        w.refused(update(&new_id(), Some("x"), None, None)).await,
+        ErrorCode::NotFound as i32
+    );
 
     w.send(&chat_id, "one").await;
     w.turns(&chat_id, 1).await;
@@ -1841,7 +1963,10 @@ async fn e37_a_model_change_with_a_live_process_is_sent_before_the_next_prompt()
         ("My chat", "sonnet", "high")
     );
     let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
-    assert_eq!((row.title.as_str(), row.model.as_str(), row.effort.as_str()), ("My chat", "sonnet", "high"));
+    assert_eq!(
+        (row.title.as_str(), row.model.as_str(), row.effort.as_str()),
+        ("My chat", "sonnet", "high")
+    );
     assert_eq!(w.listed(&chat_id).model, "sonnet");
     assert_eq!(w.sent(&chat_id).len(), 2, "the line waits for the next prompt");
 
@@ -1962,13 +2087,16 @@ async fn e37_one_more_process_than_the_limit_stops_the_one_that_was_idle_the_lon
     assert_eq!(kinds(&events), ["prompt:accepted", "notice:error"]);
     assert_eq!(
         notices(&events, pb::NoticeLevel::Error)[0],
-        format!("The agent did not start: {AGENT_PROCESSES_MAX} agent processes run, and none of them is idle. The prompt waits in the queue.")
+        format!(
+            "The agent did not start: {AGENT_PROCESSES_MAX} agent processes run, and none of them is idle. The prompt waits in the queue."
+        )
     );
     assert_eq!(w.listed(&extra).queued, 1);
 
     // Two get idle, the second chat first. The retry stops that one.
     for index in [1, 0] {
-        w.done(answer(&chats[index], &requests[index], pb::ApprovalOption::AllowOnce, "")).await;
+        w.done(answer(&chats[index], &requests[index], pb::ApprovalOption::AllowOnce, ""))
+            .await;
         w.turns(&chats[index], 1).await;
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
@@ -2092,7 +2220,9 @@ async fn e37_no_field_that_the_engine_fills_holds_a_path_of_the_host() {
             media_type: "text/plain".to_string(),
         })),
     };
-    w.send_blocks(&chat_id, &new_id(), vec![text("two"), attachment]).await.expect("accepted");
+    w.send_blocks(&chat_id, &new_id(), vec![text("two"), attachment])
+        .await
+        .expect("accepted");
     w.done(retry(&chat_id)).await;
     let request_id = request_id_of(&approval_of(&w, &chat_id).await);
     let waiting = w.subscribe(&chat_id, None).await.reset.expect("a reset").1;
@@ -2108,7 +2238,9 @@ async fn e37_no_field_that_the_engine_fills_holds_a_path_of_the_host() {
     std::fs::rename(folder.join(".git"), &hidden).expect("break the worktree");
     w.send(&chat_id, "three").await;
     let events = w
-        .wait(&chat_id, "the notices of the checkpoints", |events| notices(events, pb::NoticeLevel::Warning).len() == 2)
+        .wait(&chat_id, "the notices of the checkpoints", |events| {
+            notices(events, pb::NoticeLevel::Warning).len() == 2
+        })
         .await;
     assert_eq!(
         notices(&events, pb::NoticeLevel::Warning),
@@ -2175,7 +2307,9 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     w.script_agent("        open('made.txt', 'w').write('by the agent\\n')");
     w.send(&chat_id, "make a file").await;
     let events = w
-        .wait(&chat_id, "the checkpoint of the turn end", |events| has(events, "checkpoint:turn_end"))
+        .wait(&chat_id, "the checkpoint of the turn end", |events| {
+            has(events, "checkpoint:turn_end")
+        })
         .await;
     let numbers: Vec<(u32, pb::CheckpointKind)> = events
         .iter()
@@ -2246,7 +2380,10 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     let plain_chat = w.chat(&plain.workspace_id).await;
     assert_eq!(w.refused(restore(&id, 1, &plain_chat)).await, ErrorCode::InvalidArgument as i32);
     // Refused: a plain folder has no checkpoints.
-    assert_eq!(w.refused(restore(&plain.workspace_id, 1, "")).await, ErrorCode::FailedPrecondition as i32);
+    assert_eq!(
+        w.refused(restore(&plain.workspace_id, 1, "")).await,
+        ErrorCode::FailedPrecondition as i32
+    );
     assert!(checkpoints(&w, &plain.workspace_id).await.is_empty());
     // Refused: a turn of a chat of that workspace runs.
     w.replay("allow", "");
@@ -2270,7 +2407,10 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
     let Ok(Outcome::Checkpoint(saved)) = w.run_with(&command_id, restore(&id, 1, &chat_id)).await else {
         panic!("restore_checkpoint");
     };
-    assert_eq!((saved.n, saved.kind, saved.turn_id.as_str()), (3, pb::CheckpointKind::BeforeRestore as i32, ""));
+    assert_eq!(
+        (saved.n, saved.kind, saved.turn_id.as_str()),
+        (3, pb::CheckpointKind::BeforeRestore as i32, "")
+    );
     assert!(!folder.join("made.txt").exists() && !folder.join("later.txt").exists());
     assert!(folder.join("README.md").is_file());
     assert_eq!(git(&folder, &["status", "--porcelain"]).trim(), "");
@@ -2283,7 +2423,10 @@ async fn e38_a_turn_has_its_two_checkpoints_and_a_restore_puts_the_files_back() 
         panic!("not a checkpoint event: {:?}", kinds(&events));
     };
     assert_eq!((restored.restored, restored.n, restored.saved_as), (true, 1, 3));
-    assert_eq!(w.notes(&chat_id).pop(), Some(json!({ "pitwall": "restore", "n": 1, "saved_as": 3 })));
+    assert_eq!(
+        w.notes(&chat_id).pop(),
+        Some(json!({ "pitwall": "restore", "n": 1, "saved_as": 3 }))
+    );
     // Its result is stored: the same command restores nothing a second time.
     write(&folder.join("after.txt"), "kept\n");
     let again = w.run_with(&command_id, restore(&id, 1, &chat_id)).await;

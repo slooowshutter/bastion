@@ -378,8 +378,7 @@ impl Store {
     /// highest `first_seq` at or below it. `None`: the event is before the
     /// first turn (CONTRACTS-3.md section 9 rule 1), or the chat has none.
     pub fn chat_turn_of_seq(&self, chat_id: &str, seq: u64) -> Result<Option<ChatTurnRow>> {
-        let sql =
-            format!("SELECT {TURN_COLUMNS} FROM chat_turn WHERE chat_id = ?1 AND first_seq <= ?2 ORDER BY turn_no DESC LIMIT 1");
+        let sql = format!("SELECT {TURN_COLUMNS} FROM chat_turn WHERE chat_id = ?1 AND first_seq <= ?2 ORDER BY turn_no DESC LIMIT 1");
         let mut stmt = self.conn().prepare(&sql)?;
         let mut rows = stmt.query(params![chat_id, i64_of(seq, "seq")?])?;
         match rows.next()? {

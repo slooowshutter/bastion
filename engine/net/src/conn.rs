@@ -485,7 +485,12 @@ async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut po
             ended: true,
         })
     };
-    let event = |event: pb::AgentEvent| FromHost::SessionEvent(pb::SessionEvent { handle, event: Some(event) });
+    let event = |event: pb::AgentEvent| {
+        FromHost::SessionEvent(pb::SessionEvent {
+            handle,
+            event: Some(event),
+        })
+    };
     let mut lagged = false;
     loop {
         let subscribed = match registry.upper() {
