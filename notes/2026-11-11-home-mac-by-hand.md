@@ -6,22 +6,20 @@ Time: about 30 minutes at the home Mac (parts A and B), then about 20 minutes of
 
 Everything else is done by the lead: the build, the deploy, the device token, the host record of the app, the measurements and the report. No line of this list was tried on the home Mac: the lead has never seen that machine.
 
-## The short list: what is left for your hands (12 Nov, after step I2)
+## The short list: what is left for your hands (updated 12 Nov, 12:00, lead 3)
 
-The lead did the rest over SSH. The names: "14" is the home Mac, "16" is the laptop. Most blocking first.
+"14" is the home Mac, "16" is the laptop. Most blocking first. Done since the last list: the two Claude logins on the 14 (the lead ran one chat on each account through the engine of the 14 on 12 Nov at 11:35: both answered), and the reach of the 14 from outside your home (your word of 12 Nov).
 
 | # | Where | Do this | Why |
 |---|---|---|---|
-| 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14. Found in I2: the same app started outside its bundle reaches the 14 |
+| 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14 |
 | 2 | 16 | Add the 14 to the app, one command, then start the app again: see "Pair the app of the 16" below. If macOS asks for your password for the Keychain, type it and choose **Always Allow** | The token of the 14 goes into your Keychain. The lead never runs the app with your Keychain |
-| 3 | 14, in a Pitwall tab of the 14 | The two Claude logins, part D below (D2 and D3). `gh` and Codex are logged in already | A login made over SSH lands in a plaintext file. Test 4 needs both accounts from the engine |
-| 3b | 14, after item 3 | One chat on the 14, from the 16: `ssh charlot-ts`, then `/opt/pitwall/bin/pitwall --root /opt/pitwall chat new <workspace>` and `chat send <chat> "Reply with the single word pong"`, then `chat read <chat>`. Or ask the lead to run it | Part 3 ran with the real `claude` on the 16 only: Claude is not logged in on the 14 |
-| 3a | 16, the app | **Your try of part 2** (its "done when"), after items 1 and 2: see "Try part 2" below. About 10 minutes | The lead ran the same steps with the tool on the 14 and on the 16 (test 16 passed on both). Only you can say that the app does it |
-| 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. This is the "done when" of part 1 | The lead ran the same hour with no viewer and no lid: see the Progress table |
-| 5 | 14 | Drill E3: restart the 14 and log in. Automatic login is off, so the engine starts only after you log in. If a restart must work with nobody there: System Settings > Users & Groups > "Automatically log in as" | The time back to a working engine after a reboot |
-| 6 | 16 | Drill E5: NordVPN on, then tell the lead. With NordVPN on, Tailscale got no answer from the 14 (planning conversation, 11 Nov) | The two routes around NordVPN of test 2 |
-| 7 | Browser | Tailscale admin page: disable key expiry for the 14 (A4). It expires on 17 Apr 2027 | Not urgent |
-| 8 | 16 | E1: Shift+Enter in `claude`, a paste, and your dictation tool, in a Pitwall tab | Needs a person at the keyboard |
+| 3 | 16, the app | **Your try of part 2** (its "done when"), after items 1 and 2: see "Try part 2" below. About 10 minutes | Only you can say that the app does it |
+| 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. The "done when" of part 1 | The lead ran the same hour with no viewer and no lid |
+| 5 | 14 | Drill E3: restart the 14 and log in. Automatic login is off, so the engine starts only after you log in | The time back to a working engine after a reboot |
+| 6 | 16 | Drill E5: NordVPN on, then tell the lead | The two routes around NordVPN of test 2 |
+| 7 | 16 | E1: Shift+Enter in `claude`, a paste, and your dictation tool, in a Pitwall tab | Needs a person at the keyboard |
+| 8 | Browser | Tailscale admin page: disable key expiry for the 14 (A4). It expires on 17 Apr 2027 | Not urgent |
 
 ### Decisions that the lead took and that you may want another way (part 2)
 
@@ -100,6 +98,8 @@ The lead never started the app without `--root`, so none of this exists yet. The
 | Two device tokens for the 16 (one for each engine). Only their hash is on the 14 | `state/devices.json` of each root | `ssh charlot-ts /opt/pitwall/bin/pitwall --root /opt/pitwall token revoke <device id>` |
 
 | Your Claude setup, copied from the 16 on 12 Nov (night order, item 5): `settings.json`, `CLAUDE.md`, the folders `plugins` (without `plugins/data`) and `skills`. 3,858 files, 62 MB. No login file, no `.claude.json`, no transcript, no `projects`, no history. Files that were there already were not replaced. Links to `~/.agents` were not copied | `~/.claude/` on the 14. The list of every file is on the 16: `~/pitwall-build/i2/claude-copy-to-14.list` | `ssh charlot-ts 'cd ~/.claude && rm -rf settings.json CLAUDE.md plugins'`, and for `skills` remove the entries of the list (one skill, `omnisocials`, was there before) |
+| Test 13 (lead 3, 12 Nov): an engine of its own with 20 chats on account b, model haiku, for 24 hours. Two LaunchAgents loaded from `/tmp` (not in `~/Library/LaunchAgents`): `dev.pitwall.t13` and `dev.pitwall.t13.driver` | `/tmp/pw-t13` | `tests/chat/test13.sh --stop charlot-ts`, then `ssh charlot-ts rm -rf /tmp/pw-t13`. It ends by itself after 24 hours (the engine stays until `--stop`) |
+| The check of the two accounts (lead 3, 12 Nov): a project, a workspace and two chats in the test engine, and the account `b` added to its organization "Personal" | `/tmp/pw-acct-check`, the store of `/opt/pitwall-test` | The test engine keeps them. Nothing in the stable engine |
 | The folder of the second account, with four links into `~/.claude` (`settings.json`, `CLAUDE.md`, `plugins`, `skills`), as on the 16 | `~/.claude-b/` on the 14 | `ssh charlot-ts rm -rf ~/.claude-b` (before you log in there) |
 
 Nothing else: no package, no system setting, no login. In your home folder: only `~/Library/LaunchAgents`, `~/.claude` and `~/.claude-b`, as listed. Test 16 ran on the 14 in `/tmp/pw-test16` and removed it. The lead ran no `sudo` on the 14. The two folders in `/opt` were made by the planning conversation.

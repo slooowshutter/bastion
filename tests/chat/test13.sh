@@ -61,6 +61,8 @@ case "${1:-}" in
     ssh "$host" "tail -40 $top/log.txt; echo; cat $top/summary.txt 2>/dev/null"
     ;;
 --drive)
+    # A loop of a day: a command that fails is logged, never the end of the driver.
+    set +e
     root="$top/root"
     tool() { "$top/bin/pitwall" --root "$root" "$@"; }
     log() { echo "$(date '+%F %T')  $*" >> "$top/log.txt"; }
@@ -88,18 +90,18 @@ case "${1:-}" in
     log "start: 20 chats in workspace $ws, account $account, $hours hours"
     sent=0; summary_at=0
     summarize() {
-        local done=0 bad=0 errors=0 crashed=0 exits=0 c out
+        local completed=0 bad=0 errors=0 crashed=0 exits=0 c out
         for c in "${chats[@]}"; do
             out="$(tool chat read "$c" 2>&1 || true)"
-            done=$((done + $(grep -c "turn_completed *completed" <<< "$out" || true)))
-            bad=$((bad + $(grep "turn_completed" <<< "$out" | grep -vc "turn_completed *completed" || true)))
-            errors=$((errors + $(grep -c "notice *error" <<< "$out" || true)))
-            crashed=$((crashed + $(grep -c "session_exited *crashed" <<< "$out" || true)))
-            exits=$((exits + $(grep -c "session_exited" <<< "$out" || true)))
+            completed=$((completed + $(grep -c "turn_completed *completed" <<< "$out")))
+            bad=$((bad + $(grep "turn_completed" <<< "$out" | grep -vc "turn_completed *completed")))
+            errors=$((errors + $(grep -c "notice *error" <<< "$out")))
+            crashed=$((crashed + $(grep -c "session_exited *crashed" <<< "$out")))
+            exits=$((exits + $(grep -c "session_exited" <<< "$out")))
         done
         local limits; limits="$(tool chat read "${chats[0]}" 2>/dev/null | grep ratelimit_updated | tail -1 | sed 's/.*ratelimit_updated *//')"
         printf 'at %s, %s hours in: prompts sent %s, turns completed %s, other turns %s, error notices %s, crashed %s, process ends %s. Limits: %s\n' \
-            "$(date '+%F %T')" "$(( ($(date +%s) - start) / 3600 ))" "$sent" "$done" "$bad" "$errors" "$crashed" "$exits" "$limits" > "$top/summary.txt"
+            "$(date '+%F %T')" "$(( ($(date +%s) - start) / 3600 ))" "$sent" "$completed" "$bad" "$errors" "$crashed" "$exits" "$limits" > "$top/summary.txt"
         log "$(cat "$top/summary.txt")"
     }
     while [ $(( $(date +%s) - start )) -lt $((hours * 3600)) ]; do

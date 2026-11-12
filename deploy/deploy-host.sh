@@ -2,7 +2,7 @@
 # Deploys the engine to a host and starts its LaunchAgent again (cards E13a
 # and E13, ARCHITECTURE.md section 4.3, CONTRACTS.md sections 9.1 and 9.3).
 #
-#   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] [--restart-keeper] (--local | <ssh host>)
+#   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] [--restart-keeper] [--now] (--local | <ssh host>)
 #   deploy/deploy-host.sh [--dry-run] [--test] --remove (--local | <ssh host>)
 #   deploy/deploy-host.sh [--test] --token <device name> (--local | <ssh host>)
 #
@@ -11,6 +11,7 @@
 #   --restart-keeper  also starts the Keeper again, with the new program. EVERY terminal
 #                  of that engine ends. Without it a Keeper that runs is left alone,
 #                  so the terminals live through the deploy (CONTRACTS-2.md section 8.1)
+#   --now          does not wait for the turns of chats that run (see step 6b)
 #   --token NAME   makes a device token on the host and prints "device <id>" and
 #                  "token <token>": what a client needs to pair. Nothing is deployed
 #
@@ -27,6 +28,7 @@ print_plist=0
 test_engine=0
 remove=0
 restart_keeper=0
+now=0
 token_name=""
 want_token_name=0
 target_set=0
@@ -34,7 +36,7 @@ local_target=0
 host=""
 
 usage() {
-    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] [--remove | --token <device name>] (--local | <ssh host>)\n' >&2
+    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] [--now] [--remove | --token <device name>] (--local | <ssh host>)\n' >&2
 }
 
 for arg in "$@"; do
@@ -47,6 +49,7 @@ for arg in "$@"; do
         --dry-run) dry=1 ;;
         --remove) remove=1 ;;
         --restart-keeper) restart_keeper=1 ;;
+        --now) now=1 ;;
         --token) want_token_name=1 ;;
         --print-plist) print_plist=1 ;;
         --test) test_engine=1 ;;
@@ -239,6 +242,24 @@ if [ "$local_target" = 1 ]; then
     run cp "$plist_tmp" "$plist"
 else
     run scp "$plist_tmp" "$host:$plist"
+fi
+
+# 6b. A turn of a chat that runs ends first (PLAN.md part 3): the stop of the
+# engine would fail it (CONTRACTS-3.md decision 6). At most 10 minutes. A chat
+# that waits for the owner (an approval) is not waited for. An engine that
+# does not run, or a tool with no `chat`, counts as no chat.
+if [ "$dry" = 0 ] && [ "$now" = 0 ]; then
+    for _ in $(seq 120); do
+        if [ "$local_target" = 1 ]; then
+            list="$("$root/bin/pitwall" --root "$root" chat list 2>/dev/null || true)"
+        else
+            list="$(ssh "$host" "$root/bin/pitwall --root $root chat list" 2>/dev/null || true)"
+        fi
+        busy="$(printf '%s\n' "$list" | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)"
+        [ "$busy" = 0 ] && break
+        printf 'deploy-host.sh: %s chat(s) run a turn: the deploy waits for its end (--now does not wait)\n' "$busy" >&2
+        sleep 5
+    done
 fi
 
 # 7. Stop the old job. It fails when the job is not loaded: that is fine.
