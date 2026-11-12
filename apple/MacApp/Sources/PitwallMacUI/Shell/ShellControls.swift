@@ -11,6 +11,22 @@ class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+/// The place of the terminal. In the drawer it paints the color of the
+/// window behind the terminal itself: a terminal does not draw over a
+/// color that a layer holds when the window is drawn into a picture.
+@MainActor
+final class TerminalSlotView: FlippedView {
+    var fill: NSColor? {
+        didSet { needsDisplay = true }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let fill else { return }
+        fill.setFill()
+        bounds.fill()
+    }
+}
+
 /// A text field with the font and the color of the sheet.
 @MainActor
 func shellLabel(_ text: String, font: NSFont, color: NSColor) -> NSTextField {
@@ -291,17 +307,22 @@ final class TabButton: ShellButton {
     }
 }
 
-/// The drawer that lies over the middle pane. It shows a title, one line of
-/// text and a close button.
+/// The drawer that lies over the middle pane. It shows a title, a close
+/// button, and one line of text or, for the Terminal drawer of a workspace
+/// that shows its chat, the terminal tabs and the terminal.
 @MainActor
 final class DrawerPanel: FlippedView {
     var onClose: (@MainActor () -> Void)?
 
     private let titleField = shellLabel("", font: Theme.Font.ui(Theme.Metric.drawerTitleSize, .semibold), color: Theme.Color.text)
+    private let metaField = shellLabel("", font: Theme.Font.ui(Theme.Metric.drawerMetaSize), color: Theme.Color.mute)
     private let emptyField = shellLabel("", font: Theme.Font.ui(13), color: Theme.Color.mute)
     private let closeButton = IconButton(frame: .zero)
+    private var tabBar: NSView?
+    private var tabLine: NSView?
+    private var slot: NSView?
 
-    func configure(kind: DrawerKind) {
+    func configure(kind: DrawerKind, meta: String = "") {
         identifier = NSUserInterfaceItemIdentifier(ShellID.drawer)
         wantsLayer = true
         layer?.backgroundColor = Theme.Color.surface.cgColor
@@ -314,15 +335,49 @@ final class DrawerPanel: FlippedView {
         titleField.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerTitle)
         if titleField.superview == nil { addSubview(titleField) }
 
+        metaField.stringValue = meta
+        metaField.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerMeta)
+        if meta.isEmpty {
+            metaField.removeFromSuperview()
+        } else if metaField.superview == nil {
+            addSubview(metaField)
+        }
+
         emptyField.stringValue = kind.emptyText
         emptyField.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerEmptyText)
         if emptyField.superview == nil { addSubview(emptyField) }
 
         closeButton.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerClose)
-        closeButton.configure(symbol: "xmark", size: Theme.Metric.toolIcon, color: Theme.Color.mute)
+        closeButton.toolTip = "Close \(kind.title)"
+        closeButton.configure(symbol: "xmark", size: Theme.Metric.tabAddIcon, color: Theme.Color.mute)
         closeButton.onClick = { [weak self] in self?.onClose?() }
         if closeButton.superview == nil { addSubview(closeButton) }
     }
+
+    /// Fills the body with the terminals: the tab row under the head, a
+    /// line, and the terminal on the color of the window down to the
+    /// bottom. `isEmpty`: no terminal yet, the line of text says how to
+    /// open one.
+    func setTerminals(tabBar: NSView, line: NSView, slot: NSView, isEmpty: Bool) {
+        self.tabBar = tabBar
+        tabLine = line
+        self.slot = slot
+        (slot as? TerminalSlotView)?.fill = Theme.Color.bg
+        addSubview(slot)
+        addSubview(line)
+        addSubview(tabBar)
+        if isEmpty {
+            emptyField.stringValue = "No terminal yet. Open one with +."
+            emptyField.textColor = Theme.Color.mute
+            // Over the slot, which is black.
+            addSubview(emptyField)
+        } else {
+            emptyField.removeFromSuperview()
+        }
+    }
+
+    /// A click in the drawer never reaches the chat under it.
+    override func mouseDown(with event: NSEvent) {}
 
     override func layout() {
         super.layout()
@@ -336,8 +391,26 @@ final class DrawerPanel: FlippedView {
 
         closeButton.frame = NSRect(x: width - 10 - closeSide, y: (head - closeSide) / 2, width: closeSide, height: closeSide)
 
+        if metaField.superview != nil {
+            let metaSize = fittedSize(metaField)
+            let metaX = titleField.frame.maxX + 10
+            // On the base line of the title, which is a larger text.
+            metaField.frame = NSRect(
+                x: metaX, y: (head - metaSize.height) / 2 + 1, width: max(0, min(metaSize.width, closeButton.frame.minX - 10 - metaX)),
+                height: metaSize.height)
+        }
+
+        var bodyTop = head
+        if let tabBar, let tabLine, let slot {
+            tabBar.frame = NSRect(x: 0, y: head, width: width, height: Theme.Metric.tabBarHeight - 2)
+            tabLine.frame = NSRect(x: 0, y: tabBar.frame.maxY, width: width, height: 1)
+            slot.frame = NSRect(x: 0, y: tabLine.frame.maxY, width: width, height: max(0, height - tabLine.frame.maxY))
+            bodyTop = tabLine.frame.maxY
+        }
+
         let emptySize = fittedSize(emptyField)
-        let bodyHeight = height - head
-        emptyField.frame = NSRect(x: (width - emptySize.width) / 2, y: head + (bodyHeight - emptySize.height) / 2, width: emptySize.width, height: emptySize.height)
+        let bodyHeight = height - bodyTop
+        emptyField.frame = NSRect(
+            x: (width - emptySize.width) / 2, y: bodyTop + (bodyHeight - emptySize.height) / 2, width: emptySize.width, height: emptySize.height)
     }
 }
