@@ -126,3 +126,36 @@ func e32_theTerminalsOfTheLocalEngineLiveThroughAQuitAndAnUpdateOfTheApp() async
     #expect(!FileManager.default.fileExists(atPath: service.enginePlist().path))
     try? FileManager.default.removeItem(at: root)
 }
+
+/// Found by the checker of part 2: after the engine refused the token, the
+/// app removes it and starts Local again. A service still runs then, and the
+/// start returned before the step that makes a token, so Local stayed dead.
+/// With launchd only, as the test above: there is no seam under `launchctl`.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["PITWALL_E32_LAUNCHD"] == "1"))
+func e32_aServiceThatRunsStillGetsANewTokenWhenItsTokenIsGone() async throws {
+    let bin = repoRoot.appendingPathComponent("engine/target/debug")
+    let tag = UUID().uuidString.prefix(8).lowercased()
+    let root = URL(fileURLWithPath: "/tmp/pw-e32-\(tag)")
+    let service = LocalService(
+        engineLabel: "dev.pitwall.e32-\(tag).test", keeperLabel: "dev.pitwall.e32-\(tag)-keeper.test",
+        agentsFolder: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents"))
+    let config = LocalEngineConfig(enginePath: bin.appendingPathComponent("pitwalld"), toolPath: bin.appendingPathComponent("pitwall"), root: root, service: service)
+    let tokens = MemoryTokens()
+    let engine = LocalEngine(config: config, tokens: tokens)
+    do {
+        let record = try await engine.start(record: nil)
+        let first = try #require(try tokens.token(forHost: record.id))
+        // What `AppModel.rejected` does.
+        try tokens.setToken(nil, forHost: record.id)
+        await engine.stop()
+        let again = try await engine.start(record: record)
+        #expect(again.id == record.id)
+        let second = try #require(try tokens.token(forHost: record.id), "the start made no new token")
+        #expect(second != first)
+    } catch {
+        Issue.record("\(error)")
+    }
+    await engine.removeService()
+    #expect(!LocalService.isLoaded(service.engineLabel) && !LocalService.isLoaded(service.keeperLabel))
+    try? FileManager.default.removeItem(at: root)
+}

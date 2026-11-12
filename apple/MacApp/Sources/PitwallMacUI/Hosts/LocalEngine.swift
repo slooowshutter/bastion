@@ -98,7 +98,12 @@ public actor LocalEngine {
         if let process, process.isRunning, let currentRecord {
             return currentRecord
         }
-        if let service = config.effectiveService, let currentRecord, LocalService.isLoaded(service.engineLabel), socketReachable(config.socketPath) {
+        // Only with a token. After the engine refused the token, the app
+        // removed it and asks for a start: this call must go on to the step
+        // that makes a new one, although the service still runs.
+        if let service = config.effectiveService, let currentRecord, try tokens.token(forHost: currentRecord.id) != nil,
+            LocalService.isLoaded(service.engineLabel), socketReachable(config.socketPath)
+        {
             return currentRecord
         }
 
@@ -255,8 +260,17 @@ public actor LocalEngine {
     /// terminal of this engine ends. For tests, and for "remove Pitwall".
     public func removeService() async {
         guard let service = config.effectiveService else { return }
-        await LocalService.remove(service.engineLabel)
+        // The Keeper goes first. An engine that stops while its Keeper
+        // lives leaves its terminals to it, and they would then end by a
+        // hang-up only, with no stop sequence. The engine looks for its
+        // Keeper every `keeperRetry`: after one second more it has seen it
+        // go, and it stops its terminals itself.
+        let hadKeeper = LocalService.isLoaded(service.keeperLabel)
         await LocalService.remove(service.keeperLabel)
+        if hadKeeper, LocalService.isLoaded(service.engineLabel) {
+            try? await Task.sleep(for: .seconds(Limits.keeperRetry + 1))
+        }
+        await LocalService.remove(service.engineLabel)
         try? FileManager.default.removeItem(at: service.enginePlist())
         try? FileManager.default.removeItem(at: service.keeperPlist())
     }

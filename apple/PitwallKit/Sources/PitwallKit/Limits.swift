@@ -31,6 +31,9 @@ public enum Limits {
     /// The app waits this long for the planned stop of its Local engine
     /// before it kills it, in seconds.
     public static let engineStopWait: TimeInterval = 12
+    /// An engine looks for a Keeper that died this often, in seconds
+    /// (`KEEPER_RETRY` of CONTRACTS-2.md section 10).
+    public static let keeperRetry: TimeInterval = 1
     /// Scrollback of a terminal view in the app, in lines.
     public static let clientScrollbackLines = 50_000
     /// A terminal is at least this big and at most this big, in both directions.
