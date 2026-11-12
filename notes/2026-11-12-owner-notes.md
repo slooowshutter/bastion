@@ -85,3 +85,17 @@ Answer: Pitwall runs no VM. The builder sandbox is `sandbox-exec` (macOS kernel 
 > go on
 
 Outcome: the lead went on with the work of note 39 (the bug of the pairing with the 14 first).
+
+## Note 43: how much is 16 MB of logs? Make it bigger now, 500 MB or 1 GB
+
+> Um, how many logs do you estimate sixteen megabytes? to be? Maybe we should put it bigger now. Let's see, like even like five hundred megabytes should be fine. Like even one gigabyte would be fine.  Turn off storage on my computer.
+
+("Turn off storage" is read as "that is nothing for the storage of my computer".)
+
+Answer: measured on the home Mac in test 13 (20 chats, 67 minutes): about 167 bytes a line, so 16 MiB is about 100,000 lines, about one day. But 95% of the lines were one line repeated every second ("no Keeper answers", only when an engine runs without its Keeper). Without it, about 1 MB a day. Changed: `ENGINE_LOG_BYTES` is 512 MiB in CONTRACTS.md and `limits.rs` (with the old file, at most about 1 GiB on disk for each log), and the repeated line is now a debug line after the first one. The engines on the home Mac get it at the next deploy. `docs/TODO.md` section 17 has the numbers.
+
+## Note 42: the login screens (relayed by the planning session, about 15:25)
+
+> im so confused about this whole ui/ux (dont chagne though)
+
+Outcome: the lead reverted its two changes of the login flow (the login "gh of this host" and the sheet that starts on a working login: commits f3bcdbe and d7537d8, reverted before any deploy). They wait as options in the by-hand file. Nothing of the login screens changes until the owner says so.
