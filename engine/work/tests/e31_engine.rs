@@ -1265,7 +1265,10 @@ async fn e31_an_approval_is_taken_back_by_a_save_with_the_tick_off() {
     let session = w.registry.session(&second.setup_terminal_id).expect("the Setup terminal");
     let deadline = std::time::Instant::now() + PATIENCE;
     while !String::from_utf8_lossy(&session.snapshot().await.expect("snapshot").bytes).contains("echo ran > setup.out") {
-        assert!(std::time::Instant::now() < deadline, "the command never showed in the Setup terminal");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the command never showed in the Setup terminal"
+        );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -1359,10 +1362,7 @@ async fn e31_a_file_in_the_folder_of_the_workspaces_is_no_orphan() {
     let w = World::new().await;
     let paths = Paths::new(w.top.join("root"));
     write(&paths.workspaces().join(".DS_Store"), "x");
-    assert_eq!(
-        Engine::orphans_of(&w.store.lock().expect("lock"), &paths),
-        Vec::<String>::new()
-    );
+    assert_eq!(Engine::orphans_of(&w.store.lock().expect("lock"), &paths), Vec::<String>::new());
     std::fs::create_dir_all(paths.workspaces().join("left-behind")).expect("folder");
     assert_eq!(
         Engine::orphans_of(&w.store.lock().expect("lock"), &paths),
@@ -1389,10 +1389,7 @@ async fn e31_a_login_is_checked_when_its_terminal_ends() {
     // The owner "logs in" and leaves the shell.
     write(&w.top.join("root/state/gh").join(&login.git_login_id).join("hosts.yml"), "x\n");
     let session = w.registry.session(&login.terminal_id).expect("the login terminal");
-    session
-        .input(session.status().borrow().epoch, b"exit\n")
-        .await
-        .expect("input");
+    session.input(session.status().borrow().epoch, b"exit\n").await.expect("input");
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     loop {
         let logins = w.registry.subscribe_host().snapshot.git_logins;

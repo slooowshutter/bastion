@@ -571,8 +571,8 @@ impl Registry {
                 true
             } else {
                 state.terminals.insert(id.clone(), terminal);
-            push_host_terminal(&mut state, info.clone());
-            state.host_seq = state.host_seq.saturating_add(1);
+                push_host_terminal(&mut state, info.clone());
+                state.host_seq = state.host_seq.saturating_add(1);
                 let _ = state.host_tx.send((state.host_seq, Event::TerminalUpserted(info.clone())));
                 false
             }

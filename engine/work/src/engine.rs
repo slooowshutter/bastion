@@ -1037,10 +1037,14 @@ impl Engine {
         };
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
-        if stored
-            && let Ok(Some(bytes)) = self.store(|s| s.stored_result(&command_id, now_ms(), ttl))
-            && let Ok(result) = pb::CommandResult::decode(bytes.as_slice())
-        {
+        let stored_result = || {
+            if !stored {
+                return None;
+            }
+            let bytes = self.store(|s| s.stored_result(&command_id, now_ms(), ttl)).ok()??;
+            pb::CommandResult::decode(bytes.as_slice()).ok()
+        };
+        if let Some(result) = stored_result() {
             return result;
         }
         // A command with the ID of one that runs now waits for that one.
@@ -1068,8 +1072,19 @@ impl Engine {
                 ))),
             };
         }
-        let result = answer(self.run(body, local).await);
-        if stored && let Err(error) = self.store(|s| s.store_result(&command_id, now_ms(), &result.encode_to_vec())) {
+        // A run with this ID can have ended between the look at the stored
+        // results and the look at the running commands. It stored its
+        // result before it left `running`, so the result is there now.
+        let again = stored_result();
+        let ran = again.is_none();
+        let result = match again {
+            Some(result) => result,
+            None => answer(self.run(body, local).await),
+        };
+        if ran
+            && stored
+            && let Err(error) = self.store(|s| s.store_result(&command_id, now_ms(), &result.encode_to_vec()))
+        {
             tracing::error!(%error, "the result of a command could not be stored");
         }
         if let Some(done) = done {
@@ -1165,12 +1180,7 @@ mod tests {
         assert!(is_host_path("FILE:///Users/ana/repos/alpha.git"));
         assert!(is_host_path("/Users/ana/repos/alpha.git"));
         assert!(is_host_path("../alpha.git"));
-        for sent in [
-            "",
-            "https://github.com/a/b",
-            "ssh://git@github.com/a/b",
-            "git@github.com:a/b.git",
-        ] {
+        for sent in ["", "https://github.com/a/b", "ssh://git@github.com/a/b", "git@github.com:a/b.git"] {
             assert!(!is_host_path(sent), "{sent}");
         }
     }
