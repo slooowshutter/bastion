@@ -1,0 +1,51 @@
+{
+ "name": "text",
+ "asked": "initialize, a new thread in the temp repository, one turn: Reply with the single word pong",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/text",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 8.708,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 33,
+ "kinds": {
+  "notification account/rateLimits/updated": 1,
+  "notification item/agentMessage/delta": 1,
+  "notification item/completed": 2,
+  "notification item/started": 2,
+  "notification mcpServer/startupStatus/updated": 17,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 2,
+  "notification thread/tokenUsage/updated": 1,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1d054-29c4-76b3-ae9f-7d7e6775e80c",
+  "turn": "01a1d054-2f25-7843-bf38-ff2b82bb7158",
+  "status": "completed"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 8.713
+}

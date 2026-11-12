@@ -1,0 +1,7 @@
+{"t":0.615,"n":1,"p":1,"json":{"id":1,"result":{"userAgent":"pitwall-recorder/0.153.4 (Mac OS 26.6.2; arm64) unknown (pitwall-recorder; 0.1)","codexHome":"/Users/owner/.codex","platformFamily":"unix","platformOs":"macos"}}}
+{"t":0.619,"n":2,"p":1,"json":{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"owner-mac.local","installationId":"00000000-0000-0000-0000-000000000000","environmentId":null},"emittedAtMs":1794497056138}}
+{"t":0.686,"n":3,"p":1,"json":{"id":2,"result":{"exitCode":128,"stdout":"","stderr":"fatal: Unable to create '/private/tmp/pw-p5rec/git-sandbox/repo/.git/worktrees/wt/index.lock': Operation not permitted\n"}}}
+{"t":0.724,"n":4,"p":1,"json":{"id":3,"result":{"exitCode":0,"stdout":"plain\n","stderr":""}}}
+{"t":1.99,"n":5,"p":2,"json":{"id":1,"result":{"userAgent":"pitwall-recorder/0.153.4 (Mac OS 26.6.2; arm64) unknown (pitwall-recorder; 0.1)","codexHome":"/Users/owner/.codex","platformFamily":"unix","platformOs":"macos"}}}
+{"t":1.991,"n":6,"p":2,"json":{"method":"remoteControl/status/changed","params":{"status":"disabled","serverName":"owner-mac.local","installationId":"00000000-0000-0000-0000-000000000000","environmentId":null},"emittedAtMs":1794497057508}}
+{"t":2.14,"n":7,"p":2,"json":{"id":2,"result":{"exitCode":128,"stdout":"","stderr":"fatal: Unable to create '/private/tmp/pw-p5rec/git-sandbox/repo/.git/index.lock': Operation not permitted\n"}}}

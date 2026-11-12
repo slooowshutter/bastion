@@ -1,0 +1,52 @@
+{
+ "name": "git-sandbox",
+ "asked": "no model: `command/exec` runs `git add` and `git commit` under the same sandbox policy as `commit-in-worktree`, in the linked worktree (process 1, started in the worktree), then a plain write of a file there, then the same commit in the main checkout of the repository (process 2, started in it)",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/git-sandbox",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 1.779,
+   "status": 0,
+   "ended_by": "stdin closed"
+  },
+  {
+   "p": 2,
+   "t": 3.633,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 7,
+ "kinds": {
+  "notification remoteControl/status/changed": 2,
+  "response": 5
+ },
+ "saved": {},
+ "shell": [
+  {
+   "t": 2.268,
+   "step": 17,
+   "shell": "git -C wt log --oneline; git -C repo log --oneline; git -C wt status --short",
+   "status": 0,
+   "stdout": "dcf871a first\ndcf871a first\n?? plain.txt\n?? probe.txt\n",
+   "stderr": ""
+  }
+ ],
+ "notes": [],
+ "seconds": 3.637
+}

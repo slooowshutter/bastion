@@ -1,0 +1,63 @@
+{
+ "name": "file-change",
+ "asked": "a turn that writes a file with apply_patch, with the approval policy `untrusted`; the request for approval is answered with `accept`",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\""
+ ],
+ "work": "/private/tmp/pw-p5rec/file-change",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 11.753,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 66,
+ "kinds": {
+  "notification account/rateLimits/updated": 2,
+  "notification item/agentMessage/delta": 18,
+  "notification item/completed": 5,
+  "notification item/started": 5,
+  "notification mcpServer/startupStatus/updated": 18,
+  "notification remoteControl/status/changed": 1,
+  "notification serverRequest/resolved": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 4,
+  "notification thread/tokenUsage/updated": 2,
+  "notification turn/completed": 1,
+  "notification turn/diff/updated": 3,
+  "notification turn/started": 1,
+  "request item/fileChange/requestApproval": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1d055-0afe-7b73-a546-043c4d7cb47f",
+  "turn": "01a1d055-1015-7353-9fbb-7bb76f91cca0",
+  "status": "completed"
+ },
+ "shell": [
+  {
+   "t": 10.36,
+   "step": 12,
+   "shell": "cat hello.txt; git status --short",
+   "status": 0,
+   "stdout": "patch test\n?? hello.txt\n",
+   "stderr": ""
+  }
+ ],
+ "notes": [],
+ "seconds": 11.783
+}
