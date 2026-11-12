@@ -260,3 +260,16 @@ More facts of these runs:
 - With no model and no cost (`ephemeral: true`, no turn): `mcpServerStatus/list` answers in a process with no thread. With `features.apps=false` and `features.plugins=false` it lists only the servers of `config.toml`. A `-c mcp_servers."name".enabled=false` with a quoted name ends the process; a bare name works. `enabled=false` for a name that has no entry ends the process too.
 - Usage: `profile-commit` 243,997 input tokens (219,264 cached) and 1,182 output; `hub-resume` 215,238 (184,320) and 754, then 29,856 (29,568) and 8; `hub` 49,782 (32,640) and 130. The 5-hour percent went from 0 to 1, the weekly one stayed at 24.
 - Left on the Mac: three threads in `~/.codex/sessions/2026/11/12/` (the `saved.thread` values), and two ephemeral threads of the checks with no model.
+
+## Third set (12 Nov 2026, for the third version of CONTRACTS-5.md)
+
+No model turn. One scenario, `config-read`: a process with a scratch `CODEX_HOME` (a `config.toml` with the two MCP servers `plain` and `a.b`, no login), no thread, and the request `config/read` with `includeLayers: false`. The answer holds `result.config.mcp_servers` with both names as its keys. No program of a server ran (the result file lists the work folder: no marker), and the owner's own `config.toml` did not change (its checksum before and after).
+
+Checked the same way, with no recording kept (a scratch `CODEX_HOME`, an ephemeral thread, a marker file for each planted server):
+
+- **Which project config files Codex reads.** A thread that starts in a linked worktree read `<worktree>/.codex/config.toml` and started its server. It did not read the file of a subfolder, of the main folder of the repository, of the folder above the worktree, or of the folder above that. A thread that starts in a subfolder read both the file of the subfolder and the one of the worktree root.
+- A project file with `default_permissions`, `approval_policy` and `notify` did not change the profile or the approval policy that the `-c` flags set (`activePermissionProfile: {"id":"pitwall"}`, `on-request`).
+- `config/read` with a `cwd` before any thread did not show the servers of the project file (the project is not trusted yet), and `hooks/list` for that folder gave an empty list.
+- **`thread/start` writes a trust line**: after one thread, `config.toml` of the scratch home held `[projects."<main folder of the repository>"] trust_level = "trusted"`. A recording that starts a thread with the owner's real config folder leaves such a line in his file: the second set did, and the lead removed them.
+
+`tests/codex-stream/replay_agent.py` has a new flag, `--hub-ready`: it prints one start notification `ready` of the MCP server `pitwall` after the thread answer when the recording holds none before its first turn. It is for a host that waits for the hub entry (CONTRACTS-5.md 5.2 step 4), and it is the only frame that is not of a recording.
