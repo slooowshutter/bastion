@@ -4,15 +4,14 @@
 //! turns a status that is not 0 into `TOOL_FAILED`, unless its comment
 //! says what else the status means.
 
-// The stubs do not use their arguments. Card E23 removes this line.
-#![allow(unused_variables)]
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use pitwall_core::{EngineError, not_built};
+use pitwall_core::EngineError;
+use pitwall_core::limits::TOOL_TIMEOUT;
 use pitwall_protocol::pb;
 
-use crate::tools::Tools;
+use crate::tools::{Tools, run};
 
 /// The environment of a tool run: pairs of a name and a value.
 pub type Env = [(String, String)];
@@ -20,7 +19,30 @@ pub type Env = [(String, String)];
 /// `Git` when `folder` holds an entry `.git` (a folder or a file), else
 /// `Folder`. Looks at the disk only.
 pub fn kind_of(folder: &Path) -> pb::ProjectKind {
-    not_built("E23")
+    match std::fs::symlink_metadata(folder.join(".git")) {
+        Ok(_) => pb::ProjectKind::Git,
+        Err(_) => pb::ProjectKind::Folder,
+    }
+}
+
+/// Takes the user and the password out of an address that `git` printed.
+/// Only `http://` and `https://` carry one: `ssh://git@github.com/a/b` and
+/// `git@github.com:a/b` stay as they are.
+fn strip_credentials(url: &str) -> String {
+    for scheme in ["http://", "https://"] {
+        let Some(rest) = url.strip_prefix(scheme) else {
+            continue;
+        };
+        let Some(at) = rest.find('@') else {
+            return url.to_string();
+        };
+        let slash = rest.find('/').unwrap_or(rest.len());
+        if at < slash {
+            return format!("{scheme}{}", &rest[at + 1..]);
+        }
+        return url.to_string();
+    }
+    url.to_string()
 }
 
 /// `git remote get-url origin`. An empty text when there is no origin. The
@@ -28,43 +50,131 @@ pub fn kind_of(folder: &Path) -> pb::ProjectKind {
 /// `https://user:token@github.com/a/b` the answer is `https://github.com/a/b`.
 /// The engine never keeps them.
 pub async fn origin_url(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
-    not_built("E23")
+    let outcome = run(&tools.git, &["remote", "get-url", "origin"], main, env, TOOL_TIMEOUT).await?;
+    if !outcome.success() {
+        return Ok(String::new());
+    }
+    Ok(strip_credentials(outcome.stdout.trim()))
 }
 
 /// The branch that `HEAD` names (`git symbolic-ref --short HEAD`), or
 /// "main" when it names none.
 pub async fn head_branch(tools: &Tools, main: &Path, env: &Env) -> Result<String, EngineError> {
-    not_built("E23")
+    let outcome = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], main, env, TOOL_TIMEOUT).await?;
+    if outcome.success() {
+        Ok(outcome.stdout.trim().to_string())
+    } else {
+        Ok("main".to_string())
+    }
 }
 
 /// The common git folder as an absolute path:
 /// `git rev-parse --path-format=absolute --git-common-dir`.
 pub async fn common_dir(tools: &Tools, folder: &Path, env: &Env) -> Result<PathBuf, EngineError> {
-    not_built("E23")
+    let outcome = run(
+        &tools.git,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        folder,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?
+    .ok("git rev-parse --git-common-dir")?;
+    let path = PathBuf::from(outcome.stdout.trim());
+    std::fs::canonicalize(&path).map_err(|error| EngineError::internal("the common git folder", error))
 }
 
 /// Every path that git tracks in this worktree (`git ls-files -z`).
 pub async fn tracked(tools: &Tools, worktree: &Path, env: &Env) -> Result<BTreeSet<String>, EngineError> {
-    not_built("E23")
+    let outcome = run(&tools.git, &["ls-files", "-z"], worktree, env, TOOL_TIMEOUT)
+        .await?
+        .ok("git ls-files")?;
+    Ok(outcome
+        .stdout
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
 }
 
 /// True when `refs/heads/<branch>` or `refs/remotes/origin/<branch>`
 /// exists in the clone.
 pub async fn branch_taken(tools: &Tools, main: &Path, branch: &str, env: &Env) -> Result<bool, EngineError> {
-    not_built("E23")
+    for full in [format!("refs/heads/{branch}"), format!("refs/remotes/origin/{branch}")] {
+        let outcome = run(&tools.git, &["show-ref", "--verify", "--quiet", &full], main, env, TOOL_TIMEOUT).await?;
+        // Status 1 is "does not exist". Any other not-0 status is a failure.
+        if outcome.status == Some(1) {
+            continue;
+        }
+        outcome.ok(&format!("git show-ref --verify {full}"))?;
+        return Ok(true);
+    }
+    Ok(false)
 }
 
 /// The commit ID of a revision, or `None` when git does not know it
 /// (`git rev-parse --verify --quiet <rev>^{commit}`).
 pub async fn commit_of(tools: &Tools, folder: &Path, rev: &str, env: &Env) -> Result<Option<String>, EngineError> {
-    not_built("E23")
+    let target = format!("{rev}^{{commit}}");
+    let outcome = run(
+        &tools.git,
+        &["rev-parse", "--verify", "--quiet", &target],
+        folder,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?;
+    // `--verify --quiet` says status 1 and nothing when it knows no such commit.
+    if outcome.status == Some(1) {
+        return Ok(None);
+    }
+    let outcome = outcome.ok(&format!("git rev-parse --verify {rev}"))?;
+    Ok(Some(outcome.stdout.trim().to_string()))
 }
 
 /// `git fetch origin -- <what>`. The `--` matters: without it a `what` that
 /// starts with `-` would be an option of git, and `--upload-pack=<command>`
 /// runs a command.
 pub async fn fetch(tools: &Tools, main: &Path, what: &str, env: &Env) -> Result<(), EngineError> {
-    not_built("E23")
+    run(&tools.git, &["fetch", "origin", "--", what], main, env, TOOL_TIMEOUT)
+        .await?
+        .ok("git fetch origin")?;
+    Ok(())
+}
+
+/// True when `porcelain` (the output of `git worktree list --porcelain`)
+/// has a block whose `worktree` path resolves to `folder`.
+fn worktree_known(porcelain: &str, folder: &Path) -> bool {
+    let Some(want) = std::fs::canonicalize(folder).ok() else {
+        return false;
+    };
+    porcelain.split("\n\n").any(|block| {
+        block
+            .lines()
+            .filter_map(|line| line.strip_prefix("worktree "))
+            .any(|path| std::fs::canonicalize(path).ok() == Some(want.clone()))
+    })
+}
+
+/// True when a block of `porcelain` has the path of `folder` AND exactly the
+/// line `branch refs/heads/<branch>`.
+fn worktree_on_branch(porcelain: &str, folder: &Path, branch: &str) -> bool {
+    let Some(want) = std::fs::canonicalize(folder).ok() else {
+        return false;
+    };
+    let target = format!("refs/heads/{branch}");
+    porcelain.split("\n\n").any(|block| {
+        let mut path = None;
+        let mut on_branch = false;
+        for line in block.lines() {
+            if let Some(found) = line.strip_prefix("worktree ") {
+                path = Some(found);
+            } else if let Some(found) = line.strip_prefix("branch ") {
+                on_branch = found == target;
+            }
+        }
+        on_branch && path.is_some_and(|path| std::fs::canonicalize(path).ok() == Some(want.clone()))
+    })
 }
 
 /// `git worktree add -b <branch> <folder> <start_ref>` in the main folder.
@@ -85,26 +195,188 @@ pub async fn worktree_add(
     again: bool,
     env: &Env,
 ) -> Result<(), EngineError> {
-    not_built("E23")
+    let mut create = true;
+    if again {
+        let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
+            .await?
+            .ok("git worktree list")?;
+        // Only a worktree of ours on exactly this branch may be replaced.
+        create = !worktree_on_branch(&listing.stdout, folder, branch);
+        worktree_remove(tools, main, folder, env).await?;
+    }
+    let flag = if create { "-b" } else { "-B" };
+    let folder_text = folder.to_string_lossy();
+    run(
+        &tools.git,
+        &["worktree", "add", flag, branch, folder_text.as_ref(), start_ref],
+        main,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?
+    .ok("git worktree add")?;
+    Ok(())
 }
 
 /// `git worktree remove --force <folder>` when git knows the folder, then
 /// `git worktree prune`. A folder that git does not know and that exists
 /// on disk is removed from the disk. No error when nothing is there.
 pub async fn worktree_remove(tools: &Tools, main: &Path, folder: &Path, env: &Env) -> Result<(), EngineError> {
-    not_built("E23")
+    let listing = run(&tools.git, &["worktree", "list", "--porcelain"], main, env, TOOL_TIMEOUT)
+        .await?
+        .ok("git worktree list")?;
+    if worktree_known(&listing.stdout, folder) {
+        let folder_text = folder.to_string_lossy();
+        run(
+            &tools.git,
+            &["worktree", "remove", "--force", folder_text.as_ref()],
+            main,
+            env,
+            TOOL_TIMEOUT,
+        )
+        .await?
+        .ok("git worktree remove")?;
+    }
+    run(&tools.git, &["worktree", "prune"], main, env, TOOL_TIMEOUT)
+        .await?
+        .ok("git worktree prune")?;
+    if let Ok(metadata) = std::fs::symlink_metadata(folder) {
+        let removed = if metadata.is_dir() {
+            std::fs::remove_dir_all(folder)
+        } else {
+            std::fs::remove_file(folder)
+        };
+        removed.map_err(|error| EngineError::internal("remove the folder of a worktree", error))?;
+    }
+    Ok(())
 }
 
 /// `(behind, ahead)` of `HEAD` of the worktree against `origin/<base>`:
 /// `git rev-list --left-right --count origin/<base>...HEAD`. `(0, 0)`
 /// when `origin/<base>` does not exist.
 pub async fn behind_ahead(tools: &Tools, worktree: &Path, base: &str, env: &Env) -> Result<(u32, u32), EngineError> {
-    not_built("E23")
+    let range = format!("origin/{base}...HEAD");
+    let outcome = run(
+        &tools.git,
+        &["rev-list", "--left-right", "--count", &range],
+        worktree,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?;
+    if !outcome.success() {
+        return Ok((0, 0));
+    }
+    let mut numbers = outcome.stdout.split_whitespace();
+    let behind = numbers
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| EngineError::internal("git rev-list --count", "no behind number"))?;
+    let ahead = numbers
+        .next()
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or_else(|| EngineError::internal("git rev-list --count", "no ahead number"))?;
+    Ok((behind, ahead))
 }
 
 /// True when `git status --porcelain --ignored -- <path>` prints a line:
 /// the file has a change that is not committed, git does not track it, or
 /// git ignores it.
 pub async fn is_changed(tools: &Tools, main: &Path, path: &str, env: &Env) -> Result<bool, EngineError> {
-    not_built("E23")
+    let outcome = run(
+        &tools.git,
+        &["status", "--porcelain", "--ignored", "--", path],
+        main,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?
+    .ok("git status")?;
+    Ok(!outcome.stdout.trim().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn git_program() -> PathBuf {
+        ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .expect("git is installed")
+    }
+
+    fn tools() -> Tools {
+        Tools {
+            git: git_program(),
+            gh: PathBuf::from("/no/such/gh"),
+        }
+    }
+
+    fn env() -> Vec<(String, String)> {
+        [
+            ("GIT_CONFIG_GLOBAL", "/dev/null"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_AUTHOR_NAME", "Test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ]
+        .into_iter()
+        .map(|(key, value)| (key.to_string(), value.to_string()))
+        .collect()
+    }
+
+    fn git(folder: &Path, args: &[&str]) {
+        let output = Command::new(git_program())
+            .args(args)
+            .current_dir(folder)
+            .envs(env())
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    fn repo(folder: &Path) {
+        std::fs::create_dir_all(folder).expect("folder");
+        git(folder, &["init", "-q", "-b", "main"]);
+    }
+
+    #[tokio::test]
+    async fn e23_tracked_in_a_repository_with_no_commit_is_empty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        let tracked = tracked(&tools(), &main, &env()).await.expect("tracked");
+        assert!(tracked.is_empty(), "{tracked:?}");
+    }
+
+    #[tokio::test]
+    async fn e23_worktree_add_with_a_start_ref_that_does_not_exist_fails_and_leaves_no_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        std::fs::write(main.join("README.md"), "# test\n").expect("write");
+        git(&main, &["add", "README.md"]);
+        git(&main, &["commit", "-q", "-m", "first"]);
+        let folder = main.join("w/one");
+        let error = worktree_add(&tools(), &main, &folder, "caracas", "origin/main", false, &env())
+            .await
+            .expect_err("no such start");
+        assert_eq!(error.code, pb::ErrorCode::ToolFailed);
+        assert!(!folder.exists(), "the failed add left a folder");
+    }
+
+    #[tokio::test]
+    async fn e23_common_dir_from_a_folder_inside_the_main_folder_is_the_main_one() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let main = std::fs::canonicalize(dir.path()).expect("resolve");
+        repo(&main);
+        let inside = main.join("deep/er");
+        std::fs::create_dir_all(&inside).expect("folders");
+        assert_eq!(common_dir(&tools(), &inside, &env()).await.expect("common dir"), main.join(".git"));
+    }
 }
