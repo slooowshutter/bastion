@@ -259,30 +259,55 @@ public struct ApprovalRow: Equatable, Sendable, Identifiable {
     }
 }
 
-/// What an approval card says.
+/// What an approval card says. The card never hides a part of what the
+/// owner allows: the box holds the whole text, and what cannot be seen in
+/// it is made visible or named.
 public struct ApprovalSummary: Equatable, Sendable {
     /// By `tool_name` of the request: `Bash` "Run a command"; `Edit` and
     /// `MultiEdit` "Edit a file"; `Write` "Write a file"; every other tool
     /// "Use <title of the request>", and "Use <tool_name>" when the title
     /// is empty.
     public var title: String
-    /// What the agent wants to do, cut to its first 400 characters:
+    /// What the agent wants to do, whole. It is never cut here: the host
+    /// already keeps the input under `TOOL_INPUT_EVENT_MAX_BYTES`.
     /// - `Bash`: the text value of the key `command` of the input.
     /// - `Edit`, `MultiEdit`, `Write`: the text value of the key `file_path`.
     /// - Every other tool, and a tool of this list whose input has no such
     ///   text: `description` of the request when it is not empty, else
-    ///   `input_json` of the request with every line end replaced by one space.
+    ///   `input_json` of the request as it is.
     ///
     /// "The input" is `input_json` of the request, read as a JSON object.
+    ///
+    /// Then every character that a view would not show is replaced by the
+    /// mark `⟨U+XXXX⟩`, with its code point as 4 hexadecimal digits in
+    /// upper case between U+27E8 and U+27E9 (`⟨U+202E⟩`, `⟨U+001B⟩`). These
+    /// are, by Unicode scalar: the control characters (U+0000 to U+001F and
+    /// U+007F to U+009F) except the line end U+000A and the tab U+0009; the
+    /// bidi controls U+200E, U+200F, U+202A to U+202E and U+2066 to U+2069;
+    /// and the characters of no width U+200B to U+200D and U+FEFF. So a
+    /// carriage return is a mark too.
     public var box: String
     /// True when the tool is `Bash` and `box` is its command: the view puts
     /// "$ " before it.
     public var boxIsCommand: Bool
+    /// True when `box` holds a run of spaces (U+0020) and tabs that can
+    /// push text out of sight: more than 3 of them at the end of a line
+    /// (before a line end, or at the end of the text), or more than 40 in a
+    /// row anywhere. The run stays in `box`. The view then says "This
+    /// command holds long runs of spaces." under the box.
+    public var hasHiddenSpace: Bool
+    /// True when the host cut the input: `input_cut` of the request is
+    /// true, or its `input_json` is exactly `{"cut":true}`. The owner
+    /// cannot see what he would allow, so the view says "The host cut this
+    /// input: it is too long to show whole." and its "Allow" button is off.
+    public var inputCut: Bool
 
-    public init(title: String, box: String, boxIsCommand: Bool) {
+    public init(title: String, box: String, boxIsCommand: Bool, hasHiddenSpace: Bool = false, inputCut: Bool = false) {
         self.title = title
         self.box = box
         self.boxIsCommand = boxIsCommand
+        self.hasHiddenSpace = hasHiddenSpace
+        self.inputCut = inputCut
     }
 }
 

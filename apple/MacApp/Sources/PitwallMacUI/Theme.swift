@@ -310,8 +310,15 @@ public enum Theme {
         public static let approvalBoxRadius: CGFloat = 8
         public static let approvalBoxPaddingX: CGFloat = 14
         public static let approvalBoxPaddingY: CGFloat = 10
-        /// The box shows at most this many lines of its text. Ours.
+        /// The box is at most this many lines high. A longer text scrolls inside it. Ours.
         public static let approvalBoxMaxLines = 8
+        /// A note under the box: its text size, the height of one note, and
+        /// the space between the box and the first note. Ours.
+        public static let approvalNoteSize: CGFloat = 12
+        public static let approvalNoteHeight: CGFloat = 18
+        public static let approvalNoteTop: CGFloat = 6
+        /// The opacity of "Allow" while it is off. Ours.
+        public static let approvalOffOpacity: CGFloat = 0.4
         /// Between the box and the buttons. 366.
         public static let approvalButtonsTop: CGFloat = 16
         /// "Allow" and "Deny": a pill of this height. 367.
