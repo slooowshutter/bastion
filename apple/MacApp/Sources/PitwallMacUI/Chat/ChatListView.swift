@@ -1449,27 +1449,38 @@ private final class ListButton: NSButton {
 /// (`ascender` to `descender`), so the box is centered on the text and not on
 /// the taller line fragment, and pads it with `codePaddingX` and
 /// `codePaddingY`.
-private final class ChatTextView: NSTextView {
+final class ChatTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
-        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
+        Theme.Chat.codeBackground.setFill()
+        for box in inlineCodeBoxes() {
+            NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
+        }
+    }
+
+    /// The boxes behind inline code, one for each line that a run covers, in
+    /// the coordinates of the view.
+    func inlineCodeBoxes() -> [NSRect] {
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return [] }
         let origin = textContainerOrigin
         let full = NSRange(location: 0, length: storage.length)
+        var boxes: [NSRect] = []
         storage.enumerateAttribute(inlineCodeKey, in: full, options: []) { value, range, _ in
             guard value != nil else { return }
             let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? Theme.Font.mono(Theme.Chat.codeSize)
             let glyphRange = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-            layout.enumerateLineFragments(forGlyphRange: glyphRange) { _, _, _, lineGlyphRange, _ in
+            layout.enumerateLineFragments(forGlyphRange: glyphRange) { fragment, _, _, lineGlyphRange, _ in
                 let part = NSIntersectionRange(glyphRange, lineGlyphRange)
                 guard part.length > 0 else { return }
-                let baseline = layout.location(forGlyphAt: part.location).y
+                // `location(forGlyphAt:)` is relative to its line fragment: a
+                // run that wrapped was drawn on the first line (the lead, after A23).
+                let baseline = fragment.minY + layout.location(forGlyphAt: part.location).y
                 let span = layout.boundingRect(forGlyphRange: part, in: container)
                 let top = baseline - font.ascender
                 var box = NSRect(x: span.minX, y: top, width: span.width, height: font.ascender - font.descender)
                 box = box.insetBy(dx: -Theme.Chat.codePaddingX, dy: -Theme.Chat.codePaddingY)
-                box = box.offsetBy(dx: origin.x, dy: origin.y)
-                Theme.Chat.codeBackground.setFill()
-                NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
+                boxes.append(box.offsetBy(dx: origin.x, dy: origin.y))
             }
         }
+        return boxes
     }
 }

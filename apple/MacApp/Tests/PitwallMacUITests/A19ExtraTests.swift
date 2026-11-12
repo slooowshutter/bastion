@@ -138,3 +138,19 @@ private func scrollViews(_ root: NSView?) -> [NSScrollView] {
     #expect(clip.bounds.maxY - lastRow.maxY >= Theme.Chat.bottomPadding - 1, "the bottom inset is under the last row")
     #expect(bench.list.isAtBottom)
 }
+
+/// The lead, after A23: the background of inline code that wrapped to a
+/// second line is drawn on that line, not on the first one.
+@MainActor @Test func a19_wrappedInlineCodeHasItsBackgroundOnItsOwnLine() throws {
+    let words = String(repeating: "word ", count: 30)
+    let block = ChatTextBlock.paragraph([InlineRun(words), InlineRun("theCode", style: .code)])
+    let bench = Bench([textRow("t#0", block, gap: .none)], size: NSSize(width: 700, height: 400))
+    let view = try #require(textViews(bench.cell("t#0")).compactMap { $0 as? ChatTextView }.first)
+    let layout = try #require(view.layoutManager)
+    let codeGlyph = layout.glyphIndexForCharacter(at: (words as NSString).length + 2)
+    let codeLine = layout.lineFragmentRect(forGlyphAt: codeGlyph, effectiveRange: nil).offsetBy(dx: 0, dy: view.textContainerOrigin.y)
+    #expect(codeLine.minY > 1, "the code wrapped to a later line")
+    let boxes = view.inlineCodeBoxes()
+    #expect(boxes.count == 1)
+    #expect(boxes.allSatisfy { $0.midY > codeLine.minY && $0.midY < codeLine.maxY }, "the box is on the line of the code: \(boxes) in \(codeLine)")
+}
