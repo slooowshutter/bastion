@@ -76,7 +76,64 @@ public struct EditorDocument: Equatable, Sendable {
     /// In the cases 1 to 3, `lineEnds` is `.lf` and `hasBOM` is false. In
     /// Swift "\r\n" is one `Character`: work on `unicodeScalars` or `utf8`.
     public static func open(path: String, data: Data, revision: String, bytes: UInt64, binary: Bool, isText: Bool) -> EditorDocument {
-        notBuilt("A26c")
+        let raw = [UInt8](data)
+        let decoded = String(decoding: raw, as: UTF8.self)
+        if binary {
+            return EditorDocument(path: path, revision: revision, text: "", lineEnds: .lf, hasBOM: false, readOnly: .binary)
+        }
+        if revision.isEmpty || bytes > UInt64(Limits.fileReadMaxBytes) {
+            return EditorDocument(path: path, revision: "", text: decoded, lineEnds: .lf, hasBOM: false, readOnly: .tooLarge)
+        }
+        if !isText {
+            return EditorDocument(path: path, revision: revision, text: decoded, lineEnds: .lf, hasBOM: false, readOnly: .notUTF8)
+        }
+        let hasBOM = raw.count >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF
+        let body = hasBOM ? Array(raw[3...]) : raw
+        let ends = lineEnds(of: body)
+        let text = ends == .crlf ? String(decoding: normalizeCRLF(body), as: UTF8.self) : String(decoding: body, as: UTF8.self)
+        return EditorDocument(path: path, revision: revision, text: text, lineEnds: ends, hasBOM: hasBOM, readOnly: nil)
+    }
+
+    /// The line ends of `bytes`, on `\r` and `\n` only.
+    private static func lineEnds(of bytes: [UInt8]) -> LineEnds {
+        var hasCR = false
+        var hasCRLF = false
+        var loneLF = false
+        var loneCR = false
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x0D {
+                hasCR = true
+                if i + 1 < bytes.count, bytes[i + 1] == 0x0A {
+                    hasCRLF = true
+                    i += 2
+                    continue
+                }
+                loneCR = true
+            } else if bytes[i] == 0x0A {
+                loneLF = true
+            }
+            i += 1
+        }
+        if !hasCR { return .lf }
+        if hasCRLF, !loneLF, !loneCR { return .crlf }
+        return .mixed
+    }
+
+    /// Every "\r\n" as one "\n", every other byte as it is.
+    private static func normalizeCRLF(_ bytes: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        var i = 0
+        while i < bytes.count {
+            if bytes[i] == 0x0D, i + 1 < bytes.count, bytes[i + 1] == 0x0A {
+                out.append(0x0A)
+                i += 2
+            } else {
+                out.append(bytes[i])
+                i += 1
+            }
+        }
+        return out
     }
 
     /// The bytes that a save of `text` (the text of the code view now)
@@ -95,6 +152,24 @@ public struct EditorDocument: Equatable, Sendable {
     /// `data(for: text)` with the text unchanged gives the bytes that
     /// were read.
     public func data(for text: String) -> Data {
-        notBuilt("A26c")
+        let bytes = Array(text.utf8)
+        var out: [UInt8] = []
+        if hasBOM { out.append(contentsOf: [0xEF, 0xBB, 0xBF]) }
+        if lineEnds == .crlf {
+            var previousWasCR = false
+            for byte in bytes {
+                if byte == 0x0A {
+                    if !previousWasCR { out.append(0x0D) }
+                    out.append(0x0A)
+                    previousWasCR = false
+                } else {
+                    out.append(byte)
+                    previousWasCR = byte == 0x0D
+                }
+            }
+        } else {
+            out.append(contentsOf: bytes)
+        }
+        return Data(out)
     }
 }
