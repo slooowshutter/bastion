@@ -39,13 +39,31 @@ public enum AgentDot: String, Equatable, Sendable {
     ///   - lastTurnFailed: the newest turn of the chat ended with the
     ///     status `failed`.
     public static func of(chat: PWChat, seenSeq: UInt64, lastTurnFailed: Bool) -> AgentDot {
-        notBuilt("A22")
+        if chat.pendingApprovals > 0 || chat.state == .requiresAction || chat.state == .limitWait {
+            return .needsYou
+        }
+        switch chat.state {
+        case .starting, .running, .compacting:
+            return .working
+        default:
+            break
+        }
+        if lastTurnFailed {
+            return .error
+        }
+        if chat.lastSeq > seenSeq && chat.lastSeq > 0 {
+            return .unread
+        }
+        return .idle
     }
 
     /// The dot of a workspace, from the dots of its chats: the first of
     /// `.needsYou`, `.working`, `.error`, `.unread` that one of them has.
     /// Else, and with no chat, `.idle`.
     public static func of(workspace: [AgentDot]) -> AgentDot {
-        notBuilt("A22")
+        for candidate in [AgentDot.needsYou, .working, .error, .unread] where workspace.contains(candidate) {
+            return candidate
+        }
+        return .idle
     }
 }
