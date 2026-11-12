@@ -49,7 +49,8 @@ pub enum ExitStatus {
 /// A started process with its pseudo terminal.
 pub struct Pty {
     pty: pty_process::Pty,
-    child: Child,
+    /// `None` for an adopted terminal: its process is not a child of this engine.
+    child: Option<Child>,
     /// The name of the terminal device, without the `/dev/` head, for `ps -t`.
     tty: String,
     /// A second handle on the terminal, so that `stop` can ask for its
@@ -101,7 +102,8 @@ impl PtyHandle {
 
 /// The process itself: its identity, its end and the stop sequence.
 pub struct PtyControl {
-    child: Child,
+    /// `None` for an adopted terminal.
+    child: Option<Child>,
     tty: String,
     tty_fd: OwnedFd,
     identity: ProcessIdentity,
@@ -119,6 +121,9 @@ const PS: &str = "/bin/ps";
 /// step. A process that got `SIGKILL` ends at once: this is for the case
 /// that no signal could be sent at all.
 const STATUS_WAIT: Duration = Duration::from_secs(2);
+
+/// How often the engine looks if the process of an adopted terminal is gone.
+const ADOPTED_POLL: Duration = Duration::from_millis(200);
 
 impl Pty {
     /// Starts the process.
@@ -158,11 +163,58 @@ impl Pty {
         let start_time = procinfo::start_time(pid).unwrap_or(0);
         Ok(Pty {
             pty,
-            child,
+            child: Some(child),
             tty,
             tty_fd,
             identity: ProcessIdentity { pid, start_time },
         })
+    }
+
+    /// Takes over a terminal whose process another engine started: `master`
+    /// is the PTY master that the Keeper held (CONTRACTS-2.md section 8.4),
+    /// and `identity` is its process as the store has it. Nothing is started
+    /// and no signal is sent.
+    ///
+    /// An error when `master` is not a terminal: any process of the user can
+    /// reach the socket of the Keeper, so the descriptor is not trusted.
+    pub fn adopt(master: OwnedFd, identity: ProcessIdentity) -> io::Result<Pty> {
+        if !rustix::termios::isatty(&master) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the descriptor from the Keeper is not a terminal",
+            ));
+        }
+        let flags = rustix::fs::fcntl_getfl(&master)?;
+        rustix::fs::fcntl_setfl(&master, flags | rustix::fs::OFlags::NONBLOCK)?;
+        let tty_path =
+            rustix::pty::ptsname(&master, Vec::new()).map_err(|error| io::Error::other(format!("read the terminal name: {error}")))?;
+        let tty_path = tty_path.to_string_lossy();
+        let tty = tty_path.strip_prefix("/dev/").unwrap_or(&tty_path).to_string();
+        let tty_fd = master.try_clone()?;
+        // The one `unsafe` of adoption (CONTRACTS-2.md section 12, item 13):
+        // tokio has no safe way to watch a descriptor that it did not open.
+        // SAFETY: `master` is an `OwnedFd`, so it is valid and open, and it
+        // stays open for as long as the `Pty` that owns it now. It is a
+        // terminal (`isatty` above), and it is in non-blocking mode.
+        #[allow(unsafe_code)]
+        let pty = unsafe { pty_process::Pty::from_fd(master) }.map_err(|error| pty_error("watch the adopted terminal", error))?;
+        Ok(Pty {
+            pty,
+            child: None,
+            tty,
+            tty_fd,
+            identity,
+        })
+    }
+
+    /// The process of this terminal.
+    pub fn identity(&self) -> ProcessIdentity {
+        self.identity
+    }
+
+    /// A duplicate of the PTY master, for the Keeper.
+    pub fn master(&self) -> io::Result<OwnedFd> {
+        self.tty_fd.try_clone()
     }
 
     /// The three parts, so that one task can read while another writes.
@@ -236,8 +288,18 @@ impl PtyControl {
         if let Some(status) = &self.status {
             return Ok(status.clone());
         }
-        let raw = self.child.wait().await?;
-        let status = exit_status(raw);
+        let status = match self.child.as_mut() {
+            Some(child) => exit_status(child.wait().await?),
+            // An adopted process is not a child: nobody tells this engine
+            // its exit status. It is gone when its ID has no process any
+            // more, or one with another start time (CONTRACTS-2.md 8.4).
+            None => {
+                while self.adopted_runs() {
+                    tokio::time::sleep(ADOPTED_POLL).await;
+                }
+                ExitStatus::Unknown
+            }
+        };
         self.status = Some(status.clone());
         Ok(status)
     }
@@ -301,13 +363,22 @@ impl PtyControl {
         self.finish().await
     }
 
+    /// True while the process of an adopted terminal is still the one that
+    /// the store named: the same ID with the same start time.
+    fn adopted_runs(&self) -> bool {
+        self.identity.start_time != 0 && procinfo::start_time(self.identity.pid).ok() == Some(self.identity.start_time)
+    }
+
     /// The status, when the process already ended. Reaps it too.
     async fn try_end(&mut self) -> io::Result<Option<ExitStatus>> {
         if let Some(status) = &self.status {
             return Ok(Some(status.clone()));
         }
-        if let Some(raw) = self.child.try_wait()? {
-            let status = exit_status(raw);
+        let ended = match self.child.as_mut() {
+            Some(child) => child.try_wait()?.map(exit_status),
+            None => (!self.adopted_runs()).then_some(ExitStatus::Unknown),
+        };
+        if let Some(status) = ended {
             self.status = Some(status.clone());
             return Ok(Some(status));
         }

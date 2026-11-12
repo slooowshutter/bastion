@@ -20,7 +20,7 @@ use pitwall_protocol::pb::ErrorCode;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::bytelog::{ByteLog, LogError, LogLimits, LogReader};
-use crate::pty::{ExitStatus, Pty, PtyHandle, PtyReader, PtyWriter, SpawnSpec};
+use crate::pty::{ExitStatus, ProcessIdentity, Pty, PtyHandle, PtyReader, PtyWriter, SpawnSpec};
 use crate::screen::Screen;
 
 /// Settings of a session. Tests use short times and small logs.
@@ -92,6 +92,18 @@ enum Command {
     Stop {
         reply: oneshot::Sender<ExitStatus>,
     },
+    /// The planned stop of an engine with a Keeper: see `detach`.
+    Detach {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// What the process task is told.
+enum Ending {
+    /// Run the stop sequence. Also what a dropped sender means.
+    Stop,
+    /// Leave the process alone and end.
+    Detach,
 }
 
 enum ToWriter {
@@ -106,6 +118,9 @@ struct Inner {
     end: watch::Receiver<u64>,
     closed: watch::Receiver<bool>,
     reader: LogReader,
+    /// A duplicate of the PTY master, for the Keeper.
+    master: std::os::fd::OwnedFd,
+    process: ProcessIdentity,
 }
 
 /// A running terminal. Cheap to clone. All clones are the same terminal.
@@ -151,6 +166,65 @@ impl TerminalSession {
 
         let pty = Pty::spawn(&spec)
             .map_err(|e| EngineError::new(ErrorCode::SpawnFailed, format!("{} did not start: {e}", spec.argv.join(" "))))?;
+        TerminalSession::launch(pty, log, screen, spec.cols, spec.rows, options)
+    }
+
+    /// Takes over a terminal that lived through a stop of the engine
+    /// (CONTRACTS-2.md section 8.4). `master` is its PTY master from the
+    /// Keeper, `process` its process as the store has it, and `cols` and
+    /// `rows` its size as the store has it. No process is started.
+    ///
+    /// - A log with its clean-stop marker (a planned stop): the epoch and
+    ///   the offsets go on. A viewer resumes with a `delta`.
+    /// - A log with no marker (the engine crashed): a new epoch. Bytes that
+    ///   the old engine read and did not log are lost, so the log gets the
+    ///   line `[engine restarted: output may be missing here]` in dim text,
+    ///   and the PTY size changes by one row and back after `REDRAW_PAUSE`,
+    ///   so that a full-screen program draws again.
+    ///
+    /// In both cases the end of the log is replayed into the screen model.
+    /// Errors: `INTERNAL` when the log does not open or `master` is not a
+    /// terminal.
+    pub async fn adopt(
+        master: std::os::fd::OwnedFd,
+        process: ProcessIdentity,
+        cols: u16,
+        rows: u16,
+        log_dir: &Path,
+        options: SessionOptions,
+    ) -> Result<TerminalSession, EngineError> {
+        let log_error = |error: LogError| EngineError::internal("the terminal log", error);
+        let pty = Pty::adopt(master, process).map_err(|error| EngineError::internal("the adopted terminal", error))?;
+        let opened = ByteLog::open(log_dir, options.log).map_err(log_error)?;
+        let mut log = opened.log;
+        let mut screen = Screen::new(cols, rows);
+        let crashed = !opened.created && !opened.clean;
+        if !opened.created {
+            replay(&log.reader(), &mut screen);
+        }
+        if crashed {
+            let line = "\r\n\x1b[2m[engine restarted: output may be missing here]\x1b[0m\r\n";
+            screen.process(line.as_bytes());
+            log.append(line.as_bytes(), unix_seconds()).map_err(log_error)?;
+        }
+        let session = TerminalSession::launch(pty, log, screen, cols, rows, options)?;
+        if crashed {
+            session.redraw().await;
+        }
+        Ok(session)
+    }
+
+    /// The three tasks of a terminal, around a PTY that runs.
+    fn launch(
+        pty: Pty,
+        log: ByteLog,
+        screen: Screen,
+        cols: u16,
+        rows: u16,
+        options: SessionOptions,
+    ) -> Result<TerminalSession, EngineError> {
+        let process = pty.identity();
+        let master = pty.master().map_err(|e| EngineError::internal("the terminal handle", e))?;
         let (reader, writer, mut control) = pty.split();
         let handle = control.handle().map_err(|e| EngineError::internal("the terminal handle", e))?;
         let waiting = Arc::new(AtomicUsize::new(0));
@@ -158,8 +232,8 @@ impl TerminalSession {
         let status = Status {
             state: State::Running,
             epoch: log.epoch(),
-            cols: spec.cols,
-            rows: spec.rows,
+            cols,
+            rows,
             title: screen.title().to_string(),
             exit: None,
         };
@@ -168,7 +242,7 @@ impl TerminalSession {
         let (closed_tx, closed_rx) = watch::channel(false);
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (writer_tx, writer_rx) = mpsc::unbounded_channel();
-        let (stop_tx, stop_rx) = oneshot::channel::<()>();
+        let (stop_tx, stop_rx) = oneshot::channel::<Ending>();
         let (exit_tx, exit_rx) = oneshot::channel();
         let log_reader = log.reader();
 
@@ -177,8 +251,13 @@ impl TerminalSession {
         tokio::spawn(async move {
             let status = tokio::select! {
                 status = control.wait() => status,
-                // A stop request, or the session is gone: both run the stop sequence.
-                _ = stop_rx => control.stop(step_wait).await,
+                ending = stop_rx => match ending {
+                    // The engine stops and a Keeper holds the terminal: the
+                    // process lives on, and nobody waits for its end here.
+                    Ok(Ending::Detach) => return,
+                    // A stop request, or the session is gone: both run the stop sequence.
+                    Ok(Ending::Stop) | Err(_) => control.stop(step_wait).await,
+                },
             };
             let status = status.unwrap_or_else(|error| {
                 tracing::warn!(%error, "the end of a terminal process could not be read");
@@ -214,8 +293,33 @@ impl TerminalSession {
                 end: end_rx,
                 closed: closed_rx,
                 reader: log_reader,
+                master,
+                process,
             }),
         })
+    }
+
+    /// A duplicate of the PTY master of this terminal, for the Keeper.
+    pub fn master(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        self.inner.master.try_clone()
+    }
+
+    /// The process of this terminal: its ID and its start time.
+    pub fn process(&self) -> ProcessIdentity {
+        self.inner.process
+    }
+
+    /// The planned stop of an engine whose Keeper holds this terminal
+    /// (CONTRACTS-2.md section 8.3): the session stops reading the PTY,
+    /// writes every byte that it read to the log, closes the log with the
+    /// clean-stop marker, and ends. The process gets no signal and lives on.
+    /// The next engine goes on with the same epoch. After this call the
+    /// session answers nothing more.
+    pub async fn detach(&self) {
+        let (reply, answer) = oneshot::channel();
+        if self.inner.commands.send(Command::Detach { reply }).is_ok() {
+            let _ = answer.await;
+        }
     }
 
     /// How many handles of this session exist. A closed terminal that is
@@ -317,7 +421,7 @@ struct Core {
     handle: PtyHandle,
     /// Output that was read and waits for its turn in the screen model.
     backlog: Vec<u8>,
-    stop: Option<oneshot::Sender<()>>,
+    stop: Option<oneshot::Sender<Ending>>,
     stop_waiters: Vec<oneshot::Sender<ExitStatus>>,
     /// Set by the clean stop.
     stopped: Option<ExitStatus>,
@@ -371,6 +475,25 @@ impl Core {
                     give_up = Some(Instant::now() + Duration::from_millis(500));
                 }
                 command = commands.recv() => match command {
+                    Some(Command::Detach { reply }) => {
+                        // Nothing more is read from here on. What the PTY
+                        // still holds waits there for the next engine.
+                        let rest = std::mem::take(&mut self.backlog);
+                        self.output(&rest);
+                        self.flush_all();
+                        if let Some(log) = self.log.take() {
+                            match tokio::task::spawn_blocking(move || log.close_clean()).await {
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => tracing::error!(%error, "the clean-stop marker of a terminal log was not written"),
+                                Err(error) => tracing::error!(%error, "the clean stop of a terminal log did not run"),
+                            }
+                        }
+                        if let Some(stop) = self.stop.take() {
+                            let _ = stop.send(Ending::Detach);
+                        }
+                        let _ = reply.send(());
+                        return;
+                    }
                     Some(command) => self.command(command),
                     // Every handle is gone: stop the process and end.
                     None => {
@@ -535,6 +658,10 @@ impl Core {
                     let _ = self.writer.send(ToWriter::Redraw(cols, rows));
                 }
             }
+            // `run` handles it before it comes here.
+            Command::Detach { reply } => {
+                let _ = reply.send(());
+            }
             Command::Stop { reply } => match &self.stopped {
                 Some(status) => {
                     let _ = reply.send(status.clone());
@@ -543,7 +670,7 @@ impl Core {
                     self.stop_waiters.push(reply);
                     // The process task runs the stop sequence. A process that ended already ignores it.
                     if let Some(stop) = self.stop.take() {
-                        let _ = stop.send(());
+                        let _ = stop.send(Ending::Stop);
                     }
                 }
             },
