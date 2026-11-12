@@ -44,6 +44,8 @@ message HostMessage {
     StreamError stream_error = 9;
     Goodbye goodbye = 10;
     GitEvent git_event = 11;
+    // Part 3: one event of a `session:<chat_id>` stream.
+    SessionEvent session_event = 12;
   }
 }
 
@@ -137,7 +139,8 @@ message Position {
   uint64 at = 2;
 }
 
-// Stream names: "host", "term:<terminal_id>" and, from part 2, "git:<workspace_id>".
+// Stream names: "host", "term:<terminal_id>", from part 2 "git:<workspace_id>",
+// and from part 3 "session:<chat_id>".
 message Subscribe {
   // Made by the client. 1 to 65535. Used one time in a connection, also
   // after an unsubscribe (CONTRACTS.md section 6.2).
@@ -192,6 +195,8 @@ message ResumeReset {
     HostReset host = 5;
     // For a `git:<workspace_id>` stream.
     GitReset git = 6;
+    // For a `session:<chat_id>` stream.
+    SessionReset session = 7;
   }
 }
 
@@ -228,6 +233,8 @@ message HostSnapshot {
   repeated GitLogin git_logins = 3;
   repeated Project projects = 4;
   repeated Workspace workspaces = 5;
+  // Part 3.
+  repeated Chat chats = 6;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -243,6 +250,8 @@ message HostEvent {
     Removed project_removed = 8;
     Workspace workspace_upserted = 9;
     Removed workspace_removed = 10;
+    Chat chat_upserted = 11;
+    Removed chat_removed = 12;
   }
 }
 
@@ -320,6 +329,18 @@ message Command {
     UpdateOrganization update_organization = 18;
     CreateGitLogin create_git_login = 19;
     CheckGitLogin check_git_login = 20;
+    // Part 3 (CONTRACTS-3.md section 11.1).
+    CreateChat create_chat = 21;
+    UpdateChat update_chat = 22;
+    SendPrompt send_prompt = 23;
+    CancelPrompt cancel_prompt = 24;
+    InterruptChat interrupt_chat = 25;
+    AnswerApproval answer_approval = 26;
+    StopChat stop_chat = 27;
+    RetryChat retry_chat = 28;
+    ReadEvents read_events = 29;
+    ListCheckpoints list_checkpoints = 30;
+    RestoreCheckpoint restore_checkpoint = 31;
   }
 }
 
@@ -345,6 +366,16 @@ message CommandResult {
     Organization organization = 10;
     // For create_git_login and check_git_login.
     GitLogin git_login = 11;
+    // For create_chat and update_chat.
+    Chat chat = 12;
+    // For send_prompt.
+    PromptStatus prompt = 13;
+    // For read_events.
+    EventList events = 14;
+    // For list_checkpoints.
+    CheckpointList checkpoints = 15;
+    // For restore_checkpoint: the checkpoint that holds the state before the restore.
+    Checkpoint checkpoint = 16;
   }
 }
 
@@ -770,4 +801,476 @@ message GitEvent {
   uint32 handle = 1;
   uint64 seq = 2;
   GitState state = 3;
+}
+
+// ------------------------------------------------------------------ part 3
+// Chats. CONTRACTS-3.md has the rules. A field that a rule calls "not set"
+// is `optional` here: 0 is a value.
+
+enum SessionState {
+  SESSION_STATE_UNSPECIFIED = 0;
+  // A process was started and printed no `init` frame yet.
+  SESSION_STATE_STARTING = 1;
+  SESSION_STATE_IDLE = 2;
+  SESSION_STATE_RUNNING = 3;
+  // An approval waits for the owner.
+  SESSION_STATE_REQUIRES_ACTION = 4;
+  // Reserved for part 4.
+  SESSION_STATE_COMPACTING = 5;
+  SESSION_STATE_LIMIT_WAIT = 6;
+  // No process.
+  SESSION_STATE_EXITED = 7;
+}
+
+message Chat {
+  // UUID v4, made by the host.
+  string chat_id = 1;
+  string workspace_id = 2;
+  // "claude" in part 3.
+  string agent = 3;
+  // The alias of the account, for example "a".
+  string account = 4;
+  string title = 5;
+  // Empty: the default of the agent.
+  string model = 6;
+  string effort = 7;
+  // The session ID of the agent. Empty until its first `init` frame.
+  string native_session_id = 8;
+  SessionState state = 9;
+  // The sequence number of the newest stored event.
+  uint64 last_seq = 10;
+  uint32 pending_approvals = 11;
+  uint64 created_ms = 12;
+  uint64 active_ms = 13;
+  // Accepted prompts that wait in the queue.
+  uint32 queued = 14;
+}
+
+// The place of a record in the journal of its chat.
+message RecordRef {
+  // From 1.
+  uint32 segment = 1;
+  uint64 offset = 2;
+}
+
+message PromptBlock {
+  oneof block {
+    string text = 1;
+    Attachment attachment = 2;
+  }
+}
+
+message Attachment {
+  // `.context/attachments/<id>/<name>`, relative to the folder of the workspace.
+  string path = 1;
+  // For example "image/png".
+  string media_type = 2;
+}
+
+enum PromptState {
+  PROMPT_STATE_UNSPECIFIED = 0;
+  // The engine has the prompt in its journal.
+  PROMPT_STATE_ACCEPTED = 1;
+  // The engine wrote it to the agent: its turn started.
+  PROMPT_STATE_DELIVERED = 2;
+  // It left the queue before a turn.
+  PROMPT_STATE_CANCELLED = 3;
+}
+
+message PromptStatus {
+  string prompt_id = 1;
+  PromptState state = 2;
+  // Set when DELIVERED.
+  string turn_id = 3;
+}
+
+// A prompt of the queue, in a `SessionReset`.
+message QueuedPrompt {
+  string prompt_id = 1;
+  repeated PromptBlock blocks = 2;
+}
+
+enum ItemKind {
+  ITEM_KIND_UNSPECIFIED = 0;
+  ITEM_KIND_USER_MESSAGE = 1;
+  ITEM_KIND_ASSISTANT_TEXT = 2;
+  ITEM_KIND_REASONING = 3;
+  ITEM_KIND_TOOL_CALL = 4;
+}
+
+enum ToolKind {
+  TOOL_KIND_UNSPECIFIED = 0;
+  TOOL_KIND_READ = 1;
+  TOOL_KIND_EDIT = 2;
+  TOOL_KIND_SEARCH = 3;
+  TOOL_KIND_EXECUTE = 4;
+  TOOL_KIND_FETCH = 5;
+  TOOL_KIND_AGENT = 6;
+  TOOL_KIND_QUESTION = 7;
+  TOOL_KIND_PLAN_EXIT = 8;
+  TOOL_KIND_MCP = 9;
+  TOOL_KIND_OTHER = 10;
+}
+
+enum ToolStatus {
+  TOOL_STATUS_UNSPECIFIED = 0;
+  // The call streams: its input is not complete.
+  TOOL_STATUS_PENDING = 1;
+  TOOL_STATUS_AWAITING_APPROVAL = 2;
+  TOOL_STATUS_RUNNING = 3;
+  TOOL_STATUS_COMPLETED = 4;
+  TOOL_STATUS_FAILED = 5;
+  // The owner denied it.
+  TOOL_STATUS_DECLINED = 6;
+  // The turn ended before its result.
+  TOOL_STATUS_CANCELLED = 7;
+}
+
+// One item of a chat. The fields of the other kinds are empty.
+message Item {
+  string item_id = 1;
+  ItemKind kind = 2;
+  // user_message.
+  repeated PromptBlock blocks = 3;
+  // user_message: the agent made it, not the owner.
+  bool synthetic = 4;
+  // assistant_text and reasoning.
+  string text = 5;
+  // assistant_text.
+  string model = 6;
+  // reasoning.
+  bool redacted = 7;
+  optional uint32 estimated_tokens = 8;
+  // tool_call.
+  string name = 9;
+  ToolKind tool_kind = 10;
+  string title = 11;
+  string input_json = 12;
+  bool input_cut = 13;
+  ToolStatus status = 14;
+  string output = 15;
+  bool output_cut = 16;
+  // tool_call: the tool call of the sub-agent that made this call.
+  string parent_item_id = 17;
+}
+
+enum DeltaChannel {
+  DELTA_CHANNEL_UNSPECIFIED = 0;
+  DELTA_CHANNEL_TEXT = 1;
+  DELTA_CHANNEL_REASONING = 2;
+  // The input of a tool call, as pieces of JSON text.
+  DELTA_CHANNEL_ARGS = 3;
+}
+
+message SessionStarted {
+  string native_session_id = 1;
+  string agent_version = 2;
+  string model = 3;
+  string permission_mode = 4;
+  // The folder of the agent, as a path relative to the folder of the
+  // workspace ("." for the folder itself). Never an absolute path of the host.
+  string cwd = 5;
+  repeated string tools = 6;
+  repeated string commands = 7;
+  repeated string capabilities = 8;
+}
+
+message SessionStateChanged {
+  SessionState state = 1;
+}
+
+message TurnStarted {
+  string prompt_id = 1;
+}
+
+message PromptEvent {
+  string prompt_id = 1;
+  PromptState state = 2;
+}
+
+message ItemStarted {
+  Item item = 1;
+}
+
+message ItemDelta {
+  DeltaChannel channel = 1;
+  string text = 2;
+  // For a reasoning item: the count that the agent estimates so far.
+  optional uint32 estimated_tokens = 3;
+  // The text is the end of what came so far, not all of it (11.2 rule 5).
+  bool cut = 4;
+}
+
+message ItemUpdated {
+  Item item = 1;
+}
+
+message ItemCompleted {
+  Item item = 1;
+}
+
+enum ApprovalOption {
+  APPROVAL_OPTION_UNSPECIFIED = 0;
+  APPROVAL_OPTION_ALLOW_ONCE = 1;
+  APPROVAL_OPTION_ALLOW_SESSION = 2;
+  APPROVAL_OPTION_DENY = 3;
+}
+
+message ApprovalRequested {
+  string request_id = 1;
+  string tool_name = 2;
+  string title = 3;
+  string description = 4;
+  string input_json = 5;
+  bool input_cut = 6;
+  repeated ApprovalOption options = 7;
+}
+
+enum ApprovalOutcome {
+  APPROVAL_OUTCOME_UNSPECIFIED = 0;
+  APPROVAL_OUTCOME_ALLOW_ONCE = 1;
+  APPROVAL_OUTCOME_ALLOW_SESSION = 2;
+  APPROVAL_OUTCOME_DENY = 3;
+  // The process ended.
+  APPROVAL_OUTCOME_EXPIRED = 4;
+  // The agent took the question back, or the turn ended.
+  APPROVAL_OUTCOME_CANCELLED = 5;
+}
+
+enum ApprovalBy {
+  APPROVAL_BY_UNSPECIFIED = 0;
+  APPROVAL_BY_USER = 1;
+  APPROVAL_BY_AGENT = 2;
+  APPROVAL_BY_PROCESS_END = 3;
+}
+
+message ApprovalResolved {
+  string request_id = 1;
+  ApprovalOutcome outcome = 2;
+  ApprovalBy by = 3;
+}
+
+// The amounts of one model in one turn. Not set: the agent did not report it.
+message ModelUsage {
+  string model = 1;
+  optional uint64 input_new = 2;
+  optional uint64 cache_read = 3;
+  optional uint64 cache_write = 4;
+  optional uint64 output = 5;
+  optional uint64 reasoning = 6;
+  optional double cost_reported_usd = 7;
+  optional uint64 context_window = 8;
+}
+
+message UsageUpdated {
+  // After a message of the agent: the tokens that its request held.
+  optional uint64 context_used = 1;
+  string model = 2;
+  // After the end of a turn: one entry for each model.
+  repeated ModelUsage turn = 3;
+}
+
+message LimitWindow {
+  // The native name of the window, for example "seven_day".
+  string id = 1;
+  optional double used_percent = 2;
+  // 0: not reported.
+  uint64 resets_at_ms = 3;
+  string status = 4;
+}
+
+message RateLimitUpdated {
+  repeated LimitWindow windows = 1;
+  // "event" for a frame of the agent.
+  string source = 2;
+}
+
+enum NoticeLevel {
+  NOTICE_LEVEL_UNSPECIFIED = 0;
+  NOTICE_LEVEL_INFO = 1;
+  NOTICE_LEVEL_WARNING = 2;
+  NOTICE_LEVEL_ERROR = 3;
+}
+
+message Notice {
+  NoticeLevel level = 1;
+  string text = 2;
+}
+
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_COMPLETED = 1;
+  TURN_STATUS_INTERRUPTED = 2;
+  TURN_STATUS_FAILED = 3;
+  TURN_STATUS_MAX_TURNS = 4;
+}
+
+message TurnCompleted {
+  TurnStatus status = 1;
+  // Set when FAILED: "process_exit", or "agent" for an error that the agent reported.
+  string error_category = 2;
+  string error_message = 3;
+  optional uint64 duration_ms = 4;
+  optional uint32 num_turns = 5;
+}
+
+message SessionExited {
+  optional int32 code = 1;
+  string signal = 2;
+  // "stopped", "crashed", "idle" or "engine_stop".
+  string reason = 3;
+}
+
+enum CheckpointKind {
+  CHECKPOINT_KIND_UNSPECIFIED = 0;
+  CHECKPOINT_KIND_BEFORE_PROMPT = 1;
+  CHECKPOINT_KIND_TURN_END = 2;
+  CHECKPOINT_KIND_BEFORE_RESTORE = 3;
+}
+
+message CheckpointEvent {
+  uint32 n = 1;
+  CheckpointKind kind = 2;
+  // The files were restored to checkpoint `n`.
+  bool restored = 3;
+}
+
+message RawEvent {
+  // `<type>` or `<type>/<subtype>` of the frame, or "not_json".
+  string native_type = 1;
+}
+
+// One event of a chat (CONTRACTS-3.md section 5).
+message AgentEvent {
+  // From 1, with no gap, for a stored event. 0: a transient event.
+  uint64 seq = 1;
+  uint64 ts_ms = 2;
+  string turn_id = 3;
+  string item_id = 4;
+  // Not set: the record of this event is not in the journal.
+  RecordRef raw_ref = 5;
+  oneof body {
+    SessionStarted session_started = 10;
+    SessionStateChanged session_state = 11;
+    TurnStarted turn_started = 12;
+    PromptEvent prompt = 13;
+    ItemStarted item_started = 14;
+    ItemDelta item_delta = 15;
+    ItemUpdated item_updated = 16;
+    ItemCompleted item_completed = 17;
+    ApprovalRequested approval_requested = 18;
+    ApprovalResolved approval_resolved = 19;
+    UsageUpdated usage_updated = 20;
+    RateLimitUpdated ratelimit_updated = 21;
+    Notice notice = 22;
+    TurnCompleted turn_completed = 23;
+    SessionExited session_exited = 24;
+    CheckpointEvent checkpoint = 25;
+    RawEvent raw = 26;
+  }
+}
+
+message SessionEvent {
+  uint32 handle = 1;
+  AgentEvent event = 2;
+}
+
+// The stored events with `seq` above `seq` follow.
+message SessionReset {
+  uint64 seq = 1;
+  Chat chat = 2;
+  repeated QueuedPrompt queue = 3;
+  // The approvals that wait, as their `approval_requested` events.
+  repeated AgentEvent pending_approvals = 4;
+  // The number of the oldest turn that follows. 1: the whole chat follows.
+  uint32 first_turn = 5;
+}
+
+message CreateChat {
+  string workspace_id = 1;
+  // Empty: the first account of the organization (CONTRACTS-3.md 3.2).
+  string account = 2;
+  string model = 3;
+  string effort = 4;
+}
+
+// Every field replaces the old value.
+message UpdateChat {
+  string chat_id = 1;
+  string title = 2;
+  string model = 3;
+  string effort = 4;
+}
+
+message SendPrompt {
+  string chat_id = 1;
+  // UUID v4, made by the client.
+  string prompt_id = 2;
+  repeated PromptBlock blocks = 3;
+}
+
+message CancelPrompt {
+  string chat_id = 1;
+  string prompt_id = 2;
+}
+
+message InterruptChat {
+  string chat_id = 1;
+  bool cancel_queued = 2;
+}
+
+message AnswerApproval {
+  string chat_id = 1;
+  string request_id = 2;
+  ApprovalOption decision = 3;
+  // For DENY: what the agent is told.
+  string message = 4;
+}
+
+message StopChat {
+  string chat_id = 1;
+}
+
+message RetryChat {
+  string chat_id = 1;
+}
+
+message ReadEvents {
+  string chat_id = 1;
+  // The answer holds turns with a number below this one.
+  uint32 before_turn = 2;
+  uint32 turns = 3;
+}
+
+message EventList {
+  repeated AgentEvent events = 1;
+  uint32 first_turn = 2;
+}
+
+message SkippedFile {
+  string path = 1;
+  uint64 bytes = 2;
+}
+
+message Checkpoint {
+  string workspace_id = 1;
+  uint32 n = 2;
+  CheckpointKind kind = 3;
+  string turn_id = 4;
+  string branch = 5;
+  uint64 created_ms = 6;
+  repeated SkippedFile skipped = 7;
+}
+
+message ListCheckpoints {
+  string workspace_id = 1;
+}
+
+message CheckpointList {
+  repeated Checkpoint checkpoints = 1;
+}
+
+message RestoreCheckpoint {
+  string workspace_id = 1;
+  uint32 n = 2;
 }

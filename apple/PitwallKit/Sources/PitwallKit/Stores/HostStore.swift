@@ -173,8 +173,9 @@ public enum HostStore {
             // A removal of a terminal that is not there is no error.
             terminals.removeAll { $0.id == removed.terminalID }
         // The events of part 2 belong to `WorkStore` (card A10). They change
-        // no terminal.
-        case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved, .none:
+        // no terminal. The chats of part 3 get their own store.
+        case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
+             .chatUpserted, .chatRemoved, .none:
             break
         }
     }
