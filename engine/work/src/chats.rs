@@ -11,8 +11,9 @@
 //! The manager is a state machine. One reader task for each agent process
 //! takes its lines and calls `record`. No code waits for a frame while it
 //! holds the lock of a chat, and none writes to a pipe with it: a line for
-//! the agent goes to the writer task of its process. The lock is held over a checkpoint (some git
-//! commands), so that its note has its place between two frames.
+//! the agent goes to the writer task of its process. The lock is held over
+//! a checkpoint (some git commands), so that its note has its place between
+//! two frames.
 //!
 //! The parts: `start.rs` reads every chat at the start of the engine (6.5),
 //! `read.rs` reads stored events from the journal (`read_events`, the
@@ -1249,6 +1250,10 @@ impl Engine {
             st.loading = false;
             st.loaded = Some((prompt_id, pictures));
             self.start_head(&chat, &mut st, false).await;
+            // Not given to the agent (no process is ready, or the head is
+            // another prompt now): megabytes do not wait in memory. They
+            // are read again when the head starts.
+            st.loaded = None;
             self.publish_chat(&mut st);
         })
     }
