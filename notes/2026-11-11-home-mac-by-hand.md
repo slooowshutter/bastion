@@ -15,6 +15,7 @@ The lead did the rest over SSH. The names: "14" is the home Mac, "16" is the lap
 | 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14. Found in I2: the same app started outside its bundle reaches the 14 |
 | 2 | 16 | Add the 14 to the app, one command, then start the app again: see "Pair the app of the 16" below. If macOS asks for your password for the Keychain, type it and choose **Always Allow** | The token of the 14 goes into your Keychain. The lead never runs the app with your Keychain |
 | 3 | 14, in a Pitwall tab of the 14 | The two Claude logins, part D below (D2 and D3). `gh` and Codex are logged in already | A login made over SSH lands in a plaintext file. Test 4 needs both accounts from the engine |
+| 3a | 16, the app | **Your try of part 2** (its "done when"), after items 1 and 2: see "Try part 2" below. About 10 minutes | The lead ran the same steps with the tool on the 14 and on the 16 (test 16 passed on both). Only you can say that the app does it |
 | 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. This is the "done when" of part 1 | The lead ran the same hour with no viewer and no lid: see the Progress table |
 | 5 | 14 | Drill E3: restart the 14 and log in. Automatic login is off, so the engine starts only after you log in. If a restart must work with nobody there: System Settings > Users & Groups > "Automatically log in as" | The time back to a working engine after a reboot |
 | 6 | 16 | Drill E5: NordVPN on, then tell the lead. With NordVPN on, Tailscale got no answer from the 14 (planning conversation, 11 Nov) | The two routes around NordVPN of test 2 |
@@ -47,6 +48,18 @@ rm ~/pitwall-build/i2/pair-14.txt
 
 Use the path of the app that you start (the lead's build is `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace). The address is the Tailscale address of the 14: its MagicDNS name `charlot.tailf0af17.ts.net` did not resolve on the 16 on 12 Nov. The app and the engine of the 14 must be the same build: after a new deploy, the lead tells you.
 
+### Try part 2 (item 3a)
+
+Part 2 is done when you did this on the 14, from the app on the 16:
+
+1. Open the list (the button at the top of the rail), choose the chip **14**, press **Add a project**.
+2. Add one project in each of the three ways: **Open** a folder of the 14 that holds a clone, **Clone** a repository from GitHub, **Create** a new one. Clone and Create need the GitHub login of the organization: the sheet of the organization has "New login", which opens `gh auth login` in a terminal of the 14 (decision 23: this is the first real try with your logins, tell the lead what happens with a second login).
+3. In the settings of one project (the gear), set files to copy (for example `.env*`), a shared folder, and a setup command. Tick "Run this command by itself in new workspaces". Save.
+4. Press "+" on that project three times, fast. Each workspace must get its city name, its copied files, its link, its own port (in the header) and a "Setup" tab where the command finished.
+5. In a tab of one workspace, type `X=1`. Ask the lead to deploy the engine again (or run `deploy/deploy-host.sh charlot-ts` in the workspace on the 16). Then `echo $X` in the same tab must print 1: a restart of the engine stops no terminal.
+
+The app and the engine of the 14 must be the same build. The lead leaves both at the last commit of the night: the app at `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace.
+
 ## What changes on the 16 the next time you start the app (part 2)
 
 From part 2 the Local engine of the app ("This Mac") is a background service, so that its terminals live through a quit and an update of the app. The first start of the new app with no `--root` does this by itself:
@@ -65,12 +78,14 @@ The lead never started the app without `--root`, so none of this exists yet. The
 | The stable engine: `pitwalld`, `pitwall`, its state (devices, logs, terminal logs) | `/opt/pitwall/bin`, `/opt/pitwall/state` | `deploy/deploy-host.sh --remove charlot-ts` from the workspace on the 16, then `ssh charlot-ts rm -rf /opt/pitwall/bin /opt/pitwall/state` |
 | Its LaunchAgent, loaded, port 7433 on the Tailscale addresses only | `~/Library/LaunchAgents/dev.pitwall.engine.plist` | The same `--remove` command |
 | The test engine and its LaunchAgent, port 7434 | `/opt/pitwall-test`, `~/Library/LaunchAgents/dev.pitwall.engine.test.plist` | `deploy/deploy-host.sh --test --remove charlot-ts`, then `ssh charlot-ts rm -rf /opt/pitwall-test/bin /opt/pitwall-test/state` |
+| The Keeper of each engine (part 2): a small process that holds the terminals while the engine restarts. Loaded | `~/Library/LaunchAgents/dev.pitwall.keeper.plist` and `dev.pitwall.keeper.test.plist` | The same two `--remove` commands remove them too. Every terminal of that engine ends |
+| The store of each engine (part 2): projects, workspaces, terminals | `state/pitwall.db` of each root. Worktrees of workspaces go to `/opt/pitwall/w/` | Goes with `rm -rf /opt/pitwall/state` |
 | Two device tokens for the 16 (one for each engine). Only their hash is on the 14 | `state/devices.json` of each root | `ssh charlot-ts /opt/pitwall/bin/pitwall --root /opt/pitwall token revoke <device id>` |
 
 | Your Claude setup, copied from the 16 on 12 Nov (night order, item 5): `settings.json`, `CLAUDE.md`, the folders `plugins` (without `plugins/data`) and `skills`. 3,858 files, 62 MB. No login file, no `.claude.json`, no transcript, no `projects`, no history. Files that were there already were not replaced. Links to `~/.agents` were not copied | `~/.claude/` on the 14. The list of every file is on the 16: `~/pitwall-build/i2/claude-copy-to-14.list` | `ssh charlot-ts 'cd ~/.claude && rm -rf settings.json CLAUDE.md plugins'`, and for `skills` remove the entries of the list (one skill, `omnisocials`, was there before) |
 | The folder of the second account, with four links into `~/.claude` (`settings.json`, `CLAUDE.md`, `plugins`, `skills`), as on the 16 | `~/.claude-b/` on the 14 | `ssh charlot-ts rm -rf ~/.claude-b` (before you log in there) |
 
-Nothing else: no package, no system setting, no login. In your home folder: only `~/Library/LaunchAgents`, `~/.claude` and `~/.claude-b`, as listed. The lead ran no `sudo` on the 14. The two folders in `/opt` were made by the planning conversation.
+Nothing else: no package, no system setting, no login. In your home folder: only `~/Library/LaunchAgents`, `~/.claude` and `~/.claude-b`, as listed. Test 16 ran on the 14 in `/tmp/pw-test16` and removed it. The lead ran no `sudo` on the 14. The two folders in `/opt` were made by the planning conversation.
 
 ## A. At the home Mac, in its desktop session
 
