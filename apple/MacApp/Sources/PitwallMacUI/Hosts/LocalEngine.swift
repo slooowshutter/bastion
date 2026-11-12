@@ -5,6 +5,7 @@ import os
 
 // Card A7. The Local engine as a child process of the app
 // (ARCHITECTURE.md section 2: "Local engine: child process of the app").
+// Card E32: on the standard root it is a background service (LocalService.swift).
 
 /// Where the Local engine lives.
 public struct LocalEngineConfig: Sendable {
@@ -15,10 +16,22 @@ public struct LocalEngineConfig: Sendable {
     /// The root folder of the Local engine (CONTRACTS.md section 9.1).
     public var root: URL
 
-    public init(enginePath: URL, toolPath: URL, root: URL) {
+    /// With a service, the engine is a LaunchAgent with its Keeper, and it
+    /// lives on after the app (card E32). `nil`: decided by the root. The
+    /// standard root of the app is a service, and any other root is a child
+    /// process of the app, so that a try or a test leaves nothing behind.
+    public var service: LocalService?
+
+    public init(enginePath: URL, toolPath: URL, root: URL, service: LocalService? = nil) {
         self.enginePath = enginePath
         self.toolPath = toolPath
         self.root = root
+        self.service = service
+    }
+
+    /// The service of this engine, when it is one.
+    var effectiveService: LocalService? {
+        service ?? (root.standardizedFileURL == LocalService.standardRoot.standardizedFileURL ? .standard : nil)
     }
 
     /// The socket of this engine: `<root>/state/pitwalld.sock`.
@@ -85,6 +98,9 @@ public actor LocalEngine {
         if let process, process.isRunning, let currentRecord {
             return currentRecord
         }
+        if let service = config.effectiveService, let currentRecord, LocalService.isLoaded(service.engineLabel), socketReachable(config.socketPath) {
+            return currentRecord
+        }
 
         guard FileManager.default.isExecutableFile(atPath: config.enginePath.path) else {
             throw LocalEngineError.notRunnable(config.enginePath.path)
@@ -115,6 +131,12 @@ public actor LocalEngine {
                 throw LocalEngineError.noToken(newToken.stderr)
             }
             try tokens.setToken(token, forHost: record.id)
+        }
+
+        if let service = config.effectiveService {
+            try await startService(service, build: build)
+            self.currentRecord = record
+            return record
         }
 
         // An answer on the socket before the engine exists is the answer of
@@ -156,15 +178,87 @@ public actor LocalEngine {
         buildString
     }
 
-    /// True while the child process runs.
+    /// True while the engine runs: the child process, or the service.
     public var isRunning: Bool {
-        process?.isRunning ?? false
+        if let service = config.effectiveService {
+            return LocalService.isLoaded(service.engineLabel) && socketReachable(config.socketPath)
+        }
+        return process?.isRunning ?? false
+    }
+
+    /// The Local engine as a service (card E32). The two programs live at a
+    /// fixed place under the root and are replaced by rename. The Keeper is
+    /// started when it does not run, and never restarted: it holds the
+    /// terminals. The engine is started when it does not run, and started
+    /// again when its build is not the build of this app: the terminals live
+    /// through that, because the Keeper holds them.
+    private func startService(_ service: LocalService, build: String) async throws {
+        let bin = config.root.appendingPathComponent("bin")
+        let installed = bin.appendingPathComponent("pitwalld")
+        var installedBuild = (try? run(installed, ["--build"]))?.stdout ?? ""
+        if installedBuild.hasSuffix("\n") { installedBuild.removeLast() }
+        let replace = !FileManager.default.isExecutableFile(atPath: installed.path) || installedBuild != build
+        do {
+            if replace {
+                try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+                for (source, name) in [(config.enginePath, "pitwalld"), (config.toolPath, "pitwall")] {
+                    let new = bin.appendingPathComponent("\(name).new")
+                    try? FileManager.default.removeItem(at: new)
+                    try FileManager.default.copyItem(at: source, to: new)
+                    // A rename: a program that runs keeps its old file.
+                    guard rename(new.path, bin.appendingPathComponent(name).path) == 0 else {
+                        throw LocalEngineError.didNotStart("the program \(name) could not be put in place: \(String(cString: strerror(errno)))")
+                    }
+                }
+            }
+            let state = config.root.appendingPathComponent("state")
+            try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            let keeperText = LocalService.plistText(
+                label: service.keeperLabel, program: installed.path, arguments: ["--role", "keeper", "--root", config.root.path], alwaysAlive: true, logFolder: state.path)
+            try LocalService.write(keeperText, to: service.keeperPlist())
+            let engineText = LocalService.plistText(
+                label: service.engineLabel, program: installed.path, arguments: ["--role", "local", "--root", config.root.path], alwaysAlive: false, logFolder: state.path)
+            let engineFileChanged = try LocalService.write(engineText, to: service.enginePlist())
+
+            if !LocalService.isLoaded(service.keeperLabel) {
+                let started = LocalService.launchctl(["bootstrap", LocalService.domain, service.keeperPlist().path])
+                guard started.status == 0 else { throw LocalEngineError.didNotStart("the Keeper did not start: \(started.error)") }
+            }
+            let running = LocalService.isLoaded(service.engineLabel) && socketReachable(config.socketPath)
+            if !running || replace || engineFileChanged {
+                await LocalService.remove(service.engineLabel)
+                let started = LocalService.launchctl(["bootstrap", LocalService.domain, service.enginePlist().path])
+                guard started.status == 0 else { throw LocalEngineError.didNotStart("the engine did not start: \(started.error)") }
+            }
+        } catch let error as LocalEngineError {
+            throw error
+        } catch {
+            throw LocalEngineError.didNotStart("the Local engine could not be set up as a service: \(error)")
+        }
+        let deadline = Date().addingTimeInterval(Limits.handshakeTimeout)
+        while Date() < deadline {
+            if socketReachable(config.socketPath) { return }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        throw LocalEngineError.didNotStart("the Local engine did not answer on its socket. Its log is in \(config.root.path)/state")
     }
 
     /// Stops the engine: SIGTERM, and SIGKILL after `Limits.engineStopWait`.
     /// Returns when the process is gone.
     public func stop() async {
+        // A service lives on after the app: that is its point.
+        if config.effectiveService != nil { return }
         _ = await terminateEngine()
+    }
+
+    /// Stops the service and removes its two LaunchAgent files. Every
+    /// terminal of this engine ends. For tests, and for "remove Pitwall".
+    public func removeService() async {
+        guard let service = config.effectiveService else { return }
+        await LocalService.remove(service.engineLabel)
+        await LocalService.remove(service.keeperLabel)
+        try? FileManager.default.removeItem(at: service.enginePlist())
+        try? FileManager.default.removeItem(at: service.keeperPlist())
     }
 
     // MARK: - Private

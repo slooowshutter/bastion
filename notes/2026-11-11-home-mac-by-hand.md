@@ -47,6 +47,17 @@ rm ~/pitwall-build/i2/pair-14.txt
 
 Use the path of the app that you start (the lead's build is `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace). The address is the Tailscale address of the 14: its MagicDNS name `charlot.tailf0af17.ts.net` did not resolve on the 16 on 12 Nov. The app and the engine of the 14 must be the same build: after a new deploy, the lead tells you.
 
+## What changes on the 16 the next time you start the app (part 2)
+
+From part 2 the Local engine of the app ("This Mac") is a background service, so that its terminals live through a quit and an update of the app. The first start of the new app with no `--root` does this by itself:
+
+| What | Where | Undo |
+|---|---|---|
+| Two LaunchAgents: the Local engine and its Keeper | `~/Library/LaunchAgents/dev.pitwall.local.plist` and `dev.pitwall.local.keeper.plist` | `launchctl bootout gui/$UID/dev.pitwall.local; launchctl bootout gui/$UID/dev.pitwall.local.keeper; rm ~/Library/LaunchAgents/dev.pitwall.local*.plist` |
+| The two engine programs at a fixed place | `~/Library/Application Support/Pitwall/local/bin/` | Remove that folder, after the two commands above |
+
+The lead never started the app without `--root`, so none of this exists yet. The lead tested the same code under test labels (`dev.pitwall.e32-*.test`), which it removed.
+
 ## What the lead changed on the 14, and how to undo it
 
 | What | Where | Undo |
