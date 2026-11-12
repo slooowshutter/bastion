@@ -40,9 +40,9 @@ use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES,
-    CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX,
-    PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
+    AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX,
+    ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX,
+    PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -1146,7 +1146,11 @@ impl Engine {
         let mut st = loop {
             tokio::time::sleep(wait).await;
             let st = chat.state.lock().await;
-            let Some(run) = st.run.as_ref().filter(|run| st.process.is_some() && run.generation == generation && !run.ready) else {
+            let Some(run) = st
+                .run
+                .as_ref()
+                .filter(|run| st.process.is_some() && run.generation == generation && !run.ready)
+            else {
                 return;
             };
             let now = Instant::now();
@@ -1158,7 +1162,11 @@ impl Engine {
                 break st;
             }
             // A hook runs: look again in a while. Else: when the silence would reach the wait.
-            wait = if run.hooks.is_empty() { AGENT_INIT_WAIT - silent } else { AGENT_INIT_WAIT };
+            wait = if run.hooks.is_empty() {
+                AGENT_INIT_WAIT - silent
+            } else {
+                AGENT_INIT_WAIT
+            };
             wait = wait.min(AGENT_INIT_MAX.saturating_sub(now.duration_since(started)));
         };
         let text = format!(

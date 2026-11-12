@@ -6,6 +6,8 @@
 # (model haiku). Never in the gate.
 #
 #   tests/chat/contract-suite.sh [account]        default a
+#   CASES="picture hub" tests/chat/contract-suite.sh   only these cases
+#   (start, allow, deny, interrupt, model, picture, hub, resume, probe)
 #
 # Cases: start and stream (transient deltas), --effort, allow, deny,
 # interrupt, model change, a picture (upload, then the agent names its
@@ -85,14 +87,18 @@ if [ "$account" != a ]; then
 fi
 chat="$(tool chat new "$workspace" --model haiku --account "$account")"
 n=0
+want() { [ -z "${CASES:-}" ] || [[ " $CASES " == *" $1 "* ]]; }
 
+if want start; then
 # 1. Start, stream, effort. `chat read --follow` prints transient deltas as they come.
 tool chat send "$chat" "Count from 1 to 30, one number on each line, nothing else." > /dev/null
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
 tool chat read "$chat" | has "session_started" || fail "start: no session_started"
 tool chat read "$chat" | grep assistant_text | has "30" || fail "stream: the answer is not there"
 ok "start and answer"
+fi
 
+if want allow; then
 # 2. Allow.
 tool chat send "$chat" "Use the Write tool to create the file allowed.txt with the text yes. Then reply done." > /dev/null
 wait_for "the question for Write" 120 asked 1
@@ -100,7 +106,9 @@ tool chat allow "$chat" "$(request_id)"
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
 [ "$(cat "$root/w/$workspace/allowed.txt" 2>/dev/null | tr -d '\n')" = "yes" ] || fail "allow: the file was not written"
 ok "allow"
+fi
 
+if want deny; then
 # 3. Deny.
 tool chat send "$chat" "Use the Write tool to create the file denied.txt with the text no. If you cannot, reply with the single word refused." > /dev/null
 wait_for "the question for Write" 120 asked 2
@@ -109,7 +117,9 @@ n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
 [ ! -e "$root/w/$workspace/denied.txt" ] || fail "deny: the file was written"
 tool chat read "$chat" | grep "item_completed" | has -i "declined" || fail "deny: the tool call is not declined"
 ok "deny"
+fi
 
+if want interrupt; then
 # 4. Interrupt.
 tool chat send "$chat" "Write a 2000-word essay about the history of clocks." > /dev/null
 started() { tool chat read "$chat" | tail -3 | has "running\|item_"; }
@@ -119,9 +129,11 @@ tool chat interrupt "$chat"
 n=$((n + 1)); wait_for "turn $n" 60 turns_done $n
 tool chat read "$chat" | grep turn_completed | tail -1 | has "interrupted" || fail "interrupt: the turn is not interrupted"
 ok "interrupt"
+fi
 
+if want model; then
 # 5. Model change, with the tool (update_chat).
-if tool chat --help | has "model"; then
+if tool chat --help | has "Sets the model"; then
     tool chat model "$chat" sonnet
     tool chat send "$chat" "Reply with the single word ok." > /dev/null
     n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
@@ -130,7 +142,9 @@ if tool chat --help | has "model"; then
 else
     echo "skip  model change: the tool has no 'chat model' yet"
 fi
+fi
 
+if want picture; then
 # 6. A picture: upload, then ask for its color.
 python3 - "$top/red.png" <<'PY'
 import struct, sys, zlib
@@ -141,7 +155,7 @@ def chunk(kind, data):
 png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 open(sys.argv[1], "wb").write(png)
 PY
-if tool chat --help | has "attach"; then
+if tool chat send --help | has "attach"; then
     tool chat send "$chat" "What is the main color of the attached picture? Reply with one word." --attach "$top/red.png" > /dev/null
     n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
     tool chat read "$chat" | grep assistant_text | tail -1 | has -i "red" || fail "picture: the agent did not see red"
@@ -150,7 +164,9 @@ if tool chat --help | has "attach"; then
 else
     echo "skip  picture: the tool has no '--attach' yet"
 fi
+fi
 
+if want hub; then
 # 7. The tool hub.
 tool chat send "$chat" "Call the tool workspace_info of the MCP server pitwall, then reply with the branch name that it gives, and nothing else." > /dev/null
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
@@ -159,7 +175,9 @@ tool chat read "$chat" | has "approval_requested.*workspace_info" && fail "hub: 
 branch="$(git -C "$root/w/$workspace" branch --show-current)"
 tool chat read "$chat" | grep assistant_text | tail -1 | has "$branch" || fail "hub: the answer does not name the branch $branch"
 ok "tool hub"
+fi
 
+if want resume; then
 # 8. Resume after an engine restart.
 tool chat send "$chat" "Remember the word kiwi. Reply with the single word pong." > /dev/null
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
@@ -169,9 +187,12 @@ tool chat send "$chat" "Which word did I ask you to remember? Reply with that si
 n=$((n + 1)); wait_for "turn $n" 120 turns_done $n
 tool chat read "$chat" | grep assistant_text | tail -1 | has -i "kiwi" || fail "resume: the agent forgot the word"
 ok "resume"
+fi
 
+if want probe; then
 # 9. The limit probe wrote samples.
 tool limits | has "probe" && ok "limit probe" || echo "warn  limit probe: no sample (the usage service may not answer now: see tests/fixtures/limit-probe)"
+fi
 
 echo "--- frames with no rule (raw):"
 tool chat raw "$chat" | awk '{print $2}' | sort | uniq -c | sort -rn | head -10 || true
