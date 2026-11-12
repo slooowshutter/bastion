@@ -155,11 +155,42 @@ public struct WebSocketDialer: TransportDialer {
     /// Returns at once, before the socket is open. A send or a receive on
     /// the transport waits for the open, so the handshake time of the
     /// connection covers it.
+    ///
+    /// A plain `ws://` URL is dialed only for a tailnet or loopback host
+    /// (`isPlainAllowed`): `hello` holds the device token, and only
+    /// Tailscale (or the loopback) keeps it from being read on the way. The
+    /// app bundle allows plain sockets to any host (its Info.plist, for the
+    /// tailnet addresses), so this check is the one that holds. Any other
+    /// host needs `wss://`.
     public func dial() async throws -> any Transport {
+        guard url.scheme?.lowercased() != "ws" || Self.isPlainAllowed(host: url.host ?? "") else {
+            throw TransportError.notConnected("a plain ws:// connection is only for a Tailscale or loopback address: use wss:// for \(url.host ?? "this host")")
+        }
         let task = Self.session.webSocketTask(with: url)
         task.maximumMessageSize = Limits.maxMessageFrame
         task.resume()
         return WebSocketTransport(task)
+    }
+}
+
+extension WebSocketDialer {
+    /// A host that a plain `ws://` may reach: an IPv4 address in
+    /// 100.64.0.0/10 (Tailscale), an IPv6 address in fd7a:115c:a1e0::/48
+    /// (Tailscale), a name that ends in `.ts.net` (MagicDNS), a name with no
+    /// dot (a MagicDNS short name), or the loopback (`localhost`,
+    /// 127.0.0.0/8, `::1`).
+    public static func isPlainAllowed(host: String) -> Bool {
+        let name = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+        if name == "localhost" || name == "::1" { return true }
+        if name.hasSuffix(".ts.net") { return true }
+        let parts = name.split(separator: ".", omittingEmptySubsequences: false)
+        if parts.count == 4, let octets = Optional(parts.compactMap { UInt8($0) }), octets.count == 4 {
+            return octets[0] == 127 || (octets[0] == 100 && (64...127).contains(octets[1]))
+        }
+        if name.contains(":") {
+            return name.hasPrefix("fd7a:115c:a1e0:")
+        }
+        return !name.isEmpty && !name.contains(".")
     }
 }
 

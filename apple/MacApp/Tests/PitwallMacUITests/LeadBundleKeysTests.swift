@@ -27,3 +27,21 @@ import Testing
     #expect(menu.items.first?.isEnabled == false)
     #expect(menu.items.first?.toolTip == "Not connected: The resource could not be loaded (NSURLErrorDomain -1022)")
 }
+
+/// The owner could not find the list of the workspaces (12 Nov): the button
+/// at the bottom of the rail says what it is.
+@MainActor @Test func lead_theRailButtonSaysWhatItOpens() throws {
+    _ = NSApplication.shared
+    let window = try Fixture.window()
+    let shell = window.shell
+    shell.frame = NSRect(origin: .zero, size: Theme.Metric.referenceSize)
+    shell.layoutSubtreeIfNeeded()
+    func find(_ view: NSView) -> NSView? {
+        if view.identifier?.rawValue == ShellID.railButton { return view }
+        for child in view.subviews { if let found = find(child) { return found } }
+        return nil
+    }
+    let button = try #require(find(shell))
+    #expect(button.toolTip == "Workspaces (⇧⌘L)")
+    #expect(button.accessibilityLabel() == "Workspaces")
+}

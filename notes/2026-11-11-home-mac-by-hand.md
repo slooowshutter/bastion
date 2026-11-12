@@ -86,7 +86,7 @@ Use the path of the app that you start (the lead's build is `apple/MacApp/.build
 
 Part 2 is done when you did this on the 14, from the app on the 16:
 
-1. Open the list (the button at the top of the rail), choose the chip **14**, press **Add a project**.
+1. Open the list of workspaces: the "P" button at the bottom left of the rail, or ⇧⌘L (menu Shell > Workspaces). Choose the chip **14**, press **Add a project**.
 2. Add one project in each of the three ways: **Open** a folder of the 14 that holds a clone, **Clone** a repository from GitHub, **Create** a new one. Clone and Create need the GitHub login of the organization: the sheet of the organization has "New login", which opens `gh auth login` in a terminal of the 14 (decision 23: this is the first real try with your logins, tell the lead what happens with a second login).
 3. In the settings of one project (the gear), set files to copy (for example `.env*`), a shared folder, and a setup command. Tick "Run this command by itself in new workspaces". Save.
 4. Press "+" on that project three times, fast. Each workspace must get its city name, its copied files, its link, its own port (in the header) and a "Setup" tab where the command finished.

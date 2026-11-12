@@ -450,6 +450,12 @@ public final class AppModel {
     /// The "+" of the tab bar. With a workspace selected: a terminal in that
     /// workspace. Else, with one machine, a terminal there, and with more,
     /// the menu of the machines.
+    /// Opens or closes the list of the workspaces (the menu item "Workspaces",
+    /// the button at the bottom of the rail).
+    public func toggleWorkspaceList() {
+        work.toggleList()
+    }
+
     public func addTab() {
         if let selected = work.selected {
             Task { try? await self.newTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID) }
