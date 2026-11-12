@@ -1321,6 +1321,45 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     w.stop().await;
 }
 
+/// The owner's `SessionStart` hooks run before the answer to `initialize`.
+/// A hook that runs longer than `AGENT_INIT_WAIT` does not fail the start
+/// (found by test 13 on the 14, 12 Nov). This test takes 35 seconds.
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_a_slow_hook_of_the_owner_does_not_fail_the_start() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.claude(
+        r#"#!/usr/bin/env python3
+import json, sys, time
+def emit(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+if "-p" in sys.argv:
+    sys.stdin.readline()
+    emit({"type": "result", "subtype": "success", "result": ""})
+    sys.exit(0)
+for line in sys.stdin:
+    got = json.loads(line)
+    if got.get("type") == "control_request" and got["request"]["subtype"] == "initialize":
+        emit({"type": "system", "subtype": "hook_started", "hook_id": "h1", "hook_name": "SessionStart:startup"})
+        time.sleep(35)
+        emit({"type": "system", "subtype": "hook_response", "hook_id": "h1", "hook_name": "SessionStart:startup", "exit_code": 0})
+        emit({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"]}})
+    elif got.get("type") == "user":
+        emit({"type": "result", "subtype": "success", "uuid": "r-1", "duration_ms": 5, "num_turns": 1})
+"#,
+    );
+    w.send(&chat_id, "one").await;
+    let events = w.turns(&chat_id, 1).await;
+    assert!(
+        !kinds(&events).iter().any(|kind| kind.starts_with("notice")),
+        "no notice of a failed start: {:?}",
+        kinds(&events)
+    );
+    w.stop().await;
+}
+
 /// `AGENT_INIT_WAIT` is 30 seconds: this test takes that long.
 #[tokio::test(flavor = "multi_thread")]
 async fn e37_an_agent_that_does_not_answer_initialize_is_stopped() {

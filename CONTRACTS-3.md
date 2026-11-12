@@ -273,7 +273,7 @@ The two hub flags are those of section 16.3 (third version).
 - `<claude>`: the value of `claude_path` in `state/settings.json`, else the first `claude` in the `PATH` of the engine.
 - The folder of the process is the folder of the workspace. Its environment is the environment of the engine plus the variables of the workspace (CONTRACTS-2.md 3.4 and 7), with two changes. Every variable of the engine whose name is `CLAUDECODE` or starts with `CLAUDE_CODE_` is removed: an engine that a developer started inside another agent must not pass that agent's settings on. `CLAUDE_CONFIG_DIR` is set or removed by section 3.2. stdin and stdout are pipes. stderr is a pipe that the engine reads into its log with the chat ID, at most `AGENT_STDERR_LINE_MAX` bytes of a line.
 - The process is the leader of its own process group.
-- At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`, at most `AGENT_INIT_WAIT`. No answer, or an answer with the subtype `error`: the process is stopped, and the start failed (7.3).
+- At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`. The owner's `SessionStart` hooks run before that answer (the agent prints `system` `hook_started` and `hook_response` frames), and one can take long (test 13 on the 14, 12 Nov: more than 30 seconds under 20 starts). So the start fails when the agent was silent for `AGENT_INIT_WAIT` while no hook runs (a `hook_started` with no `hook_response` of the same `hook_id`), and in any case at `AGENT_INIT_MAX`. An answer with the subtype `error` fails it at once. A start that failed: the process is stopped (7.3).
 - A line of stdout longer than `JOURNAL_RECORD_MAX_BYTES` is dropped with a warning in the log, and the read goes on at the next line end.
 - **Stop.** The engine closes stdin and waits `AGENT_STOP_WAIT`. Then `SIGTERM` to the process group, `AGENT_KILL_WAIT`, then `SIGKILL`. A process that ended by itself after stdin closed can leave background commands in its group: the group then gets `SIGTERM` all the same, and `SIGKILL` after `AGENT_KILL_WAIT` when a member is still there.
 - **The end of a process.** The engine waits for the process and reads its stdout at the same time. After the process ended, it reads stdout for at most `TOOL_DRAIN` more (CONTRACTS-2.md), then it writes the note `exit`: a process outside the group that holds the pipe open does not hold the chat.
@@ -458,7 +458,8 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `ATTACHMENT_IMAGE_MAX_BYTES` | 5,242,880 (5 MiB) | An attached picture above this goes to the agent as its path, not as a picture | L |
 | `PROMPT_QUEUE_MAX` | 20 | Accepted prompts of one chat that wait | L |
 | `AGENT_PROCESSES_MAX` | 20 | Agent processes at one time (test 13 runs 20) | A 16 |
-| `AGENT_INIT_WAIT` | 30 seconds | For the answer to `initialize` | L |
+| `AGENT_INIT_WAIT` | 30 seconds | For the answer to `initialize`: silence of the agent while no hook runs | L |
+| `AGENT_INIT_MAX` | 180 seconds | For the answer to `initialize`, hooks or not | L |
 | `AGENT_STOP_WAIT` | 5 seconds | After stdin closed, before `SIGTERM` | L |
 | `AGENT_KILL_WAIT` | 2 seconds | After `SIGTERM`, before `SIGKILL` | L |
 | `AGENTS_STOP_MAX` | 12 seconds | A planned stop of the engine waits this long for the agent processes: `AGENT_STOP_WAIT` and `AGENT_KILL_WAIT`, and a margin of 5 seconds | L |

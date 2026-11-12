@@ -26,7 +26,7 @@ mod probe;
 mod read;
 mod start;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -40,7 +40,7 @@ use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    AGENT_IDLE_STOP, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES,
+    AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES,
     CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX,
     PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
@@ -167,6 +167,11 @@ struct Run {
     model: String,
     /// Why the engine stops it. `None`: it does not.
     reason: Option<&'static str>,
+    /// Before the answer to `initialize`: when the agent printed its last
+    /// line, and the hooks of the owner that started and did not answer
+    /// yet (CONTRACTS-3.md 6.2, the start).
+    last_line: Instant,
+    hooks: HashSet<String>,
 }
 
 struct Turn {
@@ -272,6 +277,26 @@ pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> Str
         ));
     }
     lines.join("\n")
+}
+
+/// A `system` frame `hook_started` adds its `hook_id`, `hook_response`
+/// takes it away. Any other line changes nothing.
+fn note_hook(hooks: &mut HashSet<String>, line: &[u8]) {
+    // Cheap first: most lines are not hook frames.
+    if !line.windows(5).any(|part| part == b"hook_") {
+        return;
+    }
+    let Ok(frame) = serde_json::from_slice::<Value>(line) else { return };
+    let Some(id) = frame["hook_id"].as_str() else { return };
+    match frame["subtype"].as_str() {
+        Some("hook_started") => {
+            hooks.insert(id.to_string());
+        }
+        Some("hook_response") => {
+            hooks.remove(id);
+        }
+        _ => {}
+    }
 }
 
 /// The program `pitwall` beside the running `pitwalld`: the server of the
@@ -929,6 +954,8 @@ impl Engine {
             ready: false,
             model: spec.model,
             reason: None,
+            last_line: Instant::now(),
+            hooks: HashSet::new(),
         });
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
         tokio::spawn(self.clone().init_timer(chat.clone(), generation));
@@ -977,6 +1004,10 @@ impl Engine {
                 return;
             }
         };
+        if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
+            run.last_line = Instant::now();
+            note_hook(&mut run.hooks, line);
+        }
         let answered = match (&recorded.response, &st.run) {
             (Some((request_id, subtype)), Some(run)) if !run.ready && *request_id == run.init_id => Some(subtype == "success"),
             _ => None,
@@ -1104,17 +1135,35 @@ impl Engine {
         let _ = exited.wait_for(|newest| *newest >= generation).await;
     }
 
-    /// No answer to `initialize` in `AGENT_INIT_WAIT`: the start failed.
+    /// The start failed when the agent did not answer `initialize` and was
+    /// silent for `AGENT_INIT_WAIT` with no hook of the owner running, or
+    /// at `AGENT_INIT_MAX` in any case (CONTRACTS-3.md 6.2). The owner's
+    /// `SessionStart` hooks run before the answer: on the 14, under 20
+    /// starts, one took more than 30 seconds (test 13, 12 Nov).
     async fn init_timer(self, chat: Arc<Chat>, generation: u64) {
-        tokio::time::sleep(AGENT_INIT_WAIT).await;
-        let mut st = chat.state.lock().await;
-        let waits = st.process.is_some() && matches!(&st.run, Some(run) if run.generation == generation && !run.ready);
-        if !waits {
-            return;
-        }
+        let started = Instant::now();
+        let mut wait = AGENT_INIT_WAIT;
+        let mut st = loop {
+            tokio::time::sleep(wait).await;
+            let st = chat.state.lock().await;
+            let Some(run) = st.run.as_ref().filter(|run| st.process.is_some() && run.generation == generation && !run.ready) else {
+                return;
+            };
+            let now = Instant::now();
+            if now.duration_since(started) >= AGENT_INIT_MAX {
+                break st;
+            }
+            let silent = now.duration_since(run.last_line);
+            if run.hooks.is_empty() && silent >= AGENT_INIT_WAIT {
+                break st;
+            }
+            // A hook runs: look again in a while. Else: when the silence would reach the wait.
+            wait = if run.hooks.is_empty() { AGENT_INIT_WAIT - silent } else { AGENT_INIT_WAIT };
+            wait = wait.min(AGENT_INIT_MAX.saturating_sub(now.duration_since(started)));
+        };
         let text = format!(
             "The agent did not answer the start request in {} seconds. It was stopped. The prompt waits in the queue.",
-            AGENT_INIT_WAIT.as_secs()
+            started.elapsed().as_secs()
         );
         self.notice(&chat, &mut st, pb::NoticeLevel::Error, &text);
         self.stop_process(&chat, st, "stopped").await;

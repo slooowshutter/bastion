@@ -257,8 +257,12 @@ pub const PROMPT_QUEUE_MAX: usize = 20;
 /// Agent processes of one engine at one time.
 pub const AGENT_PROCESSES_MAX: usize = 20;
 
-/// The engine waits this long for the answer of an agent to `initialize`.
+/// The engine waits this long for the answer of an agent to `initialize`,
+/// counted from the last line of the agent, while no hook of the owner runs.
 pub const AGENT_INIT_WAIT: Duration = Duration::from_secs(30);
+
+/// The longest wait for the answer to `initialize`, hooks or not.
+pub const AGENT_INIT_MAX: Duration = Duration::from_secs(180);
 
 /// After the engine closed the stdin of an agent, before `SIGTERM`.
 pub const AGENT_STOP_WAIT: Duration = Duration::from_secs(5);
