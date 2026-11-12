@@ -101,7 +101,8 @@ pub trait Upper: Send + Sync + 'static {
     fn beside(&self, command: &pb::Command) -> bool;
     fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>>;
     /// A client subscribes to the `host` stream: what the upper engine
-    /// reads from the disk (the project files) is read again first.
+    /// reads from the disk (the project files) is read again, beside the
+    /// snapshot. What changed comes as events.
     fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>;
     /// A client subscribes to `git:<workspace_id>` (CONTRACTS-2.md section
     /// 9). The receiver holds the state of now, and then each new state.

@@ -368,9 +368,11 @@ async fn subscribe_to(
 async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
     let handle = u32::from(handle);
     // Part 2: a project file that changed on disk counts from now on
-    // (CONTRACTS-2.md section 4).
+    // (CONTRACTS-2.md section 4). The refresh runs `git status` for each
+    // project, so the snapshot does not wait for it: what it finds comes
+    // as events.
     if let Some(upper) = registry.upper() {
-        upper.refresh().await;
+        tokio::spawn(upper.refresh());
     }
     loop {
         let mut subscription = registry.subscribe_host();

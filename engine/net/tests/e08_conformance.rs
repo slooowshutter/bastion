@@ -1161,3 +1161,84 @@ async fn e08_a_text_message_closes_the_connection() {
         }
     }
 }
+
+/// An engine above the registry whose refresh of the projects waits until
+/// the test lets it go, and then publishes one project.
+struct SlowRefresh(std::sync::Arc<tokio::sync::Notify>, Registry);
+
+impl pitwall_term::registry::Upper for SlowRefresh {
+    fn takes(&self, _command: &pb::Command, _local: bool) -> bool {
+        false
+    }
+
+    fn beside(&self, _command: &pb::Command) -> bool {
+        false
+    }
+
+    fn execute(&self, command: pb::Command, _local: bool) -> std::pin::Pin<Box<dyn Future<Output = pb::CommandResult> + Send>> {
+        Box::pin(async move {
+            pb::CommandResult {
+                command_id: command.command_id,
+                result: None,
+            }
+        })
+    }
+
+    fn refresh(&self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> {
+        let (go, registry) = (self.0.clone(), self.1.clone());
+        Box::pin(async move {
+            go.notified().await;
+            registry.publish(|snapshot| {
+                let project = pb::Project {
+                    project_id: "p1".into(),
+                    ..Default::default()
+                };
+                snapshot.projects.push(project.clone());
+                Some(pb::host_event::Event::ProjectUpserted(project))
+            });
+        })
+    }
+
+    fn watch_git(
+        &self,
+        _workspace_id: String,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<watch::Receiver<pb::GitState>, pitwall_core::EngineError>> + Send>> {
+        Box::pin(async { Err(pitwall_core::EngineError::not_found("no git here")) })
+    }
+}
+
+/// Found by the checker of part 2: every `host` subscribe waited for
+/// `git status` of every project before its snapshot. The snapshot comes
+/// first now, and what the refresh finds comes as events.
+#[tokio::test(flavor = "multi_thread")]
+async fn e08_the_host_snapshot_does_not_wait_for_the_refresh_of_the_projects() {
+    let host = TestHost::start().await;
+    let Engine::Inside { registry, .. } = &host.engine else {
+        // The binary has its own engine above the registry.
+        return;
+    };
+    let go = std::sync::Arc::new(tokio::sync::Notify::new());
+    registry.set_upper(std::sync::Arc::new(SlowRefresh(go.clone(), registry.clone())));
+    let mut client = Client::connect_local(&host.socket, &host.credentials).await.expect("connect");
+    client.subscribe(1, &StreamName::Host, None).await.expect("subscribe");
+    let first = tokio::time::timeout(Duration::from_secs(3), client.next())
+        .await
+        .expect("the snapshot comes while the refresh still runs");
+    let Ok(Some(Incoming::Message(pb::HostMessage {
+        body: Some(FromHost::ResumeReset(reset)),
+    }))) = first
+    else {
+        panic!("not a reset")
+    };
+    let Some(pb::resume_reset::State::Host(state)) = reset.state else {
+        panic!("not a host reset")
+    };
+    assert!(state.snapshot.expect("a snapshot").projects.is_empty());
+    // The refresh ends: what it found arrives as an event.
+    go.notify_one();
+    let FromHost::HostEvent(event) = next_message(&mut client).await else {
+        panic!("not an event")
+    };
+    assert_eq!(event.seq, state.seq + 1);
+    assert!(matches!(event.event, Some(pb::host_event::Event::ProjectUpserted(project)) if project.project_id == "p1"));
+}
