@@ -233,6 +233,9 @@ public final class WorkController {
                 let view = OrganizationSettingsSheet(form: form, logins: state.gitLogins)
                 view.onAction = { [weak self] action in self?.send(action) }
                 present(view, size: OrganizationSettingsSheet.size)
+                // This sheet has no place for an error of the host. It
+                // shows on the row of its buttons, left of "Cancel".
+                overlay?.errorAnchor = Self.view(in: view, withID: OrganizationSettingsID.cancel)
             }
             overlay?.error = error
         case .discard:
@@ -243,6 +246,15 @@ public final class WorkController {
                 present(view, size: WorkMetric.discardSize)
             }
         }
+    }
+
+    /// The first view under `root` with this identifier.
+    private static func view(in root: NSView, withID id: String) -> NSView? {
+        if root.identifier?.rawValue == id { return root }
+        for child in root.subviews {
+            if let hit = view(in: child, withID: id) { return hit }
+        }
+        return nil
     }
 
     private func present(_ content: NSView, size: NSSize) {
@@ -849,8 +861,14 @@ final class SheetOverlay: FlippedView {
     /// Escape closes the sheet.
     var onCancel: (@MainActor () -> Void)?
 
+    /// The button of the sheet that the error stands beside: on its row,
+    /// from the left edge of the sheet up to the button.
+    var errorAnchor: NSView? {
+        didSet { needsLayout = true }
+    }
+
     /// An error of the host for a sheet that has no place of its own for
-    /// one. It shows at the bottom left of the sheet, beside its buttons.
+    /// one. It shows only with an `errorAnchor`.
     var error: String? {
         didSet {
             errorField.stringValue = error ?? ""
@@ -909,11 +927,17 @@ final class SheetOverlay: FlippedView {
         let height = min(size.height, bounds.height)
         content.frame = NSRect(
             x: ((bounds.width - width) / 2).rounded(), y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
-        // On the row of the buttons of the sheet, left of them.
+        guard let errorAnchor else {
+            errorField.frame = .zero
+            return
+        }
+        content.layoutSubtreeIfNeeded()
+        let anchor = errorAnchor.convert(errorAnchor.bounds, to: self)
         let errorSize = fittedSize(errorField)
+        let left = content.frame.minX + 24
         errorField.frame = NSRect(
-            x: content.frame.minX + 24, y: content.frame.maxY - 24 - 14 - errorSize.height / 2,
-            width: max(0, min(errorSize.width, width - 48 - 170)), height: errorSize.height)
+            x: left, y: (anchor.midY - errorSize.height / 2).rounded(),
+            width: max(0, min(errorSize.width, anchor.minX - 12 - left)), height: errorSize.height)
     }
 }
 

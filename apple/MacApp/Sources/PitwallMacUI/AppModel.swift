@@ -706,7 +706,8 @@ public final class AppModel {
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
             shell.setTerminalView(view)
-            if let view {
+            // Under an open sheet the keyboard stays with the sheet.
+            if let view, work.sheet == nil {
                 shell.window?.makeFirstResponder(view)
             }
         }

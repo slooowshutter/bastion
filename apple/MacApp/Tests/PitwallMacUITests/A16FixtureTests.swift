@@ -125,3 +125,33 @@ private func shot(_ window: FixtureWindow, _ name: String) throws -> Data {
     #expect(press(shell, WorkShellID.host("home")))
     #expect(findAll(shell, prefix: "work.row.").count == 5)
 }
+
+@MainActor @Test func a16_anErrorOfTheHostShowsInTheOrganizationSheet() async throws {
+    // The fixture has no host: every command answers with an error.
+    let window = try Fixture.window(panel: .organization)
+    let shell = window.shell
+    #expect(press(shell, OrganizationSettingsID.save))
+    // The answer comes in a task of its own. Ten seconds are far more than it needs.
+    let deadline = ContinuousClock.now + .seconds(10)
+    while window.work.sheet == .organizationSettings(OrganizationForm(organization: Fixture.workState().organizations[1]), error: nil),
+        ContinuousClock.now < deadline
+    {
+        try await Task.sleep(for: .milliseconds(10))
+    }
+    guard case .organizationSettings(_, let error?) = window.work.sheet else {
+        Issue.record("no error in the sheet: \(String(describing: window.work.sheet))")
+        return
+    }
+    let png = try shot(window, "organization-error")
+    #expect(text(shell, WorkShellID.sheetError) == error)
+    // The error is inside the sheet, on the row of its buttons and left of them.
+    let label = topFrame(try #require(find(shell, WorkShellID.sheetError)), in: shell)
+    let cancel = topFrame(try #require(find(shell, OrganizationSettingsID.cancel)), in: shell)
+    let card = topFrame(try #require(find(shell, WorkShellID.sheet)?.subviews.first), in: shell)
+    #expect(card.contains(label) && label.maxX < cancel.minX && abs(label.midY - cancel.midY) <= 1)
+    #expect(inkShare(of: png, background: Theme.Color.bg) > 0.01)
+
+    // A change of the form takes the error away.
+    #expect(type(shell, OrganizationSettingsID.name, "Fitfight Ltd"))
+    #expect(find(shell, WorkShellID.sheetError)?.isHidden == true)
+}
