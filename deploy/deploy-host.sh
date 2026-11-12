@@ -260,4 +260,7 @@ on_target launchctl bootstrap "gui/$uid" "$plist"
 # 9. Check the engine. It needs a moment to open its socket (the role `host`
 # asks Tailscale first): quiet tries for at most 15 seconds, then the real one.
 # shellcheck disable=SC2016
-on_target /bin/sh -c 'i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; exec "$1" --root "$2" doctor' sh "$root/bin/pitwall" "$root"
+# doctor looks for git and gh in its own PATH: it gets the PATH of the job,
+# read from the template, so that it sees what the engine sees.
+job_path="$(sed -n '/<key>PATH<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$template")"
+on_target /bin/sh -c 'PATH="$3"; export PATH; i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; exec "$1" --root "$2" doctor' sh "$root/bin/pitwall" "$root" "$job_path"
