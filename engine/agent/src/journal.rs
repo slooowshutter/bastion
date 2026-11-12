@@ -121,6 +121,10 @@ pub enum JournalError {
     /// A payload of 0 bytes.
     #[error("a record needs a payload")]
     Empty,
+    /// A write failed before, and its bytes could not be removed from the
+    /// file: the journal takes no record until it is opened again.
+    #[error("the journal failed in a write before, and takes no record until the engine starts again")]
+    Failed,
 }
 
 /// The CRC-32 of IEEE 802.3, the one of zlib and of PNG: the polynomial
@@ -332,6 +336,13 @@ pub struct Journal {
     made_segment: bool,
     /// How many bytes `open` cut from the newest segment. Stays the same.
     cut: u64,
+    /// A write failed, and its bytes could not be removed. Nobody knows
+    /// what the file holds after `offset`, so no record may follow.
+    failed: bool,
+    /// For a test: the next write puts this many bytes into the file, and
+    /// then the disk says no.
+    #[cfg(test)]
+    break_write_after: Option<usize>,
 }
 
 impl Journal {
@@ -371,6 +382,9 @@ impl Journal {
                 file: None,
                 made_segment: false,
                 cut: 0,
+                failed: false,
+                #[cfg(test)]
+                break_write_after: None,
             });
         };
         let path = segment_path(dir, segment);
@@ -400,6 +414,9 @@ impl Journal {
             file: Some(file),
             made_segment: false,
             cut,
+            failed: false,
+            #[cfg(test)]
+            break_write_after: None,
         })
     }
 
@@ -421,12 +438,20 @@ impl Journal {
     ///
     /// `Empty` for a payload of 0 bytes and `TooLarge` for one above
     /// `JOURNAL_RECORD_MAX_BYTES`: then nothing is written and `end` stays.
+    ///
+    /// A write that fails can leave a part of the record. The file is cut
+    /// back to `end`, so the next record is at the place that it gets. When
+    /// the cut fails too, this and every later `append` and `sync` answer
+    /// `Failed`: the next `open` cuts the torn end.
     pub fn append(&mut self, source: Source, ts_ms: u64, payload: &[u8]) -> Result<RecordRef, JournalError> {
         if payload.is_empty() {
             return Err(JournalError::Empty);
         }
         if payload.len() > JOURNAL_RECORD_MAX_BYTES {
             return Err(JournalError::TooLarge { bytes: payload.len() });
+        }
+        if self.failed {
+            return Err(JournalError::Failed);
         }
 
         // The roll is at the start: `end` gives the next segment as soon as
@@ -470,7 +495,25 @@ impl Journal {
         let Some(file) = self.file.as_mut() else {
             return Err(io_error("write", &path, std::io::Error::other("no open segment")));
         };
-        file.write_all(&buffer).map_err(|error| io_error("write", &path, error))?;
+        #[cfg(test)]
+        let broken = self.break_write_after.take();
+        #[cfg(not(test))]
+        let broken: Option<usize> = None;
+        let written = match broken {
+            Some(bytes) => file
+                .write_all(&buffer[..bytes.min(buffer.len())])
+                .and(Err(std::io::Error::other("the disk said no in the middle of a write"))),
+            None => file.write_all(&buffer),
+        };
+        if let Err(error) = written {
+            // A part of the record can be in the file. The next record must
+            // start at `offset`, where the places of the store point.
+            if let Err(undo) = file.set_len(self.offset) {
+                tracing::error!(path = %path.display(), error = %undo, "the journal could not remove the bytes of a failed write");
+                self.failed = true;
+            }
+            return Err(io_error("write", &path, error));
+        }
         self.offset += (JOURNAL_RECORD_HEAD + payload.len()) as u64;
         Ok(at)
     }
@@ -479,6 +522,9 @@ impl Journal {
     /// made since the last `sync`, for the folder. A journal with no record
     /// yet has nothing to do and answers `Ok`.
     pub fn sync(&mut self) -> Result<(), JournalError> {
+        if self.failed {
+            return Err(JournalError::Failed);
+        }
         if let Some(file) = &self.file {
             let path = segment_path(&self.dir, self.segment);
             file.sync_all().map_err(|error| io_error("sync_all", &path, error))?;
@@ -741,6 +787,42 @@ mod tests {
         assert_eq!(journal.end(), at(3, 0));
         journal.sync().expect("sync after a roll");
         journal.sync().expect("sync again");
+    }
+
+    #[test]
+    fn e33_a_write_that_fails_in_its_middle_leaves_no_byte() {
+        let (_temp, dir) = place();
+        let mut journal = Journal::open(&dir).expect("open");
+        journal.append(Source::Agent, 1, b"a").expect("append");
+        let end = journal.end();
+        journal.break_write_after = Some(5);
+        assert!(matches!(journal.append(Source::Agent, 2, b"lost"), Err(JournalError::Io { .. })));
+        assert_eq!(journal.end(), end, "the end stays");
+        assert_eq!(
+            fs::metadata(segment(&dir, 1)).expect("the file").len(),
+            end.offset,
+            "its bytes are gone"
+        );
+        // The next record is at the place that `append` returns.
+        assert_eq!(journal.append(Source::Agent, 3, b"c").expect("append"), end);
+        journal.sync().expect("sync");
+        assert_eq!(gathered(&dir, at(1, 0)), [b"a".to_vec(), b"c".to_vec()]);
+        assert_eq!(gathered(&dir, end), [b"c".to_vec()]);
+    }
+
+    #[test]
+    fn e33_a_journal_whose_bytes_cannot_be_removed_takes_no_record_any_more() {
+        let (_temp, dir) = place();
+        let mut journal = Journal::open(&dir).expect("open");
+        journal.append(Source::Agent, 1, b"a").expect("append");
+        // A file that takes no write and no cut.
+        let good = journal.file.replace(fs::File::open(segment(&dir, 1)).expect("read only"));
+        assert!(matches!(journal.append(Source::Agent, 2, b"lost"), Err(JournalError::Io { .. })));
+        // Also when the disk works again: nobody knows what the file holds.
+        journal.file = good;
+        assert!(matches!(journal.append(Source::Agent, 3, b"c"), Err(JournalError::Failed)));
+        assert!(matches!(journal.sync(), Err(JournalError::Failed)));
+        assert_eq!(gathered(&dir, at(1, 0)), [b"a".to_vec()]);
     }
 
     #[test]
