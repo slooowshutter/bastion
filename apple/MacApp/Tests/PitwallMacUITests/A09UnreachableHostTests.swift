@@ -31,6 +31,9 @@ final class A09UnreachableHostTests: XCTestCase {
         await app.stop()
         let notice = try XCTUnwrap(app.lastNotice, "no notice for a host that does not answer")
         XCTAssertTrue(notice.hasPrefix("14 does not answer"), notice)
-        XCTAssertTrue(notice.contains("Local Network"), notice)
+        // 12 Nov: the cause was App Transport Security, not Local Network;
+        // the notice names what a person can check, and the socket error.
+        XCTAssertTrue(notice.contains("Tailscale"), notice)
+        XCTAssertFalse(notice.contains("Local Network"), notice)
     }
 }
