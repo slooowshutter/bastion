@@ -135,7 +135,7 @@ impl TestHost {
 
     /// Starts the binary `pitwalld` on a new root and waits for its socket.
     async fn start_binary(dir: tempfile::TempDir, paths: Paths, binary: std::ffi::OsString) -> TestHost {
-        let child = std::process::Command::new(&binary)
+        let mut child = std::process::Command::new(&binary)
             .args(["--role", "local", "--name", "Test Host", "--root"])
             .arg(dir.path())
             .env("SHELL", "/bin/sh")
@@ -156,10 +156,14 @@ impl TestHost {
                 .and_then(|store| store.engine_value("host_id").ok().flatten())
         };
         while !(socket.exists() && paths.store().exists() && host_id().is_some()) {
-            assert!(
-                started.elapsed() < Duration::from_secs(10),
-                "the engine was not ready in 10 seconds"
-            );
+            if started.elapsed() >= Duration::from_secs(10) {
+                // A case that gives up stops its engine: under load, engines
+                // left behind made every later case too slow (33 of them in
+                // one gate run).
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the engine was not ready in 10 seconds");
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");

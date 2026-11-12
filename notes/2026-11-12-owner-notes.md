@@ -129,3 +129,9 @@ Outcome: the lead deploys without waiting, and builds on: part 6 in full, then 5
 > go on sorry i had internet hiccup for a bit
 
 Outcome: the lead goes on with part 6 and the part 5 contract; nothing changes.
+
+## Note 59: "go on" (to lead 3, about 22:00)
+
+> go on
+
+Outcome: the lead goes on. Account b had just hit its weekly Fable limit (resets 15 Nov, 23:00), which stopped the two lead-card agents E46 and E48.

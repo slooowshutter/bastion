@@ -1,0 +1,67 @@
+{
+ "name": "config-read",
+ "asked": "no thread and no model, with a scratch CODEX_HOME that holds a config.toml with two MCP servers (`plain` and `a.b`, whose programs must never run) and no login: `config/read` with `includeLayers: false`, for the names of the servers (CONTRACTS-5.md 5.8). Run with --work outside /tmp",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "features.apps=false",
+  "-c",
+  "features.plugins=false"
+ ],
+ "work": "/Users/owner/pitwall-build/p5-v3/config-read",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 4.692,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 3,
+ "kinds": {
+  "notification remoteControl/status/changed": 1,
+  "response": 2
+ },
+ "saved": {
+  "servers": {
+   "a.b": {
+    "command": "/bin/sh",
+    "args": [
+     "-c",
+     "touch ../RAN-ab; sleep 3"
+    ],
+    "environment_id": "local",
+    "enabled": true,
+    "tool_timeout_sec": null
+   },
+   "plain": {
+    "command": "/bin/sh",
+    "args": [
+     "-c",
+     "touch ../RAN-plain; sleep 3"
+    ],
+    "environment_id": "local",
+    "enabled": true,
+    "tool_timeout_sec": null
+   }
+  }
+ },
+ "shell": [
+  {
+   "t": 4.658,
+   "step": 8,
+   "shell": "ls; cat home/config.toml | head -3",
+   "status": 0,
+   "stdout": "home\nprobe\n[mcp_servers.plain]\ncommand = \"/bin/sh\"\nargs = [\"-c\", \"touch ../RAN-plain; sleep 3\"]\n",
+   "stderr": ""
+  }
+ ],
+ "notes": [],
+ "seconds": 4.693
+}

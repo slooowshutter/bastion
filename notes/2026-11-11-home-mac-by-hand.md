@@ -20,6 +20,7 @@ Everything else is done by the lead: the build, the deploy, the device token, th
 | 6 | 16 | Drill E5: NordVPN on, then tell the lead | The two routes around NordVPN of test 2 |
 | 7 | 16 | E1: Shift+Enter in `claude`, a paste, and your dictation tool, in a Pitwall tab | Needs a person at the keyboard |
 | 8 | Browser | Tailscale admin page: disable key expiry for the 14 (A4). It expires on 17 Apr 2027 | Not urgent |
+| 9 | 16, System Settings | **Optional, speeds up the build:** Privacy & Security → Developer Tools → add Conductor (the app that runs the lead and its builders). macOS then skips its malware check on the first run of programs that Conductor starts. Today (12 Nov, 20:10) that check had a queue: a new 2-line script waited 94 s before it ran, so tests that start a new program time out and builds slow down. Your choice: it lowers one protection for programs started from that app | The lead does not change a security setting |
 
 ### Decisions that the lead took and that you may want another way (part 2)
 
@@ -54,11 +55,13 @@ Part 3, third version of `CONTRACTS-3.md` (section 14, decisions 23 to 31), and 
 | 6-6 | At a usage limit, the chat moves to your next account by itself; after real work the agent gets "Continue."; samples choose the account | Ask you first, always |
 | 6-7 | Archive: one choice for each ignored folder, "keep" by default | A choice for each file |
 | 6-8 | A port forward reaches the ports of the workspace's processes and of its port block, nothing else on the host | |
-| 5-1 | A Codex chat runs `git commit` with no question: the engine opens the git folders to its sandbox (hooks and config stay closed) | Ask before each commit |
+| 5-1 | A Codex chat runs `git commit` with no question: the engine opens only the git folders a commit needs to its sandbox (hooks, config and the pointer files stay closed; proven in a real turn) | Ask before each commit |
 | 5-2 | A Codex chat uses the engine's approval and sandbox settings, not the ones in your `~/.codex/config.toml` | Your own settings |
 | 5-3 | OpenCode asks before a command and an edit (its own default allows everything) | Let it run freely |
-| 5-4 | Your own MCP servers start in Codex and OpenCode chats too, as in Claude chats | Only the Pitwall hub |
+| 5-4 | Your own MCP servers stay off in Codex and OpenCode chats (a line in the chat says so); only the Pitwall hub starts. Reason: a real turn showed their tools run there with no question (your `node_repl` ran JavaScript outside the sandbox). Claude chats keep them, since each call asks you first. Part 4 brings them to every agent through the hub | Start them anyway |
 | 5-5 | The key of an OpenAI-compatible service stays in the engine's environment or the agent's own login until part 4 brings a protected store | |
+| 5-6 | A chat of any agent (Claude, Codex, OpenCode) does not start when the project ships settings that run a program at its start: hooks, MCP servers, a status line, an allow list, plugins (in `.claude/`, `.mcp.json`, `.codex/`, `opencode.json`, `.opencode/`). The chat shows the files and commands, with "Open the file" and "Start anyway"; "Start anyway" trusts that workspace's code until the files change. Instructions, plain model settings and plain skills, commands and agents start with no question. Many of your projects carry their own `.claude/settings.json`: you will see this once per workspace | Start them with no question |
+| 5-7 | Codex adds one "trusted" line for each workspace folder to your `~/.codex/config.toml`, as when you open a folder in Codex yourself; Pitwall writes and removes nothing there. (The 14 lines that the test runs of 12 Nov left for deleted folders were removed by the lead; backup in `~/pitwall-build/lead-bin/`) | |
 
 ### Decisions of part 3 that you may want another way
 
