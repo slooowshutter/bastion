@@ -99,8 +99,13 @@ fn e30_a_restart_of_the_engine_stops_no_terminal() {
     wait_until("the socket of the Keeper", || Paths::new(root).keeper_socket().exists());
     let mut engine = start("local", root);
     engine_ready(root);
-    let doctor = ok(root, &["doctor"]);
-    assert!(doctor.contains("engine"), "{doctor}");
+    // Not `ok`: doctor also looks for `gh`, which a sandbox can hide. This
+    // test is about the engine.
+    let doctor = String::from_utf8_lossy(&tool(root, &["doctor"]).stdout).into_owned();
+    assert!(
+        doctor.lines().any(|line| line.starts_with("ok") && line.contains("engine")),
+        "{doctor}"
+    );
 
     let id = ok(root, &["term", "open", "--folder", "/tmp"]).trim().to_string();
     ok(root, &["term", "input", &id, "MARK=kept; echo before-$((40+2))"]);

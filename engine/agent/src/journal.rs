@@ -25,8 +25,7 @@
 //! folder is a fault of the caller and is not detected. The journal never
 //! looks into a payload, and it has no delete.
 //!
-//! `Source`, `RecordRef` and `Record` are the lead's and are complete. Every
-//! body with `not_built("E33")` is the card's.
+//! `Source`, `RecordRef` and `Record` are the lead's. The rest is card E33.
 
 use std::fs::{DirBuilder, File, OpenOptions, Permissions};
 use std::io::{BufReader, Read, Seek, SeekFrom, Write};
