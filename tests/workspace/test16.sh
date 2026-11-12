@@ -57,6 +57,9 @@ start_engine() {
     engine=$!
     wait_for "the start of the engine" tool term list
 }
+# Not `grep -q`: it ends at the first match, the tool then dies of a closed
+# pipe, and `pipefail` calls that a failure.
+has() { grep "$@" > /dev/null; }
 quiet_git() { git -c user.name=test -c user.email=test@example.com -c init.defaultBranch=main "$@"; }
 
 # A project with an origin, a secret file that git ignores, and its settings
@@ -132,20 +135,20 @@ all_ready || fail "the workspaces are not ready after the restart: $(tool worksp
 while read -r setup; do
     # shellcheck disable=SC2016
     tool term input "$setup" 'echo after-$MARK' || fail "term input after the restart"
-    seen() { tool term read "$setup" | grep -q after-kept; }
+    seen() { tool term read "$setup" | has after-kept; }
     wait_for "the same shell after the restart" seen
 done < "$top/setups"
 
 checks="$(tool doctor || true)"
 echo "$checks" | grep -E '^(ok|FAIL|fail) +(store|keeper|workspaces|tools)' || true
-echo "$checks" | grep -q '^ok *workspaces *3 workspaces, no orphan' || fail "doctor: workspaces"
-echo "$checks" | grep -q '^ok *keeper' || fail "doctor: keeper"
-echo "$checks" | grep -q '^ok *tools' || fail "doctor: tools"
+echo "$checks" | has '^ok *workspaces *3 workspaces, no orphan' || fail "doctor: workspaces"
+echo "$checks" | has '^ok *keeper' || fail "doctor: keeper"
+echo "$checks" | has '^ok *tools' || fail "doctor: tools"
 
 # An orphan is named, and nothing is deleted for it.
 mkdir "$root/w/left-over"
 # doctor ends with status 1 here: a check failed, as it must.
-(tool doctor || true) | grep -q 'workspaces .*the folder w/left-over has no workspace' || fail "doctor does not name the orphan"
+(tool doctor || true) | has 'workspaces .*the folder w/left-over has no workspace' || fail "doctor does not name the orphan"
 [ -d "$root/w/left-over" ] || fail "the orphan was deleted"
 
 echo "TEST 16 PASSED: three workspaces at the same time, each with files, link, port and setup. The restart stopped no terminal"
