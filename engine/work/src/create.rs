@@ -41,8 +41,9 @@ fn start_text(start: &Option<pb::create_workspace::Start>) -> String {
 }
 
 impl Engine {
-    /// The line of a project: one workspace at a time in NAME and WORKTREE.
-    fn line(&self, project_id: &str) -> Arc<AsyncMutex<()>> {
+    /// The line of a project: one workspace at a time in NAME and
+    /// WORKTREE, and a fetch of the `git:` stream waits in it too.
+    pub(crate) fn line(&self, project_id: &str) -> Arc<AsyncMutex<()>> {
         match self.inner.lines.lock() {
             Ok(mut lines) => lines.entry(project_id.to_string()).or_default().clone(),
             // A poisoned map only costs the order, not the work.

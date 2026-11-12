@@ -1275,3 +1275,40 @@ async fn e31_an_approval_is_taken_back_by_a_save_with_the_tick_off() {
     );
     w.registry.shutdown().await;
 }
+
+/// CONTRACTS-2.md section 6: a fetch of the `git:` stream waits in the
+/// line of its project, behind a workspace that is in its step WORKTREE.
+#[tokio::test(flavor = "multi_thread")]
+async fn e31_a_fetch_of_the_git_stream_waits_in_the_line_of_its_project() {
+    let w = World::with_slow_git().await;
+    let project = w.project("alpha", "").await;
+    let ready = w.settled(&w.create(&project.project_id).await.workspace_id).await;
+    assert_eq!(ready.state, WorkspaceState::Ready as i32, "{ready:?}");
+    // A second workspace stands in `git worktree add`: it holds the line.
+    let before = w.git_runs("worktree add");
+    write(&w.top.join("hold-worktree"), "");
+    let held = w.create(&project.project_id).await;
+    w.git_ran("worktree add", before).await;
+    // The fetch of a workspace has no ref after `origin`.
+    let stream_fetches = || {
+        std::fs::read_to_string(w.top.join("git.log"))
+            .expect("the log")
+            .lines()
+            .filter(|line| *line == "fetch origin")
+            .count()
+    };
+    let mut states = w.engine.watch_git(ready.workspace_id.clone()).await.expect("subscribe");
+    assert_eq!(states.borrow_and_update().fetched_ms, 0);
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(stream_fetches(), 0, "the fetch ran while a workspace held the line");
+    // The line is free: now the fetch runs.
+    std::fs::remove_file(w.top.join("hold-worktree")).expect("let git go on");
+    tokio::time::timeout(PATIENCE, states.changed())
+        .await
+        .expect("an event after the fetch")
+        .expect("open");
+    assert_eq!(stream_fetches(), 1);
+    assert!(states.borrow().fetched_ms > 0);
+    assert_eq!(w.settled(&held.workspace_id).await.state, WorkspaceState::Ready as i32);
+    w.registry.shutdown().await;
+}

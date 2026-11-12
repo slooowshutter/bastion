@@ -85,7 +85,13 @@ impl Engine {
         }
         let env = self.project_env(&project)?;
         let main = std::path::Path::new(&project.main_path);
-        let error = match run(&self.tools()?.git, &["fetch", "origin"], main, &env, TOOL_TIMEOUT).await {
+        // Git locks the repository: the fetch waits behind a workspace
+        // that is being made (CONTRACTS-2.md section 6).
+        let line = self.line(&project.project_id);
+        let turn = line.lock().await;
+        let fetched = run(&self.tools()?.git, &["fetch", "origin"], main, &env, TOOL_TIMEOUT).await;
+        drop(turn);
+        let error = match fetched {
             Ok(done) if done.success() => String::new(),
             Ok(done) => done
                 .stderr
