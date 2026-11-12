@@ -4,6 +4,9 @@
 //! caller keeps the rows of the store, and lets one checkpoint or restore
 //! of a workspace run at a time.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use pitwall_core::EngineError;
@@ -73,6 +76,25 @@ struct Scratch {
     keep: PathBuf,
 }
 
+/// The name starts of the files of a `Scratch`.
+const SCRATCH: [&str; 3] = ["pitwall-index-", "pitwall-list-", "pitwall-keep-"];
+
+/// Removes the scratch files that an engine left in the git folder when it
+/// was killed in a checkpoint. The caller holds the line of the workspace,
+/// so none of them is in use.
+fn sweep(git_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(git_dir) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if SCRATCH.iter().any(|start| name.starts_with(start))
+            && let Err(error) = std::fs::remove_file(entry.path())
+        {
+            tracing::warn!(%error, %name, "a file that an old checkpoint left could not be removed");
+        }
+    }
+}
+
 impl Scratch {
     fn new(git_dir: &Path) -> Scratch {
         let id = new_id();
@@ -104,6 +126,9 @@ impl Drop for Scratch {
 ///
 /// When the tree and `HEAD` equal those of the highest checkpoint, none is
 /// made, and the answer is that one with `made` false.
+///
+/// A folder that is a git repository of its own with no commit yet cannot
+/// be a link entry: it is in `skipped`, with the size 0.
 pub async fn take(
     tools: &Tools,
     worktree: &Path,
@@ -113,6 +138,20 @@ pub async fn take(
     turn_id: &str,
     known_n: u32,
 ) -> Result<Taken, EngineError> {
+    Ok(take_all(tools, worktree, env, workspace_id, kind, turn_id, known_n).await?.0)
+}
+
+/// `take`, and the path of every entry that was left out, as git printed
+/// it: `Taken.skipped` holds at most `CHECKPOINT_SKIPPED_MAX` of them.
+async fn take_all(
+    tools: &Tools,
+    worktree: &Path,
+    env: &Env,
+    workspace_id: &str,
+    kind: pb::CheckpointKind,
+    turn_id: &str,
+    known_n: u32,
+) -> Result<(Taken, Vec<Vec<u8>>), EngineError> {
     let head_id = commit_of(tools, worktree, env, "HEAD")
         .await?
         .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the workspace has no commit yet"))?;
@@ -122,6 +161,7 @@ pub async fn take(
         .trim()
         .to_string();
     let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
+    sweep(&git_dir);
     let scratch = Scratch::new(&git_dir);
 
     // Everything below works on an index of its own.
@@ -142,22 +182,28 @@ pub async fn take(
     let listed = tokio::fs::read(&scratch.list)
         .await
         .map_err(|error| EngineError::internal("the list of untracked files", error))?;
-    let (mut keep, mut skipped, mut more) = (Vec::new(), Vec::new(), 0u64);
+    let (mut keep, mut skipped, mut more, mut left_out) = (Vec::new(), Vec::new(), 0u64, Vec::new());
     for path in listed.split(|byte| *byte == 0).filter(|path| !path.is_empty()) {
-        let text = String::from_utf8_lossy(path);
+        // The name as bytes: git and the disk take one that is not UTF-8.
+        let file = worktree.join(OsStr::from_bytes(path));
         // A file that went away since the list is not an error.
-        let Ok(meta) = std::fs::symlink_metadata(worktree.join(text.as_ref())) else {
+        let Ok(meta) = std::fs::symlink_metadata(&file) else {
             continue;
         };
-        if meta.len() > CHECKPOINT_FILE_MAX_BYTES {
+        // A folder in this list is a git repository of its own. With no
+        // commit yet, `git add` refuses it, and with it the whole list.
+        let empty_repository = path.ends_with(b"/") && !matches!(commit_of(tools, &file, env, "HEAD").await, Ok(Some(_)));
+        let bytes = if empty_repository { 0 } else { meta.len() };
+        if empty_repository || bytes > CHECKPOINT_FILE_MAX_BYTES {
             if skipped.len() < CHECKPOINT_SKIPPED_MAX {
                 skipped.push(pb::SkippedFile {
-                    path: text.into_owned(),
-                    bytes: meta.len(),
+                    path: String::from_utf8_lossy(path).into_owned(),
+                    bytes,
                 });
             } else {
                 more += 1;
             }
+            left_out.push(path.to_vec());
             continue;
         }
         keep.extend_from_slice(path);
@@ -189,14 +235,15 @@ pub async fn take(
         let same_tree = git(tools, worktree, env, &["rev-parse", &format!("{commit}^{{tree}}")]).await? == tree;
         let same_head = commit_of(tools, worktree, env, &format!("{commit}^1")).await?.as_deref() == Some(&head_id);
         if same_tree && same_head {
-            return Ok(Taken {
+            let found = Taken {
                 n: before,
                 commit_id: commit.clone(),
                 head_id,
                 branch,
                 skipped,
                 made: false,
-            });
+            };
+            return Ok((found, left_out));
         }
     }
 
@@ -223,14 +270,46 @@ pub async fn take(
     // The old value of all zeros: the ref must be new.
     let zero = "0".repeat(commit_id.len());
     git(tools, worktree, env, &["update-ref", &ref_of(workspace_id, n), &commit_id, &zero]).await?;
-    Ok(Taken {
+    let made = Taken {
         n,
         commit_id,
         head_id,
         branch,
         skipped,
         made: true,
-    })
+    };
+    Ok((made, left_out))
+}
+
+/// The first of `left_out` that the tree of `commit` holds, as a file or
+/// as a folder with files.
+async fn held_by(tools: &Tools, worktree: &Path, env: &Env, commit: &str, left_out: &[Vec<u8>]) -> Result<Option<String>, EngineError> {
+    if left_out.is_empty() {
+        return Ok(None);
+    }
+    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
+    let scratch = Scratch::new(&git_dir);
+    run_to_file(
+        &tools.git,
+        &["ls-tree", "-r", "-z", "--name-only", commit],
+        worktree,
+        env,
+        TOOL_TIMEOUT,
+        &scratch.list,
+    )
+    .await?
+    .ok("git ls-tree")?;
+    let listed = tokio::fs::read(&scratch.list)
+        .await
+        .map_err(|error| EngineError::internal("the list of files of a checkpoint", error))?;
+    let files: HashSet<&[u8]> = listed.split(|byte| *byte == 0).collect();
+    let held = left_out.iter().find(|path| match path.strip_suffix(b"/") {
+        // A repository of its own: the checkpoint has it as a link entry,
+        // or it has files below that path.
+        Some(folder) => files.contains(folder) || files.iter().any(|file| file.starts_with(path)),
+        None => files.contains(path.as_slice()),
+    });
+    Ok(held.map(|path| String::from_utf8_lossy(path).into_owned()))
 }
 
 /// Puts the files and the branch back to checkpoint `n`. First it takes a
@@ -243,7 +322,12 @@ pub async fn take(
 /// files and skipped files are not touched.
 ///
 /// `NOT_FOUND`: no such checkpoint. `FAILED_PRECONDITION`: `HEAD` does not
-/// name the branch that the checkpoint recorded.
+/// name the branch that the checkpoint recorded, or the checkpoint holds a
+/// file that is now too big for a checkpoint (the restore would replace it,
+/// and `BEFORE_RESTORE` has no copy). Then no file changed.
+///
+/// When a step after the first one fails, the index goes back to the tree
+/// of `HEAD`, so that the owner does not find every file staged.
 pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32, known_n: u32) -> Result<Taken, EngineError> {
     let commit = commit_of(tools, worktree, env, &ref_of(workspace_id, n))
         .await?
@@ -253,7 +337,7 @@ pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
         .ok_or_else(|| EngineError::internal("a checkpoint", "it has no parent"))?;
     let body = git(tools, worktree, env, &["log", "-1", "--format=%B", &commit]).await?;
     let branch_then = body.lines().find_map(|line| line.strip_prefix("branch: ")).unwrap_or("").trim();
-    let saved = take(tools, worktree, env, workspace_id, pb::CheckpointKind::BeforeRestore, "", known_n).await?;
+    let (saved, left_out) = take_all(tools, worktree, env, workspace_id, pb::CheckpointKind::BeforeRestore, "", known_n).await?;
     if saved.branch != branch_then {
         return Err(failed(
             ErrorCode::FailedPrecondition,
@@ -263,12 +347,32 @@ pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
             ),
         ));
     }
+    if let Some(path) = held_by(tools, worktree, env, &commit, &left_out).await? {
+        return Err(failed(
+            ErrorCode::FailedPrecondition,
+            format!(
+                "\"{path}\" cannot be in a checkpoint now (it is too big, or it is a git repository with no commit), \
+                 and checkpoint {n} holds an older one: the restore would replace it, and nothing keeps a copy. \
+                 Move it out of the workspace, then restore again"
+            ),
+        ));
+    }
     // 1. The index becomes the present state, untracked files included, so
     //    that git knows every file that it may have to remove.
     git(tools, worktree, env, &["read-tree", &format!("{}^{{tree}}", saved.commit_id)]).await?;
-    // 2. The files become the tree of the checkpoint.
-    git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
-    // 3. The branch and the index go to the `HEAD` of then. The files stay.
-    git(tools, worktree, env, &["reset", "-q", &head_then]).await?;
+    let rest = async {
+        // 2. The files become the tree of the checkpoint.
+        git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
+        // 3. The branch and the index go to the `HEAD` of then. The files stay.
+        git(tools, worktree, env, &["reset", "-q", &head_then]).await
+    };
+    if let Err(first) = rest.await {
+        // The index is the present state with every file staged. That is
+        // not what the owner had: back to the tree of `HEAD`.
+        if let Err(error) = git(tools, worktree, env, &["read-tree", "HEAD"]).await {
+            tracing::warn!(%error, "the index could not be put back after a restore that failed");
+        }
+        return Err(first);
+    }
     Ok(saved)
 }

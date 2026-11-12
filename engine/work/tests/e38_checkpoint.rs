@@ -239,3 +239,138 @@ async fn e38_many_untracked_files_are_all_inside() {
     let taken = w.take(CheckpointKind::BeforePrompt).await;
     assert_eq!(w.files_of(&taken.commit_id).len(), 3000 + 4);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_a_restore_is_refused_when_it_would_replace_a_file_that_is_too_big_now() {
+    let w = World::new();
+    write(&w.tree.join("grows.bin"), "small\n");
+    write(&w.tree.join("src/a.txt"), "a2\n");
+    let then = w.take(CheckpointKind::BeforePrompt).await;
+    // The file is now above the limit: no checkpoint can hold it.
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .open(w.tree.join("grows.bin"))
+        .expect("open");
+    file.set_len(CHECKPOINT_FILE_MAX_BYTES + 1).expect("grow");
+    write(&w.tree.join("src/a.txt"), "a3\n");
+    let status = git(&w.tree, &["status", "--porcelain"]);
+
+    let error = restore(&w.tools, &w.tree, &git_env(), WS, then.n, 0)
+        .await
+        .expect_err("the restore would replace the big file by the old one, with no copy");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition);
+    assert!(error.message.contains("grows.bin"), "{}", error.message);
+    assert!(!error.message.contains(w.tree.to_str().expect("utf-8")), "{}", error.message);
+    // No file changed, and git sees what it saw before.
+    assert_eq!(
+        std::fs::metadata(w.tree.join("grows.bin")).expect("the file").len(),
+        CHECKPOINT_FILE_MAX_BYTES + 1
+    );
+    assert_eq!(read(&w.tree.join("src/a.txt")), "a3\n");
+    assert_eq!(git(&w.tree, &["status", "--porcelain"]), status);
+
+    // With the file moved away, the restore works.
+    std::fs::rename(w.tree.join("grows.bin"), w.main.join("../grows.bin")).expect("move");
+    restore(&w.tools, &w.tree, &git_env(), WS, then.n, 0).await.expect("restore");
+    assert_eq!(read(&w.tree.join("grows.bin")), "small\n");
+    assert_eq!(read(&w.tree.join("src/a.txt")), "a2\n");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_a_nested_repository_with_no_commit_is_skipped() {
+    let w = World::new();
+    std::fs::create_dir_all(w.tree.join("vendor/new")).expect("folder");
+    git(&w.tree.join("vendor/new"), &["init", "-q"]);
+    write(&w.tree.join("vendor/new/file.txt"), "inside\n");
+    write(&w.tree.join("beside.txt"), "beside\n");
+    let taken = take(&w.tools, &w.tree, &git_env(), WS, CheckpointKind::BeforePrompt, "", 0)
+        .await
+        .expect("a repository with no commit does not fail the checkpoint");
+    let skipped: Vec<(&str, u64)> = taken.skipped.iter().map(|file| (file.path.as_str(), file.bytes)).collect();
+    assert_eq!(skipped, [("vendor/new/", 0)]);
+    let files = w.files_of(&taken.commit_id);
+    assert!(files.contains(&"beside.txt".to_string()));
+    assert!(files.iter().all(|file| !file.starts_with("vendor/")), "{files:?}");
+
+    // With a commit, it is a link entry, as before.
+    git(&w.tree.join("vendor/new"), &["add", "."]);
+    git(&w.tree.join("vendor/new"), &["commit", "-q", "-m", "first"]);
+    let linked = w.take(CheckpointKind::TurnEnd).await;
+    assert!(linked.skipped.is_empty());
+    assert!(
+        git(&w.tree, &["ls-tree", "-r", &linked.commit_id, "vendor/new"]).starts_with("160000 commit"),
+        "a link entry"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_a_file_name_that_is_not_utf8_is_inside() {
+    use std::os::unix::ffi::OsStrExt;
+    let w = World::new();
+    let name = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+    if let Err(error) = std::fs::write(w.tree.join(name), "latin 1\n") {
+        // The file system of a Mac takes no such name: nothing to check there.
+        println!("this file system takes no name that is not UTF-8: {error}");
+        return;
+    }
+    let taken = w.take(CheckpointKind::BeforePrompt).await;
+    let listed = std::process::Command::new("git")
+        .args(["ls-tree", "-r", "-z", "--name-only", &taken.commit_id])
+        .current_dir(&w.tree)
+        .output()
+        .expect("git runs");
+    assert!(
+        listed.stdout.split(|byte| *byte == 0).any(|path| path == b"caf\xe9.txt"),
+        "the file is in the checkpoint"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_files_that_a_killed_engine_left_in_the_git_folder_are_removed() {
+    let w = World::new();
+    let git_dir = PathBuf::from(git(&w.tree, &["rev-parse", "--absolute-git-dir"]).trim());
+    let left = [
+        "pitwall-index-old",
+        "pitwall-index-old.lock",
+        "pitwall-list-old",
+        "pitwall-keep-old",
+    ];
+    for name in left {
+        write(&git_dir.join(name), "left by a kill\n");
+    }
+    write(&git_dir.join("pitwall-other"), "not of a checkpoint\n");
+    write(&w.tree.join("new.txt"), "new\n");
+    w.take(CheckpointKind::BeforePrompt).await;
+    let still: Vec<String> = std::fs::read_dir(&git_dir)
+        .expect("the git folder")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("pitwall-"))
+        .collect();
+    assert_eq!(still, ["pitwall-other"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e38_a_restore_that_fails_in_its_middle_leaves_the_index_of_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = World::new();
+    write(&w.tree.join("src/a.txt"), "a2\n");
+    let then = w.take(CheckpointKind::BeforePrompt).await;
+    write(&w.tree.join("src/a.txt"), "a3\n");
+    write(&w.tree.join("new.txt"), "new\n");
+    assert_eq!(git(&w.tree, &["diff", "--cached", "--name-only"]), "", "the owner staged nothing");
+    // No file of `src` can be replaced: the second step of the restore fails.
+    std::fs::set_permissions(w.tree.join("src"), std::fs::Permissions::from_mode(0o555)).expect("mode");
+    let failed = restore(&w.tools, &w.tree, &git_env(), WS, then.n, 0).await;
+    std::fs::set_permissions(w.tree.join("src"), std::fs::Permissions::from_mode(0o755)).expect("mode");
+    let error = failed.expect_err("git cannot write the file");
+    assert_eq!(error.code, ErrorCode::ToolFailed);
+    assert!(
+        error.message.starts_with("git read-tree failed"),
+        "the first error: {}",
+        error.message
+    );
+    // The index is the tree of `HEAD` again, not the files of before the restore.
+    assert_eq!(git(&w.tree, &["diff", "--cached", "--name-only"]), "");
+    assert_eq!(git(&w.tree, &["branch", "--show-current"]).trim(), "caracas");
+}
