@@ -3389,7 +3389,10 @@ public nonisolated struct PWQueuedPrompt: Sendable {
 
   public var promptID: String = String()
 
+  /// A preview: each text is cut at PROMPT_PREVIEW_MAX_BYTES.
   public var blocks: [PWPromptBlock] = []
+
+  public var cut: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3428,6 +3431,12 @@ public nonisolated struct PWItem: @unchecked Sendable {
   public var text: String {
     get {_storage._text}
     set {_uniqueStorage()._text = newValue}
+  }
+
+  /// `text`, or a text block of `blocks`, was cut (CONTRACTS-3.md 5.6).
+  public var textCut: Bool {
+    get {_storage._textCut}
+    set {_uniqueStorage()._textCut = newValue}
   }
 
   /// assistant_text.
@@ -3518,10 +3527,6 @@ public nonisolated struct PWSessionStarted: Sendable {
 
   public var permissionMode: String = String()
 
-  /// The folder of the agent, as a path relative to the folder of the
-  /// workspace ("." for the folder itself). Never an absolute path of the host.
-  public var cwd: String = String()
-
   public var tools: [String] = []
 
   public var commands: [String] = []
@@ -3565,6 +3570,11 @@ public nonisolated struct PWPromptEvent: Sendable {
   public var promptID: String = String()
 
   public var state: PWPromptState = .unspecified
+
+  /// For ACCEPTED: a preview, each text cut at PROMPT_PREVIEW_MAX_BYTES.
+  public var blocks: [PWPromptBlock] = []
+
+  public var cut: Bool = false
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3613,6 +3623,9 @@ public nonisolated struct PWItemDelta: Sendable {
 
   /// The text is the end of what came so far, not all of it (11.2 rule 5).
   public var cut: Bool = false
+
+  /// Bytes of this channel of this item before this text.
+  public var offset: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -3948,6 +3961,9 @@ public nonisolated struct PWCheckpointEvent: Sendable {
   /// The files were restored to checkpoint `n`.
   public var restored: Bool = false
 
+  /// For a restore: the checkpoint that holds the state before it.
+  public var savedAs: UInt32 = 0
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -3981,7 +3997,7 @@ public nonisolated struct PWAgentEvent: Sendable {
 
   public var itemID: String = String()
 
-  /// Not set: the record of this event is not in the journal.
+  /// Set for a stored event, and only for one (CONTRACTS-3.md 5.1 rule 3).
   public var rawRef: PWRecordRef {
     get {_rawRef ?? PWRecordRef()}
     set {_rawRef = newValue}
@@ -4211,12 +4227,6 @@ public nonisolated struct PWSessionReset: @unchecked Sendable {
     set {_uniqueStorage()._pendingApprovals = newValue}
   }
 
-  /// The number of the oldest turn that follows. 1: the whole chat follows.
-  public var firstTurn: UInt32 {
-    get {_storage._firstTurn}
-    set {_uniqueStorage()._firstTurn = newValue}
-  }
-
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4243,7 +4253,7 @@ public nonisolated struct PWCreateChat: Sendable {
   public init() {}
 }
 
-/// Every field replaces the old value.
+/// Only a field that is set changes.
 public nonisolated struct PWUpdateChat: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -4251,15 +4261,40 @@ public nonisolated struct PWUpdateChat: Sendable {
 
   public var chatID: String = String()
 
-  public var title: String = String()
+  public var title: String {
+    get {_title ?? String()}
+    set {_title = newValue}
+  }
+  /// Returns true if `title` has been explicitly set.
+  public var hasTitle: Bool {self._title != nil}
+  /// Clears the value of `title`. Subsequent reads from it will return its default value.
+  public mutating func clearTitle() {self._title = nil}
 
-  public var model: String = String()
+  public var model: String {
+    get {_model ?? String()}
+    set {_model = newValue}
+  }
+  /// Returns true if `model` has been explicitly set.
+  public var hasModel: Bool {self._model != nil}
+  /// Clears the value of `model`. Subsequent reads from it will return its default value.
+  public mutating func clearModel() {self._model = nil}
 
-  public var effort: String = String()
+  public var effort: String {
+    get {_effort ?? String()}
+    set {_effort = newValue}
+  }
+  /// Returns true if `effort` has been explicitly set.
+  public var hasEffort: Bool {self._effort != nil}
+  /// Clears the value of `effort`. Subsequent reads from it will return its default value.
+  public mutating func clearEffort() {self._effort = nil}
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
+
+  fileprivate var _title: String? = nil
+  fileprivate var _model: String? = nil
+  fileprivate var _effort: String? = nil
 }
 
 public nonisolated struct PWSendPrompt: Sendable {
@@ -4357,10 +4392,8 @@ public nonisolated struct PWReadEvents: Sendable {
 
   public var chatID: String = String()
 
-  /// The answer holds turns with a number below this one.
-  public var beforeTurn: UInt32 = 0
-
-  public var turns: UInt32 = 0
+  /// The answer ends at the event before this one.
+  public var beforeSeq: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4374,7 +4407,8 @@ public nonisolated struct PWEventList: Sendable {
 
   public var events: [PWAgentEvent] = []
 
-  public var firstTurn: UInt32 = 0
+  /// The number of the first event of the answer. 1: nothing is older.
+  public var firstSeq: UInt64 = 0
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4451,6 +4485,9 @@ public nonisolated struct PWRestoreCheckpoint: Sendable {
   public var workspaceID: String = String()
 
   public var n: UInt32 = 0
+
+  /// The chat that gets the line "restored". Empty: none.
+  public var chatID: String = String()
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -8791,7 +8828,7 @@ nonisolated extension PWPromptStatus: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension PWQueuedPrompt: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".QueuedPrompt"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}prompt_id\0\u{1}blocks\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}prompt_id\0\u{1}blocks\0\u{1}cut\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8801,6 +8838,7 @@ nonisolated extension PWQueuedPrompt: SwiftProtobuf.Message, SwiftProtobuf._Mess
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.promptID) }()
       case 2: try { try decoder.decodeRepeatedMessageField(value: &self.blocks) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
       default: break
       }
     }
@@ -8813,12 +8851,16 @@ nonisolated extension PWQueuedPrompt: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.blocks.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.blocks, fieldNumber: 2)
     }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWQueuedPrompt, rhs: PWQueuedPrompt) -> Bool {
     if lhs.promptID != rhs.promptID {return false}
     if lhs.blocks != rhs.blocks {return false}
+    if lhs.cut != rhs.cut {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -8826,7 +8868,7 @@ nonisolated extension PWQueuedPrompt: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Item"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}blocks\0\u{1}synthetic\0\u{1}text\0\u{1}model\0\u{1}redacted\0\u{3}estimated_tokens\0\u{1}name\0\u{3}tool_kind\0\u{1}title\0\u{3}input_json\0\u{3}input_cut\0\u{1}status\0\u{1}output\0\u{3}output_cut\0\u{3}parent_item_id\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}item_id\0\u{1}kind\0\u{1}blocks\0\u{1}synthetic\0\u{1}text\0\u{1}model\0\u{1}redacted\0\u{3}estimated_tokens\0\u{1}name\0\u{3}tool_kind\0\u{1}title\0\u{3}input_json\0\u{3}input_cut\0\u{1}status\0\u{1}output\0\u{3}output_cut\0\u{3}parent_item_id\0\u{3}text_cut\0")
 
   fileprivate class _StorageClass {
     var _itemID: String = String()
@@ -8834,6 +8876,7 @@ nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     var _blocks: [PWPromptBlock] = []
     var _synthetic: Bool = false
     var _text: String = String()
+    var _textCut: Bool = false
     var _model: String = String()
     var _redacted: Bool = false
     var _estimatedTokens: UInt32? = nil
@@ -8861,6 +8904,7 @@ nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       _blocks = source._blocks
       _synthetic = source._synthetic
       _text = source._text
+      _textCut = source._textCut
       _model = source._model
       _redacted = source._redacted
       _estimatedTokens = source._estimatedTokens
@@ -8908,6 +8952,7 @@ nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         case 15: try { try decoder.decodeSingularStringField(value: &_storage._output) }()
         case 16: try { try decoder.decodeSingularBoolField(value: &_storage._outputCut) }()
         case 17: try { try decoder.decodeSingularStringField(value: &_storage._parentItemID) }()
+        case 18: try { try decoder.decodeSingularBoolField(value: &_storage._textCut) }()
         default: break
         }
       }
@@ -8971,6 +9016,9 @@ nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       if !_storage._parentItemID.isEmpty {
         try visitor.visitSingularStringField(value: _storage._parentItemID, fieldNumber: 17)
       }
+      if _storage._textCut != false {
+        try visitor.visitSingularBoolField(value: _storage._textCut, fieldNumber: 18)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -8985,6 +9033,7 @@ nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
         if _storage._blocks != rhs_storage._blocks {return false}
         if _storage._synthetic != rhs_storage._synthetic {return false}
         if _storage._text != rhs_storage._text {return false}
+        if _storage._textCut != rhs_storage._textCut {return false}
         if _storage._model != rhs_storage._model {return false}
         if _storage._redacted != rhs_storage._redacted {return false}
         if _storage._estimatedTokens != rhs_storage._estimatedTokens {return false}
@@ -9008,7 +9057,7 @@ nonisolated extension PWItem: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
 
 nonisolated extension PWSessionStarted: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SessionStarted"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}native_session_id\0\u{3}agent_version\0\u{1}model\0\u{3}permission_mode\0\u{1}cwd\0\u{1}tools\0\u{1}commands\0\u{1}capabilities\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}native_session_id\0\u{3}agent_version\0\u{1}model\0\u{3}permission_mode\0\u{2}\u{2}tools\0\u{1}commands\0\u{1}capabilities\0\u{c}\u{5}\u{1}")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9020,7 +9069,6 @@ nonisolated extension PWSessionStarted: SwiftProtobuf.Message, SwiftProtobuf._Me
       case 2: try { try decoder.decodeSingularStringField(value: &self.agentVersion) }()
       case 3: try { try decoder.decodeSingularStringField(value: &self.model) }()
       case 4: try { try decoder.decodeSingularStringField(value: &self.permissionMode) }()
-      case 5: try { try decoder.decodeSingularStringField(value: &self.cwd) }()
       case 6: try { try decoder.decodeRepeatedStringField(value: &self.tools) }()
       case 7: try { try decoder.decodeRepeatedStringField(value: &self.commands) }()
       case 8: try { try decoder.decodeRepeatedStringField(value: &self.capabilities) }()
@@ -9042,9 +9090,6 @@ nonisolated extension PWSessionStarted: SwiftProtobuf.Message, SwiftProtobuf._Me
     if !self.permissionMode.isEmpty {
       try visitor.visitSingularStringField(value: self.permissionMode, fieldNumber: 4)
     }
-    if !self.cwd.isEmpty {
-      try visitor.visitSingularStringField(value: self.cwd, fieldNumber: 5)
-    }
     if !self.tools.isEmpty {
       try visitor.visitRepeatedStringField(value: self.tools, fieldNumber: 6)
     }
@@ -9062,7 +9107,6 @@ nonisolated extension PWSessionStarted: SwiftProtobuf.Message, SwiftProtobuf._Me
     if lhs.agentVersion != rhs.agentVersion {return false}
     if lhs.model != rhs.model {return false}
     if lhs.permissionMode != rhs.permissionMode {return false}
-    if lhs.cwd != rhs.cwd {return false}
     if lhs.tools != rhs.tools {return false}
     if lhs.commands != rhs.commands {return false}
     if lhs.capabilities != rhs.capabilities {return false}
@@ -9133,7 +9177,7 @@ nonisolated extension PWTurnStarted: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension PWPromptEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".PromptEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}prompt_id\0\u{1}state\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}prompt_id\0\u{1}state\0\u{1}blocks\0\u{1}cut\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9143,6 +9187,8 @@ nonisolated extension PWPromptEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.promptID) }()
       case 2: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 3: try { try decoder.decodeRepeatedMessageField(value: &self.blocks) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
       default: break
       }
     }
@@ -9155,12 +9201,20 @@ nonisolated extension PWPromptEvent: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if self.state != .unspecified {
       try visitor.visitSingularEnumField(value: self.state, fieldNumber: 2)
     }
+    if !self.blocks.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.blocks, fieldNumber: 3)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWPromptEvent, rhs: PWPromptEvent) -> Bool {
     if lhs.promptID != rhs.promptID {return false}
     if lhs.state != rhs.state {return false}
+    if lhs.blocks != rhs.blocks {return false}
+    if lhs.cut != rhs.cut {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -9202,7 +9256,7 @@ nonisolated extension PWItemStarted: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension PWItemDelta: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ItemDelta"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}channel\0\u{1}text\0\u{3}estimated_tokens\0\u{1}cut\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}channel\0\u{1}text\0\u{3}estimated_tokens\0\u{1}cut\0\u{1}offset\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9214,6 +9268,7 @@ nonisolated extension PWItemDelta: SwiftProtobuf.Message, SwiftProtobuf._Message
       case 2: try { try decoder.decodeSingularStringField(value: &self.text) }()
       case 3: try { try decoder.decodeSingularUInt32Field(value: &self._estimatedTokens) }()
       case 4: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.offset) }()
       default: break
       }
     }
@@ -9236,6 +9291,9 @@ nonisolated extension PWItemDelta: SwiftProtobuf.Message, SwiftProtobuf._Message
     if self.cut != false {
       try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 4)
     }
+    if self.offset != 0 {
+      try visitor.visitSingularUInt64Field(value: self.offset, fieldNumber: 5)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -9244,6 +9302,7 @@ nonisolated extension PWItemDelta: SwiftProtobuf.Message, SwiftProtobuf._Message
     if lhs.text != rhs.text {return false}
     if lhs._estimatedTokens != rhs._estimatedTokens {return false}
     if lhs.cut != rhs.cut {return false}
+    if lhs.offset != rhs.offset {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -9749,7 +9808,7 @@ nonisolated extension PWSessionExited: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension PWCheckpointEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CheckpointEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}n\0\u{1}kind\0\u{1}restored\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}n\0\u{1}kind\0\u{1}restored\0\u{3}saved_as\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -9760,6 +9819,7 @@ nonisolated extension PWCheckpointEvent: SwiftProtobuf.Message, SwiftProtobuf._M
       case 1: try { try decoder.decodeSingularUInt32Field(value: &self.n) }()
       case 2: try { try decoder.decodeSingularEnumField(value: &self.kind) }()
       case 3: try { try decoder.decodeSingularBoolField(value: &self.restored) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.savedAs) }()
       default: break
       }
     }
@@ -9775,6 +9835,9 @@ nonisolated extension PWCheckpointEvent: SwiftProtobuf.Message, SwiftProtobuf._M
     if self.restored != false {
       try visitor.visitSingularBoolField(value: self.restored, fieldNumber: 3)
     }
+    if self.savedAs != 0 {
+      try visitor.visitSingularUInt32Field(value: self.savedAs, fieldNumber: 4)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -9782,6 +9845,7 @@ nonisolated extension PWCheckpointEvent: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs.n != rhs.n {return false}
     if lhs.kind != rhs.kind {return false}
     if lhs.restored != rhs.restored {return false}
+    if lhs.savedAs != rhs.savedAs {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -10205,14 +10269,13 @@ nonisolated extension PWSessionEvent: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension PWSessionReset: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".SessionReset"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{1}chat\0\u{1}queue\0\u{3}pending_approvals\0\u{3}first_turn\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{1}chat\0\u{1}queue\0\u{3}pending_approvals\0\u{c}\u{5}\u{1}")
 
   fileprivate class _StorageClass {
     var _seq: UInt64 = 0
     var _chat: PWChat? = nil
     var _queue: [PWQueuedPrompt] = []
     var _pendingApprovals: [PWAgentEvent] = []
-    var _firstTurn: UInt32 = 0
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -10227,7 +10290,6 @@ nonisolated extension PWSessionReset: SwiftProtobuf.Message, SwiftProtobuf._Mess
       _chat = source._chat
       _queue = source._queue
       _pendingApprovals = source._pendingApprovals
-      _firstTurn = source._firstTurn
     }
   }
 
@@ -10250,7 +10312,6 @@ nonisolated extension PWSessionReset: SwiftProtobuf.Message, SwiftProtobuf._Mess
         case 2: try { try decoder.decodeSingularMessageField(value: &_storage._chat) }()
         case 3: try { try decoder.decodeRepeatedMessageField(value: &_storage._queue) }()
         case 4: try { try decoder.decodeRepeatedMessageField(value: &_storage._pendingApprovals) }()
-        case 5: try { try decoder.decodeSingularUInt32Field(value: &_storage._firstTurn) }()
         default: break
         }
       }
@@ -10275,9 +10336,6 @@ nonisolated extension PWSessionReset: SwiftProtobuf.Message, SwiftProtobuf._Mess
       if !_storage._pendingApprovals.isEmpty {
         try visitor.visitRepeatedMessageField(value: _storage._pendingApprovals, fieldNumber: 4)
       }
-      if _storage._firstTurn != 0 {
-        try visitor.visitSingularUInt32Field(value: _storage._firstTurn, fieldNumber: 5)
-      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -10291,7 +10349,6 @@ nonisolated extension PWSessionReset: SwiftProtobuf.Message, SwiftProtobuf._Mess
         if _storage._chat != rhs_storage._chat {return false}
         if _storage._queue != rhs_storage._queue {return false}
         if _storage._pendingApprovals != rhs_storage._pendingApprovals {return false}
-        if _storage._firstTurn != rhs_storage._firstTurn {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -10357,35 +10414,39 @@ nonisolated extension PWUpdateChat: SwiftProtobuf.Message, SwiftProtobuf._Messag
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
-      case 2: try { try decoder.decodeSingularStringField(value: &self.title) }()
-      case 3: try { try decoder.decodeSingularStringField(value: &self.model) }()
-      case 4: try { try decoder.decodeSingularStringField(value: &self.effort) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self._title) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self._model) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self._effort) }()
       default: break
       }
     }
   }
 
   public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
     if !self.chatID.isEmpty {
       try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
     }
-    if !self.title.isEmpty {
-      try visitor.visitSingularStringField(value: self.title, fieldNumber: 2)
-    }
-    if !self.model.isEmpty {
-      try visitor.visitSingularStringField(value: self.model, fieldNumber: 3)
-    }
-    if !self.effort.isEmpty {
-      try visitor.visitSingularStringField(value: self.effort, fieldNumber: 4)
-    }
+    try { if let v = self._title {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._model {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._effort {
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWUpdateChat, rhs: PWUpdateChat) -> Bool {
     if lhs.chatID != rhs.chatID {return false}
-    if lhs.title != rhs.title {return false}
-    if lhs.model != rhs.model {return false}
-    if lhs.effort != rhs.effort {return false}
+    if lhs._title != rhs._title {return false}
+    if lhs._model != rhs._model {return false}
+    if lhs._effort != rhs._effort {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -10608,7 +10669,7 @@ nonisolated extension PWRetryChat: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension PWReadEvents: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ReadEvents"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}before_turn\0\u{1}turns\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}before_seq\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10617,8 +10678,7 @@ nonisolated extension PWReadEvents: SwiftProtobuf.Message, SwiftProtobuf._Messag
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
-      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.beforeTurn) }()
-      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.turns) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.beforeSeq) }()
       default: break
       }
     }
@@ -10628,19 +10688,15 @@ nonisolated extension PWReadEvents: SwiftProtobuf.Message, SwiftProtobuf._Messag
     if !self.chatID.isEmpty {
       try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
     }
-    if self.beforeTurn != 0 {
-      try visitor.visitSingularUInt32Field(value: self.beforeTurn, fieldNumber: 2)
-    }
-    if self.turns != 0 {
-      try visitor.visitSingularUInt32Field(value: self.turns, fieldNumber: 3)
+    if self.beforeSeq != 0 {
+      try visitor.visitSingularUInt64Field(value: self.beforeSeq, fieldNumber: 2)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWReadEvents, rhs: PWReadEvents) -> Bool {
     if lhs.chatID != rhs.chatID {return false}
-    if lhs.beforeTurn != rhs.beforeTurn {return false}
-    if lhs.turns != rhs.turns {return false}
+    if lhs.beforeSeq != rhs.beforeSeq {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -10648,7 +10704,7 @@ nonisolated extension PWReadEvents: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWEventList: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".EventList"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}events\0\u{3}first_turn\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}events\0\u{3}first_seq\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10657,7 +10713,7 @@ nonisolated extension PWEventList: SwiftProtobuf.Message, SwiftProtobuf._Message
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedMessageField(value: &self.events) }()
-      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.firstTurn) }()
+      case 2: try { try decoder.decodeSingularUInt64Field(value: &self.firstSeq) }()
       default: break
       }
     }
@@ -10667,15 +10723,15 @@ nonisolated extension PWEventList: SwiftProtobuf.Message, SwiftProtobuf._Message
     if !self.events.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.events, fieldNumber: 1)
     }
-    if self.firstTurn != 0 {
-      try visitor.visitSingularUInt32Field(value: self.firstTurn, fieldNumber: 2)
+    if self.firstSeq != 0 {
+      try visitor.visitSingularUInt64Field(value: self.firstSeq, fieldNumber: 2)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWEventList, rhs: PWEventList) -> Bool {
     if lhs.events != rhs.events {return false}
-    if lhs.firstTurn != rhs.firstTurn {return false}
+    if lhs.firstSeq != rhs.firstSeq {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -10838,7 +10894,7 @@ nonisolated extension PWCheckpointList: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension PWRestoreCheckpoint: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".RestoreCheckpoint"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}n\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}workspace_id\0\u{1}n\0\u{3}chat_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10848,6 +10904,7 @@ nonisolated extension PWRestoreCheckpoint: SwiftProtobuf.Message, SwiftProtobuf.
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
       case 2: try { try decoder.decodeSingularUInt32Field(value: &self.n) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
       default: break
       }
     }
@@ -10860,12 +10917,16 @@ nonisolated extension PWRestoreCheckpoint: SwiftProtobuf.Message, SwiftProtobuf.
     if self.n != 0 {
       try visitor.visitSingularUInt32Field(value: self.n, fieldNumber: 2)
     }
+    if !self.chatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   public static func ==(lhs: PWRestoreCheckpoint, rhs: PWRestoreCheckpoint) -> Bool {
     if lhs.workspaceID != rhs.workspaceID {return false}
     if lhs.n != rhs.n {return false}
+    if lhs.chatID != rhs.chatID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

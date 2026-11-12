@@ -6,7 +6,9 @@ Only the lead changes this file, in a commit of its own. A builder reads the sec
 
 What this file is built on: the frames that `claude` 2.1.322 printed in test D1 (`tests/fixtures/claude-stream/`, seven scenarios) and the result of the limit probe (`tests/fixtures/limit-probe/results.json`). A frame kind that no fixture holds has no rule here: it becomes a `raw` event (section 5.9) until a fixture exists.
 
-This version covers P3.1 to P3.6. The tool hub (P3.7), the upload of attachments (P3.8) and the views of the app (P3.9) get their sections when their step starts. Section 13 says what is reserved for them.
+This version covers P3.1 to P3.5 and the usage tables of P3.6. The limit probe of P3.6, the tool hub (P3.7), the upload of attachments (P3.8) and the views of the app (P3.9) get their sections when their step starts. Section 13 says what is reserved for them.
+
+The second version of this file (12 Nov) holds the fixes for the 27 findings of its checker.
 
 ## 1. Words
 
@@ -18,8 +20,8 @@ This version covers P3.1 to P3.6. The tool hub (P3.7), the upload of attachments
 | Record | One entry of the journal: a frame, or a note of the engine, with its source and its time |
 | Journal | The records of one chat, in segment files. It is the only copy of what the engine knows of a chat |
 | Event | What the engine derives from records for the app: `AgentEvent` of the schema |
-| Stored event | An event that has a sequence number. It can be derived again from the journal |
-| Transient event | An event with `seq` 0: a part of an answer that is still streaming. It is never derived again |
+| Stored event | An event with `raw_ref` set. The engine gives it a sequence number. It can be derived again from the journal |
+| Transient event | An event with no `raw_ref` and `seq` 0: a part of an answer that is still streaming. It is never derived again |
 | Decoder | The pure code that turns records into events. One for each agent kind. Part 3 has the one for Claude |
 | Turn | From the moment the engine gives one prompt to the agent, to the `result` frame of the agent |
 | Prompt | What the owner sends: text and attachments. It has a `prompt_id` that the client makes |
@@ -52,10 +54,10 @@ offset  size  field
 
 ### 2.2 Rules
 
-1. A record is written with one `write` call, at the end of the newest segment. Before the write, when the newest segment holds `JOURNAL_SEGMENT_MAX_BYTES` or more, the journal starts the next segment. So a segment can pass the limit by one record, and a record is never split.
+1. A record is written with one `write` call, at the end of the newest segment. Before the write, when the newest segment holds `JOURNAL_SEGMENT_MAX_BYTES` or more, the journal calls `fsync` on that segment and starts the next one. So a segment can pass the limit by one record, and a record is never split.
 2. `append` returns the place of the record: `RecordRef { segment, offset }`. `segment` starts at 1. `offset` is the offset of the record head in its segment.
 3. `append` does not call `fsync`. `sync` does, for the newest segment and, when a segment was made since the last `sync`, for the folder. The session manager calls `sync` before it answers `send_prompt` and at each turn end (section 6).
-4. **Open.** The journal reads the newest segment from its start. At the first record that is short, has a length of 0 or above the limit, or has a wrong CRC, it cuts the file at the start of that record and logs a warning with the count of bytes that it cut. Older segments are not checked at open. A folder that does not exist is made. A segment file with another name form is `Corrupt`.
+4. **Open.** The journal reads the newest segment from its start. At the first record that is short, has a length of 0 or above the limit, or has a wrong CRC, it cuts the file at the start of that record and logs a warning with the count of bytes that it cut. `cut_at_open()` gives that count (0: nothing was cut): the caller needs it (6.5). Older segments are not checked at open. A folder that does not exist is made. A segment file with another name form is `Corrupt`.
 5. **Read.** `read(from)` gives every record from `from` to the end, in order, across segments. A wrong record in an older segment ends the read with `Corrupt`, and names the segment and the offset. `read` never changes a file.
 6. One process writes a journal. The engine opens a journal one time. A second `open` of the same folder in one process is a fault of the caller and is not detected.
 7. What is not journaled: the `stream_event` frames of Claude (the partial parts of an answer). The caller decides that, the journal does not look into a payload.
@@ -77,15 +79,16 @@ The table `chat` (section 9) and the message `Chat` of the schema.
 | `workspace_id` | The workspace. Never changes |
 | `agent` | `claude` in part 3 |
 | `account` | The alias of the account, for example `a` |
-| `title` | 0 to 120 characters. Empty until the first prompt: then the first line of that prompt, cut at `CHAT_TITLE_MAX` characters. The owner can change it with `update_chat` |
+| `title` | 0 to `CHAT_TITLE_MAX` characters. Empty until the first prompt: then the first line of that prompt, cut at `CHAT_TITLE_MAX` characters. The owner can change it with `update_chat` |
 | `model`, `effort` | What the owner chose. Empty: the default of the agent. Sent to the agent at each start of a process |
 | `native_session_id` | The session ID of the agent, from its `init` frame. Empty until the first one |
 | `state` | `SessionState`, section 6.1 |
 | `last_seq` | The sequence number of the newest stored event |
 | `pending_approvals` | How many approvals wait |
+| `queued` | How many accepted prompts wait in the queue |
 | `created_ms`, `active_ms` | `active_ms` is the time of the newest record |
 
-The chats are a part of the `host` stream: `HostSnapshot.chats`, and the events `chat_upserted` and `chat_removed`. `chat_upserted` is sent when `state`, `title`, `model`, `effort`, `account` or `pending_approvals` changes, and not for each event of the chat.
+The chats are a part of the `host` stream: `HostSnapshot.chats`, and the events `chat_upserted` and `chat_removed`. `chat_upserted` is sent when `state`, `title`, `model`, `effort`, `account`, `native_session_id`, `pending_approvals` or `queued` changes, and not for each event of the chat (`last_seq` and `active_ms` in it are those of that moment).
 
 ### 3.2 The account of a chat
 
@@ -97,14 +100,17 @@ A record with the source 3 holds one JSON object that the engine made. Its key `
 
 | `pitwall` | Other keys | Written when |
 |---|---|---|
-| `prompt` | `prompt_id`, `blocks` (section 7.2), `model`, `effort` | `send_prompt` is accepted |
-| `turn` | `turn_id`, `prompt_id` | Just before the engine writes the user frame of that prompt to the agent |
+| `prompt` | `prompt_id`, `blocks` (section 7.2) | `send_prompt` is accepted |
+| `turn` | `turn_id`, `prompt_id`, `blocks` | Just before the engine writes the user frame of that prompt to the agent |
 | `process` | `pid`, `version`, `resume` (true or false), `account` | An agent process started |
 | `exit` | `code` (a number or null), `signal` (a name or null), `reason` | The agent process ended. `reason`: `stopped`, `crashed`, `idle`, `engine_stop` |
-| `approval` | `request_id`, `outcome`, `by` | An approval was answered or ended (section 8) |
+| `approval` | `request_id`, `outcome`, `by` | Just **before** the engine writes its answer of an approval to the agent (section 8) |
 | `cancel` | `prompt_id` | A prompt left the queue before a turn (section 7.4) |
-| `checkpoint` | `n`, `kind`, `turn_id` | A checkpoint was made (section 10) |
+| `checkpoint` | `n`, `kind`, `turn_id` | A checkpoint was made or found (section 10) |
 | `restore` | `n`, `saved_as` | The files were restored to checkpoint `n` |
+| `notice` | `level` (`info`, `warning`, `error`), `text` | The engine has something to say in the chat: a process that did not start, a checkpoint that failed |
+
+In a `blocks` list an attachment is its path and its media type. A note never holds a picture.
 
 ## 5. Events and the Claude decoder (card E34)
 
@@ -119,50 +125,53 @@ decoder.push(source, ts_ms, payload, at: Option<RecordRef>) -> Vec<pb::AgentEven
 
 1. `push` never fails and never panics, for any bytes. A payload that is not a JSON object gives one `raw` event with the native type `not_json`.
 2. It is pure: the same records in the same order give the same events. It reads no clock and no file.
-3. The decoder sets every field of an event except `seq`. The caller numbers the stored events: each event with `stored` true gets the next number of the chat, in the order of the returned list.
-4. `at` is the place of the record in the journal, or `None` for a frame that is not journaled. It goes into `raw_ref` of each event of that record. An event of a record with no place is transient.
-5. `state` and `from_state` round trip: a decoder made from the state behaves as the one that gave it. The state holds: the session ID, the open turn, the totals of the process for the usage difference (5.7), the count of blocks seen for each open message, the open tool calls, the pending approvals. `DECODER_VERSION` is a number in the code of the decoder. It changes when the same records can give other stored events.
+3. `at` is the place of the record in the journal, or `None` for a frame that is not journaled (a `stream_event`). **An event is stored when its `raw_ref` is set, and only then.** The decoder sets `raw_ref` to `at` on every stored event. An event of a record with no place is never stored. The table of 5.3 says which events of a journaled record are transient all the same: those have no `raw_ref`.
+4. The decoder sets every field of an event except `seq`. The caller numbers the stored events: each gets the next number of the chat, in the order of the returned list. A transient event keeps `seq` 0.
+5. **A record with no place changes nothing that a stored event depends on.** It opens no turn, and it changes no part of the state of rule 6. So the stored events of a chat are the same when the journal is read again, with no `stream_event` in it. On such a reread the caller drops the transient events.
+6. `state` and `from_state` round trip: a decoder made from the state behaves as the one that gave it, for every later record with a place. The state holds: the session ID, the open turn, the totals of the process for the usage difference (5.7), the count of `assistant` frames seen for each message of the open turn, the tool calls of the open turn that have no result yet, the pending approvals, an interrupt that the engine sent in this turn. What a decoder knows only from records with no place (the blocks that stream now) is not in the state. `DECODER_VERSION` is a number in the code of the decoder. It changes when the same records can give other stored events.
 
 ### 5.2 Envelope
 
-Every `AgentEvent` has: `seq` (0 for a transient event), `ts_ms` (the time of its record), `turn_id` (empty outside a turn), `item_id` (empty when the event is not about an item), `raw_ref`, and one body.
+Every `AgentEvent` has: `seq`, `ts_ms` (the time of its record), `turn_id` (empty outside a turn), `item_id` (empty when the event is not about an item), `raw_ref`, and one body.
 
-**Turn.** A `turn` note opens a turn with its `turn_id`. A `result` frame closes it. An agent frame that belongs to a turn while none is open (the agent began by itself) opens a turn with the ID `auto-<uuid of that frame>`, or `auto-<n>` with a count when the frame has no `uuid`.
+**Turn.** A `turn` note opens a turn with its `turn_id`. A `result` frame closes it. An `assistant` frame or a `result` frame that comes while no turn is open (the agent began by itself) first opens a turn with the ID `auto-<uuid of that frame>`: one `turn_started` with an empty `prompt_id`. No other record opens a turn.
 
-**Item IDs.** A tool call: the `id` of its `tool_use` block. A text block or a thinking block: `<message id>/<index>`, where the index is the place of the block in its message, from 0. The prompt of the owner: `prompt-<prompt_id>`.
+**Item IDs.** A tool call: the `id` of its `tool_use` block. A text block or a thinking block: `<message id>/<index>`. Claude prints one `assistant` frame for each block, and each holds one block: the index of a stored item is the count of `assistant` frames of that message ID that came before it in the turn, from 0. For a transient event it is `index` of the `stream_event`, with the message ID of the `message_start` of that stream. The two are the same number (fixture `image`: thinking is 0, text is 1). The prompt of the owner: `prompt-<prompt_id>`.
 
-### 5.3 Records to events, in the order of the fixtures
+### 5.3 Records to events
 
-| Record | Events |
+| Record | Events (stored unless the row says transient) |
 |---|---|
-| note `prompt` | `prompt` with the state `ACCEPTED`, and `item_completed` with a `user_message` item (`prompt-<prompt_id>`, the blocks). Both stored, outside a turn |
-| note `turn` | `turn_started` (stored), then `prompt` with the state `DELIVERED` (stored) |
-| note `cancel` | `prompt` with the state `CANCELLED` (stored) |
-| note `process` | `session_state` `STARTING` (stored). The totals of 5.7 go back to zero |
-| sent: a `user` frame, a `control_request`, a `control_response` | None. The notes carry what matters |
-| `control_response` to `initialize` | None |
-| `control_response`, another one | None for `success`. For `error`: `notice` with the level `error` and the text of the frame (stored) |
-| `system` `init` | `session_started` (stored): the session ID, the version, the model, the permission mode, the tools, the slash commands, the capabilities. `cwd` is not set by the decoder: a path of the host never goes into an event, and the session manager sets it to the path relative to the folder of the workspace. Sent for each `init` frame: Claude prints one for each turn, and after a model change it carries the new model |
-| `system` `session_state_changed` | `session_state` (stored): `running` is `RUNNING`, `idle` is `IDLE`, `requires_action` is `REQUIRES_ACTION`. Another text: `raw` |
-| `system` `status` | None |
-| `system` `thinking_tokens` | Transient `item_delta` on the open thinking item, channel `REASONING`, with no text and `estimated_tokens` |
+| note `prompt` | `prompt` with the state `ACCEPTED` and a preview of the blocks: each text cut at `PROMPT_PREVIEW_MAX_BYTES`, with `cut` true when one was cut |
+| note `turn` | `turn_started`, then `prompt` with the state `DELIVERED` (no blocks), then `item_completed` with the `user_message` item `prompt-<prompt_id>` and all the blocks, then `session_state` `RUNNING` |
+| note `cancel` | `prompt` with the state `CANCELLED` |
+| note `process` | `session_state` `STARTING`. The totals of 5.7 go back to zero |
+| note `notice` | `notice` |
+| sent: a `user` frame, a `control_response` | None. The notes carry what matters |
+| sent: `control_request` `interrupt` | None. The decoder remembers it until the `result` of the turn |
+| `control_response` | None for `success`. For `error`: `notice` with the level `error` and the text of the frame |
+| `system` `init` | `session_started`: the session ID, the version, the model, the permission mode, the tools, the slash commands, the capabilities. Sent for each `init` frame: Claude prints one for each turn, and after a model change it carries the new model. No path of the frame is taken |
+| `system` `session_state_changed`, `system` `status` | None. The state of a chat comes from the notes and the frames of this table (6.1), not from these frames: the agent prints them only with a variable in its environment |
+| `system` `thinking_tokens` | Transient: `item_delta` on the reasoning item that streams, channel `REASONING`, with no text and `estimated_tokens`. None when no reasoning item streams |
 | `system`, another subtype | `raw` |
+| `stream_event` `message_start` | None. The decoder keeps its message ID for the transient IDs |
 | `stream_event` `content_block_start` | Transient `item_started`: a `text` block is an `assistant_text` item, `thinking` is `reasoning`, `tool_use` is `tool_call` with the name and the status `PENDING` |
-| `stream_event` `content_block_delta` | Transient `item_delta`: `text_delta` on the channel `TEXT`, `thinking_delta` on `REASONING`, `input_json_delta` on `ARGS`. Another delta kind: none |
+| `stream_event` `content_block_delta` | Transient `item_delta`: `text_delta` on the channel `TEXT`, `thinking_delta` on `REASONING`, `input_json_delta` on `ARGS`. `offset` is the count of bytes of that channel of that item before this delta. Another delta kind: none |
 | `stream_event`, another kind | None |
-| `assistant` | For each block of `message.content`: `item_completed` (stored) with the whole item. A `text` block: `assistant_text` with the text and the model. `thinking`: `reasoning` with the text (empty when the frame has none) and `redacted` false; `redacted_thinking`: `reasoning` with `redacted` true. `tool_use`: `tool_call` with the name, the input as JSON text, and the status `RUNNING`. Then `usage_updated` (stored) with the context size of that message (5.7). A message with the model `<synthetic>` gives `notice` with the level `info` and its text, and no item |
-| `control_request` `can_use_tool` | `approval_requested` (stored), section 8. The tool call item of its `tool_use_id` gets the status `AWAITING_APPROVAL`: one `item_updated` (stored) |
+| `assistant` | For each block of `message.content`: `item_completed` with the whole item. A `text` block: `assistant_text` with the text and the model. `thinking`: `reasoning` with the text (empty when the frame has none) and `redacted` false; `redacted_thinking`: `reasoning` with `redacted` true. `tool_use`: `tool_call` with the name, the input as JSON text, and the status `RUNNING`. Then, for the first frame of a message ID only, `usage_updated` with the context size of that message (5.7). A message with the model `<synthetic>` gives `notice` with the level `info` and its text, and no item |
+| `control_request` `can_use_tool` | `approval_requested` (section 8), then `item_updated` for the tool call of its `tool_use_id` with the status `AWAITING_APPROVAL`, then `session_state` `REQUIRES_ACTION` |
+| `control_cancel_request` | For a pending approval of its `request_id`: `approval_resolved` with `CANCELLED`, by `AGENT`. Else none. (No fixture holds this frame. It is in the wire format of the SDK, and without the rule a card would wait for ever) |
 | `control_request`, another subtype | `raw` |
-| `user` with `tool_result` blocks | For each block: `item_completed` (stored) for the tool call of its `tool_use_id`: the status `COMPLETED`, or `FAILED` when `is_error` is true, or `DECLINED` when the approval of that call was denied. `output` is the text of the result (text blocks joined with a line end), cut at `TOOL_OUTPUT_EVENT_MAX_BYTES` with `output_cut` true |
-| `user`, another one (an echo of a prompt, a text of the agent to itself) | None when its `uuid` is known from a `turn` note. Else `item_completed` with a `user_message` item and `synthetic` true (stored) |
-| `rate_limit_event` | `ratelimit_updated` (stored), 5.8 |
-| `result` | `usage_updated` with the amounts of the turn (5.7), then `turn_completed` (both stored). Status: the subtype `success` is `COMPLETED`; `error_during_execution` with the `terminal_reason` `aborted_streaming` or `aborted_tools`, or after an interrupt that the engine sent in this turn, is `INTERRUPTED`; `error_max_turns` is `MAX_TURNS`; any other is `FAILED` with the error text of the frame. Every tool call of the turn that is still open gets `item_completed` with the status `CANCELLED` first |
-| note `approval` | `approval_resolved` (stored) |
-| note `exit` | Every pending approval: `approval_resolved` with the outcome `EXPIRED`, by `PROCESS_END`. An open turn: `turn_completed` with the status `FAILED` and the error category `process_exit`. Then `session_exited` and `session_state` `EXITED` (all stored) |
-| note `checkpoint`, `restore` | `checkpoint` (stored): the number, the kind, and for a restore `restored` true |
-| A record of any other form | `raw` (stored when it has a place), with `native_type` = `<type>` or `<type>/<subtype>`. Unknown keys of a known frame are ignored |
-
-A `control_request` with the subtype `interrupt` that the engine sent: the decoder remembers it until the `result`, for the status above.
+| note `approval` | `approval_resolved`. With no other approval pending in an open turn: `session_state` `RUNNING`. An `ALLOW` outcome puts the tool call back to `RUNNING`: one `item_updated` |
+| `user` with `isReplay` true | None |
+| `user` with `tool_result` blocks | For each block: `item_completed` for the tool call of its `tool_use_id`. The status: `DECLINED` when the approval of that call was denied, else `FAILED` when `is_error` is true, else `COMPLETED`. `output`: `content` is a text, or a list of which only the text blocks are taken, joined with a line end. It is cut at `TOOL_OUTPUT_EVENT_MAX_BYTES` with `output_cut` true |
+| `user`, another one | `item_completed` with a `user_message` item and `synthetic` true. Its ID is the `uuid` of the frame. `content` is a text or a list of blocks |
+| `rate_limit_event` | `ratelimit_updated`, 5.8 |
+| `result` | In this order: every tool call of the turn with no result gets `item_completed` with the status `CANCELLED`; every pending approval gets `approval_resolved` with `CANCELLED`, by `AGENT`; `usage_updated` with the amounts of the turn (5.7); `turn_completed`; `session_state` `IDLE`. Status of the turn: the subtype `success` is `COMPLETED`; `error_during_execution` with a `terminal_reason` that starts with `aborted`, or after an interrupt that the engine sent in this turn, is `INTERRUPTED`; `error_max_turns` is `MAX_TURNS`; any other is `FAILED` with the category `agent` and, as the message, the texts of the list `errors` of the frame joined with a line end |
+| note `exit` | Every pending approval: `approval_resolved` with `EXPIRED`, by `PROCESS_END`. Every tool call with no result: `item_completed` with `CANCELLED`. An open turn: `turn_completed` with the status `FAILED` and the category `process_exit`. Then `session_exited` and `session_state` `EXITED` |
+| note `checkpoint` | `checkpoint`: the number and the kind |
+| note `restore` | `checkpoint` with `restored` true, the number and `saved_as` |
+| A record of any other form | `raw`, with `native_type` = `<type>` or `<type>/<subtype>`. Unknown keys of a known frame are ignored |
 
 ### 5.4 Items
 
@@ -177,27 +186,31 @@ A `control_request` with the subtype `interrupt` that the engine sent: the decod
 
 `tool_kind` for Claude: `Read`, `NotebookRead` are `READ`; `Write`, `Edit`, `MultiEdit`, `NotebookEdit` are `EDIT`; `Glob`, `Grep`, `ToolSearch` are `SEARCH`; `Bash`, `BashOutput`, `KillShell` are `EXECUTE`; `WebFetch`, `WebSearch` are `FETCH`; `Task`, `Agent` are `AGENT`; `AskUserQuestion` is `QUESTION`; `ExitPlanMode` is `PLAN_EXIT`; a name that starts with `mcp__` is `MCP`; every other name is `OTHER`.
 
-`title`: for a tool with a `file_path` in its input, the last part of that path; for `Bash`, the `description` of the input, else the first line of `command` cut at 80 characters; else empty.
+`title`: for a tool with a `file_path` in its input, the last part of that path; for `Bash`, the `description` of the input, else the first line of `command`; else empty. Cut at `TOOL_TITLE_MAX` characters.
 
 ### 5.5 Transient and stored: what a client does
 
-A client keeps items by `item_id`. `item_started` adds an item. `item_delta` adds text to it. `item_updated` and `item_completed` replace it. An `item_completed` for an item that the client never saw adds it. So a client that reads only stored events shows the same chat as one that also saw the transient ones.
+A client keeps items by `item_id`. `item_started` adds an item. `item_delta` adds text to it when `offset` is the length that the client holds for that channel; a delta with another offset is dropped, and the item waits for its `item_completed`. `item_updated` and `item_completed` replace the item. An `item_completed` for an item that the client never saw adds it. At `turn_completed` the client drops every item that it knows only from transient events (the agent can leave a block: `abandoned_blocks` in the fixture `interrupt`). So a client that reads only stored events shows the same chat as one that also saw the transient ones.
 
-### 5.6 Sizes
+### 5.6 Sizes and paths
 
-An event of the `session:` stream is at most `SESSION_EVENT_MAX_BYTES` when encoded. The decoder cuts the three texts that can be long: `output` of a tool call (5.3), `input_json` (at `TOOL_INPUT_EVENT_MAX_BYTES`: the JSON is then replaced by the text `{"cut":true}` and `input_cut` is true), and the text of an image block (never sent: an attachment block holds a path, not the picture). The journal keeps everything.
+An encoded `SessionEvent` is at most `SESSION_EVENT_MAX_BYTES`, which is below the limit of a message frame (CONTRACTS.md section 5). The decoder cuts the texts that can be long: `output` of a tool call (5.3), `input_json` (at `TOOL_INPUT_EVENT_MAX_BYTES`: the JSON is then replaced by the text `{"cut":true}` and `input_cut` is true), the text of an `assistant_text` or `reasoning` item and of a text block of a `user_message` (at `ITEM_TEXT_EVENT_MAX_BYTES`: the start is kept, and `text_cut` is true). An image is never in an event: an attachment block holds a path. The journal keeps everything.
+
+**Paths of the host.** The rule of CONTRACTS-2.md 5.3 holds for every field that the engine fills: `Attachment.path` (relative), `SkippedFile.path` (relative), `branch`, a notice of the engine, an error message. The content of the agent is not under that rule, as the bytes of a terminal are not: `Item.text`, `input_json`, `output`, `title`, `ApprovalRequested.description` and `input_json`, a notice that comes from a frame, `TurnCompleted.error_message`. An agent names the files that it works on. The leak test of part 3 checks every other field. The decoder takes no path from `init` (`cwd`, `memory_paths`, `messaging_socket_path`) and nothing from the account of the `initialize` answer.
 
 ### 5.7 Usage (ARCHITECTURE.md section 21)
 
-- `usage_updated` after an `assistant` frame: `context_used` = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` of `message.usage`, and `model`. No turn amounts.
-- `usage_updated` after a `result`: for each model of `modelUsage`, one `ModelUsage`: `input_new`, `cache_read`, `cache_write`, `output`, and `cost_reported_usd`. Each is the value of the frame **minus the value of the `result` before it in the same process**: `modelUsage` and `total_cost_usd` are totals of the process (rule 3 of section 21). The first `result` after a `process` note counts from zero. A difference below zero (the agent started its count again) is taken as the value of the frame.
+- `usage_updated` after the first `assistant` frame of a message: `context_used` = `input_tokens` + `cache_read_input_tokens` + `cache_creation_input_tokens` of `message.usage`, and `model`. No turn amounts.
+- `usage_updated` after a `result`: for each model of `modelUsage`, one `ModelUsage`: `input_new` (`inputTokens`), `cache_read`, `cache_write`, `output`, and `cost_reported_usd` (`costUSD`). Each is the value of the frame **minus the value of the `result` before it in the same process**: `modelUsage` and `total_cost_usd` are totals of the process (rule 3 of section 21; the fixtures `interrupt` and `model-change` show it). The first `result` after a `process` note counts from zero. A difference below zero (the agent started its count again) is taken as the value of the frame. A model whose difference is zero in every column gets no entry.
+- The frame also holds `model_usage_since_last_result`. In the fixtures it equals the difference. The decoder does not read it: a test compares the two.
+- The tokens of a request that was interrupted are in no `result` (fixture `interrupt`). They are not counted. This is accepted.
 - `reasoning` is never set for Claude: it is inside `output` (the table of section 21). A value that the frame does not hold is not set, never 0 (rule 2).
 - `context_window` = `contextWindow` of the model in `modelUsage`.
 - `turn_completed` holds `duration_ms` (`duration_ms` of the frame) and `num_turns`.
 
 ### 5.8 Limits
 
-`ratelimit_updated` holds one window for each entry of `rate_limit_info.unifiedWindows`: `id` (the native key, for example `seven_day`), `used_percent` (`utilization` times 100), `resets_at_ms`, `status`. With no `unifiedWindows`: one window from `rateLimitType`, `resetsAt` and `status`, and `used_percent` not set. `source` is `event`. An unknown key is kept under its native name (rule 5).
+`ratelimit_updated` holds one window for each entry of `rate_limit_info.unifiedWindows`: `id` (the native key, for example `seven_day`), `used_percent` (`utilization` times 100), `resets_at_ms` (`resetsAt` is in seconds: times 1,000), `status`. With no `unifiedWindows`: one window from `rateLimitType`, `resetsAt` and `status`, and `used_percent` not set. `source` is `event`. A window keeps its native name (rule 5): the dashboard of part 6 maps names. In the fixtures the agent printed one such frame for each start of a process, not for each request.
 
 ### 5.9 `raw`
 
@@ -207,11 +220,7 @@ An event of the `session:` stream is at most `SESSION_EVENT_MAX_BYTES` when enco
 
 ### 6.1 States
 
-```
-(no process)  --send_prompt-->  STARTING  --init-->  IDLE/RUNNING  ...  --exit-->  EXITED
-```
-
-`SessionState`: `STARTING` (a process was started and printed no `init` yet), `IDLE`, `RUNNING`, `REQUIRES_ACTION` (an approval waits), `EXITED` (no process). A new chat is `EXITED` with no process: the first prompt starts one. `COMPACTING` and `LIMIT_WAIT` are reserved for part 4.
+`SessionState` of a chat comes from the decoder (5.3), so it is the same live and after a reread: `STARTING` after a `process` note, `RUNNING` from a `turn` note, `REQUIRES_ACTION` while an approval waits, `IDLE` after a `result`, `EXITED` after an `exit` note. A new chat is `EXITED` with no process: the first prompt starts one. `COMPACTING` and `LIMIT_WAIT` are reserved for part 4.
 
 ### 6.2 The agent process (card E36)
 
@@ -219,21 +228,23 @@ The command line, in this order:
 
 ```
 <claude> --input-format stream-json --output-format stream-json --verbose
-         --include-partial-messages --permission-prompt-tool stdio --replay-user-messages
+         --include-partial-messages --permission-prompt-tool stdio
          [--model <model>] [--effort <effort>] --append-system-prompt <start instruction>
          [--resume <native_session_id>]
 ```
 
 - No `-p`: the fixture `no-print` shows the same frames with a pipe as stdin, and Claude's docs say that `--bare` will become the default of `-p`.
-- `<claude>`: the value of `claude_path` in `state/settings.json`, else the first `claude` in the `PATH` of the engine. Not found: `send_prompt` fails with `NOT_FOUND`.
-- The folder of the process is the folder of the workspace. Its environment is the environment of a terminal of that workspace (CONTRACTS-2.md 3.4 and 7), plus `CLAUDE_CONFIG_DIR` by section 3.2. stdin and stdout are pipes. stderr is a pipe that the engine reads into its log with the chat ID, at most `AGENT_STDERR_LINE_MAX` bytes of a line.
-- The process is the leader of its own process group, and not in a session of a terminal.
-- At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`, at most `AGENT_INIT_WAIT`. No answer: the process is killed, and the prompt fails as in 7.3.
+- No `--replay-user-messages` (section 14, decision 4).
+- `--append-system-prompt`, `--effort` and `--resume` are documented flags that no fixture recorded. The first run of the real agent by the engine (card E37, its last step) checks them, and the contract suite of P3.10 keeps checking.
+- `<claude>`: the value of `claude_path` in `state/settings.json`, else the first `claude` in the `PATH` of the engine.
+- The folder of the process is the folder of the workspace. Its environment is the environment of the engine plus the variables of the workspace (CONTRACTS-2.md 3.4 and 7), with two changes. Every variable of the engine whose name is `CLAUDECODE` or starts with `CLAUDE_CODE_` is removed: an engine that a developer started inside another agent must not pass that agent's settings on. `CLAUDE_CONFIG_DIR` is set or removed by section 3.2. stdin and stdout are pipes. stderr is a pipe that the engine reads into its log with the chat ID, at most `AGENT_STDERR_LINE_MAX` bytes of a line.
+- The process is the leader of its own process group.
+- At the start the engine writes `{"type":"control_request","request_id":"<id>","request":{"subtype":"initialize"}}` and waits for its `control_response`, at most `AGENT_INIT_WAIT`. No answer: the process is stopped, and the start failed (7.3).
 - A line of stdout longer than `JOURNAL_RECORD_MAX_BYTES` is dropped with a warning in the log, and the read goes on at the next line end.
 - **Stop.** The engine closes stdin and waits `AGENT_STOP_WAIT`. Then `SIGTERM` to the process group, `AGENT_KILL_WAIT`, then `SIGKILL`.
-- **Idle stop.** A process whose chat is `IDLE`, with no approval pending and no prompt in the queue, for `AGENT_IDLE_STOP`, is stopped with the reason `idle`. The next prompt starts one with `--resume`.
+- **Idle stop.** A process whose chat is `IDLE`, with no prompt in the queue, for `AGENT_IDLE_STOP`, is stopped with the reason `idle`. The next prompt starts one with `--resume`. (Section 14, decision 16, for background tasks.)
 - **Engine stop.** A planned stop of the engine stops every agent process (reason `engine_stop`). Agent processes do not live through an engine restart in part 3: the Keeper holds terminals only. A turn that ran is `FAILED` with `process_exit`, and the owner sends the prompt again. Section 14, decision 6.
-- At most `AGENT_PROCESSES_MAX` processes at one time. One more: the engine first stops the idle process that was idle the longest. With none idle, `send_prompt` fails with `LIMIT_EXCEEDED`.
+- At most `AGENT_PROCESSES_MAX` processes at one time. One more: the engine first stops the idle process that was idle the longest. With none idle, the start failed (7.3).
 
 ### 6.3 What the engine writes to the agent
 
@@ -249,20 +260,30 @@ Every line that the engine writes is journaled as a `sent` record first, then wr
 ### 6.4 The order of one turn
 
 1. The engine takes the next prompt of the queue (7.4). With no process, it starts one (6.2).
-2. It makes a checkpoint of the kind `BEFORE_PROMPT` (section 10). A checkpoint that fails is logged and written as a `notice` event: the prompt goes on.
-3. It writes the note `turn`, then the user frame.
-4. It reads frames until `result`. Each frame: journal (not `stream_event`), decoder, number the stored events, store what the tables need (section 9), send to the subscribers.
-5. At `result`: a checkpoint of the kind `TURN_END`, `sync` of the journal, the rows of the usage tables, then the next prompt of the queue.
+2. It makes a checkpoint of the kind `BEFORE_PROMPT` (section 10) and writes the note `checkpoint`. A checkpoint that fails is logged and written as a note `notice` with the level `warning`: the prompt goes on.
+3. It writes the note `turn`, the row of `chat_turn` (section 9), then the `sent` record and the user frame.
+4. It reads frames until `result`. Each frame: journal (not `stream_event`), decoder, number the stored events, send to the subscribers.
+5. At `result`: a checkpoint of the kind `TURN_END` with its note, `sync` of the journal, `chat.last_seq`, the rows of the usage tables, then the next prompt of the queue.
+
+A kill of the engine between any two of these steps loses no accepted prompt: 6.5 says how each case is read at the next start.
 
 ### 6.5 Restart of the engine
 
-At its start the engine reads, for each chat, the newest row of `chat_turn`, makes the decoder from its state, and reads the journal from that place to the end. A journal that ends with no `exit` note after a `process` note (the engine was killed): the engine writes the note `exit` with the reason `crashed` now. Every chat is then `EXITED`.
+At its start the engine does this for each chat:
+
+1. It opens the journal. When `cut_at_open()` is not 0, `chat.cuts` grows by 1 (the epoch of the stream changes, 11.2), and every row of `chat_turn` and `chat_prompt` whose place is at or after the end of the journal is removed.
+2. A newest row of `chat_turn` whose `decoder_version` is not `DECODER_VERSION`: every row of `chat_turn` of the chat is removed.
+3. It makes the decoder from the state of the newest row of `chat_turn` (a new decoder when there is none) and reads the journal from that place (from the start when there is none) to the end. A `turn` note that has no row gets its row now. `chat.last_seq` becomes the number of the last stored event.
+4. A journal that ends inside a process (a `process` note with no `exit` note after it: the engine was killed): the engine writes the note `exit` with the reason `crashed`. Every chat is then `EXITED`.
+5. A `prompt` note that it read with no row in `chat_prompt` gets its row (the engine was killed between the note and the row). The usage rows of a chat whose journal was cut, or whose `chat_turn` rows were removed, are built again (section 9 rule 3).
+
+The queue does not go on by itself after a start: 7.4.
 
 ## 7. Prompts
 
 ### 7.1 The two states
 
-A prompt is `ACCEPTED` when the engine has it in the journal and `sync` returned: from then on the engine owns it, and the client can forget its copy. It is `DELIVERED` when the engine wrote it to the agent process: the turn started. `send_prompt` answers after `ACCEPTED`. The app shows an accepted prompt in the queue, and a delivered one in the chat.
+A prompt is `ACCEPTED` when the engine has it in the journal and `sync` returned: from then on the engine owns it, and the client can forget its copy. It is `DELIVERED` when the engine wrote the note `turn` for it: the turn started, and the user frame goes to the agent. `send_prompt` answers after `ACCEPTED`. The app shows an accepted prompt in the queue, and a delivered one in the chat.
 
 ### 7.2 Blocks
 
@@ -270,13 +291,17 @@ A prompt is `ACCEPTED` when the engine has it in the journal and `sync` returned
 
 ### 7.3 `send_prompt`
 
-1. `prompt_id` is a UUID v4 that the client makes. A second `send_prompt` with a `prompt_id` that the journal of the chat knows changes nothing and answers with the state of that prompt. So a client can send again after a cut.
-2. The engine writes the note `prompt`, calls `sync`, and puts the prompt at the end of the queue of the chat.
-3. A process that cannot start (6.2) after the accept: the engine writes `notice` with the level `error`, and the prompt stays `ACCEPTED` at the head of the queue. The next `send_prompt`, or `retry_chat`, tries again. Nothing is lost.
+1. `prompt_id` is a UUID v4 that the client makes. A second `send_prompt` with a `prompt_id` that `chat_prompt` holds for that chat changes nothing and answers with the state of that prompt. So a client can send again after a cut.
+2. The engine writes the note `prompt`, calls `sync`, writes the row of `chat_prompt` (section 9), and puts the prompt at the end of the queue of the chat. It answers `ACCEPTED`, always: what happens after is not an error of this command.
+3. Then, when no turn runs, the engine starts the head of the queue (6.4). A start that failed (the program is not found, no answer to `initialize`, no room for one more process): the engine writes a note `notice` with the level `error` and the cause, and the prompt stays `ACCEPTED` at the head of the queue. Nothing is lost.
 
 ### 7.4 The queue
 
-One queue for each chat, in the order of acceptance, at most `PROMPT_QUEUE_MAX` prompts. One more: `LIMIT_EXCEEDED`. While a turn runs, prompts wait. `cancel_prompt` takes an accepted prompt out (note `cancel`); a delivered one: `FAILED_PRECONDITION`. The queue lives in the journal: at a start of the engine, the prompts with a `prompt` note and no `turn` and no `cancel` note are the queue, in their order.
+One queue for each chat, in the order of acceptance, at most `PROMPT_QUEUE_MAX` prompts. One more: `LIMIT_EXCEEDED`. While a turn runs, prompts wait. `cancel_prompt` takes an accepted prompt out (the note `cancel`, the state of its row); a delivered one: `FAILED_PRECONDITION`.
+
+The queue is the rows of `chat_prompt` with the state `ACCEPTED`, in the order of their places. The engine reads the blocks of a prompt from its `prompt` note when it needs them.
+
+**When the queue goes on.** The head of the queue starts at three moments only: after a `result`, after a `send_prompt`, and at `retry_chat`. It does not start by itself after a start of the engine, after a crash of the process, after `stop_chat`, or after an interrupt that ended by a stop of the process: the owner looks first.
 
 ### 7.5 `interrupt_chat`
 
@@ -284,16 +309,16 @@ Writes the interrupt line (6.3) when a turn runs, else it does nothing and answe
 
 ## 8. Approvals
 
-1. `control_request` `can_use_tool` gives `approval_requested`: `request_id` (of the frame), `tool_name`, `title` (`display_name`, else the tool name), `description`, `input_json` (cut as in 5.6), `item_id` (the `tool_use_id`), and the options that the engine offers: `ALLOW_ONCE`, `ALLOW_SESSION` when the frame has `permission_suggestions`, and `DENY`.
-2. `answer_approval { chat_id, request_id, decision, message }`. The engine writes to the agent:
+1. `control_request` `can_use_tool` gives `approval_requested`: `request_id` (of the frame), `tool_name`, `title` (`display_name`, else the tool name), `description`, `input_json` (cut as in 5.6), `item_id` (the `tool_use_id`), and the options `ALLOW_ONCE` and `DENY`.
+2. `answer_approval { chat_id, request_id, decision, message }`. For a pending request the engine writes the note `approval` (the outcome, by `USER`) first, then the line to the agent:
    - `ALLOW_ONCE`: `{"type":"control_response","response":{"subtype":"success","request_id":…,"response":{"behavior":"allow","updatedInput":<the input of the request>}}}`
-   - `ALLOW_SESSION`: the same, with `"updatedPermissions":<permission_suggestions of the request>`
    - `DENY`: `…"response":{"behavior":"deny","message":<message, or "The user denied this tool use.">}}}`
-   Then the note `approval` with the outcome and by `USER`.
-3. An answer for a request that is not pending answers `done` and changes nothing: an answer is idempotent, and two devices can press at the same moment.
-4. A pending approval ends with `EXPIRED` when the process ends, and with `CANCELLED` (by `AGENT`) when the agent sends `control_cancel_request` for it or the turn ends with the request still open.
-5. The pending approvals of a chat are in the state of the decoder, so they live through a restart of the engine only as `EXPIRED`: the process is gone (6.5).
-6. The engine never answers an approval by itself. No setting allows a tool for every chat in part 3: the owner's own Claude settings (`permissions` in his `settings.json`) already do that inside the agent.
+   Both lines are the ones of the fixtures `allow` and `deny`. A kill of the engine between the note and the line: the process is gone too, and the turn fails by 6.5.
+3. A decision that is not `ALLOW_ONCE` or `DENY`: `INVALID_ARGUMENT`. `ALLOW_SESSION` is in the schema and not offered (section 14, decision 17).
+4. An answer for a request that is not pending answers `done` and changes nothing: an answer is idempotent, and two devices can press at the same moment. The first one counts.
+5. A pending approval ends with `EXPIRED` when the process ends, and with `CANCELLED` (by `AGENT`) when the agent takes it back or the turn ends with the request still open (5.3). The decoder makes these events from the frames: the engine writes the note `approval` only for an answer of the owner.
+6. The pending approvals of a chat are in the state of the decoder. After a restart of the engine they are all `EXPIRED`: the process is gone (6.5).
+7. The engine never answers an approval by itself. No setting allows a tool for every chat in part 3: the owner's own Claude settings (`permissions` in his `settings.json`) already do that inside the agent.
 
 ## 9. The store
 
@@ -301,9 +326,11 @@ Migration `0002_part3.sql`. `SCHEMA_VERSION` becomes 2.
 
 ```
 chat          chat_id PK, workspace_id FK, agent, account, title, model, effort,
-              native_session_id, last_seq, created_ms, active_ms
+              native_session_id, last_seq, cuts, created_ms, active_ms
 chat_turn     chat_id FK, turn_no (from 1), turn_id, first_seq, segment, offset,
               decoder_version, decoder_state, PK (chat_id, turn_no)
+chat_prompt   chat_id FK, prompt_id, state (accepted | delivered | cancelled),
+              segment, offset, accepted_ms, PK (chat_id, prompt_id)
 usage_turn    chat_id, turn_id, model, ts_ms, organization_id, workspace_id, agent,
               agent_version, account, subagent_of, input_new, cache_read, cache_write,
               output, reasoning, cost_reported_usd, duration_ms, status, segment, offset,
@@ -316,10 +343,12 @@ checkpoint    workspace_id FK, n (from 1), commit_id, head_id, branch, kind, tur
               created_ms, skipped (JSON), PK (workspace_id, n)
 ```
 
-1. `chat_turn` gets its row when a turn starts: the place of the `turn` note, the first sequence number of the turn, and the state of the decoder **before** that note. Reading a chat from turn N: make the decoder from that state, read the journal from that place, number from `first_seq`.
-2. The three usage tables hold no content (section 21). `usage_turn`: one row for each model of the `usage_updated` of a `result`. A token column is NULL when the event does not set it. `status` is the status of the turn. `tool_call`: one row at the `item_completed` of a tool call. `source` is `builtin`, or `mcp:<server>` for a tool name `mcp__<server>__<tool>`. `approval` is NULL, `allow_once`, `allow_session`, `deny`, `expired` or `cancelled`. `duration_ms` is the time from the `assistant` frame of the call to its result. `limit_sample`: one row for each window of each `ratelimit_updated`, with the trigger `event`.
-3. The usage tables are derived: `pitwall chat rebuild-usage` (card E37) empties the rows of a chat and folds its journal again. The fold is one pure function (card E35): `fold(context, events) -> rows`.
-4. A chat row is removed only with its workspace (part 6). `ON DELETE` of `chat` to `workspace` is `RESTRICT`.
+1. `chat_turn` gets its row when a turn starts: the place of the `turn` note, the sequence number that the first event of that note gets, and the state of the decoder **before** that note. **The events of turn N** are those with a number from `first_seq(N)` to `first_seq(N+1) - 1`, and to `last_seq` for the newest turn. The events before `first_seq(1)` (accepted prompts, a first process start) belong to no turn: a read of them starts at the start of the journal with a new decoder. Reading from turn N: make the decoder from the state of its row, read the journal from its place, number from its `first_seq`.
+2. `chat_prompt`: the place is the one of the `prompt` note. `segment`/`offset` let the engine read the blocks again.
+3. The three usage tables hold no content (section 21). `usage_turn`: one row for each `ModelUsage` of the `usage_updated` of a `result`. A token column is NULL when the event does not set it. `status` is the status of the turn. A turn with no `ModelUsage` (an interrupt before any answer) gets no row. `tool_call`: one row at the last `item_completed` of a tool call. `source` is `builtin`, or `mcp:<server>` for a tool name `mcp__<server>__<tool>`. `approval` is NULL, `allow_once`, `deny`, `expired` or `cancelled`. `duration_ms` is the time from the `item_completed` with `RUNNING` (the `assistant` frame of the call) to the one with its result. `limit_sample`: one row for each window of each `ratelimit_updated`, with the trigger `event`.
+4. The usage tables are derived: `pitwall chat rebuild-usage` (card E37) removes the rows of a chat and folds its journal again. The fold is one pure function (card E35): `fold(context, events) -> rows`.
+5. A chat row is removed only with its workspace (part 6): `chat_removed` is never sent in part 3. `ON DELETE` of `chat` to `workspace` is `RESTRICT`.
+6. `workspace.checkpoint_seq` (part 2) is the highest checkpoint number of the workspace. The engine sets it with each row of `checkpoint`.
 
 ## 10. Checkpoints (card E38)
 
@@ -329,10 +358,10 @@ ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 2. Kinds: `BEFORE_PROMPT`, `TURN_END`, `BEFORE_RESTORE`.
 3. The commit: the tree of the temporary index, the parents `HEAD` and (when it exists) the checkpoint before, the author and committer `Pitwall <pitwall@localhost>` with the time of the host, the message `pitwall checkpoint <n> <kind>\n\nbranch: <branch>\nturn: <turn_id>\nskipped: <JSON list>`. `git commit-tree` runs with `GIT_CONFIG_GLOBAL` of the organization and the four `GIT_AUTHOR_*` / `GIT_COMMITTER_*` variables, so no identity of the owner is needed and no signing happens (`-c commit.gpgsign=false`).
 4. A checkpoint whose tree and `HEAD` equal those of the checkpoint before is not made: the answer is the one before. So an idle turn costs no ref.
-5. What is added to the temporary index: `git add -u` for tracked files, then the untracked files that git does not ignore (`git ls-files --others --exclude-standard -z`), without `.context/`, without the paths of the shared folders, and without a file above `CHECKPOINT_FILE_MAX_BYTES`: those are the `skipped` list (path and size). At most `CHECKPOINT_SKIPPED_MAX` entries are recorded, then one entry `…` with the count of the rest.
+5. Every command of this rule runs with `GIT_INDEX_FILE` set to the temporary index. `git read-tree HEAD`, then `git add -u` for tracked files, then the list of the files that git does not track and does not ignore (`git ls-files --others --exclude-standard -z`: a file that the owner staged and that is not in `HEAD` is in this list, because the index is the temporary one). `.context/` and the shared folders are never in the list: the exclude file of the project ignores them (CONTRACTS-2.md 6.3). A file above `CHECKPOINT_FILE_MAX_BYTES` goes to the `skipped` list (path and size) and not into the index. At most `CHECKPOINT_SKIPPED_MAX` entries are recorded, then one entry `…` whose size is the count of the rest. The others are added with `git --literal-pathspecs add --pathspec-from-file=<file> --pathspec-file-nul`. A folder in the list that is a git repository of its own becomes a link entry with no content: its files are not inside.
 6. One checkpoint or restore of a workspace at a time. The temporary index is `<git dir of the worktree>/pitwall-index-<random>` and is removed in every case.
-7. `restore_checkpoint { workspace_id, n }`: refused with `FAILED_PRECONDITION` while a turn of a chat of that workspace runs. It makes a `BEFORE_RESTORE` checkpoint, then `git reset --soft <head of n>` only when the branch is the branch that the checkpoint recorded (else `FAILED_PRECONDITION`: the owner changed the branch), then `git read-tree --reset -u <tree of n>` followed by `git reset -q <head of n>` (the index becomes the one of that `HEAD`, the files stay those of the checkpoint). A file that the present state tracks or that the `BEFORE_RESTORE` checkpoint holds, and that N does not hold, is removed. Ignored files and skipped files are not touched.
-8. The chat gets the note `restore` and so one `checkpoint` event with `restored` true. Part 3 cuts no chat back: the capability `rewind` is not reported (ARCHITECTURE.md section 17).
+7. `restore_checkpoint { workspace_id, n, chat_id }`: refused with `FAILED_PRECONDITION` while a turn of a chat of that workspace runs, and when `HEAD` does not name the branch that the checkpoint recorded (the owner changed the branch: a reset would move the wrong one). It makes a `BEFORE_RESTORE` checkpoint, then runs three commands with the real index: `git read-tree <tree of BEFORE_RESTORE>` (the index now knows every file of the present state, the untracked ones too), `git read-tree --reset -u <tree of N>` (the files become those of N, and a file that the present state holds and N does not is removed), `git reset -q <head of N>` (the branch and the index go to the `HEAD` of then, the files stay). Ignored files and skipped files are not touched. The command runs beside later commands and its result is stored (11.1).
+8. The notes. A checkpoint of 6.4 writes the note `checkpoint` into the chat of that turn, with the number that was made or found (rule 4), so that every turn knows its two checkpoints. `restore_checkpoint` writes the note `restore` into the chat that `chat_id` names (the chat where the owner pressed "Restore to here"). An empty `chat_id`: no note. Part 3 cuts no chat back: the capability `rewind` is not reported (ARCHITECTURE.md section 17). A workspace of a project of kind `FOLDER` has no checkpoints: 6.4 skips both steps and writes no note, and `restore_checkpoint` answers `FAILED_PRECONDITION`.
 9. `list_checkpoints { workspace_id }` gives the rows, newest first, at most `CHECKPOINT_LIST_MAX`. `diff_checkpoints` is part 6 (review).
 
 ## 11. Commands and the `session:` stream
@@ -341,27 +370,27 @@ ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 
 | Command | Result | Errors |
 |---|---|---|
-| `create_chat { workspace_id, account, model, effort }` | `chat` | `NOT_FOUND`, `FAILED_PRECONDITION` (the workspace is not `READY`), `LIMIT_EXCEEDED` (`CHATS_MAX` for one workspace) |
-| `update_chat { chat_id, title, model, effort }` | `chat`. A model change with a live process sends `set_model` (6.3) at the next turn boundary. `effort` counts from the next start of a process | `NOT_FOUND`, `INVALID_ARGUMENT` |
-| `send_prompt { chat_id, prompt_id, blocks }` | `prompt` (`PromptStatus`: the ID and the state) | Section 7 |
+| `create_chat { workspace_id, account, model, effort }` | `chat` | `NOT_FOUND` (the workspace; an account that is not `a` and not an account of the organization), `FAILED_PRECONDITION` (the workspace is not `READY`), `LIMIT_EXCEEDED` (`CHATS_MAX` for one workspace) |
+| `update_chat { chat_id, title?, model?, effort? }` | `chat`. Only a field that is set changes. A model change with a live process sends `set_model` (6.3) before the next prompt. `effort` counts from the next start of a process | `NOT_FOUND`, `INVALID_ARGUMENT` (a title above `CHAT_TITLE_MAX` characters or with a control character) |
+| `send_prompt { chat_id, prompt_id, blocks }` | `prompt` (`PromptStatus`: the ID and the state) | `NOT_FOUND`, `INVALID_ARGUMENT`, `LIMIT_EXCEEDED` (section 7) |
 | `cancel_prompt { chat_id, prompt_id }` | `done` | `NOT_FOUND`, `FAILED_PRECONDITION` |
 | `interrupt_chat { chat_id, cancel_queued }` | `done` | `NOT_FOUND` |
-| `answer_approval { chat_id, request_id, decision, message }` | `done` | `NOT_FOUND` (the chat) |
+| `answer_approval { chat_id, request_id, decision, message }` | `done` | `NOT_FOUND` (the chat), `INVALID_ARGUMENT` |
 | `stop_chat { chat_id }` | `done`. Stops the process (6.2). The queue stays | `NOT_FOUND` |
-| `retry_chat { chat_id }` | `done`. Starts the head of the queue again (7.3) | `NOT_FOUND` |
-| `read_events { chat_id, before_turn, turns }` | `events`: the stored events of up to `turns` turns that end before turn number `before_turn`, oldest first, and `first_turn` (the number of the oldest turn in the answer). At most `READ_EVENTS_TURNS_MAX` turns and `READ_EVENTS_MAX_BYTES`: the engine gives fewer turns, and at least one | `NOT_FOUND` |
+| `retry_chat { chat_id }` | `done`. Starts the head of the queue (7.4) when no turn runs | `NOT_FOUND` |
+| `read_events { chat_id, before_seq }` | `events`: stored events with a number below `before_seq`, oldest first, with no gap, ending at `before_seq - 1`. As many as fit in `READ_EVENTS_MAX_BYTES` when encoded, and at least one. `first_seq` is the number of the first one. The client asks again with `before_seq = first_seq` until `first_seq` is 1 | `NOT_FOUND`, `INVALID_ARGUMENT` (`before_seq` below 2 or above `last_seq + 1`) |
 | `list_checkpoints`, `restore_checkpoint` | Section 10 | |
 
-All are commands of the upper engine (CONTRACTS-2.md section 5), with the same rule for a repeated `command_id`. `send_prompt`, `answer_approval`, `interrupt_chat` and `cancel_prompt` are also safe to repeat with a new `command_id`.
+All are commands of the upper engine (CONTRACTS-2.md section 5). The result of `create_chat` and of `restore_checkpoint` is stored for a repeated `command_id`. The others are not stored and are safe to repeat: `send_prompt` by its `prompt_id`, `answer_approval` by rule 4 of section 8, the rest by what they do. `restore_checkpoint` runs beside the later commands of its connection.
 
 ### 11.2 The stream `session:<chat_id>`
 
-1. `Subscribe.position` is `{ epoch, at }`: `at` is the last `seq` that the client holds. The epoch of a session stream is `DECODER_VERSION`.
-2. The engine answers `resume_reset` with a `SessionReset` when the client has no position, another epoch, or an `at` above `last_seq`. `SessionReset` holds the `Chat`, the queue (the accepted prompts, with their blocks), the pending approvals, `first_turn` and `seq` (the number before the first event that follows). Then the engine sends the stored events of the newest `SESSION_REPLAY_TURNS` turns and of everything after them, then goes live. The client asks for older turns with `read_events`.
-3. Else it answers `resume_current`, and sends every stored event with `seq` above `at`, then goes live. The reason of a reset is `FIRST`, `NEW_EPOCH` or `AHEAD`.
+1. `Subscribe.position` is `{ epoch, at }`: `at` is the last `seq` that the client holds. The epoch of a session stream is `DECODER_VERSION * 65536 + (chat.cuts mod 65536)`. So it changes with a decoder that gives other events, and with a journal that lost its end (6.5): in both cases the numbers that a client holds can mean other events. This is the rule of CONTRACTS.md 6.1 rule 3 for this stream: a start of the engine with no cut changes no number, so it needs no new epoch.
+2. The engine answers `resume_reset` with a `SessionReset` when the client has no position (`FIRST`), another epoch (`NEW_EPOCH`), an `at` above `last_seq` (`AHEAD`), or an `at` below the first number of the turn that is `SESSION_REPLAY_TURNS` turns before the newest (`TOO_FAR_BEHIND`). `SessionReset` holds the `Chat`, the queue (each accepted prompt with the preview of 5.3), the pending approvals, and `seq`: the number before the first event that follows. Then the engine sends the stored events from the first one of the turn that is `SESSION_REPLAY_TURNS - 1` turns before the newest (from number 1 for a chat with fewer turns, and for a chat with no turn), then goes live. The client asks for older events with `read_events`.
+3. Else it answers `resume_current`, and sends every stored event with `seq` above `at`, then goes live.
 4. Live: each stored event as one `session_event` with its `seq`, in order, with no gap. Transient events come between them with `seq` 0.
-5. A subscriber that comes while an item streams gets, right after the stored events, one transient `item_started` for each open item and one `item_delta` with the text so far. The engine keeps that text in memory, at most `OPEN_ITEM_TEXT_MAX_BYTES` for an item: above that the delta holds the end, and `cut` is true.
-6. A slow subscriber: the rule of CONTRACTS.md section 12 for a stream that is not a terminal. Transient events are dropped first: a dropped delta is followed by the `item_completed` anyway.
+5. A subscriber that comes while an item streams gets, right after the stored events, one transient `item_started` for each item that streams and one `item_delta` for each of its channels with the text so far and `offset` 0. The engine keeps that text in memory, at most `OPEN_ITEM_TEXT_MAX_BYTES` for an item: above that the delta holds the end, `cut` is true, and `offset` is the count of bytes that are not sent.
+6. A slow subscriber. Each subscriber has a queue of `SESSION_SUBSCRIBER_QUEUE` events. A subscriber whose queue is full loses its place: the engine sends it a `resume_reset` again (reason `TOO_FAR_BEHIND`) and goes on as in rule 2. Nothing is dropped in silence, and the agent never waits for a client.
 7. Errors of the subscribe: `NOT_FOUND`.
 
 ## 12. Limits
@@ -373,14 +402,17 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `JOURNAL_RECORD_HEAD` | 17 bytes | The head of a record | L |
 | `JOURNAL_RECORD_MAX_BYTES` | 67,108,864 (64 MiB) | The payload of one record: one frame | L |
 | `JOURNAL_SEGMENT_MAX_BYTES` | 67,108,864 (64 MiB) | A segment at which the next one starts | L |
-| `SESSION_EVENT_MAX_BYTES` | 1,048,576 (1 MiB) | One encoded event of a `session:` stream | L |
+| `SESSION_EVENT_MAX_BYTES` | 917,504 | One encoded `SessionEvent`. Below `MAX_MESSAGE_FRAME` (1,048,576) | L |
+| `ITEM_TEXT_EVENT_MAX_BYTES` | 524,288 | The text of a text or reasoning item, or of one text block of a prompt, in an event | L |
+| `PROMPT_PREVIEW_MAX_BYTES` | 4,096 | The text of one block of an accepted prompt in its event and in a reset | L |
 | `TOOL_OUTPUT_EVENT_MAX_BYTES` | 262,144 | The output of a tool call in an event. The start is kept | L |
 | `TOOL_INPUT_EVENT_MAX_BYTES` | 262,144 | The input of a tool call in an event | L |
-| `OPEN_ITEM_TEXT_MAX_BYTES` | 1,048,576 | The text of a streaming item that the engine keeps for a late subscriber | L |
-| `CHAT_TITLE_MAX` | 80 characters | The title that the engine makes from a prompt | L |
+| `OPEN_ITEM_TEXT_MAX_BYTES` | 524,288 | The text of a streaming item that the engine keeps for a late subscriber | L |
+| `CHAT_TITLE_MAX` | 80 characters | The title of a chat: the one that the engine makes from a prompt, and the one that the owner sets | L |
+| `TOOL_TITLE_MAX` | 80 characters | The title of a tool call | L |
 | `CHATS_MAX` | 200 | Chats of one workspace | L |
 | `PROMPT_BLOCKS_MAX` | 50 | Blocks of one prompt | L |
-| `PROMPT_TEXT_MAX_BYTES` | 1,048,576 | The text of one prompt | L |
+| `PROMPT_TEXT_MAX_BYTES` | 524,288 | The text of one prompt, all blocks together | L |
 | `PROMPT_QUEUE_MAX` | 20 | Accepted prompts of one chat that wait | L |
 | `AGENT_PROCESSES_MAX` | 20 | Agent processes at one time (test 13 runs 20) | A 16 |
 | `AGENT_INIT_WAIT` | 30 seconds | For the answer to `initialize` | L |
@@ -390,8 +422,8 @@ The Rust names are in `engine/core/src/limits.rs`. All come from the lead (secti
 | `AGENT_IDLE_STOP` | 3,600 seconds | An idle process is stopped | A 7.2 |
 | `AGENT_STDERR_LINE_MAX` | 4,096 bytes | Of one stderr line in the log of the engine | L |
 | `SESSION_REPLAY_TURNS` | 20 | Turns that a reset of a `session:` stream sends | L |
-| `READ_EVENTS_TURNS_MAX` | 50 | Turns of one `read_events` | L |
-| `READ_EVENTS_MAX_BYTES` | 4,194,304 | Encoded events of one `read_events` | L |
+| `READ_EVENTS_MAX_BYTES` | 786,432 | Encoded events of one `read_events`. One event alone can be above it, and still fits in a frame | L |
+| `SESSION_SUBSCRIBER_QUEUE` | 2,048 | Events that wait for one subscriber | L |
 | `CHECKPOINT_FILE_MAX_BYTES` | 10,485,760 (10 MiB) | An untracked file above this is skipped | A 22.4 |
 | `CHECKPOINT_SKIPPED_MAX` | 200 | Skipped files that one checkpoint records | L |
 | `CHECKPOINT_LIST_MAX` | 500 | Rows of one `list_checkpoints` | L |
@@ -416,7 +448,7 @@ The folder .context/ is for notes, plans and files that must not be committed. G
 
 A line whose condition is false is left out. For a project of kind `FOLDER` the first line is `You work in the folder of the project "<project name>". It is not a git repository.`
 
-**Reserved.** `PromptBlock.attachment` exists in the schema, and the engine checks its path (7.2), but no command uploads a file yet (P3.8). The tool hub (P3.7) adds `--mcp-config` to the command line of 6.2. The limit probe (P3.6, lead) adds samples with the triggers `turn_start` and `turn_end`. `doctor` gets the checks `claude` (found, version) and `chats` (every journal opens) with card E37.
+**Reserved.** `PromptBlock.attachment` exists in the schema, and the engine checks its path (7.2), but no command uploads a file yet (P3.8). The tool hub (P3.7) adds `--mcp-config` to the command line of 6.2. The limit probe (P3.6, lead) gets a section of its own before it is built: its process, the rule of one probe in 30 seconds for an account, the mark `shared`, the read of the `<synthetic>` answer, and samples with the triggers `turn_start` and `turn_end`. `doctor` gets the checks `claude` (found, version) and `chats` (every journal opens) with card E37.
 
 ## 14. What the lead decided in P3.0
 
@@ -425,7 +457,7 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | 1 | Every stored event comes from the journal: the engine writes its own notes (section 4) into it. The partial frames are not journaled, and their events are transient with `seq` 0 | ARCHITECTURE.md 4.5 keeps partial frames out. With notes in the journal, one code path makes the live chat and the reread chat, and a decoder fix can derive everything again |
 | 2 | The epoch of a `session:` stream is `DECODER_VERSION`. A decoder fix that changes events makes every client read the chat again | Sequence numbers are positions in the derived list. They are only stable for one decoder |
 | 3 | The state of the decoder is saved at each turn start (`chat_turn`). A chat is read from a turn on, never from the middle of one | A long chat opens fast with no second copy of its content |
-| 4 | `DELIVERED` means written to the stdin of the agent. The echo of `--replay-user-messages` is not waited for | No D1 fixture holds an echo. The flag stays on the command line as ARCHITECTURE.md has it, and an echo is ignored |
+| 4 | `DELIVERED` means that the engine wrote the note `turn`. The flag `--replay-user-messages` of ARCHITECTURE.md 7.2 is **not** on the command line | The engine knows what it wrote: it needs no echo. An echo of a prompt with a picture would put the picture into the journal a second time, as a frame of the agent. A `user` frame with `isReplay` (the fixture `model-change` has one, for the answer of a model change) gives no event |
 | 5 | A prompt that comes while a turn runs waits in the queue of the engine until the turn ends. Nothing is sent into a running turn | The agent can take a message in a running turn ("steer"), and no fixture shows what it then does. The queue is the Must of the owner's data |
 | 6 | Agent processes end with the engine. A deploy of the engine during a turn fails that turn | The Keeper passes PTY descriptors. An agent process talks on pipes, and to keep it alive the Keeper would have to hold both pipes and the engine would have to read on from the right byte. That is a design of its own. Until then: deploy when no chat runs, and `pitwall chat list` shows which run |
 | 7 | No `-p` on the command line | The fixture `no-print` shows the same frames, and `-p` is about to mean `--bare` |
@@ -437,3 +469,10 @@ A line whose condition is false is left out. For a project of kind `FOLDER` the 
 | 13 | The engine never answers an approval by itself | The owner's own Claude settings already allow what he wants allowed |
 | 14 | `tool_call.source` is `mcp:<server>` for an MCP tool, not `hub:<server>` | The hub does not exist yet. When it does, its tools are the MCP tools of one known server name |
 | 15 | The usage of a turn is the difference of two `result` frames of one process, by model. Sub-agents get no row of their own (`subagent_of` stays NULL) | No fixture holds a sub-agent. `modelUsage` already counts its tokens under its model |
+| 16 | The idle stop looks only at the chat: `IDLE` and an empty queue for one hour. The two other conditions of ARCHITECTURE.md 7.2 (no background task runs, no scheduled task is pending) are not checked | No fixture holds a frame of a background task or of a scheduled task, so the decoder cannot know. The cost: a background command of the agent that runs more than an hour after the last turn ends with the process |
+| 17 | The owner can allow once or deny. "Allow for this session" is not offered | The only suggestion in the fixtures is `setMode acceptEdits`, which allows every edit of the session and not this tool. No fixture recorded the answer with `updatedPermissions`, and a suggestion with another destination would write into the owner's settings files. It needs one recorded scenario first |
+| 18 | The state of a chat comes from the notes and from `can_use_tool` and `result`, not from the `session_state_changed` frames | Those frames come only with a variable in the environment of the agent (research/02), and the recorder probably had it from the tool that started it. The engine removes such variables (6.2) |
+| 19 | `read_events` pages by sequence number, not by turn. A reset of a stream sends the newest `SESSION_REPLAY_TURNS` turns | One turn can be larger than a message frame |
+| 20 | Every message of part 3 fits in one message frame: texts in events are cut (5.6), a reset holds previews of the queue, and the text of a prompt is at most 512 KiB | CONTRACTS.md section 5 |
+| 21 | A lost end of a journal (a crash of the host before a `sync`) changes the epoch of that chat's stream | The numbers that a client holds can then mean other events |
+| 22 | The content of the agent (tool inputs and outputs, texts) can hold paths of the host and is not under the leak rule. Every field that the engine fills is | An agent names the files that it works on. A terminal shows paths too |

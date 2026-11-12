@@ -887,7 +887,9 @@ message PromptStatus {
 // A prompt of the queue, in a `SessionReset`.
 message QueuedPrompt {
   string prompt_id = 1;
+  // A preview: each text is cut at PROMPT_PREVIEW_MAX_BYTES.
   repeated PromptBlock blocks = 2;
+  bool cut = 3;
 }
 
 enum ItemKind {
@@ -936,6 +938,8 @@ message Item {
   bool synthetic = 4;
   // assistant_text and reasoning.
   string text = 5;
+  // `text`, or a text block of `blocks`, was cut (CONTRACTS-3.md 5.6).
+  bool text_cut = 18;
   // assistant_text.
   string model = 6;
   // reasoning.
@@ -967,9 +971,7 @@ message SessionStarted {
   string agent_version = 2;
   string model = 3;
   string permission_mode = 4;
-  // The folder of the agent, as a path relative to the folder of the
-  // workspace ("." for the folder itself). Never an absolute path of the host.
-  string cwd = 5;
+  reserved 5;
   repeated string tools = 6;
   repeated string commands = 7;
   repeated string capabilities = 8;
@@ -986,6 +988,9 @@ message TurnStarted {
 message PromptEvent {
   string prompt_id = 1;
   PromptState state = 2;
+  // For ACCEPTED: a preview, each text cut at PROMPT_PREVIEW_MAX_BYTES.
+  repeated PromptBlock blocks = 3;
+  bool cut = 4;
 }
 
 message ItemStarted {
@@ -999,6 +1004,8 @@ message ItemDelta {
   optional uint32 estimated_tokens = 3;
   // The text is the end of what came so far, not all of it (11.2 rule 5).
   bool cut = 4;
+  // Bytes of this channel of this item before this text.
+  uint64 offset = 5;
 }
 
 message ItemUpdated {
@@ -1133,6 +1140,8 @@ message CheckpointEvent {
   CheckpointKind kind = 2;
   // The files were restored to checkpoint `n`.
   bool restored = 3;
+  // For a restore: the checkpoint that holds the state before it.
+  uint32 saved_as = 4;
 }
 
 message RawEvent {
@@ -1147,7 +1156,7 @@ message AgentEvent {
   uint64 ts_ms = 2;
   string turn_id = 3;
   string item_id = 4;
-  // Not set: the record of this event is not in the journal.
+  // Set for a stored event, and only for one (CONTRACTS-3.md 5.1 rule 3).
   RecordRef raw_ref = 5;
   oneof body {
     SessionStarted session_started = 10;
@@ -1182,8 +1191,7 @@ message SessionReset {
   repeated QueuedPrompt queue = 3;
   // The approvals that wait, as their `approval_requested` events.
   repeated AgentEvent pending_approvals = 4;
-  // The number of the oldest turn that follows. 1: the whole chat follows.
-  uint32 first_turn = 5;
+  reserved 5;
 }
 
 message CreateChat {
@@ -1194,12 +1202,12 @@ message CreateChat {
   string effort = 4;
 }
 
-// Every field replaces the old value.
+// Only a field that is set changes.
 message UpdateChat {
   string chat_id = 1;
-  string title = 2;
-  string model = 3;
-  string effort = 4;
+  optional string title = 2;
+  optional string model = 3;
+  optional string effort = 4;
 }
 
 message SendPrompt {
@@ -1237,14 +1245,14 @@ message RetryChat {
 
 message ReadEvents {
   string chat_id = 1;
-  // The answer holds turns with a number below this one.
-  uint32 before_turn = 2;
-  uint32 turns = 3;
+  // The answer ends at the event before this one.
+  uint64 before_seq = 2;
 }
 
 message EventList {
   repeated AgentEvent events = 1;
-  uint32 first_turn = 2;
+  // The number of the first event of the answer. 1: nothing is older.
+  uint64 first_seq = 2;
 }
 
 message SkippedFile {
@@ -1273,4 +1281,6 @@ message CheckpointList {
 message RestoreCheckpoint {
   string workspace_id = 1;
   uint32 n = 2;
+  // The chat that gets the line "restored". Empty: none.
+  string chat_id = 3;
 }
