@@ -292,7 +292,7 @@ A kill of the engine between any two of these steps loses no accepted prompt: 6.
 
 At its start the engine does this for each chat:
 
-1. It opens the journal. When `cut_at_open()` is not 0, `chat.cuts` grows by 1 (the epoch of the stream changes, 11.2), and every row of `chat_turn` and `chat_prompt` whose place is at or after the end of the journal is removed.
+1. It opens the journal. **The journal lost its end** when `cut_at_open()` is not 0, and also when the store is ahead of the journal (a crash of the host before a `sync` can take whole records, and then no record is torn): a row of `chat_turn` or `chat_prompt` has its place at or after the end of the journal, or the read of step 3 gives fewer stored events than `chat.last_seq`. In each of these cases `chat.cuts` grows by 1 (the epoch of the stream changes, 11.2), every row of `chat_turn` and `chat_prompt` whose place is at or after the end of the journal is removed, and the journal is read from its start: every row of `chat_turn` is made again, and the state of each row of `chat_prompt` is the one that the notes give.
 2. A newest row of `chat_turn` whose `decoder_version` is not `DECODER_VERSION`: every row of `chat_turn` of the chat is removed.
 3. It makes the decoder from the state of the newest row of `chat_turn` (a new decoder when there is none) and reads the journal from that place (from the start when there is none) to the end. A `turn` note that has no row gets its row now. `chat.last_seq` becomes the number of the last stored event.
 4. A journal that ends inside a process (a `process` note with no `exit` note after it: the engine was killed): the engine writes the note `exit` with the reason `crashed`. Every chat is then `EXITED`.

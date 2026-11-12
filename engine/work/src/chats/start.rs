@@ -4,14 +4,14 @@
 
 use std::path::Path;
 
-use pitwall_agent::claude::decode::DECODER_VERSION;
+use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
 use pitwall_agent::journal::{self, Journal};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::limits::JOURNAL_RECORD_HEAD;
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore};
+use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store};
 use serde_json::Value;
 
 use super::read::{Origin, blocks_at, rebuild_usage};
@@ -30,30 +30,29 @@ fn count(events: Vec<pb::AgentEvent>, seq: &mut u64, row: &mut ChatRow, agent_ve
     }
 }
 
-/// The five steps of section 6.5 for one chat. Blocking: it reads the
-/// journal from the newest turn to its end.
-fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, EngineError> {
-    let store = store
-        .lock()
-        .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
-    let chat_id = row.chat_id.clone();
-    let dir = paths.chat(&chat_id);
-    // 1. A journal that lost its end: a new epoch, and no row points past the end.
-    let mut journal = Journal::open(&dir).map_err(journal_error)?;
-    let cut = journal.cut_at_open() != 0;
+/// What the journal of a chat gave when it was read at the start.
+struct Reread {
+    decoder: Decoder,
+    /// The number of the last stored event.
+    seq: u64,
+    turn_no: u32,
+    /// The journal ends inside a process.
+    in_process: bool,
+    agent_version: String,
+    /// Rows of `chat_turn` were removed: the usage rows are built again.
+    rebuild: bool,
+}
+
+/// Steps 2, 3 and 5 of section 6.5: reads the journal from the newest turn
+/// to its end, and makes the rows that it finds no row for. After a cut it
+/// reads from the start, and every row of `chat_turn` is made again.
+fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool) -> Result<Reread, EngineError> {
     let mut rebuild = false;
-    if cut {
-        let end = journal.end();
-        row.cuts += 1;
-        store.delete_chat_turns_from(&chat_id, end.segment, end.offset)?;
-        store.delete_chat_prompts_from(&chat_id, end.segment, end.offset)?;
-        rebuild = true;
-    }
     // 2. The rows of another decoder hold states that this one cannot read.
     // After a cut the journal is read from its start too: a `turn` note or
     // a `cancel` note can be in the lost end while the row of its prompt
     // has its state, and only the notes say what is true.
-    let mut newest = store.newest_chat_turn(&chat_id)?;
+    let mut newest = store.newest_chat_turn(chat_id)?;
     let origin = match newest.as_ref().filter(|turn| turn.decoder_version == DECODER_VERSION && !cut) {
         Some(turn) => Origin::of(Some(turn)).ok(),
         None => None,
@@ -62,7 +61,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         Some(origin) => origin,
         None => {
             if newest.take().is_some() {
-                store.delete_chat_turns(&chat_id)?;
+                store.delete_chat_turns(chat_id)?;
                 rebuild = true;
             }
             Origin::start()
@@ -78,21 +77,21 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     // A `turn` note is written to a process that runs.
     let mut in_process = known.is_some();
     let mut agent_version = String::new();
-    for record in journal::read(&dir, origin.at).map_err(journal_error)? {
+    for record in journal::read(dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
         let note: Value = match record.source {
             Source::Engine => serde_json::from_slice(&record.payload).unwrap_or(Value::Null),
             _ => Value::Null,
         };
         let prompt_id = note["prompt_id"].as_str().unwrap_or_default();
-        let state_of = |prompt_id: &str| Ok::<_, EngineError>(store.chat_prompt(&chat_id, prompt_id)?.map(|prompt| prompt.state));
+        let state_of = |prompt_id: &str| Ok::<_, EngineError>(store.chat_prompt(chat_id, prompt_id)?.map(|prompt| prompt.state));
         match note["pitwall"].as_str() {
             // A `turn` note that has no row gets its row now.
             Some("turn") => {
                 if known != Some(record.at) {
                     turn_no += 1;
                     store.insert_chat_turn(&ChatTurnRow {
-                        chat_id: chat_id.clone(),
+                        chat_id: chat_id.to_string(),
                         turn_no,
                         turn_id: note["turn_id"].as_str().unwrap_or_default().to_string(),
                         first_seq: seq + 1,
@@ -104,14 +103,14 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
                 }
                 // The engine was killed between the note and the row of the prompt.
                 if state_of(prompt_id)? == Some(pb::PromptState::Accepted) {
-                    store.set_chat_prompt_state(&chat_id, prompt_id, pb::PromptState::Delivered)?;
+                    store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Delivered)?;
                 }
             }
             // 5. A `prompt` note with no row gets its row. One with a row
             // is accepted until a note that follows says more.
             Some("prompt") if !prompt_id.is_empty() => match state_of(prompt_id)? {
                 None => store.insert_chat_prompt(&ChatPromptRow {
-                    chat_id: chat_id.clone(),
+                    chat_id: chat_id.to_string(),
                     prompt_id: prompt_id.to_string(),
                     state: pb::PromptState::Accepted,
                     segment: record.at.segment,
@@ -119,10 +118,10 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
                     accepted_ms: record.ts_ms,
                 })?,
                 Some(pb::PromptState::Accepted) => {}
-                Some(_) => store.set_chat_prompt_state(&chat_id, prompt_id, pb::PromptState::Accepted)?,
+                Some(_) => store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Accepted)?,
             },
             Some("cancel") if state_of(prompt_id)? == Some(pb::PromptState::Accepted) => {
-                store.set_chat_prompt_state(&chat_id, prompt_id, pb::PromptState::Cancelled)?;
+                store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Cancelled)?;
             }
             Some("process") => in_process = true,
             Some("exit") => in_process = false,
@@ -130,8 +129,54 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         }
         row.active_ms = record.ts_ms;
         let events = decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
-        count(events, &mut seq, &mut row, &mut agent_version);
+        count(events, &mut seq, row, &mut agent_version);
     }
+    Ok(Reread {
+        decoder,
+        seq,
+        turn_no,
+        in_process,
+        agent_version,
+        rebuild,
+    })
+}
+
+/// The five steps of section 6.5 for one chat. Blocking: it reads the
+/// journal from the newest turn to its end.
+fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, EngineError> {
+    let store = store
+        .lock()
+        .map_err(|_| EngineError::internal("the store", "its lock is poisoned"))?;
+    let chat_id = row.chat_id.clone();
+    let dir = paths.chat(&chat_id);
+    // 1. A journal that lost its end: a new epoch, and no row points past
+    // the end. A torn record tells it. A crash of the host can also take
+    // whole records: then the store is ahead of the journal, with a row
+    // whose place is at or after the end, or with more events counted
+    // than the journal gives.
+    let mut journal = Journal::open(&dir).map_err(journal_error)?;
+    let end = journal.end();
+    let past_the_end = store.delete_chat_turns_from(&chat_id, end.segment, end.offset)?
+        + store.delete_chat_prompts_from(&chat_id, end.segment, end.offset)?;
+    let mut cut = journal.cut_at_open() != 0 || past_the_end != 0;
+    let counted = row.last_seq;
+    let mut read = reread(&store, &dir, &chat_id, &mut row, cut)?;
+    if !cut && read.seq < counted {
+        cut = true;
+        read = reread(&store, &dir, &chat_id, &mut row, cut)?;
+    }
+    if cut {
+        row.cuts += 1;
+    }
+    let rebuild = cut || read.rebuild;
+    let Reread {
+        mut decoder,
+        mut seq,
+        turn_no,
+        in_process,
+        mut agent_version,
+        ..
+    } = read;
     // 4. The engine was killed while a process ran: the process is gone.
     if in_process {
         let ts = now_ms();

@@ -1505,6 +1505,11 @@ async fn e37_a_start_after_a_kill_ends_the_process_of_the_journal_and_gives_a_tu
         store
             .set_chat_prompt_state(&chat_id, &delivered(&events)[1], PromptState::Accepted)
             .expect("the row of the second prompt");
+        // The chat row is the one of before that turn too: a chat that
+        // counted more events than its journal gives lost its end (6.5).
+        let mut row = store.chat(&chat_id).expect("the store").expect("the chat");
+        row.last_seq = turns[1].first_seq - 1;
+        store.update_chat(&row).expect("the chat row");
     }
     let kept = records.iter().filter(|record| record.at.offset < results[1].at.offset).count();
 
@@ -2820,5 +2825,74 @@ async fn e37_a_picture_above_the_limit_goes_to_the_agent_as_its_path() {
         ]
     );
     assert_eq!(content[0], json!({ "type": "text", "text": ".context/attachments/1/big.png" }));
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e37_a_journal_that_lost_whole_records_is_cut_too() {
+    let mut w = World::new("text", "--loop").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    w.send(&chat_id, "one").await;
+    w.turns(&chat_id, 1).await;
+    let second = w.send(&chat_id, "two").await;
+    let events = w.turns(&chat_id, 2).await;
+    w.stop().await;
+    let turns = w.stored(|s| s.chat_turns(&chat_id, 1, 99));
+    let old = pb::Position {
+        epoch: epoch(0),
+        at: events.len() as u64,
+    };
+
+    // A crash of the host before a sync, and the file ends at the end of a
+    // record: before the `result` of the second turn. No record is torn.
+    // Every row of the store has its place, but the chat counted more
+    // events than the journal still gives.
+    let records = w.journal(&chat_id);
+    let results: Vec<&journal::Record> = records
+        .iter()
+        .filter(|record| record.source == Source::Agent && String::from_utf8_lossy(&record.payload).contains("\"type\":\"result\""))
+        .collect();
+    cut_file(&segment(&w, &chat_id), results[1].at.offset);
+    w.restart().await;
+    let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
+    assert_eq!(row.cuts, 1, "fewer events than the chat counted: the journal lost its end");
+    let now = w.latest(&chat_id).await;
+    assert_eq!(row.last_seq, now.len() as u64);
+    let subscription = w.subscribe(&chat_id, Some(old)).await;
+    assert_eq!(subscription.epoch, epoch(1));
+    assert_eq!(subscription.reset.as_ref().map(|reset| reset.0), Some(ResetReason::NewEpoch));
+    assert_eq!(
+        w.stored(|s| s.chat_turns(&chat_id, 1, 99)),
+        turns,
+        "the rows are made again from the journal"
+    );
+
+    // The same, and the file ends before the `turn` note of the second
+    // turn. The chat row is the one of before that turn (the count of
+    // events fits), but the row of the turn points past the end.
+    w.stop().await;
+    cut_file(&segment(&w, &chat_id), turns[1].offset);
+    {
+        let store = w.store.lock().expect("lock");
+        let mut row = store.chat(&chat_id).expect("the store").expect("the chat");
+        row.last_seq = turns[1].first_seq - 1;
+        store.update_chat(&row).expect("the chat row");
+    }
+    w.restart().await;
+    let row = w.stored(|s| s.chat(&chat_id)).expect("the chat");
+    assert_eq!(row.cuts, 2, "a row of a turn at the end of the journal: the journal lost its end");
+    assert_eq!(w.stored(|s| s.chat_turns(&chat_id, 1, 99)), turns[..1]);
+    let now = w.latest(&chat_id).await;
+    let before_turn = turns[1].first_seq as usize - 1;
+    assert_eq!(now[..before_turn], events[..before_turn]);
+    assert_eq!(kinds(&now[before_turn..]), ["session_exited:crashed", "state:exited"]);
+    assert_eq!(w.subscribe(&chat_id, None).await.epoch, epoch(2));
+    // The prompt of the lost turn is accepted again, and waits.
+    assert_eq!(
+        w.stored(|s| s.chat_prompt(&chat_id, &second)).expect("the prompt").state,
+        PromptState::Accepted
+    );
+    assert_eq!(w.listed(&chat_id).queued, 1);
     w.stop().await;
 }
