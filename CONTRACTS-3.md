@@ -232,6 +232,8 @@ The skeleton of the cards found these open points. The tests and the doc comment
 10. The words of the notes are in `engine/agent/src/notes.rs`: `allow_once`, `deny`, `expired`, `cancelled`; `user`, `agent`, `process_end`; `before_prompt`, `turn_end`, `before_restore`; a block is `{"type":"text","text":…}` or `{"type":"attachment","path":…,"media_type":…}`.
 11. The store: `usage_turn.duration_ms`, `tool_call.duration_ms`, `limit_sample.used_percent`, `resets_at_ms`, `chat_id`, `turn_id` and `subagent_of` can be NULL. `chat_turn` and `chat_prompt` go with their chat, `checkpoint` goes with its workspace. `insert_usage` ignores a row that is there. `tool_call.ts_ms` is the time of the end of the call. Two chats of one account with a limit frame in the same millisecond share one `limit_sample` row.
 
+12. From the builder of the decoder: the text of a `control_response` with `error` is the key `response.error` of the frame (no fixture has one). A model whose `modelUsage` leaves a key out keeps its last known total for that key as the base of the next difference.
+
 ## 6. Sessions (cards E36 and E37)
 
 ### 6.1 States
