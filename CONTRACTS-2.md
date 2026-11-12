@@ -33,7 +33,7 @@ PRAGMA busy_timeout = 5000;
 
 - The schema is the files `engine/migrations/NNNN_<name>.sql`, in the order of their number. `PRAGMA user_version` holds the number of the last file that ran. A start runs every file with a higher number, each in one transaction with its `user_version`.
 - A database with a `user_version` above the last file of this build stops the engine with an error. The engine never changes a database that a newer build wrote.
-- A file that ran once is never changed. A change of the schema is a new file.
+- A file that ran once is never changed. A change of the schema is a new file. `0001_part2.sql` is frozen from the first deploy of part 2 (12 Nov 2026) on.
 - One connection behind one lock. Every call of the store is a short blocking call. Async code may make it directly, with the lock held for that one call and never across an `await`. That is the exception to rule 9 of AGENTS.md for the store. No SQL is written outside the crate `pitwall-store`.
 - Lists (`copy_list`, `shared_folders`, `rebuildable`) are JSON arrays of text in one column.
 - Times are milliseconds since 1970 UTC. IDs are the IDs of CONTRACTS.md section 3.
