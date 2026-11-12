@@ -4,6 +4,7 @@
 #
 #   scripts/start-card.sh <ID>                 a new folder and a new builder
 #   scripts/start-card.sh <ID> --again <file>  a second round: the notes in <file> go to the same session
+#   scripts/start-card.sh <ID> --more <file>   a second round with a new session, for a builder of the sandbox
 #
 # The folder of the card is ~/pitwall-build/<ID>: a clone of this repository
 # on the branch card/<ID>. The builder runs through scripts/sandboxed.sh of
@@ -64,6 +65,26 @@ fi
 
 card="$root/tasks/$id.md"
 [ -f "$card" ] || { echo "no card $card" >&2; exit 2; }
+
+# A second round with a NEW session, in the folder of the first round. A
+# builder inside the sandbox cannot write the session store of OpenCode, so
+# `--again` finds no session for it. The new builder gets the card and the
+# notes, and finds the work of the first round in the folder.
+if [ "${2:-}" = "--more" ]; then
+    notes="${3:?--more needs a file with the notes}"
+    [ -d "$tree" ] || { echo "no folder $tree" >&2; exit 2; }
+    echo "--- round more $(date -u +%FT%TZ)" >> "$log"
+    run_builder "$(cat "$card")
+
+# Second round
+
+A builder already wrote this card, in this folder. The lead looked at the work and sends it back with these notes. Read the code that is there first. Keep what works, and change only what the notes ask for.
+
+$(cat "$notes")"
+    echo "$id: second round started with a new session in $tree (sandboxed)"
+    exit 0
+fi
+
 [ -e "$tree" ] && { echo "$tree exists already" >&2; exit 2; }
 
 make_folder
