@@ -294,7 +294,7 @@ impl Registry {
                 upper: std::sync::OnceLock::new(),
             }),
         };
-        registry.connect_keeper().await;
+        registry.connect_keeper(true).await;
 
         for record in loaded.terminals {
             if record.state != "running" {
@@ -963,8 +963,9 @@ impl Registry {
     }
 
     /// Connects to the Keeper of this root. No Keeper is no error: the
-    /// terminals then end with the engine, as in part 1.
-    async fn connect_keeper(&self) -> bool {
+    /// terminals then end with the engine, as in part 1. `report` false: a
+    /// failure is a debug line only.
+    async fn connect_keeper(&self, report: bool) -> bool {
         let Some(socket) = &self.inner.options.keeper_socket else {
             return false;
         };
@@ -974,8 +975,14 @@ impl Registry {
                 tracing::info!("a Keeper holds the terminals of this engine");
                 true
             }
-            Err(error) => {
+            // The watch tries again every `KEEPER_RETRY`. At info, each try
+            // was one line, 95% of the log of test 13.
+            Err(error) if report => {
                 tracing::info!(%error, "no Keeper answers. The terminals end with the engine");
+                false
+            }
+            Err(error) => {
+                tracing::debug!(%error, "no Keeper answers yet");
                 false
             }
         }
@@ -1121,7 +1128,7 @@ async fn watch_keeper(inner: std::sync::Weak<Inner>) {
                 terminal.kept = false;
             }
         }
-        if registry.connect_keeper().await {
+        if registry.connect_keeper(had_one).await {
             registry.keep_all_again().await;
         }
     }

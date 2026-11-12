@@ -6,6 +6,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+
+use pitwall_core::limits::FOLDER_ACCESS_WAIT;
 use std::sync::{Arc, Mutex};
 
 use pitwall_core::{EngineError, Paths, limits};
@@ -69,6 +71,41 @@ pub(crate) struct Inner {
 #[derive(Clone)]
 pub struct Engine {
     pub(crate) inner: Arc<Inner>,
+}
+
+/// macOS asks the owner, on the screen of the host, before a program may
+/// read `~/Documents` (and other protected folders). A process that touches
+/// such a folder waits until the click, with nothing on the screen of the
+/// client: a clone into `~/Documents/Code` hung on the 14 (12 Nov). So a
+/// command that reads or writes a folder of the owner looks at it first,
+/// with a time limit, and fails with a text that says what to click. A
+/// folder that does not exist yet is no problem here. The text holds no
+/// path of the host (CONTRACTS-2.md 5.3).
+pub(crate) async fn check_folder_access(folder: &Path) -> Result<(), EngineError> {
+    let probe = folder.to_path_buf();
+    let looked = tokio::time::timeout(
+        FOLDER_ACCESS_WAIT,
+        tokio::task::spawn_blocking(move || std::fs::read_dir(&probe).map(|_| ())),
+    )
+    .await;
+    match looked {
+        Ok(Ok(Ok(()))) => Ok(()),
+        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(Ok(Err(error))) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(failed(
+            ErrorCode::FailedPrecondition,
+            "macOS does not let the engine read this folder. On the host: System Settings > Privacy & Security > Files and Folders, allow pitwalld",
+        )),
+        Ok(Ok(Err(error))) => Err(failed(
+            ErrorCode::FailedPrecondition,
+            format!("the folder cannot be read: {}", error.kind()),
+        )),
+        Ok(Err(error)) => Err(EngineError::internal("the look at a folder", error)),
+        // The thread stays blocked until the owner answers macOS; that is accepted.
+        Err(_) => Err(failed(
+            ErrorCode::FailedPrecondition,
+            "macOS asks on the screen of the host for access to this folder (Documents). Click Allow there, then try again",
+        )),
+    }
 }
 
 pub(crate) fn now_ms() -> u64 {
@@ -346,6 +383,14 @@ impl Engine {
         }
     }
 
+    /// The projects folder, after a look with a time limit
+    /// (`check_folder_access`).
+    async fn checked_projects_folder(&self) -> Result<PathBuf, EngineError> {
+        let folder = self.projects_folder();
+        check_folder_access(&folder).await?;
+        Ok(folder)
+    }
+
     fn orphans(&self) -> Result<Vec<String>, EngineError> {
         self.store(|s| Ok(Engine::orphans_of(s, self.paths())))
     }
@@ -558,9 +603,13 @@ impl Engine {
 
     async fn run(&self, body: Body, local: bool) -> Result<Outcome, EngineError> {
         match body {
-            Body::ListFolder(list) => self.list_folder(&list.folder_token).map(Outcome::Folder),
+            Body::ListFolder(list) => {
+                check_folder_access(&self.folder_of(&list.folder_token)?).await?;
+                self.list_folder(&list.folder_token).map(Outcome::Folder)
+            }
             Body::OpenProject(open) => {
                 let folder = self.folder_of(&open.folder_token)?;
+                check_folder_access(&folder).await?;
                 let context = self.add_context()?;
                 let env = organization_env(self.paths(), &self.organization_or_first(&open.organization_id)?, "");
                 let row = add_open::open_project(&context, &folder, &open.organization_id, &env).await?;
@@ -590,7 +639,7 @@ impl Engine {
                     &self.add_context()?,
                     &env,
                     &clone.repo,
-                    &self.projects_folder(),
+                    &self.checked_projects_folder().await?,
                     &clone.organization_id,
                 )
                 .await?;
@@ -612,7 +661,7 @@ impl Engine {
                     &create.name,
                     login_env.as_deref(),
                     create.private,
-                    &self.projects_folder(),
+                    &self.checked_projects_folder().await?,
                     &create.organization_id,
                     &env,
                 )
@@ -1255,5 +1304,25 @@ mod tests {
         for sent in ["", "https://github.com/a/b", "ssh://git@github.com/a/b", "git@github.com:a/b.git"] {
             assert!(!is_host_path(sent), "{sent}");
         }
+    }
+}
+
+#[cfg(test)]
+mod folder_access_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn lead_a_folder_that_reads_or_does_not_exist_passes_the_look() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        check_folder_access(dir.path()).await.expect("a folder that reads");
+        check_folder_access(&dir.path().join("missing"))
+            .await
+            .expect("a folder that does not exist yet");
+        // A file in place of the folder: an error that names no path.
+        let file = dir.path().join("file");
+        std::fs::write(&file, "x").expect("file");
+        let error = check_folder_access(&file).await.expect_err("not a folder");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert!(!error.message.contains(dir.path().to_str().expect("utf-8")));
     }
 }

@@ -8,7 +8,7 @@ import PitwallMacUI
 //   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: Contents/Helpers of the bundle, else beside this program)
 //   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try.
 //   PitwallApp --root <folder> --window-dump   in a try: `kill -USR1` writes <folder>/window.png and window.txt (mode 0600)
-//   PitwallApp --background                    the window opens behind the other apps
+//   PitwallApp --background                    the window opens behind the other apps (also with --fixture)
 //   PitwallApp --add-host <name> --url ws://<tailnet name>:<port>/v1/socket --pair <file>
 //                                              adds a host and ends. <file> holds the two lines that
 //                                              `pitwall token new` printed on that host. With --root: into that folder
@@ -17,9 +17,9 @@ import PitwallMacUI
 //                                              in a try: adds that folder as a project at the start. With
 //                                              --new-workspace: also makes a workspace and opens a terminal in it
 //   PitwallApp --root <folder> --show-list     in a try: the list of workspaces is open at the start
-//   PitwallApp --fixture                       the window with sample data, no engine
+//   PitwallApp --fixture                       the window of design 15 with sample data, no engine: a chat in the middle
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
-//   PitwallApp --fixture --drawer terminal     with one drawer open
+//   PitwallApp --fixture --drawer terminal     with one drawer open: files, changes, checks or terminal
 //   PitwallApp --fixture --panel list          with the list of workspaces open, or with a sheet over it:
 //                                              list, add, project or organization
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
@@ -51,9 +51,33 @@ final class Commands: NSObject, NSApplicationDelegate {
         guard let id = model.selectedTerminalID else { return }
         Task { await model.closeTerminal(id) }
     }
-    @objc func copySelection(_ sender: Any?) { model.copySelection() }
-    @objc func pasteText(_ sender: Any?) { model.paste() }
-    @objc func selectEverything(_ sender: Any?) { model.selectAll() }
+    // The Edit menu works on the text that has the keyboard (the composer
+    // of the chat, a field of a sheet), and on the terminal else.
+    @objc func copySelection(_ sender: Any?) {
+        if !inText(#selector(NSText.copy(_:)), sender) { model.copySelection() }
+    }
+    @objc func pasteText(_ sender: Any?) {
+        if !inText(#selector(NSText.paste(_:)), sender) { model.paste() }
+    }
+    @objc func selectEverything(_ sender: Any?) {
+        if !inText(#selector(NSText.selectAll(_:)), sender) { model.selectAll() }
+    }
+    @objc func newChat(_ sender: Any?) {
+        guard let selected = model.work.selected else {
+            NSSound.beep()
+            return
+        }
+        Task { await model.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID) }
+    }
+
+    /// Sends an action of the Edit menu to the text view that has the
+    /// keyboard. False when the keyboard is somewhere else.
+    private func inText(_ action: Selector, _ sender: Any?) -> Bool {
+        guard let text = NSApp.keyWindow?.firstResponder as? NSText else { return false }
+        return text.tryToPerform(action, with: sender)
+    }
+    /// The list of the workspaces, as the button at the bottom of the rail.
+    @objc func toggleWorkspaces(_ sender: Any?) { model.toggleWorkspaceList() }
     @objc func nextTab(_ sender: Any?) { model.selectNeighbor(1) }
     @objc func previousTab(_ sender: Any?) { model.selectNeighbor(-1) }
 
@@ -104,6 +128,9 @@ final class Commands: NSObject, NSApplicationDelegate {
             menu(
                 "Shell",
                 [
+                    item("Workspaces", #selector(toggleWorkspaces(_:)), "l", [.command, .shift]),
+                    .separator(),
+                    item("New Chat", #selector(newChat(_:)), "n"),
                     item("New Terminal", #selector(newTerminal(_:)), "t"),
                     item("Close Terminal", #selector(closeTerminal(_:)), "w"),
                 ]))
@@ -111,6 +138,10 @@ final class Commands: NSObject, NSApplicationDelegate {
             menu(
                 "Edit",
                 [
+                    item("Undo", Selector(("undo:")), "z", target: false),
+                    item("Redo", Selector(("redo:")), "z", [.command, .shift], target: false),
+                    .separator(),
+                    item("Cut", #selector(NSText.cut(_:)), "x", target: false),
                     item("Copy", #selector(copySelection(_:)), "c"),
                     item("Paste", #selector(pasteText(_:)), "v"),
                     item("Select All", #selector(selectEverything(_:)), "a"),
@@ -256,7 +287,8 @@ MainActor.assumeIsolated {
             guard let kind = Fixture.Panel(rawValue: name) else { fail("unknown panel \(name): list, add, project or organization") }
             panel = kind
         }
-        let fixture = try Fixture.window(drawer: drawer, panel: panel)
+        // The window of design 15, with the chat in the middle (card A23).
+        let fixture = try Fixture.chatWindow(drawer: drawer, panel: panel)
         let shell = fixture.shell
 
         if let path = value(after: "--screenshot") {
@@ -266,6 +298,9 @@ MainActor.assumeIsolated {
                 guard parts.count == 2 else { fail("--size wants WIDTHxHEIGHT") }
                 size = NSSize(width: parts[0], height: parts[1])
             }
+            // A terminal draws only in a window. This one never comes on the screen.
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+            window.contentView = shell
             try Snapshotter.png(of: shell, size: size).write(to: URL(fileURLWithPath: path))
             exit(0)
         }
@@ -273,8 +308,14 @@ MainActor.assumeIsolated {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let controller = FocusWindowController(shell: shell)
-        controller.showWindow(nil)
-        app.activate(ignoringOtherApps: true)
+        if arguments.contains("--background") {
+            // For a look by a script: the window opens behind the other
+            // apps and does not take the keyboard from the person.
+            controller.window?.orderBack(nil)
+        } else {
+            controller.showWindow(nil)
+            app.activate(ignoringOtherApps: true)
+        }
         // The fixture lives as long as the program.
         withExtendedLifetime(fixture) {
             app.run()

@@ -40,6 +40,10 @@ public enum ShellID {
     public static let drawerEmptyText = "shell.drawer.empty"
     /// The "x" of the drawer.
     public static let drawerClose = "shell.drawer.close"
+    /// The small text after the title of the drawer (`ShellModel.drawerMeta`).
+    public static let drawerMeta = "shell.drawer.meta"
+    /// The mark before the subtitle (`ShellModel.subtitleSymbol`).
+    public static let subtitleSymbol = "shell.subtitle.symbol"
 
     /// One row of the rail.
     public static func railItem(_ id: String) -> String { "shell.rail.item.\(id)" }
@@ -91,6 +95,17 @@ public final class FocusShellView: NSView {
     private var panelView: NSView?
     private var panelWidth: CGFloat = 0
     private var sheetView: NSView?
+
+    /// Part 3 (card A23): the chat of the selected workspace fills the
+    /// middle pane, and its tabs are in the center of the header. Their
+    /// owner makes them. While a chat is set, the tab bar and the terminal
+    /// are in the Terminal drawer.
+    private var chatView: NSView?
+    private var headerCenterView: NSView?
+    private var headerCenterWidth: CGFloat = 0
+    private var subtitleSymbolView: NSImageView?
+    private var tabScroll: NSScrollView?
+    private var tabLine: NSView?
 
     /// Builds the shell for `model`.
     public init(model: ShellModel) {
@@ -182,14 +197,63 @@ public final class FocusShellView: NSView {
         needsLayout = true
     }
 
+    /// Puts `view` over the middle pane, under the bar of `setBar`: the
+    /// chat. The tab bar and the terminal then move into the Terminal
+    /// drawer. `nil` removes it: the terminals are in the middle again.
+    public func setChat(_ view: NSView?) {
+        guard chatView !== view else { return }
+        chatView?.removeFromSuperview()
+        chatView = view
+        if let view {
+            // Over the middle pane, under the drawer, the panel and the sheet.
+            if let above = drawerPanel ?? panelView ?? sheetView {
+                addSubview(view, positioned: .below, relativeTo: above)
+            } else {
+                addSubview(view)
+            }
+        }
+        // The tab bar and the terminal change their place.
+        rebuild()
+    }
+
+    /// True while a chat fills the middle pane.
+    public var showsChat: Bool { chatView != nil }
+
+    /// Puts `view` in the center of the header, `width` points wide when
+    /// the header has that much room: the chat tabs. `nil` removes it.
+    public func setHeaderCenter(_ view: NSView?, width: CGFloat = 0) {
+        guard headerCenterView !== view || headerCenterWidth != width else { return }
+        if headerCenterView !== view {
+            headerCenterView?.removeFromSuperview()
+            headerCenterView = view
+            if let view {
+                if let above = chatView ?? drawerPanel ?? panelView ?? sheetView {
+                    addSubview(view, positioned: .below, relativeTo: above)
+                } else {
+                    addSubview(view)
+                }
+            }
+        }
+        headerCenterWidth = view == nil ? 0 : width
+        needsLayout = true
+    }
+
     // MARK: - Build
 
     private func rebuild() {
-        // The panel and the sheet stay where they are: a text field in them
-        // keeps the keyboard when the model changes.
-        for child in subviews where child !== panelView && child !== sheetView {
+        // The panel, the sheet, the chat and the chat tabs stay where they
+        // are: a text field in them keeps the keyboard when the model changes.
+        let kept = [panelView, sheetView, chatView, headerCenterView]
+        for child in subviews where !kept.contains(where: { $0 === child }) {
             child.removeFromSuperview()
         }
+        // In the drawer the tab bar scrolls: its buttons are not children
+        // of the shell, so they go with their row.
+        tabBarView?.removeFromSuperview()
+        slotView?.removeFromSuperview()
+        tabScroll = nil
+        tabLine = nil
+        subtitleSymbolView = nil
         railRows = []
         railDividers = []
         toolButtons = []
@@ -224,6 +288,19 @@ public final class FocusShellView: NSView {
         subtitle.identifier = NSUserInterfaceItemIdentifier(ShellID.subtitle)
         header.addSubview(subtitle)
         subtitleField = subtitle
+
+        if let name = storedModel.subtitleSymbol, !storedModel.subtitle.isEmpty,
+            let image = name == ShellModel.branchSymbol
+                ? ShellMark.branch.image(size: 14, color: Theme.Color.mute, lineWidth: 2)
+                : NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Metric.headerMetaSize, weight: .regular))
+        {
+            let symbol = NSImageView(image: image)
+            symbol.identifier = NSUserInterfaceItemIdentifier(ShellID.subtitleSymbol)
+            symbol.contentTintColor = Theme.Color.mute
+            header.addSubview(symbol)
+            subtitleSymbolView = symbol
+        }
 
         if let hostID = storedModel.headerHostID, let host = storedModel.hosts.first(where: { $0.id == hostID }) {
             let chip = FlippedView()
@@ -271,6 +348,11 @@ public final class FocusShellView: NSView {
         let button = TextButton(frame: .zero)
         button.identifier = NSUserInterfaceItemIdentifier(ShellID.railButton)
         button.configure(text: storedModel.railButtonLabel)
+        // The letter alone says nothing (the owner could not find the list,
+        // 12 Nov): a tooltip and a name for accessibility.
+        button.toolTip = "Workspaces (⇧⌘L)"
+        button.setAccessibilityLabel("Workspaces")
+        button.setAccessibilityRole(.button)
         button.onClick = { [weak self] in self?.send(.railButton) }
         rail.addSubview(button)
         railButtonView = button
@@ -296,7 +378,10 @@ public final class FocusShellView: NSView {
 
         let search = IconButton(frame: .zero)
         search.identifier = NSUserInterfaceItemIdentifier(ShellID.search)
-        search.configure(symbol: "magnifyingglass", size: Theme.Metric.toolIcon, color: Theme.Color.mute)
+        search.toolTip = "Search in all files"
+        search.image = ShellMark.search.image(size: Theme.Metric.toolIcon, color: Theme.Color.mute)
+        search.imagePosition = .imageOnly
+        search.imageScaling = .scaleNone
         search.onClick = { [weak self] in self?.send(.search) }
         iconBar.addSubview(search)
         searchButton = search
@@ -310,31 +395,50 @@ public final class FocusShellView: NSView {
 
         let tabBar = FlippedView()
         tabBar.identifier = NSUserInterfaceItemIdentifier(ShellID.tabBar)
-        middle.addSubview(tabBar)
         tabBarView = tabBar
+        // In the drawer the row is narrow: tabs that do not fit scroll sideways.
+        var tabHolder: NSView = tabBar
+        if showsChat {
+            let scroll = NSScrollView()
+            scroll.drawsBackground = false
+            scroll.borderType = .noBorder
+            scroll.hasHorizontalScroller = false
+            scroll.hasVerticalScroller = false
+            scroll.verticalScrollElasticity = .none
+            let content = FlippedView()
+            scroll.documentView = content
+            tabBar.addSubview(scroll)
+            tabScroll = scroll
+            tabHolder = content
+        }
 
         for tab in storedModel.tabs {
             guard let host = storedModel.hosts.first(where: { $0.id == tab.hostID }) else { continue }
             let button = TabButton(frame: .zero)
             button.configure(tab: tab, host: host, selected: tab.id == storedModel.selectedTabID)
             button.onClick = { [weak self] in self?.send(.selectTab(tab.id)) }
-            tabBar.addSubview(button)
+            tabHolder.addSubview(button)
             tabButtons.append(button)
         }
 
         let add = IconButton(frame: .zero)
         add.identifier = NSUserInterfaceItemIdentifier(ShellID.addTab)
+        add.toolTip = "New terminal"
         add.configure(symbol: "plus", size: Theme.Metric.tabAddIcon, color: Theme.Color.mute)
         add.onClick = { [weak self] in self?.send(.addTab) }
-        tabBar.addSubview(add)
+        tabHolder.addSubview(add)
         addButton = add
 
-        let slot = FlippedView()
+        let slot = TerminalSlotView()
         slot.identifier = NSUserInterfaceItemIdentifier(ShellID.terminalSlot)
-        middle.addSubview(slot)
         slotView = slot
         if let terminalView {
             slot.addSubview(terminalView)
+        }
+        // With a chat, `buildDrawer` puts the two into the Terminal drawer.
+        if !showsChat {
+            middle.addSubview(tabBar)
+            middle.addSubview(slot)
         }
         if let barView {
             middle.addSubview(barView)
@@ -344,7 +448,7 @@ public final class FocusShellView: NSView {
     /// Adds a view of the shell itself: under the panel and the sheet, which
     /// stay in the view over a rebuild.
     private func addBase(_ view: NSView) {
-        if let lowest = panelView ?? sheetView {
+        if let lowest = headerCenterView ?? chatView ?? panelView ?? sheetView {
             addSubview(view, positioned: .below, relativeTo: lowest)
         } else {
             addSubview(view)
@@ -354,9 +458,19 @@ public final class FocusShellView: NSView {
     private func buildDrawer() {
         guard let kind = storedModel.drawer else { return }
         let panel = DrawerPanel(frame: .zero)
-        panel.configure(kind: kind)
+        panel.configure(kind: kind, meta: storedModel.drawerMeta ?? "")
         panel.onClose = { [weak self] in self?.send(.closeDrawer) }
-        addBase(panel)
+        if kind == .terminal, showsChat, let tabBarView, let slotView {
+            let line = shellLine()
+            tabLine = line
+            panel.setTerminals(tabBar: tabBarView, line: line, slot: slotView, isEmpty: storedModel.tabs.isEmpty)
+        }
+        // Over the chat, under the panel and the sheet.
+        if let above = panelView ?? sheetView {
+            addSubview(panel, positioned: .below, relativeTo: above)
+        } else {
+            addSubview(panel)
+        }
         drawerPanel = panel
     }
 
@@ -386,6 +500,9 @@ public final class FocusShellView: NSView {
         layOutIconBar()
         layOutMiddle()
         layOutDrawer(width: width, height: height)
+        if let middle = middleView?.frame {
+            chatView?.frame = NSRect(x: middle.minX, y: middle.minY + barHeight, width: middle.width, height: max(0, middle.height - barHeight))
+        }
 
         panelView?.frame = NSRect(
             x: Theme.Metric.railWidth, y: Theme.Metric.headerHeight,
@@ -414,15 +531,39 @@ public final class FocusShellView: NSView {
         }
 
         let gap: CGFloat = 12
-        let rightLimit = (chipMinX ?? (width - Theme.Metric.headerPadding)) - gap
-        let maxTitleWidth = rightLimit - subtitleSize.width - gap - Theme.Metric.headerTitleLeft
+        var rightLimit = (chipMinX ?? (width - Theme.Metric.headerPadding)) - gap
+        // The chat tabs are in the center of the window, between the title
+        // and the chip. With little room they are narrower and scroll.
+        if let headerCenterView {
+            let left = Theme.Metric.headerTitleLeft + min(titleSize.width, 160) + 2 * gap
+            let room = max(0, min(rightLimit - gap, width - left) - left)
+            let centerWidth = min(headerCenterWidth, room)
+            let centerHeight = min(headerCenterView.fittingSize.height, Theme.Metric.headerHeight)
+            headerCenterView.frame = NSRect(
+                x: ((width - centerWidth) / 2).rounded(), y: ((Theme.Metric.headerHeight - centerHeight) / 2).rounded(),
+                width: centerWidth, height: centerHeight)
+            rightLimit = headerCenterView.frame.minX - 2 * gap
+        }
+        let symbolSize = subtitleSymbolView?.fittingSize ?? .zero
+        let symbolSpace = subtitleSymbolView == nil ? 0 : symbolSize.width + 6
+        let maxTitleWidth = rightLimit - (headerCenterView == nil ? subtitleSize.width + symbolSpace + gap : 0) - Theme.Metric.headerTitleLeft
         let titleWidth = min(titleSize.width, max(0, maxTitleWidth))
         titleField.frame = NSRect(
             x: Theme.Metric.headerTitleLeft, y: (Theme.Metric.headerHeight - titleSize.height) / 2,
             width: titleWidth, height: titleSize.height)
+        let subtitleX = titleField.frame.maxX + gap + symbolSpace
+        // Beside the chat tabs the subtitle is cut with "…" when it is too long.
+        let subtitleWidth = headerCenterView == nil ? subtitleSize.width : max(0, min(subtitleSize.width, rightLimit - subtitleX))
         subtitleField.frame = NSRect(
-            x: titleField.frame.maxX + gap, y: (Theme.Metric.headerHeight - subtitleSize.height) / 2,
-            width: subtitleSize.width, height: subtitleSize.height)
+            x: subtitleX, y: (Theme.Metric.headerHeight - subtitleSize.height) / 2,
+            width: subtitleWidth, height: subtitleSize.height)
+        subtitleField.isHidden = subtitleWidth < 24 && headerCenterView != nil
+        if let subtitleSymbolView {
+            subtitleSymbolView.frame = NSRect(
+                x: titleField.frame.maxX + gap, y: ((Theme.Metric.headerHeight - symbolSize.height) / 2).rounded(),
+                width: symbolSize.width, height: symbolSize.height)
+            subtitleSymbolView.isHidden = subtitleField.isHidden
+        }
     }
 
     private func layOutRail(height: CGFloat) {
@@ -473,27 +614,46 @@ public final class FocusShellView: NSView {
         let width = middleView.bounds.width
         let height = middleView.bounds.height
         barView?.frame = NSRect(x: 0, y: 0, width: width, height: barHeight)
-        tabBarView.frame = NSRect(x: 0, y: barHeight, width: width, height: Theme.Metric.tabBarHeight)
-        slotView.frame = NSRect(
-            x: 0, y: barHeight + Theme.Metric.tabBarHeight, width: width, height: height - barHeight - Theme.Metric.tabBarHeight)
+        if !showsChat {
+            tabBarView.frame = NSRect(x: 0, y: barHeight, width: width, height: Theme.Metric.tabBarHeight)
+            slotView.frame = NSRect(
+                x: 0, y: barHeight + Theme.Metric.tabBarHeight, width: width, height: height - barHeight - Theme.Metric.tabBarHeight)
+        }
+        layOutTabs()
+    }
 
-        let tabY = (Theme.Metric.tabBarHeight - Theme.Metric.tabHeight) / 2
+    /// The tabs in their row, and the terminal in its slot. With a chat the
+    /// drawer gave the two their frames, and the tabs are at the top of
+    /// their row, as the design has them (line 742).
+    private func layOutTabs() {
+        guard let tabBarView, let slotView else { return }
+        let tabY = showsChat ? 1 : (Theme.Metric.tabBarHeight - Theme.Metric.tabHeight) / 2
         var x = Theme.Metric.tabBarPadding
+        var selectedFrame: NSRect?
         for button in tabButtons {
             let buttonWidth = button.measuredWidth()
             button.frame = NSRect(x: x, y: tabY, width: buttonWidth, height: Theme.Metric.tabHeight)
+            if button.state == .on { selectedFrame = button.frame }
             x += buttonWidth + Theme.Metric.tabGap
         }
         addButton?.frame = NSRect(
             x: tabButtons.isEmpty ? Theme.Metric.tabBarPadding : x, y: tabY,
             width: Theme.Metric.tabHeight, height: Theme.Metric.tabHeight)
+        if let tabScroll, let content = tabScroll.documentView {
+            tabScroll.frame = tabBarView.bounds
+            let end = (addButton?.frame.maxX ?? x) + Theme.Metric.tabBarPadding
+            content.frame = NSRect(x: 0, y: 0, width: max(end, tabBarView.bounds.width), height: tabBarView.bounds.height)
+            if let selectedFrame {
+                content.scrollToVisible(selectedFrame.insetBy(dx: -Theme.Metric.tabBarPadding, dy: 0))
+            }
+        }
 
         if let terminalView {
             let slot = slotView.bounds
             terminalView.frame = NSRect(
                 x: Theme.Metric.terminalPaddingX, y: Theme.Metric.terminalPaddingTop,
-                width: slot.width - 2 * Theme.Metric.terminalPaddingX,
-                height: slot.height - Theme.Metric.terminalPaddingTop - Theme.Metric.terminalPaddingBottom)
+                width: max(0, slot.width - 2 * Theme.Metric.terminalPaddingX),
+                height: max(0, slot.height - Theme.Metric.terminalPaddingTop - Theme.Metric.terminalPaddingBottom))
         }
     }
 
@@ -501,6 +661,11 @@ public final class FocusShellView: NSView {
         drawerPanel?.frame = NSRect(
             x: width - Theme.Metric.iconBarWidth - Theme.Metric.drawerWidth, y: Theme.Metric.headerHeight,
             width: Theme.Metric.drawerWidth, height: height - Theme.Metric.headerHeight - Theme.Metric.drawerBottomInset)
+        if showsChat, drawerPanel != nil, tabBarView?.superview != nil {
+            // The drawer places the tab row and the slot. Then the tabs go in.
+            drawerPanel?.layoutSubtreeIfNeeded()
+            layOutTabs()
+        }
     }
 }
 

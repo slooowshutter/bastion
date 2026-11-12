@@ -8,13 +8,13 @@ Everything else is done by the lead: the build, the deploy, the device token, th
 
 ## The short list: what is left for your hands (updated 12 Nov, 12:00, lead 3)
 
-"14" is the home Mac, "16" is the laptop. Most blocking first. Done since the last list: the two Claude logins on the 14 (the lead ran one chat on each account through the engine of the 14 on 12 Nov at 11:35: both answered), and the reach of the 14 from outside your home (your word of 12 Nov).
+"14" is the home Mac, "16" is the laptop. Most blocking first. Done since the last list: the two Claude logins on the 14 (the lead ran one chat on each account through the engine of the 14 on 12 Nov at 11:35: both answered), the reach of the 14 from outside your home (your word of 12 Nov), and the pairing of the app with the 14 (12 Nov, about 15:00). No "Local Network" permission is needed: the block was App Transport Security, fixed in the app (the planning session found it and patched your running app; the lead fixed `project.yml`, so every next build has it).
 
 | # | Where | Do this | Why |
 |---|---|---|---|
-| 1 | 16 | Start the Pitwall app one time. When macOS asks "Pitwall would like to find devices on local networks", click **Allow**. If no question comes: System Settings > Privacy & Security > Local Network > switch **Pitwall** on | Without it macOS blocks the app bundle from the 14 |
-| 2 | 16 | Add the 14 to the app, one command, then start the app again: see "Pair the app of the 16" below. If macOS asks for your password for the Keychain, type it and choose **Always Allow** | The token of the 14 goes into your Keychain. The lead never runs the app with your Keychain |
+| 2 | You, then the lead | **Say "deploy" when you are done trying the app.** The lead then deploys both engines of the 14 and builds the app again (about 5 minutes), and you quit and open the new Pitwall.app. It brings: the fix of the connection to the 14 for good (your running app has a patch of the planning session), the reason of a host that does not answer on screen, the tooltip and ⇧⌘L of the workspace list, a clear message when macOS asks the 14 for access to Documents (the clone that hung), and the guard that keeps the token off a plain connection outside Tailscale | A deploy replaces the app you use, so the lead waits for your word |
 | 3 | 16, the app | **Your try of part 2** (its "done when"), after items 1 and 2: see "Try part 2" below. About 10 minutes | Only you can say that the app does it |
+| 3b | 16, the app | **Your try of part 3** (its "done when"): one real task from start to end in the chat screen. In a workspace (This Mac or the 14), "+" in the header makes a chat; write, paste a screenshot, answer the tool questions with Allow or Deny (or Return and Escape), use "Restore to here" on one of your messages. The app is `apple/MacApp/.build/xcode/Build/Products/Release/Pitwall.app` in the workspace, build `d9e9f25289f5`, the same as both engines of the 14 | Only you can say that the chat screen does the job. The lead ran every part of it with the real `claude` through the engine, and the app against a real Local engine with a stand-in agent |
 | 4 | Both | Drill E2: a build runs in a tab of the 14, close the lid of the 16 for 1 hour, open it. The "done when" of part 1 | The lead ran the same hour with no viewer and no lid |
 | 5 | 14 | Drill E3: restart the 14 and log in. Automatic login is off, so the engine starts only after you log in | The time back to a working engine after a reboot |
 | 6 | 16 | Drill E5: NordVPN on, then tell the lead | The two routes around NordVPN of test 2 |
@@ -33,6 +33,26 @@ All 27 are in `CONTRACTS-2.md` section 12. These are the ones to look at:
 | 24 | A worktree is made with absolute paths inside git, not relative ones: the relative form changes the format of your main clone, and older tools then refuse it | Relative paths now. They matter only when a workspace moves to another Mac (part 8) |
 | 9 | Only a workspace whose creation failed can be removed in part 2. A ready one stays until part 6 has archive and delete | A "remove" for a ready workspace with no changes |
 | 5 | An organization lives on each host with the same ID. "Personal" exists on every host from the start. Nothing removes an organization yet | |
+
+### Decisions of 12 Nov (lead 3) that you may want another way
+
+Part 3, third version of `CONTRACTS-3.md` (section 14, decisions 23 to 31), and part 6 (`CONTRACTS-6.md` section 16, where your eight open questions got a default). Say so for any you want changed.
+
+| # | The default that is built or written | Say so if you want |
+|---|---|---|
+| 3-26 | The one tool of the hub in part 3, `workspace_info` (project, branch, ports, shared folders), is allowed with no question: it only reads | A question for every hub tool |
+| 3-28 | The limit probe (`/usage`, no model request) runs at most once in 30 seconds for an account, at a send and at a turn end, and waits 5 minutes to 1 hour after a probe that gives nothing | Another rhythm, or no probe |
+| 3-24 | An attachment is at most 32 MB; a picture above 5 MB goes to the agent as its path | Larger files |
+| 3-new | A command group of one call shows Claude's own sentence ("Run the scoring tests"); "14 passed" is not read out of the output | Parse test results |
+| 3-new | A deploy waits up to 10 minutes for chat turns that run (`--now` does not wait) | |
+| 6-1 | The move off Conductor pushes nothing to GitHub: a bundle over SSH, and the workspace stays on its own branch | Push the uncommitted work as a branch |
+| 6-2 | A "Push" button; force only with lease, after a confirmation; your hooks run | The agent pushes by itself |
+| 6-3 | The Claude chats of the 52 Conductor workspaces stay in Conductor | Move them (their paths change on the host) |
+| 6-4 | A restore refuses when the branch got new commits since the archive | Restore on the new tip |
+| 6-5 | The Files drawer lists `.context/`, the shared folders and the files of the copy list (`.env`) | Hide them |
+| 6-6 | At a usage limit, the chat moves to your next account by itself; after real work the agent gets "Continue."; samples choose the account | Ask you first, always |
+| 6-7 | Archive: one choice for each ignored folder, "keep" by default | A choice for each file |
+| 6-8 | A port forward reaches the ports of the workspace's processes and of its port block, nothing else on the host | |
 
 ### Decisions of part 3 that you may want another way
 
@@ -67,7 +87,7 @@ Use the path of the app that you start (the lead's build is `apple/MacApp/.build
 
 Part 2 is done when you did this on the 14, from the app on the 16:
 
-1. Open the list (the button at the top of the rail), choose the chip **14**, press **Add a project**.
+1. Open the list of workspaces: the "P" button at the bottom left of the rail, or ⇧⌘L (menu Shell > Workspaces). Choose the chip **14**, press **Add a project**.
 2. Add one project in each of the three ways: **Open** a folder of the 14 that holds a clone, **Clone** a repository from GitHub, **Create** a new one. Clone and Create need the GitHub login of the organization: the sheet of the organization has "New login", which opens `gh auth login` in a terminal of the 14 (decision 23: this is the first real try with your logins, tell the lead what happens with a second login).
 3. In the settings of one project (the gear), set files to copy (for example `.env*`), a shared folder, and a setup command. Tick "Run this command by itself in new workspaces". Save.
 4. Press "+" on that project three times, fast. Each workspace must get its city name, its copied files, its link, its own port (in the header) and a "Setup" tab where the command finished.

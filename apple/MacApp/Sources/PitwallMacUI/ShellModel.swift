@@ -21,8 +21,20 @@ public struct ShellModel: Equatable, Sendable, Codable {
     public var selectedTabID: String?
     /// The open drawer. `nil`: no drawer.
     public var drawer: DrawerKind?
+    /// The mark before the subtitle: `branchSymbol` for the branch mark of a
+    /// workspace that shows its chat (card A23), or the name of an SF
+    /// Symbol. `nil`: none.
+    public var subtitleSymbol: String?
+    /// The branch mark of design 15, which the shell draws itself.
+    public static let branchSymbol = "pitwall.branch"
+    /// The small text after the title of the drawer, for example the name
+    /// of the workspace. `nil`: none.
+    public var drawerMeta: String?
 
-    public init(title: String, subtitle: String, hosts: [HostChip], headerHostID: String?, rail: [RailGroup], railButtonLabel: String, tabs: [TerminalTab], selectedTabID: String?, drawer: DrawerKind?) {
+    public init(
+        title: String, subtitle: String, hosts: [HostChip], headerHostID: String?, rail: [RailGroup], railButtonLabel: String, tabs: [TerminalTab],
+        selectedTabID: String?, drawer: DrawerKind?, subtitleSymbol: String? = nil, drawerMeta: String? = nil
+    ) {
         self.title = title
         self.subtitle = subtitle
         self.hosts = hosts
@@ -32,6 +44,8 @@ public struct ShellModel: Equatable, Sendable, Codable {
         self.tabs = tabs
         self.selectedTabID = selectedTabID
         self.drawer = drawer
+        self.subtitleSymbol = subtitleSymbol
+        self.drawerMeta = drawerMeta
     }
 }
 
@@ -132,7 +146,8 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         }
     }
 
-    /// The name of the SF Symbol of its icon.
+    /// The name of an SF Symbol for the drawer, for a menu. The icon bar
+    /// draws the marks of design 15 itself (`ShellMark.tool`).
     public var symbolName: String {
         switch self {
         case .files: "folder"
@@ -142,14 +157,15 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         }
     }
 
-    /// The line in the body of the drawer in part 1, where the drawer has
-    /// no content yet.
+    /// The line in the body of the drawer while it has no content. The
+    /// Terminal drawer holds the terminals of a workspace that shows its
+    /// chat (card A23), and this line else.
     public var emptyText: String {
         switch self {
         case .files: "Files come with workspaces."
         case .changes: "Changes come with workspaces."
         case .checks: "Checks come with the review part."
-        case .terminal: "Terminals are in the middle for now."
+        case .terminal: "The terminals are in the middle while no chat is open."
         }
     }
 }
