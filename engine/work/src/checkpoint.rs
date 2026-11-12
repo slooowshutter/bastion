@@ -164,10 +164,20 @@ async fn take_all(
     sweep(&git_dir);
     let scratch = Scratch::new(&git_dir);
 
-    // Everything below works on an index of its own.
+    // Everything below works on an index of its own. It starts as a copy of
+    // the owner's index, which knows the size and time of each file: `add -u`
+    // then reads only the files that changed (test 17: 50,000 files in under
+    // 300 ms; from `read-tree HEAD` git read every file, 2.3 s). The copy is a
+    // read: git writes its index by a rename, so the copy is never half of one.
     let mut own: Vec<(String, String)> = env.to_vec();
     own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
-    git(tools, worktree, &own, &["read-tree", "HEAD"]).await?;
+    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            git(tools, worktree, &own, &["read-tree", "HEAD"]).await?;
+        }
+        Err(error) => return Err(EngineError::internal("the copy of the index", error)),
+    }
     git(tools, worktree, &own, &["add", "-u"]).await?;
     run_to_file(
         &tools.git,
