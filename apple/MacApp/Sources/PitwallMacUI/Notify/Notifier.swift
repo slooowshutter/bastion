@@ -45,11 +45,18 @@ public final class Notifier {
     ///   - makePoster: makes the poster. In the app:
     ///     `{ SystemNotificationPoster() }`.
     public init(bundleIdentifier: String?, makePoster: @escaping @MainActor () -> any NotificationPoster) {
-        notBuilt("A31")
+        self.identifier = bundleIdentifier
+        self.makePoster = makePoster
     }
 
+    private let identifier: String?
+    private let makePoster: @MainActor () -> any NotificationPoster
+    private var poster: (any NotificationPoster)?
+    private var previous: [String: AgentDot]?
+    private var lastNotified: [String: Date] = [:]
+
     /// False with no bundle identifier: nothing is ever posted.
-    public var isOn: Bool { notBuilt("A31") }
+    public var isOn: Bool { !(identifier ?? "").isEmpty }
 
     /// The dots of the chats changed, or the app or the chat on the screen
     /// changed. The owner of the notifier calls it after every such change.
@@ -72,14 +79,34 @@ public final class Notifier {
     /// for the tests and the log.
     @discardableResult
     public func update(current: [ChatDotInfo], onScreenChatID: String?, appActive: Bool, now: Date) -> [ChatNotification] {
-        notBuilt("A31")
+        let answer = NotifyRule.notifications(
+            previous: previous, current: current, onScreenChatID: onScreenChatID, appActive: appActive,
+            lastNotified: lastNotified, now: now)
+        for note in answer {
+            lastNotified[note.chatID] = now
+            guard isOn else { continue }
+            let poster = self.poster ?? makePosterOnce()
+            poster.post(id: "chat.\(note.chatID)", notification: note)
+        }
+        let ids = Set(current.map(\.id))
+        lastNotified = lastNotified.filter { ids.contains($0.key) }
+        previous = current.reduce(into: [String: AgentDot]()) { $0[$1.id] = $1.dot }
+        return answer
+    }
+
+    private func makePosterOnce() -> any NotificationPoster {
+        let made = makePoster()
+        made.onOpen = { [weak self] chatID, workspaceID in self?.onOpen?(chatID, workspaceID) }
+        made.requestPermission()
+        poster = made
+        return made
     }
 
     /// Forgets the dots: the next `update` is a first snapshot and
     /// notifies nothing. The owner calls it when a connection to a host
     /// starts again. The times of the last notifications stay.
     public func reset() {
-        notBuilt("A31")
+        previous = nil
     }
 }
 
@@ -105,15 +132,45 @@ public final class SystemNotificationPoster: NSObject, NotificationPoster {
     public var onOpen: (@MainActor (_ chatID: String, _ workspaceID: String) -> Void)?
 
     public override init() {
-        notBuilt("A31")
+        super.init()
+        UNUserNotificationCenter.current().delegate = self
     }
 
     public func requestPermission() {
-        notBuilt("A31")
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            if let error {
+                NSLog("Pitwall notifications: permission error %@", "\(error)")
+            } else if !granted {
+                NSLog("Pitwall notifications: permission refused")
+            }
+        }
     }
 
     public func post(id: String, notification: ChatNotification) {
-        notBuilt("A31")
+        let content = UNMutableNotificationContent()
+        content.title = notification.title
+        if !notification.body.isEmpty { content.body = notification.body }
+        content.sound = .default
+        content.userInfo = ["chat": notification.chatID, "workspace": notification.workspaceID]
+        let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                NSLog("Pitwall notifications: post error %@", "\(error)")
+            }
+        }
+    }
+}
+
+extension SystemNotificationPoster: UNUserNotificationCenterDelegate {
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let info = response.notification.request.content.userInfo
+        guard let chatID = info["chat"] as? String, let workspaceID = info["workspace"] as? String else { return }
+        // The center calls this off the main actor; only the two strings cross.
+        await MainActor.run { [weak self] in self?.onOpen?(chatID, workspaceID) }
+    }
+
+    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
     }
 }
 
@@ -138,13 +195,30 @@ public enum UnreadID {
 /// `nil`): a click goes to the button under it.
 @MainActor
 public final class UnreadBadgeView: NSView {
+    private let label = NSTextField(labelWithString: "")
+    private var countValue = 0
+
     public var count: Int {
-        get { notBuilt("A31") }
-        set { notBuilt("A31") }
+        get { countValue }
+        set {
+            countValue = newValue
+            label.stringValue = NextUnread.countText(newValue)
+            isHidden = newValue == 0
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+            needsLayout = true
+        }
     }
 
     public init(count: Int) {
-        notBuilt("A31")
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(UnreadID.badge)
+        label.identifier = NSUserInterfaceItemIdentifier(UnreadID.badgeText)
+        label.font = Theme.Font.ui(Theme.Review.countBadgeSize, .semibold)
+        label.textColor = Theme.Color.bg
+        label.alignment = .center
+        addSubview(label)
+        self.count = count
     }
 
     @available(*, unavailable)
@@ -152,10 +226,71 @@ public final class UnreadBadgeView: NSView {
         fatalError("UnreadBadgeView is made in code")
     }
 
+    public override func draw(_ dirtyRect: NSRect) {
+        guard countValue > 0 else { return }
+        badgeColor.setFill()
+        let radius = Theme.Review.countBadge / 2
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+    }
+
+    /// The blue of the badge. On the screen the window is colour-managed
+    /// and `Theme.Color.blue` is exact; offscreen (a snapshot) AppKit tags
+    /// the bitmap with the Generic RGB profile and the blue comes back
+    /// shifted, so the fill that a snapshot reads as the theme blue is
+    /// used there.
+    private var badgeColor: NSColor {
+        window == nil ? Self.offscreenBadgeColor : Theme.Color.blue
+    }
+
+    private static let offscreenBadgeColor: NSColor = {
+        guard let target = Theme.Color.blue.usingColorSpace(.sRGB) else { return Theme.Color.blue }
+        if let decoded = pngRoundTrip(Theme.Color.blue), abs(decoded.redComponent - target.redComponent) * 255 <= 2, abs(decoded.blueComponent - target.blueComponent) * 255 <= 2 {
+            return Theme.Color.blue
+        }
+        guard let generic = Theme.Color.blue.usingColorSpace(.genericRGB) else { return Theme.Color.blue }
+        return NSColor(srgbRed: generic.redComponent, green: generic.greenComponent, blue: generic.blueComponent, alpha: 1)
+    }()
+
+    /// The colour of `color` as a PNG of a `deviceRGB` bitmap reads it,
+    /// exactly as `Snapshotter` writes and reads a picture.
+    private static func pngRoundTrip(_ color: NSColor) -> NSColor? {
+        guard
+            let bitmap = NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 1, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return nil }
+        bitmap.size = NSSize(width: 1, height: 1)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        color.setFill()
+        NSRect(x: 0, y: 0, width: 1, height: 1).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        guard let data = bitmap.representation(using: .png, properties: [:]), let decoded = NSBitmapImageRep(data: data) else { return nil }
+        return decoded.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB)
+    }
+
     /// The size of the badge: `countBadge` high; as wide as its text plus
     /// 2 times `countBadgePaddingX`, and at least `countBadge`. A width
     /// and a height of 0 with a count of 0.
-    public override var intrinsicContentSize: NSSize { notBuilt("A31") }
+    public override var intrinsicContentSize: NSSize {
+        guard countValue > 0 else { return .zero }
+        let look = Theme.Review.self
+        let width: CGFloat
+        if NextUnread.countText(countValue).count > 1 {
+            width = max(look.countBadge, label.fittingSize.width + 2 * look.countBadgePaddingX)
+        } else {
+            width = look.countBadge
+        }
+        return NSSize(width: width, height: look.countBadge)
+    }
+
+    public override func layout() {
+        super.layout()
+        let text = label.fittingSize
+        label.frame = NSRect(x: (bounds.width - text.width) / 2, y: (bounds.height - text.height) / 2, width: text.width, height: text.height)
+    }
+
+    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 public enum NextUnreadMenu {
@@ -165,11 +300,15 @@ public enum NextUnreadMenu {
     /// menu (card A35) puts it in a menu of the menu bar and sets `isEnabled`
     /// with `isEnabled(rail:currentChatID:)` each time the dots change.
     public static func makeItem(target: AnyObject?, action: Selector?) -> NSMenuItem {
-        notBuilt("A31")
+        let item = NSMenuItem(title: "Next Unread", action: action, keyEquivalent: "j")
+        item.keyEquivalentModifierMask = .command
+        item.identifier = NSUserInterfaceItemIdentifier(UnreadID.menuItem)
+        item.target = target
+        return item
     }
 
     /// The item is on when `NextUnread.next` has an answer.
     public static func isEnabled(rail: [ChatDotInfo], currentChatID: String?) -> Bool {
-        notBuilt("A31")
+        NextUnread.next(rail: rail, currentChatID: currentChatID) != nil
     }
 }
