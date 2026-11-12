@@ -281,7 +281,10 @@ impl Engine {
     /// Uploads that did not end go after `UPLOAD_PART_MAX_AGE`
     /// (CONTRACTS-3.md 15.1 rule 8). A failure is logged, never fatal.
     async fn sweep_uploads(&self) {
-        let Ok(workspaces) = self.store(|s| s.workspaces()) else { return };
+        let workspaces = match self.store(|s| s.workspaces()) {
+            Ok(workspaces) => workspaces,
+            Err(error) => return tracing::error!(%error, "old uploads were not swept: the store did not give the workspaces"),
+        };
         let folders: Vec<_> = workspaces
             .iter()
             .filter_map(|workspace| {

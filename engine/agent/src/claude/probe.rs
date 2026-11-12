@@ -92,9 +92,15 @@ pub async fn run(spec: &ProbeSpec, wait: Duration) -> Result<String, ProbeError>
             // Dropped here: the end of stdin.
         }
         let stdout = child.stdout.take().ok_or(ProbeError::NoResult)?;
-        let mut lines = BufReader::new(stdout).lines();
-        while let Some(line) = lines.next_line().await.map_err(ProbeError::Io)? {
-            let Ok(frame) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            // Bytes, not text: a line that is not UTF-8 is skipped, not the end of the probe.
+            if reader.read_until(b'\n', &mut line).await.map_err(ProbeError::Io)? == 0 {
+                break;
+            }
+            let Ok(frame) = serde_json::from_slice::<serde_json::Value>(&line) else {
                 continue;
             };
             if frame["type"] == "result" {
@@ -107,13 +113,20 @@ pub async fn run(spec: &ProbeSpec, wait: Duration) -> Result<String, ProbeError>
         Ok(answer) => answer,
         Err(_) => Err(ProbeError::Timeout(wait)),
     };
-    // A probe that gave its result ends by itself. Whatever is left of its group goes.
+    // A probe that gave its result ends by itself. Whatever is left of its
+    // group goes: `SIGTERM`, then `SIGKILL` for a member that is still there
+    // after `AGENT_KILL_WAIT`, as for a chat (section 6.2).
     if let Some(group) = group {
         let _ = rustix::process::kill_process_group(group, rustix::process::Signal::TERM);
-        if tokio::time::timeout(AGENT_KILL_WAIT, child.wait()).await.is_err() {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-            let _ = child.wait().await;
+        let _ = tokio::time::timeout(AGENT_KILL_WAIT, child.wait()).await;
+        let deadline = tokio::time::Instant::now() + AGENT_KILL_WAIT;
+        while rustix::process::test_kill_process_group(group).is_ok() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        if rustix::process::test_kill_process_group(group).is_ok() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        let _ = child.wait().await;
     }
     answer
 }
@@ -146,6 +159,26 @@ mod tests {
     async fn lead_probe_with_no_result_frame_fails() {
         let (_dir, spec) = spec(r#"read line; echo '{"type":"system"}'"#);
         assert!(matches!(run(&spec, Duration::from_secs(10)).await, Err(ProbeError::NoResult)));
+    }
+
+    #[tokio::test]
+    async fn lead_probe_skips_a_line_that_is_not_utf8() {
+        let (_dir, spec) = spec(r#"read line; printf '\377\376 not text\n'; echo '{"type":"result","result":"ok"}'"#);
+        assert_eq!(run(&spec, Duration::from_secs(10)).await.expect("a result"), "ok");
+    }
+
+    #[tokio::test]
+    async fn lead_probe_leaves_no_member_that_ignores_sigterm() {
+        let (dir, spec) = spec(r#"read line; (trap '' TERM; sleep 60) & echo $! > child; echo '{"type":"result","result":"ok"}'"#);
+        assert_eq!(run(&spec, Duration::from_secs(10)).await.expect("a result"), "ok");
+        let child: i32 = std::fs::read_to_string(dir.path().join("child"))
+            .expect("the child")
+            .trim()
+            .parse()
+            .expect("a pid");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let alive = rustix::process::Pid::from_raw(child).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok());
+        assert!(!alive, "a member of the group that ignores SIGTERM outlived the probe");
     }
 
     #[tokio::test]

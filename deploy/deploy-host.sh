@@ -11,7 +11,7 @@
 #   --restart-keeper  also starts the Keeper again, with the new program. EVERY terminal
 #                  of that engine ends. Without it a Keeper that runs is left alone,
 #                  so the terminals live through the deploy (CONTRACTS-2.md section 8.1)
-#   --now          does not wait for the turns of chats that run (see step 6b)
+#   --now          does not wait for the turns of chats that run (see step 4b)
 #   --token NAME   makes a device token on the host and prints "device <id>" and
 #                  "token <token>": what a client needs to pair. Nothing is deployed
 #
@@ -229,6 +229,26 @@ fi
 on_target codesign --force --sign - "$root/bin/pitwalld.new"
 on_target codesign --force --sign - "$root/bin/pitwall.new"
 
+# 4b. A turn of a chat that runs ends first (PLAN.md part 3): the stop of the
+# engine would fail it (CONTRACTS-3.md decision 6). At most 10 minutes. A chat
+# that waits for the owner (an approval) is not waited for. An engine that
+# does not run, or a tool with no `chat`, counts as no chat. This runs before
+# step 5: the old tool must ask the old engine (a client of another build is
+# refused, and that would read as "no chat").
+if [ "$dry" = 0 ] && [ "$now" = 0 ]; then
+    for _ in $(seq 120); do
+        if [ "$local_target" = 1 ]; then
+            list="$("$root/bin/pitwall" --root "$root" chat list 2>/dev/null || true)"
+        else
+            list="$(ssh "$host" "$root/bin/pitwall --root $root chat list" 2>/dev/null || true)"
+        fi
+        busy="$(printf '%s\n' "$list" | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)"
+        [ "$busy" = 0 ] && break
+        printf 'deploy-host.sh: %s chat(s) run a turn: the deploy waits for its end (--now does not wait)\n' "$busy" >&2
+        sleep 5
+    done
+fi
+
 # 5. Replace each fixed path by rename.
 on_target mv -f "$root/bin/pitwalld.new" "$root/bin/pitwalld"
 on_target mv -f "$root/bin/pitwall.new" "$root/bin/pitwall"
@@ -242,24 +262,6 @@ if [ "$local_target" = 1 ]; then
     run cp "$plist_tmp" "$plist"
 else
     run scp "$plist_tmp" "$host:$plist"
-fi
-
-# 6b. A turn of a chat that runs ends first (PLAN.md part 3): the stop of the
-# engine would fail it (CONTRACTS-3.md decision 6). At most 10 minutes. A chat
-# that waits for the owner (an approval) is not waited for. An engine that
-# does not run, or a tool with no `chat`, counts as no chat.
-if [ "$dry" = 0 ] && [ "$now" = 0 ]; then
-    for _ in $(seq 120); do
-        if [ "$local_target" = 1 ]; then
-            list="$("$root/bin/pitwall" --root "$root" chat list 2>/dev/null || true)"
-        else
-            list="$(ssh "$host" "$root/bin/pitwall --root $root chat list" 2>/dev/null || true)"
-        fi
-        busy="$(printf '%s\n' "$list" | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)"
-        [ "$busy" = 0 ] && break
-        printf 'deploy-host.sh: %s chat(s) run a turn: the deploy waits for its end (--now does not wait)\n' "$busy" >&2
-        sleep 5
-    done
 fi
 
 # 7. Stop the old job. It fails when the job is not loaded: that is fine.

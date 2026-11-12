@@ -661,6 +661,12 @@ impl Engine {
             Body::RestoreCheckpoint(restore) => self.restore_checkpoint(restore).await.map(Outcome::Checkpoint),
             // The third version of CONTRACTS-3.md (sections 15 and 16).
             Body::UploadAttachment(part) => self.upload_attachment(part).await.map(Outcome::Upload),
+            // The hub serves the agents of this host only: its replies hold
+            // paths of the host (16.4), which no device may read.
+            Body::HubCall(_) if !local => Err(failed(
+                ErrorCode::FailedPrecondition,
+                "the tool hub answers only on the local socket of the host",
+            )),
             Body::HubCall(call) => self.hub_call(call).await.map(Outcome::HubReply),
             other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
         }

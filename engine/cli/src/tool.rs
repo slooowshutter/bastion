@@ -546,6 +546,13 @@ pub fn pick<'a, T>(items: &'a [T], id_of: impl Fn(&T) -> &str, start: &str, what
 /// (CONTRACTS-3.md 15.1), and gives the attachment block for a prompt.
 pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::Path) -> Result<pb::Attachment, String> {
     use pitwall_core::limits::{ATTACHMENT_MAX_BYTES, UPLOAD_CHUNK_MAX_BYTES};
+    // The size first: a huge file, a device or a pipe is never read whole.
+    let meta = tokio::fs::metadata(file)
+        .await
+        .map_err(|error| format!("{}: {error}", file.display()))?;
+    if !meta.is_file() || meta.len() > ATTACHMENT_MAX_BYTES {
+        return Err(format!("{} is not a file of at most {ATTACHMENT_MAX_BYTES} bytes", file.display()));
+    }
     let data = tokio::fs::read(file)
         .await
         .map_err(|error| format!("{}: {error}", file.display()))?;

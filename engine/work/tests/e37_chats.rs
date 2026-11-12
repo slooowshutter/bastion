@@ -1321,6 +1321,27 @@ async fn e37_a_start_that_fails_is_a_notice_and_the_prompt_stays_accepted() {
     w.stop().await;
 }
 
+/// Checker finding M2 (12 Nov): `hub_call` from a device would give it the
+/// folder of the workspace on the host. Only the local socket gets the hub.
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_the_tool_hub_answers_only_on_the_local_socket() {
+    let w = World::new("text", "").await;
+    let (workspace, _) = w.folder_workspace("plain").await;
+    let chat_id = w.chat(&workspace.workspace_id).await;
+    let call = || pb::Command {
+        command_id: new_id(),
+        body: Some(Body::HubCall(pb::HubCall {
+            chat_id: chat_id.clone(),
+            message: r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.to_string(),
+        })),
+    };
+    match w.engine.execute(call(), false).await.result.expect("a result") {
+        Outcome::Error(error) => assert_eq!(error.code, ErrorCode::FailedPrecondition as i32),
+        other => panic!("a device got an answer of the hub: {other:?}"),
+    }
+    w.stop().await;
+}
+
 /// The owner's `SessionStart` hooks run before the answer to `initialize`.
 /// A hook that runs longer than `AGENT_INIT_WAIT` does not fail the start
 /// (found by test 13 on the 14, 12 Nov). This test takes 35 seconds.

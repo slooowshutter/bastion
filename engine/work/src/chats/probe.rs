@@ -53,6 +53,10 @@ impl Engine {
     /// Asks for a probe of the limits of `account` (section 17.3). It runs
     /// beside the caller, which never waits for it.
     pub(crate) fn probe_limits(&self, account: &str, trigger: &'static str, chat_id: &str, turn_id: &str) {
+        // A planned stop of the engine starts no probe: nothing would stop it.
+        if self.chats_stopping() {
+            return;
+        }
         {
             let Ok(mut accounts) = self.chats().probes.accounts.lock() else {
                 tracing::error!("the lock of the limit probes is poisoned");
@@ -69,13 +73,13 @@ impl Engine {
         let engine = self.clone();
         let (account, chat_id, turn_id) = (account.to_string(), chat_id.to_string(), turn_id.to_string());
         tokio::spawn(async move {
-            let (ts_ms, windows) = engine.run_probe(&account).await;
+            let (ts_ms, windows, cause) = engine.run_probe(&account).await;
             let changed = match engine.chats().probes.accounts.lock() {
                 Ok(mut accounts) => accounts.entry(account.clone()).or_default().ended(!windows.is_empty()),
                 Err(_) => false,
             };
             if changed && windows.is_empty() {
-                tracing::warn!(account, "the limit probe gives no window: the next ones wait longer");
+                tracing::warn!(account, cause, "the limit probe gives no window: the next ones wait longer");
             } else if changed {
                 tracing::info!(account, "the limit probe gives windows again");
             }
@@ -95,9 +99,9 @@ impl Engine {
         });
     }
 
-    /// One probe: its start time, and the windows that it gave (none when
-    /// it failed: the cause is logged).
-    async fn run_probe(&self, account: &str) -> (u64, Vec<ProbeWindow>) {
+    /// One probe: its start time, the windows that it gave, and why it gave
+    /// none (empty when it gave some).
+    async fn run_probe(&self, account: &str) -> (u64, Vec<ProbeWindow>, String) {
         let ts_ms = now_ms();
         let folder = self.paths().state().join("probe");
         let spec = match claude_program(self.paths()) {
@@ -106,21 +110,14 @@ impl Engine {
                 folder: folder.clone(),
                 config_dir: config_dir(&self.inner.options.home, account),
             },
-            Err(error) => {
-                tracing::debug!(%error, "no limit probe: no claude");
-                return (ts_ms, Vec::new());
-            }
+            Err(error) => return (ts_ms, Vec::new(), error.message),
         };
         if let Err(error) = tokio::fs::create_dir_all(&folder).await {
-            tracing::warn!(%error, "the folder of the limit probe could not be made");
-            return (ts_ms, Vec::new());
+            return (ts_ms, Vec::new(), format!("the folder of the probe could not be made: {error}"));
         }
         let text = match probe::run(&spec, PROBE_WAIT).await {
             Ok(text) => text,
-            Err(error) => {
-                tracing::debug!(%error, account, "a limit probe failed");
-                return (ts_ms, Vec::new());
-            }
+            Err(error) => return (ts_ms, Vec::new(), error.to_string()),
         };
         // The zone file is read from disk: off the runtime.
         let windows = tokio::task::spawn_blocking(move || {
@@ -134,7 +131,12 @@ impl Engine {
             tracing::error!(%error, "the text of a limit probe could not be read");
             Vec::new()
         });
-        (ts_ms, windows)
+        let cause = if windows.is_empty() {
+            "the answer of /usage holds no window".to_string()
+        } else {
+            String::new()
+        };
+        (ts_ms, windows, cause)
     }
 }
 

@@ -164,19 +164,25 @@ async fn take_all(
     sweep(&git_dir);
     let scratch = Scratch::new(&git_dir);
 
-    // Everything below works on an index of its own. It starts as a copy of
-    // the owner's index, which knows the size and time of each file: `add -u`
-    // then reads only the files that changed (test 17: 50,000 files in under
-    // 300 ms; from `read-tree HEAD` git read every file, 2.3 s). The copy is a
-    // read: git writes its index by a rename, so the copy is never half of one.
+    // Everything below works on an index of its own. It starts as the
+    // owner's index, which knows the size and time of each file: `add -u`
+    // then reads only the files that changed (test 17: 50,000 files, 2.3 s
+    // from `read-tree HEAD`, 0.55 s from this). A hard link, not a copy: git
+    // trusts an entry by comparing the file's time with the time of the index
+    // file, and a copy made now would make it trust a file changed in the
+    // same second (checker, 12 Nov). Git never writes an index in place: it
+    // writes a new file and renames it, so the owner's index never changes.
     let mut own: Vec<(String, String)> = env.to_vec();
     own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
-    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+    match tokio::fs::hard_link(git_dir.join("index"), &scratch.index).await {
+        Ok(()) => {}
+        // No index yet, or a disk with no hard links: the slow way, which is right too.
+        Err(error) => {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::info!(%error, "the index of a worktree could not be linked: a checkpoint reads every file");
+            }
             git(tools, worktree, &own, &["read-tree", "HEAD"]).await?;
         }
-        Err(error) => return Err(EngineError::internal("the copy of the index", error)),
     }
     git(tools, worktree, &own, &["add", "-u"]).await?;
     run_to_file(

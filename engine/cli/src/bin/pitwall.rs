@@ -285,7 +285,10 @@ fn limits(paths: &Paths) -> Result<(), String> {
             .unwrap_or_else(|| "?".to_string());
         let resets = row
             .resets_at_ms
-            .map(|at| format!("resets in {}", minutes(at.saturating_sub(now))))
+            .map(|at| match at.checked_sub(now) {
+                Some(left) => format!("resets in {}", minutes(left)),
+                None => "reset since".to_string(),
+            })
             .unwrap_or_default();
         println!(
             "{:<4} {:<7} {:<28} {:>5}  {:<20} {} ago, {}",
