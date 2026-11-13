@@ -14,7 +14,9 @@
 //! `lost.rs` has the lost list and the choices, `moves.rs` the moves.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,7 +33,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::engine::{Engine, copy_step, failed, now_ms};
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
-use crate::tools::{run, run_to_file};
+use crate::tools::{Tools, run, run_to_file};
 use crate::{checkpoint, git, project_file, shared};
 
 /// The kinds of the intents of this file (CONTRACTS-6.md 7.1).
@@ -326,6 +328,7 @@ impl Engine {
             }
         }
         let (tree, status, eol) = printed?;
+        let changed = changed_by_filters(tools, &folder, &env, &tree).await?;
         // What a checkout writes into a text file: status 1 is "not set".
         let mut crlf_out = false;
         for (key, wanted) in [("core.autocrlf", "true"), ("core.eol", "crlf")] {
@@ -335,7 +338,7 @@ impl Engine {
         let (main, settings) = (PathBuf::from(&project.main_path), project.settings.clone());
         // The sizes of the folders are read from the disk.
         tokio::task::spawn_blocking(move || {
-            lost::entries(
+            let mut list = lost::entries(
                 &folder,
                 &main,
                 &settings,
@@ -346,7 +349,9 @@ impl Engine {
                     crlf_out,
                     left_out: &left_out,
                 },
-            )
+            );
+            lost::add_changed(&mut list, &folder, &changed);
+            list
         })
         .await
         .map_err(|error| EngineError::internal("the lost list", error))
@@ -1296,6 +1301,57 @@ impl Engine {
             Err(error) => tracing::error!(%error, workspace = %id, kind = %intent.kind, "did not go on after the start of the engine"),
         }
     }
+}
+
+/// The files of a worktree tree (`git ls-tree -r -l -z` printed `tree`)
+/// that a filter attribute applies to (`lost::FILTER_ATTRIBUTES`), and
+/// whose bytes on the disk are not their blob: a restore would write other
+/// bytes. A file of another size is one; one of the same size is compared
+/// by the hash of its bytes as they are (`git hash-object --no-filters`).
+/// Decision 37 saw a changed size only, and a filter can change letters
+/// and keep the size (review finding 3).
+async fn changed_by_filters(tools: &Tools, folder: &Path, env: &git::Env, tree: &[u8]) -> Result<Vec<Vec<u8>>, EngineError> {
+    let files = lost::tree_files(tree);
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths: Vec<u8> = files.iter().flat_map(|(path, ..)| path.iter().copied().chain([0])).collect();
+    let mut args = vec!["check-attr", "-z", "--stdin"];
+    args.extend(lost::FILTER_ATTRIBUTES);
+    let printed = checkpoint::git_fed(tools, folder, env, &args, &paths).await?;
+    let filtered = lost::attributed(&printed);
+    let (mut changed, mut same_size) = (Vec::new(), Vec::new());
+    for (path, blob, size) in files {
+        if !filtered.contains(path) {
+            continue;
+        }
+        let Ok(meta) = tokio::fs::symlink_metadata(folder.join(OsStr::from_bytes(path))).await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        // `--stdin-paths` reads lines: a name that one line cannot carry
+        // is not hashed, and its file is kept.
+        let one_line = !path.contains(&b'\n') && !path.contains(&b'\r') && path.first() != Some(&b'"');
+        if meta.len() != size || !one_line {
+            changed.push(path.to_vec());
+        } else {
+            same_size.push((path, blob));
+        }
+    }
+    if !same_size.is_empty() {
+        let lines: Vec<u8> = same_size.iter().flat_map(|(path, _)| path.iter().copied().chain(*b"\n")).collect();
+        let hashed = checkpoint::git_fed(tools, folder, env, &["hash-object", "--no-filters", "--stdin-paths"], &lines).await?;
+        let hashed = String::from_utf8_lossy(&hashed);
+        let mut hashes = hashed.lines();
+        for (path, blob) in same_size {
+            if hashes.next() != Some(blob.as_str()) {
+                changed.push(path.to_vec());
+            }
+        }
+    }
+    Ok(changed)
 }
 
 /// Removes a folder of the engine's own state with everything in it.
