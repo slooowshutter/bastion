@@ -41,6 +41,31 @@ final class ChatPaneView: FlippedView {
     private let noticeField = shellLabel("", font: Theme.Font.ui(Theme.Chat.noticeSize), color: Theme.Color.del)
     private let noticeClose = IconButton(frame: .zero)
 
+    /// Card A35: the line of a chat that waits at a limit of its account
+    /// (`LIMIT_WAIT`), above the composer and the notice. `nil`: none.
+    private(set) var limitView: LimitWaitView?
+    var onLimitAction: (@MainActor (LimitWaitAction) -> Void)?
+
+    var limit: LimitWaitModel? {
+        didSet {
+            guard limit != oldValue else { return }
+            if let limit {
+                if let limitView {
+                    limitView.model = limit
+                } else {
+                    let view = LimitWaitView(model: limit)
+                    view.onAction = { [weak self] action in self?.onLimitAction?(action) }
+                    addSubview(view)
+                    limitView = view
+                }
+            } else {
+                limitView?.removeFromSuperview()
+                limitView = nil
+            }
+            needsLayout = true
+        }
+    }
+
     /// The last error of a chat command. `nil`: no line.
     var notice: String? {
         didSet {
@@ -127,6 +152,15 @@ final class ChatPaneView: FlippedView {
                 height: size.height)
             noticeClose.frame = NSRect(x: noticeField.frame.maxX + 8, y: top, width: closeSide, height: closeSide)
             listBottom = top - Theme.Chat.queueBottom
+        }
+        if let limitView {
+            // As wide as the box of the composer.
+            let boxWidth = min(width - 2 * Theme.Chat.composerSidePadding, Theme.Chat.composerMaxWidth)
+            let left = ((width - boxWidth) / 2).rounded()
+            limitView.frame = NSRect(x: left, y: 0, width: boxWidth, height: 0)
+            let height = limitView.preferredHeight
+            limitView.frame = NSRect(x: left, y: listBottom - Theme.Chat.queueBottom - height, width: boxWidth, height: height)
+            listBottom = limitView.frame.minY - Theme.Chat.queueBottom
         }
         let frame = NSRect(x: 0, y: 0, width: width, height: max(0, listBottom))
         if list.frame != frame {

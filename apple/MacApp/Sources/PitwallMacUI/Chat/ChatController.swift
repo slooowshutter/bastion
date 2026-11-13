@@ -69,6 +69,25 @@ public final class ChatController {
     /// The block of each attachment that is on its host.
     private var uploaded: [String: PWAttachment] = [:]
     private var uploads: [String: Task<Void, Never>] = [:]
+    /// Card A35: the change of account that the owner must confirm.
+    public private(set) var accountChange: (chat: ShownChat, model: AccountChangeModel)?
+    /// The chats in `LIMIT_WAIT` whose line the owner hid with "Wait",
+    /// with the reset that the line named.
+    private var limitsHidden: [String: UInt64] = [:]
+    /// The chats whose choice of the limit line is on its way. By chat: a
+    /// look at another chat and back does not let the owner send it twice.
+    private var limitBusy: Set<String> = []
+    /// The account that each waiting chat was on when it reached its
+    /// limit: the line names it, also after the chat moved to another one
+    /// (the engine keeps `LIMIT_WAIT` over a change of account).
+    private var limitAccounts: [String: String] = [:]
+    /// The turns of the chat on the screen that had a tool call of the
+    /// kind `EDIT` (CONTRACTS-6.md 3.5).
+    private var editTurns: Set<String> = []
+    /// Called at the end of a turn that edited files, with the workspace.
+    var turnEdited: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    /// For the limit line. The fixture mode pins it.
+    public var now: @MainActor () -> Date = { Date() }
     /// The message that "Restore to here" asks about.
     private var restoring: (chat: ShownChat, n: UInt32)?
     /// The last error of a command of the chat on the screen.
@@ -115,6 +134,7 @@ public final class ChatController {
             self?.renderPane()
         }
         pane.list.onAction = { [weak self] action in self?.send(action) }
+        pane.onLimitAction = { [weak self] action in self?.send(action) }
     }
 
     // MARK: - Which chat shows
@@ -157,6 +177,7 @@ public final class ChatController {
             shown = next
             model = nil
             lastError = nil
+            editTurns = []
             header.endRename(commit: false)
             pane.replaceList()
             pane.list.onAction = { [weak self] action in self?.send(action) }
@@ -244,6 +265,33 @@ public final class ChatController {
     /// The dot of a workspace: of all its chats.
     public func dot(ofWorkspace workspaceID: String, onHost hostID: String) -> AgentDot {
         AgentDot.of(workspace: chats(ofWorkspace: workspaceID, onHost: hostID).map { dot(of: $0) })
+    }
+
+    /// Every chat in the order of the rail, with its dot: the hosts in
+    /// their order, the workspaces of each from the top of its list down,
+    /// the chats of each in the order of their tabs. For the notifications,
+    /// "Next Unread" and the count of the rail (CONTRACTS-6.md section 8).
+    public func railDots() -> [ChatDotInfo] {
+        var out: [ChatDotInfo] = []
+        for host in hosts() {
+            let rows = WorkspaceList.sections(host.work).flatMap(\.projects).flatMap(\.rows)
+            for row in rows {
+                for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
+                    // The tool of the oldest approval: known for the chat on the screen.
+                    let tool = shown?.chatID == chat.chatID ? (state(of: chat.chatID)?.approvals.first?.request.toolName ?? "") : ""
+                    out.append(
+                        ChatDotInfo(
+                            id: chat.chatID, workspaceID: row.id, workspaceName: row.name, chatTitle: chat.title, dot: dot(of: chat),
+                            approvalTool: tool))
+                }
+            }
+        }
+        return out
+    }
+
+    /// The host of a workspace, for a chat that a notification names.
+    public func hostID(ofWorkspace workspaceID: String) -> String? {
+        hosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
     }
 
     static func color(of dot: AgentDot) -> NSColor {
@@ -363,6 +411,12 @@ public final class ChatController {
         composer.draft = draft(of: shown.chatID)
         composer.modelID = record.model
         composer.effort = record.effort
+        // The account picker (card A36a): only an agent `claude` changes
+        // its account, and only among the accounts of its organization.
+        let names = accountNames(of: shown, agent: record.agent)
+        composer.account = record.account
+        // A chat on the default account "a" can move to a named one too.
+        composer.accounts = names.isEmpty || names.contains(record.account) ? names : [record.account] + names
         composer.attachments = attachments[shown.chatID] ?? []
         composer.queue = ChatRows.queue(state)
         composer.hostName = host?.name ?? ""
@@ -378,9 +432,60 @@ public final class ChatController {
             pane.needsLayout = true
         }
         pane.notice = lastError
+        pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+    }
+
+    /// The names of the accounts that a chat can run under. Empty for an
+    /// agent that has one account only.
+    private func accountNames(of chat: ShownChat, agent: String) -> [String] {
+        guard agent == "claude", let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
+            let work = hosts().first(where: { $0.chip.id == chat.hostID })?.work,
+            let organization = work.organizations.first(where: { $0.organizationID == selection.project?.organizationID })
+        else { return [] }
+        return ChatAccounts.names(of: organization.accounts)
+    }
+
+    /// The line of a chat that waits at a limit, or `nil`: the chat does
+    /// not wait, or the owner chose "Wait" for this reset.
+    private func limitModel(of chat: ShownChat, record: PWChat, state: ChatState, names: [String]) -> LimitWaitModel? {
+        // The stream is newer than the list of the host, when it has started.
+        let waits = state.chat.chatID.isEmpty ? record.state == .limitWait : state.sessionState == .limitWait
+        guard waits else {
+            limitsHidden[chat.chatID] = nil
+            limitAccounts[chat.chatID] = nil
+            return nil
+        }
+        // The account at its limit is the one the chat was on when it
+        // began to wait, not the one the owner moved it to since.
+        let limited = limitAccounts[chat.chatID] ?? record.account
+        limitAccounts[chat.chatID] = limited
+        let resets = max(record.resetsAtMs, state.chat.resetsAtMs)
+        if limitsHidden[chat.chatID] == resets { return nil }
+        var model = LimitWaitModel()
+        model.text = ChatAccounts.limitText(account: limited, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        // Every account but the limited one: also the one the chat is on
+        // now, when it was moved and its turn did not start ("try again").
+        let all = names.contains(record.account) ? names : [record.account] + names
+        model.otherAccounts = ChatAccounts.others(all, current: limited)
+        model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
+        return model
     }
 
     private func renderSheet() {
+        if let accountChange {
+            if let sheet = overlay?.content as? AccountChangeSheet {
+                if sheet.model != accountChange.model { sheet.model = accountChange.model }
+                return
+            }
+            let sheet = AccountChangeSheet(model: accountChange.model)
+            sheet.onAction = { [weak self] action in self?.send(action) }
+            let view = SheetOverlay(content: sheet, size: AccountChangeSheet.size)
+            view.onCancel = { [weak self] in self?.send(AccountChangeAction.cancel) }
+            overlay = view
+            shell.setSheet(view)
+            shell.window?.makeFirstResponder(view)
+            return
+        }
         guard restoring != nil else {
             if overlay != nil {
                 overlay = nil
@@ -389,7 +494,7 @@ public final class ChatController {
             }
             return
         }
-        guard overlay == nil else { return }
+        guard !(overlay?.content is RestoreSheet) else { return }
         let sheet = RestoreSheet()
         sheet.onCancel = { [weak self] in self?.cancelRestore() }
         sheet.onConfirm = { [weak self] in self?.confirmRestore() }
@@ -401,7 +506,7 @@ public final class ChatController {
     }
 
     /// True while the question of this controller is over the window.
-    public var hasSheet: Bool { restoring != nil }
+    public var hasSheet: Bool { restoring != nil || accountChange != nil }
 
     /// Gives the keyboard to the text of the composer.
     public func focusComposer() {
@@ -446,7 +551,22 @@ public final class ChatController {
         }
         let before = shellKey()
         model.receive(event)
+        noteEdits(event, of: shown)
         stateChanged(from: before)
+    }
+
+    /// CONTRACTS-6.md 3.5: the files and the diff are read again at the
+    /// end of a turn that had a tool call of the kind `EDIT`, not at each call.
+    private func noteEdits(_ event: ChatEvent, of chat: ShownChat) {
+        guard case .event(let chatID, let event) = event, chatID == chat.chatID else { return }
+        switch event.body {
+        case .itemStarted(let started)? where started.item.toolKind == .edit: editTurns.insert(event.turnID)
+        case .itemUpdated(let updated)? where updated.item.toolKind == .edit: editTurns.insert(event.turnID)
+        case .itemCompleted(let completed)? where completed.item.toolKind == .edit: editTurns.insert(event.turnID)
+        case .turnCompleted?:
+            if editTurns.remove(event.turnID) != nil { turnEdited(chat.hostID, chat.workspaceID) }
+        default: break
+        }
     }
 
     /// A message of the `host` stream of a host: the record of the chat on
@@ -661,9 +781,14 @@ public final class ChatController {
             command("The model was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, model: id) }
         case .pickEffort(let id):
             command("The effort was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, effort: id) }
-        case .pickAccount:
-            // Card A35 (lead) shows the confirmation and sends the change.
-            break
+        case .pickAccount(let name):
+            // The owner confirms first: the sheet lists the costs (card A36a).
+            var change = AccountChangeModel()
+            change.from = record(of: shown)?.account ?? state.chat.account
+            change.to = name
+            guard change.from != name else { return }
+            accountChange = (shown, change)
+            renderSheet()
         case .attach:
             chooseFiles { [weak self] files in
                 guard let self, self.shown == shown else { return }
@@ -687,6 +812,129 @@ public final class ChatController {
             focusComposer()
             NSApp.sendAction(Selector(("startDictation:")), to: nil, from: nil)
         }
+    }
+
+    // MARK: - The account (cards A36a and A36b)
+
+    /// The confirmation of a change of account.
+    func send(_ action: AccountChangeAction) {
+        guard let (chat, model) = accountChange else { return }
+        switch action {
+        case .cancel:
+            guard !model.isChanging else { return }
+            accountChange = nil
+            renderSheet()
+        case .confirm(let account):
+            guard !model.isChanging else { return }
+            guard let connection = connection(chat.hostID) else {
+                accountChange?.model.error = "no connection to this host"
+                renderSheet()
+                return
+            }
+            accountChange?.model.isChanging = true
+            accountChange?.model.error = ""
+            renderSheet()
+            // A chat that waits at a limit goes on at once on the account
+            // that the owner chose (CONTRACTS-6.md 9.2): the engine changes
+            // the account and keeps `LIMIT_WAIT` until a turn starts.
+            let waits = limitAccounts[chat.chatID] != nil
+            Task {
+                do {
+                    _ = try await connection.updateChat(chat.chatID, account: account)
+                    if waits {
+                        do {
+                            try await connection.retryChat(chat.chatID)
+                        } catch {
+                            // The account changed; the line keeps a button for the turn.
+                            self.fail("The chat is on \(ChatAccounts.label(account).lowercased()) now, but its turn did not start", error)
+                        }
+                    }
+                    guard self.accountChange?.chat == chat else { return }
+                    self.accountChange = nil
+                    self.renderSheet()
+                    self.changed()
+                } catch {
+                    guard self.accountChange?.chat == chat else { return }
+                    // The sheet stays, with the reason: the owner tries again or cancels.
+                    self.accountChange?.model.isChanging = false
+                    self.accountChange?.model.error = Self.text(of: error)
+                    self.renderSheet()
+                }
+            }
+        }
+    }
+
+    /// The line of a chat that waits at a limit.
+    func send(_ action: LimitWaitAction) {
+        guard let shown else { return }
+        switch action {
+        case .wait:
+            // Nothing starts by itself (CONTRACTS-6.md 9.2): the line goes
+            // until the chat waits at another reset.
+            limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state.chat.resetsAtMs)
+            renderPane()
+        case .continueOn(let account):
+            guard !limitBusy.contains(shown.chatID) else { return }
+            guard let connection = connection(shown.hostID) else {
+                fail("The chat did not change its account", "no connection to this host")
+                return
+            }
+            limitBusy.insert(shown.chatID)
+            renderPane()
+            // The chat is on that account already (a change whose turn did
+            // not start): only the turn is asked again.
+            let current = record(of: shown)?.account ?? state.chat.account
+            Task {
+                do {
+                    // The change first, then the turn again (9.2).
+                    if account != current { _ = try await connection.updateChat(shown.chatID, account: account) }
+                    try await connection.retryChat(shown.chatID)
+                } catch {
+                    self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error)
+                }
+                self.limitBusy.remove(shown.chatID)
+                if self.shown == shown { self.renderPane() }
+            }
+        }
+    }
+
+    /// Sends a prompt of the app itself to a chat of a workspace: the one
+    /// on the screen, or a new one when the workspace has none (the button
+    /// "Rebase", CONTRACTS-6.md section 6). False: the host refused, and
+    /// the line above the composer says why.
+    @discardableResult
+    public func sendPrompt(_ text: String, inWorkspace workspaceID: String, onHost hostID: String) async -> Bool {
+        var chatID = shown.flatMap { $0.workspaceID == workspaceID && $0.hostID == hostID ? $0.chatID : nil }
+        if chatID == nil {
+            chatID = await newChat(inWorkspace: workspaceID, onHost: hostID)
+        }
+        guard let chatID else { return false }
+        guard let connection = connection(hostID) else {
+            fail("The prompt was not sent", "no connection to this host")
+            return false
+        }
+        var block = PWPromptBlock()
+        block.text = text
+        do {
+            // Through the model of the chat on the screen, so the prompt
+            // shows as "Sending" at once.
+            if let model, model.chatID == chatID {
+                try await model.send([block])
+                if self.model === model { stateChanged(from: shellKey()) }
+            } else {
+                _ = try await connection.sendPrompt([block], to: chatID)
+            }
+            return true
+        } catch {
+            fail("The prompt was not sent", error)
+            return false
+        }
+    }
+
+    /// Shows a chat of a workspace: a click on a notification, and "Next
+    /// Unread". The owner selects the workspace.
+    public func show(_ chatID: String, inWorkspace workspaceID: String) {
+        select(chatID, inWorkspace: workspaceID)
     }
 
     /// The prompt of the composer: its text, then one block for each

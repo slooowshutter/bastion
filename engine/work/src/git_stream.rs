@@ -51,6 +51,48 @@ pub(crate) struct GitWatch {
     fetched: Notify,
 }
 
+/// The three texts of `GitState.fetch_error` (CONTRACTS-6.md decision 24).
+pub(crate) const FETCH_UNREACHABLE: &str = "origin could not be reached";
+pub(crate) const FETCH_REFUSED: &str = "origin refused the login";
+pub(crate) const FETCH_FAILED: &str = "git could not fetch";
+
+/// Which of the three fixed texts fits what a failed `git fetch` printed.
+/// Never a part of the output itself.
+pub(crate) fn fetch_error_text(stderr: &str) -> &'static str {
+    let text = stderr.to_lowercase();
+    let has = |parts: &[&str]| parts.iter().any(|part| text.contains(part));
+    if has(&[
+        "authentication failed",
+        "permission denied",
+        "could not read username",
+        "could not read password",
+        "invalid credentials",
+        "invalid username or password",
+        "returned error: 401",
+        "returned error: 403",
+        "terminal prompts disabled",
+    ]) {
+        FETCH_REFUSED
+    } else if has(&[
+        "could not resolve host",
+        "unable to access",
+        "failed to connect",
+        "connection refused",
+        "connection timed out",
+        "operation timed out",
+        "network is unreachable",
+        "no route to host",
+        "could not read from remote repository",
+        "does not appear to be a git repository",
+        "repository not found",
+        "unable to look up",
+    ]) {
+        FETCH_UNREACHABLE
+    } else {
+        FETCH_FAILED
+    }
+}
+
 fn poisoned<T>(_: T) -> EngineError {
     EngineError::internal("the git watch", "its lock is poisoned")
 }
@@ -113,7 +155,11 @@ impl Engine {
             }
             fetch.started = Some(Instant::now());
         }
-        let env = self.project_env(&project)?;
+        let mut env = self.project_env(&project)?;
+        // The words of git decide which fixed text the client gets
+        // (`fetch_error_text`): they must be the English ones.
+        env.retain(|(name, _)| name != "LC_ALL" && name != "LANGUAGE");
+        env.push(("LC_ALL".to_string(), "C".to_string()));
         let main = std::path::Path::new(&project.main_path);
         // Git locks the repository: the fetch waits behind a workspace
         // that is being made (CONTRACTS-2.md section 6).
@@ -121,16 +167,18 @@ impl Engine {
         let turn = line.lock().await;
         let fetched = run(&self.tools()?.git, &["fetch", "origin"], main, &env, TOOL_TIMEOUT).await;
         drop(turn);
+        // What git printed can hold a path of the host or a remote with a
+        // token: it goes to the log only (CONTRACTS-6.md section 2, decision 24).
         let error = match fetched {
             Ok(done) if done.success() => String::new(),
-            Ok(done) => done
-                .stderr
-                .lines()
-                .rev()
-                .find(|line| !line.trim().is_empty())
-                .unwrap_or("git fetch failed and printed nothing")
-                .to_string(),
-            Err(error) => error.to_string(),
+            Ok(done) => {
+                tracing::warn!(project = %project.name, stderr = %done.stderr.trim(), "git fetch failed");
+                fetch_error_text(&done.stderr).to_string()
+            }
+            Err(error) => {
+                tracing::warn!(%error, project = %project.name, "git fetch could not run");
+                FETCH_FAILED.to_string()
+            }
         };
         {
             let mut fetches = self.inner.git.fetches.lock().map_err(poisoned)?;
@@ -277,5 +325,25 @@ impl Engine {
                 return;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a35_fetch_error_is_one_of_three_fixed_texts() {
+        let refused =
+            "remote: Invalid username or password.\nfatal: Authentication failed for 'https://x:ghp_secret@github.com/o/r.git/'\n";
+        assert_eq!(fetch_error_text(refused), FETCH_REFUSED);
+        let ssh = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n";
+        assert_eq!(fetch_error_text(ssh), FETCH_REFUSED);
+        let down = "fatal: unable to access 'https://x:ghp_secret@github.com/o/r.git/': Could not resolve host: github.com\n";
+        assert_eq!(fetch_error_text(down), FETCH_UNREACHABLE);
+        let gone = "fatal: '/Users/someone/top/alpha.git' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n";
+        assert_eq!(fetch_error_text(gone), FETCH_UNREACHABLE);
+        assert_eq!(fetch_error_text("error: cannot lock ref 'refs/remotes/origin/x'\n"), FETCH_FAILED);
+        assert_eq!(fetch_error_text(""), FETCH_FAILED);
     }
 }

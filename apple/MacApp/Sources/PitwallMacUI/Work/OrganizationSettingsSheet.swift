@@ -302,6 +302,8 @@ public final class OrganizationSettingsSheet: NSView {
     private lazy var gitEmailBox = FieldBox(field: gitEmailField)
 
     private let accountsHeading = sheetHeading("Accounts, in the order of their use")
+    /// Card A35: what a chat does at a limit of its account (card A36b).
+    private let accountChangeView = AccountChangeSettingView(value: .automatic)
     private let accountsClip = FlippedView()
     private let accountsScroll = NSScrollView()
     private let agentPopup = sheetMenu()
@@ -389,6 +391,14 @@ public final class OrganizationSettingsSheet: NSView {
         agentPopup.target = self
         agentPopup.action = #selector(newAccountNameChanged)
 
+        addSubview(accountChangeView)
+        accountChangeView.onAction = { [weak self] action in
+            guard let self, case .choose(let value) = action else { return }
+            var changed = self.form
+            changed.organization.accountChange = value.rawValue
+            self.onAction?(.change(changed))
+        }
+
         checkButton.onPress = { [weak self] in self?.checkPressed() }
         newLoginButton.onPress = { [weak self] in self?.newLoginPressed() }
         addButton.onPress = { [weak self] in self?.addPressed() }
@@ -417,6 +427,8 @@ public final class OrganizationSettingsSheet: NSView {
             loginPopup.selectItem(at: 0)
         }
         checkButton.isEnabled = !organization.gitLoginID.isEmpty
+        let change = ChatAccounts.Change(field: organization.accountChange)
+        if accountChangeView.value != change { accountChangeView.value = change }
 
         newLoginButton.isEnabled = !newLoginNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         addButton.isEnabled = !newAccountNameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -582,6 +594,9 @@ public final class OrganizationSettingsSheet: NSView {
 
         accountsHeading.frame = NSRect(x: pad, y: y, width: contentWidth, height: SheetMetric.headingHeight)
         y += SheetMetric.headingHeight + SheetMetric.headingGap
+
+        accountChangeView.frame = NSRect(x: pad, y: y, width: contentWidth, height: AccountChangeSettingView.height)
+        y += AccountChangeSettingView.height + 8
 
         let bottomInset: CGFloat = 16
         let buttonsY = bounds.height - bottomInset - SheetMetric.buttonHeight

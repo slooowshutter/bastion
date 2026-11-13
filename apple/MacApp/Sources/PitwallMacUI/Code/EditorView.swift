@@ -30,6 +30,9 @@ public struct EditorModel: Equatable, Sendable {
     public var diskChanged = false
     /// A save answered `written` false: the editor shows both texts.
     public var conflict: Conflict?
+    /// The file is gone from the disk (card A35): a notice offers "Save as
+    /// new file" and "Close". The text of the owner stays.
+    public var deleted = false
     /// A `write_file` is on its way.
     public var isSaving = false
     /// Why the last read or save failed. Empty: it did not.
@@ -53,8 +56,12 @@ public enum EditorAction: Equatable, Sendable {
     case keepMine(String)
     /// "Take theirs": the owner of the view reads the file again.
     case takeTheirs
-    /// "Reload" of the line "Changed on disk": read the file again.
+    /// "Reload" of the line "Changed on disk", and "Try again" of a read
+    /// that failed: read the file again.
     case reload
+    /// "Save as new file" of a file that was deleted on disk: the text of
+    /// the code view now. The owner of the view writes it with `create`.
+    case saveAsNew(String)
     /// The close button.
     case close
     /// The text became different from `document.text` (true), or the same
@@ -71,6 +78,9 @@ public enum EditorID {
     /// The line above the code, and its button "Reload".
     public static let notice = "editor.notice"
     public static let reload = "editor.reload"
+    /// The two buttons of the notice of a file that was deleted on disk.
+    public static let saveAsNew = "editor.saveAsNew"
+    public static let noticeClose = "editor.noticeClose"
     /// The `CodeView` of the file.
     public static let code = "editor.code"
     /// The view of a conflict, its two `CodeView`s and its two buttons.
@@ -183,6 +193,16 @@ public final class EditorView: NSView {
         set { apply(newValue) }
     }
 
+    /// A save was written (card A35): `model.document` is what the host
+    /// has now. The code view is not touched, so what the owner typed while
+    /// the save was on its way stays, with his undo stack; `isDirty` then
+    /// says whether it differs from what was saved. Sends no action.
+    public func saved(_ model: EditorModel) {
+        shownDocument = model.document
+        hasAppliedDocument = true
+        apply(model)
+    }
+
     public var onAction: (@MainActor (EditorAction) -> Void)?
 
     public init(model: EditorModel) {
@@ -232,6 +252,8 @@ public final class EditorView: NSView {
     private let noticeLabel = NSTextField(labelWithString: "")
     private let noticeRule = NSView()
     private let reloadButton = NSButton()
+    private let saveAsNewButton = NSButton()
+    private let noticeCloseButton = NSButton()
 
     private let codeView = CodeView()
 
@@ -327,6 +349,8 @@ public final class EditorView: NSView {
         noticeRule.wantsLayer = true
         noticeRule.layer?.backgroundColor = Theme.Color.line.cgColor
         configureChipButton(reloadButton, id: EditorID.reload, action: #selector(reloadPressed))
+        configureChipButton(saveAsNewButton, id: EditorID.saveAsNew, action: #selector(saveAsNewPressed))
+        configureChipButton(noticeCloseButton, id: EditorID.noticeClose, action: #selector(closePressed))
 
         codeView.identifier = NSUserInterfaceItemIdentifier(EditorID.code)
         codeView.onAction = { [weak self] action in self?.codeAction(action) }
@@ -345,6 +369,9 @@ public final class EditorView: NSView {
         keepMineButton.layer?.backgroundColor = Theme.Color.text.cgColor
         setTitle(takeTheirsButton, "Take theirs", font: chipFont, color: Theme.Color.text)
         setTitle(reloadButton, "Reload", font: chipFont, color: Theme.Color.text)
+        setTitle(saveAsNewButton, "Save as new file", font: chipFont, color: Theme.Color.bg)
+        saveAsNewButton.layer?.backgroundColor = Theme.Color.text.cgColor
+        setTitle(noticeCloseButton, "Close", font: chipFont, color: Theme.Color.text)
         divider.wantsLayer = true
         divider.layer?.backgroundColor = Theme.Color.line.cgColor
         mineTitle.font = Theme.Font.ui(Theme.Review.peekFootSize)
@@ -381,6 +408,8 @@ public final class EditorView: NSView {
 
         noticeView.addSubview(noticeLabel)
         noticeView.addSubview(reloadButton)
+        noticeView.addSubview(saveAsNewButton)
+        noticeView.addSubview(noticeCloseButton)
         noticeView.addSubview(noticeRule)
 
         for view in [headRule, fileIcon, pathLabel, closeButton, saveButton, noticeView, codeView, conflictView, footRule, languageLabel, lineEndsLabel, utf8Label, hostDot, stateLabel] {
@@ -461,10 +490,24 @@ public final class EditorView: NSView {
 
     private func updateNotice() {
         let model = storedModel
-        if !model.error.isEmpty {
+        let chipFont = Theme.Font.ui(Theme.Review.chipSize, .medium)
+        setTitle(reloadButton, "Reload", font: chipFont, color: Theme.Color.text)
+        saveAsNewButton.isHidden = true
+        noticeCloseButton.isHidden = true
+        if model.deleted, model.conflict == nil {
+            // No dead end: the text of the owner can become the file again.
+            noticeLabel.stringValue = model.error.isEmpty ? "This file was deleted on disk." : model.error
+            noticeLabel.textColor = model.error.isEmpty ? Theme.Color.amber : Theme.Color.del
+            reloadButton.isHidden = true
+            saveAsNewButton.isHidden = false
+            saveAsNewButton.isEnabled = !model.isSaving
+            noticeCloseButton.isHidden = false
+        } else if !model.error.isEmpty {
             noticeLabel.stringValue = model.error
             noticeLabel.textColor = Theme.Color.del
-            reloadButton.isHidden = true
+            // A read that failed can be tried again.
+            reloadButton.isHidden = model.document != nil
+            setTitle(reloadButton, "Try again", font: chipFont, color: Theme.Color.text)
         } else if model.diskChanged, model.conflict == nil {
             noticeLabel.stringValue = "Changed on disk. Reload, or keep yours and save over it"
             noticeLabel.textColor = Theme.Color.amber
@@ -477,7 +520,7 @@ public final class EditorView: NSView {
             noticeLabel.stringValue = ""
             reloadButton.isHidden = true
         }
-        let hasNotice = !model.error.isEmpty || (model.diskChanged && model.conflict == nil) || model.document?.readOnly != nil
+        let hasNotice = model.deleted || !model.error.isEmpty || (model.diskChanged && model.conflict == nil) || model.document?.readOnly != nil
         noticeView.isHidden = !hasNotice || model.conflict != nil
         codeView.isHidden = model.conflict != nil
     }
@@ -593,9 +636,12 @@ public final class EditorView: NSView {
         noticeRule.frame = NSRect(x: 0, y: 0, width: width, height: 1)
         let chipH = Theme.Review.chipHeight
         let font = Theme.Font.ui(Theme.Review.chipSize, .medium)
-        let reloadWidth = chipWidth("Reload", font: font, padding: Theme.Review.chipPaddingX)
-        reloadButton.frame = NSRect(
-            x: noticeLabel.frame.maxX + Theme.Code.noticeGap, y: (h - chipH) / 2, width: reloadWidth, height: chipH)
+        var x = noticeLabel.frame.maxX + Theme.Code.noticeGap
+        for button in [reloadButton, saveAsNewButton, noticeCloseButton] where !button.isHidden {
+            let wide = chipWidth(button.title, font: font, padding: Theme.Review.chipPaddingX)
+            button.frame = NSRect(x: x, y: (h - chipH) / 2, width: wide, height: chipH)
+            x += wide + Theme.Review.chipGap
+        }
     }
 
     private func layoutConflict(width: CGFloat, height: CGFloat, headHeight: CGFloat, footHeight: CGFloat) {
@@ -658,6 +704,10 @@ public final class EditorView: NSView {
 
     @objc private func reloadPressed() {
         onAction?(.reload)
+    }
+
+    @objc private func saveAsNewPressed() {
+        onAction?(.saveAsNew(codeView.text))
     }
 
     @objc private func keepMinePressed() {

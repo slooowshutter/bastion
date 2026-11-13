@@ -45,6 +45,17 @@ public enum ShellID {
     /// The mark before the subtitle (`ShellModel.subtitleSymbol`).
     public static let subtitleSymbol = "shell.subtitle.symbol"
 
+    /// Part 6 (card A35). The body of a drawer, when its owner gave one.
+    public static let drawerBody = "shell.drawer.body"
+    /// The parts at the right of the header, left of the host chip.
+    public static let headerRight = "shell.header.right"
+    /// The view over the middle pane in the place of the chat: the editor.
+    public static let cover = "shell.cover"
+    /// The view over the middle pane and the drawer: the peek.
+    public static let peek = "shell.peek"
+    /// The count on the icon of the Changes drawer.
+    public static let changesBadge = "shell.tool.changes.badge"
+
     /// One row of the rail.
     public static func railItem(_ id: String) -> String { "shell.rail.item.\(id)" }
     /// One button of the icon bar.
@@ -106,6 +117,41 @@ public final class FocusShellView: NSView {
     private var subtitleSymbolView: NSImageView?
     private var tabScroll: NSScrollView?
     private var tabLine: NSView?
+
+    /// Part 6 (card A35): the body of the open drawer, the parts at the
+    /// right of the header, a view in the place of the chat (the editor),
+    /// and one over the middle pane and the drawer (the peek). Their owner
+    /// makes them. They stay over a rebuild, as the chat does.
+    private var drawerBodyView: NSView?
+    private var headerRightView: NSView?
+    private var headerRightWidth: CGFloat = 0
+    private var coverView: NSView?
+    private var peekView: NSView?
+    private var railBadge: UnreadBadgeView?
+    private var changesBadge: ToolBadgeView?
+
+    /// A click on the host chip of the header, with the chip.
+    public var onHostChip: (@MainActor (NSView) -> Void)?
+
+    /// The count beside the button of the rail: the chats that wait for
+    /// the owner (CONTRACTS-6.md section 8). 0: no badge.
+    public var unreadCount = 0 {
+        didSet {
+            guard unreadCount != oldValue else { return }
+            railBadge?.count = unreadCount
+            needsLayout = true
+        }
+    }
+
+    /// The count on the icon of the Changes drawer: the changed files, as
+    /// design 15 has it. 0: no badge.
+    public var changesCount = 0 {
+        didSet {
+            guard changesCount != oldValue else { return }
+            changesBadge?.count = changesCount
+            needsLayout = true
+        }
+    }
 
     /// Builds the shell for `model`.
     public init(model: ShellModel) {
@@ -206,11 +252,7 @@ public final class FocusShellView: NSView {
         chatView = view
         if let view {
             // Over the middle pane, under the drawer, the panel and the sheet.
-            if let above = drawerPanel ?? panelView ?? sheetView {
-                addSubview(view, positioned: .below, relativeTo: above)
-            } else {
-                addSubview(view)
-            }
+            insert(view, below: [coverView, drawerPanel, peekView, panelView, sheetView])
         }
         // The tab bar and the terminal change their place.
         rebuild()
@@ -227,15 +269,65 @@ public final class FocusShellView: NSView {
             headerCenterView?.removeFromSuperview()
             headerCenterView = view
             if let view {
-                if let above = chatView ?? drawerPanel ?? panelView ?? sheetView {
-                    addSubview(view, positioned: .below, relativeTo: above)
-                } else {
-                    addSubview(view)
-                }
+                insert(view, below: [headerRightView, chatView, coverView, drawerPanel, peekView, panelView, sheetView])
             }
         }
         headerCenterWidth = view == nil ? 0 : width
         needsLayout = true
+    }
+
+    /// Puts `view` into the body of the open drawer, under its head, in
+    /// place of the line of text. `nil`: the drawer shows its line again.
+    /// The view stays for the next drawer too: its owner changes it when
+    /// the drawer changes.
+    public func setDrawerBody(_ view: NSView?) {
+        guard drawerBodyView !== view else { return }
+        drawerBodyView?.removeFromSuperview()
+        drawerBodyView = view
+        drawerPanel?.setBody(view)
+        needsLayout = true
+    }
+
+    /// Puts `view` at the right of the header, left of the host chip,
+    /// `width` points wide: the state of the workspace. `nil` removes it.
+    public func setHeaderRight(_ view: NSView?, width: CGFloat = 0) {
+        guard headerRightView !== view || headerRightWidth != width else { return }
+        if headerRightView !== view {
+            headerRightView?.removeFromSuperview()
+            headerRightView = view
+            if let view { insert(view, below: [chatView, coverView, drawerPanel, peekView, panelView, sheetView]) }
+        }
+        headerRightWidth = view == nil ? 0 : width
+        needsLayout = true
+    }
+
+    /// Puts `view` over the middle pane, in the place of the chat and under
+    /// the drawer: the editor. `nil` removes it.
+    public func setCover(_ view: NSView?) {
+        guard coverView !== view else { return }
+        coverView?.removeFromSuperview()
+        coverView = view
+        if let view { insert(view, below: [drawerPanel, peekView, panelView, sheetView]) }
+        needsLayout = true
+    }
+
+    /// Puts `view` over the middle pane and the drawer: the peek. `nil`
+    /// removes it.
+    public func setPeek(_ view: NSView?) {
+        guard peekView !== view else { return }
+        peekView?.removeFromSuperview()
+        peekView = view
+        if let view { insert(view, below: [panelView, sheetView]) }
+        needsLayout = true
+    }
+
+    /// Adds `view` under the first of `above` that exists, else on top.
+    private func insert(_ view: NSView, below above: [NSView?]) {
+        if let first = above.compactMap({ $0 }).first {
+            addSubview(view, positioned: .below, relativeTo: first)
+        } else {
+            addSubview(view)
+        }
     }
 
     // MARK: - Build
@@ -243,7 +335,11 @@ public final class FocusShellView: NSView {
     private func rebuild() {
         // The panel, the sheet, the chat and the chat tabs stay where they
         // are: a text field in them keeps the keyboard when the model changes.
-        let kept = [panelView, sheetView, chatView, headerCenterView]
+        // A drawer of the same kind stays too (not the Terminal drawer,
+        // whose tabs are built again): the filter of the Files drawer keeps
+        // the keyboard, and a list keeps its scroll place.
+        let keptDrawer = drawerPanel.flatMap { $0.kind == storedModel.drawer && $0.kind != .terminal ? $0 : nil }
+        let kept = [panelView, sheetView, chatView, headerCenterView, headerRightView, coverView, peekView, keptDrawer]
         for child in subviews where !kept.contains(where: { $0 === child }) {
             child.removeFromSuperview()
         }
@@ -261,7 +357,9 @@ public final class FocusShellView: NSView {
         chipView = nil
         chipDot = nil
         chipLabel = nil
-        drawerPanel = nil
+        drawerPanel = keptDrawer
+        railBadge = nil
+        changesBadge = nil
 
         buildHeader()
         buildRail()
@@ -303,7 +401,11 @@ public final class FocusShellView: NSView {
         }
 
         if let hostID = storedModel.headerHostID, let host = storedModel.hosts.first(where: { $0.id == hostID }) {
-            let chip = FlippedView()
+            let chip = HostChipView()
+            chip.onClick = { [weak self, weak chip] in
+                guard let self, let chip else { return }
+                self.onHostChip?(chip)
+            }
             chip.identifier = NSUserInterfaceItemIdentifier(ShellID.hostChip)
             chip.toolTip = host.name
 
@@ -356,6 +458,10 @@ public final class FocusShellView: NSView {
         button.onClick = { [weak self] in self?.send(.railButton) }
         rail.addSubview(button)
         railButtonView = button
+
+        let badge = UnreadBadgeView(count: unreadCount)
+        rail.addSubview(badge)
+        railBadge = badge
     }
 
     private func buildIconBar() {
@@ -371,6 +477,10 @@ public final class FocusShellView: NSView {
             iconBar.addSubview(button)
             toolButtons.append((kind, button))
         }
+        let badge = ToolBadgeView(count: changesCount)
+        badge.identifier = NSUserInterfaceItemIdentifier(ShellID.changesBadge)
+        iconBar.addSubview(badge)
+        changesBadge = badge
 
         let divider = shellLine()
         iconBar.addSubview(divider)
@@ -448,29 +558,28 @@ public final class FocusShellView: NSView {
     /// Adds a view of the shell itself: under the panel and the sheet, which
     /// stay in the view over a rebuild.
     private func addBase(_ view: NSView) {
-        if let lowest = headerCenterView ?? chatView ?? panelView ?? sheetView {
-            addSubview(view, positioned: .below, relativeTo: lowest)
-        } else {
-            addSubview(view)
-        }
+        insert(view, below: [headerCenterView, headerRightView, chatView, coverView, drawerPanel, peekView, panelView, sheetView])
     }
 
     private func buildDrawer() {
         guard let kind = storedModel.drawer else { return }
+        if let kept = drawerPanel {
+            kept.configure(kind: kind, meta: storedModel.drawerMeta ?? "")
+            kept.setBody(drawerBodyView)
+            kept.needsLayout = true
+            return
+        }
         let panel = DrawerPanel(frame: .zero)
         panel.configure(kind: kind, meta: storedModel.drawerMeta ?? "")
+        panel.setBody(drawerBodyView)
         panel.onClose = { [weak self] in self?.send(.closeDrawer) }
         if kind == .terminal, showsChat, let tabBarView, let slotView {
             let line = shellLine()
             tabLine = line
             panel.setTerminals(tabBar: tabBarView, line: line, slot: slotView, isEmpty: storedModel.tabs.isEmpty)
         }
-        // Over the chat, under the panel and the sheet.
-        if let above = panelView ?? sheetView {
-            addSubview(panel, positioned: .below, relativeTo: above)
-        } else {
-            addSubview(panel)
-        }
+        // Over the chat and the editor, under the peek, the panel and the sheet.
+        insert(panel, below: [peekView, panelView, sheetView])
         drawerPanel = panel
     }
 
@@ -501,7 +610,10 @@ public final class FocusShellView: NSView {
         layOutMiddle()
         layOutDrawer(width: width, height: height)
         if let middle = middleView?.frame {
-            chatView?.frame = NSRect(x: middle.minX, y: middle.minY + barHeight, width: middle.width, height: max(0, middle.height - barHeight))
+            let pane = NSRect(x: middle.minX, y: middle.minY + barHeight, width: middle.width, height: max(0, middle.height - barHeight))
+            chatView?.frame = pane
+            coverView?.frame = pane
+            peekView?.frame = pane
         }
 
         panelView?.frame = NSRect(
@@ -532,6 +644,18 @@ public final class FocusShellView: NSView {
 
         let gap: CGFloat = 12
         var rightLimit = (chipMinX ?? (width - Theme.Metric.headerPadding)) - gap
+        // The state of the workspace (card A35) is left of the chip. It
+        // never takes the room of the title: with little room it is cut
+        // from its left, and its owner drops parts.
+        if let headerRightView {
+            let room = max(0, rightLimit - (Theme.Metric.headerTitleLeft + 160 + 2 * gap))
+            let partsWidth = min(headerRightWidth, room)
+            let partsHeight = min(max(headerRightView.fittingSize.height, Theme.Review.chipHeight), Theme.Metric.headerHeight)
+            headerRightView.frame = NSRect(
+                x: rightLimit - partsWidth, y: ((Theme.Metric.headerHeight - partsHeight) / 2).rounded(), width: partsWidth,
+                height: partsHeight)
+            if partsWidth > 0 { rightLimit = headerRightView.frame.minX - gap }
+        }
         // The chat tabs are in the center of the window, between the title
         // and the chip. With little room they are narrower and scroll.
         if let headerCenterView {
@@ -589,6 +713,14 @@ public final class FocusShellView: NSView {
             x: (Theme.Metric.railWidth - Theme.Metric.railButton) / 2,
             y: railHeight - Theme.Metric.railBottomPadding - Theme.Metric.railButton,
             width: Theme.Metric.railButton, height: Theme.Metric.railButton)
+        if let railBadge {
+            // On the top right corner of the button, as design 15 puts a
+            // count on an icon (line 1018).
+            let size = railBadge.intrinsicContentSize
+            railBadge.frame = NSRect(
+                x: min(railButtonView.frame.maxX - size.width / 2, Theme.Metric.railWidth - size.width),
+                y: railButtonView.frame.minY - size.height / 2 + 1, width: size.width, height: size.height)
+        }
     }
 
     private func layOutIconBar() {
@@ -599,6 +731,12 @@ public final class FocusShellView: NSView {
                 x: (Theme.Metric.iconBarWidth - Theme.Metric.toolButton) / 2, y: y,
                 width: Theme.Metric.toolButton, height: Theme.Metric.toolButton)
             y += Theme.Metric.toolButton + Theme.Metric.toolGap
+        }
+        if let changesBadge, let changes = toolButtons.first(where: { $0.kind == .changes })?.button {
+            let size = changesBadge.intrinsicContentSize
+            changesBadge.frame = NSRect(
+                x: min(changes.frame.maxX + 4 - size.width, Theme.Metric.iconBarWidth - size.width), y: changes.frame.minY - 4,
+                width: size.width, height: size.height)
         }
         let afterLast = y - Theme.Metric.toolGap
         iconDivider.frame = NSRect(

@@ -45,6 +45,8 @@ public enum PeekAction: Equatable, Sendable {
     case openFull
     /// The close button, a click beside the peek, and Escape.
     case close
+    /// "Try again" in the foot of a file that could not be read (card A35).
+    case retry
     /// A click on a tab: its path.
     case selectTab(String)
     /// The "x" of a tab: its path.
@@ -70,6 +72,8 @@ public enum PeekID {
     /// The labels of the foot.
     public static let language = "peek.language"
     public static let status = "peek.status"
+    /// "Try again", shown beside a status that is an error.
+    public static let retry = "peek.retry"
     public static let host = "peek.host"
 }
 
@@ -174,6 +178,7 @@ public final class PeekView: NSView {
     private let footLine = PeekView.makeLine()
     private let languageField = shellLabel("", font: Theme.Font.ui(Theme.Review.peekFootSize), color: Theme.Color.mute)
     private let statusField = shellLabel("", font: Theme.Font.ui(Theme.Review.peekFootSize), color: Theme.Color.mute)
+    private let retryButton = PeekButton(radius: Theme.Review.chipRadius, hover: true)
     private let hostDot = NSView()
     private let hostField = shellLabel("", font: Theme.Font.ui(Theme.Review.peekFootSize), color: Theme.Color.mute)
 
@@ -297,6 +302,12 @@ public final class PeekView: NSView {
         statusField.identifier = NSUserInterfaceItemIdentifier(PeekID.status)
         statusField.lineBreakMode = .byTruncatingTail
         panel.addSubview(statusField)
+        retryButton.identifier = NSUserInterfaceItemIdentifier(PeekID.retry)
+        retryButton.attributedTitle = NSAttributedString(
+            string: "Try again", attributes: [.font: Theme.Font.ui(Theme.Review.peekFootSize, .medium), .foregroundColor: Theme.Color.text])
+        retryButton.onClick = { [weak self] in self?.onAction?(.retry) }
+        retryButton.isHidden = true
+        panel.addSubview(retryButton)
 
         hostDot.wantsLayer = true
         hostDot.layer?.cornerRadius = Theme.Review.peekFootDot / 2
@@ -337,6 +348,7 @@ public final class PeekView: NSView {
         statusField.stringValue = storedModel.status
         statusField.isHidden = storedModel.status.isEmpty
         statusField.textColor = storedModel.statusIsError ? Theme.Color.del : Theme.Color.mute
+        retryButton.isHidden = !storedModel.statusIsError || storedModel.status.isEmpty
 
         hostField.stringValue = storedModel.hostName
         hostField.isHidden = storedModel.hostName.isEmpty
@@ -512,13 +524,20 @@ public final class PeekView: NSView {
 
         guard !statusField.isHidden else {
             statusField.frame = .zero
+            retryButton.frame = .zero
             return
         }
         let statusSize = fittedSize(statusField)
         let statusX = languageField.frame.maxX + Theme.Review.peekFootGap
         let statusRight = storedModel.hostName.isEmpty ? panelWidth - Theme.Review.peekFootPaddingX : dotX
-        let statusWidth = min(statusSize.width, max(0, statusRight - Theme.Review.peekFootGap - statusX))
+        // "Try again" keeps its room: the text of the error is cut first.
+        let retryWidth = retryButton.isHidden ? 0 : ceil(retryButton.attributedTitle.size().width) + 2 * Theme.Review.chipPaddingX
+        let retrySpace = retryButton.isHidden ? 0 : retryWidth + Theme.Review.chipGap
+        let statusWidth = min(statusSize.width, max(0, statusRight - Theme.Review.peekFootGap - statusX - retrySpace))
         statusField.frame = NSRect(x: statusX, y: top + (foot - statusSize.height) / 2, width: statusWidth, height: statusSize.height)
+        let retryHeight = min(foot - 4, Theme.Review.chipHeight)
+        retryButton.frame = NSRect(
+            x: statusField.frame.maxX + Theme.Review.chipGap, y: top + (foot - retryHeight) / 2, width: retryWidth, height: retryHeight)
     }
 
     // MARK: - Small parts

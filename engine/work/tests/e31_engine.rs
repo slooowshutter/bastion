@@ -1151,6 +1151,31 @@ async fn e31_a_fetch_that_fails_is_named_and_the_numbers_stay() {
     w.registry.shutdown().await;
 }
 
+/// Card A35 (CONTRACTS-6.md decision 24): `fetch_error` is one of three
+/// fixed texts, never a line of what git printed (a path of the host, or a
+/// remote with a token). It failed on the old code, which sent the last
+/// line of stderr.
+#[tokio::test(flavor = "multi_thread")]
+async fn a35_a_fetch_that_fails_sends_a_fixed_text_and_no_line_of_git() {
+    let w = World::new().await;
+    let project = w.project("alpha", "").await;
+    let created = w.create(&project.project_id).await;
+    let workspace = w.settled(&created.workspace_id).await;
+    assert_eq!(workspace.state, WorkspaceState::Ready as i32, "{workspace:?}");
+    std::fs::rename(w.top.join("alpha.git"), w.top.join("gone.git")).expect("origin goes away");
+
+    let mut states = w.engine.watch_git(workspace.workspace_id.clone()).await.expect("subscribe");
+    states.borrow_and_update();
+    tokio::time::timeout(PATIENCE, states.changed())
+        .await
+        .expect("an event after the fetch")
+        .expect("open");
+    let state = states.borrow().clone();
+    assert_eq!(state.fetch_error, "origin could not be reached");
+    assert!(!state.fetch_error.contains(&*w.top.to_string_lossy()), "no path of the host");
+    w.registry.shutdown().await;
+}
+
 // ------------------------------------------------------------------------
 // What the checker of part 2 found (12 Nov). Each test failed before its fix.
 
