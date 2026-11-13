@@ -67,7 +67,7 @@ public struct ChangesDrawerModel: Equatable, Sendable {
 
     /// The small text of the head of the drawer: "1 file", "<n> files".
     public var meta: String {
-        notBuilt("A27")
+        files.count == 1 ? "1 file" : "\(files.count) files"
     }
 
     /// The rows of the diff, from the top down: for each hunk its head
@@ -83,7 +83,41 @@ public struct ChangesDrawerModel: Equatable, Sendable {
     /// The `newStart` of a hunk row is `newStart` of the hunk, and 1 when
     /// that is 0.
     public var diffRows: [DiffRow] {
-        notBuilt("A27")
+        let deleted = files.contains { $0.path == selectedPath && $0.status == .deleted }
+        var rows: [DiffRow] = []
+        for hunk in hunks {
+            rows.append(.hunk(header: hunk.header, newStart: max(hunk.newStart, 1)))
+            let count = hunk.lines.count
+            // For a removed line: the nearest new-side number after it in
+            // its hunk, then the nearest before it, then the hunk start.
+            var before = [Int?](repeating: nil, count: count)
+            var last: Int?
+            for offset in 0..<count {
+                before[offset] = last
+                if let number = hunk.lines[offset].newLine { last = number }
+            }
+            var after = [Int?](repeating: nil, count: count)
+            last = nil
+            if count > 0 {
+                for offset in stride(from: count - 1, through: 0, by: -1) {
+                    after[offset] = last
+                    if let number = hunk.lines[offset].newLine { last = number }
+                }
+            }
+            let fallback = max(hunk.newStart, 1)
+            for (offset, line) in hunk.lines.enumerated() {
+                let target: Int?
+                if deleted || line.kind == .note {
+                    target = nil
+                } else if let number = line.newLine {
+                    target = number
+                } else {
+                    target = after[offset] ?? before[offset] ?? fallback
+                }
+                rows.append(.line(line, target: target))
+            }
+        }
+        return rows
     }
 }
 
@@ -124,18 +158,36 @@ public enum ChangesID {
 /// one for its file. The view draws nothing behind itself.
 @MainActor
 public final class DiffCountView: NSView {
+    private let addedField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.add)
+    private let removedField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.del)
+    private var addedCount: UInt64
+    private var removedCount: UInt64
+
     public var added: UInt64 {
-        get { notBuilt("A27") }
-        set { notBuilt("A27") }
+        get { addedCount }
+        set {
+            addedCount = newValue
+            update()
+        }
     }
 
     public var removed: UInt64 {
-        get { notBuilt("A27") }
-        set { notBuilt("A27") }
+        get { removedCount }
+        set {
+            removedCount = newValue
+            update()
+        }
     }
 
     public init(added: UInt64, removed: UInt64) {
-        notBuilt("A27")
+        addedCount = added
+        removedCount = removed
+        super.init(frame: .zero)
+        addedField.identifier = NSUserInterfaceItemIdentifier(ChangesID.added)
+        removedField.identifier = NSUserInterfaceItemIdentifier(ChangesID.removed)
+        addSubview(addedField)
+        addSubview(removedField)
+        update()
     }
 
     @available(*, unavailable)
@@ -143,9 +195,38 @@ public final class DiffCountView: NSView {
         fatalError("DiffCountView is made in code")
     }
 
+    public override var isFlipped: Bool { true }
+
     /// The size of the two labels with their space. It changes with the
     /// counts, and the view calls `invalidateIntrinsicContentSize()` then.
-    public override var intrinsicContentSize: NSSize { notBuilt("A27") }
+    public override var intrinsicContentSize: NSSize {
+        let addedSize = fittedSize(addedField)
+        let removedSize = fittedSize(removedField)
+        return NSSize(
+            width: addedSize.width + spaceWidth + removedSize.width,
+            height: max(addedSize.height, removedSize.height))
+    }
+
+    public override func layout() {
+        super.layout()
+        let addedSize = fittedSize(addedField)
+        let removedSize = fittedSize(removedField)
+        let height = max(addedSize.height, removedSize.height)
+        addedField.frame = NSRect(x: 0, y: 0, width: addedSize.width, height: height)
+        removedField.frame = NSRect(x: addedSize.width + spaceWidth, y: 0, width: removedSize.width, height: height)
+    }
+
+    /// The width of one space of the monospaced font of the counts.
+    private var spaceWidth: CGFloat {
+        (" " as NSString).size(withAttributes: [.font: Theme.Font.mono(Theme.Review.countSize)]).width
+    }
+
+    private func update() {
+        addedField.stringValue = DiffCount.addedText(addedCount)
+        removedField.stringValue = DiffCount.removedText(removedCount)
+        invalidateIntrinsicContentSize()
+        needsLayout = true
+    }
 }
 
 /// The body of the Changes drawer. The shell draws the drawer around it
@@ -226,24 +307,147 @@ public final class DiffCountView: NSView {
 ///    its text `hunkPaddingX` from the left. With an empty note it is hidden.
 @MainActor
 public final class ChangesDrawerView: NSView {
+    private var storedModel: ChangesDrawerModel
+    private var cachedRows: [DiffRow] = []
+
+    private let listScroll = NSScrollView()
+    private let listContent = FlippedView()
+    private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
+    private let rule = shellLine()
+    private let diffScroll = NSScrollView()
+    private let table = NSTableView()
+    private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("changes.column"))
+    private let diffNoteRule = shellLine()
+    private let diffNoteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
+    private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.emptySize), color: Theme.Color.mute)
+
     /// What the view shows. A new value never sends an action. A new
     /// value with the same `selectedPath` keeps the scroll place of the
     /// diff (the diff is read again every `LIST_POLL_INTERVAL` while the
     /// drawer is open); another selected file starts at the top.
     public var model: ChangesDrawerModel {
-        get { notBuilt("A27") }
-        set { notBuilt("A27") }
+        get { storedModel }
+        set { apply(newValue) }
     }
 
     public var onAction: (@MainActor (ChangesDrawerAction) -> Void)?
 
     public init(model: ChangesDrawerModel) {
-        notBuilt("A27")
+        storedModel = model
+        cachedRows = model.diffRows
+        super.init(frame: .zero)
+
+        listScroll.drawsBackground = false
+        listScroll.borderType = .noBorder
+        listScroll.hasVerticalScroller = false
+        listScroll.autohidesScrollers = true
+        listScroll.scrollerStyle = .overlay
+        listScroll.automaticallyAdjustsContentInsets = false
+        listScroll.documentView = listContent
+        addSubview(listScroll)
+
+        noteLabel.identifier = NSUserInterfaceItemIdentifier(ChangesID.note)
+        noteLabel.lineBreakMode = .byTruncatingTail
+        addSubview(noteLabel)
+
+        addSubview(rule)
+
+        diffScroll.drawsBackground = true
+        diffScroll.backgroundColor = Theme.Color.bg
+        diffScroll.borderType = .noBorder
+        diffScroll.hasVerticalScroller = true
+        diffScroll.hasHorizontalScroller = true
+        diffScroll.autohidesScrollers = true
+        diffScroll.scrollerStyle = .overlay
+        diffScroll.automaticallyAdjustsContentInsets = false
+        diffScroll.contentInsets = NSEdgeInsets(top: Theme.Review.diffPaddingY, left: 0, bottom: Theme.Review.diffPaddingY, right: 0)
+
+        column.resizingMask = []
+        table.addTableColumn(column)
+        table.style = .plain
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.headerView = nil
+        table.rowHeight = Theme.Review.diffLineHeight
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.selectionHighlightStyle = .none
+        table.backgroundColor = .clear
+        table.gridStyleMask = []
+        table.usesAutomaticRowHeights = false
+        table.focusRingType = .none
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = false
+        table.allowsMultipleSelection = false
+        table.allowsEmptySelection = true
+        table.identifier = NSUserInterfaceItemIdentifier(ChangesID.diff)
+        table.delegate = self
+        table.dataSource = self
+        table.target = self
+        table.action = #selector(tableClicked(_:))
+        diffScroll.documentView = table
+        addSubview(diffScroll)
+
+        diffNoteLabel.identifier = NSUserInterfaceItemIdentifier(ChangesID.diffNote)
+        diffNoteLabel.lineBreakMode = .byTruncatingTail
+        addSubview(diffNoteRule)
+        addSubview(diffNoteLabel)
+
+        emptyLabel.identifier = NSUserInterfaceItemIdentifier(ChangesID.empty)
+        emptyLabel.alignment = .center
+        addSubview(emptyLabel)
+
+        apply(storedModel)
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("ChangesDrawerView is made in code")
+    }
+
+    public override var isFlipped: Bool { true }
+
+    public override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        let pad = Theme.Review.bodyPaddingX
+        let contentWidth = max(0, width - 2 * pad)
+
+        let rowsHeight = CGFloat(storedModel.files.count) * Theme.Review.changeRowHeight
+        let listHeight = min(rowsHeight, height * Theme.Review.changeListMaxShare)
+        listScroll.frame = NSRect(x: pad, y: 0, width: contentWidth, height: listHeight)
+        listContent.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(rowsHeight, listHeight))
+        for (index, row) in listContent.subviews.enumerated() {
+            row.frame = NSRect(x: 0, y: CGFloat(index) * Theme.Review.changeRowHeight, width: contentWidth, height: Theme.Review.changeRowHeight)
+        }
+
+        var y = listHeight
+        if !storedModel.note.isEmpty {
+            noteLabel.frame = NSRect(x: pad + Theme.Review.changeRowPaddingX, y: y, width: max(0, contentWidth - Theme.Review.changeRowPaddingX), height: Theme.Review.noteHeight)
+            y += Theme.Review.noteHeight
+        }
+        y += Theme.Review.changeListBottom
+        rule.frame = NSRect(x: 0, y: y, width: width, height: 1)
+        y += 1
+
+        updateColumnWidth()
+
+        let bar = !storedModel.hunks.isEmpty && !storedModel.diffNote.isEmpty ? Theme.Review.noteHeight : 0
+        diffScroll.frame = NSRect(x: 0, y: y, width: width, height: max(0, height - y - bar))
+
+        if !storedModel.diffNote.isEmpty {
+            if storedModel.hunks.isEmpty {
+                diffNoteLabel.alignment = .center
+                diffNoteLabel.frame = NSRect(x: 0, y: y + Theme.Review.emptyTop, width: width, height: Theme.Review.noteHeight)
+            } else {
+                diffNoteLabel.alignment = .left
+                diffNoteLabel.frame = NSRect(x: Theme.Review.hunkPaddingX, y: height - bar, width: max(0, width - 2 * Theme.Review.hunkPaddingX), height: bar)
+            }
+        }
+        diffNoteRule.frame = NSRect(x: 0, y: height - bar - 1, width: width, height: 1)
+
+        emptyLabel.frame = NSRect(x: 0, y: Theme.Review.emptyTop, width: width, height: fittedSize(emptyLabel).height)
+
+        fillVisibleRows()
     }
 
     /// What a click on the row at this place of `model.diffRows` does.
@@ -254,6 +458,340 @@ public final class ChangesDrawerView: NSView {
     /// file: nothing. The action of the table calls it with its
     /// `clickedRow`.
     public func activateDiffRow(_ index: Int) {
-        notBuilt("A27")
+        guard let path = storedModel.selectedPath, index >= 0, index < cachedRows.count else { return }
+        switch cachedRows[index] {
+        case .hunk(_, let newStart):
+            onAction?(.openLine(path: path, line: newStart))
+        case .line(_, let target):
+            guard let target else { return }
+            onAction?(.openLine(path: path, line: target))
+        }
+    }
+
+    @objc private func tableClicked(_ sender: Any?) {
+        activateDiffRow(table.clickedRow)
+    }
+
+    /// Writes the model into the views, reloads the table and keeps the
+    /// place of the scroll for the same selected file. Sends no action.
+    private func apply(_ newModel: ChangesDrawerModel) {
+        let sameSelection = newModel.selectedPath == storedModel.selectedPath
+        let origin = diffScroll.contentView.bounds.origin
+        storedModel = newModel
+        cachedRows = newModel.diffRows
+        rebuildFileRows()
+        noteLabel.stringValue = newModel.note
+        diffNoteLabel.stringValue = newModel.diffNote
+        emptyLabel.stringValue = newModel.emptyText
+        updateColumnWidth()
+        table.reloadData()
+        if sameSelection {
+            diffScroll.contentView.scroll(to: origin)
+        } else {
+            diffScroll.contentView.scroll(to: .zero)
+        }
+        diffScroll.reflectScrolledClipView(diffScroll.contentView)
+        applyVisibility()
+        needsLayout = true
+        fillVisibleRows()
+    }
+
+    /// One button for each file, stacked from the top.
+    private func rebuildFileRows() {
+        for view in listContent.subviews {
+            view.removeFromSuperview()
+        }
+        for (index, file) in storedModel.files.enumerated() {
+            let button = ChangeRowButton(frame: NSRect(x: 0, y: CGFloat(index) * Theme.Review.changeRowHeight, width: listContent.bounds.width, height: Theme.Review.changeRowHeight))
+            button.configure(file: file, selected: file.path == storedModel.selectedPath)
+            button.onClick = { [weak self] in self?.onAction?(.select(file.path)) }
+            listContent.addSubview(button)
+        }
+    }
+
+    private func applyVisibility() {
+        let hasFiles = !storedModel.files.isEmpty
+        listScroll.isHidden = !hasFiles
+        diffScroll.isHidden = !hasFiles
+        rule.isHidden = !hasFiles
+        noteLabel.isHidden = !hasFiles || storedModel.note.isEmpty
+        diffNoteLabel.isHidden = !hasFiles || storedModel.diffNote.isEmpty
+        diffNoteRule.isHidden = !hasFiles || storedModel.hunks.isEmpty || storedModel.diffNote.isEmpty
+        emptyLabel.isHidden = hasFiles
+    }
+
+    /// The width of the column: the widest row, and at least the drawer.
+    private func updateColumnWidth() {
+        var widest: CGFloat = 0
+        for row in cachedRows {
+            widest = max(widest, rowWidth(row))
+        }
+        let width = max(widest, bounds.width, 1)
+        column.width = width
+        table.frame.size.width = width
+    }
+
+    /// The width a row needs, measured from its longest text and not by
+    /// laying the row out.
+    private func rowWidth(_ row: DiffRow) -> CGFloat {
+        switch row {
+        case .hunk(let header, _):
+            return Theme.Review.hunkPaddingX + measured(header) + Theme.Review.hunkPaddingX
+        case .line(let line, _):
+            let start = 2 * Theme.Review.diffNumberWidth + Theme.Review.diffSignWidth
+            let text = line.kind == .note ? "\\ " + line.text : line.text
+            return start + measured(text) + Theme.Review.diffPaddingRight
+        }
+    }
+
+    /// The width of a monospaced text: one character, four for a tab.
+    private func measured(_ text: String) -> CGFloat {
+        let characters = text.contains("\t") ? text.replacingOccurrences(of: "\t", with: "    ").count : text.count
+        return CGFloat(characters) * Self.characterWidth
+    }
+
+    private static let characterWidth: CGFloat = ("0" as NSString).size(withAttributes: [.font: Theme.Font.mono(Theme.Review.diffSize)]).width
+
+    /// Gives the rows on the screen their views, and only them.
+    private func fillVisibleRows() {
+        let range = table.rows(in: table.visibleRect)
+        guard range.location != NSNotFound else { return }
+        for row in range.location..<(range.location + range.length) {
+            guard row >= 0, row < cachedRows.count else { continue }
+            _ = table.view(atColumn: 0, row: row, makeIfNecessary: true)
+        }
+    }
+}
+
+extension ChangesDrawerView: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        cachedRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        height(of: row)
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < cachedRows.count else { return nil }
+        let view = DiffRowView(frame: NSRect(x: 0, y: 0, width: tableView.bounds.width, height: height(of: row)))
+        view.configure(cachedRows[row])
+        view.identifier = NSUserInterfaceItemIdentifier(ChangesID.diffRow(row))
+        return view
+    }
+
+    /// The height of the row at this place: a hunk head is taller.
+    private func height(of row: Int) -> CGFloat {
+        guard row >= 0, row < cachedRows.count else { return Theme.Review.diffLineHeight }
+        if case .hunk = cachedRows[row] { return Theme.Review.hunkRowHeight }
+        return Theme.Review.diffLineHeight
+    }
+}
+
+/// One row of the list of changed files: a button with the icon, the name,
+/// the folder and the counts.
+@MainActor
+private final class ChangeRowButton: ShellButton {
+    private let iconView = NSImageView()
+    private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.changeNameSize), color: Theme.Color.text)
+    private let dirField = shellLabel("", font: Theme.Font.ui(Theme.Review.changeDirSize), color: Theme.Color.mute)
+    private let binaryField = shellLabel("", font: Theme.Font.mono(Theme.Review.countSize), color: Theme.Color.mute)
+    private var countsView: DiffCountView?
+    private var countsHost: NSView?
+    private var isSelected = false
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        layer?.cornerRadius = Theme.Review.rowRadius
+        iconView.imageScaling = .scaleProportionallyDown
+        addSubview(iconView)
+        addSubview(nameField)
+        addSubview(dirField)
+    }
+
+    func configure(file: ChangedFile, selected: Bool) {
+        identifier = NSUserInterfaceItemIdentifier(ChangesID.file(file.path))
+        isSelected = selected
+
+        let name = file.path.split(separator: "/").last.map(String.init) ?? file.path
+        let folder = file.path.lastIndex(of: "/").map { String(file.path[..<$0]) } ?? ""
+        if file.status == .deleted {
+            nameField.attributedStringValue = NSAttributedString(
+                string: name,
+                attributes: [
+                    .font: Theme.Font.ui(Theme.Review.changeNameSize),
+                    .foregroundColor: Theme.Color.mute,
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                ])
+        } else {
+            nameField.stringValue = name
+            nameField.textColor = Theme.Color.text
+        }
+        dirField.stringValue = file.status == .renamed ? "from \(file.oldPath)" : folder
+
+        iconView.image = symbol(for: name)
+        iconView.contentTintColor = Theme.Color.soft
+
+        countsHost?.removeFromSuperview()
+        countsView = nil
+        if file.binary {
+            binaryField.stringValue = "binary"
+            binaryField.identifier = NSUserInterfaceItemIdentifier(ChangesID.counts(file.path))
+            countsHost = binaryField
+        } else {
+            let view = DiffCountView(added: UInt64(file.added ?? 0), removed: UInt64(file.removed ?? 0))
+            view.identifier = NSUserInterfaceItemIdentifier(ChangesID.counts(file.path))
+            countsView = view
+            countsHost = view
+        }
+        if let countsHost { addSubview(countsHost) }
+        updateBackground()
+        needsLayout = true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateBackground()
+    }
+
+    private func updateBackground() {
+        let color: NSColor? = isHovered ? Theme.Color.hoverWash : (isSelected ? Theme.Color.hover : nil)
+        layer?.backgroundColor = color?.cgColor
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        var x = Theme.Review.changeRowPaddingX
+        iconView.frame = NSRect(x: x, y: (height - Theme.Review.changeIcon) / 2, width: Theme.Review.changeIcon, height: Theme.Review.changeIcon)
+        x += Theme.Review.changeIcon + Theme.Review.changeGap
+
+        var right = width - Theme.Review.changeRowPaddingX
+        if let countsHost {
+            let size = countsHost is DiffCountView ? countsHost.intrinsicContentSize : fittedSize(binaryField)
+            countsHost.frame = NSRect(x: right - size.width, y: (height - size.height) / 2, width: size.width, height: size.height)
+            right -= size.width + Theme.Review.changeGap
+        }
+
+        let nameSize = fittedSize(nameField)
+        let nameMax = max(0, right - x)
+        let nameWidth = min(nameSize.width, nameMax)
+        nameField.frame = NSRect(x: x, y: (height - nameSize.height) / 2, width: nameWidth, height: nameSize.height)
+        x = nameField.frame.maxX + Theme.Review.changeGap
+
+        let dirSize = fittedSize(dirField)
+        dirField.frame = NSRect(x: x, y: (height - dirSize.height) / 2, width: max(0, right - x), height: dirSize.height)
+    }
+
+    private func symbol(for name: String) -> NSImage? {
+        let symbol = name.hasSuffix(".md") ? "doc.text" : (name.hasSuffix(".json") ? "curlybraces" : "doc")
+        let configuration = NSImage.SymbolConfiguration(pointSize: Theme.Review.changeIcon, weight: .regular)
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        return image
+    }
+}
+
+/// One row of the diff: the head line of a hunk, a line with its two line
+/// numbers and its sign, or a note.
+@MainActor
+private final class DiffRowView: FlippedView {
+    private let font = Theme.Font.mono(Theme.Review.diffSize)
+    private let oldField: NSTextField
+    private let newField: NSTextField
+    private let signField: NSTextField
+    private let textField: NSTextField
+    private var isHunk = false
+
+    override init(frame frameRect: NSRect) {
+        oldField = shellLabel("", font: font, color: Theme.Color.faint)
+        newField = shellLabel("", font: font, color: Theme.Color.faint)
+        signField = shellLabel("", font: font, color: Theme.Color.soft)
+        textField = shellLabel("", font: font, color: Theme.Color.soft)
+        super.init(frame: frameRect)
+        wantsLayer = true
+        oldField.alignment = .right
+        newField.alignment = .right
+        addSubview(oldField)
+        addSubview(newField)
+        addSubview(signField)
+        addSubview(textField)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("DiffRowView is made in code")
+    }
+
+    func configure(_ row: DiffRow) {
+        switch row {
+        case .hunk(let header, _):
+            isHunk = true
+            oldField.stringValue = ""
+            newField.stringValue = ""
+            signField.stringValue = ""
+            textField.stringValue = header
+            textField.textColor = Theme.Color.mute
+            layer?.backgroundColor = nil
+        case .line(let line, _):
+            isHunk = false
+            oldField.stringValue = line.oldLine.map(String.init) ?? ""
+            newField.stringValue = line.newLine.map(String.init) ?? ""
+            if line.kind == .note {
+                signField.stringValue = ""
+                textField.stringValue = "\\ " + line.text
+                textField.textColor = Theme.Color.faint
+                layer?.backgroundColor = nil
+            } else {
+                switch line.kind {
+                case .added:
+                    signField.stringValue = "+"
+                    signField.textColor = Theme.Color.add
+                    textField.textColor = Theme.Review.diffAddText
+                    layer?.backgroundColor = Theme.Review.diffAddBackground.cgColor
+                case .removed:
+                    signField.stringValue = "-"
+                    signField.textColor = Theme.Color.del
+                    textField.textColor = Theme.Review.diffDelText
+                    layer?.backgroundColor = Theme.Review.diffDelBackground.cgColor
+                default:
+                    signField.stringValue = ""
+                    textField.textColor = Theme.Color.soft
+                    layer?.backgroundColor = nil
+                }
+                textField.stringValue = line.text.contains("\t") ? line.text.replacingOccurrences(of: "\t", with: "    ") : line.text
+            }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width
+        let height = bounds.height
+        if isHunk {
+            textField.frame = NSRect(x: Theme.Review.hunkPaddingX, y: 0, width: max(0, width - 2 * Theme.Review.hunkPaddingX), height: height)
+            return
+        }
+        oldField.frame = NSRect(x: 0, y: 0, width: Theme.Review.diffNumberWidth - Theme.Review.diffNumberPaddingRight, height: height)
+        newField.frame = NSRect(x: Theme.Review.diffNumberWidth, y: 0, width: Theme.Review.diffNumberWidth - Theme.Review.diffNumberPaddingRight, height: height)
+        let textX = 2 * Theme.Review.diffNumberWidth
+        signField.frame = NSRect(x: textX, y: 0, width: Theme.Review.diffSignWidth, height: height)
+        textField.frame = NSRect(x: textX + Theme.Review.diffSignWidth, y: 0, width: max(0, width - textX - Theme.Review.diffSignWidth - Theme.Review.diffPaddingRight), height: height)
     }
 }
