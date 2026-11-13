@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use common::engine_world::{EngineWorld, PATIENCE};
 use common::write;
-use pitwall_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_SCAN_INTERVAL, PORTS_MAX};
+use pitwall_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::command::Body;
@@ -701,6 +701,62 @@ async fn e48_the_engine_looks_at_the_ports_only_while_a_client_watches_the_host_
         (found.workspace_id.as_str(), numbers(&found.ports)),
         (p.one.workspace_id.as_str(), vec![u32::from(port)])
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e48_the_port_blocks_start_where_the_settings_of_the_engine_say() {
+    let alone = ONE_ENGINE.lock().await;
+    let w = EngineWorld::new("exit 1").await;
+    let settings = w.top.join("root/state/settings.json");
+    let project = w.project("app", "").await;
+    // No settings file, and one that says nothing of it: `PORT_FIRST`.
+    assert_eq!(w.workspace(&project.project_id).await.port_base, PORT_FIRST);
+    write(&settings, r#"{ "claude_path": "/nowhere/claude" }"#);
+    assert_eq!(w.workspace(&project.project_id).await.port_base, PORT_FIRST + PORT_BLOCK);
+    // The test engine of a host is told another start.
+    write(&settings, r#"{ "port_block_start": 45000 }"#);
+    assert_eq!(w.workspace(&project.project_id).await.port_base, 45_000);
+    assert_eq!(w.workspace(&project.project_id).await.port_base, 45_000 + PORT_BLOCK);
+
+    // A start that is no port number gives no block: the workspace fails
+    // at that step and says why. It never falls back to `PORT_FIRST`.
+    for bad in [
+        r#"{ "port_block_start": "45000" }"#,
+        r#"{ "port_block_start": -1 }"#,
+        r#"{ "port_block_start": 70000 }"#,
+        "{ not json",
+    ] {
+        write(&settings, bad);
+        let Ok(Outcome::Workspace(created)) = w
+            .run(Body::CreateWorkspace(pb::CreateWorkspace {
+                project_id: project.project_id.clone(),
+                start: None,
+            }))
+            .await
+        else {
+            panic!("create_workspace");
+        };
+        let deadline = Instant::now() + PATIENCE;
+        let failed = loop {
+            let workspace = w.stored_workspace(&created.workspace_id);
+            if workspace.state != WorkspaceState::Creating as i32 {
+                break workspace;
+            }
+            assert!(Instant::now() < deadline, "the workspace never settled");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        };
+        assert_eq!(
+            (failed.state, failed.step, failed.port_base),
+            (WorkspaceState::Failed as i32, pb::WorkspaceStep::Ports as i32, 0),
+            "{bad}: {failed:?}"
+        );
+        let message = failed.error.expect("an error").message;
+        assert!(
+            message.contains("settings.json") || message.contains("port blocks"),
+            "{bad}: {message}"
+        );
+    }
+    drop(alone);
 }
 
 // ------------------------------------------------- the checker of card E48

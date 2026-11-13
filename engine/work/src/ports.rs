@@ -17,7 +17,7 @@ use std::sync::Weak;
 use std::time::Instant;
 
 use pitwall_core::EngineError;
-use pitwall_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_SCAN_INTERVAL, PORTS_MAX};
+use pitwall_core::limits::{PORT_BLOCK, PORT_COMMAND_MAX_CHARS, PORT_FIRST, PORT_SCAN_INTERVAL, PORTS_MAX};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::host_event::Event;
 
@@ -202,6 +202,16 @@ fn loopback_of(address: &str) -> (bool, bool) {
     }
 }
 
+/// On which loopback addresses a socket that listens on `address` can take
+/// a connection. As `loopback_of`, but a socket on `::` can also take the
+/// connections to `127.0.0.1` (Linux, with both families on one socket).
+fn accepts_on(address: &str) -> (bool, bool) {
+    match address {
+        "::" => (true, true),
+        other => loopback_of(other),
+    }
+}
+
 /// True when `pid` is one of `roots` or a descendant of one.
 fn in_tree(scan: &Scan, roots: &HashSet<u32>, pid: u32) -> bool {
     let mut at = pid;
@@ -244,12 +254,21 @@ pub fn ports_of(scan: &Scan, roots: &HashSet<u32>, port_base: u32) -> Vec<pb::Li
     }
     ports
         .into_values()
+        // A port that a forward would refuse gets no link.
+        .filter(|listener| !targets_of(scan, roots, port_base, listener.port).is_empty())
         .take(PORTS_MAX)
         .map(|listener| pb::ListeningPort {
             port: u32::from(listener.port),
             address: listener.address.clone(),
             pid: listener.pid,
-            command: listener.command.chars().take(PORT_COMMAND_MAX_CHARS).collect(),
+            // The name of a process is chosen by whoever starts it, and
+            // the list is printed to a terminal: no control character.
+            command: listener
+                .command
+                .chars()
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .take(PORT_COMMAND_MAX_CHARS)
+                .collect(),
         })
         .collect()
 }
@@ -257,13 +276,30 @@ pub fn ports_of(scan: &Scan, roots: &HashSet<u32>, port_base: u32) -> Vec<pb::Li
 /// Where a forward to `port` of that workspace connects: `127.0.0.1` when a
 /// socket of the workspace listens there, then `::1` the same way. Empty:
 /// the port is not a port of the workspace now.
+///
+/// A forward connects to a number, and two sockets can listen on one
+/// number: the dev server of the workspace on every address, and another
+/// program on `127.0.0.1` alone, which then gets the connection. So a
+/// loopback address is a target only when every socket of the scan that
+/// can take a connection on that address and port belongs to the
+/// workspace. One socket of somebody else, and the address is dropped.
+///
+/// What stays open: the scan shows the sockets of the user of the engine
+/// only (`lsof` and `/proc` show no more without root). A socket of another
+/// user of the host on the same number is not seen here.
 pub fn targets_of(scan: &Scan, roots: &HashSet<u32>, port_base: u32, port: u16) -> Vec<SocketAddr> {
+    let mine = listeners_of(scan, roots, port_base);
     let (mut v4, mut v6) = (false, false);
-    for listener in listeners_of(scan, roots, port_base) {
-        if listener.port == port {
-            let (on_v4, on_v6) = loopback_of(&listener.address);
-            v4 |= on_v4;
-            v6 |= on_v6;
+    for listener in mine.iter().filter(|listener| listener.port == port) {
+        let (on_v4, on_v6) = loopback_of(&listener.address);
+        v4 |= on_v4;
+        v6 |= on_v6;
+    }
+    for other in scan.listeners.iter().filter(|listener| listener.port == port) {
+        if !mine.iter().any(|listener| std::ptr::eq(*listener, other)) {
+            let (on_v4, on_v6) = accepts_on(&other.address);
+            v4 &= !on_v4;
+            v6 &= !on_v6;
         }
     }
     let mut targets = Vec::new();
@@ -279,7 +315,7 @@ pub fn targets_of(scan: &Scan, roots: &HashSet<u32>, port_base: u32, port: u16) 
 /// The scan of this system, now.
 #[cfg(target_os = "macos")]
 pub async fn scan() -> Result<Scan, EngineError> {
-    use pitwall_core::limits::TOOL_TIMEOUT;
+    use pitwall_core::limits::PORT_SCAN_TIMEOUT;
     use pitwall_protocol::pb::ErrorCode;
     use std::path::Path;
 
@@ -292,12 +328,18 @@ pub async fn scan() -> Result<Scan, EngineError> {
         &["-nP", "-iTCP", "-sTCP:LISTEN", "+c", "0", "-FpRcPn"],
         Path::new("/"),
         &[],
-        TOOL_TIMEOUT,
+        PORT_SCAN_TIMEOUT,
     );
     // `lsof` names the parent of a process that listens, and no more. The
     // tree needs every step up to the shell of the terminal: a dev server
     // is a child of `npm`, which listens nowhere.
-    let ps = tools::run(Path::new("/bin/ps"), &["-axo", "pid=,ppid="], Path::new("/"), &[], TOOL_TIMEOUT);
+    let ps = tools::run(
+        Path::new("/bin/ps"),
+        &["-axo", "pid=,ppid="],
+        Path::new("/"),
+        &[],
+        PORT_SCAN_TIMEOUT,
+    );
     let (lsof, ps) = tokio::join!(lsof, ps);
     let (lsof, ps) = (lsof?, ps?.ok("ps")?);
     // Status 1 with no output: nothing listens. That is no failure.
@@ -317,36 +359,81 @@ pub async fn scan() -> Result<Scan, EngineError> {
 /// The scan of this system, now.
 #[cfg(not(target_os = "macos"))]
 pub async fn scan() -> Result<Scan, EngineError> {
-    tokio::task::spawn_blocking(|| scan_proc(std::path::Path::new("/proc")))
+    let read = tokio::task::spawn_blocking(|| scan_proc(std::path::Path::new("/proc")));
+    tokio::time::timeout(pitwall_core::limits::PORT_SCAN_TIMEOUT, read)
         .await
+        .map_err(|_| EngineError::internal("the scan of the ports", "reading /proc took too long"))?
         .map_err(|error| EngineError::internal("the scan of the ports", error))?
         .map_err(|error| EngineError::internal("reading /proc for the ports", error))
 }
 
-/// The newest scan, and the moment when it started.
-#[derive(Default)]
-pub(crate) struct Scans {
-    last: tokio::sync::Mutex<Option<(Instant, std::sync::Arc<Scan>)>>,
+/// Where the port blocks of this engine start: `port_block_start` of
+/// `state/settings.json`, else `PORT_FIRST`. Two engines of one host (the
+/// stable one and the test one) get different starts there, so that their
+/// workspaces never have the same port numbers. A value that is no port
+/// number is an error, and no block is given: a start that was meant and
+/// misspelled must not fall back to the blocks of the other engine.
+pub fn port_block_start(paths: &pitwall_core::Paths) -> Result<u32, EngineError> {
+    let raw = match std::fs::read(paths.settings_file()) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(PORT_FIRST),
+        Err(error) => return Err(EngineError::internal("reading state/settings.json", error)),
+    };
+    let settings: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|error| EngineError::invalid(format!("state/settings.json is not JSON: {error}")))?;
+    match &settings["port_block_start"] {
+        serde_json::Value::Null => Ok(PORT_FIRST),
+        value => value
+            .as_u64()
+            .and_then(|start| u32::try_from(start).ok())
+            .ok_or_else(|| EngineError::invalid(format!("port_block_start of state/settings.json is not a port number: {value}"))),
+    }
 }
 
-impl Engine {
-    /// A scan that started after this call. One scan runs at a time: of
-    /// the callers that wait for it, the first runs the next one and the
-    /// others take its answer, so a page that opens thirty connections at
-    /// once costs two scans, and each of them still sees the ports of a
-    /// moment after it asked.
-    async fn fresh_scan(&self) -> Result<std::sync::Arc<Scan>, EngineError> {
+/// The newest answer of something that is asked in rounds, and the moment
+/// when its run started.
+pub(crate) struct Rounds<T> {
+    last: tokio::sync::Mutex<Option<(Instant, T)>>,
+}
+
+impl<T> Default for Rounds<T> {
+    fn default() -> Self {
+        Rounds {
+            last: tokio::sync::Mutex::new(None),
+        }
+    }
+}
+
+impl<T: Clone> Rounds<T> {
+    /// The answer of a run that started after this call. One run at a
+    /// time: of the callers that wait for it, the first starts the next
+    /// one and the others take its answer. An answer that is an error is
+    /// the answer of its round too: the callers that waited do not each
+    /// start a run that fails the same way, one after the other.
+    async fn fresh<F: Future<Output = T>>(&self, run: impl FnOnce() -> F) -> T {
         let asked = Instant::now();
-        let mut last = self.inner.ports.last.lock().await;
-        if let Some((started, scan)) = last.as_ref()
+        let mut last = self.last.lock().await;
+        if let Some((started, answer)) = last.as_ref()
             && *started >= asked
         {
-            return Ok(scan.clone());
+            return answer.clone();
         }
         let started = Instant::now();
-        let scan = std::sync::Arc::new(scan().await?);
-        *last = Some((started, scan.clone()));
-        Ok(scan)
+        let answer = run().await;
+        *last = Some((started, answer.clone()));
+        answer
+    }
+}
+
+/// The scans of the ports of one engine.
+pub(crate) type Scans = Rounds<Result<std::sync::Arc<Scan>, EngineError>>;
+
+impl Engine {
+    /// A scan that started after this call: a page that opens thirty
+    /// connections at once costs two scans, and each connection still sees
+    /// the ports of a moment after it asked.
+    async fn fresh_scan(&self) -> Result<std::sync::Arc<Scan>, EngineError> {
+        self.inner.ports.fresh(|| async { scan().await.map(std::sync::Arc::new) }).await
     }
 
     /// The roots of the process trees of each workspace: the shells of its
@@ -438,5 +525,41 @@ pub(crate) async fn watch(engine: Weak<Inner>) {
         if let Err(error) = engine.publish_ports().await {
             tracing::warn!(%error, "the ports could not be scanned");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use super::Rounds;
+
+    #[tokio::test]
+    async fn e48_a_burst_of_callers_costs_two_runs_also_when_the_run_fails() {
+        let rounds: Arc<Rounds<Result<u32, String>>> = Arc::default();
+        let runs = Arc::new(AtomicUsize::new(0));
+        let ask = |rounds: Arc<Rounds<Result<u32, String>>>, runs: Arc<AtomicUsize>| async move {
+            rounds
+                .fresh(|| async {
+                    let run = runs.fetch_add(1, Ordering::SeqCst) + 1;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                    Err::<u32, String>(format!("run {run} failed"))
+                })
+                .await
+        };
+        // One caller starts a run. Thirty more ask while it runs.
+        let first = tokio::spawn(ask(rounds.clone(), runs.clone()));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let burst: Vec<_> = (0..30).map(|_| tokio::spawn(ask(rounds.clone(), runs.clone()))).collect();
+        assert_eq!(first.await.expect("the first"), Err("run 1 failed".to_string()));
+        for caller in burst {
+            // Never the answer of the run that started before they asked.
+            assert_eq!(caller.await.expect("a caller"), Err("run 2 failed".to_string()));
+        }
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        // A caller of a later moment gets a run of its own.
+        assert_eq!(ask(rounds.clone(), runs.clone()).await, Err("run 3 failed".to_string()));
     }
 }

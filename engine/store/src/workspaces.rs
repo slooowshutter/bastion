@@ -6,7 +6,7 @@
 //! `error` as its code and its message (code 0: no error, and `error` is
 //! `None` when it is read).
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use pitwall_core::limits::{PORT_BLOCK, PORT_FIRST, PORT_LAST};
 use pitwall_protocol::{ids::new_id, pb};
@@ -242,6 +242,21 @@ impl Store {
     /// number again. `Full` when the next block would pass `PORT_LAST`.
     /// `NotFound` for no such workspace.
     pub fn take_port_block(&self, workspace_id: &str) -> Result<u32> {
+        self.take_port_block_from(workspace_id, PORT_FIRST)
+    }
+
+    /// As `take_port_block`, with the blocks starting at `start` and not at
+    /// `PORT_FIRST`: two engines of one host (the stable one and the test
+    /// one) each have a store, and with the same start they would hand out
+    /// the same port numbers. A block is free when it shares no port with a
+    /// block that is taken, also one that an earlier start gave.
+    /// `Invalid` when not even one block fits from `start` to `PORT_LAST`.
+    pub fn take_port_block_from(&self, workspace_id: &str, start: u32) -> Result<u32> {
+        if start == 0 || start.saturating_add(PORT_BLOCK - 1) > PORT_LAST {
+            return Err(StoreError::Invalid(format!(
+                "the port blocks cannot start at {start}: no block fits from there to {PORT_LAST}"
+            )));
+        }
         // BEGIN IMMEDIATE: the read of the taken blocks and the write of the
         // new one are one transaction, so two engines cannot take one block.
         let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
@@ -262,7 +277,7 @@ impl Store {
             return Ok(base);
         }
 
-        let mut taken: HashSet<u32> = HashSet::new();
+        let mut taken: BTreeSet<u32> = BTreeSet::new();
         {
             let mut stmt = tx.prepare("SELECT port_base FROM workspace WHERE port_base != 0 AND state NOT IN (?1, ?2)")?;
             let mut rows = stmt.query(params![pb::WorkspaceState::Archived as i32, pb::WorkspaceState::Moved as i32])?;
@@ -272,13 +287,14 @@ impl Store {
             }
         }
 
-        let mut base = PORT_FIRST;
+        let mut base = start;
         loop {
             // The last block that fits ends at `PORT_LAST`.
             if base + PORT_BLOCK - 1 > PORT_LAST {
                 return Err(StoreError::Full(format!("no port block is left under {PORT_LAST}")));
             }
-            if !taken.contains(&base) {
+            // No taken block starts less than a block away, on either side.
+            if taken.range(base.saturating_sub(PORT_BLOCK - 1)..base + PORT_BLOCK).next().is_none() {
                 break;
             }
             base += PORT_BLOCK;

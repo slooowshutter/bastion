@@ -16,7 +16,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use pitwall_core::limits::{FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARDS_MAX, HANDSHAKE_TIMEOUT, PING_INTERVAL, PING_TIMEOUT};
+use pitwall_core::limits::{
+    FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARD_DIAL_TIMEOUT, FORWARDS_MAX, HANDSHAKE_TIMEOUT, PING_INTERVAL, PING_TIMEOUT,
+};
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb::ErrorCode;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -241,7 +243,7 @@ impl Frame for tungstenite::Message {
 }
 
 /// Moves the bytes between a WebSocket and a TCP connection until one side
-/// ends, `stop` ends, or no pong came for `PING_TIMEOUT`. Returns why, for
+/// ends, `stop` ends, or the peer gave no sign of life for `PING_TIMEOUT`. Returns why, for
 /// the log.
 ///
 /// Each direction moves one chunk at a time: it reads the next chunk only
@@ -258,8 +260,13 @@ where
 {
     let (mut sink, mut stream) = socket.split();
     let (mut tcp_rx, mut tcp_tx) = tcp.into_split();
-    let last_pong = Mutex::new(Instant::now());
-    let pong_at = || *last_pong.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    // The last sign of life of the peer: any message from it.
+    let alive_at = Mutex::new(Instant::now());
+    let alive = || *alive_at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now();
+    // True while this side waits in its write to the port. It reads no
+    // message then (one chunk at a time), so it sees no sign of life, and
+    // the peer is not the one that is slow.
+    let (writing, mut written) = tokio::sync::watch::channel(false);
 
     let down = async {
         let mut chunk = vec![0u8; FORWARD_CHUNK_BYTES];
@@ -286,14 +293,22 @@ where
     };
     let up = async {
         loop {
-            match stream.next().await.map(|message| message.map(Frame::part)) {
+            let part = stream.next().await.map(|message| message.map(Frame::part));
+            if matches!(part, Some(Ok(_))) {
+                alive();
+            }
+            match part {
                 Some(Ok(Part::Data(bytes))) => {
-                    if tcp_tx.write_all(&bytes).await.is_err() {
+                    writing.send_replace(true);
+                    let wrote = tcp_tx.write_all(&bytes).await;
+                    // The clock of the silence starts again from here.
+                    alive();
+                    writing.send_replace(false);
+                    if wrote.is_err() {
                         return "the connection to the port failed";
                     }
                 }
-                Some(Ok(Part::Pong)) => *last_pong.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Instant::now(),
-                Some(Ok(Part::Nothing)) => {}
+                Some(Ok(Part::Pong | Part::Nothing)) => {}
                 Some(Ok(Part::Text)) => return "the peer sent a text message",
                 Some(Ok(Part::Close)) | None => return "the peer closed the WebSocket",
                 // A message over `FORWARD_CHUNK_BYTES` ends here too.
@@ -302,14 +317,24 @@ where
         }
     };
     let silence = async {
-        // A side that is stuck in a write sends no ping and reads no pong:
-        // this ends it too.
+        // The peer sends a ping in each interval and answers each of ours:
+        // `PING_TIMEOUT` with no message at all, and it is gone. Not while
+        // this side waits in its write to the port: a port that reads
+        // slowly (a paused download, a server at a breakpoint) slows the
+        // forward down and does not end it. A peer that goes away in that
+        // time is found by the write that fails, or after it by this clock.
         loop {
-            let waited = pong_at().elapsed();
-            if waited >= PING_TIMEOUT {
-                return "no pong in time";
+            if written.wait_for(|writing| !*writing).await.is_err() {
+                return "the pump ended";
             }
-            tokio::time::sleep(PING_TIMEOUT - waited).await;
+            let waited = alive_at.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).elapsed();
+            if waited >= PING_TIMEOUT {
+                return "no sign of life of the peer in time";
+            }
+            tokio::select! {
+                () = tokio::time::sleep(PING_TIMEOUT - waited) => {}
+                _ = written.changed() => {}
+            }
         }
     };
     let end = tokio::select! {
@@ -374,10 +399,15 @@ pub async fn dial(to: &ForwardTo) -> Result<ClientSocket, ForwardError> {
     let config = tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(FORWARD_CHUNK_BYTES))
         .max_frame_size(Some(FORWARD_CHUNK_BYTES));
-    match tokio_tungstenite::connect_async_with_config(request, Some(config), false).await {
-        Ok((socket, _)) => Ok(socket),
-        Err(tungstenite::Error::Http(response)) => Err(ForwardError::Refused(response.status().as_u16())),
-        Err(error) => Err(failed(&error)),
+    let answer = tokio_tungstenite::connect_async_with_config(request, Some(config), false);
+    match tokio::time::timeout(FORWARD_DIAL_TIMEOUT, answer).await {
+        Ok(Ok((socket, _))) => Ok(socket),
+        Ok(Err(tungstenite::Error::Http(response))) => Err(ForwardError::Refused(response.status().as_u16())),
+        Ok(Err(error)) => Err(failed(&error)),
+        Err(_) => Err(failed(&format!(
+            "the host did not answer in {} seconds",
+            FORWARD_DIAL_TIMEOUT.as_secs()
+        ))),
     }
 }
 

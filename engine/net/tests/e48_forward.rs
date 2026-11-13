@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use pitwall_core::limits::{FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARDS_MAX, PING_INTERVAL, PING_TIMEOUT};
+use pitwall_core::limits::{FORWARD_CHUNK_BYTES, FORWARD_CONNECTIONS_MAX, FORWARD_DIAL_TIMEOUT, FORWARDS_MAX, PING_INTERVAL, PING_TIMEOUT};
 use pitwall_core::{EngineError, Paths};
 use pitwall_net::conn::Host;
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
@@ -865,6 +865,30 @@ async fn e48_the_client_side_closes_one_connection_more_than_the_limit_at_once()
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn e48_a_host_that_does_not_answer_the_upgrade_request_ends_the_dial() {
+    // Something takes the connection and says nothing.
+    let (silent, address) = listener().await;
+    let held = tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((stream, _)) = silent.accept().await {
+            held.push(stream);
+        }
+    });
+    let to = ForwardTo {
+        host: address.to_string(),
+        workspace_id: new_id(),
+        port: 3000,
+        device_id: new_id(),
+        token: "0".repeat(64),
+    };
+    let started = Instant::now();
+    let answer = within("the end of the dial", fwd::dial(&to)).await;
+    assert!(matches!(answer, Err(ForwardError::Failed(_))), "the dial ended with a socket");
+    assert!(started.elapsed() >= FORWARD_DIAL_TIMEOUT, "ended after {:?}", started.elapsed());
+    held.abort();
+}
+
 // ------------------------------------------------- the checker of card E48
 
 /// Checker of E48, finding 2. A reader that is alive but slow: a browser
@@ -914,5 +938,10 @@ async fn e48_check_a_download_whose_reader_pauses_longer_than_the_ping_timeout_a
         );
         at += count;
     }
-    assert_eq!(at, SIZE, "a download whose reader paused for {:?} was cut", PING_TIMEOUT + Duration::from_secs(5));
+    assert_eq!(
+        at,
+        SIZE,
+        "a download whose reader paused for {:?} was cut",
+        PING_TIMEOUT + Duration::from_secs(5)
+    );
 }

@@ -205,7 +205,8 @@ impl Engine {
                     shared::make_context(&worktree, &exclude)?;
                 }
                 WorkspaceStep::Ports => {
-                    workspace.port_base = self.store(|s| s.take_port_block(&workspace.workspace_id))?;
+                    let start = crate::ports::port_block_start(self.paths())?;
+                    workspace.port_base = self.store(|s| s.take_port_block_from(&workspace.workspace_id, start))?;
                 }
                 WorkspaceStep::Setup => self.setup(&project, &mut workspace).await?,
                 _ => {}
