@@ -17,13 +17,44 @@ root="$top/root"
 engine=""
 keeper=""
 
+pids="/tmp/pw-test16.pids"
+
+# Every process that this script started, and what those started, found by
+# parent PID. Never by a pattern: other tests and gates run on this Mac at
+# the same time, and a pattern kill stops them too (13 Nov).
+family() {
+    local pid
+    for pid in "$@"; do
+        echo "$pid"
+        # shellcheck disable=SC2046
+        family $(pgrep -P "$pid" 2>/dev/null || true)
+    done
+}
+# The PIDs of a run before this one that did not end well: `pids` holds what
+# it started. A PID counts only while its program is still one of this test
+# (a number can belong to another program by now).
+leftovers() {
+    local pid
+    [ -f "$pids" ] || return 0
+    while read -r pid; do
+        case "$(ps -o command= -p "$pid" 2>/dev/null)" in
+            *"$top/"*) echo "$pid" ;;
+        esac
+    done < "$pids"
+}
+
 cleanup() {
+    # The shells of the terminals are children of the Keeper: the whole
+    # family is listed before its parents end.
+    local all
+    # shellcheck disable=SC2046,SC2086
+    all="$(family $engine $keeper $(leftovers))"
     [ -z "$engine" ] || kill -TERM "$engine" 2>/dev/null || true
     [ -z "$keeper" ] || kill -TERM "$keeper" 2>/dev/null || true
     sleep 0.5
-    # The shells of the terminals: the Keeper kept them open.
-    pkill -f "$top/" 2>/dev/null || true
-    rm -rf "$top"
+    # shellcheck disable=SC2086
+    [ -z "$all" ] || kill $all 2>/dev/null || true
+    rm -rf "$top" "$pids"
 }
 trap cleanup EXIT
 cleanup
@@ -55,6 +86,7 @@ wait_for() { # what, command...
 start_engine() {
     SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
     engine=$!
+    echo "$engine" >> "$pids"
     wait_for "the start of the engine" tool term list
 }
 # Not `grep -q`: it ends at the first match, the tool then dies of a closed
@@ -80,6 +112,7 @@ quiet_git -C "$main" push -q origin main
 
 "$top/bin/pitwalld" --role keeper --root "$root" &
 keeper=$!
+echo "$keeper" >> "$pids"
 wait_for "the start of the Keeper" test -S "$root/state/keeper.sock"
 start_engine
 
