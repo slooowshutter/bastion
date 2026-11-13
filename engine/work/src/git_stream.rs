@@ -155,7 +155,11 @@ impl Engine {
             }
             fetch.started = Some(Instant::now());
         }
-        let env = self.project_env(&project)?;
+        let mut env = self.project_env(&project)?;
+        // The words of git decide which fixed text the client gets
+        // (`fetch_error_text`): they must be the English ones.
+        env.retain(|(name, _)| name != "LC_ALL" && name != "LANGUAGE");
+        env.push(("LC_ALL".to_string(), "C".to_string()));
         let main = std::path::Path::new(&project.main_path);
         // Git locks the repository: the fetch waits behind a workspace
         // that is being made (CONTRACTS-2.md section 6).
