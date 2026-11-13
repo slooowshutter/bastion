@@ -396,6 +396,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones the app needs to `Lim
 | 31 | `port_block_start` in `state/settings.json` (default 41000) is where the engine starts its port blocks; a block shares no port with a taken one. The test engine of the 14 gets 45000, so its workspaces never get the stable engine's numbers. Workspaces made before keep their blocks | Card E48: the two engines on one host handed out the same blocks |
 | 32 | 7.4 step 7: before the worktree is pruned, `<git dir>/worktrees/<id>/modules` (the git folders of submodules fetched in the workspace, with their unpushed commits) moves to `state/archive/<id>/modules`, and a restore moves it back | Card E45: `git worktree prune` deleted a submodule's unpushed commits at an archive |
 | 33 | A resend after a failed step of `archive_workspace`, `restore_workspace` or `delete_workspace` uses a new `command_id` (a repeated ID gives back the stored error); the commands answer at their end and run as their own task, so a client that goes away does not stop one between steps | Card E45; card A30 sends a fresh ID for "Try again" |
+| 34 | The app offers "Push with force" on the fixed text `origin has commits that this branch does not have`, not on `FAILED_PRECONDITION` alone (that code also answers "no GitHub origin", "no GitHub login" and a workspace that is not ready); a test ties the app's text to the engine's | Card A35 and its checker: 5.2 said "by the code alone" |
 
 ## 17. The cards
 
