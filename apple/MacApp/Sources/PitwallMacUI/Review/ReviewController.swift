@@ -120,6 +120,8 @@ public final class ReviewController {
         /// of each save. The answer of a read that came after another step
         /// is old and changes nothing (review finding 15).
         var step = 0
+        /// The save on its way, until its answer is used.
+        var saving: Task<Void, Never>?
         /// A look at the revision is on its way: the next one waits for it
         /// (review finding 13).
         var isPolling = false
@@ -944,7 +946,7 @@ public final class ReviewController {
         session.step += 1
         show(session)
         let path = session.path
-        Task {
+        session.saving = Task {
             let result = await Self.attempt {
                 let answer = try await connection.writeFile(
                     workspaceID: key.workspaceID, path: path, baseRevision: create ? "" : baseRevision, data: data, create: create)
@@ -1023,6 +1025,41 @@ public final class ReviewController {
 
     private func renderEditor() {
         shell.setCover(shownEditor?.view)
+    }
+
+    // MARK: - Quit (review finding 5)
+
+    /// The editors whose text is not saved, in every workspace, also those
+    /// that are not on the screen: the one on the screen first, then in the
+    /// order of their workspaces.
+    public var unsavedEditors: [(key: Key, path: String)] {
+        editors.filter { $0.value.isDirty }
+            .sorted { ($0.key == key ? 0 : 1, $0.key.hostID, $0.key.workspaceID) < ($1.key == key ? 0 : 1, $1.key.hostID, $1.key.workspaceID) }
+            .map { ($0.key, $0.value.path) }
+    }
+
+    /// Saves every editor whose text is not saved, as its "Save" does, and
+    /// waits for the answers: the app quits after them. Returns the first
+    /// editor whose text is not on disk now (a conflict, an error, text
+    /// typed during the save), or `nil` when every one was written. A host
+    /// that is not connected is not asked: the save would wait for it, and
+    /// the app with it.
+    func saveUnsavedEditors() async -> (key: Key, path: String)? {
+        // A save on its way first: its answer tells what is on disk.
+        for session in editors.values { await session.saving?.value }
+        let unsaved = unsavedEditors.compactMap { item in editors[item.key].map { (key: item.key, session: $0) } }
+        for (key, session) in unsaved {
+            guard isReady(key.hostID) else {
+                session.model.error = "Not saved: no connection to this host"
+                show(session)
+                continue
+            }
+            send(.save(session.view.text), in: session, of: key)
+        }
+        for (_, session) in unsaved { await session.saving?.value }
+        return unsaved.first { key, session in
+            editors[key] === session && (session.isDirty || session.model.conflict != nil || !session.model.error.isEmpty)
+        }.map { ($0.key, $0.session.path) }
     }
 
     /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). A
