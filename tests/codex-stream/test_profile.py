@@ -272,6 +272,18 @@ class ProfileTest(unittest.TestCase):
         os.remove(self.marker)
         shutil.rmtree(copy)
 
+        # The two lists of 5.7 rule 8, as the contract writes them. Before the
+        # engine's sequence: its restore ends with `git reset` to the HEAD of the
+        # checkpoint (CONTRACTS-3.md 10.7), which unstages a gitlink that was
+        # never committed.
+        links = git(self.wt, "ls-files", "-s", "-z").stdout.split("\0")
+        self.assertTrue(any(r.startswith("160000 ") and r.endswith("\tsub") for r in links), links)
+        os.makedirs(os.path.join(self.wt, "other"))
+        git(os.path.join(self.wt, "other"), "init", "-q")
+        others = git(self.wt, "ls-files", "--others", "--exclude-standard", "--directory", "-z").stdout.split("\0")
+        self.assertIn("other/", others)
+        self.assertFalse(os.path.exists(self.marker), "a list of rule 8 ran the plant")
+
         # The engine's own sequence on the host, with the gitlink in the owner's index.
         said = cargo_helper("e62_git_rules", "e62_suite_host_sequence", {
             "PITWALL_E62_WORKSPACE": self.wt,
@@ -280,14 +292,6 @@ class ProfileTest(unittest.TestCase):
         self.assertIn("E62 SEQUENCE OK", said)
         self.assertFalse(os.path.exists(self.marker), "a program of the nested repository ran on the host")
 
-        # The two lists of 5.7 rule 8, as the contract writes them.
-        links = git(self.wt, "ls-files", "-s", "-z").stdout.split("\0")
-        self.assertTrue(any(r.startswith("160000 ") and r.endswith("\tsub") for r in links), links)
-        os.makedirs(os.path.join(self.wt, "other"))
-        git(os.path.join(self.wt, "other"), "init", "-q")
-        others = git(self.wt, "ls-files", "--others", "--exclude-standard", "--directory", "-z").stdout.split("\0")
-        self.assertIn("other/", others)
-        self.assertFalse(os.path.exists(self.marker), "a list of rule 8 ran the plant")
 
     @staticmethod
     def read(path):
