@@ -12,13 +12,19 @@ public enum ChatAccounts {
     /// once (the first counts). With none: ["a"], the default account
     /// (CONTRACTS-3.md 3.2).
     public static func names(of accounts: [PWAgentAccount]) -> [String] {
-        notBuilt("A36a")
+        var names: [String] = []
+        for account in accounts where account.agent == "claude" {
+            if !names.contains(account.name) {
+                names.append(account.name)
+            }
+        }
+        return names.isEmpty ? ["a"] : names
     }
 
     /// What the picker and the buttons write for an account: "Account
     /// <name>", for example "Account b".
     public static func label(_ name: String) -> String {
-        notBuilt("A36a")
+        "Account \(name)"
     }
 
     /// The costs of a change of account, as the confirmation lists them
@@ -34,6 +40,6 @@ public enum ChatAccounts {
     /// <to>? It leaves account <from> at the end of the turn that runs, or
     /// now when none runs."
     public static func confirmText(from: String, to: String) -> String {
-        notBuilt("A36a")
+        "Continue this chat on account \(to)? It leaves account \(from) at the end of the turn that runs, or now when none runs."
     }
 }

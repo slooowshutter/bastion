@@ -958,6 +958,38 @@ async fn e44_create_stops_at_a_push_that_fails() {
     assert_eq!(w.calls(), [""; 0], "gh never ran");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn e44_create_counts_the_branch_and_not_the_head_of_the_worktree() {
+    let w = World::new();
+    // Another branch gets a commit, and the worktree is switched to it.
+    // `caracas` (the branch of the workspace) has no commit ahead of the
+    // base: the count must ask `refs/heads/caracas`, not `HEAD`.
+    git(&w.ws, &["checkout", "-q", "-b", "other"]);
+    w.commit("other.txt");
+    let error = create_pull_request(w.place(), "A title", "", false)
+        .await
+        .expect_err("the branch has no commit");
+    assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, NO_COMMIT));
+    assert_eq!(w.calls(), [""; 0], "gh never ran");
+    assert_eq!(branch_at(&w.origin, "caracas"), None, "nothing was pushed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e44_create_answers_done_with_no_pull_request_when_the_read_back_fails() {
+    let w = World::new();
+    w.commit("one.txt");
+    // `gh pr create` works and prints the address, but reading the new pull
+    // request back fails: no error, so the owner never makes a second one.
+    write(&w.gh.join("create.out"), "https://github.com/acme/app/pull/7\n");
+    fail(&w.gh, "pr-view", 1, "error connecting to api.github.com\n");
+    let made = create_pull_request(w.place(), "A title", "A body", false)
+        .await
+        .expect("no error: the pull request exists on GitHub all the same");
+    assert_eq!(made, pb::PullRequest::default());
+    assert_eq!(names_in(&w.tmp), [""; 0], "the body file is removed");
+    assert!(w.calls().iter().any(|call| call.starts_with("[pr][create]")), "{:?}", w.calls());
+}
+
 // ------------------------------------------------------- 5.4 the round
 
 #[tokio::test(flavor = "multi_thread")]

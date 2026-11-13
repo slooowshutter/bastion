@@ -22,18 +22,20 @@
 //! `github_repo` is the lead's and is written: the `git:` stream needs it.
 //! Every other function is a stub of card E44.
 
-// The stubs do not use their arguments. Card E44 removes this line, and the
-// `dead_code` line of each private constant below.
-#![allow(unused_variables)]
-
 use std::collections::HashMap;
+use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::Path;
 
-use pitwall_core::{EngineError, not_built};
+use pitwall_core::EngineError;
+use pitwall_core::limits::{CHECKS_MAX, PR_BODY_MAX_BYTES, PR_LIST_MAX, PR_TITLE_MAX, PUSH_TIMEOUT, TOOL_TIMEOUT};
+use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::{CheckState, ErrorCode, PullRequestState};
+use serde_json::Value;
 
 use crate::git::Env;
-use crate::tools::Tools;
+use crate::tools::{ToolRun, Tools, run, run_to_file};
 
 /// 5.2: origin has commits that the branch does not have. The code is
 /// `FAILED_PRECONDITION`: the app offers "Push with force" by the code.
@@ -63,12 +65,79 @@ pub const GH_FAILED: &str = "gh failed";
 
 /// The start of the name of the body file of `gh pr create`, in `tmp`. The
 /// whole name is this plus a new UUID.
-#[allow(dead_code)]
 const BODY_PREFIX: &str = "pitwall-pr-";
 
 /// The start of the name of a file that holds an output of `gh`, in `tmp`.
-#[allow(dead_code)]
 const OUTPUT_PREFIX: &str = "pitwall-gh-";
+
+/// `TOOL_FAILED` with one of the fixed texts.
+fn failed(text: &str) -> EngineError {
+    EngineError::new(ErrorCode::ToolFailed, text)
+}
+
+/// `FAILED_PRECONDITION` with a fixed text.
+fn refused(text: &str) -> EngineError {
+    EngineError::new(ErrorCode::FailedPrecondition, text)
+}
+
+/// A run of `gh` that failed, as one of the three fixed texts (5.4 rule 7):
+/// a run that did not end in time is `NO_ANSWER`, one that did not start or
+/// whose output cannot be read is `GH_FAILED`. Pure.
+fn gh_failure(error: &EngineError) -> EngineError {
+    let text = if error.message.contains("did not end") {
+        NO_ANSWER
+    } else {
+        GH_FAILED
+    };
+    failed(text)
+}
+
+/// The error of a run of `git push` that did not start or did not end
+/// (5.2): a run that did not end in time is `PUSH_TOO_LONG`, every other
+/// one is `PUSH_FAILED`. Pure.
+fn push_failure(error: &EngineError) -> EngineError {
+    let text = if error.message.contains("did not end") {
+        PUSH_TOO_LONG
+    } else {
+        PUSH_FAILED
+    };
+    failed(text)
+}
+
+/// The status of a run of `gh` that is not 0, as one of the three fixed
+/// texts, and the status of the answer. Pure.
+fn gh_answer(outcome: Result<ToolRun, EngineError>) -> Result<ToolRun, EngineError> {
+    match outcome {
+        Ok(run) if run.success() => Ok(run),
+        Ok(run) => Err(failed(gh_error(run.status, &run.stderr))),
+        Err(error) => Err(gh_failure(&error)),
+    }
+}
+
+/// One run of `gh` with `TOOL_TIMEOUT`, with the failure mapped. The
+/// environment of `place` goes to it as it is.
+async fn gh_run(tools: &Tools, args: &[&str], cwd: &Path, env: &Env) -> Result<ToolRun, EngineError> {
+    gh_answer(run(&tools.gh, args, cwd, env, TOOL_TIMEOUT).await)
+}
+
+/// One run of `gh` written to a new file of `dir` (`run_to_file`: the
+/// answer can be long), whose text is the answer. The file is removed in
+/// every case, also when the run fails. Pure of GitHub.
+async fn gh_to_file(tools: &Tools, args: &[&str], cwd: &Path, env: &Env, dir: &Path) -> Result<String, EngineError> {
+    let path = dir.join(format!("{OUTPUT_PREFIX}{}", new_id()));
+    let outcome = run_to_file(&tools.gh, args, cwd, env, TOOL_TIMEOUT, &path).await;
+    let answer = match gh_answer(outcome) {
+        Ok(_) => std::fs::read_to_string(&path).map_err(|error| {
+            tracing::warn!(%error, "the output of gh could not be read");
+            failed(GH_FAILED)
+        }),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = std::fs::remove_file(&path) {
+        tracing::warn!(%error, "the output file of gh could not be removed");
+    }
+    answer
+}
 
 /// The origin rule of 5.1: `<owner>/<name>` of an origin that is a GitHub
 /// repository, with its case kept, or `None`. Pure.
@@ -130,7 +199,19 @@ pub enum PushRefusal {
 /// - `Refused`: there is a `!` line, and none of them is as above.
 /// - `Other`: there is no `!` line.
 pub fn push_refusal(porcelain: &str) -> PushRefusal {
-    not_built("E44")
+    let moved = ["non-fast-forward", "fetch first", "stale info", "remote ref updated since checkout"];
+    let mut saw_refused = false;
+    for line in porcelain.lines() {
+        let Some(rest) = line.strip_prefix("!\t") else {
+            continue;
+        };
+        saw_refused = true;
+        let summary = rest.split('\t').nth(1).unwrap_or("");
+        if summary.starts_with("[rejected]") && moved.iter().any(|word| summary.contains(word)) {
+            return PushRefusal::Moved;
+        }
+    }
+    if saw_refused { PushRefusal::Refused } else { PushRefusal::Other }
 }
 
 /// The fixed text for a run of `gh` that ended with a status that is not
@@ -145,7 +226,21 @@ pub fn push_refusal(porcelain: &str) -> PushRefusal {
 ///    status 500 to 599 of GitHub).
 /// 3. `GH_FAILED`: everything else.
 pub fn gh_error(status: Option<i32>, stderr: &str) -> &'static str {
-    not_built("E44")
+    let said = stderr.to_ascii_lowercase();
+    let has = |needle: &str| said.contains(needle);
+    if status == Some(4) || has("gh auth login") || has("not logged in") || has("authentication") || has("http 401") {
+        return NOT_LOGGED_IN;
+    }
+    if has("error connecting")
+        || has("could not resolve host")
+        || has("connection refused")
+        || has("timeout")
+        || has("timed out")
+        || has("http 5")
+    {
+        return NO_ANSWER;
+    }
+    GH_FAILED
 }
 
 /// How many checks of a pull request passed, failed and still run,
@@ -156,6 +251,41 @@ pub struct CheckCounts {
     pub passed: u32,
     pub failed: u32,
     pub pending: u32,
+}
+
+/// A text field of a JSON object: a missing one, or one that is not a text,
+/// is an empty text.
+fn text_field(object: &serde_json::Map<String, Value>, key: &str) -> String {
+    object.get(key).and_then(Value::as_str).unwrap_or("").to_string()
+}
+
+/// A URL of a JSON object: one that does not start with `https://` is
+/// replaced by an empty text (5.4 rule 6).
+fn safe_url(value: Option<&Value>) -> String {
+    match value.and_then(Value::as_str) {
+        Some(url) if url.starts_with("https://") => url.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// The number of a pull request of a JSON value: a whole number of 1 to
+/// `u32::MAX`, else `None`.
+fn number_of(value: Option<&Value>) -> Option<u32> {
+    let number = value?.as_u64()?;
+    (1..=u64::from(u32::MAX)).contains(&number).then_some(number as u32)
+}
+
+/// The state of a pull request (5.4 rule 5). Words are compared with no
+/// regard to case. A missing `state` is read as `OPEN`.
+fn state_of(state: Option<&str>, is_draft: bool) -> i32 {
+    let word = state.unwrap_or("OPEN").to_ascii_uppercase();
+    match word.as_str() {
+        "OPEN" if is_draft => PullRequestState::Draft as i32,
+        "OPEN" => PullRequestState::Open as i32,
+        "MERGED" => PullRequestState::Merged as i32,
+        "CLOSED" => PullRequestState::Closed as i32,
+        _ => PullRequestState::Unspecified as i32,
+    }
 }
 
 /// The checks of a pull request, from the JSON that
@@ -207,7 +337,98 @@ pub struct CheckCounts {
 ///   the first `CHECKS_MAX`; and the counts of all of them, before the cut:
 ///   `PASSED` in `passed`, `FAILED` in `failed`, `PENDING` in `pending`.
 pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineError> {
-    not_built("E44")
+    let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
+    let object = value.as_object().ok_or_else(|| failed(GH_FAILED))?;
+    let entries = match object.get("statusCheckRollup") {
+        None | Some(Value::Null) => &[][..],
+        Some(Value::Array(entries)) => entries.as_slice(),
+        Some(_) => return Err(failed(GH_FAILED)),
+    };
+    // The newest entry of each name.
+    let mut by_name: HashMap<String, (String, pb::Check)> = HashMap::new();
+    for entry in entries {
+        let Some(entry) = entry.as_object() else {
+            continue;
+        };
+        let kind = match entry.get("__typename").and_then(Value::as_str) {
+            Some("CheckRun") => Kind::Run,
+            Some("StatusContext") => Kind::Status,
+            Some("") | None => {
+                if entry.contains_key("context") {
+                    Kind::Status
+                } else {
+                    Kind::Run
+                }
+            }
+            Some(_) => continue,
+        };
+        let (name, state, url) = match kind {
+            Kind::Run => {
+                let name = text_field(entry, "name");
+                let workflow = text_field(entry, "workflowName");
+                let name = if workflow.is_empty() {
+                    name
+                } else {
+                    format!("{workflow} / {name}")
+                };
+                let status = text_field(entry, "status").to_ascii_uppercase();
+                let state = if status != "COMPLETED" {
+                    CheckState::Pending
+                } else {
+                    match text_field(entry, "conclusion").to_ascii_uppercase().as_str() {
+                        "SUCCESS" | "NEUTRAL" => CheckState::Passed,
+                        "SKIPPED" => CheckState::Skipped,
+                        "CANCELLED" => CheckState::Cancelled,
+                        _ => CheckState::Failed,
+                    }
+                };
+                (name, state, safe_url(entry.get("detailsUrl")))
+            }
+            Kind::Status => {
+                let name = text_field(entry, "context");
+                let state = match text_field(entry, "state").to_ascii_uppercase().as_str() {
+                    "SUCCESS" => CheckState::Passed,
+                    "PENDING" | "EXPECTED" => CheckState::Pending,
+                    _ => CheckState::Failed,
+                };
+                (name, state, safe_url(entry.get("targetUrl")))
+            }
+        };
+        let started = text_field(entry, "startedAt");
+        let check = pb::Check {
+            name: name.clone(),
+            state: state as i32,
+            url,
+        };
+        let replace = match by_name.get(&name) {
+            Some((old, _)) => old.as_str() <= started.as_str(),
+            None => true,
+        };
+        if replace {
+            by_name.insert(name, (started, check));
+        }
+    }
+    let mut counts = CheckCounts::default();
+    let mut checks: Vec<pb::Check> = Vec::with_capacity(by_name.len());
+    for (_, check) in by_name.into_values() {
+        match CheckState::try_from(check.state).unwrap_or(CheckState::Unspecified) {
+            CheckState::Passed => counts.passed += 1,
+            CheckState::Failed => counts.failed += 1,
+            CheckState::Pending => counts.pending += 1,
+            CheckState::Skipped | CheckState::Cancelled | CheckState::Unspecified => {}
+        }
+        checks.push(check);
+    }
+    checks.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+    checks.truncate(CHECKS_MAX);
+    Ok((checks, counts))
+}
+
+/// The kind of an entry of `statusCheckRollup`.
+#[derive(Clone, Copy)]
+enum Kind {
+    Run,
+    Status,
 }
 
 /// The pull request of each branch, from the JSON list that `gh pr list
@@ -240,7 +461,55 @@ pub fn checks_of(json: &str) -> Result<(Vec<pb::Check>, CheckCounts), EngineErro
 /// - `checks` is empty, the three counts are 0 and `existed` is false:
 ///   the caller fills them.
 pub fn pull_requests_of(json: &str) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
-    not_built("E44")
+    let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
+    let list = value.as_array().ok_or_else(|| failed(GH_FAILED))?;
+    // One entry per branch: open first, then the newest `updatedAt`, then
+    // the higher `number`.
+    let mut by_branch: HashMap<String, (bool, String, u32, pb::PullRequest)> = HashMap::new();
+    for entry in list {
+        let Some(object) = entry.as_object() else {
+            continue;
+        };
+        let Some(number) = number_of(object.get("number")) else {
+            continue;
+        };
+        let branch = text_field(object, "headRefName");
+        if branch.is_empty() {
+            continue;
+        }
+        if object.get("isCrossRepository").and_then(Value::as_bool).unwrap_or(false) {
+            continue;
+        }
+        let state = object.get("state").and_then(Value::as_str);
+        let is_draft = object.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+        let raw_open = state.is_none_or(|word| word.eq_ignore_ascii_case("OPEN"));
+        let updated = text_field(object, "updatedAt");
+        let pull_request = pb::PullRequest {
+            number,
+            url: safe_url(object.get("url")),
+            state: state_of(state, is_draft),
+            ..Default::default()
+        };
+        let better = match by_branch.get(&branch) {
+            None => true,
+            Some((open, old_updated, old_number, _)) => {
+                if raw_open != *open {
+                    raw_open
+                } else if updated != *old_updated {
+                    updated.as_str() > old_updated.as_str()
+                } else {
+                    number > *old_number
+                }
+            }
+        };
+        if better {
+            by_branch.insert(branch, (raw_open, updated, number, pull_request));
+        }
+    }
+    Ok(by_branch
+        .into_iter()
+        .map(|(branch, (_, _, _, pull_request))| (branch, pull_request))
+        .collect())
 }
 
 /// What the engine knows of a workspace for a push or a pull request.
@@ -287,7 +556,43 @@ pub struct Place<'a> {
 /// (the message of the error of `run` holds `did not end`); `GH_FAILED`
 /// when it did not start, and when its output cannot be read.
 pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullRequest>, EngineError> {
-    not_built("E44")
+    let list = gh_run(
+        place.tools,
+        &[
+            "pr",
+            "list",
+            "--repo",
+            place.repo,
+            "--head",
+            place.branch,
+            "--state",
+            "open",
+            "--json",
+            "number,url,isDraft,isCrossRepository,headRefName",
+        ],
+        place.worktree,
+        place.env,
+    )
+    .await?;
+    let by_branch = pull_requests_of(&list.stdout)?;
+    let Some(mut pull_request) = by_branch.get(place.branch).cloned() else {
+        return Ok(None);
+    };
+    let number = pull_request.number.to_string();
+    let json = gh_to_file(
+        place.tools,
+        &["pr", "view", &number, "--repo", place.repo, "--json", "statusCheckRollup"],
+        place.worktree,
+        place.env,
+        place.tmp,
+    )
+    .await?;
+    let (checks, counts) = checks_of(&json)?;
+    pull_request.checks = checks;
+    pull_request.checks_passed = counts.passed;
+    pull_request.checks_failed = counts.failed;
+    pull_request.checks_pending = counts.pending;
+    Ok(Some(pull_request))
 }
 
 /// The push of 5.2, with no look at GitHub after it.
@@ -306,7 +611,34 @@ pub async fn open_pull_request(place: Place<'_>) -> Result<Option<pb::PullReques
 ///    holds `did not end`): `TOOL_FAILED` with `PUSH_TOO_LONG`. Any other
 ///    error of `run`: `TOOL_FAILED` with `PUSH_FAILED`.
 pub async fn push(place: Place<'_>, force: bool) -> Result<(), EngineError> {
-    not_built("E44")
+    let args = push_args(place.branch, force);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let outcome = run(&place.tools.git, &args, place.worktree, place.env, PUSH_TIMEOUT).await;
+    match outcome {
+        Ok(run) if run.success() => Ok(()),
+        Ok(run) => Err(match push_refusal(&run.stdout) {
+            PushRefusal::Moved => refused(ORIGIN_MOVED),
+            PushRefusal::Refused => failed(PUSH_REFUSED),
+            PushRefusal::Other => failed(PUSH_FAILED),
+        }),
+        Err(error) => Err(push_failure(&error)),
+    }
+}
+
+/// The arguments of `git push` (5.2). Pure. With `force` true the lease and
+/// `--force-if-includes` come after `--porcelain`, and the lease has no
+/// value after the name of the branch. Never `--force`, never
+/// `--no-verify`.
+fn push_args(branch: &str, force: bool) -> Vec<String> {
+    let mut args = vec!["push".to_string(), "--porcelain".to_string()];
+    if force {
+        args.push(format!("--force-with-lease={branch}"));
+        args.push("--force-if-includes".to_string());
+    }
+    args.push("-u".to_string());
+    args.push("origin".to_string());
+    args.push(format!("{branch}:{branch}"));
+    args
 }
 
 /// `push_branch` (5.2): `push(place, force)`, whose error is returned, and
@@ -317,7 +649,14 @@ pub async fn push(place: Place<'_>, force: bool) -> Result<(), EngineError> {
 /// engine answers `done`). An error of `open_pull_request` is not the
 /// error of the push: it goes to the log, and the answer is `Ok(None)`.
 pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::PullRequest>, EngineError> {
-    not_built("E44")
+    push(place, force).await?;
+    match open_pull_request(place).await {
+        Ok(found) => Ok(found),
+        Err(error) => {
+            tracing::warn!(%error, "the pull requests could not be read after a push");
+            Ok(None)
+        }
+    }
 }
 
 /// `create_pull_request` (5.3). The answer is the pull request of the
@@ -330,11 +669,14 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    (`char::is_control`); `body` has more than `PR_BODY_MAX_BYTES` bytes.
 ///    The message says which rule, in your words, and holds neither the
 ///    title nor the body.
-/// 2. `git rev-list --count origin/<base_branch>..HEAD` in the
-///    worktree (`run`, `TOOL_TIMEOUT`). A count of 0, a status that is not
-///    0 (no such ref) and an output that is no number: `FAILED_PRECONDITION`
-///    with `NO_COMMIT`. A run that did not start or did not end:
-///    `TOOL_FAILED` with `PUSH_FAILED`.
+/// 2. `git rev-list --count <base>..refs/heads/<branch>` in the worktree
+///    (`run`, `TOOL_TIMEOUT`), the branch that `push_branch` sends and not
+///    `HEAD` (decision 18): an agent can switch the worktree off the
+///    branch. `<base>` is `origin/<base_branch>`, and the local
+///    `<base_branch>` when origin has no such ref (the no-origin case of
+///    5.3 rule 1). A count of 0, no base ref at all, and an output that is
+///    no number: `FAILED_PRECONDITION` with `NO_COMMIT`. A run that did not
+///    start or did not end: `TOOL_FAILED` with `PUSH_FAILED`.
 /// 3. `push(place, false)`. Its error is returned as it is.
 /// 4. `open_pull_request(place)`. `Some`: that one is the answer, with
 ///    `existed` true. Its error is returned.
@@ -355,12 +697,194 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    with `run_to_file` into `tmp`. The answer is built from that one
 ///    object: `number`, `url` and the state by the rules of
 ///    `pull_requests_of`, the checks and the counts by `checks_of`.
-///    `existed` is false. An object with no `number` above 0:
-///    `TOOL_FAILED` with `GH_FAILED`. When this read fails the pull
-///    request exists all the same: the error is returned, and the next
-///    click of the owner finds it with `existed` true.
+///    `existed` is false. When this read fails after the pull request was
+///    made — a run of `gh` that fails, an output that cannot be read, or an
+///    object with no `number` above 0 — the answer is `done` with no pull
+///    request: `Ok` of an empty one (decision 19). The pull request exists
+///    on GitHub all the same, and the next round of the `git:` stream shows
+///    it; an error would make the owner make a second one.
 pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
-    not_built("E44")
+    check_title(title)?;
+    check_body(body)?;
+
+    if commit_count(place).await? == 0 {
+        return Err(refused(NO_COMMIT));
+    }
+
+    push(place, false).await?;
+
+    if let Some(found) = open_pull_request(place).await? {
+        return Ok(pb::PullRequest { existed: true, ..found });
+    }
+
+    let body_file = place.tmp.join(format!("{BODY_PREFIX}{}", new_id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&body_file)
+    {
+        Ok(mut file) => {
+            if let Err(error) = file.write_all(body.as_bytes()) {
+                tracing::warn!(%error, "the body of a pull request could not be written");
+                let _ = std::fs::remove_file(&body_file);
+                return Err(failed(GH_FAILED));
+            }
+        }
+        Err(error) => {
+            tracing::warn!(%error, "the body of a pull request could not be made");
+            return Err(failed(GH_FAILED));
+        }
+    }
+
+    let body_path = body_file.to_string_lossy().into_owned();
+    let title_arg = format!("--title={title}");
+    let mut args = vec![
+        "pr".to_string(),
+        "create".to_string(),
+        "--repo".to_string(),
+        place.repo.to_string(),
+        "--base".to_string(),
+        place.base_branch.to_string(),
+        "--head".to_string(),
+        place.branch.to_string(),
+        title_arg,
+        "--body-file".to_string(),
+        body_path,
+    ];
+    if draft {
+        args.push("--draft".to_string());
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let outcome = run(&place.tools.gh, &args, place.worktree, place.env, TOOL_TIMEOUT).await;
+    if let Err(error) = std::fs::remove_file(&body_file) {
+        tracing::warn!(%error, "the body file of a pull request could not be removed");
+    }
+    let created = gh_answer(outcome)?;
+
+    let Some(number) = number_from_create(&created.stdout) else {
+        return Err(failed(GH_FAILED));
+    };
+    let number_text = number.to_string();
+    let json = match gh_to_file(
+        place.tools,
+        &[
+            "pr",
+            "view",
+            &number_text,
+            "--repo",
+            place.repo,
+            "--json",
+            "number,url,state,isDraft,statusCheckRollup",
+        ],
+        place.worktree,
+        place.env,
+        place.tmp,
+    )
+    .await
+    {
+        Ok(json) => json,
+        Err(error) => {
+            tracing::warn!(%error, "the new pull request could not be read back");
+            return Ok(pb::PullRequest::default());
+        }
+    };
+    match view_pull_request(&json) {
+        Ok(pull_request) => Ok(pull_request),
+        Err(error) => {
+            tracing::warn!(%error, "the answer of the new pull request could not be read");
+            Ok(pb::PullRequest::default())
+        }
+    }
+}
+
+/// The commits of `refs/heads/<branch>` that the base does not have (5.3
+/// rule 1, decision 18). The range is `<base>..refs/heads/<branch>`, where
+/// `<base>` is `origin/<base_branch>` and the local `<base_branch>` when
+/// origin has no such ref. A count of 0, no base at all, and an output that
+/// is no number are `FAILED_PRECONDITION` with `NO_COMMIT`; a run that did
+/// not start or did not end is `TOOL_FAILED` with `PUSH_FAILED`.
+async fn commit_count(place: Place<'_>) -> Result<u64, EngineError> {
+    let ranges = [
+        format!("origin/{}..refs/heads/{}", place.base_branch, place.branch),
+        format!("{}..refs/heads/{}", place.base_branch, place.branch),
+    ];
+    for range in &ranges {
+        let outcome = run(
+            &place.tools.git,
+            &["rev-list", "--count", range],
+            place.worktree,
+            place.env,
+            TOOL_TIMEOUT,
+        )
+        .await
+        .map_err(|_| failed(PUSH_FAILED))?;
+        if !outcome.success() {
+            continue;
+        }
+        return outcome.stdout.trim().parse().map_err(|_| refused(NO_COMMIT));
+    }
+    Err(refused(NO_COMMIT))
+}
+
+/// The title rule of 5.3: 1 to `PR_TITLE_MAX` characters, no control
+/// character. The message holds neither the title nor the body.
+fn check_title(title: &str) -> Result<(), EngineError> {
+    let count = title.chars().count();
+    if count == 0 {
+        return Err(EngineError::invalid("the title of a pull request is empty"));
+    }
+    if count > PR_TITLE_MAX {
+        return Err(EngineError::invalid("the title of a pull request is too long"));
+    }
+    if title.chars().any(char::is_control) {
+        return Err(EngineError::invalid("the title of a pull request holds a control character"));
+    }
+    Ok(())
+}
+
+/// The body rule of 5.3: at most `PR_BODY_MAX_BYTES` bytes.
+fn check_body(body: &str) -> Result<(), EngineError> {
+    if body.len() > PR_BODY_MAX_BYTES {
+        return Err(EngineError::invalid("the body of a pull request is too long"));
+    }
+    Ok(())
+}
+
+/// The number of a pull request from what `gh pr create` printed: the last
+/// line that is not empty, trimmed, that starts with `https://` and ends
+/// with `/pull/<digits>`, above 0. Pure.
+fn number_from_create(output: &str) -> Option<u32> {
+    let last = output.lines().rev().find(|line| !line.trim().is_empty())?;
+    let last = last.trim();
+    let rest = last.strip_prefix("https://")?;
+    let (_, digits) = rest.rsplit_once("/pull/")?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let number: u32 = digits.parse().ok()?;
+    (number > 0).then_some(number)
+}
+
+/// Builds the answer of 5.3 step 7 from the object that
+/// `gh pr view … --json number,url,state,isDraft,statusCheckRollup` prints.
+/// Pure.
+fn view_pull_request(json: &str) -> Result<pb::PullRequest, EngineError> {
+    let value: Value = serde_json::from_str(json).map_err(|_| failed(GH_FAILED))?;
+    let object = value.as_object().ok_or_else(|| failed(GH_FAILED))?;
+    let number = number_of(object.get("number")).ok_or_else(|| failed(GH_FAILED))?;
+    let (checks, counts) = checks_of(json)?;
+    let is_draft = object.get("isDraft").and_then(Value::as_bool).unwrap_or(false);
+    Ok(pb::PullRequest {
+        existed: false,
+        number,
+        url: safe_url(object.get("url")),
+        state: state_of(object.get("state").and_then(Value::as_str), is_draft),
+        checks,
+        checks_passed: counts.passed,
+        checks_failed: counts.failed,
+        checks_pending: counts.pending,
+    })
 }
 
 /// One round of 5.4 for one project: its pull requests, by branch.
@@ -393,5 +917,162 @@ pub async fn round(
     branches: &[String],
     tmp: &Path,
 ) -> Result<HashMap<String, pb::PullRequest>, EngineError> {
-    not_built("E44")
+    let limit = PR_LIST_MAX.to_string();
+    let json = gh_to_file(
+        tools,
+        &[
+            "pr",
+            "list",
+            "--repo",
+            repo,
+            "--state",
+            "all",
+            "--limit",
+            &limit,
+            "--json",
+            "number,url,state,isDraft,headRefName,isCrossRepository,updatedAt",
+        ],
+        main,
+        env,
+        tmp,
+    )
+    .await?;
+    let mut by_branch = pull_requests_of(&json)?;
+    for branch in branches {
+        let Some(number) = by_branch.get(branch).map(|pull_request| pull_request.number) else {
+            continue;
+        };
+        let number = number.to_string();
+        let checks_json = gh_to_file(
+            tools,
+            &["pr", "view", &number, "--repo", repo, "--json", "statusCheckRollup"],
+            main,
+            env,
+            tmp,
+        )
+        .await?;
+        let (checks, counts) = checks_of(&checks_json)?;
+        if let Some(pull_request) = by_branch.get_mut(branch) {
+            pull_request.checks = checks;
+            pull_request.checks_passed = counts.passed;
+            pull_request.checks_failed = counts.failed;
+            pull_request.checks_pending = counts.pending;
+        }
+    }
+    Ok(by_branch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e44_the_push_of_a_branch_is_a_list_of_arguments() {
+        let plain = push_args("caracas", false);
+        assert_eq!(plain, ["push", "--porcelain", "-u", "origin", "caracas:caracas"]);
+        assert!(!plain.iter().any(|arg| arg == "--force" || arg == "--no-verify"));
+
+        let forced = push_args("caracas", true);
+        assert_eq!(
+            forced,
+            [
+                "push",
+                "--porcelain",
+                "--force-with-lease=caracas",
+                "--force-if-includes",
+                "-u",
+                "origin",
+                "caracas:caracas",
+            ]
+        );
+        // Never a plain `--force`, never `--no-verify`, and the lease has
+        // no value after the name of the branch.
+        assert!(
+            !forced
+                .iter()
+                .any(|arg| arg == "--force" || arg == "--no-verify" || arg == "--force-with-lease")
+        );
+        assert!(
+            !forced
+                .windows(2)
+                .any(|pair| pair[0].starts_with("--force-with-lease=") && pair[1] == "caracas")
+        );
+    }
+
+    #[test]
+    fn e44_the_number_of_a_new_pull_request_comes_from_the_last_address() {
+        assert_eq!(
+            number_from_create("Creating pull request for caracas into main in acme/app\n\nhttps://github.com/acme/app/pull/7\n\n\n"),
+            Some(7)
+        );
+        assert_eq!(number_from_create("https://github.com/acme/app/pull/12\n"), Some(12));
+        // The last line is no address.
+        assert_eq!(number_from_create("https://github.com/acme/app/pull/7\nDone\n"), None);
+        assert_eq!(number_from_create(""), None);
+        assert_eq!(number_from_create("Creating pull request\n"), None);
+        // Not `https://`, not digits, or zero.
+        assert_eq!(number_from_create("http://github.com/acme/app/pull/7\n"), None);
+        assert_eq!(number_from_create("https://github.com/acme/app/pull/x\n"), None);
+        assert_eq!(number_from_create("https://github.com/acme/app/pull/0\n"), None);
+    }
+
+    #[test]
+    fn e44_a_check_with_no_started_at_is_the_oldest() {
+        let rollup = serde_json::json!({"statusCheckRollup": [
+            {"__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED",
+             "conclusion": "FAILURE", "startedAt": null},
+            {"__typename": "CheckRun", "name": "test", "workflowName": "CI", "status": "COMPLETED",
+             "conclusion": "SUCCESS", "startedAt": "2026-11-12T10:00:00Z"},
+        ]});
+        let (checks, counts) = checks_of(&rollup.to_string()).expect("the checks");
+        assert_eq!(
+            checks,
+            [pb::Check {
+                name: "CI / test".into(),
+                state: CheckState::Passed as i32,
+                url: String::new(),
+            }]
+        );
+        assert_eq!(
+            counts,
+            CheckCounts {
+                passed: 1,
+                failed: 0,
+                pending: 0,
+            }
+        );
+
+        // A null time is the oldest: a fresh one beats it.
+        let rollup = serde_json::json!({"statusCheckRollup": [
+            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "SUCCESS", "startedAt": null},
+            {"__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": "FAILURE", "startedAt": "2026-11-12T10:00:00Z"},
+        ]});
+        let (checks, _) = checks_of(&rollup.to_string()).expect("the checks");
+        assert_eq!(checks[0].state, CheckState::Failed as i32);
+    }
+
+    #[test]
+    fn e44_a_number_that_is_a_text_or_negative_makes_no_pull_request() {
+        let list = serde_json::json!([
+            {"number": "12", "headRefName": "caracas", "state": "OPEN", "isCrossRepository": false},
+            {"number": -5, "headRefName": "lima", "state": "OPEN", "isCrossRepository": false},
+            {"number": 3.5, "headRefName": "quito", "state": "OPEN", "isCrossRepository": false},
+        ]);
+        assert_eq!(pull_requests_of(&list.to_string()).expect("the list"), HashMap::new());
+    }
+
+    #[test]
+    fn e44_an_error_of_a_run_that_did_not_end_has_its_fixed_text() {
+        // A push that did not end in time is `PUSH_TOO_LONG`.
+        let error = EngineError::new(ErrorCode::ToolFailed, "git push did not end in 300 seconds");
+        let answer = push_failure(&error);
+        assert_eq!((answer.code, answer.message.as_str()), (ErrorCode::ToolFailed, PUSH_TOO_LONG));
+        // The same error of `gh` is `NO_ANSWER`.
+        let error = EngineError::new(ErrorCode::ToolFailed, "gh pr list did not end in 120 seconds");
+        let answer = gh_failure(&error);
+        assert_eq!((answer.code, answer.message.as_str()), (ErrorCode::ToolFailed, NO_ANSWER));
+        // A run that did not start is not a time limit.
+        let error = EngineError::new(ErrorCode::ToolFailed, "gh pr create did not start: no such file");
+        assert_eq!(gh_failure(&error).message, GH_FAILED);
+    }
 }
