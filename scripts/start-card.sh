@@ -5,6 +5,11 @@
 #   scripts/start-card.sh <ID>                 a new folder and a new builder
 #   scripts/start-card.sh <ID> --again <file>  a second round: the notes in <file> go to the same session
 #   scripts/start-card.sh <ID> --more <file>   a second round with a new session, for a builder of the sandbox
+#   --model <name>, anywhere after <ID>: the OpenCode model (default DeepSeek V4.1 Flash).
+#     It must be declared in opencode.json, and end with :nitro.
+#
+# PITWALL_BUILD sets the build folder (default ~/pitwall-build), so that
+# parts built at the same time keep apart, e.g. PITWALL_BUILD=~/pitwall-build/p5.
 #
 # The folder of the card is ~/pitwall-build/<ID>: a clone of this repository
 # on the branch card/<ID>. The builder runs through scripts/sandboxed.sh of
@@ -12,12 +17,19 @@
 # it started from is in ~/pitwall-build/logs/<ID>.base. A builder cannot
 # write in the logs folder. The script returns at once.
 set -euo pipefail
-id="${1:?usage: scripts/start-card.sh <ID> [--again <notes file>]}"
+model="openrouter/deepseek/deepseek-v4.1-flash:nitro"
+args=()
+while [ $# -gt 0 ]; do
+    if [ "$1" = "--model" ]; then model="${2:?--model needs a name}"; shift 2; else args+=("$1"); shift; fi
+done
+set -- ${args[@]+"${args[@]}"}
+case "$model" in *:nitro) ;; *) echo "model $model: only :nitro models" >&2; exit 2 ;; esac
+grep -qF "\"${model#openrouter/}\"" "$(dirname "$0")/../opencode.json" || { echo "model $model is not declared in opencode.json" >&2; exit 2; }
+id="${1:?usage: scripts/start-card.sh <ID> [--model <name>] [--again|--more <notes file>]}"
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-build="$HOME/pitwall-build"
+build="${PITWALL_BUILD:-$HOME/pitwall-build}"
 tree="$build/$id"
 log="$build/logs/$id.log"
-model="openrouter/deepseek/deepseek-v4.1-flash:nitro"
 mkdir -p "$build/logs"
 
 run_builder() {  # run_builder <prompt> [extra opencode arguments...]
@@ -89,7 +101,8 @@ fi
 
 make_folder
 
-echo "--- start $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox" > "$log"
+echo "--- start $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --short HEAD), in the sandbox, model $model" > "$log"
 date +%s > "$build/logs/$id.started"
+echo "$model" > "$build/logs/$id.model"
 run_builder "$(cat "$card")"
 echo "$id: builder started in $tree (sandboxed), log $log"
