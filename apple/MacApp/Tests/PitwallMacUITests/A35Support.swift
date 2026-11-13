@@ -351,3 +351,17 @@ func a35Type(_ editor: EditorView, _ text: String) throws {
     let view = try #require(find(editor, EditorID.code).flatMap(search))
     view.insertText(text, replacementRange: NSRange(location: 0, length: (view.string as NSString).length))
 }
+
+/// Changes what the host list says, for every controller of the fixture
+/// window, and draws again: as an event of the `host` stream would.
+@MainActor
+func a35ChangeWork(_ bench: A35Bench, _ change: (inout WorkState) -> Void) {
+    var hosts = bench.review.hosts()
+    for index in hosts.indices where hosts[index].chip.id == Fixture.workHostID { change(&hosts[index].work) }
+    let fixed = hosts
+    bench.window.work.hosts = { fixed }
+    bench.chat.hosts = { fixed }
+    bench.review.hosts = { fixed }
+    bench.window.work.changed()
+    bench.layout()
+}

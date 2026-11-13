@@ -27,13 +27,46 @@ root="$top/root"
 engine=""
 forwards=""
 
+pids="/tmp/pw-test19.pids"
+
+# Every process that this script started, and what those started, found by
+# parent PID. Never by a pattern: other tests and gates run on this Mac at
+# the same time, and a pattern kill stops them too (13 Nov).
+family() {
+    local pid
+    for pid in "$@"; do
+        echo "$pid"
+        # shellcheck disable=SC2046
+        family $(pgrep -P "$pid" 2>/dev/null || true)
+    done
+}
+# The PIDs of a run before this one that did not end well: `pids` holds what
+# it started. A PID counts only while its program is still one of this test
+# (a number can belong to another program by now).
+leftovers() {
+    local pid
+    [ -f "$pids" ] || return 0
+    while read -r pid; do
+        case "$(ps -o command= -p "$pid" 2>/dev/null)" in
+            *"$top/"*) echo "$pid" ;;
+        esac
+    done < "$pids"
+}
+
 cleanup() {
+    # The shells of the terminals and the dev server are in the family of
+    # the engine, the listener outside is a child of this script: all are
+    # listed before their parents end.
+    local all
+    # shellcheck disable=SC2046,SC2086
+    all="$(family $engine $forwards $(pgrep -P $$ 2>/dev/null || true) $(leftovers))"
     # shellcheck disable=SC2086
     [ -z "$forwards" ] || kill $forwards 2>/dev/null || true
     [ -z "$engine" ] || kill -TERM "$engine" 2>/dev/null || true
     sleep 0.5
-    # The shells of the terminals, the dev server and the listener outside.
-    pkill -f "$top/" 2>/dev/null || true
+    # shellcheck disable=SC2086
+    [ -z "$all" ] || kill $all 2>/dev/null || true
+    rm -f "$pids"
     # Bash then says nothing about the children that were just ended.
     wait 2>/dev/null || true
     rm -rf "$top"
@@ -79,8 +112,10 @@ if status.get("BackendState") == "Running":
 engine_port=$((20000 + $$ % 20000))
 if [ -n "$tailnet" ]; then
     SHELL=/bin/sh "$top/bin/pitwalld" --role host --name "Test 19" --port "$engine_port" --root "$root" &
+    echo $! >> "$pids"
 else
     SHELL=/bin/sh "$top/bin/pitwalld" --role local --root "$root" &
+    echo $! >> "$pids"
 fi
 engine=$!
 wait_for "the start of the engine" tool term list

@@ -72,16 +72,17 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // Part 6 (card A35).
     @objc func nextUnread(_ sender: Any?) { model.showNextUnread() }
-    /// The archive needs card E45 of the engine, which is not merged yet:
-    /// its item is in the menu, off, and says why.
     @objc func showUsage(_ sender: Any?) { model.usage.open() }
-    @objc func archiveWorkspace(_ sender: Any?) {}
+    @objc func archiveWorkspace(_ sender: Any?) { model.archive.open() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(nextUnread(_:)): return model.hasNextUnread
         case #selector(showUsage(_:)): return AppModel.usageIsBuilt
-        case #selector(archiveWorkspace(_:)): return AppModel.archiveIsBuilt && model.work.selected != nil
+        case #selector(archiveWorkspace(_:)):
+            // Off for a workspace that cannot be archived now; the tooltip says why.
+            item.toolTip = model.archive.blocked
+            return model.archive.blocked == nil
         default: return true
         }
     }
@@ -124,11 +125,6 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             if target { item.target = self }
             return item
         }
-        /// An item of a part that is not merged: off, with the reason.
-        func off(_ item: NSMenuItem, _ why: String) -> NSMenuItem {
-            item.toolTip = why
-            return item
-        }
         func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -158,7 +154,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     NextUnreadMenu.makeItem(target: self, action: #selector(nextUnread(_:))),
                     .separator(),
                     item("Usage", #selector(showUsage(_:)), "u", [.command, .shift]),
-                    off(item("Archive Workspace…", #selector(archiveWorkspace(_:)), ""), "Archiving a workspace is not in this build yet."),
+                    item("Archive Workspace…", #selector(archiveWorkspace(_:)), ""),
                 ]))
         main.addItem(
             menu(

@@ -50,12 +50,31 @@ public struct WorkspaceBarModel: Equatable, Sendable {
     public var text: String
     /// True for `failed`: the bar has the buttons "Try again" and "Discard".
     public var canRetry: Bool
+    /// False: the bar has "Try again" only (card A35: an archive that
+    /// stopped half way is never discarded, it goes on).
+    public var canDiscard = true
 
     public init(workspaceID: String, status: WorkspaceStatus, text: String, canRetry: Bool) {
         self.workspaceID = workspaceID
         self.status = status
         self.text = text
         self.canRetry = canRetry
+    }
+
+    /// The bar of a workspace that is being archived (card A35,
+    /// CONTRACTS-6.md 7.1): "Archiving…" while it runs; with an error of a
+    /// step, "The archive stopped: <message>" and "Try again", which sends
+    /// the command again and goes on from that step. `nil` for any other state.
+    public static func archiving(_ workspace: PWWorkspace) -> WorkspaceBarModel? {
+        guard workspace.state == .archiving else { return nil }
+        let message = workspace.error.message
+        if message.isEmpty {
+            return WorkspaceBarModel(workspaceID: workspace.workspaceID, status: .settingUp, text: "Archiving…", canRetry: false)
+        }
+        var model = WorkspaceBarModel(
+            workspaceID: workspace.workspaceID, status: .failed, text: "The archive stopped: \(message)", canRetry: true)
+        model.canDiscard = false
+        return model
     }
 
     /// The bar of a workspace, or `nil` when it needs none (`ready` and `other`).
@@ -184,6 +203,10 @@ public final class WorkspaceBarView: NSView {
             addSubview(retry)
             retryButton = retry
 
+            guard model.canDiscard else {
+                needsLayout = true
+                return
+            }
             let discard = BarButton(title: "Discard", identifier: WorkspaceBarID.discard)
             discard.onClick = { [weak self] in
                 guard let self else { return }

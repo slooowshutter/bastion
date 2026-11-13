@@ -223,6 +223,29 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         app.showNextUnread()
         #expect(app.chat.shown?.chatID == chatID)
         #expect(opened.isEmpty && vnc.count == 1)
+
+        // Round 3. The archive: a file that git does not track and is too
+        // small to matter is kept by the checkpoint; the worktree goes.
+        try Data("kept by the checkpoint\n".utf8).write(to: folder.appendingPathComponent("draft.txt"))
+        #expect(app.archive.blocked == nil)
+        app.archive.open()
+        try await eventually("the preview of the archive") { app.archive.sheet?.plan != nil || app.archive.sheet?.error.isEmpty == false }
+        #expect(app.archive.sheet?.plan != nil, "\(app.archive.sheet?.error ?? "no sheet")")
+        shell.layoutSubtreeIfNeeded()
+        #expect(app.archive.sheet?.error == "" && text(shell, ArchiveSheetID.heading)?.hasPrefix("Archive ") == true)
+        #expect(press(shell, ArchiveSheetID.archive))
+        try await eventually("the workspace is archived") {
+            !app.archive.hasSheet && app.archive.rows(ofHost: hostID).contains { $0.id == workspaceID && $0.state == .archived }
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.path), "the worktree is gone")
+        #expect(app.work.selected == nil && !shell.model.rail.flatMap(\.items).contains { $0.id == workspaceID })
+        // The group "Archived" of the list has it; "Restore" brings the work back.
+        if !app.work.isListOpen { app.work.toggleList() }
+        shell.layoutSubtreeIfNeeded()
+        #expect(press(shell, ArchivedListID.restore(workspaceID)))
+        try await eventually("the workspace is back") { app.work.selected?.workspace.state == .ready && app.archive.rows(ofHost: hostID).isEmpty }
+        #expect((try? String(contentsOf: folder.appendingPathComponent("draft.txt"), encoding: .utf8)) == "kept by the checkpoint\n")
+        #expect((try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "mine\n", "the uncommitted change is back")
     } catch {
         await app.stop()
         defaults.removePersistentDomain(forName: suite)

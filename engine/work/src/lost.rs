@@ -168,7 +168,7 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
                 continue;
             };
             if meta.file_type().is_file() && meta.len() != size && !comes_back(path) {
-                found.insert(path.to_vec(), (meta.len(), LostWhy::Unspecified));
+                found.insert(path.to_vec(), (meta.len(), LostWhy::ChangedBytes));
             }
         }
     }
@@ -677,7 +677,8 @@ mod tests {
                 (".env.new", 10, LostWhy::ChangedCopy),
                 ("big.bin", 24, LostWhy::TooLarge),
                 ("build/", 8, LostWhy::Ignored),
-                ("export.csv", 10, LostWhy::Unspecified),
+                // Decision 37: git would write other bytes back (its line ends).
+                ("export.csv", 10, LostWhy::ChangedBytes),
                 ("fresh/", 3, LostWhy::NestedRepo),
                 ("real/", 4, LostWhy::Ignored),
                 ("sub/", 4, LostWhy::NestedRepo),

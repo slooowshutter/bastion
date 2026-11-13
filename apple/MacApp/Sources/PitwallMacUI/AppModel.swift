@@ -127,6 +127,9 @@ public final class AppModel {
     public let review: ReviewController
     /// The usage sheet (card A35; its view is card A32b).
     public let usage: UsageController
+    /// The archive of a workspace, and the archived group of the list
+    /// (card A35, round 3; the views are cards A30a and A30b).
+    public let archive: ArchiveController
     /// The notifications of the chats (card A31). A test gives its own.
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
@@ -171,6 +174,7 @@ public final class AppModel {
         self.chat = ChatController(shell: shell, defaults: defaults)
         self.review = ReviewController(shell: shell)
         self.usage = UsageController(shell: shell)
+        self.archive = ArchiveController(shell: shell)
         shell.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -183,7 +187,27 @@ public final class AppModel {
         work.focusTerminal = { [weak self] in self?.focusContent() }
         work.chatSheetIsOpen = { [weak self] in
             (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
+                || (self?.archive.hasSheet ?? false)
         }
+        work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
+        work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
+        work.retryArchive = { [weak self] workspaceID, hostID in self?.archive.resend(workspaceID, onHost: hostID) }
+        archive.selection = { [weak self] in self?.work.selected }
+        archive.hosts = { [weak self] in self?.workHosts() ?? [] }
+        archive.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
+        archive.changed = { [weak self] in self?.render() }
+        archive.notice = { [weak self] text in
+            self?.notice(text)
+            self?.chat.showNotice(text)
+        }
+        archive.otherSheetIsOpen = { [weak self] in
+            self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
+        }
+        archive.terminalTitle = { [weak self] hostID, terminalID in
+            guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
+            return terminal.name.isEmpty ? terminal.title : terminal.name
+        }
+        archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
         chat.selection = { [weak self] in self?.work.selected }
         chat.hosts = { [weak self] in self?.workHosts() ?? [] }
         chat.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -193,6 +217,7 @@ public final class AppModel {
         // The peek takes Return and Escape too: no approval is answered under it.
         chat.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true || self?.usage.hasSheet == true
+                || self?.archive.hasSheet == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         review.selection = { [weak self] in self?.work.selected }
@@ -228,7 +253,9 @@ public final class AppModel {
             self?.drawer = kind
             self?.render()
         }
-        review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true }
+        review.otherSheetIsOpen = { [weak self] in
+            self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true || self?.archive.hasSheet == true
+        }
         // The usage of the host whose work the window shows.
         usage.host = { [weak self] in
             guard let self, let id = self.work.currentHostID, let connection = self.hosts[id]?.connection else { return nil }
@@ -318,11 +345,10 @@ public final class AppModel {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chip.bounds.maxY + 6), in: chip)
     }
 
-    /// The usage sheet (card A32b) is merged and wired. The archive of a
-    /// workspace has its views (cards A30a and A30b) but not its engine
-    /// (card E45): its menu item is off, and says so.
+    /// The usage sheet (card A32b) and the archive of a workspace (cards
+    /// A30a, A30b and E45) are merged and wired.
     public static let usageIsBuilt = true
-    public static let archiveIsBuilt = false
+    public static let archiveIsBuilt = true
 
     /// Gives the keyboard to what the window shows: the terminal, when it
     /// is on the screen, else the composer of the chat.
@@ -944,6 +970,7 @@ public final class AppModel {
         chat.render()
         review.render()
         usage.render()
+        archive.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
         shell.unreadCount = NextUnread.count(rail: dots)

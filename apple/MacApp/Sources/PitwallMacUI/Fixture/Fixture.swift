@@ -228,6 +228,8 @@ public final class FixtureWindow {
     public let chat: ChatController
     /// The review of the selected workspace (card A35), from sample data.
     public let review: ReviewController
+    /// The archive of a workspace and the archived group (card A35, round 3).
+    public let archive: ArchiveController
     private let state: WorkState
     private var terminals: [String: SwiftTermSurface] = [:]
     private var shownTerminalID: String?
@@ -240,13 +242,32 @@ public final class FixtureWindow {
         work = WorkController(shell: shell)
         chat = ChatController(shell: shell, defaults: defaults)
         review = ReviewController(shell: shell)
+        archive = ArchiveController(shell: shell)
         let hosts = model.hosts.map { chip in
             WorkHost(chip: chip, work: chip.id == Fixture.workHostID ? state : WorkState())
         }
         work.hosts = { hosts }
         work.changed = { [weak self] in self?.refresh() }
         work.notice = { text in NSLog("Pitwall: %@", text) }
-        work.chatSheetIsOpen = { [weak self] in (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) }
+        work.chatSheetIsOpen = { [weak self] in
+            (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.archive.hasSheet ?? false)
+        }
+        work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
+        work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
+        work.retryArchive = { [weak self] workspaceID, hostID in self?.archive.resend(workspaceID, onHost: hostID) }
+        archive.selection = { [weak self] in self?.work.selected }
+        archive.hosts = { [weak self] in self?.work.hosts() ?? [] }
+        archive.changed = { [weak self] in self?.refresh() }
+        archive.notice = { [weak self] text in
+            NSLog("Pitwall: %@", text)
+            self?.chat.showNotice(text)
+        }
+        archive.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true }
+        archive.showWorkspace = { [weak self] workspaceID, hostID in self?.work.show(workspaceID: workspaceID, onHost: hostID) }
+        // The dates of the archived rows, on every Mac: 12 Nov 2026, UTC.
+        archive.now = { Date(timeIntervalSince1970: 1_794_493_380) }
+        archive.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        archive.locale = Locale(identifier: "en_US_POSIX")
         chat.selection = { [weak self] in self?.work.selected }
         chat.hosts = { hosts }
         chat.changed = { [weak self] in self?.refresh() }
@@ -301,6 +322,8 @@ public final class FixtureWindow {
     public func connect(_ connection: Connection, review joinsReview: Bool = false) {
         chat.connection = { _ in connection }
         if joinsReview {
+            archive.connection = { _ in connection }
+            work.connection = { _ in connection }
             review.forget()
             review.sample = nil
             review.connection = { _ in connection }
@@ -363,6 +386,7 @@ public final class FixtureWindow {
         work.render()
         chat.render()
         review.render()
+        archive.render()
         shell.unreadCount = NextUnread.count(rail: chat.railDots())
         showTerminal()
     }
@@ -443,6 +467,13 @@ extension Fixture {
                     created: UInt64(rows.count - index)))
             guard row.0 != chatWorkspaceID else { continue }
             state.chats.append(chat("chat-\(row.0)", workspace: row.0, title: row.1, created: 1, agent: row.4))
+        }
+        // Two archived workspaces, for the group "Archived" of the list
+        // (design 15, lines 218 to 250).
+        for (id, name, days) in [("ws-onboarding", "Onboarding copy", UInt64(3)), ("ws-push-tokens", "Push token cleanup", 40)] {
+            var archived = workspace(id, project: "p-fitfight", name: name, branch: "bern/\(id.dropFirst(3))", state: .archived, created: 0)
+            archived.archivedMs = 1_794_493_380_000 - days * 86_400_000
+            state.workspaces.append(archived)
         }
         let reference = ChatSamples.reference()
         var first = reference.chat

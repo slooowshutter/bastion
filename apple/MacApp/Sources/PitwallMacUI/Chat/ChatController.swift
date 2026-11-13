@@ -274,7 +274,8 @@ public final class ChatController {
     public func railDots() -> [ChatDotInfo] {
         var out: [ChatDotInfo] = []
         for host in hosts() {
-            let rows = WorkspaceList.sections(host.work).flatMap(\.projects).flatMap(\.rows)
+            // An archived workspace is not in the rail: its chats do not count.
+            let rows = WorkspaceList.sections(WorkController.active(host.work)).flatMap(\.projects).flatMap(\.rows)
             for row in rows {
                 for chat in chats(ofWorkspace: row.id, onHost: host.chip.id) {
                     // The tool of the oldest approval: known for the chat on the screen.

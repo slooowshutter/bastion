@@ -839,7 +839,7 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(failed.error == "the span is too long" && failed.rows.isEmpty && !failed.isLoading)
 
         // The menu item "Usage": the sheet of card A32b opens and fills from the host.
-        #expect(AppModel.usageIsBuilt && !AppModel.archiveIsBuilt, "the archive waits for card E45")
+        #expect(AppModel.usageIsBuilt)
         await bench.host.set(answer: { command in
             switch command.body {
             case .usageQuery:
@@ -1037,4 +1037,189 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }.count == 1)
         #expect(await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count == 1)
     }
+}
+
+// MARK: - Round 3: archive, restore and delete
+
+private func lost(_ path: String, _ why: PWLostWhy, bytes: UInt64 = 10) -> PWLostFile {
+    var lost = PWLostFile()
+    lost.path = path
+    lost.why = why
+    lost.bytes = bytes
+    return lost
+}
+
+@MainActor @Test func a35_archiveShowsThePreviewAndSendsTheChoicesAndAResendIsANewCommand() async throws {
+    let entries = Shared([lost("big.bin", .tooLarge, bytes: 1_073_741_824), lost("export.csv", .changedBytes), lost("logs/", .ignored)])
+    let answer = Shared<PWCommandResult.OneOf_Result?>(a35Error(.failedPrecondition, ArchiveController.filesChanged))
+    try await withA35(answer: { command in
+        switch command.body {
+        case .previewArchive:
+            var preview = PWArchivePreview()
+            preview.lost = entries.value
+            preview.runningChats = [Fixture.chatIDs[1]]
+            return .archivePreview(preview)
+        case .archiveWorkspace: return answer.value
+        case .diffWorkspace: return diff([], added: 0, removed: 0)
+        default: return nil
+        }
+    }) { bench in
+        let shell = bench.shell
+        let archive = bench.window.archive
+        #expect(archive.blocked == nil && AppModel.archiveIsBuilt)
+        // The menu item: the sheet opens at once, and fills from `preview_archive`.
+        archive.open()
+        #expect(archive.hasSheet && bench.window.work.chatSheetIsOpen())
+        bench.layout()
+        #expect(text(shell, ArchiveSheetID.heading) == "Archive Standings tie-break?" && isShown(shell, ArchiveSheetID.loading))
+        try await a35Until("the preview fills the sheet") { archive.sheet?.plan?.entries.count == 3 }
+        bench.layout()
+        let previews = await bench.commands { if case .previewArchive(let preview) = $0 { preview } else { nil } }
+        #expect(previews.count == 1 && previews[0].workspaceID == a35Workspace)
+        #expect(text(shell, ArchiveSheetID.detail("export.csv"))?.hasPrefix("Git would change its bytes") == true)
+        #expect(text(shell, ArchiveSheetID.stops) == "This stops 1 chat that runs (Review before merge).")
+        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-archive-sheet.png")
+
+        // A choice of a row, then "Archive": one choice for each entry.
+        #expect(pickItem(menuOf(shell, ArchiveSheetID.choice("logs/")), LostChoice.delete.rawValue))
+        bench.layout()
+        #expect(archive.sheet?.plan?.choice(for: "logs/") == .delete)
+        // A file came after the preview: nothing was moved, the list is asked again, and the choice stays.
+        entries.change { $0.append(lost("new.bin", .tooLarge)) }
+        #expect(press(shell, ArchiveSheetID.archive))
+        try await a35Until("the list of now") { archive.sheet?.plan?.entries.count == 4 && archive.sheet?.isArchiving == false }
+        bench.layout()
+        var sent = await bench.host.commands.filter { if case .archiveWorkspace = $0.body { true } else { false } }
+        #expect(sent.count == 1 && sent[0].archiveWorkspace.workspaceID == a35Workspace)
+        #expect(sent[0].archiveWorkspace.choices.map(\.path) == ["big.bin", "export.csv", "logs/"])
+        #expect(sent[0].archiveWorkspace.choices.map(\.choice) == [.keep, .keep, .delete])
+        #expect(text(shell, ArchiveSheetID.problem)?.hasPrefix("Files changed since this list was made.") == true)
+        #expect(archive.sheet?.plan?.choice(for: "logs/") == .delete && archive.sheet?.plan?.choice(for: "new.bin") == .keep)
+        #expect(await bench.commands { if case .previewArchive(let preview) = $0 { preview } else { nil } }.count == 2)
+
+        // A step fails: the sheet stays with the reason, and "Archive" sends a new command.
+        answer.value = a35Error(.toolFailed, "the checkpoint failed: nothing was archived")
+        #expect(press(shell, ArchiveSheetID.archive))
+        try await a35Until("the failure shows") { archive.sheet?.error.hasPrefix("the checkpoint failed: nothing was archived") == true }
+        bench.layout()
+        #expect(isOn(shell, ArchiveSheetID.archive) && isOn(shell, ArchiveSheetID.cancel), "a next step: try again, or cancel")
+        var done = PWWorkspace()
+        done.workspaceID = a35Workspace
+        done.state = .archived
+        answer.value = .workspace(done)
+        #expect(press(shell, ArchiveSheetID.archive))
+        try await a35Until("the sheet closes") { !archive.hasSheet }
+        sent = await bench.host.commands.filter { if case .archiveWorkspace = $0.body { true } else { false } }
+        #expect(sent.count == 3 && Set(sent.map(\.commandID)).count == 3, "each send has its own command_id (decision 33)")
+        #expect(sent[2].archiveWorkspace.choices.count == 4)
+        #expect(find(shell, WorkShellID.sheet) == nil)
+    }
+}
+
+@MainActor @Test func a35_theArchivedGroupRestoresAndDeletesAndAnArchiveThatStoppedCanGoOn() async throws {
+    let restoreAnswer = Shared<PWCommandResult.OneOf_Result?>(a35Error(.failedPrecondition, "the branch has new commits since the archive: make a new workspace from it"))
+    let deleteAnswer = Shared<PWCommandResult.OneOf_Result?>(a35Error(.invalidArgument, "the name does not match"))
+    try await withA35(answer: { command in
+        switch command.body {
+        case .restoreWorkspace: return restoreAnswer.value
+        case .deleteWorkspace: return deleteAnswer.value
+        case .archiveWorkspace: return a35Error(.toolFailed, "git worktree remove failed")
+        case .diffWorkspace: return diff([], added: 0, removed: 0)
+        default: return nil
+        }
+    }) { bench in
+        let shell = bench.shell
+        let archive = bench.window.archive
+        // The archived workspaces are not in the rail and not in the list: they are a group under it.
+        #expect(!shell.model.rail.flatMap(\.items).contains { $0.id == "ws-onboarding" })
+        bench.window.work.toggleList()
+        bench.layout()
+        #expect(find(shell, WorkID.row("ws-onboarding")) == nil)
+        #expect(text(shell, ArchivedListID.count) == "2" && text(shell, ArchivedListID.name("ws-onboarding")) == "Onboarding copy")
+        #expect(text(shell, ArchivedListID.meta("ws-onboarding")) == "9 Nov" && text(shell, ArchivedListID.meta("ws-push-tokens")) == "3 Oct")
+        let rows = findAll(shell, prefix: "archived.row.").map { topFrame($0, in: shell) }
+        #expect(rows.count == 2 && rows[0].minY < rows[1].minY, "the newest archive first")
+        let panel = topFrame(try #require(find(shell, WorkShellID.panel)), in: shell)
+        #expect(rows.allSatisfy { panel.contains($0) } && abs(rows[1].maxY - panel.maxY) < 16, "at the bottom of the list")
+        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-list-archived.png")
+
+        // "Restore": the row says so while the host works; a refusal shows in the row, with its buttons.
+        await bench.host.hold { if case .restoreWorkspace = $0.body { true } else { false } }
+        #expect(press(shell, ArchivedListID.restore("ws-onboarding")))
+        try await a35Until("the restore is at the host") { await bench.commands { if case .restoreWorkspace(let restore) = $0 { restore } else { nil } }.count == 1 }
+        bench.layout()
+        #expect(text(shell, ArchivedListID.meta("ws-onboarding")) == "Restoring…" && !isShown(shell, ArchivedListID.restore("ws-onboarding")))
+        await bench.host.release()
+        try await a35Until("the refusal shows in the row") { archive.rows(ofHost: Fixture.workHostID).first?.state == .failed("the branch has new commits since the archive: make a new workspace from it") }
+        bench.layout()
+        #expect(isOn(shell, ArchivedListID.restore("ws-onboarding")) && isOn(shell, ArchivedListID.delete("ws-onboarding")))
+        #expect(find(shell, ArchivedListID.meta("ws-onboarding"))?.toolTip?.contains("make a new workspace from it") == true)
+
+        // It works the second time, as a new command: the window shows the workspace.
+        var back = PWWorkspace()
+        back.workspaceID = "ws-onboarding"
+        back.state = .ready
+        restoreAnswer.value = .workspace(back)
+        #expect(press(shell, ArchivedListID.restore("ws-onboarding")))
+        try await a35Until("the second restore is done") { bench.window.work.selectedWorkspaceID == "ws-onboarding" }
+        let restores = await bench.host.commands.filter { if case .restoreWorkspace = $0.body { true } else { false } }
+        #expect(restores.count == 2 && restores[0].commandID != restores[1].commandID && restores[1].restoreWorkspace.workspaceID == "ws-onboarding")
+        // What the `host` stream says after: it is ready, and in the list again.
+        a35ChangeWork(bench) { work in
+            for index in work.workspaces.indices where work.workspaces[index].workspaceID == "ws-onboarding" { work.workspaces[index].state = .ready }
+        }
+        #expect(bench.window.work.selected?.workspace.workspaceID == "ws-onboarding" && archive.rows(ofHost: Fixture.workHostID).map(\.id) == ["ws-push-tokens"])
+
+        // "Delete" asks for the name first, and sends it.
+        bench.window.work.toggleList()
+        bench.layout()
+        #expect(press(shell, ArchivedListID.delete("ws-push-tokens")))
+        bench.layout()
+        #expect(archive.hasSheet && text(shell, DeleteWorkspaceID.heading)?.contains("Push token cleanup") == true)
+        #expect(!isOn(shell, DeleteWorkspaceID.delete), "nothing is deleted before the name is typed")
+        #expect(await bench.commands { if case .deleteWorkspace(let delete) = $0 { delete } else { nil } }.isEmpty)
+        let field = try #require(find(shell, DeleteWorkspaceID.name) as? NSTextField)
+        field.stringValue = "Push token cleanup"
+        NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
+        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-delete-sheet.png")
+        #expect(press(shell, DeleteWorkspaceID.delete))
+        try await a35Until("the refusal shows in the sheet") { archive.deleteSheet?.error == "the name does not match" && archive.deleteSheet?.isDeleting == false }
+        bench.layout()
+        #expect(field.stringValue == "Push token cleanup" && isOn(shell, DeleteWorkspaceID.delete), "the name stays, and Delete tries again")
+        deleteAnswer.value = .done(PWDone())
+        #expect(press(shell, DeleteWorkspaceID.delete))
+        try await a35Until("the sheet closes") { !archive.hasSheet }
+        let deletes = await bench.host.commands.filter { if case .deleteWorkspace = $0.body { true } else { false } }
+        #expect(deletes.count == 2 && deletes[0].commandID != deletes[1].commandID)
+        #expect(deletes[1].deleteWorkspace.workspaceID == "ws-push-tokens" && deletes[1].deleteWorkspace.name == "Push token cleanup")
+
+        // An archive that stopped at a step: the bar says so, with "Try again" and no "Discard".
+        bench.window.work.toggleList()
+        a35ChangeWork(bench) { work in
+            for index in work.workspaces.indices where work.workspaces[index].workspaceID == "ws-onboarding" {
+                work.workspaces[index].state = .archiving
+                work.workspaces[index].error.message = "git worktree remove failed"
+            }
+        }
+        #expect(text(shell, WorkspaceBarID.text) == "The archive stopped: git worktree remove failed")
+        #expect(find(shell, WorkspaceBarID.discard) == nil && archive.blocked == nil)
+        #expect(press(shell, WorkspaceBarID.retry))
+        try await a35Until("the archive is sent again") { await bench.commands { if case .archiveWorkspace(let archive) = $0 { archive } else { nil } }.count == 1 }
+        let again = await bench.commands { if case .archiveWorkspace(let archive) = $0 { archive } else { nil } }
+        #expect(again[0].workspaceID == "ws-onboarding")
+        #expect(await bench.commands { if case .retryWorkspace(let retry) = $0 { retry } else { nil } }.isEmpty, "not the retry of a setup")
+        // While it runs with no error: "Archiving…", and the menu item is off.
+        a35ChangeWork(bench) { work in
+            for index in work.workspaces.indices where work.workspaces[index].workspaceID == "ws-onboarding" { work.workspaces[index].error.message = "" }
+        }
+        #expect(text(shell, WorkspaceBarID.text) == "Archiving…" && find(shell, WorkspaceBarID.retry) == nil)
+        #expect(archive.blocked == "This workspace is being archived.")
+    }
+}
+
+/// The app reads one text of `archive_workspace`: the engine has it once.
+@Test func a35_theFilesChangedTextOfTheAppIsTheTextOfTheEngine() async throws {
+    let source = try String(contentsOf: repoRoot.appendingPathComponent("engine/work/src/archive.rs"), encoding: .utf8)
+    let text = await MainActor.run { ArchiveController.filesChanged }
+    #expect(source.contains("\"\(text)\""))
 }

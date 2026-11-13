@@ -1453,6 +1453,11 @@ public nonisolated enum PWLostWhy: SwiftProtobuf.Enum, Swift.CaseIterable {
 
   /// A folder that is a git repository of its own.
   case nestedRepo // = 4
+
+  /// A file whose bytes a checkout would change: git changes its line ends,
+  /// or a clean filter changes its size (CONTRACTS-6.md decision 37). A
+  /// restore would write the bytes of the tree, not those on the disk.
+  case changedBytes // = 5
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -1466,6 +1471,7 @@ public nonisolated enum PWLostWhy: SwiftProtobuf.Enum, Swift.CaseIterable {
     case 2: self = .ignored
     case 3: self = .changedCopy
     case 4: self = .nestedRepo
+    case 5: self = .changedBytes
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -1477,6 +1483,7 @@ public nonisolated enum PWLostWhy: SwiftProtobuf.Enum, Swift.CaseIterable {
     case .ignored: return 2
     case .changedCopy: return 3
     case .nestedRepo: return 4
+    case .changedBytes: return 5
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -1488,6 +1495,7 @@ public nonisolated enum PWLostWhy: SwiftProtobuf.Enum, Swift.CaseIterable {
     .ignored,
     .changedCopy,
     .nestedRepo,
+    .changedBytes,
   ]
 
 }
@@ -6173,7 +6181,7 @@ nonisolated extension PWCheckState: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension PWLostWhy: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LOST_WHY_UNSPECIFIED\0\u{1}LOST_WHY_TOO_LARGE\0\u{1}LOST_WHY_IGNORED\0\u{1}LOST_WHY_CHANGED_COPY\0\u{1}LOST_WHY_NESTED_REPO\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0LOST_WHY_UNSPECIFIED\0\u{1}LOST_WHY_TOO_LARGE\0\u{1}LOST_WHY_IGNORED\0\u{1}LOST_WHY_CHANGED_COPY\0\u{1}LOST_WHY_NESTED_REPO\0\u{1}LOST_WHY_CHANGED_BYTES\0")
 }
 
 nonisolated extension PWLostChoice: SwiftProtobuf._ProtoNameProviding {

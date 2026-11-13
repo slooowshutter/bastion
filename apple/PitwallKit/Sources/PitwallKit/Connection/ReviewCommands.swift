@@ -221,3 +221,76 @@ extension Connection {
         return all
     }
 }
+
+// Round 3 of card A35: archive, restore and delete (CONTRACTS-6.md section 7).
+// Each call makes a new `command_id`: a resend after a failed step must
+// not get the stored error of the try before (decision 33).
+
+extension LostEntry {
+    /// An entry of `ArchivePreview.lost`. A reason that this app does not
+    /// know reads as "ignored": the entry is still shown and chosen for.
+    public init(_ lost: PWLostFile) {
+        let reason: LostReason =
+            switch lost.why {
+            case .tooLarge: .tooLarge
+            case .changedCopy: .changedCopy
+            case .nestedRepo: .nestedRepo
+            case .changedBytes: .changedBytes
+            default: .ignored
+            }
+        self.init(path: lost.path, bytes: lost.bytes, reason: reason, count: Int(lost.count))
+    }
+}
+
+extension LostChoice {
+    /// The choice of the schema.
+    public var choice: PWLostChoice {
+        switch self {
+        case .moveToShared: .moveToShared
+        case .keep: .keep
+        case .delete: .delete
+        }
+    }
+}
+
+extension Connection {
+    public func previewArchive(workspaceID: String) async throws -> PWArchivePreview {
+        var preview = PWPreviewArchive()
+        preview.workspaceID = workspaceID
+        guard case .archivePreview(let answer) = try await result(of: .previewArchive(preview)) else { throw Self.otherKind }
+        return answer
+    }
+
+    /// `archive_workspace` with one choice for each entry of the preview.
+    /// It answers at the end of the archive.
+    @discardableResult
+    public func archiveWorkspace(workspaceID: String, choices: [ChosenEntry]) async throws -> PWWorkspace {
+        var archive = PWArchiveWorkspace()
+        archive.workspaceID = workspaceID
+        archive.choices = choices.map { chosen in
+            var choice = PWArchiveChoice()
+            choice.path = chosen.path
+            choice.choice = chosen.choice.choice
+            return choice
+        }
+        guard case .workspace(let workspace) = try await result(of: .archiveWorkspace(archive)) else { throw Self.otherKind }
+        return workspace
+    }
+
+    @discardableResult
+    public func restoreWorkspace(workspaceID: String) async throws -> PWWorkspace {
+        var restore = PWRestoreWorkspace()
+        restore.workspaceID = workspaceID
+        guard case .workspace(let workspace) = try await result(of: .restoreWorkspace(restore)) else { throw Self.otherKind }
+        return workspace
+    }
+
+    /// `delete_workspace` of an archived workspace, with its name as the
+    /// owner typed it.
+    public func deleteWorkspace(workspaceID: String, name: String) async throws {
+        var delete = PWDeleteWorkspace()
+        delete.workspaceID = workspaceID
+        delete.name = name
+        guard case .done = try await result(of: .deleteWorkspace(delete)) else { throw Self.otherKind }
+    }
+}
