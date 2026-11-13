@@ -930,7 +930,7 @@ A sheet "Agents", from the menu of the app and from the last line of the menu of
 
 ### 18.5 The login terminal
 
-After `open_agent_login` the app shows the terminal, with a line above it. The engine typed the command for Codex and for OpenCode (3.5): "Follow the login of <name> below, then close this tab." Where it typed nothing: for Claude Code "Run `claude` here and log in, then close this tab."; for a plain ACP agent the `description` of the first entry of `authMethods` that the agent sent, when the engine has one of this chat, else "Log in with the agent's own command, then close this tab."; for a Codex entry with a model provider, the line of 17.3. When the tab closes, the app asks `check_agent` again, and for a blocked chat sends `retry_chat`.
+After `open_agent_login` the app shows the terminal, with a line above it. The engine typed the command for Codex and for OpenCode (3.5): "Follow the login of <name> below, then close this tab." Where it typed nothing: for Claude Code "Run `claude` here and log in, then close this tab."; for a plain ACP agent the `description` of the first entry of `authMethods` that the agent sent, when the engine has one (`AgentStatus.login_hint`: from the agent's last handshake for that account), else "Log in with the agent's own command, then close this tab."; for a Codex entry with a model provider, the line of 17.3. When the tab closes, the app asks `check_agent` again, and for a blocked chat sends `retry_chat`.
 
 ### 18.6 Blocked chats (card A41)
 
@@ -1032,7 +1032,7 @@ The Rust names go to `engine/core/src/limits.rs`, the ones that the app needs to
 | `PROJECT_CONFIG_FILE_MAX_BYTES` | 65,536 | A config file of a project above this is not plain |
 | `PROJECT_CONFIG_FILES_MAX` | 500 | Entries of the places of 5.10 that a digest covers. Above: no digest |
 | `PROJECT_CONFIG_TOTAL_MAX_BYTES` | 4,194,304 (4 MiB) | Bytes of those entries. Above: no digest |
-| `PROJECT_CONFIG_SHOW_BYTES` | 8,192 | The start of one file in `read_project_config`; the whole answer is at most `FILE_READ_MAX_BYTES`, then `cut` |
+| `PROJECT_CONFIG_SHOW_BYTES` | 8,192 | The start of one file in `read_project_config`; the whole answer is at most `FILE_READ_MAX_BYTES`: the files that do not fit are left out, and `ProjectConfig.cut` is true |
 | `MODEL_LIST_MAX` | 2,000 | Models of one `list_models` (OpenCode sent 401) |
 | `MODEL_LIST_BYTES` | 524,288 | Encoded models of one `list_models` |
 | `MODEL_LIST_FRESH` | 3,600 seconds | A model list of Codex is kept this long for an agent and account |
