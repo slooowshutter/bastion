@@ -744,7 +744,7 @@ impl Engine {
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
             Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
-            Body::RestoreCheckpoint(restore) => self.restore_checkpoint(restore).await.map(Outcome::Checkpoint),
+            Body::RestoreCheckpoint(restore) => self.restore_checkpoint_checked(restore).await,
             // The third version of CONTRACTS-3.md (sections 15 and 16).
             Body::UploadAttachment(part) => self.upload_attachment(part).await.map(Outcome::Upload),
             // The hub serves the agents of this host only: its replies hold

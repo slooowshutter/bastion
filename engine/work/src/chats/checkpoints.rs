@@ -190,25 +190,6 @@ impl Engine {
         })
     }
 
-    /// Rule 7, for the command as engine.rs calls it today: the result
-    /// `check_needed` cannot be one of its answers, so it is the error
-    /// `FAILED_PRECONDITION` with the same facts, and nothing is restored.
-    /// `restore_checkpoint_checked` gives the result itself.
-    pub(crate) async fn restore_checkpoint(&self, restore: pb::RestoreCheckpoint) -> Result<pb::Checkpoint, EngineError> {
-        match self.restore_checkpoint_checked(restore).await? {
-            Outcome::Checkpoint(checkpoint) => Ok(checkpoint),
-            Outcome::CheckNeeded(needed) => Err(failed(
-                ErrorCode::FailedPrecondition,
-                format!(
-                    "Checking checkpoint {} takes about {} seconds. Restore it with the check FULL, or NONE.",
-                    needed.n,
-                    needed.estimated_ms.div_ceil(1000)
-                ),
-            )),
-            _ => Err(EngineError::internal("the restore", "an answer of another kind")),
-        }
-    }
-
     /// `restore_checkpoint` (CONTRACTS-3.md 10.7 and CONTRACTS-5.md section
     /// 16 rule 5): `Outcome::Checkpoint`, the checkpoint that holds the files
     /// as they were before the restore, or `Outcome::CheckNeeded` when the
