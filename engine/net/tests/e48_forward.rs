@@ -864,3 +864,55 @@ async fn e48_the_client_side_closes_one_connection_more_than_the_limit_at_once()
         "the client asked the host for a connection over its limit"
     );
 }
+
+// ------------------------------------------------- the checker of card E48
+
+/// Checker of E48, finding 2. A reader that is alive but slow: a browser
+/// that pauses a download, `curl --limit-rate`, a dev server at a
+/// breakpoint. The side that is stuck in its write reads no message, so it
+/// answers no ping and sees no pong: after `PING_TIMEOUT` both ends cut a
+/// forward whose peer is there. The download must wait for its reader
+/// ("a side that reads slowly slows the other side down"), and arrive whole.
+#[tokio::test(flavor = "multi_thread")]
+async fn e48_check_a_download_whose_reader_pauses_longer_than_the_ping_timeout_arrives_whole() {
+    const SIZE: usize = 50 * 1024 * 1024;
+    let host = TestHost::start().await;
+    let (port, target) = listener().await;
+    tokio::spawn(async move {
+        let (mut stream, _) = port.accept().await.expect("accept");
+        let mut at = 0;
+        while at < SIZE {
+            let piece: Vec<u8> = (at..(at + 64 * 1024).min(SIZE)).map(pattern).collect();
+            if stream.write_all(&piece).await.is_err() {
+                return;
+            }
+            at += piece.len();
+        }
+    });
+    host.list(target);
+    let (local, address) = listener().await;
+    tokio::spawn(fwd::serve_client(local, host.to(target.port())));
+
+    let mut plain = TcpStream::connect(address).await.expect("connect");
+    // The reader takes the first megabyte, then nothing for a while.
+    let mut at = 0;
+    let mut piece = vec![0u8; 256 * 1024];
+    while at < 1024 * 1024 {
+        let count = within("the download", plain.read(&mut piece)).await.expect("read");
+        assert!(count > 0, "the download ended after {at} bytes");
+        at += count;
+    }
+    tokio::time::sleep(PING_TIMEOUT + Duration::from_secs(5)).await;
+    loop {
+        let count = match within("the download", plain.read(&mut piece)).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => count,
+        };
+        assert!(
+            piece[..count].iter().enumerate().all(|(i, byte)| *byte == pattern(at + i)),
+            "wrong bytes after {at}"
+        );
+        at += count;
+    }
+    assert_eq!(at, SIZE, "a download whose reader paused for {:?} was cut", PING_TIMEOUT + Duration::from_secs(5));
+}

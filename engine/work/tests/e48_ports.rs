@@ -702,3 +702,116 @@ async fn e48_the_engine_looks_at_the_ports_only_while_a_client_watches_the_host_
         (p.one.workspace_id.as_str(), vec![u32::from(port)])
     );
 }
+
+// ------------------------------------------------- the checker of card E48
+
+/// Checker of E48, finding 1. The rule says which *process* belongs to a
+/// workspace, but a forward connects to a *port number* on `127.0.0.1`.
+/// Two sockets can listen on one number: the dev server of the workspace on
+/// every address (`*`), and a program outside of it on `127.0.0.1` alone
+/// (macOS lets both bind with `SO_REUSEADDR`, which node, python and Rust
+/// set; Linux with `SO_REUSEPORT`). The system gives a connection to
+/// `127.0.0.1` to the socket with the exact address: the one outside.
+#[test]
+fn e48_check_a_socket_outside_the_workspace_on_the_same_number_is_never_the_target() {
+    let v4 = SocketAddr::from(([127, 0, 0, 1], 3000));
+    for (inside, outside) in [("*", "127.0.0.1"), ("0.0.0.0", "127.0.0.1"), ("*", "*")] {
+        let scan = Scan {
+            listeners: vec![
+                listener(3000, inside, 4242, "next-server"),
+                listener(3000, outside, 6000, "vite of another workspace"),
+            ],
+            parents: HashMap::from([(900, 1), (4200, 900), (4242, 4200), (6000, 1)]),
+        };
+        let targets = targets_of(&scan, &HashSet::from([900]), 0, 3000);
+        assert!(
+            !targets.contains(&v4),
+            "the workspace listens on {inside}:3000, a process outside on {outside}:3000, and the forward connects to {targets:?}"
+        );
+    }
+}
+
+/// The same with real sockets and a whole engine, as the endpoint does it:
+/// the targets in their order, the first that takes the connection.
+#[cfg(target_os = "macos")]
+#[tokio::test(flavor = "multi_thread")]
+async fn e48_check_a_forward_never_reaches_a_program_outside_that_listens_on_the_same_number() {
+    use std::io::{Read, Write};
+    let p = Ports::new().await;
+    // A program of the owner in no workspace (this test process), on
+    // 127.0.0.1 alone. Rust sets SO_REUSEADDR.
+    let outside = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+    let port = outside.local_addr().expect("address").port();
+    std::thread::spawn(move || {
+        while let Ok((mut stream, _)) = outside.accept() {
+            let _ = stream.write_all(b"SECRET of a program outside the workspace");
+        }
+    });
+    // The dev server of the workspace, on every address, the same number.
+    let Ok(Outcome::Terminal(terminal)) =
+        p.w.run(Body::OpenTerminal(pb::OpenTerminal {
+            workspace_id: p.one.workspace_id.clone(),
+            ..Default::default()
+        }))
+        .await
+    else {
+        panic!("open_terminal");
+    };
+    let script = p.w.top.join("wild.py");
+    let file = p.w.top.join("wild.port");
+    write(
+        &script,
+        &format!(
+            "import os, socket, time\ns = socket.socket(socket.AF_INET)\ns.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)\n\
+             s.bind(('0.0.0.0', {port}))\ns.listen()\nopen('{file}.part', 'w').write('{port}')\nos.rename('{file}.part', '{file}')\n\
+             s.settimeout(1)\nend = time.time() + 300\nwhile time.time() < end:\n    try:\n        c, _ = s.accept()\n    except socket.timeout:\n        continue\n    \
+             c.sendall(b'hello from the workspace')\n    c.close()\n",
+            file = file.display()
+        ),
+    );
+    let session = p.w.registry.session(&terminal.terminal_id).expect("the session");
+    session
+        .input(terminal.epoch, format!("python3 '{}'\n", script.display()).as_bytes())
+        .await
+        .expect("input");
+    assert_eq!(port_in(&file).await, port);
+
+    // Not a port of the workspace at all is a fine answer too.
+    let Ok(targets) = p.target(&p.one, port).await else { return };
+    let mut reached = None;
+    for target in &targets {
+        if let Ok(stream) = std::net::TcpStream::connect(target) {
+            reached = Some(stream);
+            break;
+        }
+    }
+    let mut said = String::new();
+    if let Some(mut stream) = reached {
+        stream.set_read_timeout(Some(Duration::from_secs(10))).expect("timeout");
+        let _ = stream.read_to_string(&mut said);
+    }
+    assert!(
+        !said.contains("SECRET"),
+        "the forward of the workspace went to {targets:?} and reached: {said:?}"
+    );
+}
+
+/// Checker of E48, finding 4. The name of a process is chosen by whoever
+/// starts it. On Linux `/proc/<pid>/stat` gives it raw (`lsof` on macOS
+/// escapes it), and the list goes to the app and to `pitwall workspace
+/// ports`, which prints it to a terminal: no control character may pass.
+#[test]
+fn e48_check_the_command_of_a_listed_port_holds_no_control_character() {
+    let (command, _) = parse_proc_stat("77 (a\x1b[2J\x1b]0;x\x07\nb) S 9 77 77 0 -1").expect("a stat line");
+    let scan = Scan {
+        listeners: vec![listener(3000, "127.0.0.1", 77, &command)],
+        parents: HashMap::from([(77, 9)]),
+    };
+    let ports = ports_of(&scan, &HashSet::from([9]), 0);
+    assert_eq!(ports.len(), 1);
+    assert!(
+        !ports[0].command.chars().any(char::is_control),
+        "the command of the list is {:?}",
+        ports[0].command
+    );
+}
