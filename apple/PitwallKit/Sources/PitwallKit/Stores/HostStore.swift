@@ -180,6 +180,9 @@ public enum HostStore {
         // Part 6: the ports of a workspace (card A33). They change no terminal.
         case .workspacePorts:
             break
+        // Part 5: the registry of agents. It changes no terminal.
+        case .agentUpserted, .agentRemoved:
+            break
         }
     }
 }

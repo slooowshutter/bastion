@@ -599,6 +599,7 @@ impl State {
                 pb::SessionState::LimitWait => self.limit_wait().unwrap_or(0),
                 _ => 0,
             },
+            ..Default::default()
         }
     }
 
