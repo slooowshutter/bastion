@@ -131,7 +131,60 @@ public enum NoticeActions {
     ///   (`.retry`), so no notice is a dead end.
     /// - An empty action: no button.
     public static func buttons(action: String, subject: String, text: String, context: NoticeContext) -> [NoticeButton] {
-        notBuilt("A41")
+        let host = context.hostName
+        switch action {
+        case "":
+            return []
+        case "install":
+            var list: [NoticeButton] = []
+            if let command = AgentInstall.commands[context.agentID] {
+                list.append(NoticeButton(title: "Copy the install command", action: .copyInstall(command)))
+            }
+            list.append(NoticeButton(title: "Open a terminal on \(host)", action: .openAgentTerminal))
+            list.append(NoticeButton(title: "Check again", action: .checkAgain))
+            return list
+        case "login":
+            return [NoticeButton(title: "Log in…", action: .logIn)]
+        case "new_session":
+            return [NoticeButton(title: "Start a new session", action: .startNewSession)]
+        case "choose_model":
+            return [NoticeButton(title: "Choose a model", action: .chooseModel)]
+        case "manage_agents":
+            var list = [NoticeButton(title: "Manage agents…", action: .manageAgents)]
+            if text.hasPrefix("This agent speaks version") {
+                list.append(NoticeButton(title: "Check again", action: .checkAgain))
+            }
+            return list
+        case "project_config":
+            // The kind of the entry comes from `subject` alone: the engine
+            // leaves it empty for a link or a FIFO, and the text is only a text.
+            var list: [NoticeButton]
+            if subject.hasSuffix("/") {
+                list = [NoticeButton(title: "Show the folder", action: .showFolder(subject))]
+            } else if !subject.isEmpty {
+                list = [NoticeButton(title: "Open the file", action: .openFile(subject))]
+            } else {
+                list = [NoticeButton(title: "Open a terminal there", action: .openTerminalThere)]
+            }
+            list.append(NoticeButton(title: "Start anyway", action: .startAnyway))
+            return list
+        case "fix_on_host":
+            return [
+                NoticeButton(title: "Open a terminal there", action: .openTerminalThere),
+                NoticeButton(title: "Retry", action: .retry),
+            ]
+        case "nested_repo":
+            return [
+                NoticeButton(title: "Remove it", action: .removeNestedRepo(subject)),
+                NoticeButton(title: "Keep it", action: .keepNestedRepo),
+            ]
+        case "retry":
+            let stops = text == "The tools of Pitwall did not start in this chat." && context.processLives
+            return [NoticeButton(title: "Retry", action: stops ? .stopThenRetry : .retry)]
+        default:
+            // An action of a newer engine: no notice is a dead end.
+            return [NoticeButton(title: "Retry", action: .retry)]
+        }
     }
 
     /// The line above the login terminal (18.5, 17.3), for the agent of
@@ -150,7 +203,22 @@ public enum NoticeActions {
     ///
     /// `<name>` is `agent.name` (the `agent_id` when it is empty).
     public static func loginLine(agent: PWAgent, status: PWAgentStatus?) -> String {
-        notBuilt("A41")
+        let name = agent.name.isEmpty ? agent.agentID : agent.name
+        let follow = "Follow the login of \(name) below, then close this tab."
+        switch agent.kind {
+        case .codex:
+            if agent.hasModelProvider, !agent.modelProvider.provider.isEmpty {
+                return "Set up the provider \(agent.modelProvider.provider) in the config of Codex, and its key as Codex asks for it. Then press Retry."
+            }
+            return follow
+        case .claude:
+            return "Run `claude` here and log in, then close this tab."
+        case .acp where agent.flavor == "opencode":
+            return follow
+        default:
+            if let hint = status?.loginHint, !hint.isEmpty { return hint }
+            return "Log in with the agent's own command, then close this tab."
+        }
     }
 
     /// The problem of a restore from the message of a `FAILED_PRECONDITION`
@@ -160,7 +228,10 @@ public enum NoticeActions {
     /// `.damaged(n)` (`n` is one or more digits that fit a `UInt32`).
     /// Any other message: `nil` (the app shows it as any error).
     public static func checkpointProblem(fromMessage message: String) -> CheckpointProblem? {
-        notBuilt("A41")
+        guard let (n, rest) = leadingNumber(of: message, after: "Checkpoint ") else { return nil }
+        if rest.hasPrefix(" is gone from the repository.") { return .gone(n: n) }
+        if rest.hasPrefix(" is damaged in the repository.") { return .damaged(n: n) }
+        return nil
     }
 
     /// The text of the question of `check_needed`: "Checking checkpoint <n>
@@ -171,7 +242,22 @@ public enum NoticeActions {
     /// hour", "<h> hours"). With `estimatedMs` 0 (not known): "Checking
     /// checkpoint <n> takes a long time."
     public static func checkNeededText(n: UInt32, estimatedMs: UInt64) -> String {
-        notBuilt("A41")
+        let milliseconds = estimatedMs
+        guard milliseconds > 0 else { return "Checking checkpoint \(n) takes a long time." }
+        let seconds = milliseconds / 1000 + (milliseconds % 1000 > 0 ? 1 : 0)
+        let time: String
+        if seconds < 60 {
+            time = seconds == 1 ? "1 second" : "\(seconds) seconds"
+        } else {
+            let minutes = seconds / 60 + (seconds % 60 > 0 ? 1 : 0)
+            if minutes < 60 {
+                time = minutes == 1 ? "1 minute" : "\(minutes) minutes"
+            } else {
+                let hours = minutes / 60 + (minutes % 60 > 0 ? 1 : 0)
+                time = hours == 1 ? "1 hour" : "\(hours) hours"
+            }
+        }
+        return "Checking checkpoint \(n) takes about \(time)."
     }
 
     /// The sentence of the confirmation of "Start anyway" (5.10 rule 5),
@@ -181,7 +267,7 @@ public enum NoticeActions {
     /// programs. So Start anyway trusts the code of this workspace from now
     /// on, until one of these files changes."
     public static func projectConfigSentence(agentName: String) -> String {
-        notBuilt("A41")
+        "\(agentName) will run the commands of these files outside the sandbox, with no question. The files can name programs of this workspace, and the agent can change those programs. So Start anyway trusts the code of this workspace from now on, until one of these files changes."
     }
 
     /// The text that stands in the place of "Start anyway" when
@@ -189,6 +275,16 @@ public enum NoticeActions {
     /// <name> in this workspace is too large to show. Make it smaller on
     /// the host, then press Retry."
     public static func tooLargeText(agentName: String) -> String {
-        notBuilt("A41")
+        "The config of \(agentName) in this workspace is too large to show. Make it smaller on the host, then press Retry."
+    }
+
+    /// `prefix`, then one or more ASCII digits that fit a `UInt32`: the
+    /// number and what follows it.
+    private static func leadingNumber(of message: String, after prefix: String) -> (UInt32, Substring)? {
+        guard message.hasPrefix(prefix) else { return nil }
+        let tail = message.dropFirst(prefix.count)
+        let digits = tail.prefix { $0.isASCII && $0.isNumber }
+        guard let n = UInt32(digits) else { return nil }
+        return (n, tail.dropFirst(digits.count))
     }
 }

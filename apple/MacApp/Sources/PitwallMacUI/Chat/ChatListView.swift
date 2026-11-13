@@ -262,16 +262,24 @@ public final class ChatListView: NSView {
     /// A new value reloads every `.notice` row with an action at the next
     /// `applyPending`.
     public var noticeContext: NoticeContext {
-        get { notBuilt("A41") }
-        set { notBuilt("A41") }
+        get { currentNoticeContext }
+        set {
+            guard newValue != currentNoticeContext else { return }
+            currentNoticeContext = newValue
+            noticeDirty = true
+        }
     }
 
     /// Card A41. The IDs of the `.notice` rows whose buttons are hidden
     /// ("Keep it" of `nested_repo`). Its owner keeps the set. A new value
     /// reloads the rows that changed at the next `applyPending`.
     public var keptNotices: Set<String> {
-        get { notBuilt("A41") }
-        set { notBuilt("A41") }
+        get { currentKept }
+        set {
+            guard newValue != currentKept else { return }
+            keptDirty.formUnion(newValue.symmetricDifference(currentKept))
+            currentKept = newValue
+        }
     }
 
     /// The text of a chat with no row, for example "New chat in ~/code/web.
@@ -340,6 +348,10 @@ public final class ChatListView: NSView {
     private var currentExpanded: Set<String> = []
     private var hostDirty = false
     private var expandDirty: Set<String> = []
+    private var currentNoticeContext = NoticeContext()
+    private var currentKept: Set<String> = []
+    private var noticeDirty = false
+    private var keptDirty: Set<String> = []
     private var currentWidth: CGFloat = 0
     private var displayLink: CADisplayLink?
 
@@ -472,6 +484,9 @@ public final class ChatListView: NSView {
             }
             for row in newRows {
                 if let oldI = oldIndex[row.id], oldRows[oldI] != row { reloadIDs.insert(row.id) }
+                if case .notice(let notice) = row, !notice.action.isEmpty, noticeDirty || keptDirty.contains(row.id) {
+                    reloadIDs.insert(row.id)
+                }
             }
 
             var reload = IndexSet()
@@ -490,6 +505,8 @@ public final class ChatListView: NSView {
 
         expandDirty.removeAll()
         hostDirty = false
+        noticeDirty = false
+        keptDirty.removeAll()
         lastChange = change
 
         let structural = !(change.inserted.isEmpty && change.removed.isEmpty)
@@ -1106,12 +1123,75 @@ public final class ChatListView: NSView {
     /// Card A41. The height of a notice with an action: see `.notice` in
     /// the doc comment of the view.
     private func noticeWithButtonsHeight(_ notice: NoticeRow) -> CGFloat {
-        notBuilt("A41")
+        let text = measuredTextHeight(noticeAttributed(notice), width: contentWidth)
+        return text + noticeButtonsHeight(shownNoticeButtons(notice))
     }
 
     /// Card A41. The view of a notice with an action, of that height.
     private func makeNoticeWithButtons(_ notice: NoticeRow) -> NSView {
-        notBuilt("A41")
+        let attr = noticeAttributed(notice)
+        let textHeight = measuredTextHeight(attr, width: contentWidth)
+        let buttons = shownNoticeButtons(notice)
+        let height = textHeight + noticeButtonsHeight(buttons)
+        let container = NoticeBlockView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
+        let view = makeTextView(attr, width: contentWidth, height: textHeight, wrap: true)
+        view.identifier = NSUserInterfaceItemIdentifier(ChatListID.noticeText(notice.id))
+        container.addSubview(view)
+
+        let rowID = notice.id
+        for (index, place) in noticeButtonPlaces(buttons).enumerated() {
+            let first = index == 0
+            let label = oneLineLabel(buttons[index].title, font: noticeButtonFont, color: first ? Theme.Color.bg : Theme.Color.text)
+            let frame = NSRect(x: place.x, y: textHeight + Theme.Chat.noticeButtonsTop + place.y, width: place.width, height: Theme.Chat.noticeButtonHeight)
+            let button = NoticeButtonControl(id: ChatListID.noticeButton(rowID, index), frame: frame, label: label, fill: first ? Theme.Color.text : Theme.Color.raised)
+            let action = buttons[index].action
+            button.onClick = { [weak self] in self?.onAction?(.notice(rowID: rowID, action)) }
+            container.addSubview(button)
+        }
+        return container
+    }
+
+    private var noticeButtonFont: NSFont { Theme.Font.ui(Theme.Chat.noticeButtonSize, .medium) }
+
+    private func noticeAttributed(_ notice: NoticeRow) -> NSAttributedString {
+        let color: NSColor
+        switch notice.level {
+        case .warning: color = Theme.Color.amber
+        case .error: color = Theme.Color.del
+        default: color = Theme.Color.mute
+        }
+        return NSAttributedString(string: notice.text, attributes: [
+            .font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: color, .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight),
+        ])
+    }
+
+    /// The buttons of a notice, none when its owner keeps it.
+    private func shownNoticeButtons(_ notice: NoticeRow) -> [NoticeButton] {
+        guard !currentKept.contains(notice.id) else { return [] }
+        return NoticeActions.buttons(action: notice.action, subject: notice.subject, text: notice.text, context: currentNoticeContext)
+    }
+
+    /// Where each button goes, from the left of the buttons block and its
+    /// top: a button that would pass the right edge starts a new row.
+    private func noticeButtonPlaces(_ buttons: [NoticeButton]) -> [(x: CGFloat, y: CGFloat, width: CGFloat)] {
+        var places: [(x: CGFloat, y: CGFloat, width: CGFloat)] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        for button in buttons {
+            let width = ceil(measuredLabelWidth(button.title, font: noticeButtonFont)) + 2 * Theme.Chat.noticeButtonPaddingX
+            if x > 0, x + width > contentWidth {
+                x = 0
+                y += Theme.Chat.noticeButtonHeight + Theme.Chat.noticeButtonGap
+            }
+            places.append((x, y, width))
+            x += width + Theme.Chat.noticeButtonGap
+        }
+        return places
+    }
+
+    private func noticeButtonsHeight(_ buttons: [NoticeButton]) -> CGFloat {
+        guard let last = noticeButtonPlaces(buttons).last else { return 0 }
+        return Theme.Chat.noticeButtonsTop + last.y + Theme.Chat.noticeButtonHeight
     }
 
     private func makeNotice(_ text: String, level: PWNoticeLevel) -> NSView {
@@ -1437,6 +1517,52 @@ extension ChatListView: NSTextViewDelegate {
 /// A view whose y grows downwards.
 private final class ChatFlipView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// The content of a notice with buttons. Its buttons are controls that a
+/// person can press at once, so its cell is laid out as soon as it is in a
+/// window, not at the next pass of the table.
+private final class NoticeBlockView: NSView {
+    override var isFlipped: Bool { true }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        guard window != nil, let cell = superview else { return }
+        cell.layoutSubtreeIfNeeded()
+    }
+}
+
+/// A button under a notice: a control with a label, a rounded fill and no
+/// border. A click calls `onClick` and changes nothing.
+private final class NoticeButtonControl: NSControl {
+    var onClick: (@MainActor () -> Void)?
+
+    init(id: String, frame: NSRect, label: NSTextField, fill: NSColor) {
+        super.init(frame: frame)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        wantsLayer = true
+        layer?.cornerRadius = Theme.Chat.noticeButtonRadius
+        layer?.backgroundColor = fill.cgColor
+        label.frame.origin = NSPoint(x: ((frame.width - label.frame.width) / 2).rounded(), y: ((frame.height - label.frame.height) / 2).rounded())
+        addSubview(label)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(label.stringValue)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("NoticeButtonControl is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onClick?()
+    }
+
+    override func performClick(_ sender: Any?) {
+        guard isEnabled else { return }
+        onClick?()
+    }
 }
 
 /// One cell of the table: the content of a row, at the bottom of the row.
