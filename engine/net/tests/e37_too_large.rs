@@ -29,6 +29,7 @@ fn too_large(seq: u64) -> pb::AgentEvent {
         body: Some(pb::agent_event::Body::Notice(pb::Notice {
             level: pb::NoticeLevel::Info as i32,
             text: "x".repeat(MAX_MESSAGE_FRAME + 1),
+            ..Default::default()
         })),
         ..Default::default()
     }

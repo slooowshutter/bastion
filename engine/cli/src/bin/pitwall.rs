@@ -777,6 +777,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 account: account.unwrap_or_default(),
                 model: model.unwrap_or_default(),
                 effort: String::new(),
+                agent: String::new(),
             });
             match tool::command(&mut client, body).await? {
                 Outcome::Chat(chat) => println!("{}", chat.chat_id),
@@ -817,6 +818,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 model: Some(model),
                 effort: None,
                 account: None,
+                new_session: None,
             });
             tool::command(&mut client, body).await?;
         }
@@ -829,6 +831,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 request_id: request,
                 decision: pb::ApprovalOption::AllowOnce as i32,
                 message: String::new(),
+                choice_id: String::new(),
             });
             tool::command(&mut client, body).await?;
         }
@@ -838,6 +841,7 @@ async fn chat(paths: &Paths, command: ChatCommand) -> Result<(), String> {
                 request_id: request,
                 decision: pb::ApprovalOption::Deny as i32,
                 message: message.unwrap_or_default(),
+                choice_id: String::new(),
             });
             tool::command(&mut client, body).await?;
         }
@@ -899,6 +903,7 @@ async fn checkpoint(paths: &Paths, command: CheckpointCommand) -> Result<(), Str
                 workspace_id: find(&workspace)?,
                 n,
                 chat_id: String::new(),
+                check: pb::CheckpointCheck::Unspecified as i32,
             });
             match tool::command(&mut client, body).await? {
                 Outcome::Checkpoint(saved) => println!("restored to {n}. The state before is checkpoint {}", saved.n),

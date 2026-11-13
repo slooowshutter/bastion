@@ -33,11 +33,16 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
+    include_str!("../../migrations/0004_part5.sql"),
 ];
+
+/// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
+/// section 21).
+const CAPABILITIES_MIGRATION: usize = 4;
 
 /// The number of the last migration of this build.
 pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
@@ -151,6 +156,14 @@ impl Store {
             // middle leaves the old version, never half a file.
             let tx = conn.transaction()?;
             tx.execute_batch(sql)?;
+            // Rule 3 of section 21: every chat of part 3 is a chat of
+            // `claude`, so it gets the capabilities of `claude` (3.6).
+            if index + 1 == CAPABILITIES_MIGRATION {
+                tx.execute(
+                    "UPDATE chat SET capabilities = ?1",
+                    [chats::list_text(&chats::CLAUDE_CAPABILITIES.map(String::from))],
+                )?;
+            }
             tx.pragma_update(None, "user_version", index as u32 + 1)?;
             tx.commit()?;
         }
@@ -219,8 +232,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 3);
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(store.version().expect("version"), 4);
+        assert_eq!(SCHEMA_VERSION, 4);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -253,7 +266,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 3 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 4 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -323,8 +336,8 @@ mod tests {
         drop(conn);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 3);
-        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 4);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -370,7 +383,7 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 3);
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
     }
 
     #[test]
