@@ -125,6 +125,8 @@ public final class AppModel {
     /// The review of the selected workspace: files, changes, checks and
     /// the state of the workspace in the header (card A35).
     public let review: ReviewController
+    /// The usage sheet (card A35; its view is card A32b).
+    public let usage: UsageController
     /// The notifications of the chats (card A31). A test gives its own.
     public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
         didSet { wireNotifier() }
@@ -168,6 +170,7 @@ public final class AppModel {
         self.work = WorkController(shell: shell)
         self.chat = ChatController(shell: shell, defaults: defaults)
         self.review = ReviewController(shell: shell)
+        self.usage = UsageController(shell: shell)
         shell.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -178,7 +181,9 @@ public final class AppModel {
             self?.render()
         }
         work.focusTerminal = { [weak self] in self?.focusContent() }
-        work.chatSheetIsOpen = { [weak self] in (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) }
+        work.chatSheetIsOpen = { [weak self] in
+            (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
+        }
         chat.selection = { [weak self] in self?.work.selected }
         chat.hosts = { [weak self] in self?.workHosts() ?? [] }
         chat.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -186,7 +191,9 @@ public final class AppModel {
         chat.changed = { [weak self] in self?.render() }
         chat.notice = { [weak self] text in self?.notice(text) }
         // The peek takes Return and Escape too: no approval is answered under it.
-        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true }
+        chat.otherSheetIsOpen = { [weak self] in
+            self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true || self?.usage.hasSheet == true
+        }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         review.selection = { [weak self] in self?.work.selected }
         review.hosts = { [weak self] in self?.workHosts() ?? [] }
@@ -216,7 +223,25 @@ public final class AppModel {
             self?.drawer = kind
             self?.render()
         }
-        review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
+        review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true }
+        // The usage of the host whose work the window shows.
+        usage.host = { [weak self] in
+            guard let self, let id = self.work.currentHostID, let connection = self.hosts[id]?.connection else { return nil }
+            return (id, connection)
+        }
+        usage.names = { [weak self] hostID in
+            guard let work = self?.hosts[hostID]?.work else { return [:] }
+            var names: [String: String] = [:]
+            for organization in work.organizations { names[organization.organizationID] = organization.name }
+            for workspace in work.workspaces { names[workspace.workspaceID] = WorkspaceHeader.title(workspace) }
+            for chat in work.chats { names[chat.chatID] = chat.title.isEmpty ? "New chat" : chat.title }
+            return names
+        }
+        usage.openChat = { [weak self] chatID in
+            guard let self, let chat = self.hosts.values.flatMap(\.work.chats).first(where: { $0.chatID == chatID }) else { return }
+            self.showChat(chatID, inWorkspace: chat.workspaceID)
+        }
+        usage.changed = { [weak self] in self?.render() }
         shell.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
     }
@@ -272,8 +297,9 @@ public final class AppModel {
 
     /// The menu of the host chip of the header: "Screen Sharing" for a
     /// host on the tailnet. `nil` for the Local engine: this Mac is the screen.
-    public func hostChipMenu() -> NSMenu? {
-        guard let hostID = shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+    /// `hostID` `nil`: the host of the chip.
+    public func hostChipMenu(forHost hostID: String? = nil) -> NSMenu? {
+        guard let hostID = hostID ?? shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
         return HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
     }
 
@@ -908,6 +934,7 @@ public final class AppModel {
         work.render()
         chat.render()
         review.render()
+        usage.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
         shell.unreadCount = NextUnread.count(rail: dots)

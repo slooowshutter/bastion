@@ -92,7 +92,14 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
     let suite = "pitwall.test.a35.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     let config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
-    let app = AppModel(config: config, tokens: MemoryTokens(), defaults: defaults)
+    // A second host, on an address where nothing listens: for its chip menu and its forwards.
+    let remote = HostRecord(
+        id: "remote-1", name: "Work Mac", shortName: "Work", colorHex: "#f59e0b",
+        endpoint: .webSocket(url: try #require(URL(string: "ws://127.0.0.1:9/v1/socket"))), deviceID: "device-9")
+    try HostRecordFile(url: config.hostsFile).save([remote])
+    let tokens = MemoryTokens()
+    try tokens.setToken("token-9", forHost: remote.id)
+    let app = AppModel(config: config, tokens: tokens, defaults: defaults)
     let shell = app.shell
     _ = host(shell, size: Theme.Metric.referenceSize)
     // The owner does not look: the window is not key and the app is not active.
@@ -172,7 +179,17 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         #expect(find(shell, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
 
         // The host chip of the Local engine has no Screen Sharing: this Mac is the screen.
-        #expect(app.hostChipMenu() == nil)
+        #expect(app.hostChipMenu() == nil && app.hostChipMenu(forHost: hostID) == nil)
+        // A host on the tailnet has it: a pick opens `vnc://<its address>`.
+        let menu = try #require(app.hostChipMenu(forHost: remote.id))
+        #expect(menu.items.map(\.title) == ["Screen Sharing"] && menu.items[0].identifier?.rawValue == HostChipMenuID.screenSharing)
+        menu.performActionForItem(at: 0)
+        #expect(vnc == [URL(string: "vnc://127.0.0.1")])
+        // A forward to that host carries this device and its token; the Local engine needs none.
+        #expect(
+            app.review.forwardTarget(remote.id, workspaceID, 3000)
+                == ForwardTarget(socketURL: try #require(URL(string: "ws://127.0.0.1:9/v1/socket")), deviceID: "device-9", token: "token-9", workspaceID: workspaceID, port: 3000))
+        #expect(app.review.forwardTarget(hostID, workspaceID, 3000) == nil)
 
         // A turn ends while the owner does not look: one notification, and the count of the rail.
         #expect(poster.posted.isEmpty && !app.hasNextUnread && shell.unreadCount == 0)
@@ -199,7 +216,7 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         #expect(app.chat.shown == nil)
         app.showNextUnread()
         #expect(app.chat.shown?.chatID == chatID)
-        #expect(opened.isEmpty && vnc.isEmpty)
+        #expect(opened.isEmpty && vnc.count == 1)
     } catch {
         await app.stop()
         defaults.removePersistentDomain(forName: suite)

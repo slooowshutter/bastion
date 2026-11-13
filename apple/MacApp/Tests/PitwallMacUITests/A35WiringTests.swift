@@ -750,3 +750,81 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         #expect(find(shell, PortLinksID.link(5173)) == nil && find(shell, PortLinksID.link(3000)) != nil)
     }
 }
+
+// MARK: - Usage
+
+@MainActor @Test func a35_theUsageSheetAsksForWhatItsViewNeeds() async throws {
+    try await withA35(answer: { command in
+        switch command.body {
+        case .usageQuery(let query):
+            var report = PWUsageReport()
+            var row = PWUsageRow()
+            row.keys = query.groupBy.map { "\($0)" }
+            row.output.value = 12
+            row.output.reported = 1
+            report.rows = [row]
+            report.cut = true
+            return .usageReport(report)
+        case .limitHistory:
+            var samples = PWLimitSamples()
+            var sample = PWLimitSample()
+            sample.tsMs = 5
+            sample.account = "a"
+            sample.window = "five_hour"
+            sample.standardWindow = "session"
+            sample.usedPercent = 61
+            samples.samples = [sample]
+            return .limitSamples(samples)
+        case .diffWorkspace: return diff([], added: 0, removed: 0)
+        default: return nil
+        }
+    }) { bench in
+        let now = Date(timeIntervalSince1970: 1_794_493_380)
+        let zone = try #require(TimeZone(secondsFromGMT: 3600))
+        @MainActor func load(_ change: @MainActor (inout UsageSheetModel) -> Void) async -> UsageSheetModel {
+            var model = UsageSheetModel()
+            change(&model)
+            return await UsageController.load(model, now: now, timeZone: zone, names: ["w1": "caracas"], connection: bench.connection)
+        }
+        @MainActor func queries() async -> [PWUsageQuery] { await bench.commands { if case .usageQuery(let query) = $0 { query } else { nil } } }
+        @MainActor func histories() async -> [PWLimitHistory] { await bench.commands { if case .limitHistory(let history) = $0 { history } else { nil } } }
+
+        // "Tokens" by model and day, the last 7 days: one `usage_query`, no limits.
+        let tokens = await load { $0.split = .model }
+        let to: UInt64 = 1_794_493_380_000
+        #expect(tokens.toMs == to && tokens.fromMs == to - 7 * 86_400_000 && tokens.utcOffsetMinutes == 60)
+        #expect(tokens.rows.count == 1 && tokens.rows[0].output == 12 && tokens.rows[0].inputNew == nil && tokens.cut && !tokens.isLoading)
+        #expect(tokens.names == ["w1": "caracas"] && tokens.points.isEmpty && tokens.error.isEmpty)
+        var asked = await queries()
+        #expect(asked.count == 1 && asked[0].groupBy == [.day, .model] && asked[0].fromMs == tokens.fromMs && asked[0].toMs == to && asked[0].utcOffsetMinutes == 60)
+        #expect(await histories().isEmpty)
+
+        // "Limits": only `limit_history`, for the span of 24 hours.
+        let limits = await load {
+            $0.view = .limits
+            $0.range = .day
+        }
+        #expect(limits.rows.isEmpty && limits.points == [LimitPoint(tsMs: 5, account: "a", window: "session", usedPercent: 61, trigger: "")])
+        #expect(await queries().count == 1)
+        let history = await histories()
+        #expect(history.count == 1 && history[0].fromMs == to - 86_400_000 && history[0].toMs == to && history[0].account.isEmpty)
+
+        // "Turns" and "Hours" ask both; "Tools" asks the keys of the tools.
+        _ = await load { $0.view = .turns }
+        _ = await load { $0.view = .tools }
+        asked = await queries()
+        #expect(asked.map(\.groupBy) == [[.day, .model], [.turn], [.tool, .source]])
+        #expect(await histories().count == 2)
+
+        // A refusal of the host is the error of the sheet.
+        await bench.host.set(answer: { _ in a35Error(.invalidArgument, "the span is too long") })
+        let failed = await load { _ in }
+        #expect(failed.error == "the span is too long" && failed.rows.isEmpty && !failed.isLoading)
+
+        // The view of card A32b is not merged: the menu item is off and nothing opens.
+        #expect(!AppModel.usageIsBuilt && !AppModel.archiveIsBuilt)
+        let usage = UsageController(shell: bench.shell)
+        usage.open()
+        #expect(!usage.hasSheet && find(bench.shell, WorkShellID.sheet) == nil)
+    }
+}

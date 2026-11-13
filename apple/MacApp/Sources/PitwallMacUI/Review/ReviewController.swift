@@ -435,6 +435,8 @@ public final class ReviewController {
                 filesView = view
             }
             shell.setDrawerBody(filesView)
+            // The owner types a name at once (the file finder of the drawer).
+            if opened, filesView?.window != nil, !hasSheet, !otherSheetIsOpen() { filesView?.focusFilter() }
         case .changes:
             guard isGit(selection) else {
                 hint("This project is a plain folder, with no git: there is nothing to compare.", button: "Show its files") { [weak self] in
