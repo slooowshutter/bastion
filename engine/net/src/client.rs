@@ -128,12 +128,27 @@ impl Client {
         }))
         .await?;
         loop {
-            match self.read().await?.ok_or(ClientError::Closed)? {
+            // The host closes a client that sends nothing for `PING_TIMEOUT`,
+            // and a command can take longer than that (a clone, an archive):
+            // a ping goes out each `PING_INTERVAL` of the wait.
+            let read = match tokio::time::timeout(limits::PING_INTERVAL, self.read()).await {
+                Ok(read) => read,
+                Err(_) => {
+                    let nonce = rand::random::<u64>();
+                    self.send(FromClient::Ping(pb::Ping { nonce })).await?;
+                    continue;
+                }
+            };
+            match read?.ok_or(ClientError::Closed)? {
                 Incoming::Message(pb::HostMessage {
                     body: Some(FromHost::CommandResult(result)),
                 }) if result.command_id == command_id => {
                     return Ok(result);
                 }
+                // The answer to a ping of this wait: nobody waits for it.
+                Incoming::Message(pb::HostMessage {
+                    body: Some(FromHost::Pong(_)),
+                }) => {}
                 other => self.kept.push_back(other),
             }
         }
