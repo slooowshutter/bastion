@@ -224,8 +224,12 @@ pub(super) fn next_account(
 /// agent entry), in their order. An account of another kind is never in
 /// the list, also with the same name.
 pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &str) -> Vec<String> {
-    let _ = (organization, kind);
-    pitwall_protocol::not_built("E64")
+    organization
+        .accounts
+        .iter()
+        .filter(|account| account.agent == kind)
+        .map(|account| account.name.clone())
+        .collect()
 }
 
 /// Card E64. The fresh samples of one account of one kind (12.3,
@@ -236,8 +240,11 @@ pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &s
 /// `standard_window`, which knows their names (`codex:<slot>:300` and
 /// `codex:<slot>:10080`, 12.2).
 pub fn kind_samples(samples: Vec<LimitSampleRow>, kind: &str, account: &str, now_ms: u64) -> Vec<LimitSampleRow> {
-    let _ = (samples, kind, account, now_ms);
-    pitwall_protocol::not_built("E64")
+    let mine: Vec<LimitSampleRow> = samples
+        .into_iter()
+        .filter(|sample| sample.agent == kind && sample.account == account)
+        .collect();
+    fresh_windows(mine, now_ms)
 }
 
 /// Card E64. The config folder of an account of a kind on the disk (13.1),
@@ -249,8 +256,14 @@ pub fn kind_samples(samples: Vec<LimitSampleRow>, kind: &str, account: &str, now
 /// kind. An account name with a `/`, or that is `.` or `..`, gives `None`
 /// too: it is a part of a path.
 pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf> {
-    let _ = (home, kind, account);
-    pitwall_protocol::not_built("E64")
+    if account == "a" || account.starts_with("provider:") || account.contains('/') || account == "." || account == ".." {
+        return None;
+    }
+    match kind {
+        "claude" => Some(home.join(format!(".claude-{account}"))),
+        "codex" => Some(home.join(format!(".codex-{account}"))),
+        _ => None,
+    }
 }
 
 impl Engine {
@@ -553,5 +566,41 @@ mod tests {
             !to.join("projects/-w/s-1/key.txt").exists(),
             "the folder that the link names was copied as the files of the session"
         );
+    }
+
+    #[test]
+    fn e64_kind_samples_keeps_two_samples_of_one_window_at_the_same_moment() {
+        let mut one = sample("codex:primary:300", NOW - 1_000, Some(20.0), "allowed", None);
+        one.agent = "codex".to_string();
+        let mut two = sample("codex:primary:300", NOW - 1_000, Some(30.0), "allowed", None);
+        two.agent = "codex".to_string();
+        let kept = kind_samples(vec![one, two], "codex", "b", NOW);
+        assert_eq!(kept.len(), 2, "both of the same window and moment stay, as fresh_windows does");
+    }
+
+    #[test]
+    fn e64_account_folder_of_codex_and_an_account_with_a_space() {
+        assert_eq!(
+            account_folder(Path::new("/home/ana"), "codex", "my work"),
+            Some(PathBuf::from("/home/ana/.codex-my work"))
+        );
+    }
+
+    #[test]
+    fn e64_kind_accounts_keeps_a_repeated_name_in_its_order() {
+        let account = |agent: &str, name: &str, id: &str| pitwall_protocol::pb::AgentAccount {
+            account_id: id.to_string(),
+            agent: agent.to_string(),
+            name: name.to_string(),
+        };
+        let organization = pitwall_protocol::pb::Organization {
+            accounts: vec![
+                account("codex", "a", "one"),
+                account("codex", "a", "two"),
+                account("codex", "b", "three"),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(kind_accounts(&organization, "codex"), ["a", "a", "b"]);
     }
 }
