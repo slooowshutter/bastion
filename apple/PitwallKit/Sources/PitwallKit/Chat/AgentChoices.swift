@@ -66,7 +66,10 @@ public enum AgentChoices {
     /// comes twice counts once, at its first place. An entry with an empty
     /// `agent_id` is left out.
     public static func ordered(_ agents: [PWAgent]) -> [PWAgent] {
-        notBuilt("A37")
+        var seen = Set<String>()
+        let unique = agents.filter { !$0.agentID.isEmpty && seen.insert($0.agentID).inserted }
+        let builtIn = builtInIDs.compactMap { id in unique.first { $0.agentID == id } }
+        return builtIn + unique.filter { !builtInIDs.contains($0.agentID) }
     }
 
     /// The line of one agent, from its last `check_agent` answer.
@@ -90,20 +93,42 @@ public enum AgentChoices {
     ///
     /// `name` is `agent.name`; when it is empty, the `agent_id`.
     public static func line(agent: PWAgent, status: PWAgentStatus?, hostName: String) -> AgentMenuLine {
-        notBuilt("A37")
+        let name = agent.name.isEmpty ? agent.agentID : agent.name
+        guard let status else { return AgentMenuLine(id: agent.agentID, name: name) }
+
+        if !status.found {
+            var buttons: [AgentLineButton] = []
+            if let command = AgentInstall.commands[agent.agentID] {
+                buttons.append(AgentLineButton(title: "Copy the install command", action: .copyInstall(command)))
+            }
+            buttons.append(AgentLineButton(title: "Open a terminal on \(hostName)", action: .openTerminal))
+            buttons.append(AgentLineButton(title: "Check again", action: .checkAgain))
+            return AgentMenuLine(id: agent.agentID, name: name, note: "\(name) is not installed on \(hostName)", isBlocked: true, buttons: buttons)
+        }
+        if status.login == .loggedOut {
+            return AgentMenuLine(
+                id: agent.agentID, name: name, note: "\(name) is not logged in", isBlocked: true,
+                buttons: [AgentLineButton(title: "Log in…", action: .logIn)])
+        }
+        let showsTested = agent.kind == .codex || agent.flavor == "opencode"
+        if showsTested, !status.tested, !status.version.isEmpty {
+            return AgentMenuLine(id: agent.agentID, name: name, note: "\(name) \(status.version), not tested with Pitwall")
+        }
+        return AgentMenuLine(id: agent.agentID, name: name)
     }
 
     /// One line for each agent of `ordered(agents)`, in that order, with the
     /// status of its `agent_id` in `statuses`.
     public static func lines(agents: [PWAgent], statuses: [String: PWAgentStatus], hostName: String) -> [AgentMenuLine] {
-        notBuilt("A37")
+        ordered(agents).map { line(agent: $0, status: statuses[$0.agentID], hostName: hostName) }
     }
 
     /// The agent of a chat that "+" makes with one click: `remembered` (the
     /// agent that this workspace used last; the owner of the menu keeps it)
     /// when an entry of `agents` has that ID; else "claude".
     public static func agentForNewChat(remembered: String?, agents: [PWAgent]) -> String {
-        notBuilt("A37")
+        if let remembered, agents.contains(where: { $0.agentID == remembered }) { return remembered }
+        return "claude"
     }
 
     /// The account that a new chat of `agent` would get, for `check_agent`
@@ -118,7 +143,16 @@ public enum AgentChoices {
     ///   whose `agent` is "claude" (or "codex"); with none, "a".
     /// - Any other kind: "a".
     public static func account(forNewChat agent: PWAgent, accounts: [PWAgentAccount]) -> String {
-        notBuilt("A37")
+        switch agent.kind {
+        case .codex where !agent.modelProvider.provider.isEmpty:
+            return ""
+        case .claude:
+            return accounts.first { $0.agent == "claude" }?.name ?? "a"
+        case .codex:
+            return accounts.first { $0.agent == "codex" }?.name ?? "a"
+        default:
+            return "a"
+        }
     }
 
     /// The text of the agent chip of a chat (18.1): the `name` of the entry
@@ -127,6 +161,8 @@ public enum AgentChoices {
     /// of an agent that was removed, CONTRACTS-5.md section 21 rule 2):
     /// the `agentID` itself.
     public static func name(of agentID: String, in agents: [PWAgent]) -> String {
-        notBuilt("A37")
+        let id = agentID.isEmpty ? "claude" : agentID
+        guard let entry = agents.first(where: { $0.agentID == id }), !entry.name.isEmpty else { return id }
+        return entry.name
     }
 }
