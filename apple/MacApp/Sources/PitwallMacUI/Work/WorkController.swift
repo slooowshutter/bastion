@@ -82,6 +82,12 @@ public final class WorkController {
     /// True while the chat has its own sheet over the window (card A23):
     /// this controller then leaves the sheet of the shell alone.
     var chatSheetIsOpen: @MainActor () -> Bool = { false }
+    /// Card A35, round 3. The archived workspaces of the host of the list,
+    /// for the group "Archived" under it, and what its buttons do.
+    var archivedRows: @MainActor (_ hostID: String) -> [ArchivedRow] = { _ in [] }
+    var archivedAction: @MainActor (_ action: ArchivedListAction, _ hostID: String) -> Void = { _, _ in }
+    /// "Try again" of an archive that stopped at a step.
+    var retryArchive: @MainActor (_ workspaceID: String, _ hostID: String) -> Void = { _, _ in }
 
     /// The workspace that the window shows. `nil`: none, the window shows
     /// the terminals that belong to no workspace.
@@ -112,7 +118,10 @@ public final class WorkController {
     public var selected: WorkSelection? {
         guard let id = selectedWorkspaceID else { return nil }
         for host in hosts() {
-            if let workspace = host.work.workspaces.first(where: { $0.workspaceID == id }) {
+            // An archived workspace has no folder: the window shows none.
+            // It is in the group "Archived" of the list, and shows again
+            // when it is restored.
+            if let workspace = host.work.workspaces.first(where: { $0.workspaceID == id }), !Self.isArchived(workspace) {
                 return WorkSelection(
                     hostID: host.chip.id, workspace: workspace,
                     project: host.work.projects.first { $0.projectID == workspace.projectID })
@@ -134,7 +143,21 @@ public final class WorkController {
     /// The full list of the current host.
     public var sections: [OrganizationSection] {
         guard let state = work(of: currentHostID) else { return [] }
-        return WorkspaceList.sections(state)
+        return WorkspaceList.sections(Self.active(state))
+    }
+
+    /// True for a workspace of the group "Archived": archived, or being
+    /// restored (CONTRACTS-6.md section 7).
+    public static func isArchived(_ workspace: PWWorkspace) -> Bool {
+        workspace.state == .archived || workspace.state == .restoring
+    }
+
+    /// The work of a host without its archived workspaces: what the rail
+    /// and the list show.
+    public static func active(_ state: WorkState) -> WorkState {
+        var state = state
+        state.workspaces.removeAll(where: isArchived)
+        return state
     }
 
     /// The model of the shell with the workspaces in its rail, and with the
@@ -161,7 +184,7 @@ public final class WorkController {
     }
 
     private func renderBar() {
-        guard let selected, let model = WorkspaceBarModel.make(selected.workspace) else {
+        guard let selected, let model = WorkspaceBarModel.make(selected.workspace) ?? WorkspaceBarModel.archiving(selected.workspace) else {
             bar = nil
             shell.setBar(nil)
             return
@@ -192,6 +215,8 @@ public final class WorkController {
             panel = view
         }
         view.show(hosts: hosts().map(\.chip), currentHostID: currentHostID, sections: sections, selectedWorkspaceID: selectedWorkspaceID)
+        let hostID = currentHostID ?? ""
+        view.showArchived(archivedRows(hostID)) { [weak self] action in self?.archivedAction(action, hostID) }
         shell.setPanel(view, width: WorkMetric.panelWidth)
     }
 
@@ -343,7 +368,13 @@ public final class WorkController {
         guard let hostID = selected?.hostID else { return }
         switch action {
         case .retry(let workspaceID):
-            Task { await self.retry(workspaceID, onHost: hostID) }
+            // An archive that stopped goes on with `archive_workspace`, not
+            // with the retry of a setup.
+            if selected?.workspace.state == .archiving {
+                retryArchive(workspaceID, hostID)
+            } else {
+                Task { await self.retry(workspaceID, onHost: hostID) }
+            }
         case .discard(let workspaceID):
             open(.discard(workspaceID: workspaceID), onHost: hostID)
         }
@@ -759,6 +790,11 @@ final class WorkPanelView: FlippedView {
     private var shownHostID: String?
     private let chipLine = shellLine()
     private let edgeLine = shellLine()
+    /// Card A35, round 3: the group "Archived" under the list. It scrolls
+    /// by itself when it is taller than a third of the panel.
+    private let archived = ArchivedListView(rows: [])
+    private let archivedScroll = NSScrollView()
+    private let archivedLine = shellLine()
 
     init() {
         super.init(frame: .zero)
@@ -770,6 +806,25 @@ final class WorkPanelView: FlippedView {
         addSubview(list)
         addSubview(chipLine)
         addSubview(edgeLine)
+        archivedScroll.drawsBackground = false
+        archivedScroll.borderType = .noBorder
+        archivedScroll.hasVerticalScroller = true
+        archivedScroll.autohidesScrollers = true
+        archivedScroll.scrollerStyle = .overlay
+        let holder = FlippedView()
+        holder.addSubview(archived)
+        archivedScroll.documentView = holder
+        archivedScroll.isHidden = true
+        archivedLine.isHidden = true
+        addSubview(archivedScroll)
+        addSubview(archivedLine)
+    }
+
+    func showArchived(_ rows: [ArchivedRow], onAction: @escaping @MainActor (ArchivedListAction) -> Void) {
+        archived.onAction = onAction
+        guard archived.rows != rows else { return }
+        archived.rows = rows
+        needsLayout = true
     }
 
     @available(*, unavailable)
@@ -818,7 +873,16 @@ final class WorkPanelView: FlippedView {
         }
         chipLine.isHidden = chips.isEmpty
         chipLine.frame = NSRect(x: 0, y: top - 1, width: width, height: 1)
-        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top))
+        // The group "Archived" at the bottom, at most a third of the panel.
+        let wanted = archived.preferredHeight
+        let shown = wanted == 0 ? 0 : min(wanted + 8, ((bounds.height - top) / 3).rounded())
+        archivedScroll.isHidden = wanted == 0
+        archivedLine.isHidden = wanted == 0
+        archivedScroll.frame = NSRect(x: 0, y: bounds.height - shown, width: width, height: shown)
+        archived.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
+        archivedScroll.documentView?.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
+        archivedLine.frame = NSRect(x: 0, y: bounds.height - shown, width: width, height: 1)
+        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown))
         edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
     }
 }

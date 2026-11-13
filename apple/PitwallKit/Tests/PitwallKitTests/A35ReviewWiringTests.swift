@@ -332,3 +332,74 @@ private func ready(_ host: GitHost) async throws -> (Connection, GitLog, Task<Vo
     #expect(value.output == 9 && value.inputNew == nil && value.keys == ["2026-11-12"])
     await connection.stop()
 }
+
+// Round 3: archive, restore and delete.
+
+@Test func a35_aFileWhoseBytesGitWouldChangeHasItsOwnReason() {
+    // CONTRACTS-6.md decision 37.
+    #expect(LostReason.changedBytes.text == "Git would change its bytes")
+    func lost(_ why: PWLostWhy) -> PWLostFile {
+        var lost = PWLostFile()
+        lost.path = "export.csv"
+        lost.bytes = 10
+        lost.why = why
+        return lost
+    }
+    #expect(LostEntry(lost(.changedBytes)) == LostEntry(path: "export.csv", bytes: 10, reason: .changedBytes))
+    #expect(PWLostWhy.changedBytes.rawValue == 5)
+    #expect(LostEntry(lost(.tooLarge)).reason == .tooLarge && LostEntry(lost(.changedCopy)).reason == .changedCopy)
+    #expect(LostEntry(lost(.nestedRepo)).reason == .nestedRepo && LostEntry(lost(.ignored)).reason == .ignored)
+    // The entry that stands for the rest keeps its count.
+    var rest = lost(.unspecified)
+    rest.path = ArchivePlan.restPath
+    rest.count = 12
+    #expect(LostEntry(rest) == LostEntry(path: "…", bytes: 10, reason: .ignored, count: 12))
+    // It is chosen for as any file: all three choices.
+    #expect(ArchivePlan(entries: [LostEntry(lost(.changedBytes))]).allowed(for: "export.csv") == [.moveToShared, .keep, .delete])
+}
+
+@Test func a35_theCommandsOfTheArchive() async throws {
+    let host = GitHost()
+    await host.set(answer: { command in
+        switch command.body {
+        case .previewArchive:
+            var preview = PWArchivePreview()
+            var lost = PWLostFile()
+            lost.path = "big.bin"
+            lost.why = .tooLarge
+            preview.lost = [lost]
+            preview.runningChats = ["c1"]
+            return .archivePreview(preview)
+        case .archiveWorkspace(let archive):
+            var workspace = PWWorkspace()
+            workspace.workspaceID = archive.workspaceID
+            workspace.state = .archived
+            return .workspace(workspace)
+        case .restoreWorkspace(let restore):
+            var workspace = PWWorkspace()
+            workspace.workspaceID = restore.workspaceID
+            workspace.state = .ready
+            return .workspace(workspace)
+        default: return nil
+        }
+    })
+    let (connection, _, reader) = try await ready(host)
+    defer { reader.cancel() }
+    let preview = try await connection.previewArchive(workspaceID: workspaceID)
+    #expect(preview.lost.map(\.path) == ["big.bin"] && preview.runningChats == ["c1"])
+    let choices = [ChosenEntry(path: "big.bin", choice: .keep), ChosenEntry(path: "data/", choice: .moveToShared), ChosenEntry(path: "x.log", choice: .delete)]
+    #expect(try await connection.archiveWorkspace(workspaceID: workspaceID, choices: choices).state == .archived)
+    #expect(try await connection.archiveWorkspace(workspaceID: workspaceID, choices: choices).state == .archived)
+    #expect(try await connection.restoreWorkspace(workspaceID: workspaceID).state == .ready)
+    try await connection.deleteWorkspace(workspaceID: workspaceID, name: "caracas")
+    let sent = await host.commands
+    let archives = sent.compactMap { command -> PWArchiveWorkspace? in if case .archiveWorkspace(let archive)? = command.body { archive } else { nil } }
+    #expect(archives[0].workspaceID == workspaceID && archives[0].choices.map(\.path) == ["big.bin", "data/", "x.log"])
+    #expect(archives[0].choices.map(\.choice) == [.keep, .moveToShared, .delete])
+    // Decision 33: a resend is a new command, with a new `command_id`.
+    let ids = sent.filter { if case .archiveWorkspace? = $0.body { true } else { false } }.map(\.commandID)
+    #expect(ids.count == 2 && ids[0] != ids[1])
+    let deletes = sent.compactMap { command -> PWDeleteWorkspace? in if case .deleteWorkspace(let delete)? = command.body { delete } else { nil } }
+    #expect(deletes.count == 1 && deletes[0].workspaceID == workspaceID && deletes[0].name == "caracas")
+    await connection.stop()
+}
