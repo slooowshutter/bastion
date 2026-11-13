@@ -16,6 +16,7 @@ pitwall-protocol.workspace = true
 pitwall-store.workspace = true
 pitwall-term.workspace = true
 prost.workspace = true
+base64.workspace = true
 rand.workspace = true
 rustix.workspace = true
 serde.workspace = true
