@@ -1,0 +1,8 @@
+{"t":0.503,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":1.342,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":1.342,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/resume\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":4.328,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1d055-86c4-7cd2-a79a-39085b279759\",\"input\":[{\"type\":\"text\",\"text\":\"Remember this word: marmalade. Reply with only: ok\"}],\"effort\":\"low\"}}"}
+{"t":9.978,"step":13,"p":2,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":10.239,"step":15,"p":2,"line":"{\"method\":\"initialized\"}"}
+{"t":10.239,"step":16,"p":2,"line":"{\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"01a1d055-86c4-7cd2-a79a-39085b279759\"}}"}
+{"t":13.128,"step":18,"p":2,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1d055-86c4-7cd2-a79a-39085b279759\",\"input\":[{\"type\":\"text\",\"text\":\"Which word did I ask you to remember? Reply with only that word.\"}],\"effort\":\"low\"}}"}

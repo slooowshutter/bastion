@@ -1,0 +1,1486 @@
+import AppKit
+import CoreText
+import PitwallKit
+import QuartzCore
+
+/// The mark of an inline code run. The text view draws its rounded background
+/// from the glyph rects: an `.backgroundColor` attribute paints the line
+/// fragment, which sits above the text of the line.
+private let inlineCodeKey = NSAttributedString.Key("pitwall.inlineCode")
+
+// Card A19. The list of a chat: one table row for each `ChatRow`, in the
+// look of design 15. Every size, font and color is in `Theme.Chat` and
+// `Theme.Color`. The method is the one of candidate A of test D2
+// (`tests/chatlist/Sources/CandidateA/`).
+
+/// What the owner did in the list. The list changes nothing by itself: its
+/// owner (card A23) acts and gives the list its new values.
+public enum ChatListAction: Equatable, Sendable {
+    /// The top row is on the screen and the chat has older events.
+    case loadOlder
+    /// A click on a link. The owner opens it with `NSWorkspace`.
+    case openLink(URL)
+    /// Open or close a part. The text is a key of `expanded`: the owner
+    /// adds it to the set when it is not in it, and removes it else.
+    case toggle(String)
+    /// "Restore to here" of a message of the owner.
+    case restore(n: UInt32)
+    /// "Allow" or "Deny" of an approval card.
+    case answer(requestID: String, allow: Bool)
+}
+
+/// The identifiers of the views of the list: `view.identifier?.rawValue`.
+public enum ChatListID {
+    /// The `NSTableView`.
+    public static let table = "chat.table"
+    /// The text of an empty chat.
+    public static let empty = "chat.empty"
+    /// The cell view of a row (`ChatRow.id`): what the table shows for it.
+    public static func row(_ id: String) -> String { "chat.row.\(id)" }
+    /// "Restore to here" of a `.user` row.
+    public static func restore(_ id: String) -> String { "chat.restore.\(id)" }
+    /// "Copy" of a `.text` row with a code block.
+    public static func copy(_ id: String) -> String { "chat.copy.\(id)" }
+}
+
+/// What one `applyPending` did to the table, as the IDs of the rows.
+public struct ChatListChange: Equatable, Sendable {
+    /// Rows that the table did not have. The first time: every row.
+    public var inserted: [String] = []
+    /// Rows that the table had and that are gone.
+    public var removed: [String] = []
+    /// Rows that stayed and were drawn again: their value changed, or a key
+    /// of `expanded` or `host` changed for them.
+    public var reloaded: [String] = []
+
+    public init(inserted: [String] = [], removed: [String] = [], reloaded: [String] = []) {
+        self.inserted = inserted
+        self.removed = removed
+        self.reloaded = reloaded
+    }
+}
+
+/// The list of a chat.
+///
+/// **The parts.** The view is filled by an `NSScrollView` with `Theme.Color.bg`
+/// behind, no border, a vertical scroller of the overlay style that hides
+/// by itself, and no horizontal one. Its document is `tableView`: view
+/// based, one column as wide as the view, no header, no selection, no grid,
+/// `intercellSpacing` zero, `usesAutomaticRowHeights` false, the identifier
+/// `ChatListID.table`. The content insets of the scroll view are
+/// `Theme.Chat.topPadding` at the top and `Theme.Chat.bottomPadding` at the
+/// bottom, set by hand. The view lays out with no window on the screen.
+///
+/// **The column.** The content of every row is in one column in the middle
+/// of the view: `min(Theme.Chat.columnWidth, width of the view)` wide, with
+/// `Theme.Chat.sidePadding` inside it at each side. So at 1512 points the
+/// content starts at x 432 and is 648 wide. Nothing is drawn outside it.
+///
+/// **A table row** is one `ChatRow`. Its cell view has the identifier
+/// `ChatListID.row(row.id)`. Its height is the gap above it plus the height
+/// of its content, and the content is at the bottom of the row. The gap of
+/// `row.gapAbove`: `.none` 0, `.message` `gapMessage`, `.block` `gapBlock`,
+/// `.paragraph` `gapParagraph`, `.listItem` `gapListItem`.
+///
+/// **Heights** are cached by row ID, width and the value of the row. Only
+/// the rows on the screen are measured. A row that was never on the screen
+/// has an estimated height. A new width measures the rows on the screen
+/// again.
+///
+/// **Text.** Every text of the chat can be selected and copied: it is an
+/// `NSTextView` that is not editable, draws no background, and has a line
+/// fragment padding of 0 and no inset. Its paragraph style sets the line
+/// height of `Theme.Chat` as the minimum and the maximum line height. The
+/// inline runs of a block (`InlineRun`):
+/// - `.bold`: the weight `boldWeight`, in `Theme.Color.text`.
+/// - `.italic`: the italic font.
+/// - `.code`: `Theme.Font.mono(codeSize)`, in `text`, with `codeBackground`
+///   behind it in a shape with corners of `codeRadius`, as high as the line
+///   of the code font plus `codePaddingY` above and under, and centered on
+///   the text. The text view draws it in `drawBackground(in:)` around the
+///   baseline of each run marked `inlineCodeKey`, so it sits behind the text
+///   on the line. The space at the sides of the design is left out.
+/// - `.strike`: a line through it.
+/// - `link`, when `URL(string:)` takes it and the scheme of the URL is
+///   `http`, `https` or `mailto` (in any case of letters): the attribute
+///   `.link` with that `URL`, the attribute `.toolTip` with the whole URL
+///   as text, the color `text`, and a single line under it in
+///   `linkUnderline` (set `linkTextAttributes` of the text view). Every
+///   other link (`file:`, `javascript:`, the scheme of an app, a relative
+///   URL) is plain text with no attribute: the list checks this again,
+///   whatever made the row.
+///
+///   The delegate of each text view answers
+///   `textView(_:clickedOnLink:at:)` with true, always, so AppKit never
+///   opens a link by itself. It sends `.openLink(url)` when the link is a
+///   `URL` of one of the three schemes, and nothing else.
+///
+/// A label of one line is as wide as its `fittingSize`: its
+/// `intrinsicContentSize` is some points too narrow, and the text is then cut.
+///
+/// **The look of each row.**
+/// - `.user`: the line "You" (`userNameSize`, `mute`), `userNameGap`, the
+///   time (`faint`, digits of one width), `userNameLineHeight` high.
+///   `userNameBelow` under it, the
+///   blocks in `Theme.Font.ui(userTextSize, userTextWeight)`, in `text`,
+///   with the line height `userTextLineHeight` and inline code of
+///   `userCodeSize`. Its blocks are drawn as the blocks of a text of the
+///   agent are, with `gapParagraph` between two blocks and `gapListItem`
+///   between two list items. Under the blocks, when it has attachments:
+///   `chipsSpace`, then one chip for each, from the left, `chipGap` apart. A
+///   chip that does not fit starts a new line `chipGap` lower. A chip is
+///   `chipHeight` high with corners of `chipRadius`, `raised` behind,
+///   `chipPaddingX` at each side, an SF Symbol of `chipIcon` in `soft`
+///   (`photo` when the media type starts with "image/", else `doc`),
+///   `chipInnerGap`, and the name (`chipNameSize`, `body`, sized to its own
+///   text up to `chipNameMaxWidth` wide, cut with "…" in the middle when it
+///   is longer).
+///
+///   **"Restore to here"**: when `restorePoint` is not `nil`, a button
+///   without a border at the right end of the "You" line, with that title
+///   in `restoreSize`, `mute` (`text` while the pointer is over it), and
+///   the identifier `ChatListID.restore(row.id)`. A click sends
+///   `.restore(n: restorePoint)`. Its `alphaValue` is 1 while the pointer
+///   is over the row and 0 else. It is never hidden, so a click of a test
+///   and VoiceOver reach it. With no restore point there is no such button.
+/// - `.text`, by its block:
+///   - `.paragraph`: `Theme.Font.ui(textSize)`, in `body`, line height
+///     `textLineHeight`.
+///   - `.heading`: `heading1Size` for level 1, `heading2Size` for level 2,
+///     `heading3Size` for every other level, `headingWeight`, in `text`.
+///     The line height is the size times `headingLineHeightFactor`.
+///   - `.listItem`: the mark, in `faint`, starts at `depth` times
+///     `listLevelIndent`: "•" for a bullet, "<ordinal>." for a number, in
+///     the font of the text, on its first line. The text is as a paragraph
+///     and starts `listIndent` after the start of the mark.
+///   - `.quote`: a bar of `quoteBarWidth` in `line` at the left, as high as
+///     the text. The text is as a paragraph, in `soft`, `quoteIndent` from
+///     the left.
+///   - `.code`: a box with `surface` behind, a border of 1 in `line` and
+///     corners of `codeBlockRadius`. Its head is `codeBlockHeadHeight`
+///     high: the language at the left (`Theme.Font.mono(codeBlockHeadSize)`,
+///     `mute`, nothing when it is empty) and the button "Copy" at the right
+///     (the same font and color, no border, the identifier
+///     `ChatListID.copy(row.id)`), both `codeBlockPaddingX` from the edge.
+///     Under the head a line of 1 in `line`. Then the code in
+///     `Theme.Font.mono(codeBlockSize)`, in `body`, line height
+///     `codeBlockLineHeight`, with `codeBlockPaddingX` at the sides and
+///     `codeBlockPaddingY` above and under. A line of code never wraps: the
+///     code scrolls sideways inside its box, with no scroller shown. So the
+///     row is `codeBlockHeadHeight` + 1 + 2 times `codeBlockPaddingY` + the
+///     count of lines times `codeBlockLineHeight` high, plus 2 for the
+///     border. "Copy" clears `pasteboard` and puts the code on it as a
+///     string. It sends no action. Its title is "Copied" for 1.5 seconds
+///     after a click.
+///   - `.table`: a grid with a border of 1 in `line`, corners of
+///     `tableRadius`, and lines of 1 in `line` between its rows and its
+///     columns. A cell is `Theme.Font.ui(tableTextSize)` on one line of the
+///     height `tableLineHeight`, with `tableCellPadding` at each side and
+///     half of it above and under. The head is semibold in `text`, the
+///     other rows are `body`. A column is as wide as its widest cell. A
+///     table that is wider than the column scrolls sideways inside its row.
+///   - `.rule`: a line of `ruleHeight` in `line` across the column, with
+///     `ruleSpace` above and under it.
+/// - `.turnEnd`: one line of the height `turnEndLineHeight`, in
+///   `turnEndSize`, digits of one width: the model,
+///   the time and the duration in `faint`, then the status, in `del` when
+///   `isError` and in `mute` else. Empty parts are left out. `turnEndGap`
+///   between two parts.
+/// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
+///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
+///   in `del`.
+/// - `.restored`: its text, as a notice of the level `info`.
+/// - `.working`: a row of the height `workingLineHeight`: a dot of
+///   `workingDot` in `amber`, `workingGap`, the text in `workingSize`, `mute`. The dot pulses as the working dot of the rail
+///   does: its opacity goes from 1 to 0.35 in 0.8 seconds and back, for
+///   ever (a `CABasicAnimation` with the key "pulse").
+/// - `.tools`, `.reasoning`, `.approval`: the view and the height that
+///   `ChatBlockViews` gives for the row, the content width, `expanded` and
+///   `host`. Its actions go to `onAction` as they are.
+///
+/// **A stream.** `setRows` only keeps the rows. `applyPending` puts them in
+/// the table, and the list calls it one time for each display frame while
+/// rows wait. So a text that changes many times in one frame is drawn one
+/// time.
+///
+/// **The bottom.** The list is "at the bottom" when the end of its content
+/// is at most `Theme.Chat.stickDistance` under the visible part. When it is
+/// at the bottom before an `applyPending`, it is at the bottom after it:
+/// new rows and a row that grows push the content up. When the owner
+/// scrolled up, nothing moves under his eyes: the first row on the screen
+/// stays where it is, also when rows are added above it. The first rows of
+/// a list that had none are shown from the bottom.
+@MainActor
+public final class ChatListView: NSView {
+    /// Every click and every wish of the list. Never called from `setRows`
+    /// or from a setter, except for `.loadOlder`.
+    public var onAction: (@MainActor (ChatListAction) -> Void)?
+
+    /// Where "Copy" of a code block puts the code. A test gives its own.
+    public var pasteboard: NSPasteboard = .general
+
+    /// The machine of the chat, for the approval cards. A new value reloads
+    /// every `.approval` row at the next `applyPending`.
+    public var host: HostChip? {
+        get { currentHost }
+        set {
+            guard newValue != currentHost else { return }
+            currentHost = newValue
+            hostDirty = true
+        }
+    }
+
+    /// The text of a chat with no row, for example "New chat in ~/code/web.
+    /// Ask for a change." It has the identifier `ChatListID.empty`, is in
+    /// `Theme.Font.ui(Theme.Chat.emptySize)`, `mute`, centered in the
+    /// column, and its top is `Theme.Chat.topPadding` + `Theme.Chat.emptyTop`
+    /// under the top of the view. It is hidden while the list has a row.
+    public var emptyText: String {
+        get { emptyLabel.stringValue }
+        set {
+            guard newValue != emptyLabel.stringValue else { return }
+            emptyLabel.stringValue = newValue
+            updateEmptyVisibility()
+            needsLayout = true
+        }
+    }
+
+    /// What is open. The keys: the ID of a `.tools` row (the group is open),
+    /// `<item id>#output` (the output of that tool line is open),
+    /// `<item id>#all` (that output shows all its lines), the ID of a
+    /// `.reasoning` row (its text is open). The list never changes the set:
+    /// a click sends `.toggle(key)`, and the owner sets the new set.
+    ///
+    /// A new value reloads, at the next `applyPending`, the rows of each key
+    /// that was added or removed: the row with that ID, or the `.tools` row
+    /// with a line whose ID is the part of the key before "#".
+    public var expanded: Set<String> {
+        get { currentExpanded }
+        set {
+            guard newValue != currentExpanded else { return }
+            expandDirty.formUnion(newValue.symmetricDifference(currentExpanded))
+            currentExpanded = newValue
+        }
+    }
+
+    /// The table, for tests. Its rows are those of the last `applyPending`.
+    public var tableView: NSTableView { table }
+
+    /// What the last `applyPending` did. A test hook: it counts the rows
+    /// that were drawn again.
+    public private(set) var lastChange = ChatListChange()
+
+    // MARK: - Private
+
+    private let scroll = NSScrollView()
+    private let table = NSTableView()
+    private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat.column"))
+    private let emptyLabel = NSTextField(labelWithString: "")
+
+    /// The rows of the last `setRows`: not in the table yet.
+    private var pendingRows: [ChatRow] = []
+    /// The rows that the table shows.
+    private var tableRows: [ChatRow] = []
+    private var pendingHasOlder = false
+    private var loadOlderSent = false
+    private var didReload = false
+
+    /// The cached height of a row, by its ID and the width.
+    private struct HeightKey: Hashable {
+        var id: String
+        var width: Int
+    }
+    private var heightCache: [HeightKey: CGFloat] = [:]
+
+    private var currentHost: HostChip?
+    private var currentExpanded: Set<String> = []
+    private var hostDirty = false
+    private var expandDirty: Set<String> = []
+    private var currentWidth: CGFloat = 0
+    private var displayLink: CADisplayLink?
+
+    public init() {
+        super.init(frame: .zero)
+        scroll.drawsBackground = true
+        scroll.backgroundColor = Theme.Color.bg
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.contentInsets = NSEdgeInsets(top: Theme.Chat.topPadding, left: 0, bottom: Theme.Chat.bottomPadding, right: 0)
+
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.style = .plain
+        table.headerView = nil
+        table.allowsColumnReordering = false
+        table.allowsColumnResizing = false
+        table.allowsMultipleSelection = false
+        table.allowsEmptySelection = true
+        table.usesAutomaticRowHeights = false
+        table.intercellSpacing = .zero
+        table.selectionHighlightStyle = .none
+        table.backgroundColor = .clear
+        table.gridStyleMask = []
+        table.focusRingType = .none
+        table.identifier = NSUserInterfaceItemIdentifier(ChatListID.table)
+        table.delegate = self
+        table.dataSource = self
+        scroll.documentView = table
+        addSubview(scroll)
+
+        emptyLabel.identifier = NSUserInterfaceItemIdentifier(ChatListID.empty)
+        emptyLabel.font = Theme.Font.ui(Theme.Chat.emptySize)
+        emptyLabel.textColor = Theme.Color.mute
+        emptyLabel.alignment = .center
+        emptyLabel.maximumNumberOfLines = 1
+        emptyLabel.lineBreakMode = .byClipping
+        emptyLabel.isEditable = false
+        emptyLabel.isSelectable = false
+        emptyLabel.isBezeled = false
+        emptyLabel.drawsBackground = false
+        emptyLabel.cell?.usesSingleLineMode = true
+        addSubview(emptyLabel)
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("ChatListView is made in code")
+    }
+
+    public override var isFlipped: Bool { true }
+
+    public override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        let width = scroll.contentView.bounds.width
+        if width > 0, width != currentWidth {
+            widthChanged(width)
+        }
+        layoutEmpty()
+    }
+
+    // MARK: - The public moves
+
+    /// The new rows of the chat. They are kept until the next display
+    /// frame, or the next `applyPending`: nothing is drawn here.
+    ///
+    /// - Parameter hasOlder: `ChatState.hasOlder`. While it is true and the
+    ///   top row is on the screen after an `applyPending` or a scroll, the
+    ///   list sends `.loadOlder`. It sends it one time, and again only after
+    ///   an `applyPending` that inserted or removed a row.
+    public func setRows(_ rows: [ChatRow], hasOlder: Bool) {
+        pendingRows = rows
+        pendingHasOlder = hasOlder
+        if rows.map(\.id) != tableRows.map(\.id) {
+            scheduleFrame()
+        }
+    }
+
+    /// Puts the rows of the last `setRows` in the table now, and reloads
+    /// the rows that a new `expanded` or `host` marked. The display frame
+    /// calls it. A test calls it after `setRows`.
+    ///
+    /// The rows are compared by ID with those in the table: a row with a new
+    /// ID is inserted, a row whose ID is gone is removed, and a row whose
+    /// value is not equal to the one in the table is reloaded with its new
+    /// height. Every other row is not touched. Only the first call that has
+    /// rows uses `reloadData`. `lastChange` then says what was done. With
+    /// nothing to do it is empty.
+    public func applyPending() {
+        invalidateFrame()
+
+        let oldRows = tableRows
+        let newRows = pendingRows
+        let wasAtBottom = isAtBottom
+        let anchor = currentAnchor()
+
+        var change = ChatListChange()
+
+        if !didReload, !newRows.isEmpty {
+            didReload = true
+            tableRows = newRows
+            table.reloadData()
+            change.inserted = newRows.map(\.id)
+        } else if !didReload {
+            tableRows = []
+        } else {
+            let oldIDs = oldRows.map(\.id)
+            let oldIndex = Dictionary(uniqueKeysWithValues: oldIDs.enumerated().map { ($1, $0) })
+            let newIDSet = Set(newRows.map(\.id))
+
+            var removed = IndexSet()
+            for (i, id) in oldIDs.enumerated() where !newIDSet.contains(id) { removed.insert(i) }
+            var inserted = IndexSet()
+            for (i, row) in newRows.enumerated() where oldIndex[row.id] == nil { inserted.insert(i) }
+
+            tableRows = newRows
+            if !removed.isEmpty { table.removeRows(at: removed, withAnimation: []) }
+            if !inserted.isEmpty { table.insertRows(at: inserted, withAnimation: []) }
+
+            var reloadIDs = Set<String>()
+            for key in expandDirty { reloadIDs.formUnion(affectedIDs(for: key, in: newRows)) }
+            if hostDirty {
+                for row in newRows { if case .approval(let a) = row { reloadIDs.insert(a.id) } }
+            }
+            for row in newRows {
+                if let oldI = oldIndex[row.id], oldRows[oldI] != row { reloadIDs.insert(row.id) }
+            }
+
+            var reload = IndexSet()
+            if !reloadIDs.isEmpty {
+                for (i, row) in newRows.enumerated() where reloadIDs.contains(row.id) { reload.insert(i) }
+                heightCache = heightCache.filter { !reloadIDs.contains($0.key.id) }
+                if !reload.isEmpty {
+                    table.reloadData(forRowIndexes: reload, columnIndexes: IndexSet(integer: 0))
+                    table.noteHeightOfRows(withIndexesChanged: reload)
+                }
+            }
+            change.inserted = inserted.map { newRows[$0].id }
+            change.removed = removed.map { oldRows[$0].id }
+            change.reloaded = newRows.filter { reloadIDs.contains($0.id) && oldIndex[$0.id] != nil }.map(\.id)
+        }
+
+        expandDirty.removeAll()
+        hostDirty = false
+        lastChange = change
+
+        let structural = !(change.inserted.isEmpty && change.removed.isEmpty)
+        if structural { loadOlderSent = false }
+
+        updateEmptyVisibility()
+        layoutSubtreeIfNeeded()
+
+        if wasAtBottom {
+            scrollToBottomStable()
+        } else if let anchor {
+            restoreAnchor(anchor)
+            _ = measureVisibleRows()
+        } else {
+            scrollToBottomStable()
+        }
+
+        _ = measureVisibleRows()
+        maybeLoadOlder()
+    }
+
+    /// True when the end of the content is at most
+    /// `Theme.Chat.stickDistance` under the visible part, and when the list
+    /// has no row.
+    public var isAtBottom: Bool {
+        guard !tableRows.isEmpty else { return true }
+        let clip = scroll.contentView
+        // The bottom content inset is part of the end (card A23 found it lost).
+        let docHeight = table.frame.height + scroll.contentInsets.bottom
+        let visible = clip.documentVisibleRect
+        if docHeight + scroll.contentInsets.top <= clip.bounds.height + 2 { return true }
+        return docHeight - visible.maxY <= Theme.Chat.stickDistance
+    }
+
+    /// Shows the end of the chat.
+    public func scrollToBottom() {
+        scrollToBottomStable()
+    }
+
+    // MARK: - The table
+
+    private func scheduleFrame() {
+        guard displayLink == nil else { return }
+        let link = displayLink(target: self, selector: #selector(frameTick))
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func invalidateFrame() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    @objc private func frameTick() {
+        applyPending()
+    }
+
+    private func widthChanged(_ width: CGFloat) {
+        currentWidth = width
+        column.width = width
+        table.frame.size.width = width
+        heightCache.removeAll()
+        guard !tableRows.isEmpty else { return }
+        let wasAtBottom = isAtBottom
+        table.noteHeightOfRows(withIndexesChanged: IndexSet(integersIn: 0..<tableRows.count))
+        let visible = table.rows(in: table.visibleRect)
+        if visible.location != NSNotFound, visible.length > 0 {
+            let range = visible.location..<(visible.location + visible.length)
+            table.reloadData(forRowIndexes: IndexSet(integersIn: range), columnIndexes: IndexSet(integer: 0))
+        }
+        layoutSubtreeIfNeeded()
+        _ = measureVisibleRows()
+        if wasAtBottom { scrollToBottomStable() } else { _ = measureVisibleRows() }
+    }
+
+    /// The width of the content of the column: the column at most
+    /// `Theme.Chat.columnWidth` wide, with `sidePadding` inside each side.
+    private var contentWidth: CGFloat {
+        max(0, min(Theme.Chat.columnWidth, currentWidth) - 2 * Theme.Chat.sidePadding)
+    }
+
+    private func cacheKey(_ id: String) -> HeightKey {
+        HeightKey(id: id, width: Int(currentWidth.rounded()))
+    }
+
+    private func height(of row: ChatRow) -> CGFloat {
+        gapHeight(row.gapAbove) + contentHeight(of: row, width: contentWidth)
+    }
+
+    /// Measures the rows on the screen and notes the ones that changed.
+    @discardableResult
+    private func measureVisibleRows() -> Bool {
+        guard currentWidth > 0, !tableRows.isEmpty else { return false }
+        let range = table.rows(in: table.visibleRect)
+        guard range.length > 0 else { return false }
+        let lower = max(0, range.location)
+        let upper = min(tableRows.count, range.location + range.length)
+        guard lower < upper else { return false }
+        var changed = IndexSet()
+        for index in lower..<upper {
+            let row = tableRows[index]
+            let key = cacheKey(row.id)
+            if heightCache[key] == nil {
+                heightCache[key] = height(of: row)
+                changed.insert(index)
+            }
+        }
+        guard !changed.isEmpty else { return false }
+        table.noteHeightOfRows(withIndexesChanged: changed)
+        return true
+    }
+
+    // MARK: - Scrolling
+
+    private func scrollToBottomRaw() {
+        let clip = scroll.contentView
+        // With content insets the clip view scrolls from -top to
+        // height + bottom - visible height: the bottom inset stays under the
+        // last row (lost before, when the chat was taller than the list).
+        let maxY = max(-scroll.contentInsets.top, table.frame.height + scroll.contentInsets.bottom - clip.bounds.height)
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: maxY))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    private func scrollToBottomStable() {
+        for _ in 0..<12 {
+            scrollToBottomRaw()
+            layoutSubtreeIfNeeded()
+            if !measureVisibleRows() { break }
+        }
+        scrollToBottomRaw()
+        layoutSubtreeIfNeeded()
+    }
+
+    private func currentAnchor() -> (id: String, offset: CGFloat)? {
+        guard !tableRows.isEmpty else { return nil }
+        let range = table.rows(in: table.visibleRect)
+        guard range.location != NSNotFound, range.length > 0, range.location < tableRows.count else { return nil }
+        let index = range.location
+        return (tableRows[index].id, table.rect(ofRow: index).minY - table.visibleRect.minY)
+    }
+
+    private func restoreAnchor(_ anchor: (id: String, offset: CGFloat)) {
+        guard let index = tableRows.firstIndex(where: { $0.id == anchor.id }) else { return }
+        let y = table.rect(ofRow: index).minY - anchor.offset
+        let clip = scroll.contentView
+        clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: max(0, y)))
+        scroll.reflectScrolledClipView(clip)
+    }
+
+    // MARK: - The actions of the list
+
+    private func maybeLoadOlder() {
+        guard pendingHasOlder, !loadOlderSent, !tableRows.isEmpty else { return }
+        let range = table.rows(in: table.visibleRect)
+        guard range.location == 0 else { return }
+        loadOlderSent = true
+        onAction?(.loadOlder)
+    }
+
+    /// The rows that a key of `expanded` touches: the row with that ID, or
+    /// the `.tools` row with a line whose ID is the part before "#".
+    private func affectedIDs(for key: String, in rows: [ChatRow]) -> [String] {
+        let base = key.split(separator: "#").first.map(String.init) ?? key
+        var ids: [String] = []
+        for row in rows {
+            switch row {
+            case .tools(let tools) where tools.id == key || tools.lines.contains(where: { $0.id == base }):
+                ids.append(tools.id)
+            case .reasoning(let reasoning) where reasoning.id == key:
+                ids.append(reasoning.id)
+            default:
+                break
+            }
+        }
+        return ids
+    }
+
+    // MARK: - The empty text
+
+    private func updateEmptyVisibility() {
+        emptyLabel.isHidden = !tableRows.isEmpty
+    }
+
+    private func layoutEmpty() {
+        let size = emptyLabel.fittingSize
+        let top = Theme.Chat.topPadding + Theme.Chat.emptyTop
+        emptyLabel.frame = NSRect(x: 0, y: top, width: bounds.width, height: size.height)
+    }
+
+    // MARK: - The heights of the rows
+
+    private func gapHeight(_ gap: ChatGap) -> CGFloat {
+        switch gap {
+        case .none: return 0
+        case .message: return Theme.Chat.gapMessage
+        case .block: return Theme.Chat.gapBlock
+        case .paragraph: return Theme.Chat.gapParagraph
+        case .listItem: return Theme.Chat.gapListItem
+        }
+    }
+
+    private struct TextSpec {
+        var baseFont: NSFont
+        var baseSize: CGFloat
+        var textColor: NSColor
+        var codeSize: CGFloat
+        var lineHeight: CGFloat
+    }
+
+    private var agentSpec: TextSpec {
+        TextSpec(baseFont: Theme.Font.ui(Theme.Chat.textSize), baseSize: Theme.Chat.textSize, textColor: Theme.Color.body, codeSize: Theme.Chat.codeSize, lineHeight: Theme.Chat.textLineHeight)
+    }
+
+    private var userSpec: TextSpec {
+        TextSpec(baseFont: Theme.Font.ui(Theme.Chat.userTextSize, Theme.Chat.userTextWeight), baseSize: Theme.Chat.userTextSize, textColor: Theme.Color.text, codeSize: Theme.Chat.userCodeSize, lineHeight: Theme.Chat.userTextLineHeight)
+    }
+
+    private func contentHeight(of row: ChatRow, width: CGFloat) -> CGFloat {
+        switch row {
+        case .user(let user): return userContentHeight(user, width: width)
+        case .text(let text): return textBlockHeight(text.block, spec: agentSpec, width: width)
+        case .reasoning, .tools, .approval:
+            return ChatBlockViews.height(for: row, width: width, expanded: currentExpanded)
+        case .turnEnd: return Theme.Chat.turnEndLineHeight
+        case .notice(let notice): return noticeHeight(notice.text)
+        case .restored(let restored): return noticeHeight(restored.text)
+        case .working: return Theme.Chat.workingLineHeight
+        }
+    }
+
+    private func userContentHeight(_ user: UserRow, width: CGFloat) -> CGFloat {
+        var y = Theme.Chat.userNameLineHeight + Theme.Chat.userNameBelow
+        var previousListItem = false
+        for (index, block) in user.blocks.enumerated() {
+            if index > 0 {
+                y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
+            }
+            y += textBlockHeight(block, spec: userSpec, width: width)
+            previousListItem = isListItem(block)
+        }
+        if !user.attachments.isEmpty {
+            y += Theme.Chat.chipsSpace + chipsHeight(user.attachments, width: width)
+        }
+        return y
+    }
+
+    private func textBlockHeight(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat) -> CGFloat {
+        switch block {
+        case .paragraph, .heading, .listItem, .quote:
+            return measuredTextHeight(attributed(for: block, spec: spec), width: width)
+        case .code(_, let code):
+            return codeBlockHeight(code)
+        case .table(let header, let rows):
+            return tableHeight(header: header, rows: rows)
+        case .rule:
+            return 2 * Theme.Chat.ruleSpace + Theme.Chat.ruleHeight
+        }
+    }
+
+    private func noticeHeight(_ text: String) -> CGFloat {
+        let style = paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight)
+        let attr = NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: Theme.Color.mute, .paragraphStyle: style])
+        return measuredTextHeight(attr, width: contentWidth)
+    }
+
+    private func codeBlockHeight(_ code: String) -> CGFloat {
+        let lines = codeLineCount(code)
+        return Theme.Chat.codeBlockHeadHeight + 1 + 2 * Theme.Chat.codeBlockPaddingY + CGFloat(lines) * Theme.Chat.codeBlockLineHeight + 2
+    }
+
+    private func tableHeight(header: [[InlineRun]], rows: [[[InlineRun]]]) -> CGFloat {
+        let total = 1 + rows.count
+        return 2 + CGFloat(total) * Theme.Chat.tableLineHeight + CGFloat(total - 1)
+    }
+
+    private func codeLineCount(_ code: String) -> Int {
+        max(1, code.split(separator: "\n", omittingEmptySubsequences: false).count)
+    }
+
+    // MARK: - The content of a row
+
+    private func contentView(of row: ChatRow, width: CGFloat) -> NSView {
+        switch row {
+        case .user(let user): return makeUserContent(user, width: width, rowID: row.id)
+        case .text(let text): return makeTextContent(text, width: width, rowID: row.id)
+        case .reasoning, .tools, .approval:
+            return ChatBlockViews.makeView(for: row, width: width, expanded: currentExpanded, host: currentHost) { [weak self] action in
+                self?.onAction?(action)
+            }
+        case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
+        case .notice(let notice): return makeNotice(notice.text, level: notice.level)
+        case .restored(let restored): return makeNotice(restored.text, level: .info)
+        case .working(let working): return makeWorking(working)
+        }
+    }
+
+    // MARK: - A message of the owner
+
+    private func makeUserContent(_ user: UserRow, width: CGFloat, rowID: String) -> NSView {
+        let total = userContentHeight(user, width: width)
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: total))
+        container.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(rowID))
+
+        let nameLine = Theme.Chat.userNameLineHeight
+        // The name line is drawn as a text view, like the text of the message:
+        // a label draws its text some points to the right of it. The name
+        // starts at the same ink as the first text of the message, so their
+        // left edges line up.
+        let nameFont = Theme.Font.ui(Theme.Chat.userNameSize)
+        let nameLeading = inkLeading(NSAttributedString(string: "You", attributes: [.font: nameFont]))
+        var nameX: CGFloat = 0
+        if let first = user.blocks.first, case .paragraph = first {
+            nameX = max(0, inkLeading(attributed(for: first, spec: userSpec)) - nameLeading)
+        }
+        let you = makeNameLine("You", font: nameFont, color: Theme.Color.mute)
+        you.frame.origin = NSPoint(x: nameX, y: (nameLine - you.frame.height) / 2)
+        container.addSubview(you)
+
+        let time = makeNameLine(user.time, font: NSFont.monospacedDigitSystemFont(ofSize: Theme.Chat.userNameSize, weight: .regular), color: Theme.Color.faint)
+        time.frame.origin = NSPoint(x: you.frame.width + Theme.Chat.userNameGap, y: (nameLine - time.frame.height) / 2)
+        container.addSubview(time)
+
+        if let restorePoint = user.restorePoint {
+            let restore = ListButton(id: ChatListID.restore(rowID))
+            restore.attributedTitle = NSAttributedString(string: "Restore to here", attributes: [.font: Theme.Font.ui(Theme.Chat.restoreSize), .foregroundColor: Theme.Color.mute])
+            restore.frame.size = restore.fittingSize
+            restore.frame.origin = NSPoint(x: width - restore.frame.width, y: (nameLine - restore.frame.height) / 2)
+            restore.alphaValue = 0
+            restore.onClick = { [weak self] in self?.onAction?(.restore(n: restorePoint)) }
+            container.addSubview(restore)
+        }
+
+        var y = nameLine + Theme.Chat.userNameBelow
+        var previousListItem = false
+        for (index, block) in user.blocks.enumerated() {
+            if index > 0 {
+                y += (isListItem(block) && previousListItem) ? Theme.Chat.gapListItem : Theme.Chat.gapParagraph
+            }
+            let blockView = makeTextBlock(block, spec: userSpec, width: width)
+            blockView.frame.origin = NSPoint(x: 0, y: y)
+            container.addSubview(blockView)
+            y += blockView.frame.height
+            previousListItem = isListItem(block)
+        }
+
+        if !user.attachments.isEmpty {
+            y += Theme.Chat.chipsSpace
+            makeChips(user.attachments, width: width, into: container, at: y)
+        }
+        return container
+    }
+
+    private func makeChips(_ attachments: [AttachmentChip], width: CGFloat, into container: NSView, at top: CGFloat) {
+        var x: CGFloat = 0
+        var y = top
+        for attachment in attachments {
+            let chip = makeChip(attachment, maxWidth: width)
+            if x > 0, x + chip.frame.width > width {
+                x = 0
+                y += Theme.Chat.chipHeight + Theme.Chat.chipGap
+            }
+            chip.frame.origin = NSPoint(x: x, y: y)
+            container.addSubview(chip)
+            x += chip.frame.width + Theme.Chat.chipGap
+        }
+    }
+
+    private func chipsHeight(_ attachments: [AttachmentChip], width: CGFloat) -> CGFloat {
+        var x: CGFloat = 0
+        var rows: CGFloat = 1
+        for attachment in attachments {
+            let chip = chipWidth(attachment, maxWidth: width)
+            if x > 0, x + chip > width {
+                x = 0
+                rows += 1
+            }
+            x += chip + Theme.Chat.chipGap
+        }
+        return rows * Theme.Chat.chipHeight + (rows - 1) * Theme.Chat.chipGap
+    }
+
+    /// The width of the name of a chip: its own text, cut when it passes
+    /// `chipNameMaxWidth` or the width of the column.
+    private func chipNameWidth(_ attachment: AttachmentChip, maxWidth: CGFloat) -> CGFloat {
+        let fixed = 2 * Theme.Chat.chipPaddingX + Theme.Chat.chipIcon + Theme.Chat.chipInnerGap
+        let fitted = labelFittingWidth(attachment.name, font: Theme.Font.ui(Theme.Chat.chipNameSize))
+        return min(min(Theme.Chat.chipNameMaxWidth, fitted), max(0, maxWidth - fixed))
+    }
+
+    private func chipWidth(_ attachment: AttachmentChip, maxWidth: CGFloat) -> CGFloat {
+        Theme.Chat.chipPaddingX + Theme.Chat.chipIcon + Theme.Chat.chipInnerGap + chipNameWidth(attachment, maxWidth: maxWidth) + Theme.Chat.chipPaddingX
+    }
+
+    private func makeChip(_ attachment: AttachmentChip, maxWidth: CGFloat) -> NSView {
+        let width = chipWidth(attachment, maxWidth: maxWidth)
+        let chip = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: Theme.Chat.chipHeight))
+        chip.wantsLayer = true
+        chip.layer?.backgroundColor = Theme.Color.raised.cgColor
+        chip.layer?.cornerRadius = Theme.Chat.chipRadius
+
+        let symbolName = attachment.mediaType.hasPrefix("image/") ? "photo" : "doc"
+        let icon = symbolView(symbolName, size: Theme.Chat.chipIcon, color: Theme.Color.soft)
+        icon.frame.origin = NSPoint(x: Theme.Chat.chipPaddingX, y: (Theme.Chat.chipHeight - Theme.Chat.chipIcon) / 2)
+        chip.addSubview(icon)
+
+        let nameX = Theme.Chat.chipPaddingX + Theme.Chat.chipIcon + Theme.Chat.chipInnerGap
+        let nameWidth = chipNameWidth(attachment, maxWidth: maxWidth)
+        let name = oneLineLabel(attachment.name, font: Theme.Font.ui(Theme.Chat.chipNameSize), color: Theme.Color.body, truncating: true)
+        name.lineBreakMode = .byTruncatingMiddle
+        name.frame = NSRect(x: nameX, y: (Theme.Chat.chipHeight - name.fittingSize.height) / 2, width: nameWidth, height: name.fittingSize.height)
+        chip.addSubview(name)
+        return chip
+    }
+
+    // MARK: - A text of the agent
+
+    private func makeTextContent(_ text: TextRow, width: CGFloat, rowID: String) -> NSView {
+        let blockView = makeTextBlock(text.block, spec: agentSpec, width: width, copyRowID: rowID)
+        return blockView
+    }
+
+    private func makeTextBlock(_ block: ChatTextBlock, spec: TextSpec, width: CGFloat, copyRowID: String? = nil) -> NSView {
+        switch block {
+        case .paragraph, .heading, .listItem:
+            let attr = attributed(for: block, spec: spec)
+            let height = measuredTextHeight(attr, width: width)
+            let view = makeTextView(attr, width: width, height: height, wrap: true)
+            let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            container.addSubview(view)
+            return container
+        case .quote(let runs):
+            let attr = attributed(for: .quote(runs), spec: spec)
+            let textWidth = max(0, width - Theme.Chat.quoteIndent)
+            let height = measuredTextHeight(attr, width: textWidth)
+            let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            let bar = ChatFlipView(frame: NSRect(x: 0, y: 0, width: Theme.Chat.quoteBarWidth, height: height))
+            bar.wantsLayer = true
+            bar.layer?.backgroundColor = Theme.Color.line.cgColor
+            container.addSubview(bar)
+            let view = makeTextView(attr, width: textWidth, height: height, wrap: true)
+            view.frame.origin = NSPoint(x: Theme.Chat.quoteIndent, y: 0)
+            container.addSubview(view)
+            return container
+        case .rule:
+            let height = 2 * Theme.Chat.ruleSpace + Theme.Chat.ruleHeight
+            let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+            let line = ChatFlipView(frame: NSRect(x: 0, y: Theme.Chat.ruleSpace, width: width, height: Theme.Chat.ruleHeight))
+            line.wantsLayer = true
+            line.layer?.backgroundColor = Theme.Color.line.cgColor
+            container.addSubview(line)
+            return container
+        case .code(let language, let code):
+            return makeCodeBlock(language: language, code: code, width: width, copyRowID: copyRowID)
+        case .table(let header, let rows):
+            return makeTable(header: header, rows: rows, width: width)
+        }
+    }
+
+    private func makeCodeBlock(language: String, code: String, width: CGFloat, copyRowID: String?) -> NSView {
+        let height = codeBlockHeight(code)
+        let box = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        box.wantsLayer = true
+        box.layer?.backgroundColor = Theme.Color.surface.cgColor
+        box.layer?.cornerRadius = Theme.Chat.codeBlockRadius
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = Theme.Color.line.cgColor
+
+        if !language.isEmpty {
+            let label = oneLineLabel(language, font: Theme.Font.mono(Theme.Chat.codeBlockHeadSize), color: Theme.Color.mute)
+            label.frame.origin = NSPoint(x: Theme.Chat.codeBlockPaddingX, y: (Theme.Chat.codeBlockHeadHeight - label.frame.height) / 2 + 1)
+            box.addSubview(label)
+        }
+
+        if let copyRowID {
+            let copy = ListButton(id: ChatListID.copy(copyRowID))
+            copy.attributedTitle = NSAttributedString(string: "Copy", attributes: [.font: Theme.Font.mono(Theme.Chat.codeBlockHeadSize), .foregroundColor: Theme.Color.mute])
+            copy.frame.size = copy.fittingSize
+            copy.frame.origin = NSPoint(x: width - Theme.Chat.codeBlockPaddingX - copy.frame.width, y: (Theme.Chat.codeBlockHeadHeight - copy.frame.height) / 2 + 1)
+            copy.onClick = { [weak self] in self?.copyCode(code, button: copy) }
+            box.addSubview(copy)
+        }
+
+        let separator = ChatFlipView(frame: NSRect(x: 1, y: 1 + Theme.Chat.codeBlockHeadHeight, width: max(0, width - 2), height: 1))
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = Theme.Color.line.cgColor
+        box.addSubview(separator)
+
+        let attr = codeAttributed(code)
+        let lines = codeLineCount(code)
+        let textHeight = CGFloat(lines) * Theme.Chat.codeBlockLineHeight
+        let innerWidth = max(0, width - 2 * Theme.Chat.codeBlockPaddingX)
+        let textWidth = max(innerWidth, measuredTextWidth(attr) + 1)
+        let text = makeTextView(attr, width: textWidth, height: textHeight, wrap: false)
+        let codeTop = 1 + Theme.Chat.codeBlockHeadHeight + 1
+        let scroll = makeHorizontalScroll(frame: NSRect(x: Theme.Chat.codeBlockPaddingX, y: codeTop, width: innerWidth, height: 2 * Theme.Chat.codeBlockPaddingY + textHeight), document: text)
+        box.addSubview(scroll)
+        return box
+    }
+
+    private func copyCode(_ code: String, button: NSButton) {
+        pasteboard.clearContents()
+        _ = pasteboard.setString(code, forType: .string)
+        button.title = "Copied"
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            button.title = "Copy"
+        }
+    }
+
+    private func makeTable(header: [[InlineRun]], rows: [[[InlineRun]]], width: CGFloat) -> NSView {
+        let columns = max(1, header.count)
+        var widths = [CGFloat](repeating: 0, count: columns)
+        for c in 0..<columns {
+            widths[c] = max(widths[c], cellWidth(header[c], bold: true))
+        }
+        for row in rows {
+            for c in 0..<columns where c < row.count {
+                widths[c] = max(widths[c], cellWidth(row[c], bold: false))
+            }
+        }
+        let tableWidth = 2 + widths.reduce(0, +) + CGFloat(columns - 1)
+        let total = 1 + rows.count
+        let height = 2 + CGFloat(total) * Theme.Chat.tableLineHeight + CGFloat(total - 1)
+
+        let grid = ChatFlipView(frame: NSRect(x: 0, y: 0, width: tableWidth, height: height))
+        grid.wantsLayer = true
+        grid.layer?.borderWidth = 1
+        grid.layer?.borderColor = Theme.Color.line.cgColor
+        grid.layer?.cornerRadius = Theme.Chat.tableRadius
+        grid.layer?.masksToBounds = true
+
+        // Column separators.
+        var x: CGFloat = 1
+        for c in 0..<columns {
+            x += widths[c]
+            if c < columns - 1 {
+                let line = ChatFlipView(frame: NSRect(x: x, y: 0, width: 1, height: height))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = Theme.Color.line.cgColor
+                grid.addSubview(line)
+                x += 1
+            }
+        }
+        // Row separators.
+        var y: CGFloat = 1 + Theme.Chat.tableLineHeight
+        for _ in 0..<(total - 1) {
+            let line = ChatFlipView(frame: NSRect(x: 0, y: y, width: tableWidth, height: 1))
+            line.wantsLayer = true
+            line.layer?.backgroundColor = Theme.Color.line.cgColor
+            grid.addSubview(line)
+            y += 1 + Theme.Chat.tableLineHeight
+        }
+        // Cells.
+        func addCell(_ cell: [InlineRun], column: Int, top: CGFloat, bold: Bool) {
+            let x = 1 + widths.prefix(column).reduce(0, +) + CGFloat(column)
+            let text = cellText(cell)
+            let label = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.tableTextSize, bold ? .semibold : .regular), color: bold ? Theme.Color.text : Theme.Color.body, truncating: false)
+            label.frame = NSRect(x: x + Theme.Chat.tableCellPadding, y: top + (Theme.Chat.tableLineHeight - label.fittingSize.height) / 2, width: label.fittingSize.width, height: label.fittingSize.height)
+            grid.addSubview(label)
+        }
+        var top: CGFloat = 1
+        for c in 0..<columns { addCell(c < header.count ? header[c] : [], column: c, top: top, bold: true) }
+        top += Theme.Chat.tableLineHeight + 1
+        for row in rows {
+            for c in 0..<columns { addCell(c < row.count ? row[c] : [], column: c, top: top, bold: false) }
+            top += Theme.Chat.tableLineHeight + 1
+        }
+
+        if tableWidth > width + 0.5 {
+            return makeHorizontalScroll(frame: NSRect(x: 0, y: 0, width: width, height: height), document: grid)
+        }
+        // The cell forces the width of the content, so the grid sits in a
+        // full-width container: the border hugs the columns.
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        container.addSubview(grid)
+        return container
+    }
+
+    private func cellText(_ cell: [InlineRun]) -> String {
+        cell.map(\.text).joined()
+    }
+
+    private func cellWidth(_ cell: [InlineRun], bold: Bool) -> CGFloat {
+        let font = Theme.Font.ui(Theme.Chat.tableTextSize, bold ? .semibold : .regular)
+        return measuredLabelWidth(cellText(cell), font: font) + 2 * Theme.Chat.tableCellPadding
+    }
+
+    // MARK: - The end of a turn, a notice, "Working"
+
+    private func makeTurnEnd(_ turnEnd: TurnEndRow, width: CGFloat) -> NSView {
+        let height = Theme.Chat.turnEndLineHeight
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        var x: CGFloat = 0
+        var parts: [(String, NSColor)] = []
+        if !turnEnd.model.isEmpty { parts.append((turnEnd.model, Theme.Color.faint)) }
+        if !turnEnd.time.isEmpty { parts.append((turnEnd.time, Theme.Color.faint)) }
+        if !turnEnd.duration.isEmpty { parts.append((turnEnd.duration, Theme.Color.faint)) }
+        if let status = turnEnd.status, !status.isEmpty {
+            parts.append((status, turnEnd.isError ? Theme.Color.del : Theme.Color.mute))
+        }
+        for (index, part) in parts.enumerated() {
+            if index > 0 { x += Theme.Chat.turnEndGap }
+            let label = timeLabel(part.0, size: Theme.Chat.turnEndSize, color: part.1)
+            label.frame.origin = NSPoint(x: x, y: (height - label.frame.height) / 2)
+            container.addSubview(label)
+            x += label.frame.width
+        }
+        return container
+    }
+
+    private func makeNotice(_ text: String, level: PWNoticeLevel) -> NSView {
+        let color: NSColor
+        switch level {
+        case .warning: color = Theme.Color.amber
+        case .error: color = Theme.Color.del
+        default: color = Theme.Color.mute
+        }
+        let style = paragraphStyle(lineHeight: Theme.Chat.noticeLineHeight)
+        let attr = NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.noticeSize), .foregroundColor: color, .paragraphStyle: style])
+        let height = measuredTextHeight(attr, width: contentWidth)
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
+        let view = makeTextView(attr, width: contentWidth, height: height, wrap: true)
+        container.addSubview(view)
+        return container
+    }
+
+    private func makeWorking(_ working: WorkingRow) -> NSView {
+        let height = Theme.Chat.workingLineHeight
+        let container = ChatFlipView(frame: NSRect(x: 0, y: 0, width: contentWidth, height: height))
+        let dot = ChatFlipView(frame: NSRect(x: 0, y: (height - Theme.Chat.workingDot) / 2, width: Theme.Chat.workingDot, height: Theme.Chat.workingDot))
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = Theme.Chat.workingDot / 2
+        dot.layer?.backgroundColor = Theme.Color.amber.cgColor
+        let pulse = CABasicAnimation(keyPath: "opacity")
+        pulse.fromValue = 1
+        pulse.toValue = 0.35
+        pulse.duration = 0.8
+        pulse.autoreverses = true
+        pulse.repeatCount = .infinity
+        dot.layer?.add(pulse, forKey: "pulse")
+        container.addSubview(dot)
+
+        let label = oneLineLabel(working.text, font: Theme.Font.ui(Theme.Chat.workingSize), color: Theme.Color.mute)
+        label.frame.origin = NSPoint(x: Theme.Chat.workingDot + Theme.Chat.workingGap, y: (height - label.frame.height) / 2)
+        container.addSubview(label)
+        return container
+    }
+
+    // MARK: - Inline text
+
+    private func attributed(for block: ChatTextBlock, spec: TextSpec) -> NSAttributedString {
+        switch block {
+        case .paragraph(let runs):
+            return makeAttributed(runs, spec: spec, color: spec.textColor, paragraph: paragraphStyle(lineHeight: spec.lineHeight))
+        case .heading(let level, let runs):
+            let size: CGFloat
+            switch level {
+            case 1: size = Theme.Chat.heading1Size
+            case 2: size = Theme.Chat.heading2Size
+            default: size = Theme.Chat.heading3Size
+            }
+            let style = paragraphStyle(lineHeight: size * Theme.Chat.headingLineHeightFactor)
+            return makeAttributed(runs, spec: spec, color: Theme.Color.text, font: Theme.Font.ui(size, Theme.Chat.headingWeight), baseSize: size, paragraph: style)
+        case .listItem(let ordinal, let depth, let runs):
+            let indent = CGFloat(depth) * Theme.Chat.listLevelIndent
+            let textIndent = indent + Theme.Chat.listIndent
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = spec.lineHeight
+            style.maximumLineHeight = spec.lineHeight
+            style.firstLineHeadIndent = indent
+            style.headIndent = textIndent
+            style.tabStops = [NSTextTab(textAlignment: .left, location: textIndent)]
+            let mark = ordinal.map { "\($0)." } ?? "•"
+            let result = NSMutableAttributedString(string: mark + "\t", attributes: [.font: spec.baseFont, .foregroundColor: Theme.Color.faint, .paragraphStyle: style])
+            result.append(makeAttributed(runs, spec: spec, color: spec.textColor, paragraph: style))
+            return result
+        case .quote(let runs):
+            return makeAttributed(runs, spec: spec, color: Theme.Color.soft, paragraph: paragraphStyle(lineHeight: spec.lineHeight))
+        case .code, .table, .rule:
+            return NSAttributedString()
+        }
+    }
+
+    private func makeAttributed(_ runs: [InlineRun], spec: TextSpec, color: NSColor, font: NSFont? = nil, baseSize: CGFloat? = nil, paragraph: NSParagraphStyle) -> NSAttributedString {
+        let result = NSMutableAttributedString()
+        for run in runs {
+            var runFont = font ?? spec.baseFont
+            let size = baseSize ?? spec.baseSize
+            if run.style.contains(.bold) { runFont = Theme.Font.ui(size, Theme.Chat.boldWeight) }
+            if run.style.contains(.italic) { runFont = italicFont(runFont) }
+            var attrs: [NSAttributedString.Key: Any] = [.font: runFont, .foregroundColor: color, .paragraphStyle: paragraph]
+            if run.style.contains(.code) {
+                attrs[.font] = Theme.Font.mono(spec.codeSize)
+                attrs[.foregroundColor] = Theme.Color.text
+                attrs[inlineCodeKey] = true
+            }
+            if run.style.contains(.strike) { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+            if let link = run.link, let url = webURL(link) {
+                attrs[.link] = url
+                attrs[.toolTip] = link
+                attrs[.foregroundColor] = Theme.Color.text
+            }
+            result.append(NSAttributedString(string: run.text, attributes: attrs))
+        }
+        return result
+    }
+
+    private func webURL(_ text: String) -> URL? {
+        guard let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return nil }
+        return ["http", "https", "mailto"].contains(scheme) ? url : nil
+    }
+
+    private func codeAttributed(_ code: String) -> NSAttributedString {
+        NSAttributedString(string: code, attributes: [
+            .font: Theme.Font.mono(Theme.Chat.codeBlockSize),
+            .foregroundColor: Theme.Color.body,
+            .paragraphStyle: paragraphStyle(lineHeight: Theme.Chat.codeBlockLineHeight),
+        ])
+    }
+
+    private func paragraphStyle(lineHeight: CGFloat) -> NSParagraphStyle {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        return style
+    }
+
+    private func italicFont(_ font: NSFont) -> NSFont {
+        NSFontManager.shared.convert(font, toHaveTrait: .italicFontMask)
+    }
+
+    // MARK: - Text views
+
+    private func makeTextView(_ attr: NSAttributedString, width: CGFloat, height: CGFloat, wrap: Bool) -> NSTextView {
+        let storage = NSTextStorage()
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: wrap ? max(width, 1) : CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = wrap
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        storage.setAttributedString(attr)
+
+        let view = ChatTextView(frame: NSRect(x: 0, y: 0, width: width, height: height), textContainer: container)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.isRichText = true
+        view.focusRingType = .none
+        view.delegate = self
+        view.linkTextAttributes = [
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
+            .underlineColor: Theme.Chat.linkUnderline,
+            .foregroundColor: Theme.Color.text,
+        ]
+        view.textStorage?.setAttributedString(attr)
+        if !wrap {
+            view.isHorizontallyResizable = true
+            view.isVerticallyResizable = false
+            view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        } else {
+            view.isHorizontallyResizable = false
+            view.isVerticallyResizable = false
+        }
+        return view
+    }
+
+    /// One line of the "You" line, drawn with the same text view machinery as
+    /// the text of the message.
+    private func makeNameLine(_ text: String, font: NSFont, color: NSColor) -> NSTextView {
+        let attr = NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: color])
+        let width = max(1, measuredTextWidth(attr) + 1)
+        let height = measuredTextHeight(attr, width: width)
+        return makeTextView(attr, width: width, height: height, wrap: false)
+    }
+
+    private func makeHorizontalScroll(frame: NSRect, document: NSView) -> NSScrollView {
+        let scroll = NSScrollView(frame: frame)
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasHorizontalScroller = true
+        scroll.hasVerticalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.contentView.drawsBackground = false
+        scroll.documentView = document
+        return scroll
+    }
+
+    // MARK: - Measuring
+
+    private func measuredTextHeight(_ attr: NSAttributedString, width: CGFloat) -> CGFloat {
+        guard attr.length > 0 else { return 0 }
+        let storage = NSTextStorage(attributedString: attr)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: max(width, 1), height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return layout.usedRect(for: container).height
+    }
+
+    private func measuredTextWidth(_ attr: NSAttributedString) -> CGFloat {
+        guard attr.length > 0 else { return 0 }
+        let storage = NSTextStorage(attributedString: attr)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 1_000_000, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = false
+        container.heightTracksTextView = false
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        return layout.usedRect(for: container).width
+    }
+
+    private func measuredLabelWidth(_ text: String, font: NSFont) -> CGFloat {
+        (text as NSString).size(withAttributes: [.font: font]).width
+    }
+
+    /// The x of the first ink of the first line of `attr`, from the left of
+    /// the line. It is what the drawn text starts at, not the line origin.
+    private func inkLeading(_ attr: NSAttributedString) -> CGFloat {
+        guard attr.length > 0 else { return 0 }
+        let line = CTLineCreateWithAttributedString(attr)
+        return CTLineGetBoundsWithOptions(line, .useGlyphPathBounds).minX
+    }
+
+    /// The width a one-line label needs for its whole text. Its
+    /// `intrinsicContentSize` is some points too narrow.
+    private func labelFittingWidth(_ text: String, font: NSFont) -> CGFloat {
+        oneLineLabel(text, font: font, color: Theme.Color.body).fittingSize.width
+    }
+
+    private func isListItem(_ block: ChatTextBlock) -> Bool {
+        if case .listItem = block { return true }
+        return false
+    }
+
+    // MARK: - Small views
+
+    private func oneLineLabel(_ text: String, font: NSFont, color: NSColor, truncating: Bool = false) -> NSTextField {
+        let field = NSTextField(labelWithString: text)
+        field.font = font
+        field.textColor = color
+        field.maximumNumberOfLines = 1
+        field.lineBreakMode = truncating ? .byTruncatingTail : .byClipping
+        field.isEditable = false
+        field.isSelectable = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.cell?.usesSingleLineMode = true
+        field.frame.size = field.fittingSize
+        return field
+    }
+
+    private func timeLabel(_ text: String, size: CGFloat, color: NSColor) -> NSTextField {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        let field = oneLineLabel(text, font: font, color: color)
+        return field
+    }
+
+    private func symbolView(_ name: String, size: CGFloat, color: NSColor) -> NSImageView {
+        let view = NSImageView(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        view.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: size, weight: .regular))
+        view.contentTintColor = color
+        view.imageScaling = .scaleProportionallyDown
+        return view
+    }
+}
+
+// MARK: - The table
+
+extension ChatListView: NSTableViewDataSource, NSTableViewDelegate {
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        tableRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        guard row >= 0, row < tableRows.count, currentWidth > 0 else { return 0 }
+        let chatRow = tableRows[row]
+        let key = cacheKey(chatRow.id)
+        if let cached = heightCache[key] { return cached }
+        let value = height(of: chatRow)
+        heightCache[key] = value
+        return value
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0, row < tableRows.count else { return nil }
+        let chatRow = tableRows[row]
+        let cell = ChatRowCell()
+        cell.identifier = NSUserInterfaceItemIdentifier(ChatListID.row(chatRow.id))
+        let rowHeight = self.tableView(tableView, heightOfRow: row)
+        let gap = gapHeight(chatRow.gapAbove)
+        let content = contentView(of: chatRow, width: contentWidth)
+        cell.install(content, gap: gap, contentHeight: max(0, rowHeight - gap))
+        if case .user(let user) = chatRow, user.restorePoint != nil {
+            cell.restoreButton = findRestore(in: content, id: ChatListID.restore(chatRow.id))
+        }
+        return cell
+    }
+
+    private func findRestore(in root: NSView, id: String) -> NSButton? {
+        if let button = root as? NSButton, button.identifier?.rawValue == id { return button }
+        for child in root.subviews {
+            if let hit = findRestore(in: child, id: id) { return hit }
+        }
+        return nil
+    }
+}
+
+// MARK: - Text view delegate
+
+extension ChatListView: NSTextViewDelegate {
+    public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+        if let url = link as? URL, let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) {
+            onAction?(.openLink(url))
+        }
+        return true
+    }
+}
+
+// MARK: - The private views
+
+/// A view whose y grows downwards.
+private final class ChatFlipView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+/// One cell of the table: the content of a row, at the bottom of the row.
+private final class ChatRowCell: NSView {
+    var gap: CGFloat = 0
+    var contentHeight: CGFloat = 0
+    weak var restoreButton: NSButton?
+    private var content: NSView?
+
+    override var isFlipped: Bool { true }
+
+    func install(_ view: NSView, gap: CGFloat, contentHeight: CGFloat) {
+        content?.removeFromSuperview()
+        content = view
+        self.gap = gap
+        self.contentHeight = max(0, contentHeight)
+        addSubview(view)
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard let content else { return }
+        let outer = min(Theme.Chat.columnWidth, bounds.width)
+        let inset = max(0, (bounds.width - outer) / 2) + Theme.Chat.sidePadding
+        let width = max(0, outer - 2 * Theme.Chat.sidePadding)
+        content.frame = NSRect(x: inset, y: gap, width: width, height: contentHeight)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) { restoreButton?.alphaValue = 1 }
+    override func mouseExited(with event: NSEvent) { restoreButton?.alphaValue = 0 }
+}
+
+/// A button without a border. A click calls `onClick` and changes nothing.
+private final class ListButton: NSButton {
+    var onClick: (@MainActor () -> Void)?
+
+    init(id: String) {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(id)
+        isBordered = false
+        bezelStyle = .regularSquare
+        title = ""
+        imagePosition = .noImage
+        setButtonType(.momentaryChange)
+        target = self
+        action = #selector(fire)
+        focusRingType = .none
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ListButton is made in code") }
+
+    @objc private func fire() { onClick?() }
+
+    override var isFlipped: Bool { true }
+}
+
+/// Draws the rounded background of inline code behind its text. For each run
+/// marked `inlineCodeKey` it builds a box around the code font of the line
+/// (`ascender` to `descender`), so the box is centered on the text and not on
+/// the taller line fragment, and pads it with `codePaddingX` and
+/// `codePaddingY`.
+final class ChatTextView: NSTextView {
+    override func drawBackground(in rect: NSRect) {
+        Theme.Chat.codeBackground.setFill()
+        for box in inlineCodeBoxes() {
+            NSBezierPath(roundedRect: box, xRadius: Theme.Chat.codeRadius, yRadius: Theme.Chat.codeRadius).fill()
+        }
+    }
+
+    /// The boxes behind inline code, one for each line that a run covers, in
+    /// the coordinates of the view.
+    func inlineCodeBoxes() -> [NSRect] {
+        guard let layout = layoutManager, let container = textContainer, let storage = textStorage else { return [] }
+        let origin = textContainerOrigin
+        let full = NSRange(location: 0, length: storage.length)
+        var boxes: [NSRect] = []
+        storage.enumerateAttribute(inlineCodeKey, in: full, options: []) { value, range, _ in
+            guard value != nil else { return }
+            let font = (storage.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont) ?? Theme.Font.mono(Theme.Chat.codeSize)
+            let glyphRange = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            layout.enumerateLineFragments(forGlyphRange: glyphRange) { fragment, _, _, lineGlyphRange, _ in
+                let part = NSIntersectionRange(glyphRange, lineGlyphRange)
+                guard part.length > 0 else { return }
+                // `location(forGlyphAt:)` is relative to its line fragment: a
+                // run that wrapped was drawn on the first line (the lead, after A23).
+                let baseline = fragment.minY + layout.location(forGlyphAt: part.location).y
+                let span = layout.boundingRect(forGlyphRange: part, in: container)
+                let top = baseline - font.ascender
+                var box = NSRect(x: span.minX, y: top, width: span.width, height: font.ascender - font.descender)
+                box = box.insetBy(dx: -Theme.Chat.codePaddingX, dy: -Theme.Chat.codePaddingY)
+                boxes.append(box.offsetBy(dx: origin.x, dy: origin.y))
+            }
+        }
+        return boxes
+    }
+}

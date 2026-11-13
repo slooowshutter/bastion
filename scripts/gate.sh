@@ -1,0 +1,163 @@
+#!/bin/bash
+# The gate (IMPLEMENTATION.md section 6). Everything here must pass before a
+# card is done.
+#
+#   scripts/gate.sh            the tests of every card in tasks/xfail.txt are left out
+#   scripts/gate.sh E1         as above, but the tests of card E1 must pass
+#   scripts/gate.sh E1 --rust  only the Rust steps (for work in progress)
+#   scripts/gate.sh A1 --swift only the Swift steps (for work in progress)
+#   scripts/gate.sh --xfail    also runs the left-out tests and reports each
+#                              card whose tests pass already (never fails for it)
+#
+# A card is finished only when the full form passes: scripts/gate.sh <ID>
+#
+# How a test belongs to a card: its name starts with the card ID in lower
+# case with two digits, then "_". E1 is "e01_", E10 is "e10_", E5a is
+# "e05a_", A2 is "a02_", D2a is "d02a_".
+set -uo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+# SwiftTerm does not build with the Xcode 27 beta. Use the release Xcode.
+if [ -d /Applications/Xcode.app ]; then
+    export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+fi
+
+# Inside the sandbox of a builder (scripts/sandboxed.sh), `swift` is a shim
+# that keeps SwiftPM inside the folder of the card, and the app bundle is not
+# built: xcodebuild wants to write in the Library of the user. The lead builds
+# the bundle in the full gate, outside the sandbox, after the review.
+in_sandbox=0
+[ "${PITWALL_SANDBOX:-}" = 1 ] && in_sandbox=1
+
+only=""; report_xfail=0; cards=()
+for arg in "$@"; do
+    case "$arg" in
+        --rust|--swift) only="$arg" ;;
+        --xfail) report_xfail=1 ;;
+        -*) echo "unknown option $arg" >&2; exit 2 ;;
+        *) cards+=("$arg") ;;
+    esac
+done
+
+prefix_of() {  # E1 -> e01_   E10 -> e10_   E5a -> e05a_
+    local id letter rest number suffix
+    id="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
+    letter="${id:0:1}"; rest="${id:1}"
+    number="${rest%%[a-z]*}"; suffix="${rest#"$number"}"
+    printf '%s%02d%s_' "$letter" "$number" "$suffix"
+}
+
+xfail=()
+while IFS= read -r line; do
+    line="${line%%#*}"; line="$(printf '%s' "$line" | tr -d '[:space:]')"
+    [ -z "$line" ] && continue
+    keep=1
+    for card in "${cards[@]:-}"; do [ "$card" = "$line" ] && keep=0; done
+    [ "$keep" = 1 ] && xfail+=("$line")
+done < tasks/xfail.txt
+
+rust_skip=(); swift_skip=()
+for card in "${xfail[@]:-}"; do
+    [ -z "$card" ] && continue
+    rust_skip+=(--skip "$(prefix_of "$card")")
+    swift_skip+=(--skip "$(prefix_of "$card")")
+done
+
+failed=()
+started=$SECONDS
+step() {  # step <name> <command...>
+    local name="$1"; shift
+    local log; log="$(mktemp)"
+    local t=$SECONDS
+    if "$@" > "$log" 2>&1; then
+        printf 'ok    %-34s %3ss\n' "$name" "$((SECONDS - t))"
+    else
+        printf 'FAIL  %-34s %3ss\n' "$name" "$((SECONDS - t))"
+        tail -n 60 "$log" | sed 's/^/      /'
+        failed+=("$name")
+        # The full output of a failed step stays, so a flake can be read later.
+        cp "$log" "${TMPDIR:-/tmp}/pitwall-gate-failed-${name// /-}.log"
+    fi
+    rm -f "$log"
+}
+
+if [ "$only" != "--swift" ]; then
+    step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    # With `vte/std` the parser keeps an OSC sequence of any length in memory.
+    step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
+    step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
+    step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
+    # The tests start the new pitwalld and pitwall: built first and run once,
+    # so the first-run check of macOS is not inside their waits (see below).
+    step "cargo test"   bash -c 'cd engine && cargo test -q --workspace --no-run && { target/debug/pitwalld --help; target/debug/pitwall --help; } >/dev/null 2>&1; cargo test --workspace --no-fail-fast -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
+    # The conformance cases again, against the real binary on its local socket
+    # (card E11). The cases of the WebSocket need a tailnet: test I2.
+    # macOS scans a new program before its first run (XProtect); with builds
+    # running that took 15 to 27 s on 12 Nov, so 19 engines started at once
+    # all missed their 10 s wait. One run of the program first takes the scan.
+    step "conformance on pitwalld" bash -c 'cd engine && cargo build -q -p pitwall-cli && { target/debug/pitwalld --help >/dev/null 2>&1 || true; } && PITWALL_ENGINE="$PWD/target/debug/pitwalld" cargo test -q -p pitwall-net --test e08_conformance local_socket::'
+    if [ "$in_sandbox" = 1 ]; then
+        echo "skip  rust licenses: cargo-deny is a tool of the lead"
+    else
+        step "rust licenses" bash -c 'cd engine && PATH="$HOME/.cargo/bin:$PATH" cargo deny check licenses'
+    fi
+fi
+
+if [ "$only" != "--rust" ]; then
+    step "app fixtures match" scripts/sync-app-fixtures.sh --check
+    if [ -x apple/PitwallKit/.build/checkouts/swift-protobuf/.build/release/protoc-gen-swift ]; then
+        step "pitwall.pb.swift matches the schema" scripts/gen-proto-swift.sh --check
+    else
+        echo "skip  pitwall.pb.swift check (the plugin is not built here: scripts/gen-proto-swift.sh builds it)"
+    fi
+    step "swift licenses" python3 scripts/check-swift-licenses.py
+    step "PitwallKit build" swift build --package-path apple/PitwallKit
+    step "PitwallKit test"  swift test --package-path apple/PitwallKit ${swift_skip[@]+"${swift_skip[@]}"}
+    # SwiftPM does not always compile the tests of MacApp again when only
+    # PitwallKit changed. An old object then fails to link or crashes the
+    # test run (seen two times on 11 Nov). So the test sources count as
+    # changed whenever a source of PitwallKit is newer than the last run.
+    stamp=apple/MacApp/.build/.pitwallkit-seen
+    if [ ! -e "$stamp" ] || [ -n "$(find apple/PitwallKit/Sources -name '*.swift' -newer "$stamp" -print -quit)" ]; then
+        find apple/MacApp/Tests -name '*.swift' -exec touch {} +
+        mkdir -p apple/MacApp/.build && touch "$stamp"
+    fi
+    step "MacApp build"     swift build --package-path apple/MacApp
+    step "MacApp test"      swift test --package-path apple/MacApp ${swift_skip[@]+"${swift_skip[@]}"}
+    if [ "$in_sandbox" = 1 ]; then
+        echo "skip  app bundle (xcodebuild): not inside the sandbox of a builder"
+    else
+        step "app bundle (xcodebuild)" bash -c 'cd apple/MacApp && xcodegen generate --quiet && xcodebuild -project Pitwall.xcodeproj -scheme Pitwall -configuration Debug -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+        # The program of the bundle must be the app. (The tool `pitwall` once
+        # replaced `Pitwall` there, on a disk that does not tell the two apart.)
+        step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
+    fi
+fi
+
+if [ "$report_xfail" = 1 ]; then
+    echo "--- cards in tasks/xfail.txt: do their tests fail, as expected?"
+    for card in "${xfail[@]:-}"; do
+        [ -z "$card" ] && continue
+        p="$(prefix_of "$card")"
+        if [ "${p:0:1}" = "e" ] || [ "${p:0:1}" = "d" ]; then
+            out="$(cd engine && cargo test --workspace -- "$p" 2>&1)"
+            ran="$(printf '%s\n' "$out" | grep -E '^test .* \.\.\. ' | wc -l | tr -d ' ')"
+            bad="$(printf '%s\n' "$out" | grep -E '^test .* \.\.\. FAILED' | wc -l | tr -d ' ')"
+        else
+            out="$(swift test --package-path apple/PitwallKit --filter "$p" 2>&1; swift test --package-path apple/MacApp --filter "$p" 2>&1)"
+            ran="$(printf '%s\n' "$out" | grep -E 'Test .*"?'"$p"'.* (passed|failed)|Test "?'"$p"'|◇ Test '"$p"'' | wc -l | tr -d ' ')"
+            bad="$(printf '%s\n' "$out" | grep -E '✘ Test .* failed|error: Exited with|Fatal error' | wc -l | tr -d ' ')"
+        fi
+        if [ "$ran" = 0 ]; then echo "  $card: NO TESTS FOUND for prefix $p"
+        elif [ "$bad" = 0 ]; then echo "  $card: all $ran tests PASS already. Remove it from tasks/xfail.txt"
+        else echo "  $card: fails as expected ($bad signs of failure, $ran test lines)"; fi
+    done
+fi
+
+echo "--- gate: $((SECONDS - started))s, left out: ${xfail[*]:-none}"
+if [ "${#failed[@]}" -gt 0 ]; then
+    echo "GATE FAILED: ${failed[*]}"
+    exit 1
+fi
+echo "GATE PASSED"

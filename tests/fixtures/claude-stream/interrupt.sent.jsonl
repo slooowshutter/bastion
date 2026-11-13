@@ -1,0 +1,4 @@
+{"t":0.002,"step":1,"line":"{\"type\":\"control_request\",\"request_id\":\"req-init\",\"request\":{\"subtype\":\"initialize\"}}"}
+{"t":0.186,"step":3,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Count from 1 to 400. One number on each line. No other text.\"}]}}"}
+{"t":3.689,"step":6,"line":"{\"type\":\"control_request\",\"request_id\":\"req-interrupt\",\"request\":{\"subtype\":\"interrupt\"}}"}
+{"t":3.712,"step":9,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Reply with the single word: after\"}]}}"}

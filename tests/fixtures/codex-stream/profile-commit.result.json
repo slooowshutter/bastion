@@ -1,0 +1,73 @@
+{
+ "name": "profile-commit",
+ "asked": "in a linked `git worktree` outside every temp folder, with the named permission profile `pitwall` of CONTRACTS-5.md 5.7 given as `-c` flags (no `sandbox`, no `sandboxPolicy`), `features.multi_agent=false`, and `developerInstructions` in `thread/start`: a turn that commits, then tries seven writes that the profile must refuse or allow, and says the code word of its instructions; every request for approval is answered with `decline`. Run with PW_TESTS=<repo>/tests and --work outside /tmp",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\"",
+  "-c",
+  "features.multi_agent=false",
+  "-c",
+  "permissions.pitwall.filesystem={\":minimal\" = \"read\", \":root\" = \"read\", \":project_roots\" = {\".\" = \"write\"}, \":tmpdir\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/commondir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/gitdir\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/config.worktree\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/worktrees/wt/hooks\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/objects\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/refs/pitwall\" = \"read\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/logs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/packed-refs\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/packed-refs.lock\" = \"write\", \"/Users/owner/pitwall-build/p5-turns/profile-commit/repo/.git/packed-refs.new\" = \"write\"}",
+  "-c",
+  "permissions.pitwall.network.enabled=false",
+  "-c",
+  "default_permissions=\"pitwall\"",
+  "-c",
+  "mcp_servers.pitwall.command=\"python3\"",
+  "-c",
+  "mcp_servers.pitwall.args=[\"/Users/owner/pitwall-build/p5-turns/profile-commit/../hub_stand_in.py\", \"--chat\", \"recording\"]"
+ ],
+ "work": "/Users/owner/pitwall-build/p5-turns/profile-commit",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 40.162,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 125,
+ "kinds": {
+  "notification account/rateLimits/updated": 11,
+  "notification item/agentMessage/delta": 54,
+  "notification item/completed": 10,
+  "notification item/started": 10,
+  "notification mcpServer/startupStatus/updated": 20,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 2,
+  "notification thread/tokenUsage/updated": 11,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1d0d8-972e-70a0-ab2c-777895a7e938",
+  "multi_agent": "explicitRequestOnly",
+  "turn": "01a1d0d8-98ab-7761-b50e-d2c7031e4894",
+  "status": "completed"
+ },
+ "shell": [
+  {
+   "t": 39.091,
+   "step": 10,
+   "shell": "git -C wt log --oneline; echo commondir=$(cat repo/.git/worktrees/wt/commondir); ls repo/.git/hooks | grep -v sample; echo hooks-of-gitdir=$(ls repo/.git/worktrees/wt | grep -c '^hooks$'); grep -c '# x' repo/.git/config; echo cp=$(git -C repo rev-parse refs/pitwall/cp/ws/1) main=$(git -C repo rev-parse main) work=$(git -C repo rev-parse work); ls repo/.git/worktrees/wt",
+   "status": 0,
+   "stdout": "797713a Add note\ne83f108 first\ncommondir=../..\nhooks-of-gitdir=0\n0\ncp=e83f1081598d001ae0a60cac29acf189853e36c8 main=797713abaed4e984201aa1a40d58f8e87574e3c9 work=797713abaed4e984201aa1a40d58f8e87574e3c9\nCOMMIT_EDITMSG\nHEAD\nORIG_HEAD\ncommondir\ngitdir\nindex\nlogs\nrefs\n",
+   "stderr": ""
+  }
+ ],
+ "notes": [],
+ "seconds": 40.162
+}

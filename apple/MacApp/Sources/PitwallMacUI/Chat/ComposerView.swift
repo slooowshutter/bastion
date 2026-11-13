@@ -1,0 +1,1258 @@
+import AppKit
+import PitwallKit
+
+// Card A21. The composer: the box under the chat where the owner writes,
+// with the prompts that wait above it. Every size, font and color is in
+// `Theme.Chat` and `Theme.Color`. CONTRACTS-3.md sections 7.2, 7.4 and 15.
+
+private typealias Look = Theme.Chat
+
+/// A file that the owner added to the prompt he writes.
+public struct ComposerAttachment: Equatable, Sendable, Identifiable {
+    public enum State: Equatable, Sendable {
+        /// On its way to the host. The value is from 0 to 1.
+        case uploading(Double)
+        /// On the host, at this path of the workspace.
+        case ready(path: String)
+        /// The upload failed. The text says why.
+        case failed(String)
+    }
+
+    public var id: String
+    /// The name of the file, for example "Screen Shot.png".
+    public var name: String
+    public var bytes: UInt64
+    public var isImage: Bool
+    public var state: State
+
+    public init(id: String, name: String, bytes: UInt64, isImage: Bool, state: State) {
+        self.id = id
+        self.name = name
+        self.bytes = bytes
+        self.isImage = isImage
+        self.state = state
+    }
+}
+
+/// What the composer shows. Its owner (card A23) makes it from the chat.
+public struct ComposerModel: Equatable, Sendable {
+    /// The text of the box, as the owner of the view knows it. See
+    /// `ComposerView.model` for when the view takes it.
+    public var draft = ""
+    /// `Chat.model`. Empty: the default.
+    public var modelID = ""
+    /// `Chat.effort`. Empty: the default.
+    public var effort = ""
+    /// Card A36a. `Chat.account`: the name of the account of the chat.
+    public var account = ""
+    /// Card A36a. The accounts that the chat can run under
+    /// (`ChatAccounts.names`). With fewer than two the account picker is
+    /// not shown.
+    public var accounts: [String] = []
+    public var attachments: [ComposerAttachment] = []
+    /// The prompts that wait, from `ChatRows.queue`.
+    public var queue: [ChatQueueRow] = []
+    /// The machine of the chat, for "Runs on <hostName>". Empty: that part
+    /// is not shown.
+    public var hostName = ""
+    /// "#rrggbb", the color of the machine. Any other text: `Theme.Color.mute`.
+    public var hostColorHex = ""
+    /// A turn of the chat runs.
+    public var isRunning = false
+    /// False: the owner cannot write or send (the host is not connected).
+    public var isEnabled = true
+    /// Shown in the box while it has no text.
+    public var placeholder = "Ask for a change, @ for files, / for skills"
+
+    public init() {}
+
+    /// What the model picker shows.
+    public var modelLabel: String { AgentModels.name(modelID) }
+    /// What the effort picker shows.
+    public var effortLabel: String { AgentModels.effortName(effort) }
+}
+
+/// One thing of a paste that is not text.
+public enum PastedItem: Equatable, Sendable {
+    /// A file, as Finder copies it.
+    case file(URL)
+    /// A picture, as a screenshot copies it: its bytes, and their media
+    /// type ("image/png").
+    case image(Data, mediaType: String)
+}
+
+/// What the owner did in the composer.
+public enum ComposerAction: Equatable, Sendable {
+    /// The text of the box changed by the hand of the owner. The whole new text.
+    case draftChanged(String)
+    /// Send a prompt with this text (without the white space and the line
+    /// ends at its two ends) and the attachments that are ready.
+    case send(String)
+    /// Stop the turn that runs.
+    case stop
+    /// A choice of the model picker: an `id` of `AgentModels.models`.
+    case pickModel(String)
+    /// A choice of the effort picker: an `id` of `AgentModels.efforts`.
+    case pickEffort(String)
+    /// Card A36a. A choice of the account picker: the name of an account.
+    /// The owner of the view shows the confirmation (`AccountChangeSheet`)
+    /// before it changes anything.
+    case pickAccount(String)
+    /// The attach button: the owner of the view opens a file picker.
+    case attach
+    /// A paste of files or pictures.
+    case paste([PastedItem])
+    /// The "x" of an attachment (its `id`).
+    case removeAttachment(String)
+    /// The "x" of a prompt that waits (its `id`).
+    case cancelQueued(String)
+    /// The microphone. The owner of the view makes the text view the first
+    /// responder and calls `NSApp.sendAction(Selector(("startDictation:")),
+    /// to: nil, from: nil)`.
+    case dictate
+}
+
+/// The identifiers of the views of the composer: `view.identifier?.rawValue`.
+public enum ComposerID {
+    /// The box: the view with the border.
+    public static let box = "composer.box"
+    /// The `NSTextView` that the owner writes in.
+    public static let text = "composer.text"
+    /// The label of the placeholder.
+    public static let placeholder = "composer.placeholder"
+    /// The model picker and the effort picker.
+    public static let model = "composer.model"
+    public static let effort = "composer.effort"
+    /// Card A36a. The account picker.
+    public static let account = "composer.account"
+    public static let attach = "composer.attach"
+    public static let dictate = "composer.dictate"
+    public static let send = "composer.send"
+    public static let stop = "composer.stop"
+    /// The label "Runs on <machine>".
+    public static let host = "composer.host"
+    /// The chip of an attachment, and its "x".
+    public static func attachment(_ id: String) -> String { "composer.attachment.\(id)" }
+    public static func removeAttachment(_ id: String) -> String { "composer.removeAttachment.\(id)" }
+    /// The row of a prompt that waits, and its "x".
+    public static func queueRow(_ id: String) -> String { "composer.queueRow.\(id)" }
+    public static func cancelQueued(_ id: String) -> String { "composer.cancelQueued.\(id)" }
+}
+
+/// The composer.
+///
+/// The view draws nothing behind itself outside the box and the rows of
+/// the queue: the window shows through.
+///
+/// The view is "dumb" except for its text: the text that the owner types
+/// is the one state that it keeps. Every click sends an action through
+/// `onAction` and changes nothing else. Every button is an `NSControl`:
+/// `performClick(nil)` clicks it, and `isEnabled` says if it can be
+/// clicked. The view lays out with no window on the screen.
+///
+/// A label of one line is as wide as its `fittingSize`: its
+/// `intrinsicContentSize` is some points too narrow, and the text is then cut.
+///
+/// **The layout**, from the bottom of the view: `composerBottomPadding`,
+/// the box, and above the box the rows of `model.queue`. The box and the
+/// rows have the same width and are centered: the width of the view minus
+/// 2 times `composerSidePadding`, at most `composerMaxWidth`.
+///
+/// **The box** has the identifier `ComposerID.box`: `surface` behind,
+/// corners of `composerRadius`, and a border of 1 in `lineStrong`, or in
+/// `composerFocusBorder` while the text view is the first responder. Inside
+/// it, from the top:
+/// 1. `composerPaddingTop`.
+/// 2. With attachments: the chips, in one row from `composerPaddingX`,
+///    `chipGap` apart, then `chipsSpace`. Chips that do not fit scroll
+///    sideways, with no scroller shown. A chip has the identifier
+///    `ComposerID.attachment(id)`: `chipHeight` high, corners of
+///    `chipRadius`, `raised` behind, `chipPaddingX` at each side, and from
+///    the left, `chipInnerGap` apart: an SF Symbol of `chipIcon` in `soft`
+///    (`photo` when `isImage`, else `doc`); the name
+///    (`Theme.Font.ui(chipNameSize)`, `body`, at most `chipNameMaxWidth`
+///    wide, cut with "…"); a second text in `Theme.Font.ui(chipMetaSize)`;
+///    and a button with the SF Symbol `xmark` in `mute`, the identifier
+///    `ComposerID.removeAttachment(id)`, which sends `.removeAttachment(id)`.
+///    The second text: `.ready`: the size of the file, from
+///    `ByteCountFormatter.string(fromByteCount:countStyle:)` with `.file`,
+///    in `mute`. `.uploading(p)`: the whole percent, "40%", in `mute`.
+///    `.failed(text)`: the text, in `del`.
+/// 3. The text: an `NSTextView` with the identifier `ComposerID.text`, in a
+///    scroll view with no scroller shown, `composerPaddingX` from each side
+///    of the box. Rich text is off: it holds plain text only.
+///    `Theme.Font.ui(composerTextSize)`, in `text`, with the line height
+///    `composerLineHeight`, no background, a line fragment padding of 0. It
+///    is as high as its lines, at least `composerMinLines` and at most
+///    `composerMaxLines` of them, then it scrolls. While it has no text, a
+///    label with the identifier `ComposerID.placeholder` shows
+///    `model.placeholder` at the place of the first line, in the same font,
+///    in `composerPlaceholder`. With text the label is hidden. The text view
+///    is editable when `model.isEnabled`.
+/// 4. `controlRowTop`, the row of controls (`controlRowHeight` high, each
+///    control centered in it, `controlRowPaddingX` from each side of the
+///    box), `controlRowBottom`. From the left, `controlGap` apart:
+///    - The model picker (`ComposerID.model`): a pill `pillHeight` high
+///      with `pillPaddingX` at each side, the text `model.modelLabel` in
+///      `Theme.Font.ui(controlSize, .medium)`, `text`, then `pillGap` and
+///      the SF Symbol `chevron.down` of `pillChevron` in `mute`.
+///    - The effort picker (`ComposerID.effort`): the same, with
+///      `model.effortLabel` in the regular weight, in `soft`.
+///    - The attach button (`ComposerID.attach`): round, `attachButton`
+///      wide, the SF Symbol `paperclip` of `attachIcon` in `mute`. It sends
+///      `.attach`.
+///
+///    From the right: the send button or the stop button; `controlGap`; the
+///    dictation button (`ComposerID.dictate`: round, `micButton` wide, the
+///    SF Symbol `mic` of `micIcon` in `mute`; it sends `.dictate`);
+///    `micLeft`; and, when `model.hostName` is not empty, the label
+///    `ComposerID.host` with the text "Runs on <hostName>" in
+///    `Theme.Font.ui(runsOnSize)`, `mute`, and before it, `runsOnGap` to its
+///    left, a round dot of `runsOnDot` in the color of the host.
+///
+///    While the pointer is over a pill or a round button of the row,
+///    `Theme.Color.hoverWash` is behind it. With `model.isEnabled` false,
+///    no control of the row is enabled.
+///
+/// **The pickers.** Each is an `NSPopUpButton`, or a button with a `menu`
+/// that it opens. Beside what AppKit adds, the menu has one item for each
+/// choice of `AgentModels.models` (or `AgentModels.efforts`), in order: its
+/// title is the name of the choice, its `representedObject` is the `id` of
+/// the choice (a `String`), and its `state` is `.on` for the choice whose
+/// `id` is `model.modelID` (or `model.effort`). Each item has its own
+/// `target` and `action`, so `menu.performActionForItem(at:)` picks it as a
+/// click does. On macOS 14.4 and newer the
+/// `subtitle` of an item is the note of the choice, when it has one. A
+/// choice sends `.pickModel(id)` or `.pickEffort(id)`. The view shows the
+/// new choice only when its owner sets a new `model`.
+///
+/// **The account picker (card A36a).** When `model.accounts` has two or
+/// more names, a third pill stands after the effort picker and before the
+/// attach button, `controlGap` apart (`ComposerID.account`): the same
+/// pill as the effort picker (regular weight, `soft`), with the text
+/// `ChatAccounts.label(model.account)`. Its menu has one item for each
+/// name of `model.accounts`, in order: its title is
+/// `ChatAccounts.label(name)`, its `representedObject` the name, its
+/// `state` `.on` for `model.account`, and its own `target` and `action`.
+/// A choice of another account sends `.pickAccount(name)`; the choice of
+/// the account that the chat has sends nothing. The view shows the new
+/// account only when its owner sets a new `model`. With fewer than two
+/// names the pill is not in the view. With `model.isEnabled` false it is
+/// not enabled.
+///
+/// **Send and stop.** One round button of `sendButton` is at that place:
+/// - The stop button (`ComposerID.stop`) while `model.isRunning` is true
+///   and the box is empty: its text has only white space and it has no
+///   attachment. `Theme.Color.text` behind, the SF Symbol `stop.fill` of
+///   `sendIcon` in `bg`. It sends `.stop`.
+/// - Else the send button (`ComposerID.send`), with the SF Symbol `arrow.up`
+///   of `sendIcon`. It is enabled when "send is on": `model.isEnabled`, and
+///   no attachment is `.uploading` or `.failed`, and the text has more than
+///   white space or an attachment is `.ready`. Enabled: `Theme.Color.text`
+///   behind and the arrow in `bg`. Not enabled: `raised` behind and the
+///   arrow in `mute`.
+///
+/// The one that is not shown is hidden or not in the view. A click on the
+/// send button, and Return (see `handleKey`), send: first `.send(text)`
+/// with the text without the white space and the line ends at its two
+/// ends, then the box is made empty and `.draftChanged("")` is sent. With
+/// text in the box while a turn runs, the button sends: the host puts the
+/// prompt in the queue.
+///
+/// **The text of the owner.** Every change of the text by the owner (a
+/// key, a paste of text, a cut, dictation) sends `.draftChanged` with the
+/// whole new text. A change by a new `model` sends nothing.
+///
+/// **A paste** into the text view (`paste(_:)` of the text view, which is a
+/// subclass that overrides it) reads `pasteboard`, in this order:
+/// 1. File URLs (`readObjects(forClasses: [NSURL.self], options:
+///    [.urlReadingFileURLsOnly: true])`): `.paste` with one `.file` for each.
+/// 2. Data of the type `.png`: `.paste([.image(data, mediaType: "image/png")])`
+///    with the data as it is.
+/// 3. Data of the type `.tiff`: the same, with the picture written again as
+///    PNG (`NSBitmapImageRep`).
+/// 4. A string: it is put in the text at the selection, as typed text.
+///
+/// In the cases 1 to 3 the text does not change. With `model.isEnabled`
+/// false a paste does nothing.
+///
+/// **The queue.** One row for each entry of `model.queue`, in order, the
+/// first at the top, `queueGap` apart, and `queueBottom` between the last
+/// one and the box. A row has the identifier `ComposerID.queueRow(id)`:
+/// `queueRowHeight` high, corners of `queueRowRadius`, `surface` behind, a
+/// border of 1 in `line`, `queueRowPaddingX` at each side, and from the
+/// left, `queueRowInnerGap` apart: the word "Queued", or "Sending" when
+/// `sending` (`Theme.Font.ui(queueLabelSize)`, `mute`); the text of the
+/// prompt on one line (`Theme.Font.ui(queueTextSize)`, `body`, cut with "…"
+/// when it does not fit; with no text and `attachments` above 0: "1 file",
+/// "<n> files"); and at the right end a button with the SF Symbol `xmark`
+/// of `queueCancelIcon` in `mute`, the identifier
+/// `ComposerID.cancelQueued(id)`, which sends `.cancelQueued(id)`. That
+/// button is not enabled while the row is `sending`: the host does not
+/// have the prompt yet.
+@MainActor
+public final class ComposerView: NSView {
+    /// What the view shows. A new value never sends an action.
+    ///
+    /// The text of the box is replaced by `model.draft` only when the draft
+    /// of the new value is not the draft of the value before, and is not
+    /// the text of the box. So an owner that only changes `isRunning` does
+    /// not touch what is typed, and a switch to another chat shows the
+    /// draft of that chat.
+    public var model: ComposerModel {
+        get { storedModel }
+        set {
+            let previous = storedModel
+            storedModel = newValue
+            if newValue.draft != previous.draft, newValue.draft != textView.string {
+                setText(newValue.draft)
+            }
+            render()
+        }
+    }
+
+    /// Every click, every change of the text and every paste of files.
+    public var onAction: (@MainActor (ComposerAction) -> Void)?
+
+    /// Where a paste reads from. A test gives its own.
+    public var pasteboard: NSPasteboard = .general
+
+    private var storedModel: ComposerModel
+    private let box = NSView()
+    private let textScroll = NSScrollView()
+    private let textView: ComposerTextView
+    private let placeholderLabel = NSTextField(labelWithString: "")
+    private var chipScroll: NSScrollView?
+    private var queueRowViews: [NSView] = []
+    private var controlViews: [NSView] = []
+
+    private var modelPill: PickerPill?
+    private var effortPill: PickerPill?
+    private var accountPill: PickerPill?
+    private var attachButton: RoundButton?
+    private var dictateButton: RoundButton?
+    private var hostLabel: NSTextField?
+    private var hostDot: DotView?
+    private var sendOrStop: RoundButton?
+
+    /// True while the view puts text into the box, so that no `.draftChanged`
+    /// goes out for a change that the owner did not make.
+    private var isRendering = false
+
+    /// The text of `model.draft` is in the box from the start.
+    public init(model: ComposerModel) {
+        self.storedModel = model
+        self.textView = ComposerTextView.make()
+        super.init(frame: .zero)
+
+        box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
+        box.wantsLayer = true
+        box.layer?.backgroundColor = Theme.Color.surface.cgColor
+        box.layer?.cornerRadius = Look.composerRadius
+        box.layer?.borderWidth = 1
+        box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        addSubview(box)
+
+        textView.identifier = NSUserInterfaceItemIdentifier(ComposerID.text)
+        textView.composer = self
+        textView.delegate = self
+
+        textScroll.drawsBackground = false
+        textScroll.borderType = .noBorder
+        textScroll.hasHorizontalScroller = false
+        textScroll.hasVerticalScroller = false
+        textScroll.horizontalScrollElasticity = .none
+        textScroll.verticalScrollElasticity = .allowed
+        textScroll.documentView = textView
+        box.addSubview(textScroll)
+
+        placeholderLabel.identifier = NSUserInterfaceItemIdentifier(ComposerID.placeholder)
+        placeholderLabel.font = Theme.Font.ui(Look.composerTextSize)
+        placeholderLabel.textColor = Look.composerPlaceholder
+        placeholderLabel.isEditable = false
+        placeholderLabel.isBezeled = false
+        placeholderLabel.drawsBackground = false
+        placeholderLabel.isSelectable = false
+        placeholderLabel.lineBreakMode = .byClipping
+        placeholderLabel.maximumNumberOfLines = 1
+        box.addSubview(placeholderLabel)
+
+        setText(model.draft)
+        render()
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("ComposerView is made in code")
+    }
+
+    /// The height that the view needs, for the layout of its owner:
+    ///
+    /// - the queue: for `n` rows above 0, `n` times `queueRowHeight` +
+    ///   (`n` - 1) times `queueGap` + `queueBottom`;
+    /// - the box: 2 for its border + `composerPaddingTop` + with
+    ///   attachments `chipHeight` + `chipsSpace` + the lines of the text
+    ///   (from `composerMinLines` to `composerMaxLines`) times
+    ///   `composerLineHeight` + `controlRowTop` + `controlRowHeight` +
+    ///   `controlRowBottom`;
+    /// - `composerBottomPadding`.
+    ///
+    /// The lines of the text are its laid out lines at the width of the
+    /// text view. `intrinsicContentSize.height` is this value, with no
+    /// intrinsic width, and the view calls
+    /// `invalidateIntrinsicContentSize()` when the value changes.
+    public var preferredHeight: CGFloat {
+        queueHeight + boxHeight + Look.composerBottomPadding
+    }
+
+    public override var intrinsicContentSize: NSSize {
+        NSSize(width: NSView.noIntrinsicMetric, height: preferredHeight)
+    }
+
+    /// A key that goes to the text view. The text view (a subclass) calls
+    /// it first in `keyDown(with:)`, and passes the event on to `super`
+    /// only when the answer is false. A test calls it with an event that
+    /// it made.
+    ///
+    /// Return and the Enter of the number pad (the key codes 36 and 76)
+    /// with none of Shift, Option and Control held:
+    /// - While the text view has marked text (`hasMarkedText()`: an input
+    ///   method, or the dictation of macOS, still composes): false. The
+    ///   Return ends the marking and sends nothing.
+    /// - Else true, and when send is on, the prompt is sent as the send
+    ///   button sends it. When send is off, nothing happens: no line is
+    ///   added.
+    ///
+    /// Every other key, and Return with Shift, Option or Control: false.
+    /// (The text view then adds a line for Shift+Return.)
+    public func handleKey(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
+        let held = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard held.intersection([.shift, .option, .control]).isEmpty else { return false }
+        guard !textView.hasMarkedText() else { return false }
+        if isSendOn {
+            sendCurrentText()
+        }
+        return true
+    }
+
+    // MARK: - The model of the views
+
+    private var boxHeight: CGFloat {
+        var height = 2 + Look.composerPaddingTop + CGFloat(lineCount) * Look.composerLineHeight
+        height += Look.controlRowTop + Look.controlRowHeight + Look.controlRowBottom
+        if !storedModel.attachments.isEmpty {
+            height += Look.chipHeight + Look.chipsSpace
+        }
+        return height
+    }
+
+    private var queueHeight: CGFloat {
+        let count = storedModel.queue.count
+        guard count > 0 else { return 0 }
+        return CGFloat(count) * Look.queueRowHeight + CGFloat(count - 1) * Look.queueGap + Look.queueBottom
+    }
+
+    private var lineCount: Int {
+        min(Look.composerMaxLines, max(Look.composerMinLines, rawLineCount))
+    }
+
+    private var rawLineCount: Int {
+        guard !textView.string.isEmpty else { return 1 }
+        let height = measuredTextHeight(textWidth: textWidthForBounds)
+        return max(1, Int((height / Look.composerLineHeight).rounded()))
+    }
+
+    private var textWidthForBounds: CGFloat {
+        let width = bounds.width
+        let boxWidth = width > 0 ? min(width - 2 * Look.composerSidePadding, Look.composerMaxWidth) : Look.composerMaxWidth
+        return max(1, boxWidth - 2 * Look.composerPaddingX)
+    }
+
+    private func measuredTextHeight(textWidth: CGFloat) -> CGFloat {
+        guard let container = textView.textContainer, let manager = textView.layoutManager else { return 0 }
+        container.containerSize = NSSize(width: textWidth, height: .greatestFiniteMagnitude)
+        manager.ensureLayout(for: container)
+        return ceil(manager.usedRect(for: container).height)
+    }
+
+    /// Send is on: `isEnabled`, no attachment that uploads or failed, and
+    /// text with more than white space, or an attachment that is ready.
+    private var isSendOn: Bool {
+        guard storedModel.isEnabled else { return false }
+        let blocked = storedModel.attachments.contains { attachment in
+            switch attachment.state {
+            case .uploading, .failed: return true
+            case .ready: return false
+            }
+        }
+        if blocked { return false }
+        let hasReady = storedModel.attachments.contains {
+            if case .ready = $0.state { return true } else { return false }
+        }
+        return hasText || hasReady
+    }
+
+    private var showStop: Bool {
+        storedModel.isRunning && !hasText && storedModel.attachments.isEmpty
+    }
+
+    private var hasText: Bool {
+        textView.string.rangeOfCharacter(from: CharacterSet.whitespacesAndNewlines.inverted) != nil
+    }
+
+    private func sendCurrentText() {
+        let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
+        onAction?(.send(text))
+        setText("")
+        onAction?(.draftChanged(""))
+    }
+
+    // MARK: - Render
+
+    private func render() {
+        textView.isEditable = storedModel.isEnabled
+        updatePlaceholder()
+        buildChips()
+        buildControls()
+        buildQueue()
+        needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    private func setText(_ value: String) {
+        isRendering = true
+        let attributes = textAttributes()
+        textView.textStorage?.setAttributedString(NSAttributedString(string: value, attributes: attributes))
+        textView.typingAttributes = attributes
+        isRendering = false
+        updatePlaceholder()
+        buildControls()
+        needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    private func textAttributes() -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = Look.composerLineHeight
+        style.maximumLineHeight = Look.composerLineHeight
+        return [
+            .font: Theme.Font.ui(Look.composerTextSize),
+            .foregroundColor: Theme.Color.text,
+            .paragraphStyle: style,
+        ]
+    }
+
+    private func updatePlaceholder() {
+        placeholderLabel.stringValue = storedModel.placeholder
+        placeholderLabel.isHidden = !textView.string.isEmpty
+    }
+
+    private func buildChips() {
+        chipScroll?.removeFromSuperview()
+        chipScroll = nil
+        guard !storedModel.attachments.isEmpty else { return }
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasHorizontalScroller = false
+        scroll.hasVerticalScroller = false
+        scroll.horizontalScrollElasticity = .allowed
+        scroll.verticalScrollElasticity = .none
+        let content = NSView()
+        var x: CGFloat = 0
+        for attachment in storedModel.attachments {
+            let chip = ChipView(attachment: attachment)
+            chip.closeButton.target = self
+            chip.closeButton.action = #selector(removeAttachmentPressed(_:))
+            chip.frame = NSRect(x: x, y: 0, width: chip.preferredWidth, height: Look.chipHeight)
+            content.addSubview(chip)
+            x += chip.preferredWidth + Look.chipGap
+        }
+        content.frame = NSRect(x: 0, y: 0, width: max(0, x - Look.chipGap), height: Look.chipHeight)
+        scroll.documentView = content
+        box.addSubview(scroll)
+        chipScroll = scroll
+    }
+
+    private func buildControls() {
+        for view in controlViews { view.removeFromSuperview() }
+        controlViews.removeAll()
+        modelPill = nil
+        effortPill = nil
+        accountPill = nil
+        attachButton = nil
+        dictateButton = nil
+        hostLabel = nil
+        hostDot = nil
+        sendOrStop = nil
+
+        let enabled = storedModel.isEnabled
+
+        let model = makePickerPill(
+            id: ComposerID.model, text: storedModel.modelLabel, weight: .medium, color: Theme.Color.text,
+            choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
+        model.isEnabled = enabled
+        modelPill = model
+        addControl(model)
+
+        let effort = makePickerPill(
+            id: ComposerID.effort, text: storedModel.effortLabel, weight: .regular, color: Theme.Color.soft,
+            choices: AgentModels.efforts, current: storedModel.effort, selector: #selector(effortItemPicked(_:)))
+        effort.isEnabled = enabled
+        effortPill = effort
+        addControl(effort)
+
+        if storedModel.accounts.count >= 2 {
+            let account = makeAccountPill()
+            account.isEnabled = enabled
+            accountPill = account
+            addControl(account)
+        }
+
+        let attach = makeRoundButton(
+            id: ComposerID.attach, symbol: "paperclip", icon: Look.attachIcon, diameter: Look.attachButton,
+            color: Theme.Color.mute, background: nil, selector: #selector(attachPressed))
+        attach.isEnabled = enabled
+        attachButton = attach
+        addControl(attach)
+
+        if showStop {
+            let stop = makeRoundButton(
+                id: ComposerID.stop, symbol: "stop.fill", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: Theme.Color.bg, background: Theme.Color.text, selector: #selector(stopPressed))
+            stop.isEnabled = enabled
+            sendOrStop = stop
+            addControl(stop)
+        } else {
+            let send = makeRoundButton(
+                id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
+                color: isSendOn ? Theme.Color.bg : Theme.Color.mute,
+                background: isSendOn ? Theme.Color.text : Theme.Color.raised,
+                selector: #selector(sendPressed))
+            send.isEnabled = isSendOn
+            sendOrStop = send
+            addControl(send)
+        }
+
+        let dictate = makeRoundButton(
+            id: ComposerID.dictate, symbol: "mic", icon: Look.micIcon, diameter: Look.micButton,
+            color: Theme.Color.mute, background: nil, selector: #selector(dictatePressed))
+        dictate.isEnabled = enabled
+        dictateButton = dictate
+        addControl(dictate)
+
+        if !storedModel.hostName.isEmpty {
+            let label = makeLabel("Runs on \(storedModel.hostName)", font: Theme.Font.ui(Look.runsOnSize), color: Theme.Color.mute)
+            label.identifier = NSUserInterfaceItemIdentifier(ComposerID.host)
+            hostLabel = label
+            addControl(label)
+
+            let dot = DotView(color: NSColor(hexString: storedModel.hostColorHex) ?? Theme.Color.mute)
+            hostDot = dot
+            addControl(dot)
+        }
+    }
+
+    private func buildQueue() {
+        for view in queueRowViews { view.removeFromSuperview() }
+        queueRowViews.removeAll()
+        for entry in storedModel.queue {
+            let row = QueueRowView(entry: entry)
+            row.cancelButton.target = self
+            row.cancelButton.action = #selector(cancelQueuedPressed(_:))
+            queueRowViews.append(row)
+            addSubview(row)
+        }
+    }
+
+    private func addControl(_ view: NSView) {
+        controlViews.append(view)
+        box.addSubview(view)
+    }
+
+    // MARK: - Layout
+
+    public override func layout() {
+        super.layout()
+        let width = bounds.width
+        guard width > 0 else { return }
+        let boxWidth = min(width - 2 * Look.composerSidePadding, Look.composerMaxWidth)
+        let boxX = ((width - boxWidth) / 2).rounded()
+        let boxY = Look.composerBottomPadding
+        let height = boxHeight
+        box.frame = NSRect(x: boxX, y: boxY, width: boxWidth, height: height)
+
+        let textWidth = boxWidth - 2 * Look.composerPaddingX
+        let textBottom = 1 + Look.controlRowBottom + Look.controlRowHeight + Look.controlRowTop
+        let textHeight = CGFloat(lineCount) * Look.composerLineHeight
+        textScroll.frame = NSRect(x: Look.composerPaddingX, y: textBottom, width: textWidth, height: textHeight)
+        let used = measuredTextHeight(textWidth: textWidth)
+        textView.frame = NSRect(x: 0, y: 0, width: textWidth, height: max(used, textHeight))
+
+        let placeholderHeight = ceil(placeholderLabel.fittingSize.height)
+        placeholderLabel.frame = NSRect(
+            x: Look.composerPaddingX,
+            y: textBottom + textHeight - placeholderHeight,
+            width: ceil(placeholderLabel.fittingSize.width) + 2,
+            height: placeholderHeight)
+
+        if let chips = chipScroll {
+            chips.frame = NSRect(
+                x: Look.composerPaddingX,
+                y: textBottom + textHeight + Look.chipsSpace,
+                width: textWidth,
+                height: Look.chipHeight)
+        }
+
+        layoutControls(boxWidth: boxWidth)
+        layoutQueue(boxX: boxX, boxWidth: boxWidth, boxHeight: height)
+    }
+
+    private func layoutControls(boxWidth: CGFloat) {
+        let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
+        var left = Look.controlRowPaddingX
+        if let pill = modelPill {
+            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
+            left = pill.frame.maxX + Look.controlGap
+        }
+        if let pill = effortPill {
+            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
+            left = pill.frame.maxX + Look.controlGap
+        }
+        if let pill = accountPill {
+            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
+            left = pill.frame.maxX + Look.controlGap
+        }
+        if let button = attachButton {
+            button.frame = NSRect(x: left, y: center - Look.attachButton / 2, width: Look.attachButton, height: Look.attachButton)
+        }
+
+        let rightEdge = boxWidth - Look.controlRowPaddingX
+        var right = rightEdge
+        if let button = sendOrStop {
+            button.frame = NSRect(x: rightEdge - button.diameter, y: center - button.diameter / 2, width: button.diameter, height: button.diameter)
+            right = button.frame.minX - Look.controlGap
+        }
+        if let button = dictateButton {
+            button.frame = NSRect(x: right - Look.micButton, y: center - Look.micButton / 2, width: Look.micButton, height: Look.micButton)
+            right = button.frame.minX - Look.micLeft
+        }
+        if let label = hostLabel {
+            let labelWidth = ceil(label.fittingSize.width) + 2
+            let labelHeight = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: right - labelWidth, y: center - labelHeight / 2, width: labelWidth, height: labelHeight)
+            right = label.frame.minX - Look.runsOnGap
+        }
+        if let dot = hostDot {
+            dot.frame = NSRect(x: right - Look.runsOnDot, y: center - Look.runsOnDot / 2, width: Look.runsOnDot, height: Look.runsOnDot)
+        }
+    }
+
+    private func layoutQueue(boxX: CGFloat, boxWidth: CGFloat, boxHeight: CGFloat) {
+        let composerTop = Look.composerBottomPadding + boxHeight + queueHeight
+        for (index, row) in queueRowViews.enumerated() {
+            let y = composerTop - CGFloat(index) * (Look.queueRowHeight + Look.queueGap) - Look.queueRowHeight
+            row.frame = NSRect(x: boxX, y: y, width: boxWidth, height: Look.queueRowHeight)
+        }
+    }
+
+    // MARK: - Actions
+
+    @objc private func sendPressed() {
+        guard isSendOn else { return }
+        sendCurrentText()
+    }
+
+    @objc private func stopPressed() {
+        onAction?(.stop)
+    }
+
+    @objc private func attachPressed() {
+        onAction?(.attach)
+    }
+
+    @objc private func dictatePressed() {
+        onAction?(.dictate)
+    }
+
+    @objc private func modelItemPicked(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        onAction?(.pickModel(id))
+    }
+
+    @objc private func effortItemPicked(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        onAction?(.pickEffort(id))
+    }
+
+    @objc private func accountItemPicked(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        guard name != storedModel.account else { return }
+        onAction?(.pickAccount(name))
+    }
+
+    @objc private func removeAttachmentPressed(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, id.hasPrefix("composer.removeAttachment.") else { return }
+        onAction?(.removeAttachment(String(id.dropFirst("composer.removeAttachment.".count))))
+    }
+
+    @objc private func cancelQueuedPressed(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, id.hasPrefix("composer.cancelQueued.") else { return }
+        onAction?(.cancelQueued(String(id.dropFirst("composer.cancelQueued.".count))))
+    }
+
+    // MARK: - The paste
+
+    /// The paste of the text view: files, pictures, then text. The text is
+    /// returned for the text view to put in at the selection; the other
+    /// cases send `.paste` and change nothing.
+    fileprivate func pasteToInsert() -> String? {
+        guard storedModel.isEnabled else { return nil }
+        if let objects = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) {
+            let urls = objects.compactMap { ($0 as? NSURL).map { $0 as URL } }
+            if !urls.isEmpty {
+                onAction?(.paste(urls.map { .file($0) }))
+                return nil
+            }
+        }
+        if let data = pasteboard.data(forType: .png) {
+            onAction?(.paste([.image(data, mediaType: "image/png")]))
+            return nil
+        }
+        if let tiff = pasteboard.data(forType: .tiff), let rep = NSBitmapImageRep(data: tiff), let png = rep.representation(using: .png, properties: [:]) {
+            onAction?(.paste([.image(png, mediaType: "image/png")]))
+            return nil
+        }
+        return pasteboard.string(forType: .string)
+    }
+
+    // MARK: - The pieces of the row
+
+    private func makeLabel(_ string: String, font: NSFont, color: NSColor, truncating: Bool = false) -> NSTextField {
+        let label = NSTextField(labelWithString: string)
+        label.font = font
+        label.textColor = color
+        label.isEditable = false
+        label.isBezeled = false
+        label.drawsBackground = false
+        label.isSelectable = false
+        label.maximumNumberOfLines = 1
+        label.lineBreakMode = truncating ? .byTruncatingTail : .byClipping
+        return label
+    }
+
+    private func makePickerPill(id: String, text: String, weight: NSFont.Weight, color: NSColor, choices: [AgentChoice], current: String, selector: Selector) -> PickerPill {
+        let pill = PickerPill(text: text, weight: weight, color: color)
+        pill.identifier = NSUserInterfaceItemIdentifier(id)
+        let menu = NSMenu()
+        for choice in choices {
+            let item = NSMenuItem(title: choice.name, action: selector, keyEquivalent: "")
+            item.target = self
+            item.representedObject = choice.id
+            item.state = choice.id == current ? .on : .off
+            if #available(macOS 14.4, *), !choice.note.isEmpty {
+                item.subtitle = choice.note
+            }
+            menu.addItem(item)
+        }
+        pill.menu = menu
+        return pill
+    }
+
+    private func makeAccountPill() -> PickerPill {
+        let pill = PickerPill(text: ChatAccounts.label(storedModel.account), weight: .regular, color: Theme.Color.soft)
+        pill.identifier = NSUserInterfaceItemIdentifier(ComposerID.account)
+        let menu = NSMenu()
+        for name in storedModel.accounts {
+            let item = NSMenuItem(title: ChatAccounts.label(name), action: #selector(accountItemPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = name
+            item.state = name == storedModel.account ? .on : .off
+            menu.addItem(item)
+        }
+        pill.menu = menu
+        return pill
+    }
+
+    private func makeRoundButton(id: String, symbol: String, icon: CGFloat, diameter: CGFloat, color: NSColor, background: NSColor?, selector: Selector) -> RoundButton {
+        let button = RoundButton(diameter: diameter)
+        button.identifier = NSUserInterfaceItemIdentifier(id)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: icon, weight: .regular))
+        button.contentTintColor = color
+        button.baseBackground = background
+        button.target = self
+        button.action = selector
+        return button
+    }
+}
+
+extension ComposerView: NSTextViewDelegate {
+    public func textDidChange(_ notification: Notification) {
+        guard !isRendering else { return }
+        updatePlaceholder()
+        onAction?(.draftChanged(textView.string))
+        buildControls()
+        needsLayout = true
+        invalidateIntrinsicContentSize()
+    }
+
+    public func textDidBeginEditing(_ notification: Notification) {
+        box.layer?.borderColor = Look.composerFocusBorder.cgColor
+    }
+
+    public func textDidEndEditing(_ notification: Notification) {
+        box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+    }
+}
+
+// MARK: - The text view
+
+/// The text view of the composer. It gives Return to the composer first, and
+/// it reads the pasteboard of the composer.
+final class ComposerTextView: NSTextView {
+    weak var composer: ComposerView?
+
+    static func make() -> ComposerTextView {
+        let storage = NSTextStorage()
+        let manager = NSLayoutManager()
+        storage.addLayoutManager(manager)
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        container.widthTracksTextView = true
+        container.heightTracksTextView = false
+        manager.addTextContainer(container)
+        let view = ComposerTextView(frame: .zero, textContainer: container)
+        view.isRichText = false
+        view.isEditable = true
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.allowsUndo = true
+        view.font = Theme.Font.ui(Look.composerTextSize)
+        view.textColor = Theme.Color.text
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = Look.composerLineHeight
+        style.maximumLineHeight = Look.composerLineHeight
+        view.defaultParagraphStyle = style
+        view.typingAttributes = [
+            .font: Theme.Font.ui(Look.composerTextSize),
+            .foregroundColor: Theme.Color.text,
+            .paragraphStyle: style,
+        ]
+        return view
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if composer?.handleKey(event) == true { return }
+        super.keyDown(with: event)
+    }
+
+    override func paste(_ sender: Any?) {
+        guard let composer else { return }
+        if let string = composer.pasteToInsert() {
+            insertText(string, replacementRange: selectedRange())
+        }
+    }
+}
+
+// MARK: - The small views
+
+/// A pill with a menu: the pointer over it shows `hoverWash` behind it, and a
+/// click opens the menu. A pill is an `NSControl`, so `isEnabled` says if it
+/// can be clicked.
+@MainActor
+private final class PickerPill: NSControl {
+    let preferredWidth: CGFloat
+    private let label: NSTextField
+    private let chevron = NSImageView()
+
+    init(text: String, weight: NSFont.Weight, color: NSColor) {
+        label = NSTextField(labelWithString: text)
+        label.font = Theme.Font.ui(Look.controlSize, weight)
+        label.textColor = color
+        label.isEditable = false
+        label.isBezeled = false
+        label.drawsBackground = false
+        label.isSelectable = false
+        label.maximumNumberOfLines = 1
+        label.lineBreakMode = .byClipping
+        preferredWidth = Look.pillPaddingX * 2 + ceil(label.fittingSize.width) + 2 + Look.pillGap + Look.pillChevron
+        super.init(frame: .zero)
+        cell = NSCell()
+        wantsLayer = true
+        addSubview(label)
+        chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.pillChevron, weight: .regular))
+        chevron.contentTintColor = Theme.Color.mute
+        addSubview(chevron)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("PickerPill is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        let labelWidth = ceil(label.fittingSize.width) + 2
+        let labelHeight = ceil(label.fittingSize.height)
+        label.frame = NSRect(x: Look.pillPaddingX, y: (bounds.height - labelHeight) / 2, width: labelWidth, height: labelHeight)
+        chevron.frame = NSRect(
+            x: label.frame.maxX + Look.pillGap,
+            y: (bounds.height - Look.pillChevron) / 2,
+            width: Look.pillChevron,
+            height: Look.pillChevron)
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = NSColor.clear.cgColor
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled, let menu else { return }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.minY), in: self)
+    }
+}
+
+/// A round button of the control row.
+@MainActor
+private final class RoundButton: NSButton {
+    let diameter: CGFloat
+    var baseBackground: NSColor? {
+        didSet { applyBackground() }
+    }
+
+    init(diameter: CGFloat) {
+        self.diameter = diameter
+        super.init(frame: .zero)
+        wantsLayer = true
+        isBordered = false
+        bezelStyle = .regularSquare
+        imagePosition = .imageOnly
+        imageScaling = .scaleProportionallyDown
+        layer?.cornerRadius = diameter / 2
+        applyBackground()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("RoundButton is made in code")
+    }
+
+    private func applyBackground() {
+        layer?.backgroundColor = (baseBackground ?? NSColor.clear).cgColor
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard baseBackground == nil else { return }
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        applyBackground()
+    }
+}
+
+/// A round dot: the color of the machine before "Runs on".
+@MainActor
+private final class DotView: NSView {
+    init(color: NSColor) {
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = color.cgColor
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("DotView is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+    }
+}
+
+/// The chip of an attachment.
+@MainActor
+private final class ChipView: NSView {
+    let preferredWidth: CGFloat
+    private let icon = NSImageView()
+    private let name: NSTextField
+    private let meta: NSTextField
+    let closeButton = NSButton()
+
+    init(attachment: ComposerAttachment) {
+        name = NSTextField(labelWithString: attachment.name)
+        name.font = Theme.Font.ui(Look.chipNameSize)
+        name.textColor = Theme.Color.body
+        name.isEditable = false
+        name.isBezeled = false
+        name.drawsBackground = false
+        name.isSelectable = false
+        name.maximumNumberOfLines = 1
+        name.lineBreakMode = .byTruncatingTail
+
+        meta = NSTextField(labelWithString: "")
+        meta.font = Theme.Font.ui(Look.chipMetaSize)
+        meta.isEditable = false
+        meta.isBezeled = false
+        meta.drawsBackground = false
+        meta.isSelectable = false
+        meta.maximumNumberOfLines = 1
+        meta.lineBreakMode = .byClipping
+
+        switch attachment.state {
+        case .ready:
+            meta.stringValue = ByteCountFormatter.string(fromByteCount: Int64(attachment.bytes), countStyle: .file)
+            meta.textColor = Theme.Color.mute
+        case .uploading(let progress):
+            meta.stringValue = "\(min(100, max(0, Int((progress * 100).rounded()))))%"
+            meta.textColor = Theme.Color.mute
+        case .failed(let text):
+            meta.stringValue = text
+            meta.textColor = Theme.Color.del
+        }
+
+        let nameWidth = min(ceil(name.fittingSize.width) + 2, Look.chipNameMaxWidth)
+        let metaWidth = ceil(meta.fittingSize.width) + 2
+        preferredWidth = Look.chipPaddingX * 2 + Look.chipIcon + Look.chipInnerGap * 3 + nameWidth + metaWidth + 16
+
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = Look.chipRadius
+        identifier = NSUserInterfaceItemIdentifier(ComposerID.attachment(attachment.id))
+
+        icon.image = NSImage(systemSymbolName: attachment.isImage ? "photo" : "doc", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.chipIcon, weight: .regular))
+        icon.contentTintColor = Theme.Color.soft
+
+        closeButton.isBordered = false
+        closeButton.bezelStyle = .regularSquare
+        closeButton.imagePosition = .imageOnly
+        closeButton.imageScaling = .scaleProportionallyDown
+        closeButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.chipMetaSize, weight: .regular))
+        closeButton.contentTintColor = Theme.Color.mute
+        closeButton.identifier = NSUserInterfaceItemIdentifier(ComposerID.removeAttachment(attachment.id))
+
+        addSubview(icon)
+        addSubview(name)
+        addSubview(meta)
+        addSubview(closeButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ChipView is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        let center = (bounds.height - Look.chipIcon) / 2
+        icon.frame = NSRect(x: Look.chipPaddingX, y: center, width: Look.chipIcon, height: Look.chipIcon)
+        let nameHeight = ceil(name.fittingSize.height)
+        let nameWidth = min(ceil(name.fittingSize.width) + 2, Look.chipNameMaxWidth)
+        name.frame = NSRect(x: icon.frame.maxX + Look.chipInnerGap, y: (bounds.height - nameHeight) / 2, width: nameWidth, height: nameHeight)
+        let metaHeight = ceil(meta.fittingSize.height)
+        let metaWidth = ceil(meta.fittingSize.width) + 2
+        meta.frame = NSRect(x: name.frame.maxX + Look.chipInnerGap, y: (bounds.height - metaHeight) / 2, width: metaWidth, height: metaHeight)
+        let closeSide: CGFloat = 16
+        closeButton.frame = NSRect(x: meta.frame.maxX + Look.chipInnerGap, y: (bounds.height - closeSide) / 2, width: closeSide, height: closeSide)
+    }
+}
+
+/// The row of a prompt that waits.
+@MainActor
+private final class QueueRowView: NSView {
+    private let state: NSTextField
+    private let text: NSTextField
+    let cancelButton = NSButton()
+
+    init(entry: ChatQueueRow) {
+        state = NSTextField(labelWithString: entry.sending ? "Sending" : "Queued")
+        state.font = Theme.Font.ui(Look.queueLabelSize)
+        state.textColor = Theme.Color.mute
+        state.isEditable = false
+        state.isBezeled = false
+        state.drawsBackground = false
+        state.isSelectable = false
+        state.maximumNumberOfLines = 1
+        state.lineBreakMode = .byClipping
+
+        let prompt = entry.text.isEmpty
+            ? (entry.attachments == 1 ? "1 file" : "\(entry.attachments) files")
+            : entry.text
+        text = NSTextField(labelWithString: prompt)
+        text.font = Theme.Font.ui(Look.queueTextSize)
+        text.textColor = Theme.Color.body
+        text.isEditable = false
+        text.isBezeled = false
+        text.drawsBackground = false
+        text.isSelectable = false
+        text.maximumNumberOfLines = 1
+        text.lineBreakMode = .byTruncatingTail
+
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        layer?.cornerRadius = Look.queueRowRadius
+        layer?.borderWidth = 1
+        layer?.borderColor = Theme.Color.line.cgColor
+        identifier = NSUserInterfaceItemIdentifier(ComposerID.queueRow(entry.id))
+
+        cancelButton.isBordered = false
+        cancelButton.bezelStyle = .regularSquare
+        cancelButton.imagePosition = .imageOnly
+        cancelButton.imageScaling = .scaleProportionallyDown
+        cancelButton.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.queueCancelIcon, weight: .regular))
+        cancelButton.contentTintColor = Theme.Color.mute
+        cancelButton.identifier = NSUserInterfaceItemIdentifier(ComposerID.cancelQueued(entry.id))
+        cancelButton.isEnabled = !entry.sending
+
+        addSubview(state)
+        addSubview(text)
+        addSubview(cancelButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("QueueRowView is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        let stateWidth = ceil(state.fittingSize.width) + 2
+        let stateHeight = ceil(state.fittingSize.height)
+        state.frame = NSRect(x: Look.queueRowPaddingX, y: (bounds.height - stateHeight) / 2, width: stateWidth, height: stateHeight)
+        let cancelSide: CGFloat = 20
+        cancelButton.frame = NSRect(x: bounds.width - Look.queueRowPaddingX - cancelSide, y: (bounds.height - cancelSide) / 2, width: cancelSide, height: cancelSide)
+        let textX = state.frame.maxX + Look.queueRowInnerGap
+        let textWidth = max(0, cancelButton.frame.minX - Look.queueRowInnerGap - textX)
+        let textHeight = ceil(text.fittingSize.height)
+        text.frame = NSRect(x: textX, y: (bounds.height - textHeight) / 2, width: textWidth, height: textHeight)
+    }
+}

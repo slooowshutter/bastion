@@ -1,0 +1,28 @@
+text seq 1 30
+keys Enter
+sleep 0.5
+text printf 'line %s of the file\n' 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 > notes.txt
+keys Enter
+sleep 0.5
+text vim -u NONE -N notes.txt
+keys Enter
+sleep 1.5
+text :set number
+keys Enter
+sleep 0.5
+keys C-f
+sleep 0.5
+text ohello from vim
+keys Escape
+sleep 0.5
+text :syntax on
+keys Enter
+sleep 0.5
+text gg
+sleep 0.5
+text :q!
+keys Enter
+sleep 1
+text echo after vim
+keys Enter
+sleep 0.5

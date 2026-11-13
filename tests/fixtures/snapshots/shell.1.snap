@@ -1,0 +1,32 @@
+$ echo hello from the shell
+hello from the shell
+[1;7m%[m          
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+[?25h[m[H[J$ echo hello from the shell
+hello from the shell
+[1;7m%[m          >[?1l[?2004l[m[?25h[3;12H[m

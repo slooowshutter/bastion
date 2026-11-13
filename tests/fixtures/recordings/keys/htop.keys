@@ -1,0 +1,13 @@
+text echo before htop
+keys Enter
+sleep 0.5
+text htop -p $$
+keys Enter
+sleep 4
+keys Down
+sleep 1
+text q
+sleep 1
+text echo after htop
+keys Enter
+sleep 0.5

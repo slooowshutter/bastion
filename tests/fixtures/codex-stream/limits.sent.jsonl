@@ -1,0 +1,6 @@
+{"t":0.011,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.771,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":0.771,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"account/rateLimits/read\"}"}
+{"t":1.265,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"account/read\",\"params\":{}}"}
+{"t":1.759,"step":9,"p":1,"line":"{\"id\":4,\"method\":\"model/list\",\"params\":{\"includeHidden\":true}}"}
+{"t":1.774,"step":11,"p":1,"line":"{\"id\":5,\"method\":\"account/usage/read\"}"}

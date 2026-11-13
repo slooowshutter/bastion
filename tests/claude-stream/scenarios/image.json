@@ -1,0 +1,79 @@
+{
+ "name": "image",
+ "argv": [
+  "claude",
+  "-p",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--model",
+  "haiku",
+  "--strict-mcp-config",
+  "--setting-sources",
+  "",
+  "--permission-prompt-tool",
+  "stdio"
+ ],
+ "cwd": "/tmp/pw-d1/work",
+ "steps": [
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "req-init",
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "control_response",
+     "response.request_id": "req-init"
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "image",
+       "source": {
+        "type": "base64",
+        "media_type": "image/png",
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC"
+       }
+      },
+      {
+       "type": "text",
+       "text": "This picture is one flat color. Name the color in one word."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "result"
+    },
+    "timeout": 150
+   }
+  },
+  {
+   "close_stdin": true
+  },
+  {
+   "wait_exit": {
+    "timeout": 30
+   }
+  }
+ ]
+}

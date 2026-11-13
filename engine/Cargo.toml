@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = ["protocol", "core", "term", "net", "store", "work", "agent", "cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+pitwall-protocol = { path = "protocol" }
+pitwall-core = { path = "core" }
+pitwall-term = { path = "term" }
+pitwall-net = { path = "net" }
+pitwall-store = { path = "store" }
+pitwall-work = { path = "work" }
+pitwall-agent = { path = "agent" }
+
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+hyper = { version = "1.12", features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
+tower = { version = "0.5.3", features = ["util"] }
+bytes = "1.12"
+clap = { version = "4.6", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+hex = "0.4"
+libc = "0.2"
+prost = "0.14.5"
+prost-build = "0.14.5"
+prost-reflect = { version = "0.16.5", features = ["serde"] }
+pty-process = { version = "0.5.4", features = ["async"] }
+rand = "0.10"
+# The store of part 2 (CONTRACTS-2.md section 2). `bundled` compiles the SQLite
+# of the crate into the engine: the SQLite of macOS 26 has a WAL bug
+# (ARCHITECTURE.md section 4.5).
+rusqlite = { version = "0.42", features = ["bundled"] }
+rustix = { version = "1.1", features = ["process", "termios", "fs", "system", "net", "pty"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+subtle = "2.6"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.54", features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "time", "sync", "process", "signal", "fs"] }
+tokio-tungstenite = "0.30"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.29", features = ["v4"] }
+# No default features, for both: without `std` the parser `vte` keeps at most
+# 1,024 bytes of an OSC sequence, so a program cannot make it grow without end.
+# `vt100` turns `vte/std` on with its own default features, and Cargo joins the
+# features of a crate. `scripts/gate.sh` checks that `vte/std` stays off.
+vt100 = { version = "0.18.1", default-features = false }
+vte = { version = "0.15", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
+[profile.release]
+strip = true

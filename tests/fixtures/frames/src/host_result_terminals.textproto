@@ -1,0 +1,1 @@
+command_result { command_id: "d4e5f6a7-b8c9-4d0e-9f2a-3b4c5d6e7f80" terminals { terminals { terminal_id: "3f8a2b1c-4d5e-4f60-8a7b-9c0d1e2f3a4b" title: "zsh" state: TERMINAL_STATE_RUNNING epoch: 1 cols: 120 rows: 40 created_ms: 1794400000000 } } }

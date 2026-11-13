@@ -1,0 +1,19 @@
+text codex -c mcp_servers={}
+keys Enter
+sleep 8
+# The update prompt: "Skip".
+keys Down
+sleep 0.5
+keys Enter
+sleep 8
+# The trust prompt: "Yes, continue".
+keys Enter
+sleep 8
+text Reply with the single word: ready
+sleep 1
+keys Enter
+sleep 30
+keys C-c
+sleep 1
+keys C-c
+sleep 3

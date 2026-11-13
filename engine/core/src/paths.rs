@@ -1,0 +1,158 @@
+//! Where the engine keeps its files. CONTRACTS.md section 9.
+//!
+//! ```text
+//! <root>/                      host: /opt/pitwall, or ~/.pitwall with no sudo
+//!                              local: ~/Library/Application Support/Pitwall/local
+//!   bin/pitwalld               the fixed path of the binary (host role)
+//!   state/
+//!     engine.json              the state file: host ID, terminals, stored results
+//!     devices.json             device IDs and the SHA-256 of their tokens
+//!     cli.token                the token of the device `cli`, for the tool `pitwall`
+//!     pitwalld.sock            the local socket
+//!     pitwalld.log             the engine log
+//!     terminals/<terminalID>/  the byte log of one terminal: `meta` and `*.seg`
+//!     pitwall.db               the store of part 2 (CONTRACTS-2.md section 11 has the rest)
+//!     chats/<chatID>/          the journal of one chat: `*.seg` (CONTRACTS-3.md section 2)
+//!   w/<workspaceID>/           the worktree of one workspace
+//! ```
+
+use std::path::{Path, PathBuf};
+
+/// The folders of one engine. Nothing here touches the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Paths {
+    root: PathBuf,
+}
+
+impl Paths {
+    pub fn new(root: impl Into<PathBuf>) -> Paths {
+        Paths { root: root.into() }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub fn state(&self) -> PathBuf {
+        self.root.join("state")
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        self.state().join("engine.json")
+    }
+
+    pub fn devices_file(&self) -> PathBuf {
+        self.state().join("devices.json")
+    }
+
+    pub fn cli_token(&self) -> PathBuf {
+        self.state().join("cli.token")
+    }
+
+    pub fn socket(&self) -> PathBuf {
+        self.state().join("pitwalld.sock")
+    }
+
+    pub fn log_file(&self) -> PathBuf {
+        self.state().join("pitwalld.log")
+    }
+
+    pub fn terminals(&self) -> PathBuf {
+        self.state().join("terminals")
+    }
+
+    pub fn terminal(&self, terminal_id: &str) -> PathBuf {
+        self.terminals().join(terminal_id)
+    }
+
+    // Part 2 (CONTRACTS-2.md section 11).
+
+    /// The store: `state/pitwall.db`.
+    pub fn store(&self) -> PathBuf {
+        self.state().join("pitwall.db")
+    }
+
+    /// The state file of part 1, after the move to the store.
+    pub fn state_file_moved(&self) -> PathBuf {
+        self.state().join("engine.json.moved")
+    }
+
+    /// Optional settings of this engine: `state/settings.json`.
+    pub fn settings_file(&self) -> PathBuf {
+        self.state().join("settings.json")
+    }
+
+    pub fn keeper_socket(&self) -> PathBuf {
+        self.state().join("keeper.sock")
+    }
+
+    pub fn keeper_log(&self) -> PathBuf {
+        self.state().join("keeper.log")
+    }
+
+    /// The folders of the GitHub logins: `state/gh`.
+    pub fn gh(&self) -> PathBuf {
+        self.state().join("gh")
+    }
+
+    /// `GH_CONFIG_DIR` of one login.
+    pub fn gh_login(&self, git_login_id: &str) -> PathBuf {
+        self.gh().join(git_login_id)
+    }
+
+    /// `GIT_CONFIG_GLOBAL` of one organization.
+    pub fn gitconfig(&self, organization_id: &str) -> PathBuf {
+        self.state().join("gitconfig").join(organization_id)
+    }
+
+    /// The worktrees: `<root>/w`.
+    pub fn workspaces(&self) -> PathBuf {
+        self.root.join("w")
+    }
+
+    /// The worktree of one workspace.
+    pub fn workspace(&self, workspace_id: &str) -> PathBuf {
+        self.workspaces().join(workspace_id)
+    }
+
+    /// Short-lived files of the engine: `state/tmp` (CONTRACTS-6.md 5.3).
+    /// The one who writes a file there removes it.
+    pub fn tmp(&self) -> PathBuf {
+        self.state().join("tmp")
+    }
+
+    /// What the archives of the workspaces keep: `state/archive`
+    /// (CONTRACTS-6.md 7.4).
+    pub fn archives(&self) -> PathBuf {
+        self.state().join("archive")
+    }
+
+    /// The kept files and the `.context` of one archived workspace.
+    pub fn archive(&self, workspace_id: &str) -> PathBuf {
+        self.archives().join(workspace_id)
+    }
+
+    // Part 3 (CONTRACTS-3.md section 13).
+
+    /// The journals of the chats: `state/chats`.
+    pub fn chats(&self) -> PathBuf {
+        self.state().join("chats")
+    }
+
+    /// The journal of one chat.
+    pub fn chat(&self, chat_id: &str) -> PathBuf {
+        self.chats().join(chat_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p30_the_journal_of_a_chat_is_under_state_chats() {
+        let paths = Paths::new("/opt/pitwall");
+        assert_eq!(paths.chats(), Path::new("/opt/pitwall/state/chats"));
+        assert_eq!(paths.chat("abc"), Path::new("/opt/pitwall/state/chats/abc"));
+    }
+}

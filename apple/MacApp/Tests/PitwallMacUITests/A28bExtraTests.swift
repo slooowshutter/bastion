@@ -1,0 +1,85 @@
+import AppKit
+import PitwallKit
+import Testing
+
+@testable import PitwallMacUI
+
+// Extra tests of card A28b, beyond the acceptance tests in
+// `A28bPullRequestViewsTests.swift`: the chip of a closed pull request, a
+// push that is running with nothing to push, a long name of a check, and a
+// long list of checks.
+
+private typealias Look = Theme.Review
+
+@MainActor
+private func hosted(_ view: NSView, _ size: NSSize) {
+    _ = host(view, size: size)
+}
+
+/// The chip of a closed pull request is `mute`, and "Open PR" shows beside
+/// it: a closed pull request leaves room for a new one.
+@MainActor @Test func a28b_aClosedPullRequestIsMuteAndShowsOpenPR() throws {
+    var model = PullRequestBarModel()
+    model.pullRequest = PullRequestInfo(number: 7, url: "https://github.com/acme/fitfight/pull/7", state: .closed)
+    model.canCreate = true
+    let view = PullRequestBarView(model: model)
+    hosted(view, NSSize(width: max(1, view.intrinsicContentSize.width), height: Look.chipHeight))
+
+    let chip = try #require(find(view, PullRequestBarID.chip) as? NSButton)
+    let color = chip.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
+    #expect(close(color, Theme.Color.mute), "the chip of a closed pull request is mute")
+    #expect(shownText(chip).contains("#7"))
+
+    #expect(isShown(view, PullRequestBarID.create) && shownText(find(view, PullRequestBarID.create)).contains("Open PR"))
+    let create = topFrame(try #require(find(view, PullRequestBarID.create)), in: view)
+    let chipFrame = topFrame(chip, in: view)
+    #expect(create.minX >= chipFrame.maxX, "Open PR shows beside the chip, not over it")
+}
+
+/// With nothing to push, a push that is running shows no "Push".
+@MainActor @Test func a28b_aPushWithNothingToPushShowsNoButton() throws {
+    var model = PullRequestBarModel()
+    model.unpushed = 0
+    model.isPushing = true
+    let view = PullRequestBarView(model: model)
+    hosted(view, NSSize(width: 1, height: Look.chipHeight))
+
+    #expect(!isShown(view, PullRequestBarID.push), "no unpushed commit: no Push, also while a push runs")
+    #expect(find(view, PullRequestBarID.push)?.isHidden == true)
+}
+
+/// A name of a check that is too long is cut with "…"; the word of its
+/// state at the right keeps its whole width.
+@MainActor @Test func a28b_aLongCheckNameIsCutAndItsWordIsNot() throws {
+    var model = ChecksDrawerModel()
+    let long = String(repeating: "a very long check name ", count: 8)
+    model.checks = [CheckInfo(name: long, state: .passed, url: "https://example.com/1")]
+    let view = ChecksDrawerView(model: model)
+    hosted(view, drawerBodySize)
+
+    let name = try #require(find(view, ChecksID.name(long)))
+    let word = try #require(find(view, ChecksID.word(long)))
+    #expect(isCut(view, ChecksID.name(long)), "the name is cut")
+    #expect(!isCut(view, ChecksID.word(long)), "the word is not")
+    #expect(text(view, ChecksID.word(long)) == "passed")
+    #expect(name.frame.width < fittedSize(try #require(name as? NSTextField)).width + 1, "the name is cut by the row")
+    #expect(word.frame.width >= fittedSize(try #require(word as? NSTextField)).width - 0.5)
+}
+
+/// A long list of checks lives in a scroll view: it can be scrolled.
+@MainActor @Test func a28b_aHundredChecksScroll() throws {
+    var model = ChecksDrawerModel()
+    model.checks = (0..<100).map { CheckInfo(name: "check \($0)", state: .passed, url: "https://example.com/\($0)") }
+    let view = ChecksDrawerView(model: model)
+    hosted(view, drawerBodySize)
+
+    let scroll = try #require(find(view, ChecksID.row("check 0"))?.enclosingScrollView)
+    #expect(scroll.hasVerticalScroller && scroll.scrollerStyle == .overlay)
+    let documentHeight = try #require(scroll.documentView?.frame.height)
+    #expect(documentHeight >= 100 * Look.checkRowHeight - 0.5, "every row has its room")
+
+    let before = scroll.contentView.bounds.origin.y
+    scroll.contentView.scroll(to: NSPoint(x: 0, y: 1500))
+    scroll.reflectScrolledClipView(scroll.contentView)
+    #expect(scroll.contentView.bounds.origin.y > before, "the list scrolled")
+}

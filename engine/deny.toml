@@ -1,0 +1,22 @@
+# The license list of ARCHITECTURE.md section 3: MIT, Apache 2.0, BSD or ISC.
+# `scripts/gate.sh` runs `cargo deny check licenses` with this file.
+[graph]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC"]
+confidence-threshold = 0.9
+
+[licenses.private]
+ignore = true
+
+# Two crates carry a license outside the list. Both are permissive, and both
+# are used only while the engine is built (prost-build and proc macros). No
+# byte of them is in a binary that ships. The lead reported them to the owner.
+[[licenses.exceptions]]
+allow = ["Zlib"]
+crate = "foldhash"
+
+[[licenses.exceptions]]
+allow = ["Unicode-3.0"]
+crate = "unicode-ident"

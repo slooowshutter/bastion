@@ -1,0 +1,366 @@
+//! Card E12. `pitwall doctor`: the first checks (ARCHITECTURE.md section 13,
+//! item 7). CONTRACTS.md section 9.2 lists them.
+
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use pitwall_core::{Paths, limits};
+
+use crate::tool;
+
+/// The result of one check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Check {
+    /// A fixed name, for example "state-folder".
+    pub name: String,
+    pub ok: bool,
+    /// What was found, for people.
+    pub detail: String,
+}
+
+/// Runs every check of CONTRACTS.md section 9.2, in that order. A check that
+/// cannot run is a failed check with the cause in `detail`. It never panics.
+pub async fn run_checks(paths: &Paths) -> Vec<Check> {
+    vec![state_folder(paths), engine(paths).await, free_disk(paths), terminal_count().await]
+}
+
+/// The checks that part 2 adds (CONTRACTS-2.md section 11), after the four
+/// of `run_checks`: `store` and `keeper`. Card E31 adds `workspaces` and `tools`.
+pub async fn run_checks_part2(paths: &Paths) -> Vec<Check> {
+    vec![store(paths), keeper(paths).await, workspaces(paths), tools().await]
+}
+
+/// The checks that part 3 adds (CONTRACTS-3.md section 13): `claude` and
+/// `chats`.
+pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
+    vec![claude(paths).await, chats(paths)]
+}
+
+/// The agent is found, and `claude --version` prints its version. That
+/// asks the vendor nothing: it uses no usage of an account.
+// ponytail: the PATH of this command, as for `tools`.
+async fn claude(paths: &Paths) -> Check {
+    let program = match pitwall_work::chats::claude_program(paths) {
+        Ok(program) => program,
+        Err(error) => return failed("claude", format!("{}. No chat can run", error.message)),
+    };
+    let run = pitwall_work::tools::run(
+        Path::new(&program),
+        &["--version"],
+        Path::new("/"),
+        &[],
+        pitwall_core::limits::TOOL_TIMEOUT,
+    )
+    .await;
+    match run {
+        Ok(done) if done.success() && !done.stdout.trim().is_empty() => check(
+            "claude",
+            true,
+            format!("{program}: {}", done.stdout.lines().next().unwrap_or_default().trim()),
+        ),
+        Ok(done) => failed("claude", format!("{program} --version printed no version: {}", done.stderr.trim())),
+        Err(error) => failed("claude", format!("{program} --version did not run: {}", error.message)),
+    }
+}
+
+/// The journal of every chat reads to its end, and none has a torn end.
+/// Nothing is changed: the engine cuts a torn end at its next start.
+// ponytail: every journal is read in full. A check of the newest segment
+// only when the chats of a host make this slow.
+fn chats(paths: &Paths) -> Check {
+    let chats = match pitwall_store::Store::open_read_only(&paths.store()).and_then(|store| store.chats()) {
+        Ok(chats) => chats,
+        Err(error) => return failed("chats", error),
+    };
+    let (mut records, mut faults) = (0, Vec::new());
+    for chat in &chats {
+        match pitwall_work::chats::check_journal(&paths.chat(&chat.chat_id)) {
+            Ok((count, 0)) => records += count,
+            Ok((_, torn)) => faults.push(format!(
+                "the journal of chat {} has {torn} bytes that are no record at its end",
+                chat.chat_id
+            )),
+            Err(error) => faults.push(format!("the journal of chat {} does not read: {}", chat.chat_id, error.message)),
+        }
+    }
+    let cut = chats.iter().filter(|chat| chat.cuts > 0).count();
+    if faults.is_empty() {
+        check(
+            "chats",
+            true,
+            format!(
+                "{} chats, {records} records, every journal reads. {cut} lost an end before",
+                chats.len()
+            ),
+        )
+    } else {
+        failed("chats", faults.join(". "))
+    }
+}
+
+/// The database opens, and its version is the one of this build.
+fn store(paths: &Paths) -> Check {
+    let path = paths.store();
+    if !path.exists() {
+        return failed(
+            "store",
+            format!("no store at {}. Did an engine of part 2 ever run on this root?", path.display()),
+        );
+    }
+    match pitwall_store::Store::open_read_only(&path).and_then(|store| store.version()) {
+        Ok(version) if version == pitwall_store::SCHEMA_VERSION => check("store", true, format!("the store has version {version}")),
+        Ok(version) => failed(
+            "store",
+            format!(
+                "the store has version {version}, and this build knows version {}",
+                pitwall_store::SCHEMA_VERSION
+            ),
+        ),
+        Err(error) => failed("store", error),
+    }
+}
+
+/// The Keeper answers `list`. No Keeper at all is not a fault: the terminals
+/// then end with the engine, and the detail says so.
+async fn keeper(paths: &Paths) -> Check {
+    let socket = paths.keeper_socket();
+    if !socket.exists() {
+        return check(
+            "keeper",
+            true,
+            "no Keeper runs on this root: the terminals end with the engine".to_string(),
+        );
+    }
+    let asked = async {
+        let client = pitwall_term::keeper::KeeperClient::connect(&socket).await?;
+        client.list().await
+    };
+    match asked.await {
+        Ok(held) => check("keeper", true, format!("the Keeper holds {} descriptors", held.len())),
+        Err(error) => failed(
+            "keeper",
+            format!("the socket {} is there and no Keeper answers: {error}", socket.display()),
+        ),
+    }
+}
+
+/// No orphan of CONTRACTS-2.md 6.6. Nothing is ever deleted for one.
+fn workspaces(paths: &Paths) -> Check {
+    let store = match pitwall_store::Store::open_read_only(&paths.store()) {
+        Ok(store) => store,
+        Err(error) => return failed("workspaces", error),
+    };
+    let count = match store.workspaces() {
+        Ok(all) => all.len(),
+        Err(error) => return failed("workspaces", error),
+    };
+    let orphans = pitwall_work::engine::Engine::orphans_of(&store, paths);
+    if orphans.is_empty() {
+        check("workspaces", true, format!("{count} workspaces, no orphan"))
+    } else {
+        failed("workspaces", orphans.join(". "))
+    }
+}
+
+/// `major.minor` in the first line of `git --version`.
+fn git_version(line: &str) -> Option<(u32, u32)> {
+    let mut numbers = line.split_whitespace().nth(2)?.split('.');
+    Some((numbers.next()?.parse().ok()?, numbers.next()?.parse().ok()?))
+}
+
+/// `git` and `gh` are in the PATH of this command, and git is 2.31 or
+/// later (the engine uses `rev-parse --path-format`).
+// ponytail: the PATH of this command, not the one of the engine. Under
+// launchd the two can differ: the deploy script writes the PATH of the job.
+async fn tools() -> Check {
+    let tools = match pitwall_work::tools::Tools::find(&std::env::var("PATH").unwrap_or_default()) {
+        Ok(tools) => tools,
+        Err(error) => return failed("tools", error),
+    };
+    let mut lines = Vec::new();
+    for program in [&tools.git, &tools.gh] {
+        let run = pitwall_work::tools::run(
+            program,
+            &["--version"],
+            std::path::Path::new("/"),
+            &[],
+            pitwall_core::limits::TOOL_TIMEOUT,
+        )
+        .await;
+        match run {
+            Ok(done) if done.success() => lines.push(done.stdout.lines().next().unwrap_or_default().to_string()),
+            Ok(done) => return failed("tools", format!("{} --version failed: {}", program.display(), done.stderr.trim())),
+            Err(error) => return failed("tools", error),
+        }
+    }
+    match git_version(&lines[0]) {
+        Some(version) if version >= (2, 31) => check("tools", true, lines.join(", ")),
+        _ => failed("tools", format!("git must be 2.31 or later: {}", lines[0])),
+    }
+}
+
+fn check(name: &str, ok: bool, detail: String) -> Check {
+    Check {
+        name: name.to_string(),
+        ok,
+        detail,
+    }
+}
+
+fn failed(name: &str, cause: impl std::fmt::Display) -> Check {
+    check(name, false, cause.to_string())
+}
+
+/// `state/` exists, belongs to the user, and has mode 0700.
+fn state_folder(paths: &Paths) -> Check {
+    const NAME: &str = "state-folder";
+    let state = paths.state();
+    let meta = match std::fs::metadata(&state) {
+        Ok(meta) => meta,
+        Err(error) => return failed(NAME, format!("the state folder {}: {error}", state.display())),
+    };
+    let user = rustix::process::getuid();
+    if meta.uid() != user.as_raw() {
+        return failed(
+            NAME,
+            format!(
+                "the state folder {} belongs to user {} and not to {}",
+                state.display(),
+                meta.uid(),
+                user.as_raw()
+            ),
+        );
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o700 {
+        return failed(
+            NAME,
+            format!("the state folder {} has mode {mode:04o} and not 0700", state.display()),
+        );
+    }
+    check(
+        NAME,
+        true,
+        format!("the state folder {} is owned by the user with mode 0700", state.display()),
+    )
+}
+
+/// The local socket answers a handshake and a ping. The detail shows the build.
+async fn engine(paths: &Paths) -> Check {
+    const NAME: &str = "engine";
+    let mut client = match tool::connect(paths).await {
+        Ok(client) => client,
+        Err(error) => return failed(NAME, tool::text_of(error)),
+    };
+    let build = client.welcome().build.clone();
+    let result = client.ping().await;
+    client.close().await;
+    match result {
+        Ok(_) => check(NAME, true, format!("the engine answers a ping; build {build}")),
+        Err(error) => failed(NAME, format!("the engine did not answer a ping: {}", tool::text_of(error))),
+    }
+}
+
+/// The volume of the root has `limits::DISK_LOW_BYTES` free or more.
+fn free_disk(paths: &Paths) -> Check {
+    const NAME: &str = "free-disk";
+    let Some(volume) = nearest_existing(paths.root()) else {
+        return failed(NAME, format!("no folder of {} exists", paths.root().display()));
+    };
+    let free = match rustix::fs::statvfs(&volume) {
+        Ok(stat) => stat.f_bavail.saturating_mul(stat.f_frsize),
+        Err(error) => return failed(NAME, format!("the volume of {}: {error}", volume.display())),
+    };
+    let detail = format!("{free} bytes free on {} ({} needed)", volume.display(), limits::DISK_LOW_BYTES);
+    check(NAME, free >= limits::DISK_LOW_BYTES, detail)
+}
+
+/// The first folder of `path` itself or of a parent that exists.
+fn nearest_existing(path: &Path) -> Option<PathBuf> {
+    let mut current = path.to_path_buf();
+    loop {
+        if current.exists() {
+            return Some(current);
+        }
+        match current.parent() {
+            Some(parent) if parent != current => current = parent.to_path_buf(),
+            _ => return None,
+        }
+    }
+}
+
+/// The PTYs in use and the limit of the system (CONTRACTS.md section 9.2).
+async fn terminal_count() -> Check {
+    const NAME: &str = "terminal-count";
+    match terminal_usage().await {
+        Err(cause) => failed(NAME, format!("the limit of the system cannot be read: {cause}")),
+        Ok((used, limit)) => {
+            let percent = used.saturating_mul(100).checked_div(limit).unwrap_or(0);
+            let detail = format!("{used} of {limit} PTYs in use ({percent}%)");
+            check(NAME, used.saturating_mul(5) <= limit.saturating_mul(4), detail)
+        }
+    }
+}
+
+/// The PTYs in use and the limit. A failure over 80 percent is the caller's.
+async fn terminal_usage() -> Result<(u64, u64), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("sysctl")
+            .args(["-n", "kern.tty.ptmx_max"])
+            .output()
+            .await
+            .map_err(|error| format!("sysctl: {error}"))?;
+        if !output.status.success() {
+            return Err(format!("sysctl ended with {}", output.status));
+        }
+        let text = String::from_utf8(output.stdout).map_err(|error| format!("sysctl printed: {error}"))?;
+        let limit = text
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("sysctl printed {text:?}: {error}"))?;
+        let mut used = 0u64;
+        let entries = std::fs::read_dir("/dev").map_err(|error| format!("/dev: {error}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|error| format!("/dev: {error}"))?;
+            if entry.file_name().to_string_lossy().starts_with("ttys") {
+                used += 1;
+            }
+        }
+        Ok((used, limit))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let used = std::fs::read_to_string("/proc/sys/kernel/pty/nr")
+            .map_err(|error| format!("pty/nr: {error}"))?
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("pty/nr: {error}"))?;
+        let limit = std::fs::read_to_string("/proc/sys/kernel/pty/max")
+            .map_err(|error| format!("pty/max: {error}"))?
+            .trim()
+            .parse::<u64>()
+            .map_err(|error| format!("pty/max: {error}"))?;
+        Ok((used, limit))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e12_the_nearest_existing_folder_walks_up() {
+        let dir = std::env::temp_dir();
+        let missing = dir.join("pitwall-e12-no-such-folder/x/y");
+        assert_eq!(nearest_existing(&missing), Some(dir));
+    }
+
+    #[test]
+    fn e12_a_missing_state_folder_fails_with_a_cause() {
+        let paths = Paths::new("/pitwall-e12-no-such-root");
+        let found = state_folder(&paths);
+        assert!(!found.ok);
+        assert!(found.detail.contains("state"));
+    }
+}

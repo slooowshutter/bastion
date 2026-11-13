@@ -1,0 +1,64 @@
+import Foundation
+
+// Card A1. IDs and stream names. CONTRACTS.md section 3.
+
+public enum PitwallID {
+    /// A new random ID: UUID version 4, lower case, with hyphens.
+    public static func make() -> String {
+        UUID().uuidString.lowercased()
+    }
+
+    /// True when `id` has exactly the form that `make` gives: 36 characters,
+    /// lower-case hex digits, hyphens at 8, 13, 18 and 23, version digit 4.
+    public static func isValid(_ id: String) -> Bool {
+        let chars = Array(id.utf8)
+        guard chars.count == 36 else { return false }
+        let hyphen = UInt8(ascii: "-")
+        for (index, char) in chars.enumerated() {
+            switch index {
+            case 8, 13, 18, 23:
+                guard char == hyphen else { return false }
+            default:
+                let digit = char >= UInt8(ascii: "0") && char <= UInt8(ascii: "9")
+                let hex = char >= UInt8(ascii: "a") && char <= UInt8(ascii: "f")
+                guard digit || hex else { return false }
+            }
+        }
+        return chars[14] == UInt8(ascii: "4")
+    }
+}
+
+/// The name of a stream in `subscribe`.
+public enum StreamName: Equatable, Hashable, Sendable {
+    /// "host"
+    case host
+    /// "term:<terminal_id>"
+    case terminal(String)
+    /// "session:<chat_id>" (part 3)
+    case session(String)
+
+    /// Reads a stream name. `nil` for any other text, and for an ID that
+    /// `PitwallID.isValid` refuses.
+    public init?(_ name: String) {
+        if name == "host" {
+            self = .host
+            return
+        }
+        let parts = name.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        guard parts.count == 2, PitwallID.isValid(String(parts[1])) else { return nil }
+        switch parts[0] {
+        case "term": self = .terminal(String(parts[1]))
+        case "session": self = .session(String(parts[1]))
+        default: return nil
+        }
+    }
+
+    /// The name as `init` reads it.
+    public var name: String {
+        switch self {
+        case .host: return "host"
+        case .terminal(let id): return "term:\(id)"
+        case .session(let id): return "session:\(id)"
+        }
+    }
+}

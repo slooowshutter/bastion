@@ -1,0 +1,1191 @@
+//! Card E47. The two reads of the usage dashboard: `usage_query` and
+//! `limit_history` (CONTRACTS-6.md section 10), over the three usage tables
+//! of `usage.rs` (CONTRACTS-3.md section 9).
+//!
+//! **Read only.** Nothing here writes a row. The tables hold no content of
+//! a chat, and so does every answer.
+//!
+//! **Who calls.** The engine (`engine.rs`, the lead) calls the two methods
+//! with the message of the client and sends the answer. A value of the
+//! client that the contract does not allow is `StoreError::Invalid`, which
+//! the engine answers as `INVALID_ARGUMENT`.
+//!
+//! **How.** Read the rows of the range with one `SELECT` (the index on
+//! `ts_ms` finds them), then group and sum them in Rust. No SQL is built
+//! from a value of the client: a value is always a parameter (`?1`).
+//!
+//! `local_time` is the lead's and is written. `standard_window` and the two
+//! methods are card E47's.
+
+use std::collections::{BTreeMap, HashMap};
+
+use prost::Message;
+use rusqlite::params;
+
+use pitwall_core::limits::{LIMIT_REPORT_BYTES, USAGE_REPORT_BYTES, USAGE_ROWS_MAX};
+use pitwall_protocol::pb;
+
+use crate::{Result, Store, StoreError};
+
+/// The value of the key `WORKSPACE` for a tool call whose chat has no row
+/// any more (10.1).
+pub const UNKNOWN_WORKSPACE: &str = "unknown";
+
+/// A moment in the time zone of a client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalTime {
+    pub year: i64,
+    /// 1 to 12.
+    pub month: u32,
+    /// 1 to 31.
+    pub day: u32,
+    /// 0 to 23.
+    pub hour: u32,
+    /// 1 (Monday) to 7 (Sunday).
+    pub weekday: u32,
+}
+
+/// The date, the hour and the weekday of `ts_ms` (milliseconds since 1970
+/// in UTC) for a clock that is `utc_offset_minutes` ahead of UTC (10.1:
+/// one offset for the whole query). Pure, and it never fails.
+///
+/// The keys of 10.1 are made from it: `DAY` is `YYYY-MM-DD`
+/// (`{year:04}-{month:02}-{day:02}`), `DAY_HOUR` is `YYYY-MM-DD HH`, `HOUR`
+/// is `HH` (`00` to `23`), `WEEKDAY` is the one digit `1` to `7`.
+pub fn local_time(ts_ms: u64, utc_offset_minutes: i32) -> LocalTime {
+    let local_ms = i64::try_from(ts_ms)
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(utc_offset_minutes) * 60_000);
+    let days = local_ms.div_euclid(86_400_000);
+    let hour = (local_ms.rem_euclid(86_400_000) / 3_600_000) as u32;
+    // The civil date of a day number (days since 1970-01-01), by the
+    // algorithm of Howard Hinnant: years start in March, in eras of 400 years.
+    let shifted = days + 719_468;
+    let era = shifted.div_euclid(146_097);
+    let day_of_era = shifted.rem_euclid(146_097);
+    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_from_march = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_from_march + 2) / 5 + 1) as u32;
+    let month = if month_from_march < 10 {
+        month_from_march + 3
+    } else {
+        month_from_march - 9
+    } as u32;
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    LocalTime {
+        year,
+        month,
+        day,
+        hour,
+        // 1 January 1970 was a Thursday.
+        weekday: ((days + 3).rem_euclid(7) + 1) as u32,
+    }
+}
+
+/// The standard window of a native window name (the table of 10.2). Pure.
+/// The native names are compared exactly, with their case. The rules,
+/// tried in this order:
+///
+/// 1. `five_hour` and `Current session` give `session`.
+/// 2. `seven_day` and `Current week (all models)` give `weekly_all`.
+/// 3. `seven_day_<x>` with an `<x>` that is not empty gives `weekly_<x>`,
+///    and `Current week (<X>)` with an `<X>` that is not empty gives
+///    `weekly_<X>`; in both the part after `weekly_` is in lower case
+///    (`str::to_lowercase`). So `seven_day_opus` gives `weekly_opus`, and
+///    `Current week (Fable)` gives `weekly_fable`.
+/// 4. Any other name is given back as it is: `Current week`, `seven_day_`,
+///    `opus_daily`, an empty name.
+pub fn standard_window(native: &str) -> String {
+    match native {
+        "five_hour" | "Current session" => return "session".to_string(),
+        "seven_day" | "Current week (all models)" => return "weekly_all".to_string(),
+        _ => {}
+    }
+    if let Some(rest) = native.strip_prefix("seven_day_")
+        && !rest.is_empty()
+    {
+        return format!("weekly_{}", rest.to_lowercase());
+    }
+    if let Some(inner) = native.strip_prefix("Current week (").and_then(|rest| rest.strip_suffix(')'))
+        && !inner.is_empty()
+    {
+        return format!("weekly_{}", inner.to_lowercase());
+    }
+    native.to_string()
+}
+
+// ------------------------------------------------------------ the helpers
+
+/// A bound of a range as a database integer. Above `i64::MAX` it is read
+/// as `i64::MAX` (10.1).
+fn clamp_i64(value: u64) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// `i64` from the database to `u64`. A negative value is not of the schema.
+fn u64_of(value: i64, column: &str) -> Result<u64> {
+    u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit: {value}")))
+}
+
+/// The same, for a value that can be NULL. `None` stays NULL, never 0.
+fn opt_u64_of(value: Option<i64>, column: &str) -> Result<Option<u64>> {
+    match value {
+        Some(value) => Ok(Some(u64_of(value, column)?)),
+        None => Ok(None),
+    }
+}
+
+/// One key of `group_by` or of a filter. The key is checked once, and its
+/// values are the values of the client.
+struct Filter {
+    key: pb::UsageKey,
+    values: Vec<String>,
+}
+
+/// `TOOL` and `SOURCE` are the keys of the family tools (10.1).
+fn is_tool_key(key: pb::UsageKey) -> bool {
+    matches!(key, pb::UsageKey::Tool | pb::UsageKey::Source)
+}
+
+/// The keys that only a row of `usage_turn` has.
+fn is_turn_only(key: pb::UsageKey) -> bool {
+    matches!(
+        key,
+        pb::UsageKey::Agent | pb::UsageKey::Account | pb::UsageKey::Model | pb::UsageKey::Organization | pb::UsageKey::Turn
+    )
+}
+
+/// A number of the wire that is a key of the schema, and not `UNSPECIFIED`.
+fn key_of(value: i32) -> Result<pb::UsageKey> {
+    match pb::UsageKey::try_from(value) {
+        Ok(pb::UsageKey::Unspecified) | Err(_) => Err(StoreError::Invalid(format!("not a usage key: {value}"))),
+        Ok(key) => Ok(key),
+    }
+}
+
+/// The value of a time key of a moment, in the zone of the query. `None`
+/// when the key is no time key.
+fn time_value(key: pb::UsageKey, ts_ms: u64, utc_offset_minutes: i32) -> Option<String> {
+    let at = local_time(ts_ms, utc_offset_minutes);
+    Some(match key {
+        pb::UsageKey::Day => format!("{:04}-{:02}-{:02}", at.year, at.month, at.day),
+        pb::UsageKey::DayHour => format!("{:04}-{:02}-{:02} {:02}", at.year, at.month, at.day, at.hour),
+        pb::UsageKey::Hour => format!("{:02}", at.hour),
+        pb::UsageKey::Weekday => at.weekday.to_string(),
+        _ => return None,
+    })
+}
+
+// ---------------------------------------------------------- turns family
+
+/// The columns of `usage_turn` that a query reads.
+const TURN_COLUMNS: &str = "chat_id, turn_id, model, ts_ms, organization_id, workspace_id, agent, account, input_new, cache_read, \
+     cache_write, output, reasoning, cost_reported_usd, duration_ms";
+
+/// One row of `usage_turn`, as a query reads it. Only what the answer uses.
+struct QTurn {
+    chat_id: String,
+    turn_id: String,
+    model: String,
+    ts_ms: u64,
+    organization_id: String,
+    workspace_id: String,
+    agent: String,
+    account: String,
+    input_new: Option<u64>,
+    cache_read: Option<u64>,
+    cache_write: Option<u64>,
+    output: Option<u64>,
+    reasoning: Option<u64>,
+    cost_reported_usd: Option<f64>,
+    duration_ms: Option<u64>,
+}
+
+fn q_turn_of(row: &rusqlite::Row<'_>) -> Result<QTurn> {
+    let ts_ms: i64 = row.get("ts_ms")?;
+    let input_new: Option<i64> = row.get("input_new")?;
+    let cache_read: Option<i64> = row.get("cache_read")?;
+    let cache_write: Option<i64> = row.get("cache_write")?;
+    let output: Option<i64> = row.get("output")?;
+    let reasoning: Option<i64> = row.get("reasoning")?;
+    let duration_ms: Option<i64> = row.get("duration_ms")?;
+    Ok(QTurn {
+        chat_id: row.get("chat_id")?,
+        turn_id: row.get("turn_id")?,
+        model: row.get("model")?,
+        ts_ms: u64_of(ts_ms, "ts_ms")?,
+        organization_id: row.get("organization_id")?,
+        workspace_id: row.get("workspace_id")?,
+        agent: row.get("agent")?,
+        account: row.get("account")?,
+        input_new: opt_u64_of(input_new, "input_new")?,
+        cache_read: opt_u64_of(cache_read, "cache_read")?,
+        cache_write: opt_u64_of(cache_write, "cache_write")?,
+        output: opt_u64_of(output, "output")?,
+        reasoning: opt_u64_of(reasoning, "reasoning")?,
+        cost_reported_usd: row.get("cost_reported_usd")?,
+        duration_ms: opt_u64_of(duration_ms, "duration_ms")?,
+    })
+}
+
+/// The value of a key for a row of `usage_turn` (10.1).
+fn turn_value(row: &QTurn, key: pb::UsageKey, utc_offset_minutes: i32) -> String {
+    if let Some(value) = time_value(key, row.ts_ms, utc_offset_minutes) {
+        return value;
+    }
+    match key {
+        pb::UsageKey::Agent => row.agent.clone(),
+        pb::UsageKey::Account => row.account.clone(),
+        pb::UsageKey::Model => row.model.clone(),
+        pb::UsageKey::Organization => row.organization_id.clone(),
+        pb::UsageKey::Workspace => row.workspace_id.clone(),
+        pb::UsageKey::Chat => row.chat_id.clone(),
+        pb::UsageKey::Turn => format!("{}/{}", row.chat_id, row.turn_id),
+        _ => String::new(),
+    }
+}
+
+/// The sum of a token column over the rows of a group that reported it.
+#[derive(Default)]
+struct TokenSum {
+    value: u64,
+    reported: u64,
+}
+
+impl TokenSum {
+    fn add(&mut self, value: Option<u64>) {
+        if let Some(value) = value {
+            self.value = self.value.saturating_add(value);
+            self.reported += 1;
+        }
+    }
+
+    fn sum(&self) -> Option<pb::UsageSum> {
+        Some(pb::UsageSum {
+            value: self.value,
+            reported: self.reported,
+        })
+    }
+}
+
+/// One distinct turn of a group: its end, the highest duration it reported,
+/// and the account and agent of its rows in the group.
+struct TurnAgg {
+    chat_id: String,
+    end: u64,
+    duration: Option<u64>,
+    pairs: Vec<(String, String)>,
+    shared: bool,
+}
+
+/// One group of a query of turns.
+struct TurnGroup {
+    keys: Vec<String>,
+    turns: HashMap<(String, String), TurnAgg>,
+    input_new: TokenSum,
+    cache_read: TokenSum,
+    cache_write: TokenSum,
+    output: TokenSum,
+    reasoning: TokenSum,
+    cost_reported_usd: f64,
+}
+
+impl TurnGroup {
+    fn new(keys: Vec<String>) -> TurnGroup {
+        TurnGroup {
+            keys,
+            turns: HashMap::new(),
+            input_new: TokenSum::default(),
+            cache_read: TokenSum::default(),
+            cache_write: TokenSum::default(),
+            output: TokenSum::default(),
+            reasoning: TokenSum::default(),
+            cost_reported_usd: 0.0,
+        }
+    }
+
+    fn add(&mut self, row: &QTurn) {
+        let key = (row.chat_id.clone(), row.turn_id.clone());
+        let turn = self.turns.entry(key).or_insert_with(|| TurnAgg {
+            chat_id: row.chat_id.clone(),
+            end: row.ts_ms,
+            duration: None,
+            pairs: Vec::new(),
+            shared: false,
+        });
+        turn.end = turn.end.max(row.ts_ms);
+        if let Some(duration) = row.duration_ms {
+            turn.duration = Some(turn.duration.map_or(duration, |current| current.max(duration)));
+        }
+        let pair = (row.account.clone(), row.agent.clone());
+        if !turn.pairs.contains(&pair) {
+            turn.pairs.push(pair);
+        }
+        self.input_new.add(row.input_new);
+        self.cache_read.add(row.cache_read);
+        self.cache_write.add(row.cache_write);
+        self.output.add(row.output);
+        self.reasoning.add(row.reasoning);
+        if let Some(cost) = row.cost_reported_usd {
+            self.cost_reported_usd += cost;
+        }
+    }
+
+    fn row(&self, group_by: &[pb::UsageKey]) -> pb::UsageRow {
+        let mut duration_ms = 0u64;
+        let mut shared_turns = 0u64;
+        for turn in self.turns.values() {
+            duration_ms = duration_ms.saturating_add(turn.duration.unwrap_or(0));
+            if turn.shared {
+                shared_turns += 1;
+            }
+        }
+        // With `TURN` in `group_by` the group holds one turn, and the row
+        // names it.
+        let (ts_ms, chat_id, turn_id) = if group_by.contains(&pb::UsageKey::Turn) {
+            match self.turns.iter().next() {
+                Some((key, turn)) => (turn.end, key.0.clone(), key.1.clone()),
+                None => (0, String::new(), String::new()),
+            }
+        } else {
+            (0, String::new(), String::new())
+        };
+        pb::UsageRow {
+            keys: self.keys.clone(),
+            turns: self.turns.len() as u64,
+            input_new: self.input_new.sum(),
+            cache_read: self.cache_read.sum(),
+            cache_write: self.cache_write.sum(),
+            output: self.output.sum(),
+            reasoning: self.reasoning.sum(),
+            cost_reported_usd: self.cost_reported_usd,
+            duration_ms,
+            calls: 0,
+            failures: 0,
+            output_bytes: 0,
+            shared_turns,
+            ts_ms,
+            chat_id,
+            turn_id,
+        }
+    }
+}
+
+/// One row of `usage_turn` that an overlap of `shared_turns` uses.
+struct Span {
+    chat_id: String,
+    start: u64,
+    end: u64,
+}
+
+/// The rows of `usage_turn` of the whole table, by account and agent.
+type SharedIndex = HashMap<(String, String), Vec<Span>>;
+
+/// Whether a turn of a group is shared: a row of another chat on the same
+/// account and agent has a moment in common with `[end - duration, end]`
+/// (10.1). The row is looked for in the whole table.
+fn turn_is_shared(index: &SharedIndex, turn: &TurnAgg) -> bool {
+    let start = turn.end.saturating_sub(turn.duration.unwrap_or(0));
+    let end = turn.end;
+    for pair in &turn.pairs {
+        if let Some(spans) = index.get(pair) {
+            for span in spans {
+                if span.chat_id != turn.chat_id && span.start <= end && start <= span.end {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+// ---------------------------------------------------------- tools family
+
+/// One row of `tool_call` with the workspace of its chat (NULL when the
+/// chat has no row any more).
+struct QTool {
+    chat_id: String,
+    ts_ms: u64,
+    tool: String,
+    source: String,
+    duration_ms: Option<u64>,
+    status: String,
+    output_bytes: u64,
+    workspace_id: Option<String>,
+}
+
+fn q_tool_of(row: &rusqlite::Row<'_>) -> Result<QTool> {
+    let ts_ms: i64 = row.get("ts_ms")?;
+    let duration_ms: Option<i64> = row.get("duration_ms")?;
+    let output_bytes: i64 = row.get("output_bytes")?;
+    Ok(QTool {
+        chat_id: row.get("chat_id")?,
+        ts_ms: u64_of(ts_ms, "ts_ms")?,
+        tool: row.get("tool")?,
+        source: row.get("source")?,
+        duration_ms: opt_u64_of(duration_ms, "duration_ms")?,
+        status: row.get("status")?,
+        output_bytes: u64_of(output_bytes, "output_bytes")?,
+        workspace_id: row.get("workspace_id")?,
+    })
+}
+
+/// The value of a key for a row of `tool_call` (10.1).
+fn tool_value(row: &QTool, key: pb::UsageKey, utc_offset_minutes: i32) -> String {
+    if let Some(value) = time_value(key, row.ts_ms, utc_offset_minutes) {
+        return value;
+    }
+    match key {
+        pb::UsageKey::Tool => row.tool.clone(),
+        pb::UsageKey::Source => row.source.clone(),
+        pb::UsageKey::Workspace => row.workspace_id.clone().unwrap_or_else(|| UNKNOWN_WORKSPACE.to_string()),
+        pb::UsageKey::Chat => row.chat_id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// One group of a query of tools.
+struct ToolGroup {
+    keys: Vec<String>,
+    calls: u64,
+    failures: u64,
+    duration_ms: u64,
+    output_bytes: u64,
+}
+
+impl ToolGroup {
+    fn new(keys: Vec<String>) -> ToolGroup {
+        ToolGroup {
+            keys,
+            calls: 0,
+            failures: 0,
+            duration_ms: 0,
+            output_bytes: 0,
+        }
+    }
+
+    fn add(&mut self, row: &QTool) {
+        self.calls += 1;
+        if row.status == "failed" {
+            self.failures += 1;
+        }
+        if let Some(duration) = row.duration_ms {
+            self.duration_ms = self.duration_ms.saturating_add(duration);
+        }
+        self.output_bytes = self.output_bytes.saturating_add(row.output_bytes);
+    }
+
+    fn row(&self) -> pb::UsageRow {
+        pb::UsageRow {
+            keys: self.keys.clone(),
+            calls: self.calls,
+            failures: self.failures,
+            duration_ms: self.duration_ms,
+            output_bytes: self.output_bytes,
+            ..Default::default()
+        }
+    }
+}
+
+// --------------------------------------------------------- limit_history
+
+/// The columns of `limit_sample` that a history reads.
+const SAMPLE_COLUMNS: &str = "ts_ms, account, agent, \"window\", used_percent, resets_at_ms, status, source, \"trigger\", chat_id, turn_id";
+
+/// One row of `limit_sample`, as a history reads it.
+struct QSamp {
+    ts_ms: u64,
+    account: String,
+    agent: String,
+    window: String,
+    used_percent: Option<f64>,
+    resets_at_ms: Option<u64>,
+    status: String,
+    source: String,
+    trigger: String,
+    chat_id: Option<String>,
+    turn_id: Option<String>,
+}
+
+fn q_sample_of(row: &rusqlite::Row<'_>) -> Result<QSamp> {
+    let ts_ms: i64 = row.get("ts_ms")?;
+    let resets_at_ms: Option<i64> = row.get("resets_at_ms")?;
+    Ok(QSamp {
+        ts_ms: u64_of(ts_ms, "ts_ms")?,
+        account: row.get("account")?,
+        agent: row.get("agent")?,
+        window: row.get("window")?,
+        used_percent: row.get("used_percent")?,
+        resets_at_ms: opt_u64_of(resets_at_ms, "resets_at_ms")?,
+        status: row.get("status")?,
+        source: row.get("source")?,
+        trigger: row.get("trigger")?,
+        chat_id: row.get("chat_id")?,
+        turn_id: row.get("turn_id")?,
+    })
+}
+
+/// The key of the bucket of a row: account, agent, window and bucket (10.2).
+#[derive(PartialEq, Eq, Hash)]
+struct BucketKey {
+    account: String,
+    agent: String,
+    window: String,
+    slot: u64,
+}
+
+/// Keeps the newest sample of each window of each account and agent in each
+/// bucket; of several at the newest moment, the one whose source is last as
+/// bytes.
+fn bucket(data: &mut Vec<QSamp>, bucket_ms: u64) {
+    let mut best: HashMap<BucketKey, QSamp> = HashMap::new();
+    for row in data.drain(..) {
+        let key = BucketKey {
+            account: row.account.clone(),
+            agent: row.agent.clone(),
+            window: row.window.clone(),
+            slot: row.ts_ms / bucket_ms,
+        };
+        let replace = match best.get(&key) {
+            Some(current) => (row.ts_ms, &row.source) > (current.ts_ms, &current.source),
+            None => true,
+        };
+        if replace {
+            best.insert(key, row);
+        }
+    }
+    data.extend(best.into_values());
+}
+
+/// One sample of the answer of a history.
+fn sample_row(row: &QSamp) -> pb::LimitSample {
+    pb::LimitSample {
+        ts_ms: row.ts_ms,
+        account: row.account.clone(),
+        agent: row.agent.clone(),
+        window: row.window.clone(),
+        used_percent: row.used_percent,
+        resets_at_ms: row.resets_at_ms.unwrap_or(0),
+        status: row.status.clone(),
+        source: row.source.clone(),
+        trigger: row.trigger.clone(),
+        standard_window: standard_window(&row.window),
+        chat_id: row.chat_id.clone().unwrap_or_default(),
+        turn_id: row.turn_id.clone().unwrap_or_default(),
+    }
+}
+
+/// The first rows that fit `USAGE_ROWS_MAX` and `USAGE_REPORT_BYTES`. The
+/// first row is always taken (10.1).
+fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
+    let mut out: Vec<pb::UsageRow> = Vec::new();
+    let mut bytes = 0usize;
+    let mut cut = false;
+    for row in rows {
+        let len = row.encoded_len();
+        if out.len() >= USAGE_ROWS_MAX || (!out.is_empty() && bytes + len > USAGE_REPORT_BYTES) {
+            cut = true;
+            break;
+        }
+        bytes += len;
+        out.push(row);
+    }
+    pb::UsageReport { rows: out, cut }
+}
+
+impl Store {
+    /// The rows of `usage_turn` of the whole table, grouped by account and
+    /// agent, for `shared_turns`. One statement, whatever the number of
+    /// turns of the answer.
+    fn shared_spans(&self) -> Result<SharedIndex> {
+        let sql = "SELECT chat_id, ts_ms, account, agent, duration_ms FROM usage_turn WHERE ts_ms >= 0";
+        let mut statement = self.conn().prepare(sql)?;
+        let mut rows = statement.query([])?;
+        let mut index: SharedIndex = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let ts_ms: i64 = row.get("ts_ms")?;
+            let duration_ms: Option<i64> = row.get("duration_ms")?;
+            let chat_id: String = row.get("chat_id")?;
+            let account: String = row.get("account")?;
+            let agent: String = row.get("agent")?;
+            let ts_ms = u64_of(ts_ms, "ts_ms")?;
+            let duration_ms = opt_u64_of(duration_ms, "duration_ms")?;
+            index.entry((account, agent)).or_default().push(Span {
+                chat_id,
+                start: ts_ms.saturating_sub(duration_ms.unwrap_or(0)),
+                end: ts_ms,
+            });
+        }
+        Ok(index)
+    }
+
+    /// A query of the family turns.
+    fn usage_query_turns(
+        &self,
+        group_by: &[pb::UsageKey],
+        filters: &[Filter],
+        utc_offset_minutes: i32,
+        from: i64,
+        to: i64,
+    ) -> Result<pb::UsageReport> {
+        let sql = format!(
+            "SELECT {TURN_COLUMNS} FROM usage_turn WHERE ts_ms >= ?1 AND ts_ms < ?2 \
+             ORDER BY ts_ms, chat_id, turn_id, model"
+        );
+        let mut statement = self.conn().prepare(&sql)?;
+        let mut rows = statement.query(params![from, to])?;
+        let mut data: Vec<QTurn> = Vec::new();
+        while let Some(row) = rows.next()? {
+            data.push(q_turn_of(row)?);
+        }
+
+        let mut groups: BTreeMap<Vec<String>, TurnGroup> = BTreeMap::new();
+        for row in &data {
+            let passes = filters.iter().all(|filter| {
+                let value = turn_value(row, filter.key, utc_offset_minutes);
+                filter.values.iter().any(|wanted| wanted == &value)
+            });
+            if !passes {
+                continue;
+            }
+            let keys: Vec<String> = group_by.iter().map(|key| turn_value(row, *key, utc_offset_minutes)).collect();
+            groups.entry(keys.clone()).or_insert_with(|| TurnGroup::new(keys)).add(row);
+        }
+
+        if !groups.is_empty() {
+            let index = self.shared_spans()?;
+            for group in groups.values_mut() {
+                for turn in group.turns.values_mut() {
+                    if !turn.shared {
+                        turn.shared = turn_is_shared(&index, turn);
+                    }
+                }
+            }
+        }
+
+        let rows: Vec<pb::UsageRow> = groups.values().map(|group| group.row(group_by)).collect();
+        Ok(cut_rows(rows))
+    }
+
+    /// A query of the family tools.
+    fn usage_query_tools(
+        &self,
+        group_by: &[pb::UsageKey],
+        filters: &[Filter],
+        utc_offset_minutes: i32,
+        from: i64,
+        to: i64,
+    ) -> Result<pb::UsageReport> {
+        let sql = "SELECT t.chat_id, t.ts_ms, t.tool, t.source, t.duration_ms, t.status, t.output_bytes, \
+                   c.workspace_id FROM tool_call t LEFT JOIN chat c ON c.chat_id = t.chat_id \
+                   WHERE t.ts_ms >= ?1 AND t.ts_ms < ?2 ORDER BY t.ts_ms, t.chat_id, t.item_id";
+        let mut statement = self.conn().prepare(sql)?;
+        let mut rows = statement.query(params![from, to])?;
+        let mut data: Vec<QTool> = Vec::new();
+        while let Some(row) = rows.next()? {
+            data.push(q_tool_of(row)?);
+        }
+
+        let mut groups: BTreeMap<Vec<String>, ToolGroup> = BTreeMap::new();
+        for row in &data {
+            let passes = filters.iter().all(|filter| {
+                let value = tool_value(row, filter.key, utc_offset_minutes);
+                filter.values.iter().any(|wanted| wanted == &value)
+            });
+            if !passes {
+                continue;
+            }
+            let keys: Vec<String> = group_by.iter().map(|key| tool_value(row, *key, utc_offset_minutes)).collect();
+            groups.entry(keys.clone()).or_insert_with(|| ToolGroup::new(keys)).add(row);
+        }
+
+        let rows: Vec<pb::UsageRow> = groups.into_values().map(|group| group.row()).collect();
+        Ok(cut_rows(rows))
+    }
+
+    /// `usage_query` (10.1): sums of the usage rows of a time range, in
+    /// groups.
+    ///
+    /// # What is refused (`StoreError::Invalid`), before any read
+    ///
+    /// - A number in `query.group_by`, or the `key` of an entry of
+    ///   `query.filter`, that is no value of `pb::UsageKey`, or that is
+    ///   `USAGE_KEY_UNSPECIFIED`.
+    /// - A query of the family tools (below) with one of the keys `AGENT`,
+    ///   `ACCOUNT`, `MODEL`, `ORGANIZATION` or `TURN` in `group_by` or in a
+    ///   filter.
+    ///
+    /// # The family of the query
+    ///
+    /// **Tools** when `group_by` holds `TOOL` or `SOURCE`, or a filter has
+    /// one of them as its key. Else **turns**. A query of turns reads the
+    /// table `usage_turn` only, a query of tools the table `tool_call`
+    /// (and `chat`, for the workspace).
+    ///
+    /// # The rows
+    ///
+    /// The rows of the table with `query.from_ms <= ts_ms < query.to_ms`.
+    /// A bound above `i64::MAX` is read as `i64::MAX`. `from_ms` at or
+    /// above `to_ms` gives no row, and is no error.
+    ///
+    /// # The value of a key, for one row
+    ///
+    /// - `DAY`, `DAY_HOUR`, `HOUR`, `WEEKDAY`: from
+    ///   `local_time(ts_ms of the row, query.utc_offset_minutes)`, in the
+    ///   formats that `local_time` names: `2026-11-12`, `2026-11-12 09`,
+    ///   `09`, `4`.
+    /// - A row of `usage_turn`: `AGENT` is `agent`, `ACCOUNT` is `account`,
+    ///   `MODEL` is `model`, `ORGANIZATION` is `organization_id`,
+    ///   `WORKSPACE` is `workspace_id`, `CHAT` is `chat_id`, `TURN` is
+    ///   `<chat_id>/<turn_id>`.
+    /// - A row of `tool_call`: `TOOL` is `tool`, `SOURCE` is `source`,
+    ///   `CHAT` is `chat_id`, `WORKSPACE` is the `workspace_id` of the row
+    ///   of the table `chat` with that `chat_id`, and `UNKNOWN_WORKSPACE`
+    ///   when the chat has no row.
+    ///
+    /// # Filters
+    ///
+    /// A row passes when, for **each** entry of `query.filter`, the value
+    /// of the row for the key of the entry equals one of its `values`
+    /// (and between the entries, or inside one). An entry with no value
+    /// lets no row pass. No filter: every row passes.
+    ///
+    /// # Groups
+    ///
+    /// The rows that pass are put in groups by their values for the keys
+    /// of `group_by`, in its order: those values are `keys` of the answer
+    /// row. An empty `group_by` gives one group with no key, and no row at
+    /// all when no row passes.
+    ///
+    /// # A row of the answer, family turns
+    ///
+    /// A **turn** is one `(chat_id, turn_id)`. The table has one row for
+    /// each model of a turn, so one turn can have several rows in a group.
+    ///
+    /// - `turns`: how many distinct turns the group has.
+    /// - `duration_ms`: for each distinct turn of the group, the highest
+    ///   `duration_ms` of its rows in the group that is not NULL (0 when
+    ///   all are NULL), counted one time; the sum of those.
+    /// - `input_new`, `cache_read`, `cache_write`, `output`, `reasoning`:
+    ///   each is set (`Some`), with `value` the sum of the column over the
+    ///   rows where it is not NULL, and `reported` the count of those
+    ///   rows. All NULL: `value` 0 and `reported` 0.
+    /// - `cost_reported_usd`: the sum of the column over the rows where it
+    ///   is not NULL, added in the order `ts_ms`, `chat_id`, `turn_id`,
+    ///   `model`.
+    /// - `shared_turns`: how many distinct turns of the group are
+    ///   **shared**. The time of a turn is from `end - duration` to `end`,
+    ///   both included: `end` is the highest `ts_ms` of its rows in the
+    ///   group, and `duration` the highest `duration_ms` of its rows in
+    ///   the group that is not NULL (0 when all are NULL). A start below 0
+    ///   is 0. A turn is shared when the table `usage_turn` holds a row of
+    ///   **another** `chat_id` (a second turn of the same chat does not
+    ///   count), with the `account` and the `agent` of one of its rows in
+    ///   the group, whose time (`ts_ms - duration_ms` to `ts_ms`, NULL as
+    ///   0) has a moment in common with it:
+    ///   `other.start <= turn.end` and `turn.start <= other.end`. The
+    ///   other row is looked for in the whole table: the range and the
+    ///   filters of the query do not apply to it.
+    /// - `ts_ms`, `chat_id`, `turn_id`: only when `group_by` holds `TURN`:
+    ///   the highest `ts_ms` of the rows of the group (the end of the
+    ///   turn), and the chat and the turn. Else 0 and empty.
+    /// - `calls`, `failures`, `output_bytes`: 0.
+    ///
+    /// # A row of the answer, family tools
+    ///
+    /// - `calls`: the count of the rows of the group. `failures`: those
+    ///   whose `status` is `failed`. `duration_ms`: the sum of the column
+    ///   over the rows where it is not NULL. `output_bytes`: the sum of
+    ///   the column.
+    /// - `turns` and `shared_turns` are 0, the five sums of tokens are not
+    ///   set (`None`), `cost_reported_usd` is 0, `ts_ms` is 0, `chat_id`
+    ///   and `turn_id` are empty.
+    ///
+    /// # The order and the cut
+    ///
+    /// The rows of the answer are sorted by `keys`, compared one key after
+    /// the other as bytes (the order of `Vec<String>`). `rows` holds the
+    /// first ones: at most `USAGE_ROWS_MAX`, and as long as the sum of
+    /// `prost::Message::encoded_len` of the rows stays at or below
+    /// `USAGE_REPORT_BYTES`. The first row is always taken. `cut` is true
+    /// when a row was left out.
+    ///
+    /// A sum that does not fit a `u64` stays at `u64::MAX`
+    /// (`saturating_add`).
+    ///
+    /// A number of a row that was read and that does not fit (a negative
+    /// `duration_ms`, count of tokens or `output_bytes`) is
+    /// `StoreError::Corrupt`. (A negative `ts_ms` is below every range: its
+    /// row is never read.)
+    pub fn usage_query(&self, query: &pb::UsageQuery) -> Result<pb::UsageReport> {
+        let group_by: Vec<pb::UsageKey> = query.group_by.iter().map(|value| key_of(*value)).collect::<Result<_>>()?;
+        let filters: Vec<Filter> = query
+            .filter
+            .iter()
+            .map(|filter| {
+                Ok(Filter {
+                    key: key_of(filter.key)?,
+                    values: filter.values.clone(),
+                })
+            })
+            .collect::<Result<_>>()?;
+
+        let tools = group_by.iter().any(|key| is_tool_key(*key)) || filters.iter().any(|filter| is_tool_key(filter.key));
+        if tools {
+            for key in group_by.iter().chain(filters.iter().map(|filter| &filter.key)) {
+                if is_turn_only(*key) {
+                    return Err(StoreError::Invalid(format!("a query of tools has no key {key:?}")));
+                }
+            }
+        }
+
+        let from = clamp_i64(query.from_ms);
+        let to = clamp_i64(query.to_ms);
+        if from >= to {
+            return Ok(pb::UsageReport::default());
+        }
+        if tools {
+            self.usage_query_tools(&group_by, &filters, query.utc_offset_minutes, from, to)
+        } else {
+            self.usage_query_turns(&group_by, &filters, query.utc_offset_minutes, from, to)
+        }
+    }
+
+    /// `limit_history` (10.2): the limit samples of a time range, oldest
+    /// first.
+    ///
+    /// 1. **The rows** of `limit_sample` with
+    ///    `query.from_ms <= ts_ms < query.to_ms` (a bound above `i64::MAX`
+    ///    is read as `i64::MAX`), and, when `query.account` is not empty,
+    ///    with exactly that `account`.
+    /// 2. **Buckets**, when `query.bucket_ms` is above 0: the bucket of a
+    ///    row is `ts_ms / bucket_ms` (whole division). Of the rows with the
+    ///    same `account`, `agent`, `window` and bucket, only the one with
+    ///    the highest `ts_ms` stays; of several with that `ts_ms`, the one
+    ///    whose `source` is last in byte order.
+    /// 3. **The order**: `ts_ms`, then `account`, `agent`, `window` and
+    ///    `source`, each as bytes.
+    /// 4. **One sample** of the answer has the columns of its row:
+    ///    `window` is the native name, `standard_window` is
+    ///    `standard_window(window)`; `used_percent` is not set when the
+    ///    column is NULL; `resets_at_ms` is 0 when it is NULL; `chat_id`
+    ///    and `turn_id` are empty when they are NULL.
+    /// 5. **The cut.** The samples are taken from the first, one `ts_ms`
+    ///    after the other: all samples of a `ts_ms` are taken when the sum
+    ///    of `prost::Message::encoded_len` of the samples taken so far plus
+    ///    theirs stays at or below `LIMIT_REPORT_BYTES`; else none of them
+    ///    is taken, the reading ends, and `cut` is true. The samples of the
+    ///    first `ts_ms` are always taken. So an answer never ends inside
+    ///    one `ts_ms`, and the client asks again with `from_ms` = the last
+    ///    `ts_ms` plus 1.
+    ///
+    /// A number of a row that was read and that does not fit (a negative
+    /// `resets_at_ms`) is `StoreError::Corrupt`.
+    pub fn limit_history(&self, query: &pb::LimitHistory) -> Result<pb::LimitSamples> {
+        let from = clamp_i64(query.from_ms);
+        let to = clamp_i64(query.to_ms);
+        if from >= to {
+            return Ok(pb::LimitSamples::default());
+        }
+
+        let sql = format!(
+            "SELECT {SAMPLE_COLUMNS} FROM limit_sample WHERE ts_ms >= ?1 AND ts_ms < ?2 \
+             AND (?3 = '' OR account = ?3)"
+        );
+        let mut statement = self.conn().prepare(&sql)?;
+        let mut rows = statement.query(params![from, to, query.account])?;
+        let mut data: Vec<QSamp> = Vec::new();
+        while let Some(row) = rows.next()? {
+            data.push(q_sample_of(row)?);
+        }
+
+        if query.bucket_ms > 0 {
+            bucket(&mut data, query.bucket_ms);
+        }
+        data.sort_by(|a, b| {
+            a.ts_ms
+                .cmp(&b.ts_ms)
+                .then_with(|| a.account.cmp(&b.account))
+                .then_with(|| a.agent.cmp(&b.agent))
+                .then_with(|| a.window.cmp(&b.window))
+                .then_with(|| a.source.cmp(&b.source))
+        });
+
+        let mut samples: Vec<pb::LimitSample> = Vec::new();
+        let mut bytes = 0usize;
+        let mut cut = false;
+        let mut index = 0;
+        while index < data.len() {
+            let ts_ms = data[index].ts_ms;
+            let mut end = index;
+            while end < data.len() && data[end].ts_ms == ts_ms {
+                end += 1;
+            }
+            let group: Vec<pb::LimitSample> = data[index..end].iter().map(sample_row).collect();
+            let group_bytes: usize = group.iter().map(|sample| sample.encoded_len()).sum();
+            if !samples.is_empty() && bytes + group_bytes > LIMIT_REPORT_BYTES {
+                cut = true;
+                break;
+            }
+            bytes += group_bytes;
+            samples.extend(group);
+            index = end;
+        }
+        Ok(pb::LimitSamples { samples, cut })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::usage::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
+
+    /// Thursday 12 November 2026, 09:30:00 UTC.
+    const T: u64 = 1_794_475_800_000;
+    const MINUTE: u64 = 60_000;
+
+    /// The lead's: the clock of the keys of 10.1.
+    #[test]
+    fn p60_local_time_gives_the_date_the_hour_and_the_weekday() {
+        let at = |ts_ms, offset| {
+            let t = local_time(ts_ms, offset);
+            (t.year, t.month, t.day, t.hour, t.weekday)
+        };
+        // The first moment: Thursday 1 January 1970.
+        assert_eq!(at(0, 0), (1970, 1, 1, 0, 4));
+        // One hour west of it is the day before, a Wednesday.
+        assert_eq!(at(0, -60), (1969, 12, 31, 23, 3));
+        // 12 November 2026, 09:30 UTC, a Thursday.
+        let nov_12 = 1_794_475_800_000;
+        assert_eq!(at(nov_12, 0), (2026, 11, 12, 9, 4));
+        assert_eq!(at(nov_12, 60), (2026, 11, 12, 10, 4));
+        // 15 hours ahead it is the next day.
+        assert_eq!(at(nov_12, 15 * 60), (2026, 11, 13, 0, 5));
+        // Half-hour zones: 09:30 UTC is 15:00 in India.
+        assert_eq!(at(nov_12, 330), (2026, 11, 12, 15, 4));
+        // 29 February of a leap year, and the day after: a Thursday and a Friday.
+        let feb_29_2024 = 1_709_164_800_000;
+        assert_eq!(at(feb_29_2024, 0), (2024, 2, 29, 0, 4));
+        assert_eq!(at(feb_29_2024 + 86_400_000, 0), (2024, 3, 1, 0, 5));
+        // 2000 was a leap year, 2100 is not: 1 March 2100 follows 28 February.
+        let feb_28_2100 = 4_107_456_000_000;
+        assert_eq!(at(feb_28_2100, 0), (2100, 2, 28, 0, 7));
+        assert_eq!(at(feb_28_2100 + 86_400_000, 0), (2100, 3, 1, 0, 1));
+        // The last second of a year, and a Monday.
+        assert_eq!(at(1_798_761_599_000, 0), (2026, 12, 31, 23, 4));
+        assert_eq!(at(1_794_182_400_000, 0), (2026, 11, 9, 0, 1));
+        // A value above the range of the database does not panic.
+        let _ = local_time(u64::MAX, i32::MAX);
+        let _ = local_time(0, i32::MIN);
+    }
+
+    fn turn_row(chat_id: &str, turn_id: &str, ts_ms: u64) -> UsageTurnRow {
+        UsageTurnRow {
+            chat_id: chat_id.into(),
+            turn_id: turn_id.into(),
+            model: "fable".into(),
+            ts_ms,
+            organization_id: "org-1".into(),
+            workspace_id: "ws-1".into(),
+            agent: "claude".into(),
+            agent_version: "2.1.322".into(),
+            account: "a".into(),
+            subagent_of: None,
+            input_new: Some(1),
+            cache_read: None,
+            cache_write: None,
+            output: None,
+            reasoning: None,
+            cost_reported_usd: None,
+            duration_ms: Some(1_000),
+            status: "completed".into(),
+            segment: 1,
+            offset: 10,
+        }
+    }
+
+    fn tool_row(chat_id: &str, tool: &str, ts_ms: u64) -> ToolCallRow {
+        ToolCallRow {
+            chat_id: chat_id.into(),
+            turn_id: "turn-1".into(),
+            item_id: format!("item-{tool}-{ts_ms}"),
+            ts_ms,
+            tool: tool.into(),
+            source: "builtin".into(),
+            duration_ms: Some(100),
+            status: "completed".into(),
+            approval: None,
+            input_bytes: 1,
+            output_bytes: 2,
+        }
+    }
+
+    fn limit_row(ts_ms: u64) -> LimitSampleRow {
+        LimitSampleRow {
+            ts_ms,
+            account: "a".into(),
+            agent: "claude".into(),
+            window: "five_hour".into(),
+            used_percent: Some(1.0),
+            resets_at_ms: Some(ts_ms + MINUTE),
+            status: "allowed".into(),
+            source: "event".into(),
+            trigger: "event".into(),
+            chat_id: None,
+            turn_id: None,
+        }
+    }
+
+    fn ask(group_by: &[pb::UsageKey]) -> pb::UsageQuery {
+        pb::UsageQuery {
+            from_ms: 0,
+            to_ms: u64::MAX,
+            group_by: group_by.iter().map(|key| *key as i32).collect(),
+            filter: Vec::new(),
+            utc_offset_minutes: 0,
+        }
+    }
+
+    fn only(key: pb::UsageKey, values: &[&str]) -> pb::UsageFilter {
+        pb::UsageFilter {
+            key: key as i32,
+            values: values.iter().map(|value| value.to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn e47_a_negative_duration_reads_as_corrupt() {
+        let store = Store::open_in_memory(1_000).expect("open");
+        store
+            .insert_usage(&UsageRows {
+                turns: vec![turn_row("chat-1", "turn-1", T)],
+                ..Default::default()
+            })
+            .expect("insert");
+        store
+            .conn()
+            .execute("UPDATE usage_turn SET duration_ms = -1", [])
+            .expect("set by hand");
+        let error = store.usage_query(&ask(&[])).expect_err("a negative duration");
+        assert!(matches!(error, StoreError::Corrupt(_)));
+    }
+
+    #[test]
+    fn e47_a_negative_reset_reads_as_corrupt() {
+        let store = Store::open_in_memory(1_000).expect("open");
+        store
+            .insert_usage(&UsageRows {
+                limits: vec![limit_row(T)],
+                ..Default::default()
+            })
+            .expect("insert");
+        store
+            .conn()
+            .execute("UPDATE limit_sample SET resets_at_ms = -1", [])
+            .expect("set by hand");
+        let query = pb::LimitHistory {
+            from_ms: 0,
+            to_ms: u64::MAX,
+            account: String::new(),
+            bucket_ms: 0,
+        };
+        let error = store.limit_history(&query).expect_err("a negative reset");
+        assert!(matches!(error, StoreError::Corrupt(_)));
+    }
+
+    #[test]
+    fn e47_a_filter_of_the_same_key_twice_holds_both() {
+        let mut fable = turn_row("chat-1", "turn-1", T);
+        fable.model = "fable".into();
+        let mut opus = turn_row("chat-2", "turn-1", T);
+        opus.model = "opus".into();
+        let store = Store::open_in_memory(1_000).expect("open");
+        store
+            .insert_usage(&UsageRows {
+                turns: vec![fable, opus],
+                ..Default::default()
+            })
+            .expect("insert");
+
+        let mut with = ask(&[pb::UsageKey::Chat]);
+        with.filter = vec![only(pb::UsageKey::Model, &["fable"])];
+        let report = store.usage_query(&with).expect("a report");
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].keys, ["chat-1"]);
+
+        // The same key twice: the two entries are joined with AND.
+        with.filter = vec![only(pb::UsageKey::Model, &["fable"]), only(pb::UsageKey::Model, &["opus"])];
+        assert_eq!(store.usage_query(&with).expect("a report").rows.len(), 0);
+        with.filter = vec![only(pb::UsageKey::Model, &["fable"]), only(pb::UsageKey::Model, &["fable", "opus"])];
+        let report = store.usage_query(&with).expect("a report");
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].keys, ["chat-1"]);
+    }
+
+    #[test]
+    fn e47_a_group_by_of_the_same_key_twice_repeats_the_value() {
+        let store = Store::open_in_memory(1_000).expect("open");
+        store
+            .insert_usage(&UsageRows {
+                turns: vec![turn_row("chat-1", "turn-1", T)],
+                ..Default::default()
+            })
+            .expect("insert");
+        let report = store
+            .usage_query(&ask(&[pb::UsageKey::Chat, pb::UsageKey::Chat]))
+            .expect("a report");
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!(report.rows[0].keys, ["chat-1", "chat-1"]);
+    }
+
+    #[test]
+    fn e47_a_query_of_tools_grouped_by_weekday() {
+        let store = Store::open_in_memory(1_000).expect("open");
+        store
+            .insert_usage(&UsageRows {
+                tools: vec![tool_row("chat-1", "Write", T), tool_row("chat-1", "Bash", T)],
+                ..Default::default()
+            })
+            .expect("insert");
+        // Thursday 12 November 2026 is the weekday 4.
+        let report = store
+            .usage_query(&ask(&[pb::UsageKey::Tool, pb::UsageKey::Weekday]))
+            .expect("a report");
+        let seen: Vec<(Vec<String>, u64)> = report.rows.iter().map(|row| (row.keys.clone(), row.calls)).collect();
+        assert_eq!(
+            seen,
+            [
+                (vec!["Bash".to_string(), "4".to_string()], 1),
+                (vec!["Write".to_string(), "4".to_string()], 1),
+            ]
+        );
+    }
+
+    #[test]
+    fn e47_a_bucket_bigger_than_every_moment_keeps_the_newest() {
+        let store = Store::open_in_memory(1_000).expect("open");
+        let mut older = limit_row(T);
+        older.used_percent = Some(10.0);
+        let mut newer = limit_row(T + MINUTE);
+        newer.used_percent = Some(20.0);
+        store
+            .insert_usage(&UsageRows {
+                limits: vec![older, newer],
+                ..Default::default()
+            })
+            .expect("insert");
+        let query = pb::LimitHistory {
+            from_ms: 0,
+            to_ms: u64::MAX,
+            account: String::new(),
+            // Above every `ts_ms`: every sample falls in the bucket 0.
+            bucket_ms: u64::MAX,
+        };
+        let samples = store.limit_history(&query).expect("the samples");
+        assert!(!samples.cut);
+        assert_eq!(samples.samples.len(), 1);
+        assert_eq!(samples.samples[0].ts_ms, T + MINUTE);
+        assert_eq!(samples.samples[0].used_percent, Some(20.0));
+    }
+}

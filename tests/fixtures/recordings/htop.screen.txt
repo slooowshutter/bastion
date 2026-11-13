@@ -1,0 +1,30 @@
+$ echo before htop
+before htop
+$ htop -p $$
+$ echo after htop
+after htop
+$
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

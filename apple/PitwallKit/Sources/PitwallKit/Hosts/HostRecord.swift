@@ -1,0 +1,127 @@
+import Foundation
+import Security
+
+// Card A7. The record of one host, and where its token lives.
+// ARCHITECTURE.md section 12: "The client holds one record for each host".
+
+/// One host that the app knows. The token is not here. It is in the Keychain.
+public struct HostRecord: Codable, Equatable, Sendable, Identifiable {
+    /// Made by the app (`PitwallID.make`).
+    public var id: String
+    /// For people, for example "Home Mac".
+    public var name: String
+    /// Short name, for example "Home".
+    public var shortName: String
+    /// The color of this machine everywhere in the app, as "#rrggbb".
+    public var colorHex: String
+    public var endpoint: Endpoint
+    /// The device ID of this app at this host.
+    public var deviceID: String
+
+    public enum Endpoint: Codable, Equatable, Sendable {
+        /// The Local engine: the path of its socket.
+        case local(socketPath: String)
+        /// A host on the tailnet: "ws://<name>:<port>/v1/socket".
+        case webSocket(url: URL)
+    }
+
+    public init(id: String, name: String, shortName: String, colorHex: String, endpoint: Endpoint, deviceID: String) {
+        self.id = id
+        self.name = name
+        self.shortName = shortName
+        self.colorHex = colorHex
+        self.endpoint = endpoint
+        self.deviceID = deviceID
+    }
+}
+
+/// The file with the host records: JSON, written to a new file and renamed.
+public struct HostRecordFile: Sendable {
+    private let url: URL
+
+    public init(url: URL) {
+        self.url = url
+    }
+
+    /// The records. A missing file is an empty list. A file that does not
+    /// parse is an error, never an empty list.
+    public func load() throws -> [HostRecord] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode([HostRecord].self, from: data)
+    }
+
+    public func save(_ records: [HostRecord]) throws {
+        try FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        let data = try encoder.encode(records)
+        // A new file and a rename: no reader ever sees a half-written file.
+        try data.write(to: url, options: .atomic)
+    }
+}
+
+/// Where device tokens live.
+public protocol TokenStore: Sendable {
+    /// The token of the host, or `nil` when there is none.
+    func token(forHost hostID: String) throws -> String?
+    /// Stores the token, or removes it with `nil`.
+    func setToken(_ token: String?, forHost hostID: String) throws
+}
+
+/// A status of the `Security` framework that is not a plain success or a
+/// missing item. The number is kept, so the cause is never lost.
+struct KeychainError: Error, CustomStringConvertible {
+    let status: OSStatus
+
+    var description: String { "the Keychain answered with status \(status)" }
+}
+
+/// Tokens in the Keychain of the user: generic passwords with the given
+/// service name and the host ID as account. A token is never in a file, a
+/// log or the defaults.
+public struct KeychainTokenStore: TokenStore {
+    private let service: String
+
+    public init(service: String) {
+        self.service = service
+    }
+
+    private func query(forHost hostID: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: hostID,
+        ]
+    }
+
+    public func token(forHost hostID: String) throws -> String? {
+        var query = query(forHost: hostID)
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        guard let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func setToken(_ token: String?, forHost hostID: String) throws {
+        guard let token else {
+            let status = SecItemDelete(query(forHost: hostID) as CFDictionary)
+            if status == errSecSuccess || status == errSecItemNotFound { return }
+            throw KeychainError(status: status)
+        }
+        let data = Data(token.utf8)
+        let attributes = [kSecValueData as String: data]
+        let updated = SecItemUpdate(query(forHost: hostID) as CFDictionary, attributes as CFDictionary)
+        if updated == errSecSuccess { return }
+        if updated != errSecItemNotFound { throw KeychainError(status: updated) }
+        var add = query(forHost: hostID)
+        add[kSecValueData as String] = data
+        let added = SecItemAdd(add as CFDictionary, nil)
+        guard added == errSecSuccess else { throw KeychainError(status: added) }
+    }
+}

@@ -1,0 +1,26 @@
+{
+  "what": "Every line that `claude` printed in stream mode, for seven scenarios (test D1, test 9 of ARCHITECTURE.md section 16). The fixtures of part 3.",
+  "recorded": "2026-11-11",
+  "claude_code_version": "2.1.322",
+  "command": "claude -p --input-format stream-json --output-format stream-json --verbose --include-partial-messages --model haiku --strict-mcp-config --setting-sources \"\" --permission-prompt-tool stdio",
+  "recorder": "tests/claude-stream/record.py, with the scenarios in tests/claude-stream/scenarios/",
+  "scrubbed_by": "tests/claude-stream/scrub.py: the home folder, the user name, the email address and the organization of the account",
+  "scenarios": {
+    "text": "One prompt, one word back.",
+    "image": "A picture of one flat color in the prompt. The answer names the color.",
+    "allow": "The agent wants to write a file. The host gets `control_request` `can_use_tool` and answers `allow`. The file is written.",
+    "deny": "The same, answered with `deny`. No file.",
+    "interrupt": "`control_request` `interrupt` while the answer streams. The turn ends with the result `error_during_execution`. A second prompt on the same process works.",
+    "model-change": "`control_request` `set_model` between two prompts. The second answer comes from the other model, after a second `system` `init` frame.",
+    "no-print": "The same command line with no `-p`, and a pipe as stdin. It behaves as with `-p`."
+  },
+  "facts": [
+    "Every request gives one `rate_limit_event` frame with the state of a usage window. No extra request is needed to read it.",
+    "The seven runs cost 0.0416 USD of usage in total, by the `total_cost_usd` of their result frames.",
+    "`initialize` returns the account (email, organization, plan), the models and the slash commands."
+  ],
+  "not_run": [
+    "A second version of Claude Code.",
+    "The comparison of the usage with the same work in the terminal."
+  ]
+}

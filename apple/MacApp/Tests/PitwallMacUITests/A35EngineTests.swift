@@ -1,0 +1,258 @@
+import AppKit
+import Foundation
+import PitwallKit
+import Testing
+
+@testable import PitwallMacUI
+
+// The test of card A35 against a real Local engine: a git project with an
+// origin, a workspace, and the review of it in the window: the `git:`
+// stream, the files, the peek, the editor and a save on the disk of the
+// host, the diff, and a notification for a turn that ended while the owner
+// did not look. The `claude` of the engine is the replay agent of
+// `tests/claude-stream`: no real agent runs. Nothing reaches GitHub: the
+// origin is a bare repository in the temp folder. It needs the two engine
+// programs: `cargo build` in `engine/`.
+
+private final class MemoryTokens: TokenStore, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String: String] = [:]
+
+    func token(forHost hostID: String) throws -> String? { lock.withLock { tokens[hostID] } }
+    func setToken(_ token: String?, forHost hostID: String) throws { lock.withLock { tokens[hostID] = token } }
+}
+
+/// Keeps what the notifier posts.
+@MainActor
+private final class FakePoster: NotificationPoster {
+    var asked = 0
+    var posted: [(id: String, notification: ChatNotification)] = []
+    var onOpen: (@MainActor (_ chatID: String, _ workspaceID: String) -> Void)?
+
+    func requestPermission() { asked += 1 }
+    func post(id: String, notification: ChatNotification) { posted.append((id, notification)) }
+}
+
+@MainActor
+private func eventually(_ what: String, _ condition: @MainActor () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(60)
+    while !condition() {
+        guard ContinuousClock.now < deadline else {
+            Issue.record("not in 60 seconds: \(what)")
+            throw CancellationError()
+        }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}
+
+private func git(_ folder: URL, _ arguments: [String]) throws {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    process.arguments = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false"] + arguments
+    process.currentDirectoryURL = folder
+    process.standardOutput = FileHandle.nullDevice
+    process.standardError = FileHandle.nullDevice
+    try process.run()
+    process.waitUntilExit()
+    try #require(process.terminationStatus == 0, "git \(arguments.joined(separator: " ")) failed")
+}
+
+@MainActor
+@Test func a35_theReviewOfAWorkspaceOnARealEngine() async throws {
+    let bin = repoRoot.appendingPathComponent("engine/target/debug")
+    let engine = bin.appendingPathComponent("pitwalld")
+    let tool = bin.appendingPathComponent("pitwall")
+    try #require(FileManager.default.isExecutableFile(atPath: engine.path), "\(engine.path) is missing. Run `cargo build` in engine/ first")
+    try #require(FileManager.default.isExecutableFile(atPath: tool.path), "\(tool.path) is missing. Run `cargo build` in engine/ first")
+    // The real path, and a short one: the path of a Unix socket is at most 103 bytes.
+    let scratch = URL(fileURLWithPath: "/private/tmp/pw-a35-\(UUID().uuidString.prefix(8).lowercased())")
+    let root = scratch.appendingPathComponent("e")
+    let repo = scratch.appendingPathComponent("alpha")
+    let origin = scratch.appendingPathComponent("alpha.git")
+    for made in [root.appendingPathComponent("state"), repo, origin] {
+        try FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)
+    }
+    try git(origin, ["init", "-q", "--bare"])
+    try git(repo, ["init", "-q"])
+    try Data("one\ntwo\n".utf8).write(to: repo.appendingPathComponent("notes.txt"))
+    try FileManager.default.createDirectory(at: repo.appendingPathComponent("src"), withIntermediateDirectories: true)
+    try Data("let a = 1\n".utf8).write(to: repo.appendingPathComponent("src/a.swift"))
+    try git(repo, ["add", "."])
+    try git(repo, ["commit", "-q", "-m", "first"])
+    try git(repo, ["remote", "add", "origin", origin.path])
+    try git(repo, ["push", "-q", "-u", "origin", "main"])
+
+    let claude = scratch.appendingPathComponent("claude")
+    let replay = repoRoot.appendingPathComponent("tests/claude-stream/replay_agent.py").path
+    try Data("#!/bin/sh\nexec python3 '\(replay)' --fixture text \"$@\"\n".utf8).write(to: claude)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: claude.path)
+    try JSONSerialization.data(withJSONObject: ["claude_path": claude.path]).write(to: root.appendingPathComponent("state/settings.json"))
+    setenv("SHELL", "/bin/sh", 1)
+
+    let suite = "pitwall.test.a35.\(UUID().uuidString)"
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
+    // A second host, on an address where nothing listens: for its chip menu and its forwards.
+    let remote = HostRecord(
+        id: "remote-1", name: "Work Mac", shortName: "Work", colorHex: "#f59e0b",
+        endpoint: .webSocket(url: try #require(URL(string: "ws://127.0.0.1:9/v1/socket"))), deviceID: "device-9")
+    try HostRecordFile(url: config.hostsFile).save([remote])
+    let tokens = MemoryTokens()
+    try tokens.setToken("token-9", forHost: remote.id)
+    let app = AppModel(config: config, tokens: tokens, defaults: defaults)
+    let shell = app.shell
+    _ = host(shell, size: Theme.Metric.referenceSize)
+    // The owner does not look: the window is not key and the app is not active.
+    app.chat.windowIsKey = { false }
+    app.appIsActive = { false }
+    let poster = FakePoster()
+    app.notifier = Notifier(bundleIdentifier: "dev.pitwall.test", makePoster: { poster })
+    var opened: [URL] = []
+    app.review.openURL = { opened.append($0) }
+    // No alert in a test: a close of unsaved text would wait for a click.
+    app.review.confirmDiscard = { _ in true }
+    var vnc: [URL] = []
+    app.openScreenSharing = { vnc.append($0) }
+
+    do {
+        try await app.start()
+        try await eventually("the host sent its organizations") { !app.work.sections.isEmpty }
+        let hostID = try #require(shell.model.hosts.first?.id)
+        let projectID = try await app.work.openProject(atPath: repo.path, onHost: hostID)
+        let workspaceID = try #require(await app.work.newWorkspace(projectID: projectID, onHost: hostID))
+        try await eventually("the workspace is ready") { app.work.selected?.workspace.state == .ready }
+        let folder = root.appendingPathComponent("w/\(workspaceID)")
+        #expect(FileManager.default.fileExists(atPath: folder.appendingPathComponent("notes.txt").path))
+
+        // The `git:` stream of the workspace on the screen: its branch, nothing behind.
+        try await eventually("the state of the git: stream") { app.review.git != nil }
+        #expect(app.review.git?.branch == app.work.selected?.workspace.branch && app.review.git?.behind == 0)
+        #expect(app.review.key == ReviewController.Key(hostID: hostID, workspaceID: workspaceID))
+        // No change yet: the header has no counts.
+        try await eventually("the first diff") { app.review.diff != nil }
+        shell.layoutSubtreeIfNeeded()
+        #expect(app.review.diff?.files.isEmpty == true && find(shell, ReviewID.part("counts"))?.isHidden != false)
+
+        // An agent changes a file: the Files drawer shows its state, the header its counts.
+        try Data("one\ntwo\nthree\n".utf8).write(to: folder.appendingPathComponent("notes.txt"))
+        #expect(press(shell, ShellID.tool(.files)))
+        try await eventually("the list of the files") { app.review.listing?.items.contains { $0.path == "notes.txt" && $0.state == .modified } == true }
+        #expect(app.review.listing?.items.contains { $0.path == "src/a.swift" && $0.state == .clean } == true)
+        try await eventually("the counts of the header") { text(shell, ChangesID.added) == "+1" }
+        shell.layoutSubtreeIfNeeded()
+        #expect(find(shell, FilesID.row("notes.txt")) != nil && text(shell, ShellID.drawerMeta) == "alpha")
+
+        // The file in the peek, then in the editor; a save writes the disk of the host.
+        app.review.send(FilesDrawerAction.open("notes.txt"))
+        try await eventually("the peek shows the file") { (find(shell, PeekID.code) as? CodeView)?.text == "one\ntwo\nthree\n" }
+        #expect(press(shell, PeekID.openFull))
+        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
+        try a35Type(editor, "one\ntwo\nthree\nfour\n")
+        #expect(press(shell, EditorID.save))
+        try await eventually("the save is on the disk") {
+            (try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "one\ntwo\nthree\nfour\n"
+        }
+        try await eventually("the editor has the new revision") { !editor.model.isSaving && editor.model.error.isEmpty && editor.model.conflict == nil }
+        // The save reads the diff again: two lines more than the base.
+        try await eventually("the counts after the save") { text(shell, ChangesID.added) == "+2" }
+
+        // The file changes under the editor: a save with the old revision is a conflict, and nothing is written.
+        try Data("theirs\n".utf8).write(to: folder.appendingPathComponent("notes.txt"))
+        try a35Type(editor, "mine\n")
+        #expect(press(shell, EditorID.save))
+        try await eventually("the conflict shows both texts") { editor.model.conflict?.theirs == "theirs\n" }
+        #expect((try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "theirs\n")
+        #expect(press(shell, EditorID.keepMine))
+        try await eventually("mine is on the disk") { (try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "mine\n" }
+        try await eventually("the editor is clean again") { !app.review.editorIsDirty && editor.model.conflict == nil }
+        #expect(press(shell, EditorID.close) && find(shell, ShellID.cover) == nil)
+
+        // The Changes drawer: the file and its diff, from the real `git diff`.
+        #expect(press(shell, ShellID.tool(.changes)))
+        try await eventually("the diff of the file") {
+            shell.layoutSubtreeIfNeeded()
+            return shownText(find(shell, ShellID.drawer)).contains("mine")
+        }
+        #expect(find(shell, ChangesID.file("notes.txt")) != nil && text(shell, ShellID.drawerMeta) == "1 file")
+        shell.layoutSubtreeIfNeeded()
+        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-engine-changes.png")
+
+        // The Checks drawer of a branch with no GitHub origin: no pull request, and it says so.
+        #expect(press(shell, ShellID.tool(.checks)))
+        shell.layoutSubtreeIfNeeded()
+        #expect(text(shell, ReviewID.hintText)?.contains("the origin of this project is not there") == true)
+        #expect(text(shell, ReviewID.hintButton) == "Show changes" && isOn(shell, ReviewID.hintButton))
+        #expect(find(shell, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
+
+        // The host chip of the Local engine has no Screen Sharing: this Mac is the screen.
+        #expect(app.hostChipMenu() == nil && app.hostChipMenu(forHost: hostID) == nil)
+        // A host on the tailnet has it: a pick opens `vnc://<its address>`.
+        let menu = try #require(app.hostChipMenu(forHost: remote.id))
+        #expect(menu.items.map(\.title) == ["Screen Sharing"] && menu.items[0].identifier?.rawValue == HostChipMenuID.screenSharing)
+        menu.performActionForItem(at: 0)
+        #expect(vnc == [URL(string: "vnc://127.0.0.1")])
+        // A forward to that host carries this device and its token; the Local engine needs none.
+        #expect(
+            app.review.forwardTarget(remote.id, workspaceID, 3000)
+                == ForwardTarget(socketURL: try #require(URL(string: "ws://127.0.0.1:9/v1/socket")), deviceID: "device-9", token: "token-9", workspaceID: workspaceID, port: 3000))
+        #expect(app.review.forwardTarget(hostID, workspaceID, 3000) == nil)
+
+        // A turn ends while the owner does not look: one notification, and the count of the rail.
+        #expect(poster.posted.isEmpty && !app.hasNextUnread && shell.unreadCount == 0)
+        let chatID = try #require(await app.chat.newChat(inWorkspace: workspaceID, onHost: hostID))
+        try await eventually("the chat shows") { app.chat.shown?.chatID == chatID && app.chat.model?.state.chat.chatID == chatID }
+        #expect(await app.chat.sendPrompt("Say that you are ready", inWorkspace: workspaceID, onHost: hostID))
+        try await eventually("the notification of the end of the turn") { poster.posted.contains { $0.notification.kind == .finished } }
+        let note = try #require(poster.posted.first { $0.notification.kind == .finished })
+        #expect(note.id == "chat.\(chatID)" && note.notification.chatID == chatID && note.notification.workspaceID == workspaceID)
+        #expect(note.notification.title.hasSuffix("finished") && poster.asked == 1)
+        try await eventually("the count of the rail") { shell.unreadCount == 1 }
+        shell.layoutSubtreeIfNeeded()
+        #expect(text(shell, UnreadID.badgeText) == "1")
+        #expect(!app.hasNextUnread, "the chat on the screen is never the next one")
+
+        // The owner looks at another place; a click on the notification shows the chat again.
+        app.work.railClick(workspaceID)
+        #expect(app.work.selected == nil && app.chat.shown == nil)
+        try await eventually("the chat that is not on the screen is the next unread one") { app.hasNextUnread }
+        poster.onOpen?(chatID, workspaceID)
+        #expect(app.work.selected?.workspace.workspaceID == workspaceID && app.chat.shown?.chatID == chatID)
+        // "Next Unread" does the same from nowhere.
+        app.work.railClick(workspaceID)
+        #expect(app.chat.shown == nil)
+        app.showNextUnread()
+        #expect(app.chat.shown?.chatID == chatID)
+        #expect(opened.isEmpty && vnc.count == 1)
+
+        // Round 3. The archive: a file that git does not track and is too
+        // small to matter is kept by the checkpoint; the worktree goes.
+        try Data("kept by the checkpoint\n".utf8).write(to: folder.appendingPathComponent("draft.txt"))
+        #expect(app.archive.blocked == nil)
+        app.archive.open()
+        try await eventually("the preview of the archive") { app.archive.sheet?.plan != nil || app.archive.sheet?.error.isEmpty == false }
+        #expect(app.archive.sheet?.plan != nil, "\(app.archive.sheet?.error ?? "no sheet")")
+        shell.layoutSubtreeIfNeeded()
+        #expect(app.archive.sheet?.error == "" && text(shell, ArchiveSheetID.heading)?.hasPrefix("Archive ") == true)
+        #expect(press(shell, ArchiveSheetID.archive))
+        try await eventually("the workspace is archived") {
+            !app.archive.hasSheet && app.archive.rows(ofHost: hostID).contains { $0.id == workspaceID && $0.state == .archived }
+        }
+        #expect(!FileManager.default.fileExists(atPath: folder.path), "the worktree is gone")
+        #expect(app.work.selected == nil && !shell.model.rail.flatMap(\.items).contains { $0.id == workspaceID })
+        // The group "Archived" of the list has it; "Restore" brings the work back.
+        if !app.work.isListOpen { app.work.toggleList() }
+        shell.layoutSubtreeIfNeeded()
+        #expect(press(shell, ArchivedListID.restore(workspaceID)))
+        try await eventually("the workspace is back") { app.work.selected?.workspace.state == .ready && app.archive.rows(ofHost: hostID).isEmpty }
+        #expect((try? String(contentsOf: folder.appendingPathComponent("draft.txt"), encoding: .utf8)) == "kept by the checkpoint\n")
+        #expect((try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "mine\n", "the uncommitted change is back")
+    } catch {
+        await app.stop()
+        defaults.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: scratch)
+        throw error
+    }
+    await app.stop()
+    defaults.removePersistentDomain(forName: suite)
+    try? FileManager.default.removeItem(at: scratch)
+}

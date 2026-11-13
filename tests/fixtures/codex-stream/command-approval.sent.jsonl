@@ -1,0 +1,5 @@
+{"t":0.253,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.81,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":0.81,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/command-approval\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"untrusted\",\"sandbox\":\"workspace-write\"}}"}
+{"t":2.364,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1d054-773c-71d2-9fad-17054dae17a3\",\"input\":[{\"type\":\"text\",\"text\":\"Run this exact shell command and tell me its output in one short line: python3 -c 'print(6*7)'\"}],\"effort\":\"low\"}}"}
+{"t":8.847,"step":10,"p":1,"line":"{\"id\":0,\"result\":{\"decision\":\"accept\"}}"}

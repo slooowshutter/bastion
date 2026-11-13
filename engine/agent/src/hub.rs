@@ -1,0 +1,329 @@
+//! Card E40. The tool hub: the MCP server of the engine, as a pure function
+//! of one JSON-RPC message (CONTRACTS-3.md section 16).
+//!
+//! The agent starts `pitwall mcp --chat <chat_id>` as a stdio MCP server.
+//! That program carries each line to the engine as the command `hub_call`,
+//! and the engine answers with `handle`. The engine (the lead) checks the
+//! chat and the size of the message before it calls `handle`, and fills
+//! `HubContext` for each call.
+//!
+//! Pure: no clock, no file, no log. `handle` never panics and never fails:
+//! every bad input gives a JSON-RPC error message.
+//!
+//! Every reply is built with `serde_json::json!` and printed with
+//! `serde_json::to_string`: one line, with no line end. A text is never
+//! put into JSON by joining strings.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+
+/// What the hub knows of the chat that calls it. The engine fills it for each call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubContext {
+    /// The build of the engine: `serverInfo.version` of `initialize`.
+    pub engine_build: String,
+    /// The name of the project.
+    pub project: String,
+    /// The name of the host.
+    pub host: String,
+    /// The folder of the workspace, a path of the host.
+    pub folder: String,
+    pub branch: String,
+    pub start_ref: String,
+    /// `None`: the workspace has no port.
+    pub port: Option<u16>,
+    /// How many ports the workspace has from `port` on (`PORT_BLOCK`).
+    pub port_block: u16,
+    /// Relative paths of the shared folders.
+    pub shared: Vec<String>,
+}
+
+/// The name of the MCP server of the hub. The agent names its tools
+/// `mcp__pitwall__<tool>`.
+pub const SERVER_NAME: &str = "pitwall";
+
+/// The one tool of part 3 (section 16.4).
+const WORKSPACE_INFO: &str = "workspace_info";
+
+/// The description of `workspace_info` in `tools/list`.
+const WORKSPACE_INFO_DESCRIPTION: &str =
+    "Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.";
+
+/// The MCP versions that the hub speaks. `initialize` answers with the one
+/// of the request when it is one of these.
+const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+/// The version that `initialize` answers with for any other request.
+const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
+
+/// The hub tools that only read, for `--allowedTools`:
+/// `mcp__pitwall__workspace_info`. One tool in part 3, so no separator.
+pub fn allowed_tools() -> String {
+    // The lead wrote this and `mcp_config`: the start of a chat needs them before E40.
+    format!("mcp__{SERVER_NAME}__workspace_info")
+}
+
+/// The JSON of `--mcp-config` (section 16.3). Valid JSON for any path: it
+/// is built with `serde_json::json!`, so a `"`, a `\` or a space in a path
+/// is safe. One line. Its value is exactly:
+///
+/// ```text
+/// {"mcpServers":{"pitwall":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
+/// ```
+///
+/// `pitwall` is `SERVER_NAME`. `<tool>` and `<root>` are the two paths as
+/// text (`Path::to_string_lossy`). The five `args` are in this order. The
+/// order of the keys of an object is free.
+pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
+    serde_json::json!({
+        "mcpServers": {
+            SERVER_NAME: {
+                "type": "stdio",
+                "command": tool.to_string_lossy(),
+                "args": ["--root", root.to_string_lossy(), "mcp", "--chat", chat_id],
+            }
+        }
+    })
+    .to_string()
+}
+
+/// Answers one JSON-RPC message of an agent (section 16.2). `None` for a
+/// notification: the engine then sends an empty `reply`.
+///
+/// **What comes back.** Each reply is one JSON object on one line, with
+/// `"jsonrpc":"2.0"`, the `id` of the request exactly as it came (a number
+/// stays that number, a text stays that text, `null` stays `null`), and
+/// either `result` or `error`. An `error` is
+/// `{"code":<number>,"message":<text>}`.
+///
+/// **The steps**, in this order:
+///
+/// 1. `message` is not valid JSON: the error -32700 with the message
+///    `parse error`, and `id` null.
+/// 2. The JSON is not an object (an array, also a batch, a number, a text),
+///    or the object has no `method` that is a text: the error -32600 with
+///    the message `invalid request`, and `id` null, also when the object
+///    has an `id`.
+/// 3. The object has no member `id`: it is a notification. `None`, for
+///    every method, known or not (`notifications/initialized`,
+///    `notifications/cancelled`, and a `ping` or a `tools/call` with no
+///    `id`). An object with `"id":null` is a request, and gets a reply.
+/// 4. By `method`:
+///    - `initialize`: the result
+///      `{"protocolVersion":<version>,"capabilities":{"tools":{}},"serverInfo":{"name":"pitwall","version":<ctx.engine_build>}}`.
+///      `<version>` is `params.protocolVersion` of the request when it is a
+///      text and one of `PROTOCOL_VERSIONS`. Else (another text, no text, no
+///      `params`) it is `PROTOCOL_VERSION_DEFAULT`.
+///    - `ping`: the result `{}`.
+///    - `tools/list`: the result `{"tools":[<tool>]}` with the one tool
+///      `{"name":"workspace_info","description":<WORKSPACE_INFO_DESCRIPTION>,"inputSchema":{"type":"object","properties":{}}}`.
+///      No `nextCursor`. `params` is not read.
+///    - `tools/call` with `params.name` = `workspace_info`: the result
+///      `{"content":[{"type":"text","text":<the text below>}],"isError":false}`.
+///      `params.arguments` is not read: it can be missing, or hold anything.
+///    - `tools/call` with any other `params.name`: the error -32602 with the
+///      message `unknown tool <name>`. With no `params`, or a `name` that is
+///      missing or not a text, `<name>` is empty: `unknown tool ` (with the
+///      space).
+///    - Any other method: the error -32601 with the message
+///      `method not found`.
+///
+/// **The text of `workspace_info`** (section 16.4): these lines, joined with
+/// `\n`, with no line end after the last one.
+///
+/// ```text
+/// project: <ctx.project>
+/// host: <ctx.host>
+/// folder: <ctx.folder>
+/// branch: <ctx.branch>, made from <ctx.start_ref>
+/// ports: <port> to <port + port_block - 1>
+/// shared folders: <ctx.shared joined with ", ">
+/// attachments: .context/attachments/
+/// ```
+///
+/// The `ports:` line is left out when `ctx.port` is `None`. The last port
+/// is counted in `u32`, so no sum overflows; with a `port_block` of 0 or 1
+/// it is `<port> to <port>`. The `shared folders:` line is left out when
+/// `ctx.shared` is empty. The `branch:` line is left out when `ctx.branch`
+/// is empty (a project that is a plain folder has no branch). Every other
+/// line is always there.
+///
+/// `handle` does not check the size of `message`: the engine refuses a
+/// message above `HUB_MESSAGE_MAX_BYTES` before it calls.
+pub fn handle(message: &str, ctx: &HubContext) -> Option<String> {
+    let Ok(request) = serde_json::from_str::<Value>(message) else {
+        return Some(error_reply(Value::Null, -32700, "parse error"));
+    };
+    let Some(object) = request.as_object() else {
+        return Some(error_reply(Value::Null, -32600, "invalid request"));
+    };
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return Some(error_reply(Value::Null, -32600, "invalid request"));
+    };
+    // No member `id`: a notification, for every method. `"id":null` is a request.
+    let id = object.get("id")?.clone();
+
+    let reply = match method {
+        "initialize" => {
+            let asked = object
+                .get("params")
+                .and_then(|params| params.get("protocolVersion"))
+                .and_then(Value::as_str);
+            let version = match asked {
+                Some(version) if PROTOCOL_VERSIONS.contains(&version) => version,
+                _ => PROTOCOL_VERSION_DEFAULT,
+            };
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": version,
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": SERVER_NAME, "version": ctx.engine_build},
+                },
+            })
+        }
+        "ping" => json!({"jsonrpc": "2.0", "id": id, "result": {}}),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [{
+                    "name": WORKSPACE_INFO,
+                    "description": WORKSPACE_INFO_DESCRIPTION,
+                    "inputSchema": {"type": "object", "properties": {}},
+                }],
+            },
+        }),
+        "tools/call" => {
+            let asked = object.get("params").and_then(|params| params.get("name")).and_then(Value::as_str);
+            match asked {
+                Some(name) if name == WORKSPACE_INFO => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "content": [{"type": "text", "text": workspace_text(ctx)}],
+                        "isError": false,
+                    },
+                }),
+                other => error_json(id, -32602, &format!("unknown tool {}", other.unwrap_or(""))),
+            }
+        }
+        _ => error_json(id, -32601, "method not found"),
+    };
+    Some(reply.to_string())
+}
+
+/// One JSON-RPC error object.
+fn error_json(id: Value, code: i64, message: &str) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+/// One JSON-RPC error, as the text of a reply.
+fn error_reply(id: Value, code: i64, message: &str) -> String {
+    error_json(id, code, message).to_string()
+}
+
+/// The text of the tool `workspace_info` (section 16.4).
+fn workspace_text(ctx: &HubContext) -> String {
+    let mut lines = vec![
+        format!("project: {}", ctx.project),
+        format!("host: {}", ctx.host),
+        format!("folder: {}", ctx.folder),
+    ];
+    if !ctx.branch.is_empty() {
+        lines.push(format!("branch: {}, made from {}", ctx.branch, ctx.start_ref));
+    }
+    if let Some(port) = ctx.port {
+        // In `u32`, so no sum overflows; a block of 0 or 1 ends at the port.
+        let last = u32::from(port) + u32::from(ctx.port_block.saturating_sub(1));
+        lines.push(format!("ports: {port} to {last}"));
+    }
+    if !ctx.shared.is_empty() {
+        lines.push(format!("shared folders: {}", ctx.shared.join(", ")));
+    }
+    lines.push("attachments: .context/attachments/".to_string());
+    lines.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn context() -> HubContext {
+        HubContext {
+            engine_build: "0.1.0+test".into(),
+            project: "Pitwall".into(),
+            host: "Mac of the owner".into(),
+            folder: "/Users/owner/pitwall/workspaces/caracas".into(),
+            branch: "caracas".into(),
+            start_ref: "origin/main".into(),
+            port: Some(3_000),
+            port_block: 10,
+            shared: vec!["data".into(), "var/cache".into()],
+        }
+    }
+
+    fn reply_in(message: &str, ctx: &HubContext) -> Value {
+        let text = handle(message, ctx).expect("a reply");
+        serde_json::from_str(&text).expect("valid JSON")
+    }
+
+    #[test]
+    fn e40_initialize_with_an_unknown_version_answers_the_default() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2099-01-01"},
+        });
+        let value = reply_in(&request.to_string(), &context());
+        assert_eq!(value["result"]["protocolVersion"], PROTOCOL_VERSION_DEFAULT);
+        assert_eq!(value["result"]["serverInfo"]["version"], "0.1.0+test");
+    }
+
+    #[test]
+    fn e40_a_numeric_id_and_a_text_id_come_back_as_they_came() {
+        for id in [json!(41), json!("a-text-id")] {
+            let request = json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
+            let value = reply_in(&request.to_string(), &context());
+            assert_eq!(value["id"], id, "{id}");
+        }
+    }
+
+    #[test]
+    fn e40_tools_call_with_no_arguments_works() {
+        let request = json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "workspace_info"},
+        });
+        let value = reply_in(&request.to_string(), &context());
+        assert_eq!(value["result"]["isError"], false);
+        assert!(
+            value["result"]["content"][0]["text"]
+                .as_str()
+                .expect("a text")
+                .contains("project: Pitwall")
+        );
+    }
+
+    #[test]
+    fn e40_workspace_info_leaves_out_the_lines_a_plain_folder_does_not_have() {
+        let mut bare = context();
+        bare.branch.clear();
+        bare.port = None;
+        bare.shared.clear();
+        let text = workspace_text(&bare);
+        assert_eq!(
+            text,
+            "project: Pitwall\nhost: Mac of the owner\n\
+             folder: /Users/owner/pitwall/workspaces/caracas\nattachments: .context/attachments/"
+        );
+        assert!(!text.contains("branch:"));
+        assert!(!text.contains("ports:"));
+        assert!(!text.contains("shared folders:"));
+    }
+}

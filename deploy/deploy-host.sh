@@ -1,0 +1,309 @@
+#!/bin/bash
+# Deploys the engine to a host and starts its LaunchAgent again (cards E13a
+# and E13, ARCHITECTURE.md section 4.3, CONTRACTS.md sections 9.1 and 9.3).
+#
+#   deploy/deploy-host.sh [--dry-run] [--print-plist] [--test] [--restart-keeper] [--now] (--local | <ssh host>)
+#   deploy/deploy-host.sh [--dry-run] [--test] --remove (--local | <ssh host>)
+#   deploy/deploy-host.sh [--test] --token <device name> (--local | <ssh host>)
+#
+#   --test         the test engine: its own label, root and port, beside the stable one
+#   --remove       stops the engine and its Keeper and removes their LaunchAgent files. The root stays
+#   --restart-keeper  also starts the Keeper again, with the new program. EVERY terminal
+#                  of that engine ends. Without it a Keeper that runs is left alone,
+#                  so the terminals live through the deploy (CONTRACTS-2.md section 8.1)
+#   --now          does not wait for the turns of chats that run (see step 4b)
+#   --token NAME   makes a device token on the host and prints "device <id>" and
+#                  "token <token>": what a client needs to pair. Nothing is deployed
+#
+# The role `host` listens on the tailnet only, so Tailscale must be connected on
+# the host. With no tailnet the engine does not start, and `doctor` says so.
+set -euo pipefail
+
+script_dir="$(cd "$(dirname "$0")" && pwd -P)"
+repo="$(cd "$script_dir/.." && pwd -P)"
+template="$script_dir/launchagent.plist.template"
+
+dry=0
+print_plist=0
+test_engine=0
+remove=0
+restart_keeper=0
+now=0
+token_name=""
+want_token_name=0
+target_set=0
+local_target=0
+host=""
+
+usage() {
+    printf 'usage: deploy-host.sh [--dry-run] [--print-plist] [--test] [--now] [--remove | --token <device name>] (--local | <ssh host>)\n' >&2
+}
+
+for arg in "$@"; do
+    if [ "$want_token_name" = 1 ]; then
+        token_name="$arg"
+        want_token_name=0
+        continue
+    fi
+    case "$arg" in
+        --dry-run) dry=1 ;;
+        --remove) remove=1 ;;
+        --restart-keeper) restart_keeper=1 ;;
+        --now) now=1 ;;
+        --token) want_token_name=1 ;;
+        --print-plist) print_plist=1 ;;
+        --test) test_engine=1 ;;
+        --local)
+            if [ "$target_set" = 1 ]; then usage; exit 2; fi
+            target_set=1
+            local_target=1
+            ;;
+        -*)
+            usage
+            exit 2
+            ;;
+        *)
+            if [ "$target_set" = 1 ]; then usage; exit 2; fi
+            target_set=1
+            host="$arg"
+            ;;
+    esac
+done
+
+if [ "$target_set" != 1 ] || [ "$want_token_name" = 1 ]; then
+    usage
+    exit 2
+fi
+
+if [ "$test_engine" = 1 ]; then
+    label="dev.pitwall.engine.test"
+    keeper_label="dev.pitwall.keeper.test"
+    port=7434
+    suffix="-test"
+else
+    label="dev.pitwall.engine"
+    keeper_label="dev.pitwall.keeper"
+    port=7433
+    suffix=""
+fi
+
+if [ "$local_target" = 1 ]; then
+    root="$HOME/.pitwall$suffix"
+    home="$HOME"
+    uid="$(id -u)"
+elif [ "$dry" = 1 ] || [ "$print_plist" = 1 ]; then
+    root="/opt/pitwall$suffix"
+    # Nothing may touch the host here: the name and the ID of this Mac stand in.
+    home="/Users/$(id -un)"
+    uid="$(id -u)"
+else
+    root="/opt/pitwall$suffix"
+    # The home folder and the user ID of the host, asked from the host itself.
+    home="$(ssh "$host" 'printf %s "$HOME"')"
+    uid="$(ssh "$host" id -u)"
+    case "$home$uid" in
+        /*[0-9]) ;;
+        *) printf 'deploy-host.sh: %s did not say its home folder and user ID\n' "$host" >&2; exit 1 ;;
+    esac
+fi
+
+plist="$home/Library/LaunchAgents/$label.plist"
+keeper_plist="$home/Library/LaunchAgents/$keeper_label.plist"
+keeper_template="$script_dir/keeper.plist.template"
+
+# One function runs or prints a command, so the dry run and the real run cannot
+# differ.
+run() {
+    if [ "$dry" = 1 ]; then
+        printf '+ %s\n' "$*"
+    else
+        "$@"
+    fi
+}
+
+# The commands after the build run on the target, here or through SSH.
+on_target() {
+    if [ "$local_target" = 1 ]; then
+        run "$@"
+    else
+        # The shell of the host splits the command again: each word is quoted
+        # for it, so a device name with a space stays one word.
+        run ssh "$host" "$(printf '%q ' "$@")"
+    fi
+}
+
+render_plist() {
+    sed -e "s|@LABEL@|$label|g" \
+        -e "s|@ROOT@|$root|g" \
+        -e "s|@PORT@|$port|g" \
+        -e "s|@HOME@|$home|g" \
+        "$template"
+}
+
+render_keeper_plist() {
+    sed -e "s|@LABEL@|$keeper_label|g" \
+        -e "s|@ROOT@|$root|g" \
+        -e "s|@HOME@|$home|g" \
+        "$keeper_template"
+}
+
+# Waits until launchd forgot a job: at most 40 seconds.
+# shellcheck disable=SC2016
+job_gone() {
+    on_target /bin/sh -c 'i=0; while launchctl print "$1" > /dev/null 2>&1; do i=$((i+1)); [ "$i" -gt 400 ] && { echo "deploy-host.sh: the job $1 did not stop in 40 seconds" >&2; exit 1; }; sleep 0.1; done' sh "gui/$uid/$1"
+}
+
+# The Keeper stops before its engine. An engine that stops while its Keeper
+# lives leaves its terminals to it, and they would then end by a hang-up
+# only, with no stop sequence (CONTRACTS-2.md section 8.3). The engine looks
+# for its Keeper every KEEPER_RETRY: after one second more it has seen it go,
+# and it stops its terminals itself.
+keeper_retry="$(sed -n 's/^pub const KEEPER_RETRY: Duration = Duration::from_secs(\([0-9][0-9]*\));.*/\1/p' "$repo/engine/core/src/limits.rs")"
+stop_keeper() {
+    if [ -z "$keeper_retry" ]; then
+        printf 'deploy-host.sh: KEEPER_RETRY was not found in engine/core/src/limits.rs\n' >&2
+        exit 1
+    fi
+    on_target launchctl bootout "gui/$uid/$keeper_label" || true
+    job_gone "$keeper_label"
+    run sleep "$((keeper_retry + 1))"
+}
+
+if [ "$print_plist" = 1 ]; then
+    render_plist
+    exit 0
+fi
+
+# A device token, made on the host: the token never leaves through a file.
+if [ -n "$token_name" ]; then
+    on_target "$root/bin/pitwall" --root "$root" token new "$token_name"
+    exit 0
+fi
+
+# The job goes away. Its root, with the terminals and the devices, stays.
+if [ "$remove" = 1 ]; then
+    # The Keeper goes first, so that the engine stops its terminals itself.
+    stop_keeper
+    on_target rm -f "$keeper_plist"
+    on_target launchctl bootout "gui/$uid/$label" || true
+    on_target rm -f "$plist"
+    job_gone "$label"
+    exit 0
+fi
+
+# The fixed root of an SSH host is made by one `sudo` command of the person, not
+# by this script. Stop with that command when the folder is missing.
+if [ "$local_target" = 0 ] && [ "$dry" = 0 ]; then
+    if ! ssh "$host" test -d "$root"; then
+        printf 'deploy-host.sh: %s is missing on %s.\n' "$root" "$host" >&2
+        printf "Run this one command there first: sudo mkdir -p %s && sudo chown \$USER %s\n" "$root" "$root" >&2
+        exit 1
+    fi
+fi
+
+# 1. Build the engine with the commit in its build string. A host takes only
+# a client of its own build, so two different programs must never carry the
+# same string: engine code that is not committed is refused.
+if [ "$dry" = 0 ] && [ -n "$(git -C "$repo" status --porcelain -- engine proto)" ]; then
+    printf 'deploy-host.sh: engine/ or proto/ has changes that are not committed. Commit first: the build string names the commit\n' >&2
+    exit 1
+fi
+build_sha="$(git -C "$repo" rev-parse --short=12 HEAD)"
+( cd "$repo/engine" && run env "PITWALL_BUILD=$build_sha" cargo build --release -p pitwall-cli )
+
+# 2. The folders of the root.
+on_target mkdir -p "$root/bin"
+on_target mkdir -p "$root/state"
+on_target chmod 0700 "$root/state"
+
+# 3. The two programs as the new files.
+if [ "$local_target" = 1 ]; then
+    run cp "$repo/engine/target/release/pitwalld" "$root/bin/pitwalld.new"
+    run cp "$repo/engine/target/release/pitwall" "$root/bin/pitwall.new"
+else
+    run scp "$repo/engine/target/release/pitwalld" "$host:$root/bin/pitwalld.new"
+    run scp "$repo/engine/target/release/pitwall" "$host:$root/bin/pitwall.new"
+fi
+
+# 4. Sign each new file. The lead puts the real identity in later.
+on_target codesign --force --sign - "$root/bin/pitwalld.new"
+on_target codesign --force --sign - "$root/bin/pitwall.new"
+
+# 4b. A turn of a chat that runs ends first (PLAN.md part 3): the stop of the
+# engine would fail it (CONTRACTS-3.md decision 6). At most 10 minutes. A chat
+# that waits for the owner (an approval) is not waited for. An engine that
+# does not run, or a tool with no `chat`, counts as no chat. This runs before
+# step 5: the old tool must ask the old engine (a client of another build is
+# refused, and that would read as "no chat").
+if [ "$dry" = 0 ] && [ "$now" = 0 ]; then
+    for _ in $(seq 120); do
+        if [ "$local_target" = 1 ]; then
+            list="$("$root/bin/pitwall" --root "$root" chat list 2>/dev/null || true)"
+        else
+            list="$(ssh "$host" "$root/bin/pitwall --root $root chat list" 2>/dev/null || true)"
+        fi
+        busy="$(printf '%s\n' "$list" | awk '$2 == "running" || $2 == "starting"' | grep -c . || true)"
+        [ "$busy" = 0 ] && break
+        printf 'deploy-host.sh: %s chat(s) run a turn: the deploy waits for its end (--now does not wait)\n' "$busy" >&2
+        sleep 5
+    done
+fi
+
+# 5. Replace each fixed path by rename.
+on_target mv -f "$root/bin/pitwalld.new" "$root/bin/pitwalld"
+on_target mv -f "$root/bin/pitwall.new" "$root/bin/pitwall"
+
+# 6. Write the LaunchAgent file on the target. A new account has no such folder.
+on_target mkdir -p "$home/Library/LaunchAgents"
+plist_tmp="$(mktemp)"
+trap 'rm -f "$plist_tmp"' EXIT
+render_plist > "$plist_tmp"
+if [ "$local_target" = 1 ]; then
+    run cp "$plist_tmp" "$plist"
+else
+    run scp "$plist_tmp" "$host:$plist"
+fi
+
+# 7. Stop the old job. It fails when the job is not loaded: that is fine.
+# With `--restart-keeper` the Keeper goes first: see `stop_keeper`.
+if [ "$restart_keeper" = 1 ]; then
+    printf 'deploy-host.sh: the Keeper starts again. Every terminal of this engine ends\n' >&2
+    stop_keeper
+fi
+on_target launchctl bootout "gui/$uid/$label" || true
+# `bootout` returns while the engine still stops, and a `bootstrap` of a label
+# that is still there fails with "Input/output error". Wait until launchd
+# forgot the job: more than the ExitTimeOut of the LaunchAgent file.
+job_gone "$label"
+
+# 7b. The Keeper. It is started when it does not run. One that runs is left
+# alone: it holds the terminals, and they live through this deploy. It keeps
+# its old program until `--restart-keeper` (it was stopped in step 7 then)
+# or the next login.
+keeper_tmp="$(mktemp)"
+trap 'rm -f "$plist_tmp" "$keeper_tmp"' EXIT
+render_keeper_plist > "$keeper_tmp"
+if [ "$local_target" = 1 ]; then
+    run cp "$keeper_tmp" "$keeper_plist"
+else
+    run scp "$keeper_tmp" "$host:$keeper_plist"
+fi
+# (The word after `launchctl` is an argument, so that the dry run prints the
+# start of the engine job as its only line with "launchctl bootstrap": the
+# test of card E13a looks for that line.)
+# shellcheck disable=SC2016
+on_target /bin/sh -c 'launchctl print "$1" > /dev/null 2>&1 || launchctl "$4" "$2" "$3"' sh "gui/$uid/$keeper_label" "gui/$uid" "$keeper_plist" bootstrap
+
+# 8. Start the job again.
+on_target launchctl bootstrap "gui/$uid" "$plist"
+
+# 9. Check the engine. It needs a moment to open its socket (the role `host`
+# asks Tailscale first): quiet tries for at most 15 seconds, then the real one.
+# doctor looks for git and gh in its own PATH: it gets the PATH of the job,
+# read from the template, so that it sees what the engine sees.
+# doctor is green with no Keeper: a Local engine of the app has none by
+# design. A host must have one, so the deploy fails when the `keeper` line
+# does not say that the Keeper holds descriptors.
+job_path="$(sed -n '/<key>PATH<\/key>/{n;s/.*<string>\(.*\)<\/string>.*/\1/p;}' "$template" | sed "s|@HOME@|$home|g")"
+# shellcheck disable=SC2016
+on_target /bin/sh -c 'PATH="$3"; export PATH; i=0; until "$1" --root "$2" doctor > /dev/null 2>&1 || [ "$i" -ge 150 ]; do i=$((i+1)); sleep 0.1; done; out="$("$1" --root "$2" doctor)"; status=$?; printf "%s\n" "$out"; [ "$status" = 0 ] || exit "$status"; printf "%s\n" "$out" | grep "the Keeper holds" > /dev/null || { echo "deploy-host.sh: no Keeper holds the terminals of this engine. Look at state/keeper.log" >&2; exit 1; }' sh "$root/bin/pitwall" "$root" "$job_path"

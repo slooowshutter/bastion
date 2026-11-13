@@ -1,0 +1,91 @@
+import Foundation
+
+/// Every number of CONTRACTS.md section 5 that the client needs. Code never
+/// writes one of these numbers a second time. The Rust copy is
+/// `engine/core/src/limits.rs`.
+public enum Limits {
+    /// Length of the terminal header.
+    public static let headerLength = 16
+    /// Largest terminal frame, header included (64 KiB).
+    public static let maxTerminalFrame = 65_536
+    /// Largest payload of a terminal frame.
+    public static let maxTerminalPayload = maxTerminalFrame - headerLength
+    /// Largest message frame, kind byte included, and largest record (1 MiB).
+    public static let maxMessageFrame = 1_048_576
+    /// A client drops input that waited longer than this, in seconds.
+    public static let inputMaxAge: TimeInterval = 2
+    /// A client sends a ping this often, in seconds.
+    public static let pingInterval: TimeInterval = 10
+    /// `welcome` must arrive this soon after `hello`, in seconds.
+    public static let handshakeTimeout: TimeInterval = 10
+    /// The pong of the wake probe must arrive this soon, in seconds.
+    public static let probeTimeout: TimeInterval = 2
+    /// Waits before each new connection attempt, in seconds. The last one repeats.
+    public static let reconnectDelays: [TimeInterval] = [0, 1, 2, 5]
+    /// A connection that stayed ready this long starts the reconnect waits
+    /// again from the first one, in seconds.
+    public static let stableAfter: TimeInterval = 5
+    /// Terminal output that a connection read and that no view took yet, in
+    /// bytes (4 MiB). Above it the connection stops reading its socket.
+    public static let clientOutputHeldBytes = 4_194_304
+    /// The app waits this long for the planned stop of its Local engine
+    /// before it kills it, in seconds.
+    public static let engineStopWait: TimeInterval = 12
+    /// An engine looks for a Keeper that died this often, in seconds
+    /// (`KEEPER_RETRY` of CONTRACTS-2.md section 10).
+    public static let keeperRetry: TimeInterval = 1
+    /// Scrollback of a terminal view in the app, in lines.
+    public static let clientScrollbackLines = 50_000
+    /// A terminal is at least this big and at most this big, in both directions.
+    public static let minTerminalSize = 2
+    public static let maxTerminalSize = 1_000
+    /// A reset of a `session:` stream sends the newest turns of the chat, at
+    /// most this many. Older events come with `read_events`
+    /// (`SESSION_REPLAY_TURNS` of CONTRACTS-3.md section 12).
+    public static let sessionReplayTurns = 20
+    /// The data of one `upload_attachment`, in bytes (512 KiB,
+    /// `UPLOAD_CHUNK_MAX_BYTES` of CONTRACTS-3.md section 12).
+    public static let uploadChunkMaxBytes = 524_288
+    /// One attached file, in bytes (32 MiB, `ATTACHMENT_MAX_BYTES` of
+    /// CONTRACTS-3.md section 12).
+    public static let attachmentMaxBytes = 33_554_432
+    /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
+    /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
+    public static let fileReadMaxBytes = 524_288
+    /// The data of one `write_file`, in bytes (512 KiB,
+    /// `FILE_WRITE_MAX_BYTES` of CONTRACTS-6.md section 14).
+    public static let fileWriteMaxBytes = 524_288
+    /// The app reads the revision of the open file this often, in seconds
+    /// (`FILE_POLL_INTERVAL` of CONTRACTS-6.md section 14).
+    public static let filePollInterval: TimeInterval = 3
+    /// The app reads the file list and the diff this often while they are
+    /// shown, in seconds (`LIST_POLL_INTERVAL` of CONTRACTS-6.md section 14).
+    public static let listPollInterval: TimeInterval = 10
+    /// Between two notifications of one chat, in seconds (`NOTIFY_MIN_GAP`
+    /// of CONTRACTS-6.md section 14).
+    public static let notifyMinGap: TimeInterval = 30
+    /// Forwards of one app (`FORWARDS_MAX` of CONTRACTS-6.md section 14).
+    public static let forwardsMax = 20
+    /// Connections of one forward (`FORWARD_CONNECTIONS_MAX` of
+    /// CONTRACTS-6.md section 14).
+    public static let forwardConnectionsMax = 64
+    /// One WebSocket message of a forward, in bytes (64 KiB,
+    /// `FORWARD_CHUNK_BYTES` of CONTRACTS-6.md section 14).
+    public static let forwardChunkBytes = 65_536
+    /// The protocol version of `hello`.
+    public static let protocolVersion: UInt32 = 1
+    /// The path of the WebSocket on a host.
+    public static let socketPath = "/v1/socket"
+    /// The title of a pull request, in characters (`PR_TITLE_MAX` of
+    /// CONTRACTS-6.md section 14).
+    public static let prTitleMax = 256
+    /// The body of a pull request, in bytes (64 KiB, `PR_BODY_MAX_BYTES` of
+    /// CONTRACTS-6.md section 14).
+    public static let prBodyMaxBytes = 65_536
+    /// The path of the WebSocket of a forward on a host, before
+    /// "/<workspace_id>/<port>" (CONTRACTS-6.md 11.2).
+    public static let forwardPath = "/v1/fwd"
+    /// A side of a forward closes after this long with no pong, in seconds
+    /// (`PING_TIMEOUT` of CONTRACTS.md section 5).
+    public static let pingTimeout: TimeInterval = 25
+}

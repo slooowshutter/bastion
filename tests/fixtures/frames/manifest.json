@@ -1,0 +1,254 @@
+[
+  {
+    "file": "client_command_close.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_list.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_open.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command",
+    "json": {
+      "/message/command/openTerminal/cols": 120
+    }
+  },
+  {
+    "file": "client_command_open_default.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_resize.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_hello.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "hello",
+    "json": {
+      "/message/hello/deviceId": "0b9f1c5e-6a1d-4c58-9d0e-2f6f3a7b8c91",
+      "/message/hello/resume/1/position/at": "123456789"
+    }
+  },
+  {
+    "file": "client_ping.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "ping",
+    "json": {
+      "/message/ping/nonce": "18446744073709551615"
+    }
+  },
+  {
+    "file": "client_subscribe_first.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "subscribe"
+  },
+  {
+    "file": "client_subscribe_host.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "subscribe"
+  },
+  {
+    "file": "client_subscribe_resume.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "subscribe"
+  },
+  {
+    "file": "client_unsubscribe.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "unsubscribe"
+  },
+  {
+    "file": "host_event_removed.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "host_event"
+  },
+  {
+    "file": "host_event_upserted.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "host_event"
+  },
+  {
+    "file": "host_goodbye.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "goodbye"
+  },
+  {
+    "file": "host_pong.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "pong"
+  },
+  {
+    "file": "host_reject_revoked.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "reject",
+    "json": {
+      "/message/reject/code": "REJECT_CODE_REVOKED"
+    }
+  },
+  {
+    "file": "host_reject_unknown_device.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "reject"
+  },
+  {
+    "file": "host_reject_update_required.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "reject"
+  },
+  {
+    "file": "host_result_done.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_result_error.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_result_terminal.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_result_terminals.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_resume_current.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "resume_current"
+  },
+  {
+    "file": "host_resume_delta.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "resume_delta"
+  },
+  {
+    "file": "host_resume_reset_host.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "resume_reset",
+    "json": {
+      "/message/resumeReset/host/snapshot/terminals/2/exit/signal": "SIGKILL"
+    }
+  },
+  {
+    "file": "host_resume_reset_terminal.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "resume_reset"
+  },
+  {
+    "file": "host_stream_error.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "stream_error",
+    "json": {
+      "/message/streamError/error/code": "ERROR_CODE_STALE_EPOCH"
+    }
+  },
+  {
+    "file": "host_stream_error_ended.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "stream_error"
+  },
+  {
+    "file": "host_welcome.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "welcome",
+    "json": {
+      "/message/welcome/limits/maxMessageBytes": 1048576,
+      "/message/welcome/hostName": "Home Mac"
+    }
+  },
+  {
+    "file": "term_output.bin",
+    "kind": "terminal",
+    "direction": "host",
+    "flags": 0,
+    "stream": 7,
+    "epoch": 3,
+    "offset": "44000000",
+    "payload_len": 17,
+    "payload_sha256": "bb6ec14879a4d5fd02e52f67307e6e1c3ba24affadf9e303120214a0eb04356a"
+  },
+  {
+    "file": "term_output_max.bin",
+    "kind": "terminal",
+    "direction": "host",
+    "flags": 0,
+    "stream": 65535,
+    "epoch": 4294967295,
+    "offset": "18446744073709486080",
+    "payload_len": 65520,
+    "payload_sha256": "64439573d00ff721d9169bcf206c4ab52d8d0bfa1af00cba5f466a0d13f7b1cd"
+  },
+  {
+    "file": "term_input.bin",
+    "kind": "terminal",
+    "direction": "client",
+    "flags": 1,
+    "stream": 7,
+    "epoch": 3,
+    "offset": "0",
+    "payload_len": 7,
+    "payload_sha256": "bee73bd50eb0edee3592c11e8d8f965d45e0ec95e7659a7a9b35c42f864a3e75"
+  },
+  {
+    "file": "term_snapshot.bin",
+    "kind": "terminal",
+    "direction": "host",
+    "flags": 2,
+    "stream": 7,
+    "epoch": 3,
+    "offset": "65520",
+    "payload_len": 12,
+    "payload_sha256": "5439d726df129272a31a2eda53b2d27edfd6f0b19d1e12ac40ad8a5b816069ce"
+  },
+  {
+    "file": "term_unknown_flag.bin",
+    "kind": "terminal",
+    "direction": "host",
+    "flags": 132,
+    "stream": 7,
+    "epoch": 3,
+    "offset": "1",
+    "payload_len": 1,
+    "payload_sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+  }
+]

@@ -1,0 +1,2 @@
+{"t":0.003,"step":1,"line":"{\"type\":\"control_request\",\"request_id\":\"req-init\",\"request\":{\"subtype\":\"initialize\"}}"}
+{"t":0.184,"step":3,"line":"{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEklEQVR4nGP4z8CAFWEXHbQSACj/P8Fu7N9hAAAAAElFTkSuQmCC\"}},{\"type\":\"text\",\"text\":\"This picture is one flat color. Name the color in one word.\"}]}}"}

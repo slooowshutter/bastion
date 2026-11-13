@@ -1,0 +1,258 @@
+import AppKit
+import PitwallKit
+
+// Card A13. What the header of the window says about the selected workspace,
+// and the bar under it while the workspace is not ready. ARCHITECTURE.md
+// section 20 (option A: a chip in the header says where the code runs).
+
+public enum WorkspaceHeader {
+    /// The title of the window: the name of the workspace, or "New
+    /// workspace" while it has none.
+    public static func title(_ workspace: PWWorkspace) -> String {
+        workspace.name.isEmpty ? "New workspace" : workspace.name
+    }
+
+    /// The line beside the title: the name of the project, then the branch
+    /// when there is one, then "port <n>" when the workspace has a port
+    /// block, joined with " · ". For example "ide · caracas-2 · port 41010".
+    public static func subtitle(_ workspace: PWWorkspace, project: PWProject?) -> String {
+        var parts: [String] = []
+        if let project, !project.name.isEmpty {
+            parts.append(project.name)
+        }
+        if !workspace.branch.isEmpty {
+            parts.append(workspace.branch)
+        }
+        if workspace.portBase != 0 {
+            parts.append("port \(workspace.portBase)")
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    /// The shell model with the header of this workspace: `title`,
+    /// `subtitle`, and `headerHostID` set to the host of the workspace.
+    /// Nothing else of the model changes.
+    public static func apply(to model: ShellModel, workspace: PWWorkspace, project: PWProject?, hostID: String) -> ShellModel {
+        var model = model
+        model.title = title(workspace)
+        model.subtitle = subtitle(workspace, project: project)
+        model.headerHostID = hostID
+        return model
+    }
+}
+
+/// What the bar under the header shows.
+public struct WorkspaceBarModel: Equatable, Sendable {
+    public var workspaceID: String
+    public var status: WorkspaceStatus
+    /// `settingUp`: "Setting up: <step text>". `failed`: "Failed at <step
+    /// text in lower case>: <message>".
+    public var text: String
+    /// True for `failed`: the bar has the buttons "Try again" and "Discard".
+    public var canRetry: Bool
+    /// False: the bar has "Try again" only (card A35: an archive that
+    /// stopped half way is never discarded, it goes on).
+    public var canDiscard = true
+
+    public init(workspaceID: String, status: WorkspaceStatus, text: String, canRetry: Bool) {
+        self.workspaceID = workspaceID
+        self.status = status
+        self.text = text
+        self.canRetry = canRetry
+    }
+
+    /// The bar of a workspace that is being archived (card A35,
+    /// CONTRACTS-6.md 7.1): "Archiving…" while it runs; with an error of a
+    /// step, "The archive stopped: <message>" and "Try again", which sends
+    /// the command again and goes on from that step. `nil` for any other state.
+    public static func archiving(_ workspace: PWWorkspace) -> WorkspaceBarModel? {
+        guard workspace.state == .archiving else { return nil }
+        let message = workspace.error.message
+        if message.isEmpty {
+            return WorkspaceBarModel(workspaceID: workspace.workspaceID, status: .settingUp, text: "Archiving…", canRetry: false)
+        }
+        var model = WorkspaceBarModel(
+            workspaceID: workspace.workspaceID, status: .failed, text: "The archive stopped: \(message)", canRetry: true)
+        model.canDiscard = false
+        return model
+    }
+
+    /// The bar of a workspace, or `nil` when it needs none (`ready` and `other`).
+    public static func make(_ workspace: PWWorkspace) -> WorkspaceBarModel? {
+        switch WorkspaceList.status(workspace.state) {
+        case .settingUp:
+            return WorkspaceBarModel(
+                workspaceID: workspace.workspaceID,
+                status: .settingUp,
+                text: "Setting up: \(WorkspaceList.stepText(workspace.step))",
+                canRetry: false)
+        case .failed:
+            let step = lowercaseFirst(WorkspaceList.stepText(workspace.step))
+            let message = workspace.error.message
+            return WorkspaceBarModel(
+                workspaceID: workspace.workspaceID,
+                status: .failed,
+                text: message.isEmpty ? "Failed at \(step)" : "Failed at \(step): \(message)",
+                canRetry: true)
+        case .ready, .other:
+            return nil
+        }
+    }
+
+    /// "Making .context" becomes "making .context".
+    private static func lowercaseFirst(_ text: String) -> String {
+        guard let first = text.first else { return text }
+        return first.lowercased() + text.dropFirst()
+    }
+}
+
+public enum WorkspaceBarAction: Equatable, Sendable {
+    case retry(workspaceID: String)
+    case discard(workspaceID: String)
+}
+
+public enum WorkspaceBarID {
+    public static let text = "bar.text"
+    public static let retry = "bar.retry"
+    public static let discard = "bar.discard"
+}
+
+/// A bar of `WorkspaceBarView.height` points: a dot in the color of the
+/// status (`RailBuilder.colorHex`), the text, and the two buttons when
+/// `canRetry` is true.
+@MainActor
+public final class WorkspaceBarView: NSView {
+    public static let height: CGFloat = 36
+
+    private let dotView = NSView()
+    private let textField = shellLabel("", font: Theme.Font.ui(Theme.Metric.headerMetaSize), color: Theme.Color.body)
+    private var retryButton: NSButton?
+    private var discardButton: NSButton?
+
+    public var model: WorkspaceBarModel {
+        didSet { rebuild() }
+    }
+
+    public var onAction: ((WorkspaceBarAction) -> Void)?
+
+    public init(model: WorkspaceBarModel) {
+        self.model = model
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        rebuild()
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("this view is made in code")
+    }
+
+    override public var isFlipped: Bool { true }
+
+    override public func layout() {
+        super.layout()
+        let padding = Theme.Metric.headerPadding
+        let dot = Theme.Metric.railDot
+        let gap: CGFloat = 8
+
+        var right = bounds.width - padding
+        if let discardButton {
+            let size = buttonSize(discardButton)
+            discardButton.frame = NSRect(
+                x: right - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+            right -= size.width + 6
+        }
+        if let retryButton {
+            let size = buttonSize(retryButton)
+            retryButton.frame = NSRect(
+                x: right - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+            right -= size.width + 6
+        }
+
+        let textLeft = padding + dot + gap
+        let textRight = max(textLeft, right - gap)
+        let textSize = fittedSize(textField)
+        textField.frame = NSRect(
+            x: textLeft, y: (bounds.height - textSize.height) / 2, width: textRight - textLeft, height: textSize.height)
+        dotView.frame = NSRect(x: padding, y: (bounds.height - dot) / 2, width: dot, height: dot)
+    }
+
+    private func rebuild() {
+        for view in subviews {
+            view.removeFromSuperview()
+        }
+        retryButton = nil
+        discardButton = nil
+
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = (NSColor(hexString: RailBuilder.colorHex(model.status)) ?? Theme.Color.mute).cgColor
+        dotView.layer?.cornerRadius = Theme.Metric.railDot / 2
+        addSubview(dotView)
+
+        textField.stringValue = model.text
+        textField.identifier = NSUserInterfaceItemIdentifier(WorkspaceBarID.text)
+        addSubview(textField)
+
+        if model.canRetry {
+            let retry = BarButton(title: "Try again", identifier: WorkspaceBarID.retry)
+            retry.onClick = { [weak self] in
+                guard let self else { return }
+                self.onAction?(.retry(workspaceID: self.model.workspaceID))
+            }
+            addSubview(retry)
+            retryButton = retry
+
+            guard model.canDiscard else {
+                needsLayout = true
+                return
+            }
+            let discard = BarButton(title: "Discard", identifier: WorkspaceBarID.discard)
+            discard.onClick = { [weak self] in
+                guard let self else { return }
+                self.onAction?(.discard(workspaceID: self.model.workspaceID))
+            }
+            addSubview(discard)
+            discardButton = discard
+        }
+
+        needsLayout = true
+    }
+
+    private func buttonSize(_ button: NSButton) -> NSSize {
+        let width = shellTextSize(button.title, font: Theme.Font.ui(Theme.Metric.headerMetaSize)).width
+        return NSSize(width: width + 16, height: 22)
+    }
+}
+
+/// A plain button of the bar. A click reports through `onClick` and changes
+/// nothing.
+@MainActor
+private final class BarButton: NSButton {
+    var onClick: (() -> Void)?
+
+    init(title: String, identifier: String) {
+        super.init(frame: .zero)
+        self.identifier = NSUserInterfaceItemIdentifier(identifier)
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: Theme.Font.ui(Theme.Metric.headerMetaSize),
+            .foregroundColor: Theme.Color.soft,
+        ])
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = 6
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("BarButton is made in code")
+    }
+
+    @objc private func fire() {
+        onClick?()
+    }
+}

@@ -1,0 +1,401 @@
+//! The store of the engine: one SQLite database (CONTRACTS-2.md section 2).
+//!
+//! This file is the lead's: it opens the database and runs the migrations.
+//! Each table has its own file, written by one card: `orgs.rs` (E15),
+//! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
+//! `usage.rs` (E35) and `usage_query.rs` (E47). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
+//!
+//! A `Store` is one connection. It is not async: every call is a short
+//! blocking call, and its caller decides on which thread it runs. That is the
+//! exception to rule 9 of AGENTS.md for this crate. No time is read here: a
+//! caller passes `now_ms`.
+
+use std::path::Path;
+
+use pitwall_core::EngineError;
+use pitwall_protocol::pb::ErrorCode;
+use rusqlite::Connection;
+
+pub mod chats;
+pub mod orgs;
+pub mod projects;
+pub mod terminals;
+pub mod usage;
+pub mod usage_query;
+pub mod workspaces;
+
+pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
+pub use orgs::GitLoginRow;
+pub use projects::ProjectRow;
+pub use terminals::TerminalRow;
+pub use usage::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
+pub use workspaces::IntentRow;
+
+/// The migration files, in their order. The number of a file is its place
+/// here, from 1. A file that ran once is never changed.
+const MIGRATIONS: [&str; 3] = [
+    include_str!("../../migrations/0001_part2.sql"),
+    include_str!("../../migrations/0002_part3.sql"),
+    include_str!("../../migrations/0003_part6.sql"),
+];
+
+/// The number of the last migration of this build.
+pub const SCHEMA_VERSION: u32 = MIGRATIONS.len() as u32;
+
+/// The name of the organization that a new store gets.
+pub const FIRST_ORGANIZATION: &str = "Personal";
+
+/// Its ID, the same on every host, so that "Personal" of the laptop and of
+/// the home Mac are one organization for the app (CONTRACTS-2.md section 2).
+pub const FIRST_ORGANIZATION_ID: &str = "00000000-0000-4000-8000-000000000001";
+
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// No row with that ID. The text names what was looked for.
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// A unique value (a name, an ID, a main folder) is taken.
+    #[error("exists already: {0}")]
+    Exists(String),
+    /// The state does not allow it, for example a project with workspaces.
+    #[error("{0}")]
+    Refused(String),
+    /// A value of the caller that the contract does not allow.
+    #[error("{0}")]
+    Invalid(String),
+    /// No port block, or another limit of CONTRACTS-2.md section 10.
+    #[error("{0}")]
+    Full(String),
+    /// A newer build wrote this database.
+    #[error("the store has version {found}, and this build knows version {known}. A newer build wrote it")]
+    Newer { found: u32, known: u32 },
+    /// A value in the database that the schema does not allow.
+    #[error("the store holds a value that it should not: {0}")]
+    Corrupt(String),
+    #[error("the store: {0}")]
+    Sql(#[from] rusqlite::Error),
+}
+
+impl From<StoreError> for EngineError {
+    fn from(error: StoreError) -> EngineError {
+        let code = match &error {
+            StoreError::NotFound(_) => ErrorCode::NotFound,
+            StoreError::Exists(_) => ErrorCode::AlreadyExists,
+            StoreError::Refused(_) => ErrorCode::FailedPrecondition,
+            StoreError::Invalid(_) => ErrorCode::InvalidArgument,
+            StoreError::Full(_) => ErrorCode::LimitExceeded,
+            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Sql(_) => ErrorCode::Internal,
+        };
+        EngineError::new(code, error.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, StoreError>;
+
+/// The store, shared by the tasks of the engine. Lock it for one call and
+/// never across an `await`.
+pub type SharedStore = std::sync::Arc<std::sync::Mutex<Store>>;
+
+pub struct Store {
+    conn: Connection,
+}
+
+impl Store {
+    /// Opens the database at `path`, makes it when it is missing (mode 0600),
+    /// runs the migrations that it does not have, and makes the first
+    /// organization in a store that has none. `now_ms` is the creation time
+    /// of that organization.
+    pub fn open(path: &Path, now_ms: u64) -> Result<Store> {
+        let fresh = !path.exists();
+        let conn = Connection::open(path)?;
+        if fresh {
+            use std::os::unix::fs::PermissionsExt;
+            // The file holds paths and names of the projects of the owner.
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|error| StoreError::Corrupt(format!("the mode of {} could not be set: {error}", path.display())))?;
+        }
+        Store::prepare(conn, now_ms)
+    }
+
+    /// Opens a database that an engine owns, to read it: no migration runs,
+    /// nothing is made, and no write is possible. For `pitwall doctor` and
+    /// for tests that look at the store of a running engine. An error when
+    /// the file is missing.
+    pub fn open_read_only(path: &Path) -> Result<Store> {
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        Ok(Store { conn })
+    }
+
+    /// A store in memory, for tests.
+    pub fn open_in_memory(now_ms: u64) -> Result<Store> {
+        Store::prepare(Connection::open_in_memory()?, now_ms)
+    }
+
+    fn prepare(mut conn: Connection, now_ms: u64) -> Result<Store> {
+        // `journal_mode` answers with a row, so it is a query.
+        conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        conn.execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+
+        let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        let known = MIGRATIONS.len() as u32;
+        if found > known {
+            return Err(StoreError::Newer { found, known });
+        }
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(found as usize) {
+            // One transaction for the file and its number: a crash in the
+            // middle leaves the old version, never half a file.
+            let tx = conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", index as u32 + 1)?;
+            tx.commit()?;
+        }
+        conn.execute(
+            "INSERT INTO organization (organization_id, name, created_ms)
+             SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM organization)",
+            rusqlite::params![FIRST_ORGANIZATION_ID, FIRST_ORGANIZATION, now_ms as i64],
+        )?;
+        Ok(Store { conn })
+    }
+
+    /// The number of the last migration that ran.
+    pub fn version(&self) -> Result<u32> {
+        Ok(self.conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+    }
+
+    /// The ID of the oldest organization. A store always has one. (The
+    /// lead's, so that the tests of each table card need no other card.)
+    pub fn first_organization_id(&self) -> Result<String> {
+        Ok(self.conn.query_row(
+            "SELECT organization_id FROM organization ORDER BY created_ms, organization_id LIMIT 1",
+            [],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The setup command of a project that the owner approved on this host
+    /// (CONTRACTS-2.md section 6.1, step 7). Empty: none.
+    pub fn approved_setup(&self, project_id: &str) -> Result<String> {
+        use rusqlite::OptionalExtension;
+        let approved: Option<String> = self
+            .conn
+            .query_row("SELECT setup_approved FROM project WHERE project_id = ?1", [project_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        approved.ok_or_else(|| StoreError::NotFound(format!("project {project_id}")))
+    }
+
+    /// Records that the owner approved this setup command.
+    pub fn approve_setup(&self, project_id: &str, command: &str) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE project SET setup_approved = ?2 WHERE project_id = ?1",
+            rusqlite::params![project_id, command],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(format!("project {project_id}")));
+        }
+        Ok(())
+    }
+
+    /// For the table files of this crate.
+    // Not used until the first table card is merged.
+    #[allow(dead_code)]
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p20_a_new_store_has_the_schema_and_one_organization() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        let store = Store::open(&path, 1_000).expect("open");
+        assert_eq!(store.version().expect("version"), 3);
+        assert_eq!(SCHEMA_VERSION, 3);
+        let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
+        assert_eq!(mode, "wal");
+        let (name, created): (String, i64) = store
+            .conn()
+            .query_row("SELECT name, created_ms FROM organization", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .expect("one organization");
+        assert_eq!((name.as_str(), created), (FIRST_ORGANIZATION, 1_000));
+        assert_eq!(store.first_organization_id().expect("id"), FIRST_ORGANIZATION_ID);
+        assert!(pitwall_protocol::ids::is_valid_id(FIRST_ORGANIZATION_ID));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).expect("file").permissions().mode() & 0o777, 0o600);
+        drop(store);
+
+        // A second open runs no migration again and adds no organization.
+        let store = Store::open(&path, 2_000).expect("open again");
+        let count: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM organization", [], |row| row.get(0))
+            .expect("count");
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn p20_a_store_of_a_newer_build_is_refused_and_not_changed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        drop(Store::open(&path, 1).expect("open"));
+        let conn = Connection::open(&path).expect("raw");
+        conn.pragma_update(None, "user_version", 99).expect("set");
+        drop(conn);
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 3 })));
+        let conn = Connection::open(&path).expect("raw");
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
+        assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn p30_a_store_of_part_2_moves_to_version_2_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        // A store as a build of part 2 left it: the first file only.
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(MIGRATIONS[0]).expect("the first file");
+        conn.pragma_update(None, "user_version", 1).expect("set");
+        conn.execute(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5)",
+            [],
+        )
+        .expect("a row of part 2");
+        drop(conn);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+        let name: String = store
+            .conn()
+            .query_row("SELECT name FROM organization", [], |row| row.get(0))
+            .expect("the one organization");
+        assert_eq!(name, "Old");
+        for table in [
+            "chat",
+            "chat_turn",
+            "chat_prompt",
+            "usage_turn",
+            "tool_call",
+            "limit_sample",
+            "checkpoint",
+        ] {
+            let strict: i64 = store
+                .conn()
+                .query_row("SELECT strict FROM pragma_table_list WHERE name = ?1", [table], |row| row.get(0))
+                .unwrap_or_else(|error| panic!("the table {table}: {error}"));
+            assert_eq!(strict, 1, "{table} is STRICT");
+        }
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+    }
+
+    /// CONTRACTS-6.md 7.1: migration 0003.
+    #[test]
+    fn p60_a_store_of_part_3_moves_to_version_3_and_keeps_its_rows() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        // A store as a build of part 3 left it: the first two files.
+        let conn = Connection::open(&path).expect("raw");
+        conn.execute_batch(MIGRATIONS[0]).expect("the first file");
+        conn.execute_batch(MIGRATIONS[1]).expect("the second file");
+        conn.pragma_update(None, "user_version", 2).expect("set");
+        conn.execute_batch(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5);
+             INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list,
+                 shared_folders, rebuildable, created_ms) VALUES ('p', 'app', 'o', 'git', '/x', 'main', '[]', '[]', '[]', 6);
+             INSERT INTO workspace (workspace_id, project_id, name, state, created_ms) VALUES ('w', 'p', 'caracas', 2, 7);",
+        )
+        .expect("rows of part 3");
+        drop(conn);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), 3);
+        assert_eq!(SCHEMA_VERSION, 3);
+        // The old rows read with the defaults of the new columns.
+        let organization = store.organization("o").expect("read").expect("the organization");
+        assert_eq!(
+            (organization.name.as_str(), organization.account_change.as_str()),
+            ("Old", "automatic")
+        );
+        let workspace = store.workspace("w").expect("read").expect("the workspace");
+        assert_eq!((workspace.name.as_str(), workspace.archived_ms), ("caracas", 0));
+        let (checkpoint, choices, archived): (Option<i64>, Option<String>, Option<i64>) = store
+            .conn()
+            .query_row(
+                "SELECT archive_checkpoint, archive_choices, archived_ms FROM workspace WHERE workspace_id = 'w'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("the three columns");
+        assert_eq!((checkpoint, choices, archived), (None, None, None));
+
+        // The new values are written and read back.
+        let mut workspace = workspace;
+        workspace.archived_ms = 8_000;
+        store.update_workspace(&workspace).expect("update");
+        assert_eq!(store.workspace("w").expect("read").expect("the workspace").archived_ms, 8_000);
+        workspace.archived_ms = 0;
+        store.update_workspace(&workspace).expect("update");
+        let archived: Option<i64> = store
+            .conn()
+            .query_row("SELECT archived_ms FROM workspace", [], |row| row.get(0))
+            .expect("the column");
+        assert_eq!(archived, None, "0 is stored as NULL");
+        let mut organization = organization;
+        organization.account_change = "manual".into();
+        store.update_organization(&organization).expect("update");
+        assert_eq!(store.organization("o").expect("read").expect("it").account_change, "manual");
+        organization.account_change = String::new();
+        store.update_organization(&organization).expect("update");
+        assert_eq!(
+            store.organization("o").expect("read").expect("it").account_change,
+            "",
+            "an empty value is kept: it means automatic too"
+        );
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), 3);
+    }
+
+    #[test]
+    fn p20_a_read_only_open_changes_nothing_and_cannot_write() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        assert!(
+            Store::open_read_only(&path).is_err(),
+            "a missing file is an error, and none is made"
+        );
+        assert!(!path.exists());
+        drop(Store::open(&path, 1).expect("open"));
+        let reader = Store::open_read_only(&path).expect("read only");
+        assert_eq!(reader.first_organization_id().expect("read"), FIRST_ORGANIZATION_ID);
+        assert!(reader.conn().execute("DELETE FROM organization", []).is_err());
+    }
+
+    #[test]
+    fn p20_foreign_keys_are_on() {
+        let store = Store::open_in_memory(1).expect("open");
+        let refused = store.conn().execute(
+            "INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list, shared_folders, rebuildable, created_ms)
+             VALUES ('p', 'n', 'no-such-organization', 'git', '/x', 'main', '[]', '[]', '[]', 1)",
+            [],
+        );
+        assert!(refused.is_err());
+    }
+}

@@ -1,0 +1,468 @@
+//! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
+//! CONTRACTS-3.md section 12 and of CONTRACTS-6.md section 14. Code never writes one of these numbers a
+//! second time. The Swift copy is `Limits.swift` in PitwallKit.
+
+use std::time::Duration;
+
+pub use pitwall_protocol::frame::{HEADER_LEN, MAX_MESSAGE_FRAME, MAX_TERMINAL_FRAME, MAX_TERMINAL_PAYLOAD};
+
+/// A viewer that is at most this far behind gets the exact bytes (32 MiB).
+/// Farther behind, it gets a snapshot.
+pub const RESUME_WINDOW_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Lines of scrollback in a snapshot, above the screen.
+pub const SNAPSHOT_LINES: usize = 5_000;
+
+/// Output of a terminal is grouped in windows of this length. The first
+/// chunk after an idle time goes out at once.
+pub const OUTPUT_WINDOW: Duration = Duration::from_millis(5);
+
+/// A client drops input that waited longer than this, with a notice.
+pub const INPUT_MAX_AGE: Duration = Duration::from_secs(2);
+
+/// A client sends a ping this often.
+pub const PING_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Two missed pings, plus half an interval for the third one to arrive: a
+/// host that got no frame for this long closes.
+pub const PING_TIMEOUT: Duration = Duration::from_secs(25);
+
+/// `hello` must arrive this soon after the connection opens.
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The first frame of a connection is at most this large (64 KiB). A real
+/// `hello` is a few hundred bytes, and a peer that has shown no token yet
+/// gets little memory.
+pub const MAX_HELLO_BYTES: usize = 64 * 1024;
+
+/// The log of one terminal keeps at most this many bytes of one UTC day
+/// (256 MiB, owner decision 9). Above it, the start and the end of the day
+/// stay and the middle goes.
+pub const LOG_DAY_LIMIT_BYTES: u64 = 256 * 1024 * 1024;
+
+/// Size of one segment file of a terminal log (8 MiB).
+pub const LOG_SEGMENT_BYTES: u64 = 8 * 1024 * 1024;
+
+/// At a start, `pitwalld.log` or `keeper.log` larger than this (512 MiB)
+/// moves to `.log.1`, in place of the older one.
+pub const ENGINE_LOG_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Wait after each step of the stop sequence: interrupt, terminate, kill.
+pub const STOP_STEP_WAIT: Duration = Duration::from_secs(2);
+
+/// A stored command result is kept this long (7 days).
+pub const COMMAND_RESULT_TTL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+/// A terminal is at least this big and at most this big, in both directions.
+pub const MIN_TERMINAL_SIZE: u16 = 2;
+pub const MAX_TERMINAL_SIZE: u16 = 1_000;
+
+/// The size of a terminal when `open_terminal` gives 0 for both.
+pub const DEFAULT_COLS: u16 = 80;
+pub const DEFAULT_ROWS: u16 = 24;
+
+/// An unfinished escape sequence at the end of the output is held back this
+/// long, so that a terminal query can be removed whole (section 7.5).
+pub const SEQUENCE_HOLD: Duration = Duration::from_millis(50);
+
+/// An unfinished escape sequence is held back up to this many bytes.
+pub const SEQUENCE_HOLD_BYTES: usize = 4_096;
+
+/// Input that waits for a program that does not read it, at most (4 MiB).
+/// More input for that terminal is refused with `LIMIT_EXCEEDED`.
+pub const INPUT_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Answers of the host to terminal queries are dropped while more than this
+/// (64 KiB) waits for a program that does not read.
+pub const ANSWER_QUEUE_BYTES: usize = 64 * 1024;
+
+/// The screen model takes the output of a terminal in pieces of this size
+/// (4 KiB), and looks for input, a stop or a snapshot between two pieces.
+pub const OUTPUT_SLICE_BYTES: usize = 4 * 1024;
+
+/// A snapshot that is taken inside an unfinished sequence lets the viewer
+/// read the head of that sequence again from the log, up to this many bytes
+/// (64 KiB). Inside a longer one the snapshot holds only the two bytes that
+/// open it, and the viewer goes on at the end of the log.
+pub const SNAPSHOT_HEAD_BYTES: usize = 64 * 1024;
+
+/// The title of a terminal is at most this long. A longer one is cut at a
+/// character border.
+pub const TITLE_MAX_BYTES: usize = 256;
+
+/// The pause between the two size changes that make a program draw again.
+pub const REDRAW_PAUSE: Duration = Duration::from_millis(30);
+
+/// The keyboard protocol stack of a terminal holds at most this many entries.
+pub const KEYBOARD_STACK_MAX: usize = 16;
+
+/// The pong of the wake probe must arrive this soon (client side).
+pub const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// `pitwall doctor` warns below this much free disk space (30 GB).
+pub const DISK_LOW_BYTES: u64 = 30_000_000_000;
+
+/// The port of the stable engine on a host, and of the test engine.
+pub const PORT_STABLE: u16 = 7433;
+pub const PORT_TEST: u16 = 7434;
+
+/// Longest path of a Unix socket that macOS takes, without the final zero.
+pub const MAX_SOCKET_PATH: usize = 103;
+
+// ---------------------------------------------------------------- part 2
+// The numbers of CONTRACTS-2.md section 10.
+
+/// The first port of the first block of a workspace.
+pub const PORT_FIRST: u32 = 41_000;
+
+/// Ports in the block of one workspace.
+pub const PORT_BLOCK: u32 = 10;
+
+/// The last port that a block may hold.
+pub const PORT_LAST: u32 = 65_529;
+
+/// Lines of the city list.
+pub const CITY_COUNT: usize = 250;
+
+/// Cities that the name step tries before it gives up.
+pub const NAME_TRIES: usize = 50;
+
+/// The highest number after a name: `caracas-99` for a workspace, `alpha 99`
+/// for a project.
+pub const NAME_SUFFIX_MAX: u32 = 99;
+
+/// Workspaces of one host in the state CREATING at one time.
+pub const WORKSPACES_CREATING_MAX: u32 = 16;
+
+/// Files that one copy step copies.
+pub const COPY_FILES_MAX: usize = 1_000;
+
+/// One file of the copy list (10 MiB). A bigger one is left out.
+pub const COPY_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// The project file `pitwall.json`.
+pub const PROJECT_FILE_MAX_BYTES: u64 = 65_536;
+
+/// Folder tokens that an engine keeps in memory.
+pub const FOLDER_TOKENS_MAX: usize = 10_000;
+
+/// Entries of one `list_folder`.
+pub const FOLDER_LIST_MAX: usize = 2_000;
+
+/// Repositories of one `list_repos`.
+pub const REPO_LIST_MAX: usize = 1_000;
+
+/// One run of `git` or `gh`.
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// `gh repo clone`.
+pub const CLONE_TIMEOUT: Duration = Duration::from_secs(1_800);
+
+/// What the engine keeps of the output of a tool. The end is kept.
+pub const TOOL_OUTPUT_MAX_BYTES: usize = 65_536;
+
+/// After a tool ended, the engine reads its output this much longer: a
+/// process that the tool left behind can hold the pipe open.
+pub const TOOL_DRAIN: Duration = Duration::from_secs(1);
+
+/// Between two looks at `behind` and `ahead` of a workspace that a client watches.
+pub const GIT_STATE_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Between two fetches of a project.
+pub const FETCH_INTERVAL: Duration = Duration::from_secs(600);
+
+/// Descriptors that the Keeper holds.
+pub const KEEPER_MAX: usize = 1_024;
+
+/// An ID in a Keeper request, in bytes.
+pub const KEEPER_ID_MAX: usize = 64;
+
+/// The engine waits this long for an answer of the Keeper.
+pub const KEEPER_WAIT: Duration = Duration::from_secs(2);
+
+/// Between two tries to reach a Keeper that died.
+pub const KEEPER_RETRY: Duration = Duration::from_secs(1);
+
+// ---------------------------------------------------------------- part 3
+// The numbers of CONTRACTS-3.md section 12.
+
+/// The head of one record of a chat journal: length, source, time, CRC.
+pub const JOURNAL_RECORD_HEAD: usize = 17;
+
+/// The payload of one record of a chat journal: one frame (64 MiB).
+pub const JOURNAL_RECORD_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// A segment of a chat journal that holds this much or more is full: the
+/// next record starts the next segment (64 MiB).
+pub const JOURNAL_SEGMENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// One encoded `SessionEvent`. It is below `MAX_MESSAGE_FRAME`, so an event
+/// always fits in one message frame.
+pub const SESSION_EVENT_MAX_BYTES: usize = 917_504;
+
+/// The text of a text item or of a reasoning item, or of one text block of
+/// a prompt, in an event (512 KiB). The start is kept.
+pub const ITEM_TEXT_EVENT_MAX_BYTES: usize = 524_288;
+
+/// A notice, the description of an approval, or the error message of a
+/// turn, in an event (64 KiB). The start is kept.
+pub const EVENT_TEXT_MAX_BYTES: usize = 65_536;
+
+/// An ID, a name, a model, a version, a status or a path that an event takes
+/// from a frame or a note. The start is kept.
+pub const EVENT_NAME_MAX_BYTES: usize = 512;
+
+/// Entries of one list of an event: the tools, the commands or the
+/// capabilities of a session, the windows of a limit frame, the models of
+/// a usage, the blocks of a message. The first ones are kept.
+pub const EVENT_LIST_MAX: usize = 512;
+
+/// The blocks of one message in an event, all together: their texts, and
+/// the paths and media types of their attachments (768 KiB). A prompt that
+/// the engine accepted is below it. The first blocks are kept.
+pub const ITEM_BLOCKS_EVENT_MAX_BYTES: usize = 786_432;
+
+/// The text of one block of an accepted prompt, in its event and in a reset.
+pub const PROMPT_PREVIEW_MAX_BYTES: usize = 4_096;
+
+/// The output of a tool call in an event. The start is kept.
+pub const TOOL_OUTPUT_EVENT_MAX_BYTES: usize = 262_144;
+
+/// The input of a tool call in an event.
+pub const TOOL_INPUT_EVENT_MAX_BYTES: usize = 262_144;
+
+/// The text of a streaming item that the engine keeps for a late subscriber
+/// (512 KiB). The end is kept.
+pub const OPEN_ITEM_TEXT_MAX_BYTES: usize = 524_288;
+
+/// Characters of the title of a chat: the one that the engine makes from a
+/// prompt, and the one that the owner sets.
+pub const CHAT_TITLE_MAX: usize = 80;
+
+/// Characters of the title of a tool call.
+pub const TOOL_TITLE_MAX: usize = 80;
+
+/// Chats of one workspace.
+pub const CHATS_MAX: usize = 200;
+
+/// Blocks of one prompt.
+pub const PROMPT_BLOCKS_MAX: usize = 50;
+
+/// The text of one prompt, all its text blocks together (512 KiB).
+pub const PROMPT_TEXT_MAX_BYTES: usize = 524_288;
+
+/// An attached picture above this is not sent to the agent as a picture:
+/// its path is sent as text (5 MiB).
+pub const ATTACHMENT_IMAGE_MAX_BYTES: u64 = 5 * 1024 * 1024;
+
+/// Accepted prompts of one chat that wait for their turn.
+pub const PROMPT_QUEUE_MAX: usize = 20;
+
+/// Agent processes of one engine at one time.
+pub const AGENT_PROCESSES_MAX: usize = 20;
+
+/// The engine waits this long for the answer of an agent to `initialize`,
+/// counted from the last line of the agent, while no hook of the owner runs.
+/// 60, not 30: on the 14 under 20 starts, `claude` stayed silent more than
+/// 30 seconds after its hooks before it answered (test 13, 12 Nov).
+pub const AGENT_INIT_WAIT: Duration = Duration::from_secs(60);
+
+/// The longest wait for the answer to `initialize`, hooks or not.
+pub const AGENT_INIT_MAX: Duration = Duration::from_secs(180);
+
+/// After the engine closed the stdin of an agent, before `SIGTERM`.
+pub const AGENT_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// After `SIGTERM` to an agent, before `SIGKILL`.
+pub const AGENT_KILL_WAIT: Duration = Duration::from_secs(2);
+
+/// A planned stop of the engine waits this long for its agent processes,
+/// then it goes on: `AGENT_STOP_WAIT` and `AGENT_KILL_WAIT`, and a margin of
+/// 5 seconds for the rest of a group, the last output and the note `exit`.
+pub const AGENTS_STOP_MAX: Duration = Duration::from_secs(12);
+
+/// The engine waits this long for the `result` after an interrupt. Then it
+/// stops the process.
+pub const AGENT_INTERRUPT_WAIT: Duration = Duration::from_secs(15);
+
+/// An agent process whose chat was idle this long is stopped (1 hour).
+pub const AGENT_IDLE_STOP: Duration = Duration::from_secs(3_600);
+
+/// What the log of the engine keeps of one stderr line of an agent.
+pub const AGENT_STDERR_LINE_MAX: usize = 4_096;
+
+/// Turns that a reset of a `session:` stream sends.
+pub const SESSION_REPLAY_TURNS: u32 = 20;
+
+/// One encoded `SessionReset`: the chat, the previews of its queue and its
+/// pending approvals. Below `MAX_MESSAGE_FRAME`, so a reset always fits in
+/// one message frame.
+pub const SESSION_RESET_MAX_BYTES: usize = 786_432;
+
+/// Encoded events of one `read_events`. One event alone can be above it,
+/// and still fits in a frame.
+pub const READ_EVENTS_MAX_BYTES: usize = 786_432;
+
+/// Events that wait for one subscriber of a `session:` stream. A subscriber
+/// whose queue is full gets a reset.
+pub const SESSION_SUBSCRIBER_QUEUE: usize = 2_048;
+
+/// An untracked file above this is left out of a checkpoint (10 MiB).
+pub const CHECKPOINT_FILE_MAX_BYTES: u64 = 10 * 1024 * 1024;
+
+/// Skipped files that one checkpoint records.
+pub const CHECKPOINT_SKIPPED_MAX: usize = 200;
+
+/// Rows of one `list_checkpoints`.
+pub const CHECKPOINT_LIST_MAX: usize = 500;
+
+/// The data of one `upload_attachment` (512 KiB). A message frame is 1 MiB.
+pub const UPLOAD_CHUNK_MAX_BYTES: usize = 524_288;
+
+/// One attached file (32 MiB).
+pub const ATTACHMENT_MAX_BYTES: u64 = 32 * 1024 * 1024;
+
+/// An upload that did not end is removed at an engine start after this
+/// (24 hours).
+pub const UPLOAD_PART_MAX_AGE: Duration = Duration::from_secs(86_400);
+
+/// One JSON-RPC message between an agent and the tool hub, both ways.
+pub const HUB_MESSAGE_MAX_BYTES: usize = 262_144;
+
+/// At most one limit probe for an account in this time.
+pub const PROBE_MIN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// The wait after a limit probe that gave no window (5 minutes). It is
+/// twice as long after each such probe.
+pub const PROBE_BACKOFF_FIRST: Duration = Duration::from_secs(300);
+
+/// The longest wait between two limit probes that give no window (1 hour).
+pub const PROBE_BACKOFF_MAX: Duration = Duration::from_secs(3_600);
+
+/// The engine waits this long for the answer of a limit probe process.
+pub const PROBE_WAIT: Duration = Duration::from_secs(30);
+
+/// A look at a folder of the owner before a command uses it (CONTRACTS-2.md
+/// 5.4): macOS can hold it behind a question on the screen of the host.
+pub const FOLDER_ACCESS_WAIT: Duration = Duration::from_secs(5);
+
+// ------------------------------------------------ part 6 (CONTRACTS-6.md 14)
+
+/// Entries of one `list_files`.
+pub const FILE_LIST_PAGE: usize = 5_000;
+
+/// Encoded entries of one `list_files` (768 KiB).
+pub const FILE_LIST_PAGE_BYTES: usize = 786_432;
+
+/// Files of the roots of one `list_files`, or of a project of kind `FOLDER`.
+pub const FILE_LIST_MAX: usize = 200_000;
+
+/// The data of one `read_file` (512 KiB). A bigger file has no revision and
+/// opens read-only.
+pub const FILE_READ_MAX_BYTES: u64 = 524_288;
+
+/// The data of one `write_file` (512 KiB).
+pub const FILE_WRITE_MAX_BYTES: usize = 524_288;
+
+/// The app reads the revision of the open file this often.
+pub const FILE_POLL_INTERVAL: Duration = Duration::from_secs(3);
+
+/// The app reads the list and the diff this often, while they are shown.
+pub const LIST_POLL_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Files of one `diff_workspace`.
+pub const DIFF_FILES_MAX: usize = 2_000;
+
+/// Encoded files of one `diff_workspace` (768 KiB).
+pub const DIFF_LIST_BYTES: usize = 786_432;
+
+/// The text of one `diff_file` (512 KiB).
+pub const DIFF_FILE_MAX_BYTES: usize = 524_288;
+
+/// A push, with its hooks.
+pub const PUSH_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Characters of the title of a pull request.
+pub const PR_TITLE_MAX: usize = 256;
+
+/// The body of a pull request (64 KiB).
+pub const PR_BODY_MAX_BYTES: usize = 65_536;
+
+/// Between two asks of the pull requests of a project.
+pub const PR_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Pull requests of one ask.
+pub const PR_LIST_MAX: usize = 200;
+
+/// Checks of one pull request in the `git:` stream.
+pub const CHECKS_MAX: usize = 100;
+
+/// Entries of `lost` of one `preview_archive`.
+pub const LOST_LIST_MAX: usize = 1_000;
+
+/// Encoded entries of `lost` (384 KiB). The choices of an archive repeat
+/// its paths: both fit in a frame.
+pub const LOST_LIST_BYTES: usize = 393_216;
+
+/// A NUL in these first bytes makes a file binary (the rule of git).
+pub const BINARY_SNIFF_BYTES: usize = 8_000;
+
+/// A `.pitwall-write-*` file older than this is a leftover of a crash.
+pub const WRITE_LEFTOVER_AGE: Duration = Duration::from_secs(3_600);
+
+/// Ports listed for one workspace.
+pub const PORTS_MAX: usize = 64;
+
+/// Characters of the command of a listed port (CONTRACTS-6.md 11.1).
+pub const PORT_COMMAND_MAX_CHARS: usize = 80;
+
+/// Folder names that a build makes again (ARCHITECTURE.md 22.6).
+pub const REBUILD_FOLDERS: [&str; 11] = [
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    ".next",
+    ".turbo",
+    "DerivedData",
+    "__pycache__",
+    ".pytest_cache",
+    ".gradle",
+    "Pods",
+];
+
+/// Between two notifications of one chat, in the app.
+pub const NOTIFY_MIN_GAP: Duration = Duration::from_secs(30);
+
+/// A limit sample newer than this counts when the engine looks for the
+/// next account at a limit (15 minutes).
+pub const LIMIT_SAMPLE_FRESH: Duration = Duration::from_secs(900);
+
+/// Rows of one `usage_query`.
+pub const USAGE_ROWS_MAX: usize = 5_000;
+
+/// Encoded rows of one `usage_query` (768 KiB).
+pub const USAGE_REPORT_BYTES: usize = 786_432;
+
+/// Encoded samples of one `limit_history` (768 KiB).
+pub const LIMIT_REPORT_BYTES: usize = 786_432;
+
+/// Between two looks at the ports that listen.
+pub const PORT_SCAN_INTERVAL: Duration = Duration::from_secs(5);
+
+/// One run of `lsof` or `ps` for a scan of the ports. A forward waits for
+/// a scan, so this is short.
+pub const PORT_SCAN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The client side of a forward waits this long for the answer of the host
+/// to one connection.
+pub const FORWARD_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// One WebSocket message of a forward (64 KiB).
+pub const FORWARD_CHUNK_BYTES: usize = 65_536;
+
+/// Forwards of one app.
+pub const FORWARDS_MAX: usize = 20;
+
+/// Connections of one forward.
+pub const FORWARD_CONNECTIONS_MAX: usize = 64;

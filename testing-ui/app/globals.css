@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+@theme {
+    /* VS Code on a Mac: the system font for the interface, Menlo for code. */
+    --font-sans: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+    --font-mono: Menlo, Monaco, "Courier New", monospace;
+    /* Apple's own faces: SF Pro, SF Pro Rounded, New York, SF Mono. */
+    --font-system: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    --font-rounded: ui-rounded, "SF Pro Rounded", -apple-system, system-ui, sans-serif;
+    --font-new-york: ui-serif, "New York", Georgia, serif;
+    --font-sf-mono: "SF Mono", ui-monospace, Menlo, monospace;
+    --font-inter: var(--nf-inter);
+    --font-geist: var(--nf-geist);
+    --font-geist-mono: var(--nf-geist-mono);
+    --font-jetbrains: var(--nf-jetbrains);
+    --font-plex-mono: var(--nf-plex-mono);
+    --font-newsreader: var(--nf-newsreader);
+    --font-source-serif: var(--nf-source-serif);
+    --font-instrument-serif: var(--nf-instrument-serif);
+    --font-fraunces: var(--nf-fraunces);
+    --font-dm-sans: var(--nf-dm-sans);
+    --font-manrope: var(--nf-manrope);
+    --font-jakarta: var(--nf-jakarta);
+    --font-bricolage: var(--nf-bricolage);
+    --font-figtree: var(--nf-figtree);
+    --font-instrument-sans: var(--nf-instrument-sans);
+    --font-nunito: var(--nf-nunito);
+}
+
+html,
+body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #181818;
+    -webkit-font-smoothing: antialiased;
+}
+
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--sb-thumb, rgba(127, 127, 127, 0.4)) transparent;
+}
+
+::selection {
+    background: var(--selection, rgba(96, 140, 255, 0.35));
+}
+
+@keyframes ide-flash {
+    from {
+        background-color: var(--flash-color);
+    }
+    to {
+        background-color: transparent;
+    }
+}
+.ide-flash {
+    animation: ide-flash 1.6s ease-out;
+}
+
+@keyframes ide-pulse {
+    50% {
+        opacity: 0.35;
+    }
+}
+.ide-pulse {
+    animation: ide-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes ide-caret {
+    50% {
+        opacity: 0;
+    }
+}
+.ide-caret {
+    animation: ide-caret 1s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ide-flash,
+    .ide-pulse,
+    .ide-caret {
+        animation: none;
+    }
+}

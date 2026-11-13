@@ -1,0 +1,6 @@
+{"t":0.525,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":1.069,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":1.07,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/private/tmp/pw-p5rec/interrupt\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"sandbox\":\"workspace-write\"}}"}
+{"t":3.791,"step":7,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1d055-374a-76b3-b2fb-ae36f39e015e\",\"input\":[{\"type\":\"text\",\"text\":\"Write an essay of about 800 words on the history of tea. Plain text, no tools.\"}],\"effort\":\"low\"}}"}
+{"t":9.577,"step":11,"p":1,"line":"{\"id\":4,\"method\":\"turn/interrupt\",\"params\":{\"threadId\":\"01a1d055-374a-76b3-b2fb-ae36f39e015e\",\"turnId\":\"01a1d055-418c-7b93-a076-a5e7360f49be\"}}"}
+{"t":9.726,"step":14,"p":1,"line":"{\"id\":5,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1d055-374a-76b3-b2fb-ae36f39e015e\",\"input\":[{\"type\":\"text\",\"text\":\"Reply with the single word pong\"}],\"effort\":\"low\"}}"}

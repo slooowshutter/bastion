@@ -1,0 +1,1 @@
+stream_error { handle: 9 error { code: ERROR_CODE_NOT_FOUND message: "no such terminal" } ended: true }

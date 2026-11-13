@@ -1,0 +1,93 @@
+{
+ "name": "deny",
+ "argv": [
+  "claude",
+  "-p",
+  "--input-format",
+  "stream-json",
+  "--output-format",
+  "stream-json",
+  "--verbose",
+  "--include-partial-messages",
+  "--model",
+  "haiku",
+  "--strict-mcp-config",
+  "--setting-sources",
+  "",
+  "--permission-prompt-tool",
+  "stdio"
+ ],
+ "cwd": "/tmp/pw-d1/work",
+ "steps": [
+  {
+   "send": {
+    "type": "control_request",
+    "request_id": "req-init",
+    "request": {
+     "subtype": "initialize"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "control_response",
+     "response.request_id": "req-init"
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "type": "user",
+    "message": {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Use the Write tool to create the file denied.txt with the text: permission test. If you are not allowed, say so in one short sentence and stop."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "control_request",
+     "request.subtype": "can_use_tool"
+    },
+    "timeout": 120
+   }
+  },
+  {
+   "send": {
+    "type": "control_response",
+    "response": {
+     "subtype": "success",
+     "request_id": "$last.request_id",
+     "response": {
+      "behavior": "deny",
+      "message": "The person said no."
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "type": "result"
+    },
+    "timeout": 150
+   }
+  },
+  {
+   "close_stdin": true
+  },
+  {
+   "wait_exit": {
+    "timeout": 30
+   }
+  }
+ ]
+}

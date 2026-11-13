@@ -1,0 +1,2434 @@
+//! Card E37. The session manager: the chats of the engine, one agent
+//! process for each chat that runs, the queue of prompts, the approvals,
+//! and the events of the `session:` streams (CONTRACTS-3.md sections 3, 6,
+//! 7, 8 and 11).
+//!
+//! One path for everything that enters a chat: `Engine::record`. It writes
+//! the record into the journal, gives it to the decoder, numbers the stored
+//! events and sends them to the subscribers. So the live chat and the chat
+//! that is read again from the journal are the same events.
+//!
+//! The manager is a state machine. One reader task for each agent process
+//! takes its lines and calls `record`. No code waits for a frame while it
+//! holds the lock of a chat, and none writes to a pipe with it: a line for
+//! the agent goes to the writer task of its process. The lock is held over
+//! a checkpoint (some git commands), so that its note has its place between
+//! two frames.
+//!
+//! The parts: `start.rs` reads every chat at the start of the engine (6.5),
+//! `read.rs` reads stored events from the journal (`read_events`, the
+//! subscribe, the usage rows), `checkpoints.rs` keeps the rows of the
+//! checkpoints (section 10), `accounts.rs` has the accounts of a chat: the
+//! copy of a transcript and the choice at a limit (CONTRACTS-6.md section 9).
+
+mod accounts;
+mod checkpoints;
+mod hub_upload;
+mod probe;
+mod read;
+mod start;
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use pitwall_agent::claude::decode::Decoder;
+use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
+use pitwall_agent::hub;
+use pitwall_agent::journal::{Journal, JournalError};
+use pitwall_agent::usage::{FoldContext, fold};
+use pitwall_agent::{RecordRef, Source, notes};
+use pitwall_core::EngineError;
+use pitwall_core::limits::{
+    AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX,
+    ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX,
+    PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
+};
+use pitwall_protocol::ids::{is_valid_id, new_id};
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
+use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_protocol::pb::host_event::Event;
+use pitwall_protocol::pb::prompt_block::Block;
+use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow};
+use pitwall_term::procinfo;
+use pitwall_term::pty::ProcessIdentity;
+use serde_json::{Value, json};
+use tokio::sync::{Mutex as AsyncMutex, MutexGuard, broadcast, mpsc, watch};
+
+use crate::engine::{Engine, failed, now_ms, workspace_env, workspace_folder};
+
+pub use read::{RawRecord, raw_records, rebuild_usage};
+pub use start::check_journal;
+
+/// The agent of every chat of part 3.
+const AGENT: &str = "claude";
+
+/// What the agent gets after a change of account at a limit, when the turn
+/// that ended there had made an item: its work is in the transcript, and
+/// the agent must not do it twice (CONTRACTS-6.md 9.2).
+const CONTINUE: &str = "Continue.";
+
+/// What the agent is told when the owner denies a tool and says nothing.
+const DENY_MESSAGE: &str = "The user denied this tool use.";
+
+/// The media types that the agent takes as a picture.
+const IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+
+/// Every chat of the engine.
+#[derive(Default)]
+pub(crate) struct Chats {
+    all: Mutex<HashMap<String, Arc<Chat>>>,
+    /// One line for each workspace: one checkpoint or restore at a time.
+    lines: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// The agent processes that run, by chat ID. `Some`: the process is
+    /// ready and no turn runs, since that moment.
+    slots: Mutex<HashMap<String, Option<Instant>>>,
+    /// Part 6: the process of each slot, with its workspace: the roots of
+    /// the process trees of CONTRACTS-6.md 11.1.
+    processes: Mutex<HashMap<String, (String, ProcessIdentity)>>,
+    /// The planned stop began: no process starts any more.
+    stopping: AtomicBool,
+    /// The limit probes of each account (section 17).
+    probes: probe::Probes,
+    /// One part of an upload at a time (section 15).
+    uploads: AsyncMutex<()>,
+}
+
+/// One chat. Its lock guards everything that changes.
+pub(crate) struct Chat {
+    chat_id: String,
+    workspace_id: String,
+    /// The folder of the journal.
+    dir: PathBuf,
+    events: broadcast::Sender<pb::AgentEvent>,
+    /// True while a turn is open. A restore reads it with no lock.
+    in_turn: AtomicBool,
+    /// The number of the newest process whose `exit` note is written.
+    exited: watch::Sender<u64>,
+    state: AsyncMutex<State>,
+}
+
+pub(crate) struct State {
+    /// The row of the store. `last_seq` and `active_ms` are those of now:
+    /// the store gets them at each turn end.
+    row: ChatRow,
+    journal: Journal,
+    decoder: Decoder,
+    session: pb::SessionState,
+    /// The number of the newest turn. 0: none yet.
+    turn_no: u32,
+    /// The accepted prompts, in the order of their places.
+    queue: Vec<Queued>,
+    pending: Vec<Pending>,
+    /// `None` with `run` set: the process is being stopped.
+    process: Option<AgentProcess>,
+    run: Option<Run>,
+    /// How many processes this chat started.
+    started: u64,
+    turn: Option<Turn>,
+    /// The stored events of the open turn, for the usage rows.
+    // ponytail: in memory until the turn ends. A turn with hundreds of
+    // large tool results holds them all here. The fold needs them as a list.
+    turn_events: Vec<pb::AgentEvent>,
+    /// The version of the agent, from its newest `init` frame.
+    agent_version: String,
+    /// The items that stream now, for a subscriber that comes late.
+    open: Vec<OpenItem>,
+    /// What the `host` stream holds of this chat.
+    published: Option<pb::Chat>,
+    /// A task reads the pictures of the head of the queue, beside the lock.
+    loading: bool,
+    /// The pictures of one prompt, read and encoded: its ID, and the base64
+    /// data of each picture by its path.
+    loaded: Option<(String, HashMap<String, Picture>)>,
+    /// The owner asked for the head of the queue (`send_prompt`,
+    /// `retry_chat`) while the process was being stopped.
+    want_start: bool,
+    /// The account that the chat changes to before the next start of a
+    /// process, and who asked: `user` or `limit` (CONTRACTS-6.md 9.1).
+    next_account: Option<(String, &'static str)>,
+    /// The accounts on which a turn of this chat ended at a limit, since
+    /// the last turn that ended without one: none of them is tried again
+    /// (9.2). In memory only: it survives no restart, and that is accepted.
+    limited: HashSet<String>,
+    /// The prompt that the engine starts itself after a limit, before the
+    /// queue (9.2): it is accepted and delivered at once, to the next
+    /// process that is ready.
+    again: Option<Again>,
+    /// The ID of that prompt from its acceptance to its `turn` note: a
+    /// delivery that failed in between leaves it at the head of the queue,
+    /// and `retry_chat` starts that head, never a second prompt.
+    again_id: Option<String>,
+    /// The account that the chat left at a limit, until the first turn
+    /// under the new account ends: when that turn fails with no item of
+    /// the agent, the chat goes back there.
+    came_from: Option<String>,
+    /// The account that did not answer: the chat goes back at the end of
+    /// its process, and waits.
+    gone_back: Option<String>,
+}
+
+/// A prompt that the engine makes: the blocks of the turn that ended at a
+/// limit, or `Continue.`.
+struct Again {
+    prompt_id: String,
+    blocks: Vec<pb::PromptBlock>,
+}
+
+struct Queued {
+    row: ChatPromptRow,
+    preview: pb::QueuedPrompt,
+}
+
+/// An approval that waits. The state of the decoder has no content, so the
+/// input of the request is kept here for the answer.
+struct Pending {
+    request_id: String,
+    input: Value,
+    event: pb::AgentEvent,
+}
+
+/// An attached picture, ready for the user frame.
+struct Picture {
+    /// The size of the file.
+    bytes: usize,
+    /// The file in base64.
+    data: String,
+}
+
+struct Run {
+    generation: u64,
+    init_id: String,
+    /// The agent answered `initialize`.
+    ready: bool,
+    /// The model that the process runs with.
+    model: String,
+    /// Why the engine stops it. `None`: it does not.
+    reason: Option<&'static str>,
+    /// Before the answer to `initialize`: when the agent printed its last
+    /// line, and the hooks of the owner that started and did not answer
+    /// yet (CONTRACTS-3.md 6.2, the start).
+    last_line: Instant,
+    hooks: HashSet<String>,
+}
+
+struct Turn {
+    turn_id: String,
+    /// The version of the agent before the turn.
+    version: String,
+    interrupted: bool,
+}
+
+struct OpenItem {
+    started: pb::AgentEvent,
+    channels: Vec<Channel>,
+}
+
+struct Channel {
+    channel: i32,
+    /// Bytes of this channel so far.
+    total: u64,
+    /// The end of the text, at most `OPEN_ITEM_TEXT_MAX_BYTES`.
+    text: String,
+    estimated_tokens: Option<u32>,
+}
+
+/// What one `record` gave.
+struct Recorded {
+    at: Option<RecordRef>,
+    /// The record closed the turn.
+    turn_completed: bool,
+    /// The turn ended at a usage limit (`TurnCompleted.limit`).
+    limit: bool,
+    /// The turn ended in an error, by its `result` or its status.
+    failed: bool,
+    /// For a `control_response` of the agent: the request and its subtype.
+    response: Option<(String, String)>,
+}
+
+/// What the manager reads of a frame of the agent itself.
+#[derive(serde::Deserialize, Default)]
+struct Head {
+    #[serde(default, rename = "type")]
+    kind: String,
+    #[serde(default)]
+    request: Option<HeadRequest>,
+    #[serde(default)]
+    response: Option<HeadResponse>,
+    /// Of a `result` frame.
+    #[serde(default)]
+    is_error: Option<bool>,
+}
+
+#[derive(serde::Deserialize)]
+struct HeadRequest {
+    #[serde(default)]
+    input: Option<Value>,
+}
+
+#[derive(serde::Deserialize)]
+struct HeadResponse {
+    #[serde(default)]
+    request_id: String,
+    #[serde(default)]
+    subtype: String,
+}
+
+/// An error of the journal for a client: the path stays in the log.
+fn journal_error(error: JournalError) -> EngineError {
+    tracing::error!(%error, "the journal of a chat");
+    let cause = match &error {
+        JournalError::Io { source, .. } => source.to_string(),
+        JournalError::Corrupt { segment, offset, .. } => format!("damaged in segment {segment} at offset {offset}"),
+        other => other.to_string(),
+    };
+    EngineError::internal("the journal of the chat", cause)
+}
+
+fn poisoned<T>(_: T) -> EngineError {
+    EngineError::internal("the chats", "their lock is poisoned")
+}
+
+/// The start instruction of an agent process (CONTRACTS-3.md section 13).
+pub fn start_instruction(project: &ProjectRow, workspace: &pb::Workspace) -> String {
+    let mut lines = Vec::new();
+    if project.kind == pb::ProjectKind::Folder {
+        lines.push(format!(
+            "You work in the folder of the project \"{}\". It is not a git repository.",
+            project.name
+        ));
+    } else {
+        lines.push(format!(
+            "You work in a git worktree of the project \"{}\", on the branch {}, made from {}.",
+            project.name, workspace.branch, workspace.start_ref
+        ));
+    }
+    lines.push(
+        "The folder .context/ is for notes, plans and files that must not be committed. Git ignores it. \
+         Files that the user attached are in .context/attachments/."
+            .to_string(),
+    );
+    if !project.settings.shared_folders.is_empty() {
+        lines.push(format!(
+            "These paths are links to folders that every workspace of this project shares. \
+             A change there is a change for all of them: {}.",
+            project.settings.shared_folders.join(", ")
+        ));
+    }
+    if workspace.port_base != 0 {
+        lines.push(format!(
+            "A dev server must listen on the port in $PITWALL_PORT ({}). The {PORT_BLOCK} ports from it are free for this workspace.",
+            workspace.port_base
+        ));
+    }
+    lines.join("\n")
+}
+
+/// A `system` frame `hook_started` adds its `hook_id`, `hook_response`
+/// takes it away. Any other line changes nothing.
+fn note_hook(hooks: &mut HashSet<String>, line: &[u8]) {
+    // Cheap first: most lines are not hook frames.
+    if !line.windows(5).any(|part| part == b"hook_") {
+        return;
+    }
+    let Ok(frame) = serde_json::from_slice::<Value>(line) else { return };
+    let Some(id) = frame["hook_id"].as_str() else { return };
+    match frame["subtype"].as_str() {
+        Some("hook_started") => {
+            hooks.insert(id.to_string());
+        }
+        Some("hook_response") => {
+            hooks.remove(id);
+        }
+        _ => {}
+    }
+}
+
+/// The program `pitwall` beside the running `pitwalld`: the server of the
+/// tool hub for the agent (section 16.3). The two always ship together.
+fn hub_tool() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|folder| folder.join("pitwall")))
+        .unwrap_or_else(|| PathBuf::from("pitwall"))
+}
+
+/// The config folder of an account of `claude` (section 3.2). `None` for
+/// the alias `a`: the default folder, with the variable not set.
+fn config_dir(home: &std::path::Path, account: &str) -> Option<PathBuf> {
+    (account != "a").then(|| home.join(format!(".claude-{account}")))
+}
+
+/// The first `claude` that can run in a `PATH`.
+fn find_in_path(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::env::split_paths(path)
+        .map(|folder| folder.join("claude"))
+        .find(|program| std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+}
+
+/// The program of the agent: `claude_path` of `state/settings.json`, else
+/// the first `claude` in the `PATH` of this process (section 6.2).
+pub fn claude_program(paths: &pitwall_core::Paths) -> Result<String, EngineError> {
+    let named = std::fs::read(paths.settings_file())
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|settings| settings["claude_path"].as_str().map(str::to_string));
+    if let Some(named) = named {
+        return Ok(named);
+    }
+    std::env::var_os("PATH")
+        .and_then(|path| find_in_path(&path))
+        .map(|program| program.to_string_lossy().into_owned())
+        .ok_or_else(|| {
+            EngineError::not_found("claude is not installed: it is not in the PATH, and state/settings.json names no claude_path")
+        })
+}
+
+/// The title that a chat gets from its first prompt: the first line of its
+/// first text, at most `CHAT_TITLE_MAX` characters.
+fn title_of(blocks: &[pb::PromptBlock]) -> String {
+    let text = blocks.iter().find_map(|block| match &block.block {
+        Some(Block::Text(text)) => Some(text.as_str()),
+        _ => None,
+    });
+    let line = text.unwrap_or("").trim().lines().next().unwrap_or("");
+    line.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(CHAT_TITLE_MAX)
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// The preview of a prompt of the queue: each text cut at a character
+/// border at or below `PROMPT_PREVIEW_MAX_BYTES`.
+fn preview_of(prompt_id: &str, blocks: &[pb::PromptBlock]) -> pb::QueuedPrompt {
+    let mut cut = false;
+    let blocks = blocks
+        .iter()
+        .map(|block| match &block.block {
+            Some(Block::Text(text)) if text.len() > PROMPT_PREVIEW_MAX_BYTES => {
+                cut = true;
+                let mut end = PROMPT_PREVIEW_MAX_BYTES;
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                pb::PromptBlock {
+                    block: Some(Block::Text(text[..end].to_string())),
+                }
+            }
+            _ => block.clone(),
+        })
+        .collect();
+    pb::QueuedPrompt {
+        prompt_id: prompt_id.to_string(),
+        blocks,
+        cut,
+    }
+}
+
+/// True for `.context/attachments/<id>/<name>` (section 7.2).
+fn is_attachment_path(path: &str) -> bool {
+    let Some(rest) = path.strip_prefix(".context/attachments/") else {
+        return false;
+    };
+    let parts: Vec<&str> = rest.split('/').collect();
+    parts.len() == 2
+        && parts
+            .iter()
+            .all(|part| !part.is_empty() && *part != "." && *part != ".." && !part.contains('\0'))
+}
+
+/// The file of an attachment of a workspace, with every link resolved.
+/// `None` when the path has another form, when there is no such file, or
+/// when a link leads out of `.context/attachments/` of the workspace: the
+/// agent can make links in its workspace, and the engine must not read a
+/// file of the host for it.
+fn attachment_file(folder: &std::path::Path, path: &str) -> Option<PathBuf> {
+    if !is_attachment_path(path) {
+        return None;
+    }
+    let inside = folder.canonicalize().ok()?.join(".context/attachments");
+    let file = folder.join(path).canonicalize().ok()?;
+    (file.starts_with(&inside) && file.is_file()).then_some(file)
+}
+
+/// The paths of the pictures of a prompt.
+fn pictures_of(blocks: &[pb::PromptBlock]) -> Vec<String> {
+    blocks
+        .iter()
+        .filter_map(|block| match &block.block {
+            Some(Block::Attachment(attachment)) if IMAGE_TYPES.contains(&attachment.media_type.as_str()) => Some(attachment.path.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An attached picture, read and encoded. `None`: it is above
+/// `ATTACHMENT_IMAGE_MAX_BYTES`, and goes to the agent as its path.
+async fn read_picture(folder: &std::path::Path, path: &str) -> std::io::Result<Option<Picture>> {
+    use tokio::io::AsyncReadExt;
+    // Checked again: the file can have changed since the prompt was accepted.
+    let file = attachment_file(folder, path).ok_or(std::io::ErrorKind::NotFound)?;
+    let mut bytes = Vec::new();
+    // One byte more than the limit tells a bigger file, however it grows.
+    tokio::fs::File::open(file)
+        .await?
+        .take(ATTACHMENT_IMAGE_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await?;
+    if bytes.len() as u64 > ATTACHMENT_IMAGE_MAX_BYTES {
+        return Ok(None);
+    }
+    Ok(Some(Picture {
+        bytes: bytes.len(),
+        data: base64(&bytes),
+    }))
+}
+
+/// The user frame of a prompt (section 6.3), and what the `sent` record
+/// holds when the frame has a picture: the base64 data is replaced. A
+/// picture that is not in `pictures` (too big, or not read) is its path only.
+fn user_frame(blocks: &[pb::PromptBlock], pictures: &HashMap<String, Picture>) -> (Vec<u8>, Option<Vec<u8>>) {
+    let (mut content, mut journaled, mut has_picture) = (Vec::new(), Vec::new(), false);
+    for block in blocks {
+        match &block.block {
+            Some(Block::Text(text)) => {
+                content.push(json!({ "type": "text", "text": text }));
+                journaled.push(json!({ "type": "text", "text": text }));
+            }
+            Some(Block::Attachment(attachment)) => {
+                if let Some(picture) = pictures.get(&attachment.path) {
+                    let source = |data: &str| json!({ "type": "image", "source": { "type": "base64", "media_type": attachment.media_type, "data": data } });
+                    journaled.push(source(&format!("{} bytes, in {}", picture.bytes, attachment.path)));
+                    content.push(source(&picture.data));
+                    has_picture = true;
+                }
+                content.push(json!({ "type": "text", "text": attachment.path }));
+                journaled.push(json!({ "type": "text", "text": attachment.path }));
+            }
+            None => {}
+        }
+    }
+    let frame = |content: Vec<Value>| {
+        json!({ "type": "user", "message": { "role": "user", "content": content } })
+            .to_string()
+            .into_bytes()
+    };
+    (frame(content), has_picture.then(|| frame(journaled)))
+}
+
+/// A model or an effort goes on the command line of the agent as one
+/// argument: it must not look like a flag.
+fn check_argument(what: &str, value: &str) -> Result<(), EngineError> {
+    if value.starts_with('-') || value.chars().count() > 64 || value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(EngineError::invalid(format!(
+            "{what} has at most 64 characters, with no space, and it does not start with -"
+        )));
+    }
+    Ok(())
+}
+
+fn check_title(title: &str) -> Result<(), EngineError> {
+    if title.chars().count() > CHAT_TITLE_MAX || title.chars().any(char::is_control) {
+        return Err(EngineError::invalid(format!(
+            "the title of a chat has at most {CHAT_TITLE_MAX} characters and no control character"
+        )));
+    }
+    Ok(())
+}
+
+/// Base64 with padding, for a picture in a prompt (section 6.3).
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let group = (u32::from(chunk[0]) << 16) | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8) | u32::from(*chunk.get(2).unwrap_or(&0));
+        for (index, shift) in [18, 12, 6, 0].into_iter().enumerate() {
+            if index <= chunk.len() {
+                out.push(ALPHABET[(group >> shift) as usize & 63] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+/// How long an idle watcher sleeps before it looks again. `None`: the
+/// process was idle with an empty queue for `AGENT_IDLE_STOP`, and stops.
+fn idle_left(idle_since: Option<Instant>, queue_empty: bool, now: Instant) -> Option<Duration> {
+    match idle_since {
+        Some(since) if queue_empty => {
+            let idle = now.saturating_duration_since(since);
+            (idle < AGENT_IDLE_STOP).then(|| AGENT_IDLE_STOP - idle)
+        }
+        _ => Some(AGENT_IDLE_STOP),
+    }
+}
+
+/// The epoch of the `session:` stream of a chat (section 11.2 rule 1).
+fn epoch_of(cuts: u32) -> u32 {
+    pitwall_agent::claude::decode::DECODER_VERSION
+        .wrapping_mul(65_536)
+        .wrapping_add(cuts % 65_536)
+}
+
+impl State {
+    fn chat(&self) -> pb::Chat {
+        pb::Chat {
+            chat_id: self.row.chat_id.clone(),
+            workspace_id: self.row.workspace_id.clone(),
+            agent: self.row.agent.clone(),
+            account: self.row.account.clone(),
+            title: self.row.title.clone(),
+            model: self.row.model.clone(),
+            effort: self.row.effort.clone(),
+            native_session_id: self.row.native_session_id.clone(),
+            state: self.session as i32,
+            last_seq: self.row.last_seq,
+            pending_approvals: self.pending.len() as u32,
+            created_ms: self.row.created_ms,
+            active_ms: self.row.active_ms,
+            queued: self.queue.len() as u32,
+            resets_at_ms: match self.session {
+                pb::SessionState::LimitWait => self.limit_wait().unwrap_or(0),
+                _ => 0,
+            },
+        }
+    }
+
+    /// The prompt of the engine after a limit is accepted and not yet
+    /// delivered: it is the head of the queue.
+    fn again_accepted(&self) -> bool {
+        self.again_id.is_some() && self.queue.first().map(|head| &head.row.prompt_id) == self.again_id.as_ref()
+    }
+
+    /// `Some` while the chat waits at a limit of its account, from the
+    /// note `limit_wait` to the next turn: the reset, or 0 when it is not
+    /// known (CONTRACTS-6.md 9.2).
+    fn limit_wait(&self) -> Option<u64> {
+        self.decoder.limit_turn().and_then(|limit| limit.wait)
+    }
+
+    /// A transient event of an item that streams: kept for rule 5 of 11.2.
+    fn keep_open(&mut self, event: &pb::AgentEvent) {
+        match &event.body {
+            Some(EventBody::ItemStarted(_)) => {
+                self.open.retain(|item| item.started.item_id != event.item_id);
+                self.open.push(OpenItem {
+                    started: event.clone(),
+                    channels: Vec::new(),
+                });
+            }
+            Some(EventBody::ItemDelta(delta)) => {
+                let Some(item) = self.open.iter_mut().find(|item| item.started.item_id == event.item_id) else {
+                    return;
+                };
+                let channel = match item.channels.iter_mut().position(|c| c.channel == delta.channel) {
+                    Some(index) => &mut item.channels[index],
+                    None => {
+                        item.channels.push(Channel {
+                            channel: delta.channel,
+                            total: 0,
+                            text: String::new(),
+                            estimated_tokens: None,
+                        });
+                        let last = item.channels.len() - 1;
+                        &mut item.channels[last]
+                    }
+                };
+                channel.total += delta.text.len() as u64;
+                channel.text.push_str(&delta.text);
+                if channel.text.len() > OPEN_ITEM_TEXT_MAX_BYTES {
+                    let mut start = channel.text.len() - OPEN_ITEM_TEXT_MAX_BYTES;
+                    while !channel.text.is_char_boundary(start) {
+                        start += 1;
+                    }
+                    channel.text.drain(..start);
+                }
+                if delta.estimated_tokens.is_some() {
+                    channel.estimated_tokens = delta.estimated_tokens;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The transient events that a late subscriber gets for the items that
+    /// stream now.
+    fn open_events(&self) -> Vec<pb::AgentEvent> {
+        let mut events = Vec::new();
+        for item in &self.open {
+            events.push(item.started.clone());
+            for channel in &item.channels {
+                let hidden = channel.total - channel.text.len() as u64;
+                events.push(pb::AgentEvent {
+                    body: Some(EventBody::ItemDelta(pb::ItemDelta {
+                        channel: channel.channel,
+                        text: channel.text.clone(),
+                        estimated_tokens: channel.estimated_tokens,
+                        cut: hidden > 0,
+                        offset: hidden,
+                    })),
+                    ..item.started.clone()
+                });
+            }
+        }
+        events
+    }
+}
+
+impl Engine {
+    // ------------------------------------------------------------ helpers
+
+    fn chats(&self) -> &Chats {
+        &self.inner.chats
+    }
+
+    /// The chat of an ID. `NOT_FOUND` for none.
+    fn chat(&self, chat_id: &str) -> Result<Arc<Chat>, EngineError> {
+        if let Some(chat) = self.chats().all.lock().map_err(poisoned)?.get(chat_id) {
+            return Ok(chat.clone());
+        }
+        match self.store(|s| s.chat(chat_id))? {
+            // Its journal did not open at the start of the engine.
+            Some(_) => Err(EngineError::internal(
+                "the chat",
+                "its journal did not open at the start of the engine. The log has the cause",
+            )),
+            None => Err(EngineError::not_found(format!("no chat {chat_id}"))),
+        }
+    }
+
+    fn add_chat(&self, state: State) -> Result<Arc<Chat>, EngineError> {
+        let chat = Arc::new(Chat {
+            chat_id: state.row.chat_id.clone(),
+            workspace_id: state.row.workspace_id.clone(),
+            dir: self.paths().chat(&state.row.chat_id),
+            events: broadcast::channel(SESSION_SUBSCRIBER_QUEUE).0,
+            in_turn: AtomicBool::new(false),
+            exited: watch::channel(0).0,
+            state: AsyncMutex::new(state),
+        });
+        self.chats()
+            .all
+            .lock()
+            .map_err(poisoned)?
+            .insert(chat.chat_id.clone(), chat.clone());
+        Ok(chat)
+    }
+
+    fn all_chats(&self) -> Vec<Arc<Chat>> {
+        self.chats()
+            .all
+            .lock()
+            .map(|all| all.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// True from the start of the planned stop of the agents on.
+    pub(crate) fn chats_stopping(&self) -> bool {
+        self.chats().stopping.load(Ordering::SeqCst)
+    }
+
+    fn set_slot(&self, chat_id: &str, idle_since: Option<Instant>) {
+        if let Ok(mut slots) = self.chats().slots.lock()
+            && let Some(slot) = slots.get_mut(chat_id)
+        {
+            *slot = idle_since;
+        }
+    }
+
+    /// The agent processes that run, each with the ID of its workspace. One
+    /// that ended is left out, also when the system gave its ID to another
+    /// process since: the start time must still be the same.
+    pub(crate) fn agent_processes(&self) -> Vec<(String, u32)> {
+        let Ok(processes) = self.chats().processes.lock() else {
+            return Vec::new();
+        };
+        processes
+            .values()
+            .filter(|(_, agent)| agent.start_time != 0 && procinfo::start_time(agent.pid).is_ok_and(|now| now == agent.start_time))
+            .map(|(workspace_id, agent)| (workspace_id.clone(), agent.pid))
+            .collect()
+    }
+
+    fn free_slot(&self, chat_id: &str) {
+        if let Ok(mut slots) = self.chats().slots.lock() {
+            slots.remove(chat_id);
+        }
+        if let Ok(mut processes) = self.chats().processes.lock() {
+            processes.remove(chat_id);
+        }
+    }
+
+    fn idle_since(&self, chat_id: &str) -> Option<Instant> {
+        self.chats().slots.lock().ok()?.get(chat_id).copied().flatten()
+    }
+
+    fn save_row(&self, st: &State) {
+        if let Err(error) = self.store(|s| s.update_chat(&st.row)) {
+            tracing::error!(%error, chat = %st.row.chat_id, "the row of a chat could not be written");
+        }
+    }
+
+    /// Puts the chat on the `host` stream when a field of section 3.1
+    /// changed: not for each event.
+    fn publish_chat(&self, st: &mut State) {
+        let now = st.chat();
+        let listed = |chat: &pb::Chat| pb::Chat {
+            last_seq: 0,
+            active_ms: 0,
+            ..chat.clone()
+        };
+        if st.published.as_ref().is_some_and(|old| listed(old) == listed(&now)) {
+            return;
+        }
+        self.registry().publish(|snapshot| {
+            match snapshot.chats.iter_mut().find(|old| old.chat_id == now.chat_id) {
+                Some(old) => *old = now.clone(),
+                None => snapshot.chats.push(now.clone()),
+            }
+            Some(Event::ChatUpserted(now.clone()))
+        });
+        st.published = Some(now);
+    }
+
+    /// The chats for the snapshot of a start, in the order of the store.
+    pub(crate) async fn chats_for_snapshot(&self) -> Result<Vec<pb::Chat>, EngineError> {
+        let mut chats = Vec::new();
+        for row in self.store(|s| s.chats())? {
+            let Ok(chat) = self.chat(&row.chat_id) else { continue };
+            let mut st = chat.state.lock().await;
+            let now = st.chat();
+            st.published = Some(now.clone());
+            chats.push(now);
+        }
+        Ok(chats)
+    }
+
+    fn fold_context(&self, st: &State, agent_version: &str) -> Result<FoldContext, EngineError> {
+        let workspace = self.workspace(&st.row.workspace_id)?;
+        let project = self.project(&workspace.project_id)?;
+        Ok(FoldContext {
+            chat_id: st.row.chat_id.clone(),
+            organization_id: project.organization_id,
+            workspace_id: st.row.workspace_id.clone(),
+            agent: st.row.agent.clone(),
+            agent_version: agent_version.to_string(),
+            account: st.row.account.clone(),
+        })
+    }
+
+    /// Writes the usage rows of a list of stored events.
+    fn store_usage(&self, st: &State, agent_version: &str, events: &[pb::AgentEvent]) {
+        let written = self
+            .fold_context(st, agent_version)
+            .and_then(|context| self.store(|s| s.insert_usage(&fold(&context, events))));
+        if let Err(error) = written {
+            tracing::error!(%error, chat = %st.row.chat_id, "the usage rows of a chat could not be written");
+        }
+    }
+
+    // ------------------------------------------------------- the one path
+
+    /// Everything that enters a chat: the journal, the decoder, the
+    /// numbers, the subscribers (section 6.4, step 4). A `stream_event`
+    /// frame of the agent is not journaled.
+    fn record(&self, chat: &Chat, st: &mut State, source: Source, payload: &[u8]) -> Result<Recorded, EngineError> {
+        let ts = now_ms();
+        let mut head = match source {
+            Source::Agent => serde_json::from_slice::<Head>(payload).unwrap_or_default(),
+            _ => Head::default(),
+        };
+        let at = if head.kind == "stream_event" {
+            None
+        } else {
+            // The journal is blocking disk code.
+            let at = tokio::task::block_in_place(|| st.journal.append(source, ts, payload)).map_err(journal_error)?;
+            st.row.active_ms = ts;
+            Some(at)
+        };
+        let events = st.decoder.push(source, ts, payload, at);
+        let was_in_turn = st.turn.is_some();
+        let (mut turn_completed, mut limit, mut failed) = (false, false, false);
+        let mut stored = Vec::new();
+        for mut event in events {
+            if event.raw_ref.is_none() {
+                st.keep_open(&event);
+                let _ = chat.events.send(event);
+                continue;
+            }
+            st.row.last_seq += 1;
+            event.seq = st.row.last_seq;
+            match &event.body {
+                Some(EventBody::SessionState(state)) => st.session = state.state(),
+                Some(EventBody::SessionStarted(started)) => {
+                    st.row.native_session_id = started.native_session_id.clone();
+                    st.agent_version = started.agent_version.clone();
+                }
+                Some(EventBody::ApprovalRequested(requested)) => st.pending.push(Pending {
+                    request_id: requested.request_id.clone(),
+                    input: head
+                        .request
+                        .as_mut()
+                        .and_then(|request| request.input.take())
+                        .unwrap_or_else(|| json!({})),
+                    event: event.clone(),
+                }),
+                Some(EventBody::ApprovalResolved(resolved)) => st.pending.retain(|pending| pending.request_id != resolved.request_id),
+                Some(EventBody::TurnStarted(_)) if st.turn.is_none() => {
+                    st.turn = Some(Turn {
+                        turn_id: event.turn_id.clone(),
+                        version: st.agent_version.clone(),
+                        interrupted: false,
+                    });
+                    chat.in_turn.store(true, Ordering::SeqCst);
+                    self.set_slot(&chat.chat_id, None);
+                }
+                Some(EventBody::TurnCompleted(completed)) => {
+                    turn_completed = true;
+                    limit = completed.limit;
+                    failed = head.is_error == Some(true) || completed.status() == pb::TurnStatus::Failed;
+                    // A turn ended without a limit: every account can be
+                    // tried again at the next one (CONTRACTS-6.md 9.2).
+                    if !limit {
+                        st.limited.clear();
+                    }
+                    st.open.clear();
+                }
+                Some(EventBody::SessionExited(_)) => st.open.clear(),
+                Some(EventBody::ItemCompleted(completed)) => {
+                    let id = completed.item.as_ref().map(|item| item.item_id.as_str()).unwrap_or_default();
+                    st.open.retain(|item| item.started.item_id != id);
+                }
+                _ => {}
+            }
+            let _ = chat.events.send(event.clone());
+            stored.push(event);
+        }
+        if was_in_turn || st.turn.is_some() {
+            st.turn_events.append(&mut stored);
+        } else if stored
+            .iter()
+            .any(|event| matches!(event.body, Some(EventBody::RatelimitUpdated(_))))
+        {
+            // Outside a turn the rows of a record are written at once: a
+            // limit frame can come after the `result`.
+            self.store_usage(st, &st.agent_version, &stored);
+        }
+        Ok(Recorded {
+            at,
+            turn_completed,
+            limit,
+            failed,
+            response: head.response.map(|response| (response.request_id, response.subtype)),
+        })
+    }
+
+    /// A note `notice` of the engine in the chat. The text holds no path of
+    /// the host (section 5.6).
+    fn notice(&self, chat: &Chat, st: &mut State, level: pb::NoticeLevel, text: &str) {
+        if let Err(error) = self.record(chat, st, Source::Engine, &notes::notice(level, text)) {
+            tracing::error!(%error, chat = %chat.chat_id, text, "a notice could not be written");
+        }
+    }
+
+    /// One line to the agent: the `sent` record first, then the line
+    /// (section 6.3). `journaled` is what the record holds when it is not
+    /// the line itself. The writer task of the process writes the line, so
+    /// the lock of the chat is never held over a pipe.
+    async fn send_line(&self, chat: &Chat, st: &mut State, line: &[u8], journaled: Option<&[u8]>) -> Result<(), EngineError> {
+        self.record(chat, st, Source::Sent, journaled.unwrap_or(line))?;
+        match st.process.as_mut() {
+            Some(process) => process.write_line(line).await,
+            None => Err(failed(ErrorCode::FailedPrecondition, "the chat has no agent process")),
+        }
+    }
+
+    // -------------------------------------------------------- the process
+
+    fn agent_spec(&self, st: &State) -> Result<Spec, EngineError> {
+        let workspace = self.workspace(&st.row.workspace_id)?;
+        // No process starts in a workspace that is archived, or on its way
+        // there or back (CONTRACTS-6.md section 2): it has no folder.
+        self.not_archived(&workspace)?;
+        let project = self.project(&workspace.project_id)?;
+        let login = self.login_of(&project.organization_id)?;
+        Ok(Spec {
+            program: vec![claude_program(self.paths())?],
+            cwd: workspace_folder(self.paths(), &project, &workspace),
+            env: workspace_env(self.paths(), &project, &workspace, &login),
+            config_dir: config_dir(&self.inner.options.home, &st.row.account),
+            model: st.row.model.clone(),
+            effort: st.row.effort.clone(),
+            system_append: start_instruction(&project, &workspace),
+            mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &st.row.chat_id),
+            allowed_tools: hub::allowed_tools(),
+            resume: st.row.native_session_id.clone(),
+        })
+    }
+
+    /// Room for one more process (section 6.2). With `AGENT_PROCESSES_MAX`
+    /// running, the one that was idle the longest is stopped first.
+    fn take_slot(&self, chat_id: &str) -> Result<(), EngineError> {
+        let full = || {
+            failed(
+                ErrorCode::LimitExceeded,
+                format!("{AGENT_PROCESSES_MAX} agent processes run, and none of them is idle"),
+            )
+        };
+        let mut slots = self.chats().slots.lock().map_err(poisoned)?;
+        if slots.len() >= AGENT_PROCESSES_MAX {
+            let mut idle: Vec<(Instant, String)> = slots.iter().filter_map(|(id, since)| Some(((*since)?, id.clone()))).collect();
+            idle.sort();
+            let all = self.chats().all.lock().map_err(poisoned)?;
+            // `try_lock`: a chat that is busy right now is not idle any
+            // more, and two chats never wait for each other.
+            let stopped = idle.iter().find_map(|(_, id)| {
+                let victim = all.get(id)?;
+                let mut state = victim.state.try_lock().ok()?;
+                if state.turn.is_some() {
+                    return None;
+                }
+                let process = state.process.take()?;
+                state.run.as_mut()?.reason = Some("idle");
+                Some((id.clone(), process))
+            });
+            let (id, mut process) = stopped.ok_or_else(full)?;
+            slots.remove(&id);
+            if let Ok(mut processes) = self.chats().processes.lock() {
+                processes.remove(&id);
+            }
+            // The reader task of that process writes its note `exit`.
+            tokio::spawn(async move { process.stop().await });
+        }
+        slots.insert(chat_id.to_string(), None);
+        Ok(())
+    }
+
+    /// Starts the agent process of a chat and writes `initialize` (6.2).
+    /// The answer comes to the reader task.
+    ///
+    /// A boxed future: the reader task that it starts comes back here for
+    /// the next prompt, and the compiler needs the type of one of the two.
+    fn start_process<'a>(
+        &'a self,
+        chat: &'a Arc<Chat>,
+        st: &'a mut State,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EngineError>> + Send + 'a>> {
+        Box::pin(self.start_process_now(chat, st))
+    }
+
+    async fn start_process_now(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
+        if self.chats_stopping() {
+            return Err(EngineError::new(ErrorCode::ShuttingDown, "the engine stops"));
+        }
+        let spec = self.agent_spec(st)?;
+        self.take_slot(&chat.chat_id)?;
+        let (process, output) = match AgentProcess::start(&spec, &chat.chat_id) {
+            Ok(started) => started,
+            Err(error) => {
+                self.free_slot(&chat.chat_id);
+                tracing::error!(%error, chat = %chat.chat_id, "an agent process did not start");
+                // The message names the program by its path: not for a client.
+                return Err(EngineError::new(error.code, error.message.replace(&spec.program[0], AGENT)));
+            }
+        };
+        // A start time of 0: the process ended already, and is no root.
+        let identity = ProcessIdentity {
+            pid: process.pid(),
+            start_time: procinfo::start_time(process.pid()).unwrap_or(0),
+        };
+        if let Ok(mut processes) = self.chats().processes.lock() {
+            processes.insert(chat.chat_id.clone(), (chat.workspace_id.clone(), identity));
+        }
+        st.started += 1;
+        let generation = st.started;
+        let init_id = new_id();
+        let note = notes::process(process.pid(), &st.agent_version, !spec.resume.is_empty(), &st.row.account);
+        st.process = Some(process);
+        st.run = Some(Run {
+            generation,
+            init_id: init_id.clone(),
+            ready: false,
+            model: spec.model,
+            reason: None,
+            last_line: Instant::now(),
+            hooks: HashSet::new(),
+        });
+        tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
+        tokio::spawn(self.clone().init_timer(chat.clone(), generation));
+        tokio::spawn(self.clone().idle_watcher(chat.clone(), generation));
+        self.record(chat, st, Source::Engine, &note)?;
+        let line = json!({ "type": "control_request", "request_id": init_id, "request": { "subtype": "initialize" } });
+        self.send_line(chat, st, line.to_string().as_bytes(), None).await
+    }
+
+    /// The reader task of one process: each line is a record, and the end
+    /// is the note `exit`.
+    async fn read_process(self, chat: Arc<Chat>, generation: u64, mut output: mpsc::Receiver<Output>) {
+        while let Some(output) = output.recv().await {
+            match output {
+                Output::Line(line) => self.on_frame(&chat, &line).await,
+                Output::TooLong => tracing::warn!(chat = %chat.chat_id, "a line of the agent above the limit of a record was dropped"),
+                Output::NotWritten => self.on_not_written(&chat, generation).await,
+                Output::Exit { code, signal } => {
+                    self.on_exit(&chat, generation, code, signal).await;
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn on_frame(&self, chat: &Arc<Chat>, line: &[u8]) {
+        let mut st = chat.state.lock().await;
+        let recorded = match self.record(chat, &mut st, Source::Agent, line) {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "a frame of the agent could not be recorded");
+                // The frame is lost for good. If it was the `result`, the
+                // turn would never end: so the process ends, and its end
+                // closes the turn.
+                if st.process.is_some() {
+                    self.notice(
+                        chat,
+                        &mut st,
+                        pb::NoticeLevel::Error,
+                        "A frame of the agent could not be written to the journal. The agent was stopped. \
+                         The log of the engine has the cause.",
+                    );
+                    self.begin_stop(chat, &mut st, "stopped");
+                    self.publish_chat(&mut st);
+                }
+                return;
+            }
+        };
+        if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
+            run.last_line = Instant::now();
+            note_hook(&mut run.hooks, line);
+        }
+        let answered = match (&recorded.response, &st.run) {
+            (Some((request_id, subtype)), Some(run)) if !run.ready && *request_id == run.init_id => Some(subtype == "success"),
+            _ => None,
+        };
+        match answered {
+            // The process is ready: the head of the queue is delivered.
+            Some(true) => {
+                if let Some(run) = st.run.as_mut() {
+                    run.ready = true;
+                }
+                self.set_slot(&chat.chat_id, Some(Instant::now()));
+                self.start_head(chat, &mut st, false).await;
+            }
+            // The decoder made the notice of the error. The start failed.
+            // This is the reader task, which writes the note `exit`: it
+            // must not wait for that note.
+            Some(false) => {
+                self.begin_stop(chat, &mut st, "stopped");
+            }
+            None => {}
+        }
+        if recorded.turn_completed {
+            // The first turn after a change of account at a limit.
+            let came_from = st.came_from.take();
+            let worked = st.turn_events.iter().any(|event| match &event.body {
+                Some(EventBody::ItemCompleted(completed)) => {
+                    completed.item.as_ref().is_some_and(|item| item.kind() != pb::ItemKind::UserMessage)
+                }
+                _ => false,
+            });
+            self.end_turn(chat, &mut st, true).await;
+            // The first of the three moments at which the queue goes on
+            // (7.4). Not when this `result` came while the process is being
+            // stopped: the owner, or the engine, ended this process.
+            if recorded.limit {
+                self.at_limit(chat, &mut st);
+            } else if let Some(old) = came_from.filter(|_| recorded.failed && !worked && st.next_account.is_none()) {
+                // The new account did not answer (no login, for one): the
+                // chat goes back to the account that it came from, where
+                // its limit is known, and waits. That account is not tried
+                // again by the engine.
+                let failed = st.row.account.clone();
+                st.limited.insert(failed.clone());
+                st.next_account = Some((old, "limit"));
+                st.gone_back = Some(failed);
+                self.begin_stop(chat, &mut st, "stopped");
+            } else if st.next_account.is_some() {
+                // The change of account takes effect at the end of the turn
+                // (CONTRACTS-6.md 9.1): the end of this process makes it.
+                if st.process.is_some() {
+                    self.begin_stop(chat, &mut st, "stopped");
+                    st.want_start = !st.queue.is_empty();
+                }
+            } else if self.wants_default_model(&st) {
+                self.begin_stop(chat, &mut st, "stopped");
+                st.want_start = !st.queue.is_empty();
+            } else {
+                self.start_head(chat, &mut st, false).await;
+            }
+        }
+        // A partial frame changes nothing that the `host` stream holds.
+        if recorded.at.is_some() {
+            self.publish_chat(&mut st);
+        }
+    }
+
+    /// A line was not written within `AGENT_STOP_WAIT`: the agent does not
+    /// read, so it is stopped. This is the reader task: it does not wait.
+    async fn on_not_written(&self, chat: &Arc<Chat>, generation: u64) {
+        let mut st = chat.state.lock().await;
+        if st.process.is_none() || !matches!(&st.run, Some(run) if run.generation == generation) {
+            return;
+        }
+        tracing::warn!(chat = %chat.chat_id, "the agent did not read a line of the engine: it is stopped");
+        self.notice(
+            chat,
+            &mut st,
+            pb::NoticeLevel::Error,
+            "The agent does not read what the engine writes. It was stopped.",
+        );
+        self.begin_stop(chat, &mut st, "stopped");
+        self.publish_chat(&mut st);
+    }
+
+    async fn on_exit(&self, chat: &Arc<Chat>, generation: u64, code: Option<i32>, signal: Option<String>) {
+        let mut st = chat.state.lock().await;
+        let run = st.run.take();
+        st.process = None;
+        self.free_slot(&chat.chat_id);
+        let reason = run.as_ref().and_then(|run| run.reason);
+        if reason.is_none() && run.is_some_and(|run| !run.ready) {
+            self.notice(
+                chat,
+                &mut st,
+                pb::NoticeLevel::Error,
+                "The agent ended before it answered the start request. The log of the engine has what it printed.",
+            );
+        }
+        let note = notes::exit(code, signal.as_deref(), reason.unwrap_or("crashed"));
+        if let Err(error) = self.record(chat, &mut st, Source::Engine, &note) {
+            tracing::error!(%error, chat = %chat.chat_id, "the note of the end of a process could not be written");
+            // The decoder saw no note, so it made no event. The process is
+            // gone all the same: no turn runs, and nothing waits for it.
+            // The next `process` note, or the next start of the engine,
+            // puts the journal right.
+            st.session = pb::SessionState::Exited;
+            st.pending.clear();
+            st.open.clear();
+        }
+        self.end_turn(chat, &mut st, false).await;
+        self.apply_account(chat, &mut st);
+        if let Some(failed) = st.gone_back.take() {
+            let text = format!("Account {failed} did not answer; this chat waits on {}", st.row.account);
+            self.notice(chat, &mut st, pb::NoticeLevel::Warning, &text);
+            self.wait_at_limit(chat, &mut st);
+        }
+        chat.exited.send_replace(generation);
+        if std::mem::take(&mut st.want_start) {
+            self.start_head(chat, &mut st, true).await;
+        }
+        // The turn that the engine was to start again did not start (the
+        // engine stops, the new process did not start or ended before it
+        // was ready): the journal says that it waits.
+        if st.run.is_none() {
+            self.park_again(chat, &mut st);
+        }
+        self.publish_chat(&mut st);
+    }
+
+    /// True when the owner set the model of the chat back to the default
+    /// of the agent, and the live process runs with another one. No line
+    /// tells a process that: it is stopped when no turn runs, and the next
+    /// one starts with no `--model`.
+    fn wants_default_model(&self, st: &State) -> bool {
+        st.process.is_some() && st.row.model.is_empty() && st.run.as_ref().is_some_and(|run| !run.model.is_empty())
+    }
+
+    /// Takes the process of a chat out and stops it in a task of its own:
+    /// a stop can take seconds, and the lock is free for it. The reader
+    /// task of the process writes the note `exit`. The answer is the number
+    /// of the process that is being stopped, also when another stop took it
+    /// already. `None`: the chat has no process.
+    fn begin_stop(&self, chat: &Chat, st: &mut State, reason: &'static str) -> Option<u64> {
+        let generation = st.run.as_ref()?.generation;
+        if let Some(mut process) = st.process.take() {
+            if let Some(run) = st.run.as_mut() {
+                run.reason = Some(reason);
+            }
+            tokio::spawn(async move { process.stop().await });
+        }
+        self.free_slot(&chat.chat_id);
+        Some(generation)
+    }
+
+    /// Stops the process of a chat, and returns when its note `exit` is
+    /// written. Never for the reader task of that process: it writes the
+    /// note.
+    async fn stop_process(&self, chat: &Arc<Chat>, mut st: MutexGuard<'_, State>, reason: &'static str) {
+        let Some(generation) = self.begin_stop(chat, &mut st, reason) else {
+            return;
+        };
+        drop(st);
+        let mut exited = chat.exited.subscribe();
+        let _ = exited.wait_for(|newest| *newest >= generation).await;
+    }
+
+    /// The start failed when the agent did not answer `initialize` and was
+    /// silent for `AGENT_INIT_WAIT` with no hook of the owner running, or
+    /// at `AGENT_INIT_MAX` in any case (CONTRACTS-3.md 6.2). The owner's
+    /// `SessionStart` hooks run before the answer: on the 14, under 20
+    /// starts, one took more than 30 seconds (test 13, 12 Nov).
+    async fn init_timer(self, chat: Arc<Chat>, generation: u64) {
+        let started = Instant::now();
+        let mut wait = AGENT_INIT_WAIT;
+        let mut st = loop {
+            tokio::time::sleep(wait).await;
+            let st = chat.state.lock().await;
+            let Some(run) = st
+                .run
+                .as_ref()
+                .filter(|run| st.process.is_some() && run.generation == generation && !run.ready)
+            else {
+                return;
+            };
+            let now = Instant::now();
+            if now.duration_since(started) >= AGENT_INIT_MAX {
+                break st;
+            }
+            let silent = now.duration_since(run.last_line);
+            if run.hooks.is_empty() && silent >= AGENT_INIT_WAIT {
+                break st;
+            }
+            // A hook runs: look again in a while. Else: when the silence would reach the wait.
+            wait = if run.hooks.is_empty() {
+                AGENT_INIT_WAIT - silent
+            } else {
+                AGENT_INIT_WAIT
+            };
+            wait = wait.min(AGENT_INIT_MAX.saturating_sub(now.duration_since(started)));
+        };
+        let text = format!(
+            "The agent did not answer the start request in {} seconds. It was stopped. The prompt waits in the queue.",
+            started.elapsed().as_secs()
+        );
+        self.notice(&chat, &mut st, pb::NoticeLevel::Error, &text);
+        self.stop_process(&chat, st, "stopped").await;
+    }
+
+    /// The idle stop of section 6.2, for one process.
+    async fn idle_watcher(self, chat: Arc<Chat>, generation: u64) {
+        let mut wait = AGENT_IDLE_STOP;
+        loop {
+            tokio::time::sleep(wait).await;
+            let st = chat.state.lock().await;
+            if st.process.is_none() || !matches!(&st.run, Some(run) if run.generation == generation) {
+                return;
+            }
+            // The queue of a chat in `LIMIT_WAIT` waits for the owner: its
+            // process does not live for it.
+            let nothing_waits = st.again.is_none() && (st.queue.is_empty() || st.limit_wait().is_some());
+            match idle_left(self.idle_since(&chat.chat_id), nothing_waits, Instant::now()) {
+                Some(left) => wait = left,
+                None => return self.stop_process(&chat, st, "idle").await,
+            }
+        }
+    }
+
+    /// The planned stop of the engine: every agent process is stopped with
+    /// the reason `engine_stop` (section 6.2). `pitwalld` calls it before
+    /// the registry shuts down. It returns after `AGENTS_STOP_MAX` at the
+    /// latest: a chat that is busy for longer must not hold the engine.
+    pub async fn stop_agents(&self) {
+        self.chats().stopping.store(true, Ordering::SeqCst);
+        let deadline = tokio::time::Instant::now() + AGENTS_STOP_MAX;
+        let stops: Vec<_> = self
+            .all_chats()
+            .into_iter()
+            .map(|chat| {
+                let (engine, chat_id) = (self.clone(), chat.chat_id.clone());
+                let stop = tokio::spawn(async move {
+                    let st = chat.state.lock().await;
+                    engine.stop_process(&chat, st, "engine_stop").await;
+                });
+                (chat_id, stop)
+            })
+            .collect();
+        for (chat, stop) in stops {
+            match tokio::time::timeout_at(deadline, stop).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::error!(%error, %chat, "the stop of an agent process failed"),
+                // Its task goes on, for as long as the engine still lives.
+                Err(_) => tracing::error!(%chat, "the agent process of a chat did not stop in time: the engine goes on"),
+            }
+        }
+    }
+
+    // ----------------------------------------------------------- the turn
+
+    /// Starts the head of the queue when no turn runs (section 7.4). A
+    /// start that fails is a notice in the chat, and the prompt stays.
+    ///
+    /// `asked`: the owner asked for it, with `send_prompt` or `retry_chat`.
+    /// Only then a process is started, now or after the end of the one
+    /// that is being stopped. Else the head goes to a process that is ready
+    /// (after a `result`), or it waits: the owner looks first.
+    async fn start_head(&self, chat: &Arc<Chat>, st: &mut State, asked: bool) {
+        // In a planned stop nothing starts, and that is no notice.
+        if st.turn.is_some() || self.chats_stopping() {
+            return;
+        }
+        // The prompt of the engine after a limit goes first. Without it the
+        // queue of a chat in `LIMIT_WAIT` waits for the owner's choice
+        // (CONTRACTS-6.md 9.2).
+        if st.again.is_none() && !st.again_accepted() && (st.queue.is_empty() || st.limit_wait().is_some()) {
+            return;
+        }
+        match (&st.run, st.process.is_some()) {
+            (None, _) if !asked => {}
+            (None, _) => {
+                if let Err(error) = self.start_process(chat, st).await {
+                    let text = format!("The agent did not start: {}. The prompt waits in the queue.", error.message);
+                    self.notice(chat, st, pb::NoticeLevel::Error, &text);
+                    if st.run.is_none() {
+                        self.park_again(chat, st);
+                    }
+                }
+            }
+            // The head waits for a process with the default model.
+            (Some(run), true) if run.ready && self.wants_default_model(st) => {
+                self.begin_stop(chat, st, "stopped");
+                st.want_start = true;
+            }
+            (Some(run), true) if run.ready => {
+                if !self.pictures_ready(chat, st) {
+                    return;
+                }
+                // Before the checkpoint: a restore must see the turn.
+                chat.in_turn.store(true, Ordering::SeqCst);
+                if let Err(error) = self.deliver(chat, st).await {
+                    tracing::error!(%error, chat = %chat.chat_id, "a prompt could not be given to the agent");
+                    self.notice(
+                        chat,
+                        st,
+                        pb::NoticeLevel::Error,
+                        "The prompt could not be given to the agent. The log of the engine has the cause.",
+                    );
+                }
+                chat.in_turn.store(st.turn.is_some(), Ordering::SeqCst);
+            }
+            // It starts: the answer to `initialize` comes here again.
+            (Some(_), true) => {}
+            // It is being stopped: its end comes here again.
+            (Some(_), false) => st.want_start |= asked,
+        }
+    }
+
+    /// True when the head of the queue can be given to the agent: it has
+    /// no picture, or its pictures are read. Else a task reads them, with
+    /// no lock of the chat held over a file of megabytes, and comes back
+    /// to `start_head`.
+    fn pictures_ready(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+        let (prompt_id, paths) = match (&st.again, st.queue.first()) {
+            (Some(again), _) => (again.prompt_id.clone(), pictures_of(&again.blocks)),
+            (None, Some(head)) => (head.row.prompt_id.clone(), pictures_of(&head.preview.blocks)),
+            (None, None) => return true,
+        };
+        if paths.is_empty() || st.loaded.as_ref().is_some_and(|(loaded, _)| *loaded == prompt_id) {
+            return true;
+        }
+        if !std::mem::replace(&mut st.loading, true) {
+            tokio::spawn(self.clone().load_pictures(chat.clone(), prompt_id, paths));
+        }
+        false
+    }
+
+    /// Reads the pictures of one prompt, then gives the head of the queue
+    /// to a process that is ready. It starts no process: the owner can
+    /// have stopped the chat in between.
+    ///
+    /// A boxed future, as `start_process`: `start_head` starts this task,
+    /// and this task comes back to `start_head`.
+    fn load_pictures(
+        self,
+        chat: Arc<Chat>,
+        prompt_id: String,
+        paths: Vec<String>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let folder = self
+                .workspace(&chat.workspace_id)
+                .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)));
+            let mut pictures = HashMap::new();
+            match folder {
+                Ok(folder) => {
+                    for path in paths {
+                        match read_picture(&folder, &path).await {
+                            Ok(Some(picture)) => {
+                                pictures.insert(path, picture);
+                            }
+                            Ok(None) => tracing::info!(%path, "an attached picture is above the limit: the agent gets its path"),
+                            // The agent still gets the path, and says what it finds there.
+                            Err(error) => tracing::warn!(%error, %path, "an attached picture could not be read"),
+                        }
+                    }
+                }
+                Err(error) => tracing::warn!(%error, chat = %chat.chat_id, "the folder of the pictures of a prompt"),
+            }
+            let mut st = chat.state.lock().await;
+            st.loading = false;
+            st.loaded = Some((prompt_id, pictures));
+            self.start_head(&chat, &mut st, false).await;
+            // Not given to the agent (no process is ready, or the head is
+            // another prompt now): megabytes do not wait in memory. They
+            // are read again when the head starts.
+            st.loaded = None;
+            self.publish_chat(&mut st);
+        })
+    }
+
+    /// The blocks of an accepted prompt, from its `prompt` note.
+    fn prompt_blocks(&self, chat: &Chat, row: &ChatPromptRow) -> Result<Vec<pb::PromptBlock>, EngineError> {
+        read::blocks_at(
+            &chat.dir,
+            RecordRef {
+                segment: row.segment,
+                offset: row.offset,
+            },
+        )
+    }
+
+    /// Accepts a prompt: the note, `sync`, the row, the queue (section 7.3
+    /// rule 2). `first`: at the head of the queue, for the prompt that the
+    /// engine makes after a limit.
+    fn accept(&self, chat: &Chat, st: &mut State, prompt_id: &str, blocks: &[pb::PromptBlock], first: bool) -> Result<(), EngineError> {
+        let recorded = self.record(chat, st, Source::Engine, &notes::prompt(prompt_id, blocks))?;
+        let at = recorded
+            .at
+            .ok_or_else(|| EngineError::internal("the prompt", "its note has no place"))?;
+        // From here the engine owns the prompt (7.1).
+        tokio::task::block_in_place(|| st.journal.sync()).map_err(journal_error)?;
+        let row = ChatPromptRow {
+            chat_id: chat.chat_id.clone(),
+            prompt_id: prompt_id.to_string(),
+            state: pb::PromptState::Accepted,
+            segment: at.segment,
+            offset: at.offset,
+            accepted_ms: st.row.active_ms,
+        };
+        self.store(|s| s.insert_chat_prompt(&row))?;
+        let queued = Queued {
+            row,
+            preview: preview_of(prompt_id, blocks),
+        };
+        match first {
+            true => st.queue.insert(0, queued),
+            false => st.queue.push(queued),
+        }
+        Ok(())
+    }
+
+    /// Steps 2 and 3 of section 6.4 for the head of the queue.
+    async fn deliver(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
+        // The prompt of the engine after a limit: accepted here and
+        // delivered at once, so that it never waits in a queue that a
+        // restart of the engine would put in another order.
+        if let Some(again) = st.again.take() {
+            if let Err(error) = self.accept(chat, st, &again.prompt_id, &again.blocks, true) {
+                st.again = Some(again);
+                return Err(error);
+            }
+            st.again_id = Some(again.prompt_id);
+        }
+        let Some(head) = st.queue.first().map(|queued| queued.row.clone()) else {
+            return Ok(());
+        };
+        let blocks = tokio::task::block_in_place(|| self.prompt_blocks(chat, &head))?;
+        // The owner chose another model since the process started (6.3).
+        let model = st.row.model.clone();
+        if !model.is_empty() && st.run.as_ref().is_some_and(|run| run.model != model) {
+            let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "set_model", "model": model } });
+            self.send_line(chat, st, line.to_string().as_bytes(), None).await?;
+            if let Some(run) = st.run.as_mut() {
+                run.model = model;
+            }
+        }
+        let turn_id = new_id();
+        self.checkpoint_note(chat, st, pb::CheckpointKind::BeforePrompt, &turn_id).await;
+        // The row of the turn holds the state before its note (section 9 rule 1).
+        let decoder_state = st.decoder.state();
+        let first_seq = st.row.last_seq + 1;
+        let recorded = self.record(chat, st, Source::Engine, &notes::turn(&turn_id, &head.prompt_id, &blocks))?;
+        let at = recorded
+            .at
+            .ok_or_else(|| EngineError::internal("the turn", "its note has no place"))?;
+        let row = ChatTurnRow {
+            chat_id: chat.chat_id.clone(),
+            turn_no: st.turn_no + 1,
+            turn_id,
+            first_seq,
+            segment: at.segment,
+            offset: at.offset,
+            decoder_version: pitwall_agent::claude::decode::DECODER_VERSION,
+            decoder_state,
+        };
+        self.store(|s| {
+            s.insert_chat_turn(&row)?;
+            s.set_chat_prompt_state(&chat.chat_id, &head.prompt_id, pb::PromptState::Delivered)
+        })?;
+        st.turn_no = row.turn_no;
+        st.queue.remove(0);
+        st.again_id = None;
+        let pictures = match st.loaded.take() {
+            Some((prompt_id, pictures)) if prompt_id == head.prompt_id => pictures,
+            _ => HashMap::new(),
+        };
+        let (line, journaled) = user_frame(&blocks, &pictures);
+        self.send_line(chat, st, &line, journaled.as_deref()).await
+    }
+
+    /// A turn ended: by the `result` of the agent, or by the end of its
+    /// process (section 6.4, step 5). Does nothing when none was open.
+    async fn end_turn(&self, chat: &Arc<Chat>, st: &mut State, by_result: bool) {
+        if st.turn.is_some() && by_result {
+            let turn_id = st.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default();
+            self.checkpoint_note(chat, st, pb::CheckpointKind::TurnEnd, &turn_id).await;
+            self.probe_limits(&st.row.account, "turn_end", &chat.chat_id, &turn_id);
+        }
+        if let Err(error) = tokio::task::block_in_place(|| st.journal.sync()) {
+            tracing::error!(%error, chat = %chat.chat_id, "the journal of a chat could not be synced");
+        }
+        self.save_row(st);
+        let Some(turn) = st.turn.take() else { return };
+        let events = std::mem::take(&mut st.turn_events);
+        self.store_usage(st, &turn.version, &events);
+        chat.in_turn.store(false, Ordering::SeqCst);
+        if st.process.is_some() {
+            self.set_slot(&chat.chat_id, Some(Instant::now()));
+        }
+    }
+
+    // ----------------------------------------------------------- commands
+
+    pub(crate) async fn create_chat(&self, create: pb::CreateChat) -> Result<pb::Chat, EngineError> {
+        let workspace = self.workspace(&create.workspace_id)?;
+        if workspace.state != pb::WorkspaceState::Ready as i32 {
+            return Err(failed(ErrorCode::FailedPrecondition, "this workspace is not ready"));
+        }
+        check_argument("the model", &create.model)?;
+        check_argument("the effort", &create.effort)?;
+        let (accounts, _) = self.claude_accounts(&workspace.workspace_id)?;
+        // Section 3.2. The alias of an account is its name.
+        let account = match create.account.as_str() {
+            "" => accounts.first().cloned().unwrap_or_else(|| "a".to_string()),
+            "a" => "a".to_string(),
+            named if accounts.iter().any(|account| account == named) => named.to_string(),
+            named => return Err(EngineError::not_found(format!("the organization has no claude account {named}"))),
+        };
+        if self.store(|s| s.chats_of(&workspace.workspace_id))?.len() >= CHATS_MAX {
+            return Err(failed(
+                ErrorCode::LimitExceeded,
+                format!("a workspace has at most {CHATS_MAX} chats"),
+            ));
+        }
+        let now = now_ms();
+        let row = ChatRow {
+            chat_id: new_id(),
+            workspace_id: workspace.workspace_id,
+            agent: AGENT.to_string(),
+            account,
+            title: String::new(),
+            model: create.model,
+            effort: create.effort,
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: now,
+            active_ms: now,
+        };
+        let dir = self.paths().chat(&row.chat_id);
+        let journal = tokio::task::block_in_place(|| Journal::open(&dir)).map_err(journal_error)?;
+        self.store(|s| s.insert_chat(&row))?;
+        let chat = self.add_chat(State::new(row, journal))?;
+        let mut st = chat.state.lock().await;
+        self.publish_chat(&mut st);
+        Ok(st.chat())
+    }
+
+    pub(crate) async fn update_chat(&self, update: pb::UpdateChat) -> Result<pb::Chat, EngineError> {
+        let chat = self.chat(&update.chat_id)?;
+        // CONTRACTS-6.md 9.1: the name of an account of the organization
+        // for `claude`, or `a`.
+        if let Some(account) = &update.account
+            && account != "a"
+            && !self.claude_accounts(&chat.workspace_id)?.0.contains(account)
+        {
+            return Err(EngineError::not_found(format!("the organization has no claude account {account}")));
+        }
+        // An account with no config folder never logged in on this host,
+        // and the engine never makes that folder.
+        if let Some(account) = &update.account
+            && account != "a"
+            && !accounts::config_folder(&self.inner.options.home, account).is_dir()
+        {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                format!("account {account} is not logged in on this host"),
+            ));
+        }
+        if let Some(title) = &update.title {
+            check_title(title)?;
+        }
+        if let Some(model) = &update.model {
+            check_argument("the model", model)?;
+        }
+        if let Some(effort) = &update.effort {
+            check_argument("the effort", effort)?;
+        }
+        let mut st = chat.state.lock().await;
+        if let Some(title) = update.title {
+            st.row.title = title;
+        }
+        // A live process gets `set_model` before its next prompt (6.3).
+        if let Some(model) = update.model {
+            st.row.model = model;
+        }
+        // Back to the default model: an idle process is stopped now, one
+        // in a turn at the end of that turn, one that starts when it is ready.
+        if st.turn.is_none() && self.wants_default_model(&st) && st.run.as_ref().is_some_and(|run| run.ready) {
+            self.begin_stop(&chat, &mut st, "stopped");
+        }
+        // The effort counts from the next start of a process.
+        if let Some(effort) = update.effort {
+            st.row.effort = effort;
+        }
+        // The account changes at a turn boundary (CONTRACTS-6.md 9.1): now
+        // with no process, at the end of an idle process, which is stopped
+        // now, or at the end of the process of the turn that runs, which
+        // is stopped at the end of that turn.
+        if let Some(account) = update.account {
+            st.next_account = (account != st.row.account).then_some((account, "user"));
+            if st.next_account.is_some() && st.run.is_none() {
+                self.apply_account(&chat, &mut st);
+            } else if st.next_account.is_some() && st.turn.is_none() {
+                // A process that starts for a prompt: the next one takes it.
+                // And one whose head waits for its pictures to be read.
+                let starting = st.process.is_some() && st.run.as_ref().is_some_and(|run| !run.ready);
+                let waited = starting || st.loading;
+                self.begin_stop(&chat, &mut st, "stopped");
+                st.want_start |= waited && (st.again.is_some() || !st.queue.is_empty());
+            }
+        }
+        self.store(|s| s.update_chat(&st.row))?;
+        self.publish_chat(&mut st);
+        Ok(st.chat())
+    }
+
+    /// Section 7.2: the blocks of a prompt.
+    fn check_blocks(&self, workspace_id: &str, blocks: &[pb::PromptBlock]) -> Result<(), EngineError> {
+        if blocks.is_empty() || blocks.len() > PROMPT_BLOCKS_MAX {
+            return Err(EngineError::invalid(format!("a prompt has 1 to {PROMPT_BLOCKS_MAX} blocks")));
+        }
+        let mut text_bytes = 0;
+        for block in blocks {
+            match &block.block {
+                Some(Block::Text(text)) => text_bytes += text.len(),
+                Some(Block::Attachment(attachment)) => {
+                    let workspace = self.workspace(workspace_id)?;
+                    let folder = workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace);
+                    if attachment_file(&folder, &attachment.path).is_none() {
+                        return Err(EngineError::invalid(
+                            "an attachment is a file .context/attachments/<id>/<name> of the workspace",
+                        ));
+                    }
+                }
+                None => return Err(EngineError::invalid("a block of a prompt is a text or an attachment")),
+            }
+        }
+        if text_bytes > PROMPT_TEXT_MAX_BYTES {
+            return Err(EngineError::invalid(format!(
+                "the text of a prompt has at most {PROMPT_TEXT_MAX_BYTES} bytes"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The turn that a delivered prompt started. Empty when it is not found.
+    fn turn_of_prompt(&self, chat: &Chat, st: &State, prompt_id: &str) -> Result<String, EngineError> {
+        for turn_no in (1..=st.turn_no).rev() {
+            for row in self.store(|s| s.chat_turns(&chat.chat_id, turn_no, turn_no))? {
+                let at = RecordRef {
+                    segment: row.segment,
+                    offset: row.offset,
+                };
+                if read::note_at(&chat.dir, at)?["prompt_id"].as_str() == Some(prompt_id) {
+                    return Ok(row.turn_id);
+                }
+            }
+        }
+        Ok(String::new())
+    }
+
+    pub(crate) async fn send_prompt(&self, send: pb::SendPrompt) -> Result<pb::PromptStatus, EngineError> {
+        let chat = self.chat(&send.chat_id)?;
+        self.not_archived(&self.workspace(&chat.workspace_id)?)?;
+        if !is_valid_id(&send.prompt_id) {
+            return Err(EngineError::invalid("the ID of a prompt is a UUID of version 4"));
+        }
+        let mut st = chat.state.lock().await;
+        // A repeat changes nothing and answers with the state of now (7.3 rule 1).
+        if let Some(row) = self.store(|s| s.chat_prompt(&chat.chat_id, &send.prompt_id))? {
+            let turn_id = match row.state {
+                pb::PromptState::Delivered => tokio::task::block_in_place(|| self.turn_of_prompt(&chat, &st, &send.prompt_id))?,
+                _ => String::new(),
+            };
+            return Ok(pb::PromptStatus {
+                prompt_id: send.prompt_id,
+                state: row.state as i32,
+                turn_id,
+            });
+        }
+        self.check_blocks(&chat.workspace_id, &send.blocks)?;
+        if st.queue.len() >= PROMPT_QUEUE_MAX {
+            return Err(failed(
+                ErrorCode::LimitExceeded,
+                format!("at most {PROMPT_QUEUE_MAX} prompts of a chat wait"),
+            ));
+        }
+        self.accept(&chat, &mut st, &send.prompt_id, &send.blocks, false)?;
+        if st.row.title.is_empty() && st.turn_no == 0 && st.queue.len() == 1 {
+            st.row.title = title_of(&send.blocks);
+        }
+        self.save_row(&st);
+        self.publish_chat(&mut st);
+        self.probe_limits(&st.row.account, "turn_start", &chat.chat_id, "");
+        drop(st);
+        // The answer does not wait for the start: what happens after is
+        // not an error of this command (7.3 rule 2).
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let mut st = chat.state.lock().await;
+            engine.start_head(&chat, &mut st, true).await;
+            engine.publish_chat(&mut st);
+        });
+        Ok(pb::PromptStatus {
+            prompt_id: send.prompt_id,
+            state: pb::PromptState::Accepted as i32,
+            turn_id: String::new(),
+        })
+    }
+
+    /// Takes one accepted prompt out of the queue: the note, then the row.
+    fn cancel_queued(&self, chat: &Chat, st: &mut State, prompt_id: &str) -> Result<(), EngineError> {
+        self.record(chat, st, Source::Engine, &notes::cancel(prompt_id))?;
+        self.store(|s| s.set_chat_prompt_state(&chat.chat_id, prompt_id, pb::PromptState::Cancelled))?;
+        st.queue.retain(|queued| queued.row.prompt_id != prompt_id);
+        Ok(())
+    }
+
+    pub(crate) async fn cancel_prompt(&self, cancel: pb::CancelPrompt) -> Result<(), EngineError> {
+        let chat = self.chat(&cancel.chat_id)?;
+        let mut st = chat.state.lock().await;
+        let row = self
+            .store(|s| s.chat_prompt(&chat.chat_id, &cancel.prompt_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no prompt {}", cancel.prompt_id)))?;
+        match row.state {
+            pb::PromptState::Accepted => self.cancel_queued(&chat, &mut st, &cancel.prompt_id)?,
+            pb::PromptState::Delivered => {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "this prompt was given to the agent: its turn started",
+                ));
+            }
+            // Cancelled already: safe to repeat.
+            _ => {}
+        }
+        self.publish_chat(&mut st);
+        Ok(())
+    }
+
+    pub(crate) async fn interrupt_chat(&self, interrupt: pb::InterruptChat) -> Result<(), EngineError> {
+        let chat = self.chat(&interrupt.chat_id)?;
+        let mut st = chat.state.lock().await;
+        if interrupt.cancel_queued {
+            let queued: Vec<String> = st.queue.iter().map(|queued| queued.row.prompt_id.clone()).collect();
+            for prompt_id in queued {
+                self.cancel_queued(&chat, &mut st, &prompt_id)?;
+            }
+            // The prompt that the engine would start after a limit waits
+            // before the queue: it goes with it.
+            st.again = None;
+            st.again_id = None;
+        }
+        let open = st.turn.as_ref().filter(|turn| !turn.interrupted).map(|turn| turn.turn_id.clone());
+        if let Some(turn_id) = open
+            && st.process.is_some()
+        {
+            let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
+            self.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await?;
+            if let Some(turn) = st.turn.as_mut() {
+                turn.interrupted = true;
+            }
+            tokio::spawn(self.clone().interrupt_timer(chat.clone(), turn_id));
+        }
+        self.publish_chat(&mut st);
+        Ok(())
+    }
+
+    /// No `result` in `AGENT_INTERRUPT_WAIT` after an interrupt: the
+    /// process is stopped, and the turn ends by its note `exit` (7.5).
+    async fn interrupt_timer(self, chat: Arc<Chat>, turn_id: String) {
+        tokio::time::sleep(AGENT_INTERRUPT_WAIT).await;
+        let st = chat.state.lock().await;
+        if st.turn.as_ref().is_some_and(|turn| turn.turn_id == turn_id) {
+            tracing::warn!(chat = %chat.chat_id, "the agent did not end its turn after an interrupt: it is stopped");
+            self.stop_process(&chat, st, "stopped").await;
+        }
+    }
+
+    pub(crate) async fn answer_approval(&self, answer: pb::AnswerApproval) -> Result<(), EngineError> {
+        let chat = self.chat(&answer.chat_id)?;
+        let outcome = match pb::ApprovalOption::try_from(answer.decision) {
+            Ok(pb::ApprovalOption::AllowOnce) => pb::ApprovalOutcome::AllowOnce,
+            Ok(pb::ApprovalOption::Deny) => pb::ApprovalOutcome::Deny,
+            _ => return Err(EngineError::invalid("an approval is answered with ALLOW_ONCE or DENY")),
+        };
+        let mut st = chat.state.lock().await;
+        // Not pending: another device was first, or the request is over.
+        let Some(index) = st.pending.iter().position(|pending| pending.request_id == answer.request_id) else {
+            return Ok(());
+        };
+        let input = st.pending[index].input.clone();
+        let response = match outcome {
+            pb::ApprovalOutcome::AllowOnce => json!({ "behavior": "allow", "updatedInput": input }),
+            _ if answer.message.is_empty() => json!({ "behavior": "deny", "message": DENY_MESSAGE }),
+            _ => json!({ "behavior": "deny", "message": answer.message }),
+        };
+        let line = json!({
+            "type": "control_response",
+            "response": { "subtype": "success", "request_id": answer.request_id, "response": response },
+        });
+        // The note first, then the line (section 8 rule 2).
+        self.record(
+            &chat,
+            &mut st,
+            Source::Engine,
+            &notes::approval(&answer.request_id, outcome, pb::ApprovalBy::User),
+        )?;
+        self.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await?;
+        self.publish_chat(&mut st);
+        Ok(())
+    }
+
+    pub(crate) async fn stop_chat(&self, chat_id: &str) -> Result<(), EngineError> {
+        let chat = self.chat(chat_id)?;
+        let mut st = chat.state.lock().await;
+        // The owner stops the chat: the engine starts no process for it
+        // after the end of this one (the change of account at a limit asks
+        // for one, CONTRACTS-6.md 9.2). What waits stays for `retry_chat`.
+        st.want_start = false;
+        self.park_again(&chat, &mut st);
+        self.publish_chat(&mut st);
+        self.stop_process(&chat, st, "stopped").await;
+        Ok(())
+    }
+
+    pub(crate) async fn retry_chat(&self, chat_id: &str) -> Result<(), EngineError> {
+        let chat = self.chat(chat_id)?;
+        self.not_archived(&self.workspace(&chat.workspace_id)?)?;
+        let mut st = chat.state.lock().await;
+        // A chat in `LIMIT_WAIT`: the turn that ended at the limit starts
+        // again, as the automatic change of account starts it
+        // (CONTRACTS-6.md 9.2), under the account that the chat has now.
+        if st.limit_wait().is_some() && st.turn.is_none() && st.again.is_none() && !st.again_accepted() {
+            st.again = Some(self.again_of(&chat, &st));
+            self.probe_limits(&st.row.account, "turn_start", &chat.chat_id, "");
+        }
+        self.start_head(&chat, &mut st, true).await;
+        self.publish_chat(&mut st);
+        Ok(())
+    }
+
+    // ------------------------------------- the archive of a workspace
+
+    /// The chats of a workspace with a turn that runs, sorted
+    /// (CONTRACTS-6.md 7.3).
+    pub(crate) fn running_chats_of(&self, workspace_id: &str) -> Vec<String> {
+        let mut running: Vec<String> = self
+            .all_chats()
+            .iter()
+            .filter(|chat| chat.workspace_id == workspace_id && chat.in_turn.load(Ordering::SeqCst))
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+        running.sort();
+        running
+    }
+
+    /// Step 1 of an archive (CONTRACTS-6.md 7.4), for every chat of the
+    /// workspace at the same time: a turn that runs gets the interrupt
+    /// line, and the process is stopped with the reason `stopped`. From
+    /// the first moment the chat is being stopped, so its queue does not
+    /// start (CONTRACTS-3.md 7.4), and the queue stays. Returns when the
+    /// note `exit` of each process is written: no agent writes into the
+    /// worktree after that.
+    pub(crate) async fn stop_chats_of(&self, workspace_id: &str) {
+        let stops: Vec<_> = self
+            .all_chats()
+            .into_iter()
+            .filter(|chat| chat.workspace_id == workspace_id)
+            .map(|chat| {
+                let engine = self.clone();
+                tokio::spawn(async move {
+                    let mut st = chat.state.lock().await;
+                    st.want_start = false;
+                    engine.park_again(&chat, &mut st);
+                    let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
+                    if open && st.process.is_some() {
+                        let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
+                        // The stop below ends the turn in any case.
+                        if let Err(error) = engine.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await {
+                            tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
+                        }
+                        if let Some(turn) = st.turn.as_mut() {
+                            turn.interrupted = true;
+                        }
+                    }
+                    engine.publish_chat(&mut st);
+                    engine.stop_process(&chat, st, "stopped").await;
+                })
+            })
+            .collect();
+        for stop in stops {
+            if let Err(error) = stop.await {
+                tracing::error!(%error, "the stop of a chat for an archive failed");
+            }
+        }
+    }
+
+    /// Takes the chats of a workspace out of the engine, for
+    /// `delete_workspace` (CONTRACTS-6.md 7.6): no command finds them any
+    /// more, and their `session:` streams end. The rows and the journals
+    /// are the caller's.
+    pub(crate) fn forget_chats_of(&self, workspace_id: &str) {
+        if let Ok(mut all) = self.chats().all.lock() {
+            all.retain(|_, chat| chat.workspace_id != workspace_id);
+        }
+        if let Ok(mut lines) = self.chats().lines.lock() {
+            lines.remove(workspace_id);
+        }
+    }
+
+    // -------------------------------------------- the account of a chat
+
+    /// The prompt that starts a turn again after a limit: the blocks of
+    /// the prompt of that turn when the turn made no item of the agent,
+    /// else the text `Continue.` (CONTRACTS-6.md 9.2).
+    fn again_of(&self, chat: &Chat, st: &State) -> Again {
+        let blocks = match st.decoder.limit_turn() {
+            Some(limit) if !limit.worked => tokio::task::block_in_place(|| {
+                let turn = self
+                    .store(|s| s.newest_chat_turn(&chat.chat_id))?
+                    .filter(|turn| turn.turn_id == limit.turn_id);
+                match turn {
+                    Some(turn) => read::blocks_at(
+                        &chat.dir,
+                        RecordRef {
+                            segment: turn.segment,
+                            offset: turn.offset,
+                        },
+                    ),
+                    None => Ok(Vec::new()),
+                }
+            })
+            .unwrap_or_else(|error| {
+                tracing::error!(%error, chat = %chat.chat_id, "the prompt of the turn that ended at a limit could not be read");
+                Vec::new()
+            }),
+            _ => Vec::new(),
+        };
+        Again {
+            prompt_id: new_id(),
+            // With no block to send again, the transcript has the prompt.
+            blocks: match blocks.is_empty() {
+                true => vec![pb::PromptBlock {
+                    block: Some(Block::Text(CONTINUE.to_string())),
+                }],
+                false => blocks,
+            },
+        }
+    }
+
+    /// A turn ended at a usage limit (CONTRACTS-6.md 9.2). With the
+    /// automatic change and a next account: the change of 9.1 and the
+    /// start of the turn by the engine. Else the note `limit_wait`: the
+    /// queue waits for the owner.
+    ///
+    /// Two named limits. A new process that dies before its turn (it does
+    /// not start, or ends before it is ready) leaves the chat in
+    /// `LIMIT_WAIT` on the new account: only a first turn that ends in an
+    /// error with no item sends the chat back to the account it came from.
+    /// And the ID of the engine's prompt, kept from its acceptance to its
+    /// `turn` note so that `retry_chat` starts that head again, is in
+    /// memory only: after a restart of the engine in that window a
+    /// `retry_chat` makes a second prompt.
+    fn at_limit(&self, chat: &Arc<Chat>, st: &mut State) {
+        let current = st.row.account.clone();
+        st.limited.insert(current.clone());
+        let (accounts, automatic) = self.claude_accounts(&chat.workspace_id).unwrap_or_else(|error| {
+            tracing::error!(%error, chat = %chat.chat_id, "the accounts of a chat at a limit could not be read");
+            (Vec::new(), false)
+        });
+        // An account that the owner chose during the turn comes first. A
+        // `result` that came while the process is being stopped starts
+        // nothing: the owner stopped the chat.
+        let next = (automatic && st.process.is_some())
+            .then(|| {
+                let chosen = st.next_account.as_ref().map(|(to, _)| to.clone());
+                chosen
+                    .filter(|to| !st.limited.contains(to))
+                    .or_else(|| accounts::next_account(&accounts, &current, &st.limited, |account| self.can_take(account)))
+            })
+            .flatten();
+        match next {
+            Some(to) => {
+                if !st.next_account.as_ref().is_some_and(|(chosen, _)| *chosen == to) {
+                    st.next_account = Some((to, "limit"));
+                }
+                st.again = Some(self.again_of(chat, st));
+                // The end of this process makes the change and starts the next one.
+                self.begin_stop(chat, st, "stopped");
+                st.want_start = true;
+            }
+            None => {
+                self.wait_at_limit(chat, st);
+                if st.next_account.is_some() {
+                    self.begin_stop(chat, st, "stopped");
+                }
+            }
+        }
+    }
+
+    /// Writes the note `limit_wait` for the account of now: the chat is in
+    /// `LIMIT_WAIT`, with the earliest reset of a full window of that
+    /// account, or 0 when its samples name none.
+    fn wait_at_limit(&self, chat: &Chat, st: &mut State) {
+        let resets_at_ms = accounts::earliest_reset(&self.fresh_limits(&st.row.account));
+        if let Err(error) = self.record(chat, st, Source::Engine, &notes::limit_wait(resets_at_ms)) {
+            tracing::error!(%error, chat = %chat.chat_id, "the note of a wait at a limit could not be written");
+        }
+    }
+
+    /// The prompt that the engine was to start again after a limit cannot
+    /// start now: the chat waits in `LIMIT_WAIT`, so that the journal, and
+    /// not only the memory, says that the turn is not done. `retry_chat`
+    /// makes the prompt again.
+    fn park_again(&self, chat: &Chat, st: &mut State) {
+        if st.again.take().is_some() && st.limit_wait().is_none() {
+            self.wait_at_limit(chat, st);
+        }
+    }
+
+    /// Steps 1 and 2 of CONTRACTS-6.md 9.1, with no process: the note
+    /// `account`, the copy of the transcript, and the row of the chat.
+    /// The next process starts under the new account, with `--resume`.
+    /// Does nothing with no change asked.
+    fn apply_account(&self, chat: &Chat, st: &mut State) {
+        let Some((to, by)) = st.next_account.take() else { return };
+        let from = st.row.account.clone();
+        if from == to {
+            return;
+        }
+        if let Err(error) = self.record(chat, st, Source::Engine, &notes::account(&from, &to, by)) {
+            // No note, no change: the chat stays where its transcript is.
+            tracing::error!(%error, chat = %chat.chat_id, "the note of a change of account could not be written");
+            return;
+        }
+        let session = st.row.native_session_id.clone();
+        if !session.is_empty() {
+            let home = &self.inner.options.home;
+            let copied = self
+                .workspace(&chat.workspace_id)
+                .and_then(|workspace| Ok(workspace_folder(self.paths(), &self.project(&workspace.project_id)?, &workspace)))
+                .and_then(|folder| {
+                    // The agent names the folder of its transcripts after
+                    // its working folder, with every link resolved.
+                    let folder = folder.canonicalize().unwrap_or(folder);
+                    let (from, to) = (accounts::config_folder(home, &from), accounts::config_folder(home, &to));
+                    tokio::task::block_in_place(|| accounts::copy_transcript(&from, &to, &folder, &session))
+                        .map_err(|error| EngineError::internal("the copy of a transcript", error))
+                });
+            // A text with no path of the host (CONTRACTS-3.md 5.6).
+            let warning = match copied {
+                Ok(accounts::Copied::Done | accounts::Copied::Same) => None,
+                Ok(accounts::Copied::Missing) => Some(format!(
+                    "Account {from} has no transcript of this session. The agent may not find the conversation."
+                )),
+                Err(error) => {
+                    tracing::error!(%error, chat = %chat.chat_id, "the transcript of a chat could not be copied to its new account");
+                    Some(format!(
+                        "The transcript of this session could not be copied to account {to}. \
+                         The agent may not find the conversation. The log of the engine has the cause."
+                    ))
+                }
+            };
+            if let Some(text) = warning {
+                self.notice(chat, st, pb::NoticeLevel::Warning, &text);
+            }
+        }
+        if by == "limit" && st.gone_back.is_none() {
+            st.came_from = Some(from);
+        }
+        st.row.account = to;
+        self.save_row(st);
+        // A chat that waits shows the reset of the account that it has now.
+        if st.limit_wait().is_some() {
+            self.wait_at_limit(chat, st);
+        }
+    }
+}
+
+impl State {
+    /// A chat with no process. `start.rs` fills what the journal holds.
+    fn new(row: ChatRow, journal: Journal) -> State {
+        State {
+            row,
+            journal,
+            decoder: Decoder::new(),
+            // A new chat is `EXITED` with no process (section 6.1).
+            session: pb::SessionState::Exited,
+            turn_no: 0,
+            queue: Vec::new(),
+            pending: Vec::new(),
+            process: None,
+            run: None,
+            started: 0,
+            turn: None,
+            turn_events: Vec::new(),
+            agent_version: String::new(),
+            open: Vec::new(),
+            published: None,
+            loading: false,
+            loaded: None,
+            want_start: false,
+            next_account: None,
+            limited: HashSet::new(),
+            again: None,
+            again_id: None,
+            came_from: None,
+            gone_back: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn project(kind: pb::ProjectKind, shared: &[&str]) -> ProjectRow {
+        ProjectRow {
+            project_id: new_id(),
+            name: "alpha".to_string(),
+            organization_id: new_id(),
+            kind,
+            origin_url: String::new(),
+            main_path: "/home/ana/Code/alpha".to_string(),
+            settings: pb::ProjectSettings {
+                base_branch: "main".to_string(),
+                shared_folders: shared.iter().map(|folder| folder.to_string()).collect(),
+                ..Default::default()
+            },
+            branch_prefix: String::new(),
+            created_ms: 1,
+        }
+    }
+
+    fn text(text: &str) -> pb::PromptBlock {
+        pb::PromptBlock {
+            block: Some(Block::Text(text.to_string())),
+        }
+    }
+
+    #[test]
+    fn e37_the_start_instruction_of_a_git_project() {
+        let workspace = pb::Workspace {
+            name: "caracas".to_string(),
+            branch: "ana/caracas".to_string(),
+            start_ref: "origin/main".to_string(),
+            port_base: 4010,
+            ..Default::default()
+        };
+        assert_eq!(
+            start_instruction(&project(pb::ProjectKind::Git, &["data", "models/cache"]), &workspace),
+            "You work in a git worktree of the project \"alpha\", on the branch ana/caracas, made from origin/main.\n\
+             The folder .context/ is for notes, plans and files that must not be committed. Git ignores it. \
+             Files that the user attached are in .context/attachments/.\n\
+             These paths are links to folders that every workspace of this project shares. \
+             A change there is a change for all of them: data, models/cache.\n\
+             A dev server must listen on the port in $PITWALL_PORT (4010). The 10 ports from it are free for this workspace."
+        );
+        // A line whose condition is false is left out.
+        let plain = pb::Workspace { port_base: 0, ..workspace };
+        assert_eq!(start_instruction(&project(pb::ProjectKind::Git, &[]), &plain).lines().count(), 2);
+    }
+
+    #[test]
+    fn e37_the_start_instruction_of_a_folder_project() {
+        let workspace = pb::Workspace {
+            name: "alpha".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            start_instruction(&project(pb::ProjectKind::Folder, &[]), &workspace),
+            "You work in the folder of the project \"alpha\". It is not a git repository.\n\
+             The folder .context/ is for notes, plans and files that must not be committed. Git ignores it. \
+             Files that the user attached are in .context/attachments/."
+        );
+    }
+
+    #[test]
+    fn e37_the_config_folder_of_an_account() {
+        let home = std::path::Path::new("/home/ana");
+        assert_eq!(config_dir(home, "a"), None, "the default folder: the variable is not set");
+        assert_eq!(config_dir(home, "b"), Some(PathBuf::from("/home/ana/.claude-b")));
+    }
+
+    #[test]
+    fn e37_the_title_is_the_first_line_of_the_first_text() {
+        assert_eq!(title_of(&[text("  Fix the login\nIt fails on Safari")]), "Fix the login");
+        assert_eq!(title_of(&[text("a\tb")]), "a b");
+        assert_eq!(title_of(&[text(&"é".repeat(200))]).chars().count(), CHAT_TITLE_MAX);
+        assert_eq!(title_of(&[pb::PromptBlock { block: None }]), "");
+    }
+
+    #[test]
+    fn e37_the_preview_of_a_prompt_is_cut_at_a_character() {
+        let long = "é".repeat(PROMPT_PREVIEW_MAX_BYTES);
+        let preview = preview_of("p1", &[text("short"), text(&long)]);
+        assert!(preview.cut);
+        assert_eq!(preview.blocks[0], text("short"));
+        let Some(Block::Text(cut)) = &preview.blocks[1].block else {
+            panic!("not a text");
+        };
+        assert_eq!(cut.len(), PROMPT_PREVIEW_MAX_BYTES);
+        assert!(!preview_of("p1", &[text("short")]).cut);
+    }
+
+    #[test]
+    fn e37_the_path_of_an_attachment() {
+        assert!(is_attachment_path(".context/attachments/7/shot.png"));
+        for bad in [
+            ".context/attachments/shot.png",
+            ".context/attachments/7/a/shot.png",
+            ".context/attachments/../shot.png",
+            ".context/attachments/7/..",
+            ".context/attachments//shot.png",
+            "/etc/passwd",
+            "src/main.rs",
+        ] {
+            assert!(!is_attachment_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn e37_base64_is_the_one_of_the_fixture() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xfb, 0xff, 0xfe]), "+//+");
+    }
+
+    #[test]
+    fn e37_an_idle_process_stops_after_the_idle_time_with_an_empty_queue() {
+        let now = Instant::now() + AGENT_IDLE_STOP * 2;
+        let long_ago = now - AGENT_IDLE_STOP;
+        let a_minute_ago = now - Duration::from_secs(60);
+        assert_eq!(idle_left(Some(long_ago), true, now), None, "it stops");
+        assert_eq!(
+            idle_left(Some(a_minute_ago), true, now),
+            Some(AGENT_IDLE_STOP - Duration::from_secs(60))
+        );
+        // A turn runs, or a prompt waits: the count starts again.
+        assert_eq!(idle_left(None, true, now), Some(AGENT_IDLE_STOP));
+        assert_eq!(idle_left(Some(long_ago), false, now), Some(AGENT_IDLE_STOP));
+    }
+
+    #[test]
+    fn e37_a_model_must_not_look_like_a_flag() {
+        assert!(check_argument("the model", "").is_ok());
+        assert!(check_argument("the model", "claude-sonnet-5-5[1m]").is_ok());
+        assert!(check_argument("the model", "--dangerously-skip-permissions").is_err());
+        assert!(check_argument("the model", "a b").is_err());
+    }
+
+    #[test]
+    fn e37_the_epoch_changes_with_a_cut() {
+        let version = pitwall_agent::claude::decode::DECODER_VERSION;
+        assert_eq!(epoch_of(0), version * 65_536);
+        assert_eq!(epoch_of(3), version * 65_536 + 3);
+        assert_eq!(epoch_of(65_536), epoch_of(0));
+    }
+
+    #[test]
+    fn e37_a_late_subscriber_gets_the_end_of_a_long_streaming_text() {
+        let journal = Journal::open(tempfile::tempdir().expect("temp dir").path()).expect("journal");
+        let mut st = State::new(
+            ChatRow {
+                chat_id: new_id(),
+                workspace_id: new_id(),
+                agent: AGENT.to_string(),
+                account: "a".to_string(),
+                title: String::new(),
+                model: String::new(),
+                effort: String::new(),
+                native_session_id: String::new(),
+                last_seq: 0,
+                cuts: 0,
+                created_ms: 1,
+                active_ms: 1,
+            },
+            journal,
+        );
+        let event = |body| pb::AgentEvent {
+            item_id: "msg/0".to_string(),
+            turn_id: "t1".to_string(),
+            body: Some(body),
+            ..Default::default()
+        };
+        let delta = |text: &str| {
+            event(EventBody::ItemDelta(pb::ItemDelta {
+                channel: pb::DeltaChannel::Text as i32,
+                text: text.to_string(),
+                ..Default::default()
+            }))
+        };
+        st.keep_open(&event(EventBody::ItemStarted(pb::ItemStarted {
+            item: Some(pb::Item::default()),
+        })));
+        st.keep_open(&delta("one "));
+        st.keep_open(&delta("two"));
+        let events = st.open_events();
+        assert_eq!(events.len(), 2);
+        assert!(matches!(events[0].body, Some(EventBody::ItemStarted(_))));
+        let Some(EventBody::ItemDelta(so_far)) = &events[1].body else {
+            panic!("not a delta");
+        };
+        assert_eq!((so_far.text.as_str(), so_far.offset, so_far.cut), ("one two", 0, false));
+        assert_eq!((events[1].seq, &events[1].raw_ref), (0, &None), "transient");
+
+        // Above the limit: the end of the text, and how much is not sent.
+        st.keep_open(&delta(&"é".repeat(OPEN_ITEM_TEXT_MAX_BYTES / 2)));
+        let Some(EventBody::ItemDelta(end)) = &st.open_events()[1].body else {
+            panic!("not a delta");
+        };
+        assert!(end.cut && end.text.len() <= OPEN_ITEM_TEXT_MAX_BYTES);
+        assert_eq!(end.offset + end.text.len() as u64, 7 + OPEN_ITEM_TEXT_MAX_BYTES as u64);
+        assert!(end.text.ends_with('é'));
+    }
+}

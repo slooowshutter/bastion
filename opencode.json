@@ -1,0 +1,38 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "openrouter": {
+      "models": {
+        "deepseek/deepseek-v4.1-flash:nitro": {
+          "name": "DeepSeek V4.1 Flash (nitro)"
+        }
+      }
+    }
+  },
+  "permission": {
+    "webfetch": "deny",
+    "websearch": "deny",
+    "bash": {
+      "*": "allow",
+      "git push*": "deny",
+      "*git push*": "deny",
+      "gh": "deny",
+      "gh *": "deny",
+      "*&& gh *": "deny",
+      "*; gh *": "deny",
+      "*| gh *": "deny",
+      "sudo *": "deny",
+      "*sudo *": "deny",
+      "curl *": "deny",
+      "*curl *": "deny",
+      "wget *": "deny",
+      "*wget *": "deny",
+      "security *": "deny",
+      "*security find-*": "deny",
+      "*security dump-*": "deny",
+      "ssh *": "deny",
+      "scp *": "deny",
+      "nc *": "deny"
+    }
+  }
+}
