@@ -97,7 +97,145 @@ public enum UnifiedDiff {
     /// is kept with the lines that came. A head line with nothing after it
     /// is a hunk with no line.
     public static func parse(_ text: String) -> [DiffHunk] {
-        notBuilt("A27")
+        let lines = splitLines(text)
+        var hunks: [DiffHunk] = []
+        var index = 0
+        var afterBadHead = false
+        while index < lines.count {
+            let line = lines[index]
+            if let head = head(line) {
+                var hunk = DiffHunk(
+                    header: line, oldStart: head.oldStart, oldCount: head.oldCount,
+                    newStart: head.newStart, newCount: head.newCount, lines: [])
+                index += 1
+                afterBadHead = false
+                var oldSeen = 0
+                var newSeen = 0
+                var oldNumber = head.oldStart
+                var newNumber = head.newStart
+                body: while index < lines.count, oldSeen < head.oldCount || newSeen < head.newCount {
+                    let bodyLine = lines[index]
+                    guard let first = bodyLine.first else {
+                        hunk.lines.append(DiffLine(kind: .context, oldLine: oldNumber, newLine: newNumber, text: ""))
+                        oldNumber += 1
+                        newNumber += 1
+                        oldSeen += 1
+                        newSeen += 1
+                        index += 1
+                        continue body
+                    }
+                    switch first {
+                    case " ":
+                        hunk.lines.append(DiffLine(kind: .context, oldLine: oldNumber, newLine: newNumber, text: String(bodyLine.dropFirst())))
+                        oldNumber += 1
+                        newNumber += 1
+                        oldSeen += 1
+                        newSeen += 1
+                        index += 1
+                    case "+":
+                        hunk.lines.append(DiffLine(kind: .added, oldLine: nil, newLine: newNumber, text: String(bodyLine.dropFirst())))
+                        newNumber += 1
+                        newSeen += 1
+                        index += 1
+                    case "-":
+                        hunk.lines.append(DiffLine(kind: .removed, oldLine: oldNumber, newLine: nil, text: String(bodyLine.dropFirst())))
+                        oldNumber += 1
+                        oldSeen += 1
+                        index += 1
+                    case "\\":
+                        hunk.lines.append(DiffLine(kind: .note, oldLine: nil, newLine: nil, text: noteText(bodyLine)))
+                        index += 1
+                    default:
+                        break body
+                    }
+                }
+                hunks.append(hunk)
+                continue
+            }
+            if line.first == "\\" {
+                if !afterBadHead, let last = hunks.indices.last {
+                    hunks[last].lines.append(DiffLine(kind: .note, oldLine: nil, newLine: nil, text: noteText(line)))
+                }
+                afterBadHead = false
+            } else {
+                afterBadHead = line.hasPrefix("@@")
+            }
+            index += 1
+        }
+        return hunks
+    }
+
+    /// The text cut into lines at each "\n" (U+000A), and at nothing else.
+    /// The "\n" is not part of a line, and one "\r" just before it is
+    /// dropped. The empty piece after a last "\n" is no line. The cut is on
+    /// `unicodeScalars`, so "\r\n" (one `Character`) becomes one line.
+    private static func splitLines(_ text: String) -> [String] {
+        var lines: [String] = []
+        var current = ""
+        for scalar in text.unicodeScalars {
+            if scalar.value == 0x0A {
+                if current.hasSuffix("\r") { current.removeLast() }
+                lines.append(current)
+                current = ""
+            } else {
+                current.unicodeScalars.append(scalar)
+            }
+        }
+        if !current.isEmpty { lines.append(current) }
+        return lines
+    }
+
+    /// The four numbers of a head line, or `nil` when the line is no head
+    /// line (it does not have the exact form "@@ -<n>[,<n>] +<n>[,<n>] @@").
+    private static func head(_ line: String) -> (oldStart: Int, oldCount: Int, newStart: Int, newCount: Int)? {
+        let scalars = Array(line.unicodeScalars)
+        var index = 0
+
+        func isDigit(_ scalar: Unicode.Scalar) -> Bool { scalar.value >= 0x30 && scalar.value <= 0x39 }
+
+        func match(_ target: String) -> Bool {
+            let wanted = Array(target.unicodeScalars)
+            guard index + wanted.count <= scalars.count else { return false }
+            for offset in 0..<wanted.count where scalars[index + offset] != wanted[offset] { return false }
+            index += wanted.count
+            return true
+        }
+
+        func number() -> Int? {
+            guard index < scalars.count, isDigit(scalars[index]) else { return nil }
+            var value = 0
+            while index < scalars.count, isDigit(scalars[index]) {
+                value = value * 10 + Int(scalars[index].value - 0x30)
+                index += 1
+            }
+            return value
+        }
+
+        guard match("@@ -") else { return nil }
+        guard let oldStart = number() else { return nil }
+        var oldCount = 1
+        if index < scalars.count, scalars[index].value == 0x2C {
+            index += 1
+            guard let count = number() else { return nil }
+            oldCount = count
+        }
+        guard match(" +") else { return nil }
+        guard let newStart = number() else { return nil }
+        var newCount = 1
+        if index < scalars.count, scalars[index].value == 0x2C {
+            index += 1
+            guard let count = number() else { return nil }
+            newCount = count
+        }
+        guard match(" @@") else { return nil }
+        return (oldStart, oldCount, newStart, newCount)
+    }
+
+    /// A note without its "\" and the space after it.
+    private static func noteText(_ line: String) -> String {
+        var text = line.dropFirst()
+        if text.first == " " { text = text.dropFirst() }
+        return String(text)
     }
 }
 
