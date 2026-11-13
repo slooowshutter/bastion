@@ -35,6 +35,10 @@ public enum ChatBlockID {
     public static func approvalCutNote(_ requestID: String) -> String { "chat.approvalCutNote.\(requestID)" }
     /// The hint of the keys on the first approval card.
     public static let hint = "chat.approvalHint"
+    /// Card A38. A button of a card of part 5 (`ApprovalButton.id`).
+    public static func choice(_ requestID: String, _ buttonID: String) -> String { "chat.choice.\(requestID).\(buttonID)" }
+    /// Card A38. The deny note of a card of part 5: a label.
+    public static func denyNote(_ requestID: String) -> String { "chat.denyNote.\(requestID)" }
 }
 
 /// The views of the `.tools`, `.reasoning` and `.approval` rows.
@@ -184,7 +188,8 @@ public enum ChatBlockID {
 ///    `.answer(requestID: requestID, allow: true)`, "Deny" sends it with
 ///    false. With `summary.inputCut`, "Allow" is not enabled and has the
 ///    opacity `approvalOffOpacity`: only "Deny" works. There is no third
-///    button (CONTRACTS-3.md section 14, decision 17).
+///    button (CONTRACTS-3.md section 14, decision 17). A request of part 5
+///    has other buttons: see "The buttons of part 5".
 /// 6. On the card with `isFirst`, at the right end of the line of the
 ///    buttons: the hint, a view with the identifier `hint` that holds the
 ///    key cap "↵", the word "allow", the key cap "esc" and the word "deny",
@@ -196,6 +201,41 @@ public enum ChatBlockID {
 ///    text. The keys themselves are not handled here (card A23, which never
 ///    allows a row with `inputCut` by a key). A card that is not the first
 ///    has no such view.
+///
+/// **The buttons of part 5 (card A38).** A row with `buttons` (a request
+/// of part 5, CONTRACTS-5.md 18.3) has, in the place of step 5 and step 6:
+/// - `approvalButtonsTop`, then one button for each entry of `buttons`, in
+///   order, from the left, `approvalButtonGap` apart, `approvalButtonHeight`
+///   high, round at both ends. A button has the identifier
+///   `choice(requestID, button.id)` and its `title`. The style `.allow` is
+///   the look of "Allow" (`Theme.Color.text` behind, the title in
+///   `approvalAllowWeight` in `bg`, `approvalAllowPaddingX` at each side);
+///   `.deny` is the look of "Deny" (nothing behind, `approvalDenyWeight` in
+///   `soft`, `approvalDenyPaddingX`). A title is never cut. A click sends
+///   `.choose(requestID: requestID, answer: button.answer)`.
+/// - With `summary.inputCut`, every button of the style `.allow` is not
+///   enabled and has the opacity `approvalOffOpacity`; the buttons of the
+///   style `.deny` work.
+/// - When a button would reach past the inner right edge of the card, it
+///   starts a new row at the left, `approvalButtonGap` under the row
+///   before. A button that is wider than the inner width alone is on a
+///   row of its own, as wide as it is.
+/// - With a `denyNote`: `approvalDenyNoteTop` under the last row of
+///   buttons, a label of one line with the identifier
+///   `denyNote(requestID)`, `approvalNoteHeight` high, in
+///   `Theme.Font.ui(approvalNoteSize)`, `mute`, starting at the left edge
+///   of the first button of the style `.deny` (at the inner left edge when
+///   none has it).
+/// - No hint, also on the first card: the hint of the keys is for the two
+///   buttons of part 3.
+/// - The `description` of the request (the reason of the agent) is the
+///   `detail` line of step 2, as for every tool: `ApprovalSummary` already
+///   puts it there.
+///
+/// So such a card is as high as a card of part 3, with the height of the
+/// line of buttons replaced by `approvalButtonsTop` + the rows times
+/// `approvalButtonHeight` + (rows - 1) times `approvalButtonGap`, + with a
+/// note `approvalDenyNoteTop` + `approvalNoteHeight`.
 ///
 /// So the height of a card is 2 times (1 + `approvalPadding`) +
 /// `approvalTitleHeight` + with a detail `approvalDetailTop` +
@@ -576,6 +616,9 @@ public enum ChatBlockViews {
         height += Theme.Chat.approvalBoxTop + 2 * Theme.Chat.approvalBoxPaddingY + approvalBoxHeight(summary, boxTextWidth: boxTextWidth)
         let notes = approvalNoteCount(summary, boxTextWidth: boxTextWidth)
         if notes > 0 { height += Theme.Chat.approvalNoteTop + CGFloat(notes) * Theme.Chat.approvalNoteHeight }
+        if !approval.buttons.isEmpty {
+            return height + partFiveButtonsHeight(approval, inner: inner)
+        }
         height += Theme.Chat.approvalButtonsTop + Theme.Chat.approvalButtonHeight
         return height
     }
@@ -677,6 +720,11 @@ public enum ChatBlockViews {
             }
         }
 
+        if !approval.buttons.isEmpty {
+            addPartFiveButtons(approval, to: card, at: y, inner: inner, onAction: onAction)
+            return card
+        }
+
         y += Theme.Chat.approvalButtonsTop
         let allow = approvalButton("Allow", id: ChatBlockID.allow(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), color: Theme.Color.bg, fill: Theme.Color.text, paddingX: Theme.Chat.approvalAllowPaddingX) { onAction(.answer(requestID: approval.requestID, allow: true)) }
         if summary.inputCut {
@@ -695,6 +743,19 @@ public enum ChatBlockViews {
             card.addSubview(hint)
         }
         return card
+    }
+
+    /// Card A38. The height of the buttons of a card of part 5, from the end
+    /// of the notes (or of the box) to the inner edge of the border: see
+    /// "The buttons of part 5" in the doc comment of `ChatBlockViews`.
+    private static func partFiveButtonsHeight(_ approval: ApprovalRow, inner: CGFloat) -> CGFloat {
+        notBuilt("A38")
+    }
+
+    /// Card A38. Adds the buttons of a card of part 5 and its deny note,
+    /// starting at `y` (the end of the notes, or of the box), and no hint.
+    private static func addPartFiveButtons(_ approval: ApprovalRow, to card: NSView, at y: CGFloat, inner: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) {
+        notBuilt("A38")
     }
 
     private static func addNote(_ card: NSView, at y: CGFloat, text: String, color: NSColor, id: String) -> CGFloat {

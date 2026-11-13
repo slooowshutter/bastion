@@ -1,0 +1,1 @@
+session_event { handle: 5 event { seq: 7 ts_ms: 1794493807000 turn_id: "t1" item_id: "call-5" raw_ref { segment: 1 offset: 1792 } approval_requested { request_id: "0:5" tool_name: "shell" title: "rm -rf build" input_json: "{\"command\":\"rm -rf build\"}" options: APPROVAL_OPTION_DENY } } }

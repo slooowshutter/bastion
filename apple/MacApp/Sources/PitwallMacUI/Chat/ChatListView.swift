@@ -27,6 +27,12 @@ public enum ChatListAction: Equatable, Sendable {
     case restore(n: UInt32)
     /// "Allow" or "Deny" of an approval card.
     case answer(requestID: String, allow: Bool)
+    /// Card A38. A button of an approval card of part 5. Its owner sends
+    /// `answer_approval` with the decision, or with `choice_id` and the
+    /// kind of the choice.
+    case choose(requestID: String, answer: ApprovalAnswer)
+    /// Card A41. A button under a notice (the ID of the `.notice` row).
+    case notice(rowID: String, NoticeButtonAction)
 }
 
 /// The identifiers of the views of the list: `view.identifier?.rawValue`.
@@ -41,6 +47,10 @@ public enum ChatListID {
     public static func restore(_ id: String) -> String { "chat.restore.\(id)" }
     /// "Copy" of a `.text` row with a code block.
     public static func copy(_ id: String) -> String { "chat.copy.\(id)" }
+    /// Card A41. The button at `index` under a `.notice` row: an `NSControl`.
+    public static func noticeButton(_ id: String, _ index: Int) -> String { "chat.noticeButton.\(id).\(index)" }
+    /// Card A41. The text of a `.notice` row with buttons: an `NSTextView`.
+    public static func noticeText(_ id: String) -> String { "chat.noticeText.\(id)" }
 }
 
 /// What one `applyPending` did to the table, as the IDs of the rows.
@@ -189,6 +199,24 @@ public struct ChatListChange: Equatable, Sendable {
 /// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
 ///   in `del`.
+///   **Card A41.** A notice whose `action` is not empty also has buttons:
+///   its text is an `NSTextView` with the identifier
+///   `ChatListID.noticeText(row.id)` (as above), then, unless
+///   `keptNotices` holds the ID of the row, `noticeButtonsTop` under the
+///   text, one button for each of `NoticeActions.buttons(action:subject:
+///   text:context:)` with `noticeContext`, in order, from the left,
+///   `noticeButtonGap` apart (a button that would reach past the right
+///   edge of the column starts a new row, `noticeButtonGap` under).
+///   A button has the identifier `ChatListID.noticeButton(row.id, index)`,
+///   is `noticeButtonHeight` high with corners of `noticeButtonRadius` and
+///   `noticeButtonPaddingX` at each side of its title, in
+///   `Theme.Font.ui(noticeButtonSize, .medium)`, never cut; the first one
+///   has `Theme.Color.text` behind and its title in `bg`, the others
+///   `raised` behind and their title in `text`. A click sends
+///   `.notice(rowID: row.id, button.action)`. So the row is the height of
+///   its text + `noticeButtonsTop` + the rows of buttons times
+///   `noticeButtonHeight` + (rows - 1) times `noticeButtonGap`; with the
+///   ID in `keptNotices`, or with no button, the height of its text.
 /// - `.restored`: its text, as a notice of the level `info`.
 /// - `.working`: a row of the height `workingLineHeight`: a dot of
 ///   `workingDot` in `amber`, `workingGap`, the text in `workingSize`, `mute`. The dot pulses as the working dot of the rail
@@ -228,6 +256,22 @@ public final class ChatListView: NSView {
             currentHost = newValue
             hostDirty = true
         }
+    }
+
+    /// Card A41. What the buttons under a notice need to know of the chat.
+    /// A new value reloads every `.notice` row with an action at the next
+    /// `applyPending`.
+    public var noticeContext: NoticeContext {
+        get { notBuilt("A41") }
+        set { notBuilt("A41") }
+    }
+
+    /// Card A41. The IDs of the `.notice` rows whose buttons are hidden
+    /// ("Keep it" of `nested_repo`). Its owner keeps the set. A new value
+    /// reloads the rows that changed at the next `applyPending`.
+    public var keptNotices: Set<String> {
+        get { notBuilt("A41") }
+        set { notBuilt("A41") }
     }
 
     /// The text of a chat with no row, for example "New chat in ~/code/web.
@@ -671,6 +715,7 @@ public final class ChatListView: NSView {
         case .reasoning, .tools, .approval:
             return ChatBlockViews.height(for: row, width: width, expanded: currentExpanded)
         case .turnEnd: return Theme.Chat.turnEndLineHeight
+        case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
         case .working: return Theme.Chat.workingLineHeight
@@ -737,6 +782,7 @@ public final class ChatListView: NSView {
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
+        case .notice(let notice) where !notice.action.isEmpty: return makeNoticeWithButtons(notice)
         case .notice(let notice): return makeNotice(notice.text, level: notice.level)
         case .restored(let restored): return makeNotice(restored.text, level: .info)
         case .working(let working): return makeWorking(working)
@@ -1055,6 +1101,17 @@ public final class ChatListView: NSView {
             x += label.frame.width
         }
         return container
+    }
+
+    /// Card A41. The height of a notice with an action: see `.notice` in
+    /// the doc comment of the view.
+    private func noticeWithButtonsHeight(_ notice: NoticeRow) -> CGFloat {
+        notBuilt("A41")
+    }
+
+    /// Card A41. The view of a notice with an action, of that height.
+    private func makeNoticeWithButtons(_ notice: NoticeRow) -> NSView {
+        notBuilt("A41")
     }
 
     private func makeNotice(_ text: String, level: PWNoticeLevel) -> NSView {

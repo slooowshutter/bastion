@@ -19,27 +19,33 @@ public struct CommandError: Error, Equatable, Sendable {
 
 extension Connection {
     /// `account` empty: the first account of the organization. `model` and
-    /// `effort` empty: the default of the agent.
-    public func createChat(workspaceID: String, account: String = "", model: String = "", effort: String = "") async throws -> PWChat {
+    /// `effort` empty: the default of the agent. `agent` (part 5): the ID of
+    /// an agent entry; empty: "claude" (CONTRACTS-5.md 3.3).
+    public func createChat(workspaceID: String, account: String = "", model: String = "", effort: String = "", agent: String = "") async throws -> PWChat {
         var create = PWCreateChat()
         create.workspaceID = workspaceID
         create.account = account
         create.model = model
         create.effort = effort
+        create.agent = agent
         guard case .chat(let chat) = try await result(of: .createChat(create)) else { throw Self.otherKind }
         return chat
     }
 
     /// Only a value that is not `nil` changes.
     /// `account` (part 6): the name of an account of the organization, or
-    /// "a" (CONTRACTS-6.md 9.1).
-    public func updateChat(_ chatID: String, title: String? = nil, model: String? = nil, effort: String? = nil, account: String? = nil) async throws -> PWChat {
+    /// "a" (CONTRACTS-6.md 9.1). `newSession` (part 5): true forgets the
+    /// session of the agent (CONTRACTS-5.md 5.5).
+    public func updateChat(
+        _ chatID: String, title: String? = nil, model: String? = nil, effort: String? = nil, account: String? = nil, newSession: Bool? = nil
+    ) async throws -> PWChat {
         var update = PWUpdateChat()
         update.chatID = chatID
         if let title { update.title = title }
         if let model { update.model = model }
         if let effort { update.effort = effort }
         if let account { update.account = account }
+        if let newSession { update.newSession = newSession }
         guard case .chat(let chat) = try await result(of: .updateChat(update)) else { throw Self.otherKind }
         return chat
     }
@@ -82,12 +88,15 @@ extension Connection {
     /// `decision` is `allowOnce` or `deny`. `message`, for a deny: what the
     /// agent is told. An answer for a request that does not wait any more
     /// changes nothing and is no error (CONTRACTS-3.md section 8 rule 4).
-    public func answerApproval(_ requestID: String, in chatID: String, decision: PWApprovalOption, message: String = "") async throws {
+    /// `choiceID` (part 5): the `id` of one of the `choices` of the request;
+    /// `decision` is then the kind of that choice (CONTRACTS-5.md 9.3).
+    public func answerApproval(_ requestID: String, in chatID: String, decision: PWApprovalOption, message: String = "", choiceID: String = "") async throws {
         var answer = PWAnswerApproval()
         answer.chatID = chatID
         answer.requestID = requestID
         answer.decision = decision
         answer.message = message
+        answer.choiceID = choiceID
         try await done(.answerApproval(answer))
     }
 
