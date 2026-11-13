@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import PitwallKit
 
 // Card A37. The menu of "+" with one line for each agent and what blocks
@@ -7,6 +8,8 @@ import PitwallKit
 // `ChatTabsView` ("The agent menu"), the chip a part of `ComposerView`
 // ("The agent chip"). Every size, font and color is in `Theme.Chat` and
 // `Theme.Color`. CONTRACTS-5.md 18.1.
+
+private let agentMenuLogger = Logger(subsystem: "pitwall", category: "agent-menu")
 
 /// What the owner did in the menu of "+".
 public enum AgentMenuAction: Equatable, Sendable {
@@ -62,12 +65,96 @@ public enum AgentMenu {
     /// A new menu with the items of `lines`. The menu keeps alive what it
     /// needs to call `onAction` for as long as the menu lives.
     public static func make(lines: [AgentMenuLine], onAction: @escaping @MainActor (AgentMenuAction) -> Void) -> NSMenu {
-        notBuilt("A37")
+        let menu = AgentNSMenu(receiver: AgentMenuReceiver(onAction: onAction))
+        menu.autoenablesItems = false
+        menu.appearance = NSAppearance(named: .darkAqua)
+        fill(menu, lines: lines)
+        return menu
     }
 
     /// Replaces every item of a menu that `make` gave by the items of
     /// `lines`, with the same `onAction`.
     public static func update(_ menu: NSMenu, lines: [AgentMenuLine]) {
-        notBuilt("A37")
+        guard let menu = menu as? AgentNSMenu else {
+            agentMenuLogger.error("AgentMenu.update got a menu that AgentMenu.make did not make")
+            return
+        }
+        fill(menu, lines: lines)
+    }
+
+    private static func fill(_ menu: AgentNSMenu, lines: [AgentMenuLine]) {
+        let receiver = menu.receiver
+        receiver.actions = [:]
+        menu.removeAllItems()
+
+        func pickable(_ title: String, id: String, action: AgentMenuAction) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: #selector(AgentMenuReceiver.pick(_:)), keyEquivalent: "")
+            item.target = receiver
+            item.representedObject = id
+            receiver.actions[id] = action
+            return item
+        }
+
+        for line in lines {
+            let row = pickable(line.name, id: AgentMenuID.line(line.id), action: .newChat(agentID: line.id))
+            row.isEnabled = !line.isBlocked
+            menu.addItem(row)
+
+            if !line.note.isEmpty {
+                let note = NSMenuItem(title: line.note, action: nil, keyEquivalent: "")
+                note.representedObject = AgentMenuID.note(line.id)
+                note.isEnabled = false
+                note.indentationLevel = 1
+                note.attributedTitle = NSAttributedString(
+                    string: line.note,
+                    attributes: [
+                        .font: Theme.Font.ui(Theme.Chat.agentNoteSize),
+                        .foregroundColor: line.isBlocked ? Theme.Color.amber : Theme.Color.mute,
+                    ])
+                menu.addItem(note)
+            }
+
+            for (index, button) in line.buttons.enumerated() {
+                let item = pickable(button.title, id: AgentMenuID.button(line.id, index), action: .line(agentID: line.id, button.action))
+                item.indentationLevel = 1
+                menu.addItem(item)
+            }
+        }
+
+        menu.addItem(.separator())
+        menu.addItem(pickable("Manage agents…", id: AgentMenuID.manage, action: .manageAgents))
+    }
+}
+
+/// Receives the picks. `NSMenuItem.target` is weak, so the menu holds it.
+@MainActor
+private final class AgentMenuReceiver: NSObject {
+    let onAction: @MainActor (AgentMenuAction) -> Void
+    /// The action of each pickable item, by its `representedObject`.
+    var actions: [String: AgentMenuAction] = [:]
+
+    init(onAction: @escaping @MainActor (AgentMenuAction) -> Void) {
+        self.onAction = onAction
+    }
+
+    @objc func pick(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String, let action = actions[id] else { return }
+        onAction(action)
+    }
+}
+
+/// The menu that `AgentMenu.make` gives: it owns its receiver.
+@MainActor
+private final class AgentNSMenu: NSMenu {
+    let receiver: AgentMenuReceiver
+
+    init(receiver: AgentMenuReceiver) {
+        self.receiver = receiver
+        super.init(title: "")
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) {
+        fatalError("AgentNSMenu is made in code")
     }
 }

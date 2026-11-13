@@ -429,6 +429,7 @@ public final class ComposerView: NSView {
     private var queueRowViews: [NSView] = []
     private var controlViews: [NSView] = []
 
+    private var agentChip: AgentChipView?
     private var modelPill: PickerPill?
     private var effortPill: PickerPill?
     private var accountPill: PickerPill?
@@ -681,7 +682,10 @@ public final class ComposerView: NSView {
     /// Card A37: adds the agent chip of "The agent chip" to the row, as the
     /// first of `controlViews`.
     private func buildAgentChip() {
-        notBuilt("A37")
+        let chip = AgentChipView(name: storedModel.agentName)
+        chip.identifier = NSUserInterfaceItemIdentifier(ComposerID.agent)
+        agentChip = chip
+        addControl(chip)
     }
 
     /// Card A39: adds the pickers of "The pickers by capability" to the row,
@@ -717,6 +721,7 @@ public final class ComposerView: NSView {
     private func buildControls() {
         for view in controlViews { view.removeFromSuperview() }
         controlViews.removeAll()
+        agentChip = nil
         modelPill = nil
         effortPill = nil
         accountPill = nil
@@ -840,6 +845,10 @@ public final class ComposerView: NSView {
     private func layoutControls(boxWidth: CGFloat) {
         let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
         var left = Look.controlRowPaddingX
+        if let chip = agentChip {
+            chip.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: chip.preferredWidth, height: Look.pillHeight)
+            left = chip.frame.maxX + Look.controlGap
+        }
         if let pill = modelPill {
             pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
             left = pill.frame.maxX + Look.controlGap
@@ -1154,6 +1163,47 @@ private final class PickerPill: NSControl {
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, let menu else { return }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.minY), in: self)
+    }
+}
+
+/// The agent chip (card A37): the name of the agent of the chat on
+/// `raised`. A label, not a control: the agent of a chat never changes.
+@MainActor
+private final class AgentChipView: NSView {
+    let preferredWidth: CGFloat
+    private let label: NSTextField
+    private let labelWidth: CGFloat
+
+    init(name: String) {
+        label = NSTextField(labelWithString: name)
+        label.identifier = NSUserInterfaceItemIdentifier(ComposerID.agentName)
+        label.font = Theme.Font.ui(Look.controlSize, .medium)
+        label.textColor = Theme.Color.soft
+        label.isEditable = false
+        label.isBezeled = false
+        label.drawsBackground = false
+        label.isSelectable = false
+        label.maximumNumberOfLines = 1
+        label.lineBreakMode = .byTruncatingTail
+        label.toolTip = name
+        labelWidth = min(fittedSize(label).width, Look.agentChipMaxWidth)
+        preferredWidth = Look.pillPaddingX * 2 + labelWidth
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = Look.agentChipRadius
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("AgentChipView is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        let height = fittedSize(label).height
+        label.frame = NSRect(x: Look.pillPaddingX, y: (bounds.height - height) / 2, width: labelWidth, height: height)
     }
 }
 
