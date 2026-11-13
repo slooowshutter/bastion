@@ -174,6 +174,67 @@ pub async fn worktree_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<
     })
 }
 
+/// The worktree tree, and the path of every entry that was left out of it,
+/// as git printed it: an untracked file that is too big, or a folder that
+/// is a git repository with no commit (`sub/`). `WorktreeTree.skipped`
+/// holds at most `CHECKPOINT_SKIPPED_MAX` of them: the lost list of an
+/// archive needs them all (CONTRACTS-6.md 7.3). The caller holds the line
+/// of the workspace, as for `worktree_tree`.
+pub async fn worktree_tree_all(tools: &Tools, worktree: &Path, env: &Env) -> Result<(String, Vec<Vec<u8>>), EngineError> {
+    let now = tree_now(tools, worktree, env).await?;
+    Ok((now.tree, now.left_out))
+}
+
+/// `HEAD` of the worktree at the moment of checkpoint `n`: the first
+/// parent of its commit. `None`: no such checkpoint. `folder` is any
+/// folder of the project.
+pub async fn head_of(tools: &Tools, folder: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<Option<String>, EngineError> {
+    commit_of(tools, folder, env, &format!("{}^1", ref_of(workspace_id, n))).await
+}
+
+/// The files of checkpoint `n` into a worktree that was made new on the
+/// branch of the workspace, for the restore of an archive (CONTRACTS-6.md
+/// 7.5 step 3). The last two commands of a restore (CONTRACTS-3.md 10.7):
+/// the first of the three makes the index the present state, and the index
+/// of a new worktree is that already. After it the branch and the index
+/// are at the `HEAD` that `n` recorded, and the files are those of the
+/// checkpoint: the work is back as work that is not committed and not
+/// staged. It can run a second time.
+///
+/// `NOT_FOUND`: no such checkpoint.
+pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<(), EngineError> {
+    let commit = commit_of(tools, worktree, env, &ref_of(workspace_id, n))
+        .await?
+        .ok_or_else(|| failed(ErrorCode::NotFound, format!("no checkpoint {n}")))?;
+    let head_then = commit_of(tools, worktree, env, &format!("{commit}^1"))
+        .await?
+        .ok_or_else(|| EngineError::internal("a checkpoint", "it has no parent"))?;
+    let both = async {
+        git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
+        git(tools, worktree, env, &["reset", "-q", &head_then]).await
+    };
+    if let Err(first) = both.await {
+        if let Err(error) = git(tools, worktree, env, &["read-tree", "HEAD"]).await {
+            tracing::warn!(%error, "the index could not be put back after a restore of an archive that failed");
+        }
+        return Err(first);
+    }
+    Ok(())
+}
+
+/// Removes every checkpoint ref of a workspace (`refs/pitwall/cp/<id>/*`),
+/// for `delete_workspace` (CONTRACTS-6.md 7.6). `main` is the main folder
+/// of the project. No ref there is no error. The commits go at the next
+/// `git gc` of the owner. No other ref is touched.
+pub async fn remove_refs(tools: &Tools, main: &Path, env: &Env, workspace_id: &str) -> Result<(), EngineError> {
+    let prefix = format!("refs/pitwall/cp/{workspace_id}/");
+    let refs = git(tools, main, env, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
+    for name in refs.lines().filter(|name| name.starts_with(&prefix)) {
+        git(tools, main, env, &["update-ref", "-d", name]).await?;
+    }
+    Ok(())
+}
+
 /// What `tree_now` made.
 struct TreeNow {
     /// `HEAD` of the worktree.
