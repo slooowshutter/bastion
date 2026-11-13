@@ -674,6 +674,7 @@ mod tests {
         let long = pb::Notice {
             level: pb::NoticeLevel::Error as i32,
             text: "x".repeat(500),
+            ..Default::default()
         };
         assert_eq!(line(1, Event::Notice(long)).len(), 28 + 7 + 200);
     }

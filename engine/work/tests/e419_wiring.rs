@@ -403,6 +403,7 @@ fn answer_body(chat_id: &str, request_id: &str, decision: ApprovalOption) -> Bod
         request_id: request_id.to_string(),
         decision: decision as i32,
         message: String::new(),
+        choice_id: String::new(),
     })
 }
 

@@ -416,6 +416,7 @@ async fn e413_running_turn_stops_at_its_end() {
         request_id,
         decision: pb::ApprovalOption::AllowOnce as i32,
         message: String::new(),
+        choice_id: String::new(),
     });
     assert!(matches!(w.run(answer).await, Ok(Outcome::Done(_))));
     let events = turns(&w, &chat.chat_id, 2).await;

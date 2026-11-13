@@ -126,8 +126,8 @@ device_tool   device_id PK, name UNIQUE NOCASE, paired_ms, seen_ms
 chat          + parent_chat_id ('' for a chat of the owner)
 ```
 
-1. **Order with part 5.** Part 5 owns `0004_part5.sql`. 0005 uses only tables of 0001 and 0002 (`organization`, `chat`), and 0004 uses none of 0005. The runner of `engine/store/src/lib.rs` runs the files of the list `MIGRATIONS` in the order of that list and keeps their count in `PRAGMA user_version`. So **the list is in the order of the merges, not of the file numbers**: the part that merges second appends its file at the end. With part 4 first the list is 0001, 0002, 0003, 0005, then 0004. A store that ran four files has run 0005, and runs 0004 next. No change of the runner. P4.0 appends 0005 (21.2); the lead checks the order at each of the two merges (section 22).
-2. **No build of a part branch runs on a store that main will open.** `user_version` 4 means 0005 on main with part 4 first, and 0004 on a part 5 branch: a store that ran one branch and then main would skip one file and run the other again. Test engines and pilots of a branch use their own root (CONTRACTS.md: each engine has its own root). The writer took this line of the checker's two options (finding 26), not a check in the runner, because it changes no code; the lead can still choose the check.
+1. **Order with part 5.** Part 5 owns `0004_part5.sql`. 0005 uses only tables of 0001 and 0002 (`organization`, `chat`), and 0004 uses none of 0005. The runner of `engine/store/src/lib.rs` runs the files of the list `MIGRATIONS` in the order of that list and keeps their count in `PRAGMA user_version`. So **the list is in the order of the merges, not of the file numbers**: the part that merges second appends its file at the end. Part 5 merged first (merge M1), so the list is 0001, 0002, 0003, 0004, then 0005, and `SCHEMA_VERSION` is 5. A store that ran four files has run 0004, and runs 0005 next. No change of the runner. P4.0 appends 0005 (21.2); the lead checks the order at each of the two merges (section 22).
+2. **No build of a part branch runs on a store that main will open.** `user_version` 4 means 0004 on main (part 5 merged first), and 0005 on a part 4 branch built before M1: a store that ran one branch and then main would skip one file and run the other again. Test engines and pilots of a branch use their own root (CONTRACTS.md: each engine has its own root). The writer took this line of the checker's two options (finding 26), not a check in the runner, because it changes no code; the lead can still choose the check.
 3. A migration file that ran is never changed (CONTRACTS-2.md).
 4. No column holds a secret.
 
@@ -441,7 +441,7 @@ Each HTTP request of this section: within `MCP_CONNECT_WAIT`, a body of at most 
 6. Several calls at once each get their card.
 7. **No second question.** Claude: `--allowedTools mcp__pitwall` (5.4). Codex: `readOnlyHint` true on every hub tool (5.2). OpenCode asks for no MCP tool (CONTRACTS-5.md section 14).
 8. CONTRACTS-3.md section 8 rule 7 holds: the engine never answers by itself. `ALWAYS` is an answer of the owner that the engine keeps.
-9. The two new note kinds, `hub_approval` and `nested_run` (section 13), make events, so the Claude `DECODER_VERSION` grows by 1 (section 22). **Where the decoder reads them depends on the order of the merges.** Part 4 first: in `engine/agent/src/claude/decode.rs`, beside the other notes (card E411). Part 5 first: its skeleton S5 moved the notes out of the Claude decoder into a shared `notes_events.rs` (CONTRACTS-5.md section 25, S5), so E411 writes them there, and the `decoder_version` of each kind grows by 1. The lead fixes the path in E411's card at the start of its wave.
+9. The two new note kinds, `hub_approval` and `nested_run` (section 13), make events, so the Claude `DECODER_VERSION` grows by 1 (section 22). **Where the decoder reads them depends on the order of the merges.** Part 4 first: in `engine/agent/src/claude/decode.rs`, beside the other notes (card E411). Part 5 first (the case: merge M1): its skeleton S5 moved the notes out of the Claude decoder into a shared `notes_events.rs` (CONTRACTS-5.md section 25, S5), so E411 writes them there, and the `decoder_version` of each kind grows by 1. The lead fixes the path in E411's card at the start of its wave.
 
 ## 10. The tool profile
 
@@ -907,7 +907,7 @@ The engine writer of P4.0 does exactly this, in one commit, and runs `cargo buil
 - `apple/MacApp/Tests/PitwallMacUITests/A35WiringTests.swift:66`: `case .terminal, .tools` in a `switch kind` with no `default`.
 - The unit test in `engine/agent/src/claude/driver.rs` builds its own `Spec` with the literal `mcp__pitwall__workspace_info`; it does not call `allowed_tools()` and stays as it is.
 
-**`engine/store/src/lib.rs`.** `MIGRATIONS` becomes `[&str; 4]` with `include_str!("../../migrations/0005_part4.sql")` last. `pub mod tools; pub mod subagents;` and `pub use tools::{McpServerRow, McpToolRow, ToolStateRow}; pub use subagents::{DeviceToolRow, SubAgentRow};`. The six asserts above.
+**`engine/store/src/lib.rs`.** `MIGRATIONS` becomes `[&str; 4]` with `include_str!("../../migrations/0005_part4.sql")` last (`[&str; 5]` after merge M1, behind `0004_part5.sql`; 4.1 rule 1). `pub mod tools; pub mod subagents;` and `pub use tools::{McpServerRow, McpToolRow, ToolStateRow}; pub use subagents::{DeviceToolRow, SubAgentRow};`. The six asserts above.
 
 **`engine/core/src/limits.rs`.** Every engine name of section 16 with its row as the doc comment; the head comment adds "and of CONTRACTS-4.md section 16". Sizes are `usize`, counts `usize`, times `Duration`. P4F adds `MCP_ENV_NAME_MAX`, `MCP_HEADER_NAME_MAX` (64 each) and the derived `HUB_CALL_MAX = RUN_AGENT_MAX.saturating_add(HUB_APPROVAL_WAIT).saturating_add(DEVICE_REPLY_MARGIN)` (a `const`, so the sum is written once).
 
@@ -1404,7 +1404,7 @@ Done in this card: `proto/pitwall/v1/pitwall.proto`, section 3. The head comment
 
 | Where | Change |
 |---|---|
-| 4 (notes) | Two rows: `hub_approval` (`request_id`, `tool_name`, `title`, `description`, `input`, `server`; CONTRACTS-4.md section 9) and `nested_run` (`chat_id`, `agent`, `model`, `title`; CONTRACTS-4.md section 13). `DECODER_VERSION` of Claude grows by 1 (4 when part 4 merges after part 6 and before part 5) |
+| 4 (notes) | Two rows: `hub_approval` (`request_id`, `tool_name`, `title`, `description`, `input`, `server`; CONTRACTS-4.md section 9) and `nested_run` (`chat_id`, `agent`, `model`, `title`; CONTRACTS-4.md section 13). `DECODER_VERSION` of each kind grows by 1 when E411 lands (part 5 merged first, M1): Claude 3 to 4, Codex 1 to 2, ACP 1 to 2. M1 bumps none: neither side had bumped it |
 | 6.2 | The command line: `--allowedTools mcp__pitwall`, then `[--disallowedTools <names>]`, then `[--agents <json>]`, before `[--resume …]`; the environment gets `MCP_TOOL_TIMEOUT` (CONTRACTS-4.md 5.4, 10.5, 12.3) |
 | 8 | A rule 8: "An approval can also be a question of the engine (CONTRACTS-4.md section 9): its `request_id` starts with `hub-`, `server` is set, and its options are `ALLOW_ONCE`, `ALLOW_ALWAYS` and `DENY`. Its answer writes no line to the agent. `ALLOW_ALWAYS` on a question of the agent, and `choice_id` on a question of the engine, are `INVALID_ARGUMENT`. The device `cli` may not answer a question of the engine (`FAILED_PRECONDITION`)." |
 | 9 | `chat` gets `parent_chat_id` (migration 0005) |

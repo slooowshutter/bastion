@@ -241,6 +241,8 @@ message HostSnapshot {
   repeated Chat chats = 6;
   // Part 6.
   repeated WorkspacePorts ports = 7;
+  // Part 5: the registry of agents (CONTRACTS-5.md section 3). Number 7 is part 6.
+  repeated Agent agents = 8;
   // Part 4 (CONTRACTS-4.md section 2). Number 8 is part 5 (`agents`).
   repeated McpServer mcp_servers = 9;
   // Each with an empty `prompt`: `read_subagent` gives it (CONTRACTS-4.md 12.2).
@@ -265,6 +267,9 @@ message HostEvent {
     Removed chat_removed = 12;
     // Part 6: sent when the list of a workspace changed.
     WorkspacePorts workspace_ports = 13;
+    // Part 5. Number 13 is part 6.
+    Agent agent_upserted = 14;
+    Removed agent_removed = 15;
     // Part 4 (CONTRACTS-4.md section 2). Numbers 14 and 15 are part 5.
     McpServer mcp_server_upserted = 16;
     Removed mcp_server_removed = 17;
@@ -382,6 +387,15 @@ message Command {
     UsageQuery usage_query = 44;
     LimitHistory limit_history = 45;
     PushBranch push_branch = 46;
+    // Part 5 (CONTRACTS-5.md section 2). Numbers 34 to 46 are part 6.
+    UpsertAgent upsert_agent = 47;
+    RemoveAgent remove_agent = 48;
+    CheckAgent check_agent = 49;
+    OpenAgentLogin open_agent_login = 50;
+    ListModels list_models = 51;
+    AllowProjectConfig allow_project_config = 52;
+    RemoveNestedRepo remove_nested_repo = 53;
+    ReadProjectConfig read_project_config = 54;
     // Part 4 (CONTRACTS-4.md section 2). Numbers 47 to 54 are part 5.
     UpsertMcpServer upsert_mcp_server = 55;
     RemoveMcpServer remove_mcp_server = 56;
@@ -447,6 +461,17 @@ message CommandResult {
     ArchivePreview archive_preview = 24;
     UsageReport usage_report = 25;
     LimitSamples limit_samples = 26;
+    // Part 5. Numbers 19 to 26 are part 6. open_agent_login answers `terminal`.
+    // For upsert_agent.
+    Agent agent = 27;
+    // For check_agent.
+    AgentStatus agent_status = 28;
+    // For list_models.
+    ModelList models = 29;
+    // For restore_checkpoint: nothing was restored, the owner must choose (CONTRACTS-5.md section 16).
+    CheckNeeded check_needed = 30;
+    // For read_project_config.
+    ProjectConfig project_config = 31;
     // Part 4. Numbers 27 to 31 are part 5.
     // For upsert_mcp_server, finish_mcp_login and reconnect_mcp_server.
     McpServer mcp_server = 32;
@@ -950,6 +975,10 @@ message Chat {
   uint32 queued = 14;
   // Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
   uint64 resets_at_ms = 15;
+  // Part 5: what the app may show for this chat: "images", "model_list",
+  // "effort", "deny_message", "account", "limits" (CONTRACTS-5.md 3.6).
+  // Number 15 is part 6. `agent` holds the ID of an agent entry since part 5.
+  repeated string capabilities = 16;
   // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
   // section 13). Empty: a chat of the owner. Number 16 is part 5.
   string parent_chat_id = 17;
@@ -1112,6 +1141,8 @@ enum DeltaChannel {
   DELTA_CHANNEL_REASONING = 2;
   // The input of a tool call, as pieces of JSON text.
   DELTA_CHANNEL_ARGS = 3;
+  // Part 5: the output of a tool call while it runs (Codex).
+  DELTA_CHANNEL_OUTPUT = 4;
 }
 
 message SessionStarted {
@@ -1169,6 +1200,8 @@ enum ApprovalOption {
   APPROVAL_OPTION_ALLOW_ONCE = 1;
   APPROVAL_OPTION_ALLOW_SESSION = 2;
   APPROVAL_OPTION_DENY = 3;
+  // Part 5: deny, and end the turn (the decision `cancel` of Codex).
+  APPROVAL_OPTION_DENY_AND_STOP = 4;
   // Part 4: allow, and never ask again for this hub tool in this
   // organization (CONTRACTS-4.md section 9). Number 4 is part 5.
   APPROVAL_OPTION_ALLOW_ALWAYS = 5;
@@ -1182,6 +1215,9 @@ message ApprovalRequested {
   string input_json = 5;
   bool input_cut = 6;
   repeated ApprovalOption options = 7;
+  // Part 5: the answers that an ACP agent offers, in its order. When not
+  // empty, the app shows these and answers with `choice_id`.
+  repeated ApprovalChoice choices = 8;
   // Part 4: set when the engine asks, for a tool of an outside MCP server:
   // the name of that server. "pitwall" for `run_agent`. Empty when the
   // agent asks (CONTRACTS-4.md section 9). Number 8 is part 5.
@@ -1197,6 +1233,8 @@ enum ApprovalOutcome {
   APPROVAL_OUTCOME_EXPIRED = 4;
   // The agent took the question back, or the turn ended.
   APPROVAL_OUTCOME_CANCELLED = 5;
+  // Part 5.
+  APPROVAL_OUTCOME_DENY_AND_STOP = 6;
   // Part 4. Number 6 is part 5.
   APPROVAL_OUTCOME_ALLOW_ALWAYS = 7;
 }
@@ -1262,6 +1300,12 @@ enum NoticeLevel {
 message Notice {
   NoticeLevel level = 1;
   string text = 2;
+  // Part 5: the button that the app shows under this notice: "install", "login",
+  // "new_session", "choose_model", "manage_agents", "retry", "project_config", "nested_repo", "fix_on_host", or empty (CONTRACTS-5.md 18.6).
+  string action = 3;
+  // Part 5: what the action is about: a path relative to the folder of the
+  // workspace ("project_config", "nested_repo"). Else empty.
+  string subject = 4;
 }
 
 enum TurnStatus {
@@ -1366,6 +1410,8 @@ message CreateChat {
   string account = 2;
   string model = 3;
   string effort = 4;
+  // Part 5: the ID of an agent entry. Empty: "claude".
+  string agent = 5;
 }
 
 // Only a field that is set changes.
@@ -1377,6 +1423,9 @@ message UpdateChat {
   // Part 6: the name of another account of the organization for the agent
   // of the chat, or "a" (CONTRACTS-6.md 9.1).
   optional string account = 5;
+  // Part 5: true forgets the session of the agent. The next process starts
+  // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
+  optional bool new_session = 6;
 }
 
 message SendPrompt {
@@ -1402,6 +1451,8 @@ message AnswerApproval {
   ApprovalOption decision = 3;
   // For DENY: what the agent is told.
   string message = 4;
+  // Part 5: the `id` of one of the `choices` of the request. Empty: `decision` counts.
+  string choice_id = 5;
 }
 
 message StopChat {
@@ -1452,6 +1503,9 @@ message RestoreCheckpoint {
   uint32 n = 2;
   // The chat that gets the line "restored". Empty: none.
   string chat_id = 3;
+  // Part 5: how the commit of the checkpoint is checked before the restore
+  // (CONTRACTS-5.md section 16 rule 5).
+  CheckpointCheck check = 4;
 }
 
 // ====================================================================== part 6
@@ -1808,6 +1862,189 @@ message ListeningPort {
 message WorkspacePorts {
   string workspace_id = 1;
   repeated ListeningPort ports = 2;
+}
+
+// ====================================================================== part 5
+// More agents: Codex and ACP agents beside Claude Code. CONTRACTS-5.md.
+
+enum AgentKind {
+  AGENT_KIND_UNSPECIFIED = 0;
+  AGENT_KIND_CLAUDE = 1;
+  AGENT_KIND_CODEX = 2;
+  AGENT_KIND_ACP = 3;
+}
+
+message AgentEnv {
+  string name = 1;
+  // Never a key and never a path (CONTRACTS-5.md 3.1).
+  string value = 2;
+}
+
+// A provider of the agent's own setup, for example an OpenAI-compatible
+// service that the owner set up in OpenCode or in Codex (CONTRACTS-5.md
+// section 17). Pitwall stores no address and no key.
+message ModelProvider {
+  // The ID of the provider in the agent's own config.
+  string provider = 1;
+  // The model names of the provider. The first is the default of a new chat.
+  repeated string models = 2;
+}
+
+// One entry of the registry of agents (CONTRACTS-5.md section 3).
+message Agent {
+  // Lower-case letters, digits and "-". Made by the client. It is `Chat.agent`.
+  string agent_id = 1;
+  AgentKind kind = 2;
+  string name = 3;
+  // The program and its first arguments. The first entry is a program name
+  // with no "/": the host finds it (CONTRACTS-5.md 3.4). No entry is a path.
+  repeated string command = 4;
+  repeated AgentEnv env = 5;
+  // Empty, or "opencode" for kind ACP.
+  string flavor = 6;
+  // Unset: none.
+  ModelProvider model_provider = 7;
+  // Set by the host: one of the three entries that cannot be removed.
+  bool built_in = 8;
+}
+
+// Makes an entry, or replaces every field of one except `kind` and `built_in`.
+message UpsertAgent {
+  Agent agent = 1;
+}
+
+message RemoveAgent {
+  string agent_id = 1;
+}
+
+// Asks if the program of an agent is there, and if an account is logged in.
+message CheckAgent {
+  string agent_id = 1;
+  // Empty: "a".
+  string account = 2;
+}
+
+enum AgentLogin {
+  AGENT_LOGIN_UNSPECIFIED = 0;
+  // The host cannot tell (kinds CLAUDE and ACP, and a model provider, in part 5).
+  AGENT_LOGIN_UNKNOWN = 1;
+  AGENT_LOGIN_LOGGED_IN = 2;
+  AGENT_LOGIN_LOGGED_OUT = 3;
+}
+
+message AgentStatus {
+  string agent_id = 1;
+  string account = 2;
+  bool found = 3;
+  // Empty: the program printed none.
+  string version = 4;
+  // The version is the one that the contract suite ran on.
+  bool tested = 5;
+  AgentLogin login = 6;
+  // For an ACP agent that is not OpenCode: the `description` of the first
+  // entry of `authMethods` that the agent sent in its last handshake for
+  // this account (CONTRACTS-5.md 18.5). Empty: none known.
+  string login_hint = 7;
+}
+
+// Opens a terminal with the environment of that agent and account, and types
+// the login command of the agent when the host knows one. The result is `terminal`.
+message OpenAgentLogin {
+  string agent_id = 1;
+  // Empty: "a".
+  string account = 2;
+}
+
+message ListModels {
+  string chat_id = 1;
+}
+
+message ModelChoice {
+  // What `update_chat` takes as `model`.
+  string id = 1;
+  string name = 2;
+  bool is_default = 3;
+}
+
+message ModelList {
+  repeated ModelChoice models = 1;
+  // The efforts of the model that the chat has now. Empty: none to choose.
+  repeated string efforts = 2;
+  // More models than MODEL_LIST_MAX or MODEL_LIST_BYTES.
+  bool cut = 3;
+}
+
+// How `restore_checkpoint` checks the objects of the checkpoint first.
+enum CheckpointCheck {
+  // Checked, for at most CHECKPOINT_CHECK_WAIT. Over it: the answer is `check_needed`.
+  CHECKPOINT_CHECK_UNSPECIFIED = 0;
+  // Checked for as long as it takes.
+  CHECKPOINT_CHECK_FULL = 1;
+  // Not checked: the owner chose it.
+  CHECKPOINT_CHECK_NONE = 2;
+}
+
+// The check of a checkpoint did not end in time. Nothing was restored.
+message CheckNeeded {
+  uint32 n = 1;
+  // About how long the whole check takes. 0: not known.
+  uint64 estimated_ms = 2;
+}
+
+// Asks for the project's own config of one agent kind in a workspace, as the
+// owner must see it before he allows it (CONTRACTS-5.md 5.10).
+message ReadProjectConfig {
+  string workspace_id = 1;
+  // CLAUDE, CODEX or ACP (OpenCode).
+  AgentKind kind = 2;
+}
+
+message ProjectConfigFile {
+  // Relative to the folder of the workspace.
+  string path = 1;
+  uint64 bytes = 2;
+  // The start of the file, when it is text. Cut at PROJECT_CONFIG_SHOW_BYTES.
+  string text = 3;
+  bool cut = 4;
+  // The file alone would not stop a start.
+  bool plain = 5;
+}
+
+message ProjectConfig {
+  repeated ProjectConfigFile files = 1;
+  // The SHA-256 of the list of files and of their bytes, 64 hex characters.
+  // Empty: the files are too many or too large to allow (`files` is then cut).
+  string digest = 2;
+  // Files were left out so that the answer stays within FILE_READ_MAX_BYTES
+  // (CONTRACTS-5.md section 20, PROJECT_CONFIG_SHOW_BYTES).
+  bool cut = 3;
+}
+
+// The owner allows the project's own config of one agent kind in this
+// workspace, as `read_project_config` showed it. The result is `done`.
+message AllowProjectConfig {
+  string workspace_id = 1;
+  AgentKind kind = 2;
+  // The `digest` of the `ProjectConfig` that the owner saw.
+  string digest = 3;
+}
+
+// Moves a git repository that an agent made inside a workspace to the trash
+// of the engine (CONTRACTS-5.md 5.7). The result is `done`.
+message RemoveNestedRepo {
+  string workspace_id = 1;
+  // Relative to the folder of the workspace, as the notice named it.
+  string path = 2;
+}
+
+// One answer that an agent offers for one approval (CONTRACTS-5.md 9.3).
+message ApprovalChoice {
+  // The option ID of the agent.
+  string id = 1;
+  // For people, as the agent wrote it.
+  string label = 2;
+  // ALLOW_ONCE, ALLOW_SESSION or DENY: the style of the button.
+  ApprovalOption kind = 3;
 }
 
 // ====================================================================== part 4

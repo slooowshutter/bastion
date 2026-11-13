@@ -100,37 +100,9 @@ private final class ClosingHost: Sendable {
     }
 }
 
-/// A plain TCP client of the forward.
-private final class Client: Sendable {
-    let connection: NWConnection
-
-    init(port: UInt16) throws {
-        connection = NWConnection(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port)), using: .tcp)
-        connection.start(queue: .global())
-    }
-
-    func send(_ data: Data) async throws {
-        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error { waiter.resume(throwing: error) } else { waiter.resume() }
-            })
-        }
-    }
-
-    func receive() async -> Data? {
-        await withCheckedContinuation { (waiter: CheckedContinuation<Data?, Never>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, _, _ in
-                waiter.resume(returning: (data?.isEmpty ?? true) ? nil : data)
-            }
-        }
-    }
-
-    func receive(count: Int) async -> Data {
-        var out = Data()
-        while out.count < count, let more = await receive() { out.append(more) }
-        return out
-    }
-}
+/// A plain TCP client of the forward. Card F1: the client of before left a
+/// send waiting for ever when its connect failed; this one ends it.
+private typealias Client = ForwardTestClient
 
 /// A free port of 127.0.0.1, high enough to have free neighbours.
 private func a33a_freePort() throws -> UInt16 {
@@ -161,8 +133,8 @@ private func a33a_eventually(_ what: String, seconds: Double = 20, _ check: () a
     let target = ForwardTarget(socketURL: try await host.url(), deviceID: "d", token: "t", workspaceID: workspace, port: try a33a_freePort())
     let info = try await forwarder.open(target)
 
-    let first = try Client(port: info.localPort)
-    let second = try Client(port: info.localPort)
+    let first = try await Client(port: info.localPort)
+    let second = try await Client(port: info.localPort)
     await a33a_eventually("both connections") { await forwarder.connectionCount(workspaceID: workspace, port: target.port) == 2 }
 
     let bytesFirst = Data(repeating: 0x41, count: 8_192)  // "A"
@@ -191,7 +163,7 @@ private func a33a_eventually(_ what: String, seconds: Double = 20, _ check: () a
     let target = ForwardTarget(socketURL: try await host.url(), deviceID: "d", token: "t", workspaceID: workspace, port: try a33a_freePort())
     let info = try await forwarder.open(target)
 
-    let client = try Client(port: info.localPort)
+    let client = try await Client(port: info.localPort)
     try await client.send(Data("hello".utf8))
     #expect(await client.receive() == nil, "the client reads the end when the host closes its WebSocket")
     await a33a_eventually("the connection is gone") { await forwarder.connectionCount(workspaceID: workspace, port: target.port) == 0 }
