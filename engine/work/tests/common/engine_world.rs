@@ -26,6 +26,7 @@ pub struct EngineWorld {
     pub store: SharedStore,
     pub engine: Engine,
     pub registry: Registry,
+    gh_script: String,
 }
 
 impl EngineWorld {
@@ -39,9 +40,24 @@ impl EngineWorld {
         for folder in ["root/state", "home/Code"] {
             std::fs::create_dir_all(top.join(folder)).expect("folder");
         }
+        let store: SharedStore = Arc::new(Mutex::new(
+            Store::open(&Paths::new(top.join("root")).store(), 1_000).expect("store"),
+        ));
+        let (engine, registry) = EngineWorld::start(&top, &store, gh_script).await;
+        EngineWorld {
+            _dir: dir,
+            top,
+            store,
+            engine,
+            registry,
+            gh_script: gh_script.to_string(),
+        }
+    }
+
+    /// An engine on the root. A second call is a restart.
+    async fn start(top: &Path, store: &SharedStore, gh_script: &str) -> (Engine, Registry) {
         let paths = Paths::new(top.join("root"));
         let home = top.join("home");
-        let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
         let mut options = RegistryOptions::new(paths.clone());
         options.shell = vec!["/bin/sh".into()];
         options.session.step_wait = Duration::from_millis(300);
@@ -52,20 +68,27 @@ impl EngineWorld {
             paths,
             store: store.clone(),
             registry: registry.clone(),
-            tools: Ok(super::tools(&top, gh_script)),
+            tools: Ok(super::tools(top, gh_script)),
             home,
             documents_synced: false,
             desktop_synced: false,
         })
         .await
         .expect("the engine");
-        EngineWorld {
-            _dir: dir,
-            top,
-            store,
-            engine,
-            registry,
+        (engine, registry)
+    }
+
+    /// A second engine on the same root and store, after the first one
+    /// was stopped: with `planned`, as a deploy stops it; without, as a
+    /// kill does (its agents and terminals end, and it writes nothing more).
+    pub async fn restart(&mut self, planned: bool) {
+        if planned {
+            self.engine.stop_agents().await;
         }
+        self.registry.shutdown().await;
+        let (engine, registry) = EngineWorld::start(&self.top, &self.store, &self.gh_script).await;
+        self.engine = engine;
+        self.registry = registry;
     }
 
     pub async fn run_with(&self, command_id: &str, body: Body) -> Result<Outcome, pb::Error> {

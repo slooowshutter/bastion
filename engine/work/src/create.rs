@@ -303,7 +303,7 @@ impl Engine {
 
     /// The step SETUP: a terminal "Setup" with the command typed into it. A
     /// retry never types the command into a terminal that is there.
-    async fn setup(&self, project: &ProjectRow, workspace: &mut pb::Workspace) -> Result<(), EngineError> {
+    pub(crate) async fn setup(&self, project: &ProjectRow, workspace: &mut pb::Workspace) -> Result<(), EngineError> {
         if project.settings.setup_command.trim().is_empty() {
             return Ok(());
         }

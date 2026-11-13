@@ -59,6 +59,9 @@ impl Engine {
     /// The state of now, with no fetch.
     async fn git_state(&self, workspace_id: &str) -> Result<pb::GitState, EngineError> {
         let workspace = self.workspace(workspace_id)?;
+        // An archived workspace has no `git:` stream (CONTRACTS-6.md
+        // section 2), and the stream of one that is archived now ends.
+        self.not_archived(&workspace)?;
         let project = self.project(&workspace.project_id)?;
         let folder = self.paths().workspace(workspace_id);
         if project.kind != pb::ProjectKind::Git || !folder.join(".git").exists() {

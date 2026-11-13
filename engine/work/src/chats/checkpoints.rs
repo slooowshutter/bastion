@@ -32,7 +32,7 @@ fn listed(row: CheckpointRow) -> pb::Checkpoint {
 
 impl Engine {
     /// The line of a workspace: one checkpoint or restore at a time (rule 6).
-    fn checkpoint_line(&self, workspace_id: &str) -> Arc<AsyncMutex<()>> {
+    pub(crate) fn checkpoint_line(&self, workspace_id: &str) -> Arc<AsyncMutex<()>> {
         match self.inner.chats.lines.lock() {
             Ok(mut lines) => lines.entry(workspace_id.to_string()).or_default().clone(),
             // A poisoned map only costs the order, not the work.
@@ -62,7 +62,7 @@ impl Engine {
     }
 
     /// One checkpoint of a workspace of a git project, with its row.
-    async fn take_checkpoint(
+    pub(crate) async fn take_checkpoint(
         &self,
         workspace: &pb::Workspace,
         project: &ProjectRow,
@@ -133,6 +133,7 @@ impl Engine {
     /// were before the restore.
     pub(crate) async fn restore_checkpoint(&self, restore: pb::RestoreCheckpoint) -> Result<pb::Checkpoint, EngineError> {
         let workspace = self.workspace(&restore.workspace_id)?;
+        self.not_archived(&workspace)?;
         let id = &workspace.workspace_id;
         let project = self.project(&workspace.project_id)?;
         if project.kind != pb::ProjectKind::Git {

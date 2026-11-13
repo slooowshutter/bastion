@@ -933,6 +933,9 @@ impl Engine {
 
     fn agent_spec(&self, st: &State) -> Result<Spec, EngineError> {
         let workspace = self.workspace(&st.row.workspace_id)?;
+        // No process starts in a workspace that is archived, or on its way
+        // there or back (CONTRACTS-6.md section 2): it has no folder.
+        self.not_archived(&workspace)?;
         let project = self.project(&workspace.project_id)?;
         let login = self.login_of(&project.organization_id)?;
         Ok(Spec {
@@ -1740,6 +1743,7 @@ impl Engine {
 
     pub(crate) async fn send_prompt(&self, send: pb::SendPrompt) -> Result<pb::PromptStatus, EngineError> {
         let chat = self.chat(&send.chat_id)?;
+        self.not_archived(&self.workspace(&chat.workspace_id)?)?;
         if !is_valid_id(&send.prompt_id) {
             return Err(EngineError::invalid("the ID of a prompt is a UUID of version 4"));
         }
@@ -1903,6 +1907,7 @@ impl Engine {
 
     pub(crate) async fn retry_chat(&self, chat_id: &str) -> Result<(), EngineError> {
         let chat = self.chat(chat_id)?;
+        self.not_archived(&self.workspace(&chat.workspace_id)?)?;
         let mut st = chat.state.lock().await;
         // A chat in `LIMIT_WAIT`: the turn that ended at the limit starts
         // again, as the automatic change of account starts it
@@ -1914,6 +1919,75 @@ impl Engine {
         self.start_head(&chat, &mut st, true).await;
         self.publish_chat(&mut st);
         Ok(())
+    }
+
+    // ------------------------------------- the archive of a workspace
+
+    /// The chats of a workspace with a turn that runs, sorted
+    /// (CONTRACTS-6.md 7.3).
+    pub(crate) fn running_chats_of(&self, workspace_id: &str) -> Vec<String> {
+        let mut running: Vec<String> = self
+            .all_chats()
+            .iter()
+            .filter(|chat| chat.workspace_id == workspace_id && chat.in_turn.load(Ordering::SeqCst))
+            .map(|chat| chat.chat_id.clone())
+            .collect();
+        running.sort();
+        running
+    }
+
+    /// Step 1 of an archive (CONTRACTS-6.md 7.4), for every chat of the
+    /// workspace at the same time: a turn that runs gets the interrupt
+    /// line, and the process is stopped with the reason `stopped`. From
+    /// the first moment the chat is being stopped, so its queue does not
+    /// start (CONTRACTS-3.md 7.4), and the queue stays. Returns when the
+    /// note `exit` of each process is written: no agent writes into the
+    /// worktree after that.
+    pub(crate) async fn stop_chats_of(&self, workspace_id: &str) {
+        let stops: Vec<_> = self
+            .all_chats()
+            .into_iter()
+            .filter(|chat| chat.workspace_id == workspace_id)
+            .map(|chat| {
+                let engine = self.clone();
+                tokio::spawn(async move {
+                    let mut st = chat.state.lock().await;
+                    st.want_start = false;
+                    engine.park_again(&chat, &mut st);
+                    let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
+                    if open && st.process.is_some() {
+                        let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
+                        // The stop below ends the turn in any case.
+                        if let Err(error) = engine.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await {
+                            tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
+                        }
+                        if let Some(turn) = st.turn.as_mut() {
+                            turn.interrupted = true;
+                        }
+                    }
+                    engine.publish_chat(&mut st);
+                    engine.stop_process(&chat, st, "stopped").await;
+                })
+            })
+            .collect();
+        for stop in stops {
+            if let Err(error) = stop.await {
+                tracing::error!(%error, "the stop of a chat for an archive failed");
+            }
+        }
+    }
+
+    /// Takes the chats of a workspace out of the engine, for
+    /// `delete_workspace` (CONTRACTS-6.md 7.6): no command finds them any
+    /// more, and their `session:` streams end. The rows and the journals
+    /// are the caller's.
+    pub(crate) fn forget_chats_of(&self, workspace_id: &str) {
+        if let Ok(mut all) = self.chats().all.lock() {
+            all.retain(|_, chat| chat.workspace_id != workspace_id);
+        }
+        if let Ok(mut lines) = self.chats().lines.lock() {
+            lines.remove(workspace_id);
+        }
     }
 
     // -------------------------------------------- the account of a chat
