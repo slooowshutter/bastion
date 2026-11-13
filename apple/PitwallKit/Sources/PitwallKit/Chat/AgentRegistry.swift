@@ -35,20 +35,28 @@ public struct AgentDraft: Equatable, Sendable {
     /// space; `variables` one line `NAME=value` for each, joined with "\n";
     /// `provider` and `models` (joined with ", ") of `modelProvider`.
     public init(agent: PWAgent) {
-        notBuilt("A40")
+        agentID = agent.agentID
+        name = agent.name
+        kind = agent.kind
+        editedFlavor = agent.flavor
+        command = agent.command.joined(separator: " ")
+        variables = agent.env.map { "\($0.name)=\($0.value)" }.joined(separator: "\n")
+        provider = agent.modelProvider.provider
+        models = agent.modelProvider.models.joined(separator: ", ")
     }
 
     /// The flavor of the entry: for an entry that is edited,
     /// `editedFlavor`; for a new one, "opencode" when `kind` is `ACP` and
     /// the first part of `command` is "opencode", else "".
     public var flavor: String {
-        notBuilt("A40")
+        if !agentID.isEmpty { return editedFlavor }
+        return kind == .acp && commandParts.first == "opencode" ? "opencode" : ""
     }
 
     /// The form shows the model provider (CONTRACTS-5.md 3.1): for the kind
     /// `CODEX`, and for the kind `ACP` with `flavor` "opencode".
     public var canHaveProvider: Bool {
-        notBuilt("A40")
+        kind == .codex || (kind == .acp && flavor == "opencode")
     }
 
     /// What stops a save, in this order, each text once; empty when the
@@ -85,9 +93,10 @@ public struct AgentDraft: Equatable, Sendable {
     ///    variable." (an empty name reads "The name of line <n>"). A name
     ///    that ends with KEY, TOKEN, SECRET or PASSWORD, in any case:
     ///    "<name> looks like a key. Never put a key or a password here." A
-    ///    name that Pitwall sets itself (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
-    ///    `OPENCODE_CONFIG_CONTENT`, or one that starts with `PITWALL_`):
-    ///    "<name> is set by Pitwall itself." A value above
+    ///    name that Pitwall sets itself or that moves an agent's config (it
+    ///    starts with `CODEX_`, `CLAUDE_CONFIG`, `OPENCODE_CONFIG`,
+    ///    `PITWALL_` or `XDG_`, or it is `HOME`; these compare with their
+    ///    case): "<name> is set by Pitwall itself." A value above
     ///    `Limits.agentEnvValueMaxBytes` bytes (UTF-8): "The value of <name>
     ///    is longer than <Limits.agentEnvValueMaxBytes> bytes." A value that
     ///    starts with "/" or "~": "The value of <name> is a path of the
@@ -105,7 +114,78 @@ public struct AgentDraft: Equatable, Sendable {
     ///    models."; more than `Limits.agentModelsMax` models (empty ones
     ///    left out): "There are more than <Limits.agentModelsMax> models."
     public var problems: [String] {
-        notBuilt("A40")
+        var out: [String] = []
+        func add(_ text: String) {
+            if !out.contains(text) { out.append(text) }
+        }
+
+        // 1. The name.
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedName.isEmpty {
+            add("Give the agent a name.")
+        } else {
+            if trimmedName.count > Limits.agentNameMax { add("The name is longer than \(Limits.agentNameMax) characters.") }
+            if trimmedName.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+                add("The name has a control character.")
+            }
+        }
+
+        // 2. The command.
+        let parts = commandParts
+        if parts.isEmpty {
+            add("Write the command of the agent.")
+        } else {
+            if parts.count > Limits.agentArgsMax { add("The command has more than \(Limits.agentArgsMax) parts.") }
+            if parts.contains(where: { $0.utf8.count > Limits.agentArgMaxBytes }) {
+                add("A part of the command is longer than \(Limits.agentArgMaxBytes) bytes.")
+            }
+            if parts[0].contains("/") {
+                add("The command starts with the name of a program, not a path: the host finds the program.")
+            } else if parts[0].hasPrefix("~") {
+                add("No part of the command may be a path of the host.")
+            }
+            if parts.dropFirst().contains(where: { $0.hasPrefix("/") || $0.hasPrefix("~") }) {
+                add("No part of the command may be a path of the host.")
+            }
+        }
+
+        // 3. The variables. The checks are a guard against a mistake, not a
+        // proof that no secret is stored.
+        var names = Set<String>()
+        for entry in variableLines {
+            guard let variable = entry.variable else {
+                add("Line \(entry.number) of the variables has no =.")
+                continue
+            }
+            let shown = variable.name.isEmpty ? "The name of line \(entry.number)" : variable.name
+            names.insert(variable.name)
+            if !Self.isVariableName(variable.name) {
+                add("\(shown) is not a name of a variable.")
+            } else if Self.looksLikeKey(variable.name) {
+                add("\(variable.name) looks like a key. Never put a key or a password here.")
+            } else if Self.isSetByPitwall(variable.name) {
+                add("\(variable.name) is set by Pitwall itself.")
+            } else if variable.value.utf8.count > Limits.agentEnvValueMaxBytes {
+                add("The value of \(variable.name) is longer than \(Limits.agentEnvValueMaxBytes) bytes.")
+            } else if variable.value.hasPrefix("/") || variable.value.hasPrefix("~") {
+                add("The value of \(variable.name) is a path of the host. Pitwall keeps no path in an agent.")
+            }
+        }
+        if names.count > Limits.agentEnvMax { add("There are more than \(Limits.agentEnvMax) variables.") }
+
+        // 4. The model provider.
+        if canHaveProvider {
+            let id = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+            let modelNames = modelList
+            if id.unicodeScalars.contains(where: { !Self.isProviderCharacter($0) }) {
+                add("The ID of the provider has a character that is not a letter, a digit, _, - or .")
+            }
+            if id.count > Limits.agentIdMax { add("The ID of the provider is longer than \(Limits.agentIdMax) characters.") }
+            if !id.isEmpty, modelNames.isEmpty { add("Name at least one model of the provider.") }
+            if id.isEmpty, !modelNames.isEmpty { add("Name the provider of these models.") }
+            if modelNames.count > Limits.agentModelsMax { add("There are more than \(Limits.agentModelsMax) models.") }
+        }
+        return out
     }
 
     /// The entry to send with `upsert_agent`. `agent_id`: `agentID`, or for
@@ -117,7 +197,88 @@ public struct AgentDraft: Equatable, Sendable {
     /// provider: the provider trimmed, and the models trimmed, empty ones
     /// left out, in order. `built_in` false (the host sets it).
     public func agent(existing: [PWAgent]) -> PWAgent {
-        notBuilt("A40")
+        var entry = PWAgent()
+        entry.agentID = agentID.isEmpty ? AgentRegistry.newID(for: name, taken: existing.map(\.agentID)) : agentID
+        entry.kind = kind
+        entry.flavor = flavor
+        entry.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        entry.command = commandParts
+        var order: [String] = []
+        var values: [String: String] = [:]
+        for case let variable? in variableLines.map(\.variable) {
+            if values[variable.name] == nil { order.append(variable.name) }
+            values[variable.name] = variable.value
+        }
+        entry.env = order.map { name in
+            var variable = PWAgentEnv()
+            variable.name = name
+            variable.value = values[name] ?? ""
+            return variable
+        }
+        let id = provider.trimmingCharacters(in: .whitespacesAndNewlines)
+        if canHaveProvider, !id.isEmpty {
+            entry.modelProvider.provider = id
+            entry.modelProvider.models = modelList
+        }
+        return entry
+    }
+
+    // MARK: - Reading the fields
+
+    private var commandParts: [String] {
+        command.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// The lines of `variables` that are not only white space, with their
+    /// number (from 1, empty lines counted) and, when they have a "=", the
+    /// name and the value.
+    private var variableLines: [(number: Int, variable: (name: String, value: String)?)] {
+        var out: [(number: Int, variable: (name: String, value: String)?)] = []
+        let lines = variables.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        for (index, line) in lines.enumerated() {
+            if line.allSatisfy(\.isWhitespace) { continue }
+            guard let equals = line.firstIndex(of: "=") else {
+                out.append((index + 1, nil))
+                continue
+            }
+            let name = line[..<equals].trimmingCharacters(in: .whitespacesAndNewlines)
+            out.append((index + 1, (name, String(line[line.index(after: equals)...]))))
+        }
+        return out
+    }
+
+    private var modelList: [String] {
+        models.split(whereSeparator: { $0 == "," || $0.isNewline })
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+    }
+
+    private static func isVariableName(_ name: String) -> Bool {
+        guard let first = name.unicodeScalars.first, name.count <= Limits.agentEnvNameMax else { return false }
+        let startsRight = first == "_" || isASCIILetter(first)
+        return startsRight && name.unicodeScalars.allSatisfy { $0 == "_" || isASCIILetter($0) || isASCIIDigit($0) }
+    }
+
+    /// A name that ends with a word of a secret. "KEYBOARD_LAYOUT" is not one.
+    private static func looksLikeKey(_ name: String) -> Bool {
+        let upper = name.uppercased()
+        return ["KEY", "TOKEN", "SECRET", "PASSWORD"].contains { upper.hasSuffix($0) }
+    }
+
+    private static func isSetByPitwall(_ name: String) -> Bool {
+        name == "HOME" || ["CODEX_", "CLAUDE_CONFIG", "OPENCODE_CONFIG", "PITWALL_", "XDG_"].contains { name.hasPrefix($0) }
+    }
+
+    private static func isProviderCharacter(_ scalar: Unicode.Scalar) -> Bool {
+        isASCIILetter(scalar) || isASCIIDigit(scalar) || scalar == "_" || scalar == "-" || scalar == "."
+    }
+
+    private static func isASCIILetter(_ scalar: Unicode.Scalar) -> Bool {
+        ("a"..."z").contains(scalar) || ("A"..."Z").contains(scalar)
+    }
+
+    private static func isASCIIDigit(_ scalar: Unicode.Scalar) -> Bool {
+        ("0"..."9").contains(scalar)
     }
 }
 
@@ -164,7 +325,11 @@ public struct AgentRow: Equatable, Sendable, Identifiable {
     /// The title of "Remove": "Remove", or "Used by 1 chat" / "Used by <n>
     /// chats" when a chat names the entry (the button is then off).
     public var removeTitle: String {
-        notBuilt("A40")
+        switch chatCount {
+        case 0: "Remove"
+        case 1: "Used by 1 chat"
+        default: "Used by \(chatCount) chats"
+        }
     }
 }
 
@@ -173,14 +338,33 @@ public enum AgentRegistry {
     /// host, which puts the built-in entries first). `statuses` by
     /// `agent_id`; `chats` are every chat of the host.
     public static func rows(agents: [PWAgent], statuses: [String: PWAgentStatus], chats: [PWChat], hostName: String) -> [AgentRow] {
-        notBuilt("A40")
+        agents.map { agent in
+            let status = statuses[agent.agentID]
+            let text = statusText(status, of: agent)
+            let line = AgentChoices.line(agent: agent, status: status, hostName: hostName)
+            return AgentRow(
+                id: agent.agentID,
+                name: agent.name.isEmpty ? agent.agentID : agent.name,
+                kindText: kindText(agent),
+                commandText: agent.command.joined(separator: " "),
+                statusText: text.text,
+                statusIsProblem: text.isProblem,
+                buttons: line.isBlocked ? line.buttons : [],
+                isBuiltIn: agent.builtIn,
+                chatCount: chats.filter { $0.agent == agent.agentID }.count)
+        }
     }
 
     /// "Claude Code" for `CLAUDE`, "Codex" for `CODEX`, "ACP (OpenCode)"
     /// for `ACP` with the flavor "opencode", "ACP" for another `ACP`
     /// entry, and "Unknown kind" for any other value.
     public static func kindText(_ agent: PWAgent) -> String {
-        notBuilt("A40")
+        switch agent.kind {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .acp: agent.flavor == "opencode" ? "ACP (OpenCode)" : "ACP"
+        default: "Unknown kind"
+        }
     }
 
     /// The status of an entry, from `check_agent`:
@@ -195,7 +379,24 @@ public enum AgentRegistry {
     ///
     /// The answer is the text and whether it is a problem.
     public static func statusText(_ status: PWAgentStatus?, of agent: PWAgent) -> (text: String, isProblem: Bool) {
-        notBuilt("A40")
+        guard let status else { return ("Not checked yet", false) }
+        guard status.found else { return ("Not installed", true) }
+        var parts = [status.version.isEmpty ? "No version" : "Version \(status.version)"]
+        var isProblem = false
+        if agent.kind == .codex || agent.flavor == "opencode" {
+            parts.append(status.tested ? "tested" : "not tested with Pitwall")
+            if !status.tested { isProblem = true }
+        }
+        if agent.kind == .codex, !agent.hasModelProvider || agent.modelProvider.provider.isEmpty {
+            switch status.login {
+            case .loggedIn: parts.append("logged in")
+            case .loggedOut:
+                parts.append("not logged in")
+                isProblem = true
+            default: break
+            }
+        }
+        return (parts.joined(separator: " · "), isProblem)
     }
 
     /// The ID of a new entry, from its name (CONTRACTS-5.md 3.1: 1 to
@@ -208,6 +409,35 @@ public enum AgentRegistry {
     /// "-2", "-3" and so on at its end (the base cut so the whole fits),
     /// the first that is free.
     public static func newID(for name: String, taken: [String]) -> String {
-        notBuilt("A40")
+        var base = ""
+        var pendingDash = false
+        for scalar in name.lowercased().unicodeScalars {
+            if ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar) {
+                if pendingDash, !base.isEmpty { base.append("-") }
+                pendingDash = false
+                base.unicodeScalars.append(scalar)
+            } else {
+                pendingDash = true
+            }
+        }
+        if base.isEmpty {
+            base = "agent"
+        } else if let first = base.unicodeScalars.first, !("a"..."z").contains(first) {
+            base = "agent-" + base
+        }
+        func cut(_ text: String, to length: Int) -> String {
+            var out = String(text.prefix(length))
+            while out.hasSuffix("-") { out.removeLast() }
+            return out
+        }
+        let head = cut(base, to: Limits.agentIdMax)
+        if !taken.contains(head) { return head }
+        var number = 2
+        while true {
+            let suffix = "-\(number)"
+            let candidate = cut(base, to: Limits.agentIdMax - suffix.count) + suffix
+            if !taken.contains(candidate) { return candidate }
+            number += 1
+        }
     }
 }
