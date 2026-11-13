@@ -918,6 +918,10 @@ public nonisolated enum PWApprovalOption: SwiftProtobuf.Enum, Swift.CaseIterable
   case allowOnce // = 1
   case allowSession // = 2
   case deny // = 3
+
+  /// Part 4: allow, and never ask again for this hub tool in this
+  /// organization (CONTRACTS-4.md section 9). Number 4 is part 5.
+  case allowAlways // = 5
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -930,6 +934,7 @@ public nonisolated enum PWApprovalOption: SwiftProtobuf.Enum, Swift.CaseIterable
     case 1: self = .allowOnce
     case 2: self = .allowSession
     case 3: self = .deny
+    case 5: self = .allowAlways
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -940,6 +945,7 @@ public nonisolated enum PWApprovalOption: SwiftProtobuf.Enum, Swift.CaseIterable
     case .allowOnce: return 1
     case .allowSession: return 2
     case .deny: return 3
+    case .allowAlways: return 5
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -950,6 +956,7 @@ public nonisolated enum PWApprovalOption: SwiftProtobuf.Enum, Swift.CaseIterable
     .allowOnce,
     .allowSession,
     .deny,
+    .allowAlways,
   ]
 
 }
@@ -966,6 +973,9 @@ public nonisolated enum PWApprovalOutcome: SwiftProtobuf.Enum, Swift.CaseIterabl
 
   /// The agent took the question back, or the turn ended.
   case cancelled // = 5
+
+  /// Part 4. Number 6 is part 5.
+  case allowAlways // = 7
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -980,6 +990,7 @@ public nonisolated enum PWApprovalOutcome: SwiftProtobuf.Enum, Swift.CaseIterabl
     case 3: self = .deny
     case 4: self = .expired
     case 5: self = .cancelled
+    case 7: self = .allowAlways
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -992,6 +1003,7 @@ public nonisolated enum PWApprovalOutcome: SwiftProtobuf.Enum, Swift.CaseIterabl
     case .deny: return 3
     case .expired: return 4
     case .cancelled: return 5
+    case .allowAlways: return 7
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -1004,6 +1016,7 @@ public nonisolated enum PWApprovalOutcome: SwiftProtobuf.Enum, Swift.CaseIterabl
     .deny,
     .expired,
     .cancelled,
+    .allowAlways,
   ]
 
 }
@@ -1014,6 +1027,10 @@ public nonisolated enum PWApprovalBy: SwiftProtobuf.Enum, Swift.CaseIterable {
   case user // = 1
   case agent // = 2
   case processEnd // = 3
+
+  /// Part 4: a question of the engine that nobody answered in
+  /// HUB_APPROVAL_WAIT (CONTRACTS-4.md section 9).
+  case timeLimit // = 4
   case UNRECOGNIZED(Int)
 
   public init() {
@@ -1026,6 +1043,7 @@ public nonisolated enum PWApprovalBy: SwiftProtobuf.Enum, Swift.CaseIterable {
     case 1: self = .user
     case 2: self = .agent
     case 3: self = .processEnd
+    case 4: self = .timeLimit
     default: self = .UNRECOGNIZED(rawValue)
     }
   }
@@ -1036,6 +1054,7 @@ public nonisolated enum PWApprovalBy: SwiftProtobuf.Enum, Swift.CaseIterable {
     case .user: return 1
     case .agent: return 2
     case .processEnd: return 3
+    case .timeLimit: return 4
     case .UNRECOGNIZED(let i): return i
     }
   }
@@ -1046,6 +1065,7 @@ public nonisolated enum PWApprovalBy: SwiftProtobuf.Enum, Swift.CaseIterable {
     .user,
     .agent,
     .processEnd,
+    .timeLimit,
   ]
 
 }
@@ -1624,6 +1644,362 @@ public nonisolated enum PWUsageKey: SwiftProtobuf.Enum, Swift.CaseIterable {
 
 }
 
+public nonisolated enum PWMcpTransport: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// A program on the host that speaks MCP on its stdin and stdout.
+  case stdio // = 1
+
+  /// A URL that speaks MCP Streamable HTTP.
+  case http // = 2
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .stdio
+    case 2: self = .http
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .stdio: return 1
+    case .http: return 2
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWMcpTransport] = [
+    .unspecified,
+    .stdio,
+    .http,
+  ]
+
+}
+
+public nonisolated enum PWMcpAuth: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case none // = 1
+
+  /// One header with a secret value, for example "Authorization".
+  case header // = 2
+
+  /// OAuth 2.1 with PKCE and dynamic client registration (CONTRACTS-4.md section 8).
+  case oauth // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .none
+    case 2: self = .header
+    case 3: self = .oauth
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .none: return 1
+    case .header: return 2
+    case .oauth: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWMcpAuth] = [
+    .unspecified,
+    .none,
+    .header,
+    .oauth,
+  ]
+
+}
+
+public nonisolated enum PWMcpServerState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// `enabled` is false.
+  case off // = 1
+  case connecting // = 2
+
+  /// Connected, and its tool list is known.
+  case ready // = 3
+
+  /// OAuth: no token, or the refresh failed. The owner presses "Log in".
+  case needsLogin // = 4
+
+  /// `error` says why. The engine tries again (CONTRACTS-4.md 6.4).
+  case failed // = 5
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .off
+    case 2: self = .connecting
+    case 3: self = .ready
+    case 4: self = .needsLogin
+    case 5: self = .failed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .off: return 1
+    case .connecting: return 2
+    case .ready: return 3
+    case .needsLogin: return 4
+    case .failed: return 5
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWMcpServerState] = [
+    .unspecified,
+    .off,
+    .connecting,
+    .ready,
+    .needsLogin,
+    .failed,
+  ]
+
+}
+
+public nonisolated enum PWToolOrigin: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// A tool of the agent program itself, for example "WebSearch".
+  case builtIn // = 1
+
+  /// A tool of an MCP server of the agent's own config (Claude Code only).
+  case agentMcp // = 2
+
+  /// A tool of the engine: workspace_info, run_agent, device_run.
+  case engine // = 3
+
+  /// A tool of an outside server of the hub.
+  case outside // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .builtIn
+    case 2: self = .agentMcp
+    case 3: self = .engine
+    case 4: self = .outside
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .builtIn: return 1
+    case .agentMcp: return 2
+    case .engine: return 3
+    case .outside: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWToolOrigin] = [
+    .unspecified,
+    .builtIn,
+    .agentMcp,
+    .engine,
+    .outside,
+  ]
+
+}
+
+public nonisolated enum PWToolState: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case on // = 1
+  case off // = 2
+
+  /// On, and the engine asks no question before a call (CONTRACTS-4.md section 9).
+  case always // = 3
+
+  /// Only in `set_tool_state`: removes the entry of that scope.
+  case inherit // = 4
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .on
+    case 2: self = .off
+    case 3: self = .always
+    case 4: self = .inherit
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .on: return 1
+    case .off: return 2
+    case .always: return 3
+    case .inherit: return 4
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWToolState] = [
+    .unspecified,
+    .on,
+    .off,
+    .always,
+    .inherit,
+  ]
+
+}
+
+public nonisolated enum PWToolScope: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+
+  /// No entry: the default of CONTRACTS-4.md 10.2.
+  case `default` // = 1
+  case organization // = 2
+  case workspace // = 3
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .default
+    case 2: self = .organization
+    case 3: self = .workspace
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .default: return 1
+    case .organization: return 2
+    case .workspace: return 3
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWToolScope] = [
+    .unspecified,
+    .default,
+    .organization,
+    .workspace,
+  ]
+
+}
+
+public nonisolated enum PWDeviceDecision: SwiftProtobuf.Enum, Swift.CaseIterable {
+  public typealias RawValue = Int
+  case unspecified // = 0
+  case runOnce // = 1
+
+  /// Run, and the device adds the exact command and folder to its allow list.
+  case always // = 2
+
+  /// Run with no card: the allow list of the device holds it.
+  case allowedByList // = 3
+  case deny // = 4
+
+  /// Nobody answered in DEVICE_APPROVAL_WAIT.
+  case noAnswer // = 5
+
+  /// The device refused it before any card (CONTRACTS-4.md 14.4), or could not run it.
+  case failed // = 6
+  case UNRECOGNIZED(Int)
+
+  public init() {
+    self = .unspecified
+  }
+
+  public init?(rawValue: Int) {
+    switch rawValue {
+    case 0: self = .unspecified
+    case 1: self = .runOnce
+    case 2: self = .always
+    case 3: self = .allowedByList
+    case 4: self = .deny
+    case 5: self = .noAnswer
+    case 6: self = .failed
+    default: self = .UNRECOGNIZED(rawValue)
+    }
+  }
+
+  public var rawValue: Int {
+    switch self {
+    case .unspecified: return 0
+    case .runOnce: return 1
+    case .always: return 2
+    case .allowedByList: return 3
+    case .deny: return 4
+    case .noAnswer: return 5
+    case .failed: return 6
+    case .UNRECOGNIZED(let i): return i
+    }
+  }
+
+  // The compiler won't synthesize support with the UNRECOGNIZED case.
+  public static let allCases: [PWDeviceDecision] = [
+    .unspecified,
+    .runOnce,
+    .always,
+    .allowedByList,
+    .deny,
+    .noAnswer,
+    .failed,
+  ]
+
+}
+
 /// Every message from a client to a host.
 public nonisolated struct PWClientMessage: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
@@ -1791,6 +2167,15 @@ public nonisolated struct PWHostMessage: Sendable {
     set {body = .sessionEvent(newValue)}
   }
 
+  /// Part 4: one request of the `device` stream (CONTRACTS-4.md section 14).
+  public var deviceEvent: PWDeviceEvent {
+    get {
+      if case .deviceEvent(let v)? = body {return v}
+      return PWDeviceEvent()
+    }
+    set {body = .deviceEvent(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -1807,6 +2192,8 @@ public nonisolated struct PWHostMessage: Sendable {
     case gitEvent(PWGitEvent)
     /// Part 3: one event of a `session:<chat_id>` stream.
     case sessionEvent(PWSessionEvent)
+    /// Part 4: one request of the `device` stream (CONTRACTS-4.md section 14).
+    case deviceEvent(PWDeviceEvent)
 
   }
 
@@ -2118,6 +2505,15 @@ public nonisolated struct PWResumeReset: Sendable {
     set {state = .session(newValue)}
   }
 
+  /// Part 4: for the `device` stream (CONTRACTS-4.md section 14).
+  public var device: PWDeviceReset {
+    get {
+      if case .device(let v)? = state {return v}
+      return PWDeviceReset()
+    }
+    set {state = .device(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_State: Equatable, Sendable {
@@ -2127,6 +2523,8 @@ public nonisolated struct PWResumeReset: Sendable {
     case git(PWGitReset)
     /// For a `session:<chat_id>` stream.
     case session(PWSessionReset)
+    /// Part 4: for the `device` stream (CONTRACTS-4.md section 14).
+    case device(PWDeviceReset)
 
   }
 
@@ -2226,6 +2624,14 @@ public nonisolated struct PWHostSnapshot: Sendable {
 
   /// Part 6.
   public var ports: [PWWorkspacePorts] = []
+
+  /// Part 4 (CONTRACTS-4.md section 2). Number 8 is part 5 (`agents`).
+  public var mcpServers: [PWMcpServer] = []
+
+  /// Each with an empty `prompt`: `read_subagent` gives it (CONTRACTS-4.md 12.2).
+  public var subagents: [PWSubAgent] = []
+
+  public var devices: [PWDeviceTool] = []
 
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2342,6 +2748,66 @@ public nonisolated struct PWHostEvent: @unchecked Sendable {
     set {_uniqueStorage()._event = .workspacePorts(newValue)}
   }
 
+  /// Part 4 (CONTRACTS-4.md section 2). Numbers 14 and 15 are part 5.
+  public var mcpServerUpserted: PWMcpServer {
+    get {
+      if case .mcpServerUpserted(let v)? = _storage._event {return v}
+      return PWMcpServer()
+    }
+    set {_uniqueStorage()._event = .mcpServerUpserted(newValue)}
+  }
+
+  public var mcpServerRemoved: PWRemoved {
+    get {
+      if case .mcpServerRemoved(let v)? = _storage._event {return v}
+      return PWRemoved()
+    }
+    set {_uniqueStorage()._event = .mcpServerRemoved(newValue)}
+  }
+
+  /// With an empty `prompt`, as in the snapshot.
+  public var subagentUpserted: PWSubAgent {
+    get {
+      if case .subagentUpserted(let v)? = _storage._event {return v}
+      return PWSubAgent()
+    }
+    set {_uniqueStorage()._event = .subagentUpserted(newValue)}
+  }
+
+  public var subagentRemoved: PWRemoved {
+    get {
+      if case .subagentRemoved(let v)? = _storage._event {return v}
+      return PWRemoved()
+    }
+    set {_uniqueStorage()._event = .subagentRemoved(newValue)}
+  }
+
+  public var deviceUpserted: PWDeviceTool {
+    get {
+      if case .deviceUpserted(let v)? = _storage._event {return v}
+      return PWDeviceTool()
+    }
+    set {_uniqueStorage()._event = .deviceUpserted(newValue)}
+  }
+
+  public var deviceRemoved: PWRemoved {
+    get {
+      if case .deviceRemoved(let v)? = _storage._event {return v}
+      return PWRemoved()
+    }
+    set {_uniqueStorage()._event = .deviceRemoved(newValue)}
+  }
+
+  /// The tool profile of an organization or a workspace changed. The app
+  /// asks `list_chat_tools` again for the chats it shows.
+  public var toolsChanged: PWToolsChanged {
+    get {
+      if case .toolsChanged(let v)? = _storage._event {return v}
+      return PWToolsChanged()
+    }
+    set {_uniqueStorage()._event = .toolsChanged(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Event: Equatable, Sendable {
@@ -2357,6 +2823,17 @@ public nonisolated struct PWHostEvent: @unchecked Sendable {
     case chatRemoved(PWRemoved)
     /// Part 6: sent when the list of a workspace changed.
     case workspacePorts(PWWorkspacePorts)
+    /// Part 4 (CONTRACTS-4.md section 2). Numbers 14 and 15 are part 5.
+    case mcpServerUpserted(PWMcpServer)
+    case mcpServerRemoved(PWRemoved)
+    /// With an empty `prompt`, as in the snapshot.
+    case subagentUpserted(PWSubAgent)
+    case subagentRemoved(PWRemoved)
+    case deviceUpserted(PWDeviceTool)
+    case deviceRemoved(PWRemoved)
+    /// The tool profile of an organization or a workspace changed. The app
+    /// asks `list_chat_tools` again for the chats it shows.
+    case toolsChanged(PWToolsChanged)
 
   }
 
@@ -2851,6 +3328,127 @@ public nonisolated struct PWCommand: Sendable {
     set {body = .pushBranch(newValue)}
   }
 
+  /// Part 4 (CONTRACTS-4.md section 2). Numbers 47 to 54 are part 5.
+  public var upsertMcpServer: PWUpsertMcpServer {
+    get {
+      if case .upsertMcpServer(let v)? = body {return v}
+      return PWUpsertMcpServer()
+    }
+    set {body = .upsertMcpServer(newValue)}
+  }
+
+  public var removeMcpServer: PWRemoveMcpServer {
+    get {
+      if case .removeMcpServer(let v)? = body {return v}
+      return PWRemoveMcpServer()
+    }
+    set {body = .removeMcpServer(newValue)}
+  }
+
+  public var setMcpSecret: PWSetMcpSecret {
+    get {
+      if case .setMcpSecret(let v)? = body {return v}
+      return PWSetMcpSecret()
+    }
+    set {body = .setMcpSecret(newValue)}
+  }
+
+  public var beginMcpLogin: PWBeginMcpLogin {
+    get {
+      if case .beginMcpLogin(let v)? = body {return v}
+      return PWBeginMcpLogin()
+    }
+    set {body = .beginMcpLogin(newValue)}
+  }
+
+  public var finishMcpLogin: PWFinishMcpLogin {
+    get {
+      if case .finishMcpLogin(let v)? = body {return v}
+      return PWFinishMcpLogin()
+    }
+    set {body = .finishMcpLogin(newValue)}
+  }
+
+  public var reconnectMcpServer: PWReconnectMcpServer {
+    get {
+      if case .reconnectMcpServer(let v)? = body {return v}
+      return PWReconnectMcpServer()
+    }
+    set {body = .reconnectMcpServer(newValue)}
+  }
+
+  public var listChatTools: PWListChatTools {
+    get {
+      if case .listChatTools(let v)? = body {return v}
+      return PWListChatTools()
+    }
+    set {body = .listChatTools(newValue)}
+  }
+
+  public var setToolState: PWSetToolState {
+    get {
+      if case .setToolState(let v)? = body {return v}
+      return PWSetToolState()
+    }
+    set {body = .setToolState(newValue)}
+  }
+
+  public var upsertSubagent: PWUpsertSubAgent {
+    get {
+      if case .upsertSubagent(let v)? = body {return v}
+      return PWUpsertSubAgent()
+    }
+    set {body = .upsertSubagent(newValue)}
+  }
+
+  public var removeSubagent: PWRemoveSubAgent {
+    get {
+      if case .removeSubagent(let v)? = body {return v}
+      return PWRemoveSubAgent()
+    }
+    set {body = .removeSubagent(newValue)}
+  }
+
+  public var readSubagent: PWReadSubAgent {
+    get {
+      if case .readSubagent(let v)? = body {return v}
+      return PWReadSubAgent()
+    }
+    set {body = .readSubagent(newValue)}
+  }
+
+  public var registerDevice: PWRegisterDevice {
+    get {
+      if case .registerDevice(let v)? = body {return v}
+      return PWRegisterDevice()
+    }
+    set {body = .registerDevice(newValue)}
+  }
+
+  public var unregisterDevice: PWUnregisterDevice {
+    get {
+      if case .unregisterDevice(let v)? = body {return v}
+      return PWUnregisterDevice()
+    }
+    set {body = .unregisterDevice(newValue)}
+  }
+
+  public var answerDeviceRun: PWAnswerDeviceRun {
+    get {
+      if case .answerDeviceRun(let v)? = body {return v}
+      return PWAnswerDeviceRun()
+    }
+    set {body = .answerDeviceRun(newValue)}
+  }
+
+  public var runDeviceCommand: PWRunDeviceCommand {
+    get {
+      if case .runDeviceCommand(let v)? = body {return v}
+      return PWRunDeviceCommand()
+    }
+    set {body = .runDeviceCommand(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -2903,6 +3501,22 @@ public nonisolated struct PWCommand: Sendable {
     case usageQuery(PWUsageQuery)
     case limitHistory(PWLimitHistory)
     case pushBranch(PWPushBranch)
+    /// Part 4 (CONTRACTS-4.md section 2). Numbers 47 to 54 are part 5.
+    case upsertMcpServer(PWUpsertMcpServer)
+    case removeMcpServer(PWRemoveMcpServer)
+    case setMcpSecret(PWSetMcpSecret)
+    case beginMcpLogin(PWBeginMcpLogin)
+    case finishMcpLogin(PWFinishMcpLogin)
+    case reconnectMcpServer(PWReconnectMcpServer)
+    case listChatTools(PWListChatTools)
+    case setToolState(PWSetToolState)
+    case upsertSubagent(PWUpsertSubAgent)
+    case removeSubagent(PWRemoveSubAgent)
+    case readSubagent(PWReadSubAgent)
+    case registerDevice(PWRegisterDevice)
+    case unregisterDevice(PWUnregisterDevice)
+    case answerDeviceRun(PWAnswerDeviceRun)
+    case runDeviceCommand(PWRunDeviceCommand)
 
   }
 
@@ -3142,6 +3756,61 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     set {_uniqueStorage()._result = .limitSamples(newValue)}
   }
 
+  /// Part 4. Numbers 27 to 31 are part 5.
+  /// For upsert_mcp_server, finish_mcp_login and reconnect_mcp_server.
+  public var mcpServer: PWMcpServer {
+    get {
+      if case .mcpServer(let v)? = _storage._result {return v}
+      return PWMcpServer()
+    }
+    set {_uniqueStorage()._result = .mcpServer(newValue)}
+  }
+
+  /// For begin_mcp_login.
+  public var mcpLogin: PWMcpLogin {
+    get {
+      if case .mcpLogin(let v)? = _storage._result {return v}
+      return PWMcpLogin()
+    }
+    set {_uniqueStorage()._result = .mcpLogin(newValue)}
+  }
+
+  /// For list_chat_tools.
+  public var chatTools: PWChatTools {
+    get {
+      if case .chatTools(let v)? = _storage._result {return v}
+      return PWChatTools()
+    }
+    set {_uniqueStorage()._result = .chatTools(newValue)}
+  }
+
+  /// For upsert_subagent and read_subagent (with its `prompt`).
+  public var subagent: PWSubAgent {
+    get {
+      if case .subagent(let v)? = _storage._result {return v}
+      return PWSubAgent()
+    }
+    set {_uniqueStorage()._result = .subagent(newValue)}
+  }
+
+  /// For register_device.
+  public var device: PWDeviceTool {
+    get {
+      if case .device(let v)? = _storage._result {return v}
+      return PWDeviceTool()
+    }
+    set {_uniqueStorage()._result = .device(newValue)}
+  }
+
+  /// For run_device_command (on a Local engine only).
+  public var deviceRunResult: PWDeviceRunResult {
+    get {
+      if case .deviceRunResult(let v)? = _storage._result {return v}
+      return PWDeviceRunResult()
+    }
+    set {_uniqueStorage()._result = .deviceRunResult(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Result: Equatable, Sendable {
@@ -3188,6 +3857,19 @@ public nonisolated struct PWCommandResult: @unchecked Sendable {
     case archivePreview(PWArchivePreview)
     case usageReport(PWUsageReport)
     case limitSamples(PWLimitSamples)
+    /// Part 4. Numbers 27 to 31 are part 5.
+    /// For upsert_mcp_server, finish_mcp_login and reconnect_mcp_server.
+    case mcpServer(PWMcpServer)
+    /// For begin_mcp_login.
+    case mcpLogin(PWMcpLogin)
+    /// For list_chat_tools.
+    case chatTools(PWChatTools)
+    /// For upsert_subagent and read_subagent (with its `prompt`).
+    case subagent(PWSubAgent)
+    /// For register_device.
+    case device(PWDeviceTool)
+    /// For run_device_command (on a Local engine only).
+    case deviceRunResult(PWDeviceRunResult)
 
   }
 
@@ -4057,6 +4739,10 @@ public nonisolated struct PWChat: Sendable {
   /// Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
   public var resetsAtMs: UInt64 = 0
 
+  /// Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
+  /// section 13). Empty: a chat of the owner. Number 16 is part 5.
+  public var parentChatID: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4540,6 +5226,11 @@ public nonisolated struct PWApprovalRequested: Sendable {
 
   public var options: [PWApprovalOption] = []
 
+  /// Part 4: set when the engine asks, for a tool of an outside MCP server:
+  /// the name of that server. "pitwall" for `run_agent`. Empty when the
+  /// agent asks (CONTRACTS-4.md section 9). Number 8 is part 5.
+  public var server: String = String()
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public init() {}
@@ -4993,6 +5684,15 @@ public nonisolated struct PWAgentEvent: Sendable {
     set {body = .raw(newValue)}
   }
 
+  /// Part 4: this chat started a nested chat with `run_agent`.
+  public var nestedRun: PWNestedRun {
+    get {
+      if case .nestedRun(let v)? = body {return v}
+      return PWNestedRun()
+    }
+    set {body = .nestedRun(newValue)}
+  }
+
   public var unknownFields = SwiftProtobuf.UnknownStorage()
 
   public nonisolated enum OneOf_Body: Equatable, Sendable {
@@ -5013,6 +5713,8 @@ public nonisolated struct PWAgentEvent: Sendable {
     case sessionExited(PWSessionExited)
     case checkpoint(PWCheckpointEvent)
     case raw(PWRawEvent)
+    /// Part 4: this chat started a nested chat with `run_agent`.
+    case nestedRun(PWNestedRun)
 
   }
 
@@ -6072,6 +6774,644 @@ public nonisolated struct PWWorkspacePorts: Sendable {
   public init() {}
 }
 
+/// One outside MCP server of this host. It never holds a secret.
+public nonisolated struct PWMcpServer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// UUID v4, made by the client in `upsert_mcp_server`. It never changes.
+  public var serverID: String = String()
+
+  /// 1 to MCP_SERVER_NAME_MAX of a-z, 0-9 and "-", the first a letter.
+  /// Unique on the host. The first part of the hub name of its tools.
+  public var name: String = String()
+
+  public var transport: PWMcpTransport = .unspecified
+
+  /// STDIO: the program and its arguments, as the owner typed them.
+  public var command: [String] = []
+
+  /// STDIO: the names of the environment variables of the program. Their
+  /// values are secrets, set with `set_mcp_secret` and never sent back.
+  public var envNames: [String] = []
+
+  /// HTTP: the URL of the server.
+  public var url: String = String()
+
+  public var auth: PWMcpAuth = .unspecified
+
+  /// HEADER: the name of the header.
+  public var headerName: String = String()
+
+  public var enabled: Bool = false
+
+  /// Set by the host. Ignored in `upsert_mcp_server`.
+  public var state: PWMcpServerState = .unspecified
+
+  /// Set by the host: a fixed text of CONTRACTS-4.md section 18. Empty when
+  /// the state is not FAILED or NEEDS_LOGIN.
+  public var error: String = String()
+
+  /// Set by the host: the tools of the last list, at most MCP_SERVER_TOOLS_MAX.
+  public var toolCount: UInt32 = 0
+
+  /// Set by the host: the secret slots that hold a value: "env:<NAME>",
+  /// "header", "oauth". Never a value.
+  public var secretsSet: [String] = []
+
+  /// Set by the host.
+  public var createdMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Makes a server, or replaces every field of one that the client sets
+/// (`state`, `error`, `tool_count`, `secrets_set` and `created_ms` are the
+/// host's). The result is `mcp_server`.
+public nonisolated struct PWUpsertMcpServer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var server: PWMcpServer {
+    get {_server ?? PWMcpServer()}
+    set {_server = newValue}
+  }
+  /// Returns true if `server` has been explicitly set.
+  public var hasServer: Bool {self._server != nil}
+  /// Clears the value of `server`. Subsequent reads from it will return its default value.
+  public mutating func clearServer() {self._server = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _server: PWMcpServer? = nil
+}
+
+/// Stops the server, removes it, its tools, its tool states and its secrets.
+/// The result is `done`.
+public nonisolated struct PWRemoveMcpServer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var serverID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Writes one secret of a server into the protected store of the host
+/// (CONTRACTS-4.md section 7). Write only: no command reads it back. The
+/// result is `done`. Never stored, never logged.
+public nonisolated struct PWSetMcpSecret: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var serverID: String = String()
+
+  /// "env:<NAME>" for a name of `env_names`, "header", or "oauth" (only
+  /// with an empty value: the owner logs out).
+  public var slot: String = String()
+
+  /// At most SECRET_MAX_BYTES. Empty: the secret is removed.
+  public var value: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Starts an OAuth login of a server (CONTRACTS-4.md 8.2). The result is `mcp_login`.
+public nonisolated struct PWBeginMcpLogin: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var serverID: String = String()
+
+  /// The port of the app's catcher on 127.0.0.1 of the Mac in front of the owner.
+  public var redirectPort: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWMcpLogin: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// UUID v4, made by the host.
+  public var flowID: String = String()
+
+  /// The page that the app opens in the browser.
+  public var authorizeURL: String = String()
+
+  /// After this time (host clock) `finish_mcp_login` is refused.
+  public var expiresMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The app caught the redirect of the login (CONTRACTS-4.md 8.3). The result
+/// is `mcp_server`.
+public nonisolated struct PWFinishMcpLogin: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var serverID: String = String()
+
+  public var flowID: String = String()
+
+  /// `code` of the redirect.
+  public var code: String = String()
+
+  /// `state` of the redirect.
+  public var state: String = String()
+
+  /// `error` of the redirect, when the login page refused. Then `code` is empty.
+  public var error: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Connects the server again now, with no wait. The result is `mcp_server`.
+public nonisolated struct PWReconnectMcpServer: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var serverID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One row of the tools panel (CONTRACTS-4.md 10.4).
+public nonisolated struct PWToolEntry: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The key of the tool profile: "builtin:<family>:<name>",
+  /// "hub:<hub name>" or "server:<server name>" (CONTRACTS-4.md 10.1).
+  public var key: String = String()
+
+  /// What the agent calls it, for example "WebSearch" or
+  /// "mcp__pitwall__notion__search".
+  public var name: String = String()
+
+  public var origin: PWToolOrigin = .unspecified
+
+  /// AGENT_MCP and OUTSIDE: the name of the server. Else empty.
+  public var server: String = String()
+
+  /// Cut at TOOL_DESCRIPTION_SHOW_BYTES. Empty for a built-in tool.
+  public var description_p: String = String()
+
+  /// ON, OFF or ALWAYS: what holds for this chat.
+  public var state: PWToolState = .unspecified
+
+  /// Where `state` comes from.
+  public var scope: PWToolScope = .unspecified
+
+  /// The tool cannot be turned off (CONTRACTS-4.md 10.2 rule 4).
+  public var locked: Bool = false
+
+  /// The engine asks before each call: an OUTSIDE tool or run_agent in state ON.
+  public var asks: Bool = false
+
+  /// False: the tool is on, and the agent does not get it now. `why` says why.
+  public var offered: Bool = false
+
+  /// A fixed text of CONTRACTS-4.md section 18.
+  public var why: String = String()
+
+  /// A change of this row reaches the agent at the next prompt, when its
+  /// process starts again (CONTRACTS-4.md 10.6).
+  public var nextPrompt: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWChatTools: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var chatID: String = String()
+
+  /// In the order of CONTRACTS-4.md 10.4.
+  public var tools: [PWToolEntry] = []
+
+  /// False: the agent did not report its built-in tools yet.
+  public var builtinKnown: Bool = false
+
+  /// Rows were left out: more than CHAT_TOOLS_MAX_BYTES.
+  public var cut: Bool = false
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWListChatTools: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var chatID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Writes one entry of the tool profile. The result is `done`.
+public nonisolated struct PWSetToolState: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var organizationID: String = String()
+
+  /// Empty: the entry of the organization. Else a workspace of it.
+  public var workspaceID: String = String()
+
+  public var key: String = String()
+
+  public var state: PWToolState = .unspecified
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWToolsChanged: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var organizationID: String = String()
+
+  /// Empty: the entry of the organization changed, which counts for every
+  /// workspace of it.
+  public var workspaceID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One sub-agent of an organization (CONTRACTS-4.md section 12).
+public nonisolated struct PWSubAgent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// UUID v4, made by the client. It never changes.
+  public var subagentID: String = String()
+
+  public var organizationID: String = String()
+
+  /// 1 to SUBAGENT_NAME_MAX of a-z, 0-9 and "-", the first a letter. Unique
+  /// in the organization for its family.
+  public var name: String = String()
+
+  /// "claude" or "opencode": the agents that get it.
+  public var family: String = String()
+
+  /// When the agent should use it. 1 to SUBAGENT_DESCRIPTION_MAX_BYTES.
+  public var description_p: String = String()
+
+  /// The system prompt of the sub-agent. 1 to SUBAGENT_PROMPT_MAX_BYTES.
+  /// Empty in the `host` stream: `read_subagent` gives it.
+  public var prompt: String = String()
+
+  /// Empty: the model of the chat. Claude: an alias ("haiku") or a full
+  /// model name. OpenCode: "<provider>/<model>".
+  public var model: String = String()
+
+  /// Built-in tools of the family that it may use. Empty: all of them.
+  public var tools: [String] = []
+
+  /// Set by the host.
+  public var updatedMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// Makes a sub-agent, or replaces one. The result is `subagent`.
+public nonisolated struct PWUpsertSubAgent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var subagent: PWSubAgent {
+    get {_subagent ?? PWSubAgent()}
+    set {_subagent = newValue}
+  }
+  /// Returns true if `subagent` has been explicitly set.
+  public var hasSubagent: Bool {self._subagent != nil}
+  /// Clears the value of `subagent`. Subsequent reads from it will return its default value.
+  public mutating func clearSubagent() {self._subagent = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _subagent: PWSubAgent? = nil
+}
+
+/// The result is `done`.
+public nonisolated struct PWRemoveSubAgent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var subagentID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The result is `subagent`, with its `prompt`.
+public nonisolated struct PWReadSubAgent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var subagentID: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One nested chat that `run_agent` started (CONTRACTS-4.md section 13).
+public nonisolated struct PWNestedRun: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var chatID: String = String()
+
+  /// The ID of the agent entry, for example "opencode".
+  public var agent: String = String()
+
+  /// Empty: the default of that agent.
+  public var model: String = String()
+
+  /// The title of the nested chat.
+  public var title: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// A Mac of the owner that lets agents of this host run commands on it
+/// (CONTRACTS-4.md section 14).
+public nonisolated struct PWDeviceTool: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// The ID of the device of its connection (CONTRACTS.md 11.2).
+  public var deviceID: String = String()
+
+  /// 1 to DEVICE_NAME_MAX characters. Unique on the host, with no case.
+  public var name: String = String()
+
+  /// True while the device holds a subscription to its `device` stream.
+  public var connected: Bool = false
+
+  public var pairedMs: UInt64 = 0
+
+  /// The last time it was connected. 0: never.
+  public var seenMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The device of this connection turns the device tool on for this host. The
+/// result is `device`. Only on the WebSocket listener, never from the device
+/// `cli`.
+public nonisolated struct PWRegisterDevice: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var name: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// The device of this connection turns the device tool off for this host.
+/// The result is `done`.
+public nonisolated struct PWUnregisterDevice: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+/// One command that an agent of the host asks to run on the device.
+public nonisolated struct PWDeviceRunRequest: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// UUID v4, made by the host.
+  public var requestID: String = String()
+
+  /// The shell command, run as `<login shell> -l -c <command>`.
+  public var command: String = String()
+
+  /// A folder of the device. Empty: the home folder. "~" and "~/..." are under
+  /// the home folder (CONTRACTS-4.md 14.5 rule 3).
+  public var cwd: String = String()
+
+  /// 1 to DEVICE_RUN_MAX_TIMEOUT.
+  public var timeoutS: UInt32 = 0
+
+  /// What the card shows, as text: host data, never run.
+  public var chatTitle: String = String()
+
+  public var workspaceName: String = String()
+
+  /// The name of the agent entry of the chat, for example "Claude Code".
+  public var agentName: String = String()
+
+  /// After this time (host clock) the host no longer waits for an answer.
+  public var expiresMs: UInt64 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWDeviceEvent: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var handle: UInt32 = 0
+
+  public var event: PWDeviceEvent.OneOf_Event? = nil
+
+  public var request: PWDeviceRunRequest {
+    get {
+      if case .request(let v)? = event {return v}
+      return PWDeviceRunRequest()
+    }
+    set {event = .request(newValue)}
+  }
+
+  /// The host no longer waits for this request: the app removes its card.
+  public var cancelled: String {
+    get {
+      if case .cancelled(let v)? = event {return v}
+      return String()
+    }
+    set {event = .cancelled(newValue)}
+  }
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public nonisolated enum OneOf_Event: Equatable, Sendable {
+    case request(PWDeviceRunRequest)
+    /// The host no longer waits for this request: the app removes its card.
+    case cancelled(String)
+
+  }
+
+  public init() {}
+}
+
+/// The answer to a subscribe of the `device` stream: the requests that wait.
+public nonisolated struct PWDeviceReset: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var pending: [PWDeviceRunRequest] = []
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
+public nonisolated struct PWDeviceRunResult: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  /// Not set: the process ended by a signal, or never started.
+  public var exitCode: Int32 {
+    get {_exitCode ?? 0}
+    set {_exitCode = newValue}
+  }
+  /// Returns true if `exitCode` has been explicitly set.
+  public var hasExitCode: Bool {self._exitCode != nil}
+  /// Clears the value of `exitCode`. Subsequent reads from it will return its default value.
+  public mutating func clearExitCode() {self._exitCode = nil}
+
+  /// For example "SIGKILL".
+  public var signal: String = String()
+
+  /// stdout and stderr, in the order they came, as UTF-8 with bad bytes
+  /// replaced. At most DEVICE_OUTPUT_MAX_BYTES.
+  public var output: String = String()
+
+  public var outputCut: Bool = false
+
+  /// The time limit stopped it.
+  public var timedOut: Bool = false
+
+  public var durationMs: UInt64 = 0
+
+  /// For DEVICE_DECISION_FAILED: a fixed text of CONTRACTS-4.md section 18.
+  public var error: String = String()
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _exitCode: Int32? = nil
+}
+
+/// The device answers one request of its `device` stream. The result is `done`.
+public nonisolated struct PWAnswerDeviceRun: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var requestID: String = String()
+
+  public var decision: PWDeviceDecision = .unspecified
+
+  /// Set for RUN_ONCE, ALWAYS, ALLOWED_BY_LIST and FAILED.
+  public var result: PWDeviceRunResult {
+    get {_result ?? PWDeviceRunResult()}
+    set {_result = newValue}
+  }
+  /// Returns true if `result` has been explicitly set.
+  public var hasResult: Bool {self._result != nil}
+  /// Clears the value of `result`. Subsequent reads from it will return its default value.
+  public mutating func clearResult() {self._result = nil}
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+
+  fileprivate var _result: PWDeviceRunResult? = nil
+}
+
+/// Runs one command on this Mac. Only a Local engine takes it, only on its
+/// local socket (CONTRACTS-4.md 14.5). The result is `device_run_result`.
+public nonisolated struct PWRunDeviceCommand: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  public var command: String = String()
+
+  public var cwd: String = String()
+
+  public var timeoutS: UInt32 = 0
+
+  public var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  public init() {}
+}
+
 // MARK: - Code below here is support for the SwiftProtobuf runtime.
 
 fileprivate nonisolated let _protobuf_package = "pitwall.v1"
@@ -6137,15 +7477,15 @@ nonisolated extension PWDeltaChannel: SwiftProtobuf._ProtoNameProviding {
 }
 
 nonisolated extension PWApprovalOption: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_OPTION_UNSPECIFIED\0\u{1}APPROVAL_OPTION_ALLOW_ONCE\0\u{1}APPROVAL_OPTION_ALLOW_SESSION\0\u{1}APPROVAL_OPTION_DENY\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_OPTION_UNSPECIFIED\0\u{1}APPROVAL_OPTION_ALLOW_ONCE\0\u{1}APPROVAL_OPTION_ALLOW_SESSION\0\u{1}APPROVAL_OPTION_DENY\0\u{2}\u{2}APPROVAL_OPTION_ALLOW_ALWAYS\0")
 }
 
 nonisolated extension PWApprovalOutcome: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_OUTCOME_UNSPECIFIED\0\u{1}APPROVAL_OUTCOME_ALLOW_ONCE\0\u{1}APPROVAL_OUTCOME_ALLOW_SESSION\0\u{1}APPROVAL_OUTCOME_DENY\0\u{1}APPROVAL_OUTCOME_EXPIRED\0\u{1}APPROVAL_OUTCOME_CANCELLED\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_OUTCOME_UNSPECIFIED\0\u{1}APPROVAL_OUTCOME_ALLOW_ONCE\0\u{1}APPROVAL_OUTCOME_ALLOW_SESSION\0\u{1}APPROVAL_OUTCOME_DENY\0\u{1}APPROVAL_OUTCOME_EXPIRED\0\u{1}APPROVAL_OUTCOME_CANCELLED\0\u{2}\u{2}APPROVAL_OUTCOME_ALLOW_ALWAYS\0")
 }
 
 nonisolated extension PWApprovalBy: SwiftProtobuf._ProtoNameProviding {
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_BY_UNSPECIFIED\0\u{1}APPROVAL_BY_USER\0\u{1}APPROVAL_BY_AGENT\0\u{1}APPROVAL_BY_PROCESS_END\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0APPROVAL_BY_UNSPECIFIED\0\u{1}APPROVAL_BY_USER\0\u{1}APPROVAL_BY_AGENT\0\u{1}APPROVAL_BY_PROCESS_END\0\u{1}APPROVAL_BY_TIME_LIMIT\0")
 }
 
 nonisolated extension PWNoticeLevel: SwiftProtobuf._ProtoNameProviding {
@@ -6190,6 +7530,34 @@ nonisolated extension PWLostChoice: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension PWUsageKey: SwiftProtobuf._ProtoNameProviding {
   public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0USAGE_KEY_UNSPECIFIED\0\u{1}USAGE_KEY_DAY\0\u{1}USAGE_KEY_HOUR\0\u{1}USAGE_KEY_WEEKDAY\0\u{1}USAGE_KEY_AGENT\0\u{1}USAGE_KEY_ACCOUNT\0\u{1}USAGE_KEY_MODEL\0\u{1}USAGE_KEY_ORGANIZATION\0\u{1}USAGE_KEY_WORKSPACE\0\u{1}USAGE_KEY_TOOL\0\u{1}USAGE_KEY_DAY_HOUR\0\u{1}USAGE_KEY_CHAT\0\u{1}USAGE_KEY_TURN\0\u{1}USAGE_KEY_SOURCE\0")
+}
+
+nonisolated extension PWMcpTransport: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MCP_TRANSPORT_UNSPECIFIED\0\u{1}MCP_TRANSPORT_STDIO\0\u{1}MCP_TRANSPORT_HTTP\0")
+}
+
+nonisolated extension PWMcpAuth: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MCP_AUTH_UNSPECIFIED\0\u{1}MCP_AUTH_NONE\0\u{1}MCP_AUTH_HEADER\0\u{1}MCP_AUTH_OAUTH\0")
+}
+
+nonisolated extension PWMcpServerState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0MCP_SERVER_STATE_UNSPECIFIED\0\u{1}MCP_SERVER_STATE_OFF\0\u{1}MCP_SERVER_STATE_CONNECTING\0\u{1}MCP_SERVER_STATE_READY\0\u{1}MCP_SERVER_STATE_NEEDS_LOGIN\0\u{1}MCP_SERVER_STATE_FAILED\0")
+}
+
+nonisolated extension PWToolOrigin: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TOOL_ORIGIN_UNSPECIFIED\0\u{1}TOOL_ORIGIN_BUILT_IN\0\u{1}TOOL_ORIGIN_AGENT_MCP\0\u{1}TOOL_ORIGIN_ENGINE\0\u{1}TOOL_ORIGIN_OUTSIDE\0")
+}
+
+nonisolated extension PWToolState: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TOOL_STATE_UNSPECIFIED\0\u{1}TOOL_STATE_ON\0\u{1}TOOL_STATE_OFF\0\u{1}TOOL_STATE_ALWAYS\0\u{1}TOOL_STATE_INHERIT\0")
+}
+
+nonisolated extension PWToolScope: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0TOOL_SCOPE_UNSPECIFIED\0\u{1}TOOL_SCOPE_DEFAULT\0\u{1}TOOL_SCOPE_ORGANIZATION\0\u{1}TOOL_SCOPE_WORKSPACE\0")
+}
+
+nonisolated extension PWDeviceDecision: SwiftProtobuf._ProtoNameProviding {
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0DEVICE_DECISION_UNSPECIFIED\0\u{1}DEVICE_DECISION_RUN_ONCE\0\u{1}DEVICE_DECISION_ALWAYS\0\u{1}DEVICE_DECISION_ALLOWED_BY_LIST\0\u{1}DEVICE_DECISION_DENY\0\u{1}DEVICE_DECISION_NO_ANSWER\0\u{1}DEVICE_DECISION_FAILED\0")
 }
 
 nonisolated extension PWClientMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
@@ -6312,7 +7680,7 @@ nonisolated extension PWClientMessage: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension PWHostMessage: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostMessage"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}welcome\0\u{1}reject\0\u{1}pong\0\u{3}resume_current\0\u{3}resume_delta\0\u{3}resume_reset\0\u{3}host_event\0\u{3}command_result\0\u{3}stream_error\0\u{1}goodbye\0\u{3}git_event\0\u{3}session_event\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}welcome\0\u{1}reject\0\u{1}pong\0\u{3}resume_current\0\u{3}resume_delta\0\u{3}resume_reset\0\u{3}host_event\0\u{3}command_result\0\u{3}stream_error\0\u{1}goodbye\0\u{3}git_event\0\u{3}session_event\0\u{3}device_event\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -6476,6 +7844,19 @@ nonisolated extension PWHostMessage: SwiftProtobuf.Message, SwiftProtobuf._Messa
           self.body = .sessionEvent(v)
         }
       }()
+      case 13: try {
+        var v: PWDeviceEvent?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .deviceEvent(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .deviceEvent(v)
+        }
+      }()
       default: break
       }
     }
@@ -6534,6 +7915,10 @@ nonisolated extension PWHostMessage: SwiftProtobuf.Message, SwiftProtobuf._Messa
     case .sessionEvent?: try {
       guard case .sessionEvent(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 12)
+    }()
+    case .deviceEvent?: try {
+      guard case .deviceEvent(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
     }()
     case nil: break
     }
@@ -7061,7 +8446,7 @@ nonisolated extension PWResumeDelta: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension PWResumeReset: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ResumeReset"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}epoch\0\u{1}reason\0\u{1}terminal\0\u{1}host\0\u{1}git\0\u{1}session\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}epoch\0\u{1}reason\0\u{1}terminal\0\u{1}host\0\u{1}git\0\u{1}session\0\u{1}device\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -7124,6 +8509,19 @@ nonisolated extension PWResumeReset: SwiftProtobuf.Message, SwiftProtobuf._Messa
           self.state = .session(v)
         }
       }()
+      case 8: try {
+        var v: PWDeviceReset?
+        var hadOneofValue = false
+        if let current = self.state {
+          hadOneofValue = true
+          if case .device(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.state = .device(v)
+        }
+      }()
       default: break
       }
     }
@@ -7159,6 +8557,10 @@ nonisolated extension PWResumeReset: SwiftProtobuf.Message, SwiftProtobuf._Messa
     case .session?: try {
       guard case .session(let v)? = self.state else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 7)
+    }()
+    case .device?: try {
+      guard case .device(let v)? = self.state else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
     }()
     case nil: break
     }
@@ -7305,7 +8707,7 @@ nonisolated extension PWStreamError: SwiftProtobuf.Message, SwiftProtobuf._Messa
 
 nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostSnapshot"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}terminals\0\u{1}organizations\0\u{3}git_logins\0\u{1}projects\0\u{1}workspaces\0\u{1}chats\0\u{1}ports\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}terminals\0\u{1}organizations\0\u{3}git_logins\0\u{1}projects\0\u{1}workspaces\0\u{1}chats\0\u{1}ports\0\u{4}\u{2}mcp_servers\0\u{1}subagents\0\u{1}devices\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -7320,6 +8722,9 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
       case 5: try { try decoder.decodeRepeatedMessageField(value: &self.workspaces) }()
       case 6: try { try decoder.decodeRepeatedMessageField(value: &self.chats) }()
       case 7: try { try decoder.decodeRepeatedMessageField(value: &self.ports) }()
+      case 9: try { try decoder.decodeRepeatedMessageField(value: &self.mcpServers) }()
+      case 10: try { try decoder.decodeRepeatedMessageField(value: &self.subagents) }()
+      case 11: try { try decoder.decodeRepeatedMessageField(value: &self.devices) }()
       default: break
       }
     }
@@ -7347,6 +8752,15 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if !self.ports.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.ports, fieldNumber: 7)
     }
+    if !self.mcpServers.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.mcpServers, fieldNumber: 9)
+    }
+    if !self.subagents.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.subagents, fieldNumber: 10)
+    }
+    if !self.devices.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.devices, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -7358,6 +8772,9 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
     if lhs.workspaces != rhs.workspaces {return false}
     if lhs.chats != rhs.chats {return false}
     if lhs.ports != rhs.ports {return false}
+    if lhs.mcpServers != rhs.mcpServers {return false}
+    if lhs.subagents != rhs.subagents {return false}
+    if lhs.devices != rhs.devices {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -7365,7 +8782,7 @@ nonisolated extension PWHostSnapshot: SwiftProtobuf.Message, SwiftProtobuf._Mess
 
 nonisolated extension PWHostEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".HostEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}seq\0\u{3}terminal_upserted\0\u{3}terminal_removed\0\u{3}organization_upserted\0\u{3}git_login_upserted\0\u{3}project_upserted\0\u{3}project_removed\0\u{3}workspace_upserted\0\u{3}workspace_removed\0\u{3}chat_upserted\0\u{3}chat_removed\0\u{3}workspace_ports\0\u{4}\u{3}mcp_server_upserted\0\u{3}mcp_server_removed\0\u{3}subagent_upserted\0\u{3}subagent_removed\0\u{3}device_upserted\0\u{3}device_removed\0\u{3}tools_changed\0")
 
   fileprivate class _StorageClass {
     var _handle: UInt32 = 0
@@ -7547,6 +8964,97 @@ nonisolated extension PWHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
             _storage._event = .workspacePorts(v)
           }
         }()
+        case 16: try {
+          var v: PWMcpServer?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .mcpServerUpserted(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .mcpServerUpserted(v)
+          }
+        }()
+        case 17: try {
+          var v: PWRemoved?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .mcpServerRemoved(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .mcpServerRemoved(v)
+          }
+        }()
+        case 18: try {
+          var v: PWSubAgent?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .subagentUpserted(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .subagentUpserted(v)
+          }
+        }()
+        case 19: try {
+          var v: PWRemoved?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .subagentRemoved(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .subagentRemoved(v)
+          }
+        }()
+        case 20: try {
+          var v: PWDeviceTool?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .deviceUpserted(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .deviceUpserted(v)
+          }
+        }()
+        case 21: try {
+          var v: PWRemoved?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .deviceRemoved(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .deviceRemoved(v)
+          }
+        }()
+        case 22: try {
+          var v: PWToolsChanged?
+          var hadOneofValue = false
+          if let current = _storage._event {
+            hadOneofValue = true
+            if case .toolsChanged(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._event = .toolsChanged(v)
+          }
+        }()
         default: break
         }
       }
@@ -7609,6 +9117,34 @@ nonisolated extension PWHostEvent: SwiftProtobuf.Message, SwiftProtobuf._Message
       case .workspacePorts?: try {
         guard case .workspacePorts(let v)? = _storage._event else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
+      }()
+      case .mcpServerUpserted?: try {
+        guard case .mcpServerUpserted(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
+      }()
+      case .mcpServerRemoved?: try {
+        guard case .mcpServerRemoved(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+      }()
+      case .subagentUpserted?: try {
+        guard case .subagentUpserted(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+      }()
+      case .subagentRemoved?: try {
+        guard case .subagentRemoved(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+      }()
+      case .deviceUpserted?: try {
+        guard case .deviceUpserted(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 20)
+      }()
+      case .deviceRemoved?: try {
+        guard case .deviceRemoved(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 21)
+      }()
+      case .toolsChanged?: try {
+        guard case .toolsChanged(let v)? = _storage._event else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 22)
       }()
       case nil: break
       }
@@ -7823,7 +9359,7 @@ nonisolated extension PWExitStatus: SwiftProtobuf.Message, SwiftProtobuf._Messag
 
 nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Command"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{3}open_terminal\0\u{3}resize_terminal\0\u{3}close_terminal\0\u{3}list_terminals\0\u{3}list_folder\0\u{3}open_project\0\u{3}list_repos\0\u{3}clone_project\0\u{3}create_project\0\u{3}update_project\0\u{3}remove_project\0\u{3}create_workspace\0\u{3}retry_workspace\0\u{3}discard_workspace\0\u{3}copy_again\0\u{3}create_organization\0\u{3}update_organization\0\u{3}create_git_login\0\u{3}check_git_login\0\u{3}create_chat\0\u{3}update_chat\0\u{3}send_prompt\0\u{3}cancel_prompt\0\u{3}interrupt_chat\0\u{3}answer_approval\0\u{3}stop_chat\0\u{3}retry_chat\0\u{3}read_events\0\u{3}list_checkpoints\0\u{3}restore_checkpoint\0\u{3}upload_attachment\0\u{3}hub_call\0\u{3}list_files\0\u{3}read_file\0\u{3}write_file\0\u{3}diff_workspace\0\u{3}diff_file\0\u{3}create_pull_request\0\u{3}preview_archive\0\u{3}archive_workspace\0\u{3}restore_workspace\0\u{3}delete_workspace\0\u{3}usage_query\0\u{3}limit_history\0\u{3}push_branch\0\u{4}\u{9}upsert_mcp_server\0\u{3}remove_mcp_server\0\u{3}set_mcp_secret\0\u{3}begin_mcp_login\0\u{3}finish_mcp_login\0\u{3}reconnect_mcp_server\0\u{3}list_chat_tools\0\u{3}set_tool_state\0\u{3}upsert_subagent\0\u{3}remove_subagent\0\u{3}read_subagent\0\u{3}register_device\0\u{3}unregister_device\0\u{3}answer_device_run\0\u{3}run_device_command\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -8417,6 +9953,201 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
           self.body = .pushBranch(v)
         }
       }()
+      case 55: try {
+        var v: PWUpsertMcpServer?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .upsertMcpServer(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .upsertMcpServer(v)
+        }
+      }()
+      case 56: try {
+        var v: PWRemoveMcpServer?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .removeMcpServer(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .removeMcpServer(v)
+        }
+      }()
+      case 57: try {
+        var v: PWSetMcpSecret?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .setMcpSecret(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .setMcpSecret(v)
+        }
+      }()
+      case 58: try {
+        var v: PWBeginMcpLogin?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .beginMcpLogin(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .beginMcpLogin(v)
+        }
+      }()
+      case 59: try {
+        var v: PWFinishMcpLogin?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .finishMcpLogin(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .finishMcpLogin(v)
+        }
+      }()
+      case 60: try {
+        var v: PWReconnectMcpServer?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .reconnectMcpServer(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .reconnectMcpServer(v)
+        }
+      }()
+      case 61: try {
+        var v: PWListChatTools?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .listChatTools(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .listChatTools(v)
+        }
+      }()
+      case 62: try {
+        var v: PWSetToolState?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .setToolState(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .setToolState(v)
+        }
+      }()
+      case 63: try {
+        var v: PWUpsertSubAgent?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .upsertSubagent(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .upsertSubagent(v)
+        }
+      }()
+      case 64: try {
+        var v: PWRemoveSubAgent?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .removeSubagent(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .removeSubagent(v)
+        }
+      }()
+      case 65: try {
+        var v: PWReadSubAgent?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .readSubagent(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .readSubagent(v)
+        }
+      }()
+      case 66: try {
+        var v: PWRegisterDevice?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .registerDevice(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .registerDevice(v)
+        }
+      }()
+      case 67: try {
+        var v: PWUnregisterDevice?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .unregisterDevice(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .unregisterDevice(v)
+        }
+      }()
+      case 68: try {
+        var v: PWAnswerDeviceRun?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .answerDeviceRun(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .answerDeviceRun(v)
+        }
+      }()
+      case 69: try {
+        var v: PWRunDeviceCommand?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .runDeviceCommand(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .runDeviceCommand(v)
+        }
+      }()
       default: break
       }
     }
@@ -8611,6 +10342,66 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       guard case .pushBranch(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 46)
     }()
+    case .upsertMcpServer?: try {
+      guard case .upsertMcpServer(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 55)
+    }()
+    case .removeMcpServer?: try {
+      guard case .removeMcpServer(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 56)
+    }()
+    case .setMcpSecret?: try {
+      guard case .setMcpSecret(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 57)
+    }()
+    case .beginMcpLogin?: try {
+      guard case .beginMcpLogin(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 58)
+    }()
+    case .finishMcpLogin?: try {
+      guard case .finishMcpLogin(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 59)
+    }()
+    case .reconnectMcpServer?: try {
+      guard case .reconnectMcpServer(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 60)
+    }()
+    case .listChatTools?: try {
+      guard case .listChatTools(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 61)
+    }()
+    case .setToolState?: try {
+      guard case .setToolState(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 62)
+    }()
+    case .upsertSubagent?: try {
+      guard case .upsertSubagent(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 63)
+    }()
+    case .removeSubagent?: try {
+      guard case .removeSubagent(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 64)
+    }()
+    case .readSubagent?: try {
+      guard case .readSubagent(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 65)
+    }()
+    case .registerDevice?: try {
+      guard case .registerDevice(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 66)
+    }()
+    case .unregisterDevice?: try {
+      guard case .unregisterDevice(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 67)
+    }()
+    case .answerDeviceRun?: try {
+      guard case .answerDeviceRun(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 68)
+    }()
+    case .runDeviceCommand?: try {
+      guard case .runDeviceCommand(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 69)
+    }()
     case nil: break
     }
     try unknownFields.traverse(visitor: &visitor)
@@ -8626,7 +10417,7 @@ nonisolated extension PWCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".CommandResult"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}command_id\0\u{1}error\0\u{1}terminal\0\u{1}terminals\0\u{1}done\0\u{1}folder\0\u{1}project\0\u{1}repos\0\u{1}workspace\0\u{1}organization\0\u{3}git_login\0\u{1}chat\0\u{1}prompt\0\u{1}events\0\u{1}checkpoints\0\u{1}checkpoint\0\u{1}upload\0\u{3}hub_reply\0\u{1}files\0\u{1}file\0\u{1}diff\0\u{3}file_diff\0\u{3}pull_request\0\u{3}archive_preview\0\u{3}usage_report\0\u{3}limit_samples\0\u{4}\u{6}mcp_server\0\u{3}mcp_login\0\u{3}chat_tools\0\u{1}subagent\0\u{1}device\0\u{3}device_run_result\0")
 
   fileprivate class _StorageClass {
     var _commandID: String = String()
@@ -8987,6 +10778,84 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
             _storage._result = .limitSamples(v)
           }
         }()
+        case 32: try {
+          var v: PWMcpServer?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .mcpServer(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .mcpServer(v)
+          }
+        }()
+        case 33: try {
+          var v: PWMcpLogin?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .mcpLogin(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .mcpLogin(v)
+          }
+        }()
+        case 34: try {
+          var v: PWChatTools?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .chatTools(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .chatTools(v)
+          }
+        }()
+        case 35: try {
+          var v: PWSubAgent?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .subagent(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .subagent(v)
+          }
+        }()
+        case 36: try {
+          var v: PWDeviceTool?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .device(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .device(v)
+          }
+        }()
+        case 37: try {
+          var v: PWDeviceRunResult?
+          var hadOneofValue = false
+          if let current = _storage._result {
+            hadOneofValue = true
+            if case .deviceRunResult(let m) = current {v = m}
+          }
+          try decoder.decodeSingularMessageField(value: &v)
+          if let v = v {
+            if hadOneofValue {try decoder.handleConflictingOneOf()}
+            _storage._result = .deviceRunResult(v)
+          }
+        }()
         default: break
         }
       }
@@ -9102,6 +10971,30 @@ nonisolated extension PWCommandResult: SwiftProtobuf.Message, SwiftProtobuf._Mes
       case .limitSamples?: try {
         guard case .limitSamples(let v)? = _storage._result else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
+      }()
+      case .mcpServer?: try {
+        guard case .mcpServer(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 32)
+      }()
+      case .mcpLogin?: try {
+        guard case .mcpLogin(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 33)
+      }()
+      case .chatTools?: try {
+        guard case .chatTools(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 34)
+      }()
+      case .subagent?: try {
+        guard case .subagent(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 35)
+      }()
+      case .device?: try {
+        guard case .device(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 36)
+      }()
+      case .deviceRunResult?: try {
+        guard case .deviceRunResult(let v)? = _storage._result else { preconditionFailure() }
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 37)
       }()
       case nil: break
       }
@@ -10742,7 +12635,7 @@ nonisolated extension PWGitEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".Chat"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{3}workspace_id\0\u{1}agent\0\u{1}account\0\u{1}title\0\u{1}model\0\u{1}effort\0\u{3}native_session_id\0\u{1}state\0\u{3}last_seq\0\u{3}pending_approvals\0\u{3}created_ms\0\u{3}active_ms\0\u{1}queued\0\u{3}resets_at_ms\0\u{4}\u{2}parent_chat_id\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -10765,6 +12658,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
       case 13: try { try decoder.decodeSingularUInt64Field(value: &self.activeMs) }()
       case 14: try { try decoder.decodeSingularUInt32Field(value: &self.queued) }()
       case 15: try { try decoder.decodeSingularUInt64Field(value: &self.resetsAtMs) }()
+      case 17: try { try decoder.decodeSingularStringField(value: &self.parentChatID) }()
       default: break
       }
     }
@@ -10816,6 +12710,9 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     if self.resetsAtMs != 0 {
       try visitor.visitSingularUInt64Field(value: self.resetsAtMs, fieldNumber: 15)
     }
+    if !self.parentChatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.parentChatID, fieldNumber: 17)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -10835,6 +12732,7 @@ nonisolated extension PWChat: SwiftProtobuf.Message, SwiftProtobuf._MessageImple
     if lhs.activeMs != rhs.activeMs {return false}
     if lhs.queued != rhs.queued {return false}
     if lhs.resetsAtMs != rhs.resetsAtMs {return false}
+    if lhs.parentChatID != rhs.parentChatID {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -11734,7 +13632,7 @@ nonisolated extension PWItemCompleted: SwiftProtobuf.Message, SwiftProtobuf._Mes
 
 nonisolated extension PWApprovalRequested: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".ApprovalRequested"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}tool_name\0\u{1}title\0\u{1}description\0\u{3}input_json\0\u{3}input_cut\0\u{1}options\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{3}tool_name\0\u{1}title\0\u{1}description\0\u{3}input_json\0\u{3}input_cut\0\u{1}options\0\u{2}\u{2}server\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -11749,6 +13647,7 @@ nonisolated extension PWApprovalRequested: SwiftProtobuf.Message, SwiftProtobuf.
       case 5: try { try decoder.decodeSingularStringField(value: &self.inputJson) }()
       case 6: try { try decoder.decodeSingularBoolField(value: &self.inputCut) }()
       case 7: try { try decoder.decodeRepeatedEnumField(value: &self.options) }()
+      case 9: try { try decoder.decodeSingularStringField(value: &self.server) }()
       default: break
       }
     }
@@ -11776,6 +13675,9 @@ nonisolated extension PWApprovalRequested: SwiftProtobuf.Message, SwiftProtobuf.
     if !self.options.isEmpty {
       try visitor.visitPackedEnumField(value: self.options, fieldNumber: 7)
     }
+    if !self.server.isEmpty {
+      try visitor.visitSingularStringField(value: self.server, fieldNumber: 9)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -11787,6 +13689,7 @@ nonisolated extension PWApprovalRequested: SwiftProtobuf.Message, SwiftProtobuf.
     if lhs.inputJson != rhs.inputJson {return false}
     if lhs.inputCut != rhs.inputCut {return false}
     if lhs.options != rhs.options {return false}
+    if lhs.server != rhs.server {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -12244,7 +14147,7 @@ nonisolated extension PWRawEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension PWAgentEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   public static let protoMessageName: String = _protobuf_package + ".AgentEvent"
-  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}ts_ms\0\u{3}turn_id\0\u{3}item_id\0\u{3}raw_ref\0\u{4}\u{5}session_started\0\u{3}session_state\0\u{3}turn_started\0\u{1}prompt\0\u{3}item_started\0\u{3}item_delta\0\u{3}item_updated\0\u{3}item_completed\0\u{3}approval_requested\0\u{3}approval_resolved\0\u{3}usage_updated\0\u{3}ratelimit_updated\0\u{1}notice\0\u{3}turn_completed\0\u{3}session_exited\0\u{1}checkpoint\0\u{1}raw\0")
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}seq\0\u{3}ts_ms\0\u{3}turn_id\0\u{3}item_id\0\u{3}raw_ref\0\u{4}\u{5}session_started\0\u{3}session_state\0\u{3}turn_started\0\u{1}prompt\0\u{3}item_started\0\u{3}item_delta\0\u{3}item_updated\0\u{3}item_completed\0\u{3}approval_requested\0\u{3}approval_resolved\0\u{3}usage_updated\0\u{3}ratelimit_updated\0\u{1}notice\0\u{3}turn_completed\0\u{3}session_exited\0\u{1}checkpoint\0\u{1}raw\0\u{3}nested_run\0")
 
   public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -12478,6 +14381,19 @@ nonisolated extension PWAgentEvent: SwiftProtobuf.Message, SwiftProtobuf._Messag
           self.body = .raw(v)
         }
       }()
+      case 27: try {
+        var v: PWNestedRun?
+        var hadOneofValue = false
+        if let current = self.body {
+          hadOneofValue = true
+          if case .nestedRun(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.body = .nestedRun(v)
+        }
+      }()
       default: break
       }
     }
@@ -12571,6 +14487,10 @@ nonisolated extension PWAgentEvent: SwiftProtobuf.Message, SwiftProtobuf._Messag
     case .raw?: try {
       guard case .raw(let v)? = self.body else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 26)
+    }()
+    case .nestedRun?: try {
+      guard case .nestedRun(let v)? = self.body else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 27)
     }()
     case nil: break
     }
@@ -14826,6 +16746,1218 @@ nonisolated extension PWWorkspacePorts: SwiftProtobuf.Message, SwiftProtobuf._Me
   public static func ==(lhs: PWWorkspacePorts, rhs: PWWorkspacePorts) -> Bool {
     if lhs.workspaceID != rhs.workspaceID {return false}
     if lhs.ports != rhs.ports {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWMcpServer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".McpServer"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{1}name\0\u{1}transport\0\u{1}command\0\u{3}env_names\0\u{1}url\0\u{1}auth\0\u{3}header_name\0\u{1}enabled\0\u{1}state\0\u{1}error\0\u{3}tool_count\0\u{3}secrets_set\0\u{3}created_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.transport) }()
+      case 4: try { try decoder.decodeRepeatedStringField(value: &self.command) }()
+      case 5: try { try decoder.decodeRepeatedStringField(value: &self.envNames) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.url) }()
+      case 7: try { try decoder.decodeSingularEnumField(value: &self.auth) }()
+      case 8: try { try decoder.decodeSingularStringField(value: &self.headerName) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.enabled) }()
+      case 10: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.error) }()
+      case 12: try { try decoder.decodeSingularUInt32Field(value: &self.toolCount) }()
+      case 13: try { try decoder.decodeRepeatedStringField(value: &self.secretsSet) }()
+      case 14: try { try decoder.decodeSingularUInt64Field(value: &self.createdMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.serverID.isEmpty {
+      try visitor.visitSingularStringField(value: self.serverID, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    if self.transport != .unspecified {
+      try visitor.visitSingularEnumField(value: self.transport, fieldNumber: 3)
+    }
+    if !self.command.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.command, fieldNumber: 4)
+    }
+    if !self.envNames.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.envNames, fieldNumber: 5)
+    }
+    if !self.url.isEmpty {
+      try visitor.visitSingularStringField(value: self.url, fieldNumber: 6)
+    }
+    if self.auth != .unspecified {
+      try visitor.visitSingularEnumField(value: self.auth, fieldNumber: 7)
+    }
+    if !self.headerName.isEmpty {
+      try visitor.visitSingularStringField(value: self.headerName, fieldNumber: 8)
+    }
+    if self.enabled != false {
+      try visitor.visitSingularBoolField(value: self.enabled, fieldNumber: 9)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 10)
+    }
+    if !self.error.isEmpty {
+      try visitor.visitSingularStringField(value: self.error, fieldNumber: 11)
+    }
+    if self.toolCount != 0 {
+      try visitor.visitSingularUInt32Field(value: self.toolCount, fieldNumber: 12)
+    }
+    if !self.secretsSet.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.secretsSet, fieldNumber: 13)
+    }
+    if self.createdMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.createdMs, fieldNumber: 14)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWMcpServer, rhs: PWMcpServer) -> Bool {
+    if lhs.serverID != rhs.serverID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.transport != rhs.transport {return false}
+    if lhs.command != rhs.command {return false}
+    if lhs.envNames != rhs.envNames {return false}
+    if lhs.url != rhs.url {return false}
+    if lhs.auth != rhs.auth {return false}
+    if lhs.headerName != rhs.headerName {return false}
+    if lhs.enabled != rhs.enabled {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.error != rhs.error {return false}
+    if lhs.toolCount != rhs.toolCount {return false}
+    if lhs.secretsSet != rhs.secretsSet {return false}
+    if lhs.createdMs != rhs.createdMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUpsertMcpServer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertMcpServer"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}server\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._server) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._server {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUpsertMcpServer, rhs: PWUpsertMcpServer) -> Bool {
+    if lhs._server != rhs._server {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWRemoveMcpServer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemoveMcpServer"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.serverID.isEmpty {
+      try visitor.visitSingularStringField(value: self.serverID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWRemoveMcpServer, rhs: PWRemoveMcpServer) -> Bool {
+    if lhs.serverID != rhs.serverID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWSetMcpSecret: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetMcpSecret"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{1}slot\0\u{1}value\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.slot) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.value) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.serverID.isEmpty {
+      try visitor.visitSingularStringField(value: self.serverID, fieldNumber: 1)
+    }
+    if !self.slot.isEmpty {
+      try visitor.visitSingularStringField(value: self.slot, fieldNumber: 2)
+    }
+    if !self.value.isEmpty {
+      try visitor.visitSingularStringField(value: self.value, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWSetMcpSecret, rhs: PWSetMcpSecret) -> Bool {
+    if lhs.serverID != rhs.serverID {return false}
+    if lhs.slot != rhs.slot {return false}
+    if lhs.value != rhs.value {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWBeginMcpLogin: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".BeginMcpLogin"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{3}redirect_port\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.redirectPort) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.serverID.isEmpty {
+      try visitor.visitSingularStringField(value: self.serverID, fieldNumber: 1)
+    }
+    if self.redirectPort != 0 {
+      try visitor.visitSingularUInt32Field(value: self.redirectPort, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWBeginMcpLogin, rhs: PWBeginMcpLogin) -> Bool {
+    if lhs.serverID != rhs.serverID {return false}
+    if lhs.redirectPort != rhs.redirectPort {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWMcpLogin: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".McpLogin"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}flow_id\0\u{3}authorize_url\0\u{3}expires_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.flowID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.authorizeURL) }()
+      case 3: try { try decoder.decodeSingularUInt64Field(value: &self.expiresMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.flowID.isEmpty {
+      try visitor.visitSingularStringField(value: self.flowID, fieldNumber: 1)
+    }
+    if !self.authorizeURL.isEmpty {
+      try visitor.visitSingularStringField(value: self.authorizeURL, fieldNumber: 2)
+    }
+    if self.expiresMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.expiresMs, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWMcpLogin, rhs: PWMcpLogin) -> Bool {
+    if lhs.flowID != rhs.flowID {return false}
+    if lhs.authorizeURL != rhs.authorizeURL {return false}
+    if lhs.expiresMs != rhs.expiresMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWFinishMcpLogin: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".FinishMcpLogin"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0\u{3}flow_id\0\u{1}code\0\u{1}state\0\u{1}error\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.flowID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.code) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.state) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.error) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.serverID.isEmpty {
+      try visitor.visitSingularStringField(value: self.serverID, fieldNumber: 1)
+    }
+    if !self.flowID.isEmpty {
+      try visitor.visitSingularStringField(value: self.flowID, fieldNumber: 2)
+    }
+    if !self.code.isEmpty {
+      try visitor.visitSingularStringField(value: self.code, fieldNumber: 3)
+    }
+    if !self.state.isEmpty {
+      try visitor.visitSingularStringField(value: self.state, fieldNumber: 4)
+    }
+    if !self.error.isEmpty {
+      try visitor.visitSingularStringField(value: self.error, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWFinishMcpLogin, rhs: PWFinishMcpLogin) -> Bool {
+    if lhs.serverID != rhs.serverID {return false}
+    if lhs.flowID != rhs.flowID {return false}
+    if lhs.code != rhs.code {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.error != rhs.error {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWReconnectMcpServer: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReconnectMcpServer"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}server_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.serverID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.serverID.isEmpty {
+      try visitor.visitSingularStringField(value: self.serverID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWReconnectMcpServer, rhs: PWReconnectMcpServer) -> Bool {
+    if lhs.serverID != rhs.serverID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWToolEntry: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ToolEntry"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}key\0\u{1}name\0\u{1}origin\0\u{1}server\0\u{1}description\0\u{1}state\0\u{1}scope\0\u{1}locked\0\u{1}asks\0\u{1}offered\0\u{1}why\0\u{3}next_prompt\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.key) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularEnumField(value: &self.origin) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.server) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.description_p) }()
+      case 6: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      case 7: try { try decoder.decodeSingularEnumField(value: &self.scope) }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.locked) }()
+      case 9: try { try decoder.decodeSingularBoolField(value: &self.asks) }()
+      case 10: try { try decoder.decodeSingularBoolField(value: &self.offered) }()
+      case 11: try { try decoder.decodeSingularStringField(value: &self.why) }()
+      case 12: try { try decoder.decodeSingularBoolField(value: &self.nextPrompt) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.key.isEmpty {
+      try visitor.visitSingularStringField(value: self.key, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    if self.origin != .unspecified {
+      try visitor.visitSingularEnumField(value: self.origin, fieldNumber: 3)
+    }
+    if !self.server.isEmpty {
+      try visitor.visitSingularStringField(value: self.server, fieldNumber: 4)
+    }
+    if !self.description_p.isEmpty {
+      try visitor.visitSingularStringField(value: self.description_p, fieldNumber: 5)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 6)
+    }
+    if self.scope != .unspecified {
+      try visitor.visitSingularEnumField(value: self.scope, fieldNumber: 7)
+    }
+    if self.locked != false {
+      try visitor.visitSingularBoolField(value: self.locked, fieldNumber: 8)
+    }
+    if self.asks != false {
+      try visitor.visitSingularBoolField(value: self.asks, fieldNumber: 9)
+    }
+    if self.offered != false {
+      try visitor.visitSingularBoolField(value: self.offered, fieldNumber: 10)
+    }
+    if !self.why.isEmpty {
+      try visitor.visitSingularStringField(value: self.why, fieldNumber: 11)
+    }
+    if self.nextPrompt != false {
+      try visitor.visitSingularBoolField(value: self.nextPrompt, fieldNumber: 12)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWToolEntry, rhs: PWToolEntry) -> Bool {
+    if lhs.key != rhs.key {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.origin != rhs.origin {return false}
+    if lhs.server != rhs.server {return false}
+    if lhs.description_p != rhs.description_p {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.scope != rhs.scope {return false}
+    if lhs.locked != rhs.locked {return false}
+    if lhs.asks != rhs.asks {return false}
+    if lhs.offered != rhs.offered {return false}
+    if lhs.why != rhs.why {return false}
+    if lhs.nextPrompt != rhs.nextPrompt {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWChatTools: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ChatTools"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}tools\0\u{3}builtin_known\0\u{1}cut\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.tools) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.builtinKnown) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.cut) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.chatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
+    }
+    if !self.tools.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.tools, fieldNumber: 2)
+    }
+    if self.builtinKnown != false {
+      try visitor.visitSingularBoolField(value: self.builtinKnown, fieldNumber: 3)
+    }
+    if self.cut != false {
+      try visitor.visitSingularBoolField(value: self.cut, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWChatTools, rhs: PWChatTools) -> Bool {
+    if lhs.chatID != rhs.chatID {return false}
+    if lhs.tools != rhs.tools {return false}
+    if lhs.builtinKnown != rhs.builtinKnown {return false}
+    if lhs.cut != rhs.cut {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWListChatTools: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ListChatTools"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.chatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWListChatTools, rhs: PWListChatTools) -> Bool {
+    if lhs.chatID != rhs.chatID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWSetToolState: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SetToolState"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}organization_id\0\u{3}workspace_id\0\u{1}key\0\u{1}state\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.organizationID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.key) }()
+      case 4: try { try decoder.decodeSingularEnumField(value: &self.state) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.organizationID.isEmpty {
+      try visitor.visitSingularStringField(value: self.organizationID, fieldNumber: 1)
+    }
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 2)
+    }
+    if !self.key.isEmpty {
+      try visitor.visitSingularStringField(value: self.key, fieldNumber: 3)
+    }
+    if self.state != .unspecified {
+      try visitor.visitSingularEnumField(value: self.state, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWSetToolState, rhs: PWSetToolState) -> Bool {
+    if lhs.organizationID != rhs.organizationID {return false}
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.key != rhs.key {return false}
+    if lhs.state != rhs.state {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWToolsChanged: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ToolsChanged"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}organization_id\0\u{3}workspace_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.organizationID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.workspaceID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.organizationID.isEmpty {
+      try visitor.visitSingularStringField(value: self.organizationID, fieldNumber: 1)
+    }
+    if !self.workspaceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceID, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWToolsChanged, rhs: PWToolsChanged) -> Bool {
+    if lhs.organizationID != rhs.organizationID {return false}
+    if lhs.workspaceID != rhs.workspaceID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWSubAgent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".SubAgent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}subagent_id\0\u{3}organization_id\0\u{1}name\0\u{1}family\0\u{1}description\0\u{1}prompt\0\u{1}model\0\u{1}tools\0\u{3}updated_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.subagentID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.organizationID) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.family) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.description_p) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.prompt) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.model) }()
+      case 8: try { try decoder.decodeRepeatedStringField(value: &self.tools) }()
+      case 9: try { try decoder.decodeSingularUInt64Field(value: &self.updatedMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.subagentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.subagentID, fieldNumber: 1)
+    }
+    if !self.organizationID.isEmpty {
+      try visitor.visitSingularStringField(value: self.organizationID, fieldNumber: 2)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 3)
+    }
+    if !self.family.isEmpty {
+      try visitor.visitSingularStringField(value: self.family, fieldNumber: 4)
+    }
+    if !self.description_p.isEmpty {
+      try visitor.visitSingularStringField(value: self.description_p, fieldNumber: 5)
+    }
+    if !self.prompt.isEmpty {
+      try visitor.visitSingularStringField(value: self.prompt, fieldNumber: 6)
+    }
+    if !self.model.isEmpty {
+      try visitor.visitSingularStringField(value: self.model, fieldNumber: 7)
+    }
+    if !self.tools.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.tools, fieldNumber: 8)
+    }
+    if self.updatedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.updatedMs, fieldNumber: 9)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWSubAgent, rhs: PWSubAgent) -> Bool {
+    if lhs.subagentID != rhs.subagentID {return false}
+    if lhs.organizationID != rhs.organizationID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.family != rhs.family {return false}
+    if lhs.description_p != rhs.description_p {return false}
+    if lhs.prompt != rhs.prompt {return false}
+    if lhs.model != rhs.model {return false}
+    if lhs.tools != rhs.tools {return false}
+    if lhs.updatedMs != rhs.updatedMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUpsertSubAgent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UpsertSubAgent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}subagent\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._subagent) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._subagent {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUpsertSubAgent, rhs: PWUpsertSubAgent) -> Bool {
+    if lhs._subagent != rhs._subagent {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWRemoveSubAgent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RemoveSubAgent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}subagent_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.subagentID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.subagentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.subagentID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWRemoveSubAgent, rhs: PWRemoveSubAgent) -> Bool {
+    if lhs.subagentID != rhs.subagentID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWReadSubAgent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".ReadSubAgent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}subagent_id\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.subagentID) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.subagentID.isEmpty {
+      try visitor.visitSingularStringField(value: self.subagentID, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWReadSubAgent, rhs: PWReadSubAgent) -> Bool {
+    if lhs.subagentID != rhs.subagentID {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWNestedRun: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".NestedRun"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}chat_id\0\u{1}agent\0\u{1}model\0\u{1}title\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.chatID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.agent) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.model) }()
+      case 4: try { try decoder.decodeSingularStringField(value: &self.title) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.chatID.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatID, fieldNumber: 1)
+    }
+    if !self.agent.isEmpty {
+      try visitor.visitSingularStringField(value: self.agent, fieldNumber: 2)
+    }
+    if !self.model.isEmpty {
+      try visitor.visitSingularStringField(value: self.model, fieldNumber: 3)
+    }
+    if !self.title.isEmpty {
+      try visitor.visitSingularStringField(value: self.title, fieldNumber: 4)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWNestedRun, rhs: PWNestedRun) -> Bool {
+    if lhs.chatID != rhs.chatID {return false}
+    if lhs.agent != rhs.agent {return false}
+    if lhs.model != rhs.model {return false}
+    if lhs.title != rhs.title {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDeviceTool: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeviceTool"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}device_id\0\u{1}name\0\u{1}connected\0\u{3}paired_ms\0\u{3}seen_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.deviceID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.connected) }()
+      case 4: try { try decoder.decodeSingularUInt64Field(value: &self.pairedMs) }()
+      case 5: try { try decoder.decodeSingularUInt64Field(value: &self.seenMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.deviceID.isEmpty {
+      try visitor.visitSingularStringField(value: self.deviceID, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    if self.connected != false {
+      try visitor.visitSingularBoolField(value: self.connected, fieldNumber: 3)
+    }
+    if self.pairedMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.pairedMs, fieldNumber: 4)
+    }
+    if self.seenMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.seenMs, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDeviceTool, rhs: PWDeviceTool) -> Bool {
+    if lhs.deviceID != rhs.deviceID {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs.connected != rhs.connected {return false}
+    if lhs.pairedMs != rhs.pairedMs {return false}
+    if lhs.seenMs != rhs.seenMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWRegisterDevice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RegisterDevice"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWRegisterDevice, rhs: PWRegisterDevice) -> Bool {
+    if lhs.name != rhs.name {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWUnregisterDevice: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".UnregisterDevice"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap()
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    // Load everything into unknown fields
+    while try decoder.nextFieldNumber() != nil {}
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWUnregisterDevice, rhs: PWUnregisterDevice) -> Bool {
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDeviceRunRequest: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeviceRunRequest"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}command\0\u{1}cwd\0\u{3}timeout_s\0\u{3}chat_title\0\u{3}workspace_name\0\u{3}agent_name\0\u{3}expires_ms\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.command) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.cwd) }()
+      case 4: try { try decoder.decodeSingularUInt32Field(value: &self.timeoutS) }()
+      case 5: try { try decoder.decodeSingularStringField(value: &self.chatTitle) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.workspaceName) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.agentName) }()
+      case 8: try { try decoder.decodeSingularUInt64Field(value: &self.expiresMs) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularStringField(value: self.requestID, fieldNumber: 1)
+    }
+    if !self.command.isEmpty {
+      try visitor.visitSingularStringField(value: self.command, fieldNumber: 2)
+    }
+    if !self.cwd.isEmpty {
+      try visitor.visitSingularStringField(value: self.cwd, fieldNumber: 3)
+    }
+    if self.timeoutS != 0 {
+      try visitor.visitSingularUInt32Field(value: self.timeoutS, fieldNumber: 4)
+    }
+    if !self.chatTitle.isEmpty {
+      try visitor.visitSingularStringField(value: self.chatTitle, fieldNumber: 5)
+    }
+    if !self.workspaceName.isEmpty {
+      try visitor.visitSingularStringField(value: self.workspaceName, fieldNumber: 6)
+    }
+    if !self.agentName.isEmpty {
+      try visitor.visitSingularStringField(value: self.agentName, fieldNumber: 7)
+    }
+    if self.expiresMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.expiresMs, fieldNumber: 8)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDeviceRunRequest, rhs: PWDeviceRunRequest) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.command != rhs.command {return false}
+    if lhs.cwd != rhs.cwd {return false}
+    if lhs.timeoutS != rhs.timeoutS {return false}
+    if lhs.chatTitle != rhs.chatTitle {return false}
+    if lhs.workspaceName != rhs.workspaceName {return false}
+    if lhs.agentName != rhs.agentName {return false}
+    if lhs.expiresMs != rhs.expiresMs {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDeviceEvent: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeviceEvent"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}handle\0\u{1}request\0\u{1}cancelled\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.handle) }()
+      case 2: try {
+        var v: PWDeviceRunRequest?
+        var hadOneofValue = false
+        if let current = self.event {
+          hadOneofValue = true
+          if case .request(let m) = current {v = m}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.event = .request(v)
+        }
+      }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.event != nil {try decoder.handleConflictingOneOf()}
+          self.event = .cancelled(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.handle != 0 {
+      try visitor.visitSingularUInt32Field(value: self.handle, fieldNumber: 1)
+    }
+    switch self.event {
+    case .request?: try {
+      guard case .request(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    }()
+    case .cancelled?: try {
+      guard case .cancelled(let v)? = self.event else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDeviceEvent, rhs: PWDeviceEvent) -> Bool {
+    if lhs.handle != rhs.handle {return false}
+    if lhs.event != rhs.event {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDeviceReset: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeviceReset"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}pending\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.pending) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.pending.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.pending, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDeviceReset, rhs: PWDeviceReset) -> Bool {
+    if lhs.pending != rhs.pending {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWDeviceRunResult: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".DeviceRunResult"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}exit_code\0\u{1}signal\0\u{1}output\0\u{3}output_cut\0\u{3}timed_out\0\u{3}duration_ms\0\u{1}error\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularInt32Field(value: &self._exitCode) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.signal) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.output) }()
+      case 4: try { try decoder.decodeSingularBoolField(value: &self.outputCut) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.timedOut) }()
+      case 6: try { try decoder.decodeSingularUInt64Field(value: &self.durationMs) }()
+      case 7: try { try decoder.decodeSingularStringField(value: &self.error) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._exitCode {
+      try visitor.visitSingularInt32Field(value: v, fieldNumber: 1)
+    } }()
+    if !self.signal.isEmpty {
+      try visitor.visitSingularStringField(value: self.signal, fieldNumber: 2)
+    }
+    if !self.output.isEmpty {
+      try visitor.visitSingularStringField(value: self.output, fieldNumber: 3)
+    }
+    if self.outputCut != false {
+      try visitor.visitSingularBoolField(value: self.outputCut, fieldNumber: 4)
+    }
+    if self.timedOut != false {
+      try visitor.visitSingularBoolField(value: self.timedOut, fieldNumber: 5)
+    }
+    if self.durationMs != 0 {
+      try visitor.visitSingularUInt64Field(value: self.durationMs, fieldNumber: 6)
+    }
+    if !self.error.isEmpty {
+      try visitor.visitSingularStringField(value: self.error, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWDeviceRunResult, rhs: PWDeviceRunResult) -> Bool {
+    if lhs._exitCode != rhs._exitCode {return false}
+    if lhs.signal != rhs.signal {return false}
+    if lhs.output != rhs.output {return false}
+    if lhs.outputCut != rhs.outputCut {return false}
+    if lhs.timedOut != rhs.timedOut {return false}
+    if lhs.durationMs != rhs.durationMs {return false}
+    if lhs.error != rhs.error {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWAnswerDeviceRun: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".AnswerDeviceRun"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{3}request_id\0\u{1}decision\0\u{1}result\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.requestID) }()
+      case 2: try { try decoder.decodeSingularEnumField(value: &self.decision) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._result) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.requestID.isEmpty {
+      try visitor.visitSingularStringField(value: self.requestID, fieldNumber: 1)
+    }
+    if self.decision != .unspecified {
+      try visitor.visitSingularEnumField(value: self.decision, fieldNumber: 2)
+    }
+    try { if let v = self._result {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWAnswerDeviceRun, rhs: PWAnswerDeviceRun) -> Bool {
+    if lhs.requestID != rhs.requestID {return false}
+    if lhs.decision != rhs.decision {return false}
+    if lhs._result != rhs._result {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension PWRunDeviceCommand: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  public static let protoMessageName: String = _protobuf_package + ".RunDeviceCommand"
+  public static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}command\0\u{1}cwd\0\u{3}timeout_s\0")
+
+  public mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.command) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.cwd) }()
+      case 3: try { try decoder.decodeSingularUInt32Field(value: &self.timeoutS) }()
+      default: break
+      }
+    }
+  }
+
+  public func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.command.isEmpty {
+      try visitor.visitSingularStringField(value: self.command, fieldNumber: 1)
+    }
+    if !self.cwd.isEmpty {
+      try visitor.visitSingularStringField(value: self.cwd, fieldNumber: 2)
+    }
+    if self.timeoutS != 0 {
+      try visitor.visitSingularUInt32Field(value: self.timeoutS, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  public static func ==(lhs: PWRunDeviceCommand, rhs: PWRunDeviceCommand) -> Bool {
+    if lhs.command != rhs.command {return false}
+    if lhs.cwd != rhs.cwd {return false}
+    if lhs.timeoutS != rhs.timeoutS {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

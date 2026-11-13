@@ -44,7 +44,9 @@ CREATE TABLE mcp_tool (
     -- The name that the server gave.
     tool         TEXT NOT NULL,
     -- The name of the hub, without `mcp__pitwall__` (CONTRACTS-4.md 5.1).
-    hub_name     TEXT NOT NULL,
+    -- NULL: the tool is left out of the hub (an empty name, or a clash).
+    -- UNIQUE below allows many NULLs.
+    hub_name     TEXT,
     description  TEXT NOT NULL DEFAULT '',
     -- The JSON of `inputSchema`, as the server gave it.
     input_schema TEXT NOT NULL,

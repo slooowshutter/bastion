@@ -1816,8 +1816,8 @@ message WorkspacePorts {
 //
 // Rule 4 of this file has one more exception: `McpServer.command`, which is
 // what the owner typed, as `OpenTerminal.folder` is (CONTRACTS-4.md section 3). The
-// leak test skips it. `DeviceRunRequest.cwd` is a path of the device, not of
-// the host.
+// leak tests skip it, and `command` and `cwd` of `DeviceRunRequest` and
+// `RunDeviceCommand`: text and paths of the device, not of the host.
 
 // ---------------------------------------------------------- outside servers
 
@@ -2104,7 +2104,8 @@ message DeviceTool {
 }
 
 // The device of this connection turns the device tool on for this host. The
-// result is `device`. Only on the WebSocket listener.
+// result is `device`. Only on the WebSocket listener, never from the device
+// `cli`.
 message RegisterDevice {
   string name = 1;
 }
@@ -2119,7 +2120,8 @@ message DeviceRunRequest {
   string request_id = 1;
   // The shell command, run as `<login shell> -l -c <command>`.
   string command = 2;
-  // A folder of the device. Empty: the home folder. A leading "~" is the home folder.
+  // A folder of the device. Empty: the home folder. "~" and "~/..." are under
+  // the home folder (CONTRACTS-4.md 14.5 rule 3).
   string cwd = 3;
   // 1 to DEVICE_RUN_MAX_TIMEOUT.
   uint32 timeout_s = 4;

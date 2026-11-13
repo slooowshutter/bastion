@@ -1,6 +1,6 @@
 # Pitwall: contracts of part 4 (tools, MCP, sub-agents, the device tool)
 
-Date: 13 Nov 2026. First version, by the contract writer for the lead. No checker read it yet.
+Date: 13 Nov 2026. Second version, by the contract writer for the lead. It takes the findings of the checker (`review-p4/P4K.md`) and the lead's answers of round 3; section 24 says which findings were not taken, and why.
 
 Part 4 is "tools" (PLAN.md part 4, IMPLEMENTATION.md section 13, ARCHITECTURE.md sections 11 and 19): the engine becomes an MCP client of the owner's outside MCP servers and offers their tools to every agent through the one hub entry of each agent; a tools panel in each chat turns a tool on or off; the owner edits sub-agents; the hub tool `run_agent` starts another agent in the same workspace; the hub tool `device_run` runs a command on another Mac of the owner, after a card on that Mac.
 
@@ -22,7 +22,7 @@ Part 4 is written against main with parts 1, 2, 3 and 6 merged. Part 5 is not me
 | Agent MCP tool | A tool of an MCP server of the agent's own config. Only Claude chats have them (CONTRACTS-5.md section 14) |
 | Family | `claude`, `codex` or `opencode`: which list of built-in tools a chat has. The kind `claude` is the family `claude`, the kind `codex` the family `codex`, the kind `acp` with the flavor `opencode` the family `opencode`. A plain ACP agent has no family |
 | Tool profile | The entries of the table `tool_state`: for an organization, and for a workspace of it. A key and a state (section 10) |
-| Protected store | Where the engine keeps the secrets of outside servers: the login Keychain on macOS, a file of mode 0600 on Linux (section 7) |
+| Protected store | Where the engine keeps the secrets of outside servers: a file of mode 0600 in a folder of mode 0700 in its state folder, on every host (section 7) |
 | Slot | The place of one secret of a server: `env:<NAME>`, `header`, `oauth`, `oauth-client` |
 | Login flow | One OAuth login of one server, from `begin_mcp_login` to `finish_mcp_login` (section 8) |
 | Catcher | The small listener of the app on `127.0.0.1` of the Mac in front of the owner that takes the redirect of a login flow (8.5) |
@@ -30,6 +30,9 @@ Part 4 is written against main with parts 1, 2, 3 and 6 merged. Part 5 is not me
 | Nested chat | A chat that a `run_agent` call made. `Chat.parent_chat_id` names the chat of the call |
 | Device | A Mac of the owner that runs the app (with its Local engine), is connected to the host, and turned the device tool on for that host (section 14) |
 | Allow list | The exact commands that the owner allowed on a device with "Always". Kept by the app of that device only (14.6) |
+| Caller | Who sent a command, as its connection knows it: the `device_id` of its `hello`, whether it came on the local socket, and the number of the connection (21.2, `Caller` in `engine/term/src/registry.rs`) |
+| Device `cli` | The device ID `CLI_DEVICE_ID` (`engine/net/src/devices.rs`): the `pitwall` command line on the host, whose token any process of the user can read (CONTRACTS.md 9.1) |
+| Call that waits | A `hub_call` of an outside tool, of `run_agent` or of `device_run` that has not answered yet: its engine question, its call of the server, its nested run or its device request |
 
 ## 2. Commands and events of part 4
 
@@ -37,24 +40,25 @@ Every command is a command of the upper engine (CONTRACTS-2.md section 5). The c
 
 | Command | Result | Stored | Beside | Errors |
 |---|---|---|---|---|
-| `upsert_mcp_server { server }` | `mcp_server` | no | no | `INVALID_ARGUMENT` (6.1), `ALREADY_EXISTS` (the name of another server), `LIMIT_EXCEEDED` (`MCP_SERVERS_MAX`), `FAILED_PRECONDITION` (a change of `transport`: remove the server and add it again) |
-| `remove_mcp_server { server_id }` | `done` | no | yes | `NOT_FOUND` |
-| `set_mcp_secret { server_id, slot, value }` | `done` | no | no | `NOT_FOUND`, `INVALID_ARGUMENT` (a slot that 7.2 does not allow for this server; a value above `SECRET_MAX_BYTES`, or with a NUL), `INTERNAL` (the protected store failed: the message holds its code, never the value) |
-| `begin_mcp_login { server_id, redirect_port }` | `mcp_login` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the server is not `HTTP` with `OAUTH`), `INVALID_ARGUMENT` (a port of 0 or above 65535), `TOOL_FAILED` (discovery or registration failed: a fixed text of section 18) |
-| `finish_mcp_login { server_id, flow_id, code, state, error }` | `mcp_server` | **yes** | yes | `NOT_FOUND` (the server; a flow that is not known, is used, or expired), `INVALID_ARGUMENT` (`state` is not the one of the flow), `TOOL_FAILED` (the login page refused, or the token request failed: a fixed text of section 18) |
-| `reconnect_mcp_server { server_id }` | `mcp_server` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the server is off) |
+| `upsert_mcp_server { server }` | `mcp_server` | no | no | `INVALID_ARGUMENT` (6.1), `ALREADY_EXISTS` (the name of another server), `LIMIT_EXCEEDED` (`MCP_SERVERS_MAX`), `FAILED_PRECONDITION` (a change of `transport`: remove the server and add it again; the device `cli`) |
+| `remove_mcp_server { server_id }` | `done` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the device `cli`) |
+| `set_mcp_secret { server_id, slot, value }` | `done` | no | no | `NOT_FOUND`, `INVALID_ARGUMENT` (a slot that 7.2 does not allow for this server; a value above `SECRET_MAX_BYTES`, or with a NUL), `FAILED_PRECONDITION` (the device `cli`; the secrets file does not parse: the fixed text of 7.3), `INTERNAL` (the protected store failed: the message holds the cause of the file error, never the value) |
+| `begin_mcp_login { server_id, redirect_port }` | `mcp_login` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the server is not `HTTP` with `OAUTH`; the device `cli`), `INVALID_ARGUMENT` (a port of 0 or above 65535), `TOOL_FAILED` (discovery or registration failed: a fixed text of section 18) |
+| `finish_mcp_login { server_id, flow_id, code, state, error }` | `mcp_server` | **yes** | yes | `NOT_FOUND` (the server; a flow that is not known, is used, or expired), `INVALID_ARGUMENT` (`state` is not the one of the flow), `FAILED_PRECONDITION` (the device `cli`; the secrets file does not parse), `TOOL_FAILED` (the login page refused, or the token request failed: a fixed text of section 18) |
+| `reconnect_mcp_server { server_id }` | `mcp_server` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (the server is off; the device `cli`) |
 | `list_chat_tools { chat_id }` | `chat_tools` | no | yes | `NOT_FOUND` |
-| `set_tool_state { organization_id, workspace_id, key, state }` | `done` | no | no | `NOT_FOUND` (the organization; a workspace that is not of it), `INVALID_ARGUMENT` (10.1: a key that does not parse; `ALWAYS` for a key that does not ask; `OFF` for a locked key; `UNSPECIFIED`) |
-| `upsert_subagent { subagent }` | `subagent` | no | no | `NOT_FOUND` (the organization), `INVALID_ARGUMENT` (12.1), `ALREADY_EXISTS` (the name, in the organization and the family), `LIMIT_EXCEEDED` (`SUBAGENTS_MAX`), `FAILED_PRECONDITION` (a change of `organization_id` or of `family`) |
-| `remove_subagent { subagent_id }` | `done` | no | no | `NOT_FOUND` |
+| `set_tool_state { organization_id, workspace_id, key, state }` | `done` | no | no | `NOT_FOUND` (the organization; a workspace that is not of it), `INVALID_ARGUMENT` (10.1: a key that does not parse; `ALWAYS` for a key that does not ask; `OFF` for a locked key; `UNSPECIFIED`), `FAILED_PRECONDITION` (the device `cli`) |
+| `upsert_subagent { subagent }` | `subagent` | no | no | `NOT_FOUND` (the organization), `INVALID_ARGUMENT` (12.1), `ALREADY_EXISTS` (the name, in the organization and the family), `LIMIT_EXCEEDED` (`SUBAGENTS_MAX`), `FAILED_PRECONDITION` (a change of `organization_id` or of `family`; the device `cli`) |
+| `remove_subagent { subagent_id }` | `done` | no | no | `NOT_FOUND`, `FAILED_PRECONDITION` (the device `cli`) |
 | `read_subagent { subagent_id }` | `subagent` | no | yes | `NOT_FOUND` |
-| `register_device { name }` | `device` | no | no | `INVALID_ARGUMENT` (14.2), `ALREADY_EXISTS` (another device has the name), `FAILED_PRECONDITION` (the local socket, or the device `cli`) |
-| `unregister_device {}` | `done` | no | no | `FAILED_PRECONDITION` (the local socket) |
-| `answer_device_run { request_id, decision, result }` | `done` | no | no | `INVALID_ARGUMENT` (`UNSPECIFIED`; `FAILED` without `result.error`; no `result` for `RUN_ONCE`, `ALWAYS` or `ALLOWED_BY_LIST`; a result above `DEVICE_OUTPUT_MAX_BYTES`) |
-| `run_device_command { command, cwd, timeout_s }` | `device_run_result` | **yes** | yes | `FAILED_PRECONDITION` (an engine of the role `host`; the WebSocket; the device `cli`), `INVALID_ARGUMENT` (14.4 rules 2 to 4) |
+| `register_device { name }` | `device` | no | no | `INVALID_ARGUMENT` (14.2), `ALREADY_EXISTS` (another device has the name), `LIMIT_EXCEEDED` (`DEVICES_MAX`), `FAILED_PRECONDITION` (the local socket, or the device `cli`) |
+| `unregister_device {}` | `done` | no | no | `FAILED_PRECONDITION` (the local socket, or the device `cli`) |
+| `answer_device_run { request_id, decision, result }` | `done` | no | no | `INVALID_ARGUMENT` (`UNSPECIFIED`; `FAILED` without `result.error`; no `result` for `RUN_ONCE`, `ALWAYS` or `ALLOWED_BY_LIST`; a result above `DEVICE_OUTPUT_MAX_BYTES`), `FAILED_PRECONDITION` (the local socket, or the device `cli`) |
+| `run_device_command { command, cwd, timeout_s }` | `device_run_result` | **yes** | yes | `FAILED_PRECONDITION` (an engine of the role `host`; the WebSocket; the device `cli`), `INVALID_ARGUMENT` (14.5 rules 2 to 4) |
 
 - **Safe to repeat.** `upsert_mcp_server`, `set_tool_state`, `upsert_subagent`, `register_device` and the three removes do the same a second time. `set_mcp_secret` writes the same value again. `answer_device_run` for a request that does not wait answers `done` and changes nothing (the first answer counts, as CONTRACTS-3.md section 8 rule 4). `finish_mcp_login` and `run_device_command` are stored: a second run would use a spent code, or run a command two times.
 - **Where.** The four device commands of the host are refused on the local socket: a device is a Mac in front of the owner that reaches the host over the tailnet. `run_device_command` is the other way around: only a Local engine takes it, only on its local socket, and never from the device `cli` (14.5).
+- **Only the app changes the tools** (section 15). The commands that change what an agent may run with no card are refused for the device `cli` with `FAILED_PRECONDITION` and the text "Use the app.": the six server commands, `set_tool_state`, `upsert_subagent`, `remove_subagent`, and `answer_approval` of a request whose ID starts with `hub-` (an engine question, section 9). The guard is in `engine.rs`, before the function of the card (card E419). Reason: `pitwall chat allow` speaks as the device `cli`, and an agent on the host can run it.
 - **No secret in a result.** No result and no event holds a secret value. `McpServer.secrets_set` names the slots that hold one.
 - A result that fits in no message frame is an error of that command (`INTERNAL`), as before. The byte budgets of section 16 keep each result below the frame.
 
@@ -64,16 +68,16 @@ Every command is a command of the upper engine (CONTRACTS-2.md section 5). The c
 |---|---|
 | `mcp_server_upserted` | A server is made or changed by a command, and when its `state`, `error`, `tool_count` or `secrets_set` changes |
 | `mcp_server_removed` | `remove_mcp_server` |
-| `subagent_upserted` (with an empty `prompt`), `subagent_removed` | `upsert_subagent`, `remove_subagent`, and for each sub-agent of an organization that is removed |
+| `subagent_upserted` (with an empty `prompt`), `subagent_removed` | `upsert_subagent`, `remove_subagent`. No command removes an organization; when one is removed some day, its rows go by `ON DELETE CASCADE` |
 | `device_upserted` | `register_device`, a device that subscribes to its `device` stream or loses it (`connected`, `seen_ms`), a new name |
-| `device_removed` | `unregister_device` |
+| `device_removed` | `unregister_device`, and a revoked token (14.2 rule 4) |
 | `tools_changed { organization_id, workspace_id }` | `set_tool_state`; "Always" on an engine question (section 9); a server whose tool list changed (`workspace_id` empty, once for each organization) |
 
 `HostSnapshot` gets `mcp_servers`, `subagents` (each with an empty `prompt`) and `devices`. The order: servers by `name`, sub-agents by organization, family, then `name`, devices by `name` with no case.
 
 **Events of a `session:` stream:** `nested_run` (section 13), and `approval_requested` and `approval_resolved` of an engine question (section 9).
 
-**The stream `device`** (section 14): a device that registered subscribes to the stream named `device` on its connection to the host. The answer is `resume_reset` with the reason `SNAPSHOT_ONLY` and a `DeviceReset` (the requests for this device that wait). Then one `device_event` for each new request and for each request that the host stops waiting for. It has no position: a subscribe always gets the reset, as the `host` stream. A device that did not register gets `stream_error` `FAILED_PRECONDITION` with `ended` true.
+**The stream `device`** (section 14): a device that registered subscribes to the stream named `device` on its connection to the host (`StreamName::Device` in Rust, `StreamName.device` in Swift, both added by P4.0). The connection asks the upper engine with `Upper::watch_device(&Caller)` (21.2). The answer is `resume_reset` with the reason `SNAPSHOT_ONLY` and a `DeviceReset` (the requests for this device that wait). Then one `device_event` for each new request and for each request that the host stops waiting for. It has no position: a subscribe always gets the reset, as the `host` stream. A device that did not register, the local socket and the device `cli` get `stream_error` `FAILED_PRECONDITION` with `ended` true. When the device unregisters, the stream ends with `stream_error` `FAILED_PRECONDITION` "The device tool is off for this device." and `ended` true. CONTRACTS.md section 6 gets the stream (22.4).
 
 ## 3. The schema
 
@@ -94,9 +98,11 @@ The messages of part 4 are at the end of `proto/pitwall/v1/pitwall.proto`, after
 | `ApprovalBy` | `TIME_LIMIT` 4 | |
 | `AgentEvent` | `nested_run` 27 | |
 
-**Rule 4 of the schema** ("no field carries an absolute host path") gets one more exception: `McpServer.command`, which is the program and its arguments exactly as the owner typed them, as `OpenTerminal.folder` is. The leak test of the engine skips that field. `DeviceRunRequest.cwd` and `RunDeviceCommand.cwd` are paths of the device, not of the host, and are not exceptions of rule 4.
+**Rule 4 of the schema** ("no field carries an absolute host path") gets one more exception: `McpServer.command`, which is the program and its arguments exactly as the owner typed them, as `OpenTerminal.folder` is. `DeviceRunRequest.cwd`, `DeviceRunRequest.command`, `RunDeviceCommand.cwd` and `RunDeviceCommand.command` are paths and text of the device, not of the host, and are content of the agent, as `input_json` is. The leak tests of the engine skip these six fields: the home folder has the same path on two Macs of one owner, so a device folder looks like a host path.
 
-`McpServer.url` can hold a token in its query when the owner pasted one there. The engine treats the URL as data of the owner: it goes to the app, and never into the log of the engine (the log names the server by its `name`). The app shows the origin of the URL in the list and the whole URL only in the edit sheet.
+`McpServer.url` can hold a token in its query when the owner pasted one there. The engine treats the URL as data of the owner: it goes to the app, and never into the log of the engine, an error or a field other than `url` (the log names the server by its `name`; an error of HTTP or OAuth names the origin and the path only, never the query: `HttpError` and `OAuthError` hold no URL with a query, 6.3 rule 9). The app shows the origin of the URL in the list and the whole URL only in the edit sheet.
+
+**`Debug` of `SetMcpSecret`.** Its `value` is a secret. P4.0 makes prost leave out the derived `Debug` of this one message (`skip_debug` in `engine/protocol/build.rs`) and writes by hand an `impl Debug` that prints `SetMcpSecret { server_id, slot, value: <n> bytes }` (21.2). In Swift, P4.0 gives `PWSetMcpSecret` a `debugDescription` of the same form. The fallback arm of `Engine::run` prints the name of the variant only, never `{other:?}` (21.2). Swift's text form of a parent `PWCommand` still walks every field, so the app never formats a `PWCommand` into a log or a text: it logs the name of the case only (A401).
 
 ## 4. The store
 
@@ -107,7 +113,7 @@ The messages of part 4 are at the end of `proto/pitwall/v1/pitwall.proto`, after
 ```
 mcp_server    server_id PK, name UNIQUE, transport, command (JSON), env_names (JSON),
               url, auth, header_name, enabled, oauth_issuer, oauth_redirect_uri, created_ms
-mcp_tool      server_id FK (cascade), position, tool, hub_name, description,
+mcp_tool      server_id FK (cascade), position, tool, hub_name (NULL: left out, 5.1 rule 4), description,
               input_schema, read_only, listed_ms, PK (server_id, tool), UNIQUE (server_id, hub_name)
 tool_state    organization_id FK (cascade), workspace_id ('' for the organization), key,
               state (on | off | always), changed_ms, PK (organization_id, workspace_id, key)
@@ -119,20 +125,21 @@ device_tool   device_id PK, name UNIQUE NOCASE, paired_ms, seen_ms
 chat          + parent_chat_id ('' for a chat of the owner)
 ```
 
-1. **Order with part 5.** Part 5 owns `0004_part5.sql`. 0005 uses only tables of 0001 and 0002 (`organization`, `chat`), and 0004 uses none of 0005. The runner of `engine/store/src/lib.rs` runs the files of the list `MIGRATIONS` in the order of that list and keeps their count in `PRAGMA user_version`. So **the list is in the order of the merges, not of the file numbers**: the part that merges second appends its file at the end. With part 4 first the list is 0001, 0002, 0003, 0005, then 0004. A store that ran four files has run 0005, and runs 0004 next. No change of the runner. The lead checks the order at each of the two merges (section 22).
-2. A migration file that ran is never changed (CONTRACTS-2.md).
-3. No column holds a secret.
+1. **Order with part 5.** Part 5 owns `0004_part5.sql`. 0005 uses only tables of 0001 and 0002 (`organization`, `chat`), and 0004 uses none of 0005. The runner of `engine/store/src/lib.rs` runs the files of the list `MIGRATIONS` in the order of that list and keeps their count in `PRAGMA user_version`. So **the list is in the order of the merges, not of the file numbers**: the part that merges second appends its file at the end. With part 4 first the list is 0001, 0002, 0003, 0005, then 0004. A store that ran four files has run 0005, and runs 0004 next. No change of the runner. P4.0 appends 0005 (21.2); the lead checks the order at each of the two merges (section 22).
+2. **No build of a part branch runs on a store that main will open.** `user_version` 4 means 0005 on main with part 4 first, and 0004 on a part 5 branch: a store that ran one branch and then main would skip one file and run the other again. Test engines and pilots of a branch use their own root (CONTRACTS.md: each engine has its own root). The writer took this line of the checker's two options (finding 26), not a check in the runner, because it changes no code; the lead can still choose the check.
+3. A migration file that ran is never changed (CONTRACTS-2.md).
+4. No column holds a secret.
 
 ### 4.2 Rules
 
 1. `mcp_server.command` and `env_names` are JSON lists of texts. `transport` and `auth` are the lower-case names of the enums without the prefix (`stdio`, `http`; `none`, `header`, `oauth`).
-2. `mcp_tool` holds the tools of the last successful `tools/list` of a server, in its order, at most `MCP_SERVER_TOOLS_MAX`. The engine replaces the rows of a server in one transaction after each list. A server that is not connected keeps its rows: the panel shows them as not offered (10.4).
-3. `tool_state`: no row means the default (10.2). `set_tool_state` with `INHERIT` removes the row. The row of a workspace has the `organization_id` of that workspace. A workspace that is deleted (part 6, `delete_workspace`) loses its rows in the same transaction (section 22). A key of a server that is removed: the engine removes every row whose key is `server:<name>` or starts with `hub:<name>__` in the transaction of `remove_mcp_server`.
+2. `mcp_tool` holds the tools of the last successful `tools/list` of a server, in its order, at most `MCP_SERVER_TOOLS_MAX`. The engine replaces the rows of a server in one transaction after each list (`hub_name` from `tools::assign_hub_names`, 5.1 rule 4). A server that is not connected keeps its rows: the panel shows them as not offered (10.4).
+3. `tool_state`: no row means the default (10.2). `set_tool_state` with `INHERIT` removes the row. The row of a workspace has the `organization_id` of that workspace. A workspace that is deleted (part 6, `delete_workspace`) loses its rows in the same transaction: `Store::delete_workspace_rows` in `engine/store/src/workspaces.rs` gets `DELETE FROM tool_state WHERE workspace_id = ?1` (card E419). A key of a server that is removed: the engine removes every row whose key is `server:<name>` or starts with `hub:<name>__` in the transaction of `remove_mcp_server`. A server whose origin or program changed (6.1) has every `always` row of its `hub:<name>__` keys set back to `on` in the transaction of `upsert_mcp_server`.
 4. `agent_tools`: one row for each family that reported. Claude: replaced at each `session_started` of a Claude chat whose list is not the same as the row (10.3). Codex and OpenCode never write a row: their lists are fixed in 10.3.
 5. `subagent.tools` is a JSON list of built-in tool names of its family. `'[]'` means all of them.
 6. `device_tool`: one row for each device that called `register_device`. `seen_ms` is written when the device subscribes to its `device` stream and when that subscription ends.
-7. `chat.parent_chat_id` is written once, by `run_agent` (section 13), and never changes. A nested chat is in the same workspace as its parent, so both rows go with the workspace (part 6).
-8. **Reads for the hub.** A `tools/list` and a `tools/call` read the tool list of the chat from memory, never from SQLite in the call: the engine keeps the rows of `mcp_tool` and `tool_state` in memory, loaded at its start and changed with each write. Reason: an agent lists tools at each process start, and 20 processes can start at once (`AGENT_PROCESSES_MAX`).
+7. `chat.parent_chat_id` is written once, by `run_agent` (section 13), and never changes. A nested chat is in the same workspace as its parent, so both rows go with the workspace (part 6). `ChatRow` gets **no** new field (a test of part 6, `engine/store/tests/e47_usage_query.rs`, builds a `ChatRow` with every field): the column is read and written by `Store::parent_chat_id`, `Store::parent_chat_ids` and `Store::set_parent_chat_id` (card E402).
+8. **Reads for the hub: `ToolMemory`.** A `tools/list` and a `tools/call` read the tool list of the chat from memory, never from SQLite in the call. Reason: an agent lists tools at each process start, and 20 processes can start at once (`AGENT_PROCESSES_MAX`). The one owner of that memory is `ToolMemory` in `engine/work/src/tool_memory.rs` (card E420, signatures in 21.2): the servers with their state, the `mcp_tool` rows, the `tool_state` rows, the devices, and the last built-in list of each chat (10.3). It is loaded at the start of the engine. Each card that writes one of these rows writes the store first, then calls the method of `ToolMemory` for the same change, under the lock of the engine's store: E410 (servers, their tools and states), E412 (tool states), E413 (the built-in list of a chat), E415a (devices).
 
 ## 5. The hub
 
@@ -143,9 +150,9 @@ An outside tool is offered as `<server>__<tool>`: the name of the server, two un
 1. **Clean.** Each character of the tool name that is not `A-Z`, `a-z`, `0-9`, `_` or `-` becomes `_`. An empty name stays empty and the tool is left out (step 4).
 2. **Join.** `<server name>__<cleaned>`. The server name is 1 to `MCP_SERVER_NAME_MAX` (24) characters of `a-z`, `0-9` and `-` (6.1), so it holds no `_`, and the first `__` of a hub name always ends the server name: two servers never clash.
 3. **Cut.** A joined name longer than `HUB_NAME_MAX`: its first 41 characters, `_`, and the first 8 hex characters (lower case) of the SHA-256 of the tool name as the server gave it. 41 + 1 + 8 = 50.
-4. **Clash in one server.** The engine takes the tools of a server in its order. A hub name that an earlier tool of the same server took already: the tool gets the form of step 3 even when it is short (its first 41 characters, or all of it, `_`, the 8 hex characters). Still taken, or an empty name: the tool is left out of the hub, logged with the server name and its place in the list, and shown in the panel with `offered` false and the text "Its name clashes with another tool of this server." or "It has no name."
+4. **Clash in one server, and a name that stays.** At each list of a server, the engine first gives each tool whose name (as the server gives it) had a row in `mcp_tool` before its old `hub_name`, and puts those names into `taken`. Then it takes the other tools in the order of the list. A hub name that is in `taken`: the tool gets the form of step 3 even when it is short (its first 41 characters, or all of it, `_`, the 8 hex characters). Still taken, or an empty name: the tool is left out of the hub, logged with the server name and its place in the list, and shown in the panel with `offered` false and the text "Its name clashes with another tool of this server." or "It has no name.". Reason: the clash rule depends on the order, and a server can change its order; a row `hub:srv__x_y = always` must never move to another tool.
 5. The engine tools have names with no `__` (`workspace_info`, `run_agent`, `device_run`), so they never clash with an outside tool. `pitwall` is not allowed as a server name (6.1).
-6. The function is `tools::hub_name(server: &str, tool: &str, taken: &HashSet<String>) -> Option<String>` (card E403). Pure. `mcp_tool.hub_name` stores the result, so the name of a tool stays the same while its server keeps it.
+6. The functions are `tools::hub_name(server: &str, tool: &str, taken: &HashSet<String>) -> Option<String>` (one name, steps 1 to 4) and `tools::assign_hub_names(server: &str, tools: &[String], before: &HashMap<String, String>) -> Vec<Option<String>>` (the whole list of rule 4; `before` maps a tool name to its old hub name), in card E403. Both pure. `mcp_tool.hub_name` stores the result. A rename of the server changes the first part of every hub name and of every key (6.1); the part after `__` stays.
 
 ### 5.2 `tools/list` of a chat
 
@@ -160,6 +167,7 @@ The hub answers `tools/list` with the tools of the chat that are offered (10.4: 
 - `annotations`: **every hub tool says `readOnlyHint` true**, whatever the server said. Reason: Codex asks its own question before an MCP tool without that hint (CONTRACTS-5.md section 14), and the engine (section 9) or the device (section 14) already asks for each tool that changes something. With the hint the owner gets one card for one call, never two. The hint that the server gave is kept in `mcp_tool.read_only` and shown in the panel. The other annotations of the server are not passed.
 - At most `HUB_TOOLS_MAX` tools. More: the last ones in the order above are not offered, with the text "Too many tools: turn some off." in the panel. Reason: the OpenAI API took at most 128 tools in one request (from memory, not checked), and the agent adds its own.
 - The engine tools: `workspace_info` (CONTRACTS-3.md 16.4), `run_agent` (13.1), and `device_run` (14.3) when the host has at least one device in `device_tool`. A chat that is nested is never offered `run_agent` (section 13 rule 2).
+- **Until card E417 merges, outside tools and `run_agent` go to chats of the family `claude` only.** A Codex or OpenCode chat (after part 5) shows them with `offered` false and "Pitwall does not give this tool to this agent yet." (`ChatToolsInput.outside` false, 10.4). Reason: until E417 their decoders do not read the note `hub_approval`, so the card would not show and the call would wait for `HUB_APPROVAL_WAIT`. E417 sets `outside` true for them. `device_run` is offered to every family: its card is on the device.
 - No paging. `capabilities` of `initialize` stays `{"tools":{}}`: the hub sends no `notifications/tools/list_changed`, because `pitwall mcp` only answers requests. A change of the list reaches the agent at the next start of its process (10.6).
 
 ### 5.3 `tools/call`
@@ -177,9 +185,18 @@ The hub finds the tool by `params.name` in the list of 5.2 **built at the time o
 
 `params.arguments` that is present and not a JSON object: the error -32602 `arguments must be an object`.
 
-**A call that waits.** `hub::handle` and `HubContext` of part 3 stay exactly as they are, with their tests (`e40_`). Card E404 adds beside them `hub::step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep`, where `HubTool` is one offered tool (hub name, description, schema, how it runs: built by card E403) and `HubStep` is `Reply(Option<String>)` or `Call { id, tool, arguments }` for a tool that the engine must run. `step` with only `workspace_info` in `tools` answers as `handle`, except the `annotations` of 5.2. The engine uses `step`, runs a `Call` (sections 9, 13, 14, 6.5), and makes the reply with `hub::call_reply(id: &Value, outcome: &CallOutcome) -> String`. Both stay pure.
+**A call that waits.** `hub::handle` and `HubContext` of part 3 stay exactly as they are, with their tests (`e40_`). Card E404 adds beside them `hub::step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep` and `hub::call_reply(id: &Value, outcome: &CallOutcome) -> String` (signatures in 21.2). `HubTool` is one tool of the chat (hub name, description, schema, `HubToolKind`, `offered`, `why`, `asks`), built by `tools::offered_hub_tools` (card E403). `HubStep` is `Reply(Option<String>)`, `Call { id, tool, arguments }` for a tool that the engine must run, or `Cancel { request_id }` for `notifications/cancelled`. `step` with only `workspace_info` in `tools` answers as `handle`, except the `annotations` of 5.2. The engine (`hub_call` in `chats/hub_upload.rs`, whose order P4.0 writes, 21.2) uses `step`, runs a `Call` (sections 9, 13, 14, 6.5), and makes the reply with `call_reply`. Both functions stay pure.
 
-**Cancel.** `notifications/cancelled` with `params.requestId` of a call that waits: the engine stops that call. An engine question that waits ends with `CANCELLED` by `AGENT`, a call of an outside server gets its own `notifications/cancelled`, a nested run is interrupted (13 rule 8), a device request is cancelled (14.3). The hub sends no reply for a cancelled request (MCP says so). Claude sends this notification when the owner interrupts a turn (MCP behavior, not recorded).
+**Cancel.** `notifications/cancelled` with `params.requestId` of a call that waits: the engine stops that call. A call is known by its key `(Caller.connection, JSON-RPC id)`: the `pitwall mcp` connection and the `id` of the agent. A cancel for a key that no call holds yet is kept (the last `HUB_CALLS_MAX` keys of each connection): a `hub_call` runs beside the later commands, so its cancel can reach the engine first. A call whose key was kept as cancelled gets no reply and does not run. The hub sends no reply for a cancelled request (MCP says so).
+
+**Every call that waits ends** with the outcome of rule 5 of section 9 (the engine question), a `notifications/cancelled` to the outside server (6.5), an interrupt of the nested chat (13.2 rule 8), or the event `cancelled` to the device (14.3), when one of these comes first:
+
+1. `notifications/cancelled` from the agent for its key;
+2. the end of the turn of the chat (the `result` of the agent; the decoder then cancels every pending approval, CONTRACTS-3.md section 8 rule 5);
+3. `interrupt_chat` of the chat, and a stop of its process;
+4. the end of the `pitwall mcp` connection of the call (`Upper::connection_closed`, 21.2).
+
+Reason: Claude sending `notifications/cancelled` at an interrupt is not recorded. Without rules 2 to 4 a card left on a second device, or brought back by a reset, could run an outside tool after the owner stopped the turn.
 
 ### 5.4 The entry of each agent
 
@@ -196,10 +213,13 @@ The entry stays the one of CONTRACTS-3.md 16.3 and CONTRACTS-5.md section 14. Wh
 Part 3 carried one call at a time (CONTRACTS-3.md 16.1). A call of part 4 can wait many minutes, and Claude can call two tools of one server at once. So:
 
 1. `hub_call` runs beside the later commands of its connection (CONTRACTS-3.md 11.1).
-2. `pitwall mcp` reads each line of its stdin. A line that parses as a JSON object with `"method":"tools/call"` and a member `id` is sent as `hub_call` at once, and the next line is read without waiting for its answer, with at most `HUB_CALLS_MAX` such calls whose answer did not come (one more waits until one answer came). **Every other line** (`initialize`, `ping`, `tools/list`, a notification, a line that is not JSON) is sent and its answer awaited before the next line, as in part 3. So the existing tests of card E40 keep their order, and `notifications/cancelled` and `ping` pass while a call waits.
-3. It writes each `reply` that is not empty as one line to its stdout when it comes. JSON-RPC matches an answer by its `id`, so a reply of a call can come after a later line's. One writer task writes whole lines: two replies never mix.
-4. The size rule of part 3 for a line holds for every line.
-5. The rest of 16.1 holds: no other output on stdout, errors on stderr, the end at the end of stdin (after the answers that wait came, at most `AGENT_STOP_WAIT`) and when the engine closes the connection (exit status 1).
+2. `pitwall mcp` (`run` in `engine/cli/src/mcp.rs`, its signature unchanged) is **one loop** that waits at once for three things: the next line of stdin, the next frame of the engine (`Client::next`), and a ping timer of `PING_INTERVAL`. It sends with `Client::send_frame` of a frame that it encodes itself (`encode_client`), and keeps a map of the `command_id`s that wait, each with what to do with its result. No new client API: `Client::next` reads a channel, so it can be raced in `tokio::select!` without loss.
+3. **A line** that parses as a JSON object with `"method":"tools/call"` and a member `id` is sent as `hub_call` at once, and the loop goes on reading stdin. When `HUB_CALLS_MAX` such calls wait already, the line is not sent: `pitwall mcp` writes at once the line `{"jsonrpc":"2.0","id":<its id>,"error":{"code":-32000,"message":"too many tool calls at once"}}`. **Every other line** (`initialize`, `ping`, `tools/list`, a notification, a line that is not JSON) is sent, and stdin is not read again until its answer came; the frames of the engine and the ping timer are still served meanwhile. So the existing tests of card E40 keep their order, and `notifications/cancelled` and `ping` pass while calls wait. The loop never blocks on stdin while a result can come.
+4. It writes each `reply` that is not empty as one line to its stdout when it comes. JSON-RPC matches an answer by its `id`, so a reply of a call can come after a later line's. Only the loop writes to stdout, one whole line at a time: two replies never mix.
+5. The size rule of part 3 for a line holds for every line.
+6. The ping: when nothing was sent for `PING_INTERVAL`, a `ping` frame goes out; its `pong` is dropped. Reason: the host closes a client that sends nothing for `PING_TIMEOUT`, and a call can wait many minutes.
+7. The rest of 16.1 holds: no other output on stdout, errors on stderr, the end at the end of stdin (after the answers that wait came, at most `AGENT_STOP_WAIT`) and when the engine closes the connection (exit status 1).
+8. **The tests of card E405** run `run` against a fake engine over an in-memory carrier: `tokio::net::UnixStream::pair()` and `pitwall_net::local::split` on both sides, with `Client::over` on the side of `run`. The fake (`engine/cli/tests/support/fake_hub.rs`, written by P4.0) answers `hello` with `welcome`, and each `hub_call` after a delay and with a reply that the test gives for each JSON-RPC method and `id`, in any order. No real engine is needed before E419.
 
 ## 6. Outside servers
 
@@ -217,18 +237,20 @@ Part 3 carried one call at a time (CONTRACTS-3.md 16.1). A call of part 4 can wa
 | `header_name` | `HEADER`: 1 to 64 characters of the token set of HTTP, not one of `Host`, `Content-Type`, `Content-Length`, `Accept`, `Mcp-Session-Id`, `MCP-Protocol-Version` (no case). Else empty |
 | `enabled` | Off: the engine stops the server and keeps its tools and secrets |
 
-- A new `url` or a new `auth` removes the secrets `oauth` and `oauth-client`: a token is for one server. A name that leaves `env_names` removes its secret `env:<NAME>`. The other secrets stay.
+- **A server that points elsewhere loses its trust.** A new `auth`, or a new origin of `url` (scheme, host and port), removes the secrets `oauth`, `oauth-client` and `header`: a token and a header value are for one site. A new path or query of the same origin removes `oauth` and `oauth-client` only. A new `command[0]` removes every `env:` secret. A name that leaves `env_names` removes its secret `env:<NAME>`. A new origin of `url` or a new `command[0]` also sets every `always` row of the keys `hub:<name>__…` back to `on`, in the same transaction as the row (4.2 rule 3), and sends `tools_changed` (once for each organization that had such a row). The other secrets stay. Reason: the owner fixes a typo of a domain, or points the server at a test site; his token must not go there in the first request, and an "Always" given to the real site must not count for what is now behind the name.
 - `upsert_mcp_server` answers at once with the state `CONNECTING` (or `OFF`), and the connection runs after the answer. A change of only `name` or `enabled` true to true does not connect again.
+- **A new server is on in one organization.** At "Add", the app sends, after `upsert_mcp_server`, `set_tool_state { organization_id, "", "server:<name>", OFF }` for every organization but the one that the owner picked in the sheet (by default the organization of the open chat). Reason: a Personal chat that reads web pages must not get the work Notion, even with a card. The engine adds nothing: a new server with no row is `ON` (10.2).
 
 ### 6.2 A stdio server
 
 1. **The program.** `command[0]`, with the arguments after it, as process arguments, never a shell line. A first text with no `/` is looked up in the `PATH` of the environment below.
-2. **The environment.** Only these variables of the engine: `PATH`, `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TMPDIR`; then each name of `env_names` with its secret (7.2). Reason: the engine's own environment can hold anything of the host, and a server gets only what the owner gave it. A name with no secret: the server does not start, the state is `FAILED` with "A secret is missing: env:<NAME>.", and no retry until `set_mcp_secret`.
+2. **The environment.** Only these variables of the engine: `HOME`, `USER`, `LOGNAME`, `SHELL`, `LANG`, `TMPDIR`; `PATH` is the one of the login shell of the user (rule 8); then each name of `env_names` with its secret (7.2). Reason: the engine's own environment can hold anything of the host, and a server gets only what the owner gave it. A name with no secret: the server does not start, the state is `FAILED` with "A secret is missing: env:<NAME>.", and no retry until `set_mcp_secret`.
 3. **The folder** is `<root>/state/mcp/<server_id>/`, made with mode 0700. The process is the leader of its own process group. stdin and stdout are pipes.
-4. **stderr** goes to `<root>/state/mcp/<server_id>/stderr.log` (mode 0600), never to the log of the engine and never to the app. Before a line is written, each secret value of that server in it is replaced by `<secret>`. The file moves to `stderr.log.1` above `MCP_STDERR_LOG_BYTES`. Reason: a server can print its token.
+4. **stderr** goes to `<root>/state/mcp/<server_id>/stderr.log` (mode 0600), never to the log of the engine and never to the app. It is read in lines; a line is cut at `AGENT_STDERR_LINE_MAX` bytes (the rest of it, up to its line end, is read and dropped), so a server that prints 1 GB with no line end holds no memory. Before a line is cut and written, each secret value of that server is replaced by `<secret>` in the text made of the last `SECRET_MAX_BYTES` bytes of the line before and this line, so a secret split by a line end or two writes is caught. The file moves to `stderr.log.1` (replacing an older one) when a write would take it above `MCP_STDERR_LOG_BYTES`. A secret that the server encodes (base64, split into parts, reversed) is not caught. Reason: a server can print its token.
 5. **Lines.** One JSON-RPC message for each line, both ways. A line above `MCP_MESSAGE_MAX_BYTES` is dropped; the call it answers fails (6.5).
 6. **One process for each server**, shared by every chat. The engine numbers its own requests; calls of several chats run side by side.
 7. **Stop** (off, removed, a connection field changed, engine stop): the stop sequence of an agent (CONTRACTS-3.md 6.2: stdin closes, `AGENT_STOP_WAIT`, `SIGTERM` to the group, `AGENT_KILL_WAIT`, `SIGKILL`).
+8. **The `PATH` of the login shell.** At its start, beside the rest, the engine runs once `<login shell> -l -c 'printf "%s" "$PATH"'` (the login shell from the user database, as a terminal finds it, CONTRACTS.md 8.2), with stdin `/dev/null`, within `MCP_CONNECT_WAIT`, and keeps the output in memory. A shell that fails, times out or prints nothing: the engine's own `PATH`, and a log line. Reason: an engine started by launchd has no `/opt/homebrew/bin`, and `npx` is there. The output of the shell is not logged.
 
 ### 6.3 A Streamable HTTP server
 
@@ -237,16 +259,17 @@ Part 3 carried one call at a time (CONTRACTS-3.md 16.1). A call of part 4 can wa
 3. **Session.** `Mcp-Session-Id` of the answer to `initialize` is kept in memory. `404` with a session: the engine runs `initialize` again one time and sends the call again. At a stop: `DELETE` with the session, at most `MCP_CONNECT_WAIT`, an error only logged.
 4. **401.** `OAUTH`: one refresh (8.4) and the call again one time; a second `401`, or a refresh that fails, gives `NEEDS_LOGIN`. `HEADER` and `NONE`: `FAILED` with "The server refused the login.".
 5. **Redirects are not followed**: a `3xx` is `FAILED` with "The server answered with a redirect.". Reason: a redirect would send the login header to another place.
-6. **TLS.** `rustls` with the roots of the system (`rustls-native-certs`): the Keychain roots on macOS, the files of the system on Linux. No client certificate. HTTP/1.1 only.
+6. **TLS.** `rustls` with the roots of the system (`rustls-native-certs`): the trust settings of the system on macOS (read through `security-framework`, a crate of `rustls-native-certs`), the files of the system on Linux. This reads certificates only, never a secret. No client certificate. HTTP/1.1 only.
 7. **No `GET` stream** in part 4: the engine needs no message of the server outside an answer. `notifications/tools/list_changed` inside an answer is read (6.4 rule 5).
-8. **Time.** A connect and TLS within `MCP_CONNECT_WAIT`; an answer within `MCP_CALL_MAX`.
+8. **Time.** A connect and TLS within `MCP_CONNECT_WAIT`; an answer within `MCP_CALL_MAX`. Both are arguments of the transport (`HttpTransport::new(…, waits)`), so a test sets short ones (16.1).
+9. **Errors hold no secret and no query.** `HttpError` and `OAuthError` (card E408) hold the origin and the path of a URL, never its query, never a header value, never a body. Their `Display` and `Debug` follow the same rule. Test: `e407_errors_have_no_query`.
 
 ### 6.4 The connection and its states
 
 1. **Handshake**, both transports: `initialize` with `{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"pitwall","version":<build>}}`, its answer within `MCP_CONNECT_WAIT`, then `notifications/initialized`, then `tools/list` page by page (`cursor`) until no `nextCursor`, each page within `MCP_CONNECT_WAIT`, at most `MCP_SERVER_TOOLS_MAX` tools (the rest is dropped and logged). Then the rows of `mcp_tool` (4.2 rule 2), the state `READY`, and `tools_changed` when the list differs.
 2. The engine offers no client capability: no roots, no sampling, no elicitation. A request of the server: `ping` gets `{}`, any other gets -32601.
 3. **States.** `OFF` while `enabled` is false. `CONNECTING` during the handshake. `READY`. `NEEDS_LOGIN`: `OAUTH` with no token, or a refresh that failed. `FAILED`, with `error` (section 18).
-4. **Retry.** From `FAILED` the engine connects again after `MCP_RETRY_FIRST`, then doubles the wait up to `MCP_RETRY_MAX`. `READY` sets the wait back. A stdio process that ends while `READY` is `FAILED` with "The server stopped.". No retry from `NEEDS_LOGIN`, or from a missing secret: `finish_mcp_login`, `set_mcp_secret` and `reconnect_mcp_server` connect at once.
+4. **Retry.** From `FAILED` the engine connects again after `MCP_RETRY_FIRST`, then doubles the wait up to `MCP_RETRY_MAX` (`Retry::new(first, max)` in `mcp_servers.rs`, so a test sets short ones). `READY` sets the wait back. A stdio process that ends while `READY` is `FAILED` with "The server stopped.". No retry from `NEEDS_LOGIN`, or from a missing secret: `finish_mcp_login`, `set_mcp_secret` and `reconnect_mcp_server` connect at once.
 5. `notifications/tools/list_changed`: the engine lists the tools again (rule 1, without `initialize`).
 6. **Start of the engine.** It connects each enabled server after it listens, beside the rest: a slow server never holds the start.
 
@@ -254,7 +277,7 @@ Part 3 carried one call at a time (CONTRACTS-3.md 16.1). A call of part 4 can wa
 
 1. After the engine question (section 9): `tools/call` with `name` = the tool name **as the server gave it** and `arguments` as the agent gave them (an empty object when missing).
 2. A server that is not `READY`: no call; the result is an error for the agent: "The server <name> is not connected now.".
-3. No answer within `MCP_CALL_MAX`: the engine sends `notifications/cancelled` to the server, and the agent gets "The server <name> did not answer in <n> seconds.".
+3. No answer within `MCP_CALL_MAX` (`McpClient::call(…, wait)` takes the wait as an argument): the engine sends `notifications/cancelled` to the server, and the agent gets "The server <name> did not answer in <n> seconds.".
 4. **The result** of the server is passed as it came (`content`, `isError`, `structuredContent`) when the reply fits in `HUB_RESULT_MAX_BYTES`. Else the engine keeps the text blocks of `content` in order until the budget, cuts the last one at a character border, drops the other blocks and `structuredContent`, and adds one text block `[Pitwall cut this result: <n> bytes left out]`. `isError` stays.
 5. A JSON-RPC error of the server: `isError` true with the text "<server name> answered with error <code>: <message>", the message cut at `EVENT_TEXT_MAX_BYTES`.
 6. The log of the engine holds the chat, the hub name, the time and the outcome of each call, never its arguments or its result (ARCHITECTURE.md section 19, device tool: "no file content or secret goes to the log of the host").
@@ -263,15 +286,19 @@ Part 3 carried one call at a time (CONTRACTS-3.md 16.1). A call of part 4 can wa
 
 ### 7.1 Where
 
-| Host | Where | Item |
-|---|---|---|
-| macOS | The login Keychain of the user who runs the engine: a generic password (`security-framework`, `passwords` API) | service `dev.pitwall.mcp`, account `<host_id>/<server_id>/<slot>`, label `Pitwall <server name> <slot>` |
-| Linux | `<root>/state/secrets.json`, mode 0600 | `{"version":1,"secrets":{"<server_id>/<slot>":"<value>",…}}`, written to a new file beside it with mode 0600, synced, then renamed over the old one |
+One form on every host, macOS and Linux alike:
 
-- `host_id` (CONTRACTS.md 8.3) keeps the stable and the test engine of one user apart: both use the same login Keychain.
-- **The file on macOS too** when `state/settings.json` holds `"secrets": "file"`. Tests use it, so no test touches the owner's Keychain; the owner can use it on a host whose Keychain stays locked (section 23).
-- A Keychain item made by `pitwalld` has the default access rule: the program that made it reads it with no question. Another program (an agent that runs `security find-generic-password`) gets a question of macOS, which no one answers on a host with no screen. On Linux the file is readable by every process of the user, agents included: there it is not a boundary (ARCHITECTURE.md section 11, last row of the table).
-- Every call to the Keychain blocks: the engine makes it in `tokio::task::spawn_blocking` (AGENTS.md rule 9).
+| What | Value |
+|---|---|
+| The folder | `<root>/state/secrets/`, mode 0700. Made by `SecretStore::open` when it is missing; a folder with another mode is set to 0700, and that is logged |
+| The file | `<root>/state/secrets/secrets.json`, mode 0600 |
+| Its form | `{"version":1,"secrets":{"<server_id>/<slot>":"<value>",…}}` |
+| A write | The whole file goes to a new file `secrets.json.new` in the same folder, made with mode 0600 from its creation (never a `chmod` after), written, synced, then renamed over `secrets.json`; then the folder is synced. One write at a time (a lock in the store) |
+
+- Each engine has its own root, so the stable and the test engine of one user never share a file.
+- **Not a boundary against an agent of the same user.** The file is readable by every process of the user who runs the engine, agents included: an agent that runs `cat` on it reads every secret. The modes keep out the other users of the machine only. This is the last row of the table of ARCHITECTURE.md section 11, on macOS too. The rule "no command and no tool returns a secret" (7.4) still holds: an agent gets a secret only by reading the file itself.
+- **Why no Keychain in part 4.** The engine is signed ad hoc, so each build is a new program for the Keychain: a Keychain item made by one build cannot be read by the next one without a click on a dialog of macOS, and the host has no one at its screen. The Keychain comes when the engine has a stable signing identity (a later part); then only `SecretStore` changes, behind the same API (decision W17).
+- File reads and writes block: the engine makes them in `tokio::task::spawn_blocking` (AGENTS.md rule 9).
 
 ### 7.2 Slots
 
@@ -286,10 +313,11 @@ A value is at most `SECRET_MAX_BYTES`, UTF-8, with no NUL. An empty value remove
 
 ### 7.3 The API
 
-`engine/work/src/secrets.rs`:
+`engine/work/src/secrets.rs`. `Secret` is defined in `engine/core/src/secret.rs` by P4.0 (21.2), because `net` holds secrets too, and `secrets.rs` re-exports it:
 
 ```rust
 /// A secret value. Its Debug prints `Secret(<n> bytes)`. No Display, no Serialize.
+/// In `pitwall_core`; `pub use pitwall_core::Secret;` here.
 pub struct Secret(String);
 impl Secret {
     pub fn new(value: String) -> Secret;
@@ -299,15 +327,17 @@ impl Secret {
     pub fn expose(&self) -> &str;
 }
 
-pub enum SecretBackend { Keychain, File }
-
 pub struct SecretStore { _private: () }
 impl SecretStore {
-    /// Keychain: reads the accounts (never the values) of every item of
-    /// `dev.pitwall.mcp` that start with `<host_id>/`, to know which slots
-    /// hold a value. File: reads the file; a file that does not parse is
-    /// `SecretError::Corrupt` (the engine logs it and starts with no secret).
-    pub async fn open(paths: &Paths, host_id: &str, backend: SecretBackend) -> Result<SecretStore, SecretError>;
+    /// Makes `state/secrets/` (mode 0700) when it is missing, and reads
+    /// `secrets.json` into memory; no file is an empty store. A file that
+    /// does not parse: the store opens anyway, logs `SecretError::Corrupt`,
+    /// keeps the file as it is, holds no secret (each server that needs one
+    /// is `FAILED` with "A secret is missing: <slot>."), and refuses every
+    /// later `put`, `remove` and `remove_server` with `SecretError::Corrupt`,
+    /// so a write never replaces a file that held secrets. Only an error of
+    /// the folder itself (it cannot be made or set to 0700) is an `Err`.
+    pub async fn open(paths: &Paths) -> Result<SecretStore, SecretError>;
     pub async fn put(&self, server_id: &str, slot: &str, value: &Secret) -> Result<(), SecretError>;
     pub async fn get(&self, server_id: &str, slot: &str) -> Result<Option<Secret>, SecretError>;
     pub async fn remove(&self, server_id: &str, slot: &str) -> Result<(), SecretError>;
@@ -315,66 +345,81 @@ impl SecretStore {
     pub async fn remove_server(&self, server_id: &str) -> Result<(), SecretError>;
     /// The slots of the server that hold a value, from memory: `McpServer.secrets_set`.
     pub fn slots(&self, server_id: &str) -> Vec<String>;
+    /// True when the file did not parse at `open`.
+    pub fn is_corrupt(&self) -> bool;
 }
 
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("the keychain answered {code}")] Keychain { code: i32 },
     #[error("the secrets file: {0}")] Io(#[from] std::io::Error),
-    #[error("the secrets file does not parse")] Corrupt,
+    #[error("The secrets file of the engine does not parse. Run `pitwall doctor` on the host.")] Corrupt,
 }
 ```
 
 No error, no log line and no `Debug` holds a value.
+
+**A file that does not parse** (the lead's answer of round 3). `set_mcp_secret`, and every write of the engine itself (the token of `finish_mcp_login`, a refresh, the `oauth-client` of a registration), is refused with `FAILED_PRECONDITION` and the fixed text of `SecretError::Corrupt`: "The secrets file of the engine does not parse. Run `pitwall doctor` on the host.". A refresh that cannot write its new token gives `NEEDS_LOGIN`. The doctor check `secrets` fails (17). The owner moves the file away by hand; the next start of the engine has an empty store.
 
 ### 7.4 Never back
 
 1. No command reads a secret. No field of the schema that the host sends holds one (`McpServer.secrets_set` names slots).
 2. A secret is never in the store, a journal, a note, an event, the log of the engine, `stderr.log` (6.2 rule 4), a command line (the environment of a stdio server, never its arguments), a card or a test fixture.
 3. A value goes to exactly three places: the environment of its stdio server, the header of a request to its URL, the body of a token request to the token endpoint of its login.
-4. **The test that proves it** (`e409_secret_never_leaves`, card E409): an engine with `"secrets": "file"`, a stdio test server (`engine/work/tests/support/mcp_echo.py`, a fixture of the card with no secret in it) and an HTTP test server on a port of 47000 to 47999. The test sets a random marker as `env:TOKEN` and as `header`, connects both servers, calls one tool of each through the hub (the servers answer `ok` when they got the marker, and the stdio one also prints the marker to its stderr), runs `list_chat_tools`, subscribes to `host` and to the `session:` stream, and stops the engine. Then it reads every byte that the client got, every file under the root but `state/secrets.json` (the store with its WAL, the journals, the logs, `stderr.log`), and the arguments of the server process: the marker is in none of them, and both tools said `ok`.
-5. `e409_secret_debug_hides`: `format!("{:?}", Secret::new(..))` and the `Debug` of each `SecretError` do not hold the value.
+4. **The test that proves it** (`e419_secret_never_leaves`, card E419, because it needs the commands, the hub and the server manager joined): an engine on a temp root (`Engine::start_with_waits`, 16.1), a stdio test server (`engine/work/tests/support/mcp_echo.py`, made by P4.0, with no secret in it) and an HTTP test server on `127.0.0.1:0`. The test adds both servers with `upsert_mcp_server`, sets a random marker as `env:TOKEN` and as `header` with `set_mcp_secret`, sets `hub:<name>__echo` to `ALWAYS` for both (so that no card is needed), calls one tool of each through `hub_call` (the servers answer `ok` when they got the marker, and the stdio one also prints the marker to its stderr), runs `list_chat_tools`, subscribes to `host` and to the `session:` stream, and stops the engine. Then it reads every byte that the client got, every file under the root but those in `state/secrets/` (the store with its WAL, the journals, the logs, `stderr.log`), and the arguments of the server process: the marker is in none of them, and both tools said `ok`.
+5. `e409_secret_debug_hides`: `format!("{:?}", Secret::new(..))` and the `Debug` of each `SecretError` do not hold the value. `e419_set_secret_debug_hides_value`: the `Debug` of a `pb::Command` that holds a `SetMcpSecret`, and the result of a `set_mcp_secret` that is refused (from the device `cli`; with a bad slot), do not hold the value.
+6. `e409_file_mode_is_0600` and `e409_folder_mode_is_0700`: after a `put`, the file is 0600 and the folder 0700; `secrets.json.new` is gone; a folder made 0755 before `open` is 0700 after it. `e409_corrupt_file_refuses_writes`: a file of `{` opens, holds no slot, refuses `put` with `Corrupt`, and is byte for byte the same after.
 
 ## 8. The OAuth login (card E408, lead)
 
 The browser step runs on the Mac in front of the owner. The engine on the host makes the URL and keeps the PKCE verifier. Rules from the MCP authorization spec of 2025-06-18, RFC 9728, RFC 8414, RFC 7591, RFC 7636 and RFC 8707 (read from memory, not checked against the texts here).
 
+**Notion, as the lead checked it on 13 Nov 2026** (the server of done-when 1; the tests of E408 replay this shape):
+
+| Step | What `https://mcp.notion.com/mcp` gives |
+|---|---|
+| A `POST` with no token | `401` with `WWW-Authenticate: Bearer realm="OAuth", resource_metadata="https://mcp.notion.com/.well-known/oauth-protected-resource/mcp", scope="default"` |
+| That document | `resource` `https://mcp.notion.com/mcp`; authorization server `https://mcp.notion.com` |
+| The issuer's metadata | `registration_endpoint` `/register`; `code_challenge_methods_supported` `["S256"]`; `token_endpoint_auth_methods_supported` holds `none`; the grants `authorization_code` and `refresh_token` |
+| The redirect | A loopback redirect with any port is not checked: the registration takes the port of each login (W10) |
+
+So 8.1 takes the path of rule 1 (`WWW-Authenticate`), rule 2 matches, rule 4 finds the issuer at `https://mcp.notion.com/.well-known/oauth-authorization-server` (an issuer with no path), and rule 5 registers with `token_endpoint_auth_method` `none`. The `scope` member of `WWW-Authenticate` (`default`) is the scope of the login (8.1 rule 2).
+
 ### 8.1 Discovery and registration (in `begin_mcp_login`)
 
-Each HTTP request of this section: within `MCP_CONNECT_WAIT`, a body of at most `OAUTH_BODY_MAX_BYTES`, no redirect followed, an `https` URL (or `http` on loopback, 6.1). A failure is `TOOL_FAILED` with the fixed text of section 18 for that step; the cause goes to the log of the engine.
+Each HTTP request of this section: within `MCP_CONNECT_WAIT`, a body of at most `OAUTH_BODY_MAX_BYTES`, no redirect followed, an `https` URL. An `http` URL on loopback (`127.0.0.1`, `[::1]`, `localhost`) is allowed only when the server URL itself is such a loopback `http` URL (a test server, or a server on the host): a remote server must never make the engine `POST` to a local service of the host. A failure is `TOOL_FAILED` with the fixed text of section 18 for that step; the cause goes to the log of the engine.
 
 1. **The resource.** A `POST` of `initialize` to `url` with no token. A `401` whose `WWW-Authenticate` has `resource_metadata="<url>"` names the metadata. Else the engine tries `<origin>/.well-known/oauth-protected-resource<path of url>`, then `<origin>/.well-known/oauth-protected-resource`.
-2. **The resource metadata.** Its `resource` must be the server URL (scheme and host in lower case, no fragment, no trailing `/` compared): else "The login data of the server does not match its URL.". `authorization_servers[0]` is the issuer. `scopes_supported`, when present, is the scope of the login.
+2. **The resource metadata.** Its `resource` must be the server URL without its query (scheme and host in lower case, no fragment, no trailing `/` compared): else "The login data of the server does not match its URL.". `authorization_servers[0]` is the issuer. The scope of the login: the `scope` of the `WWW-Authenticate` of rule 1, when it had one; else `scopes_supported`, when present; else no scope. Reason: the `401` names what this resource needs; `scopes_supported` lists all it knows.
 3. **No resource metadata** (an older server): the issuer is the origin of `url`.
-4. **The issuer's metadata.** For an issuer with a path `/p`: `<origin>/.well-known/oauth-authorization-server/p`, then `<origin>/.well-known/openid-configuration/p`, then `<issuer>/.well-known/openid-configuration`. With no path: `<origin>/.well-known/oauth-authorization-server`, then `<origin>/.well-known/openid-configuration`. The first answer `200` counts. It must have `authorization_endpoint` and `token_endpoint` (https), and `code_challenge_methods_supported` must hold `S256`.
-5. **Registration**, when the secret `oauth-client` is missing, or `mcp_server.oauth_issuer` or `oauth_redirect_uri` is not this issuer and `http://127.0.0.1:<redirect_port>/callback`: a `POST` of `{"client_name":"Pitwall","redirect_uris":["http://127.0.0.1:<redirect_port>/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}` to `registration_endpoint`. The answer (`201` or `200`) gives `client_id` and maybe `client_secret`: both go into `oauth-client`, the issuer and the redirect URI into the two columns. No `registration_endpoint`: "This server needs a client ID that Pitwall cannot register.".
+4. **The issuer's metadata.** For an issuer with a path `/p`: `<origin>/.well-known/oauth-authorization-server/p`, then `<origin>/.well-known/openid-configuration/p`, then `<issuer>/.well-known/openid-configuration`. With no path: `<origin>/.well-known/oauth-authorization-server`, then `<origin>/.well-known/openid-configuration`. The first answer `200` counts. Its `issuer` must equal the issuer that the engine used to build the URL (RFC 8414 section 3.3), else "The login data of the server does not match its URL.". It must have `authorization_endpoint` and `token_endpoint` (https, or loopback `http` under the rule above), and `code_challenge_methods_supported` must hold `S256`.
+5. **Registration**, when the secret `oauth-client` is missing, or `mcp_server.oauth_issuer` or `oauth_redirect_uri` is not this issuer and `http://127.0.0.1:<redirect_port>/callback`: a `POST` of `{"client_name":"Pitwall","redirect_uris":["http://127.0.0.1:<redirect_port>/callback"],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}` to `registration_endpoint`. The answer (`201` or `200`) gives `client_id` and maybe `client_secret`. **The new client is kept in the flow, in memory only**; it goes into `oauth-client`, and the issuer and the redirect URI into the two columns, only at a successful `finish_mcp_login` (8.3 rule 4), together with the token. Reason: the redirect port changes at each login, so a login that the owner leaves would otherwise replace the client whose refresh token still works, and the next refresh would fail. No `registration_endpoint`: "This server needs a client ID that Pitwall cannot register.". Such a server is not supported in part 4 (the lead's answer of round 3); a client ID typed by the owner is later work.
 
 ### 8.2 The flow
 
 1. The verifier: 32 random bytes in base64url with no padding (43 characters). The challenge: base64url of its SHA-256. `state`: 32 random bytes as 64 hex characters. `flow_id`: a UUID v4.
-2. The flow is kept in memory only, until `expires_ms` = now + `OAUTH_LOGIN_WAIT`. A new flow of a server replaces its older one. At most `OAUTH_FLOWS_MAX` flows: one more replaces the oldest. A restart of the engine forgets every flow.
-3. `authorize_url` = `authorization_endpoint` with these query members, each percent-encoded: `response_type=code`, `client_id`, `redirect_uri`, `code_challenge`, `code_challenge_method=S256`, `state`, `resource` (the server URL), and `scope` (the scopes of 8.1 rule 2 joined with a space) when there are some.
+2. The flow is kept in memory only (`Flows::new(wait)`, the engine passes `OAUTH_LOGIN_WAIT`), until `expires_ms` = now + the wait. It holds the verifier, `state`, the issuer's endpoints, the resource, the scope, and the client (new or old). A new flow of a server replaces its older one. At most `OAUTH_FLOWS_MAX` flows: one more replaces the oldest. A restart of the engine forgets every flow.
+3. `authorize_url` = `authorization_endpoint` with these query members, each percent-encoded: `response_type=code`, `client_id`, `redirect_uri`, `code_challenge`, `code_challenge_method=S256`, `state`, `resource` (the server URL without its query: a query can hold a token, and the authorization server and the browser history must not get it), and `scope` (the scope of 8.1 rule 2, its words joined with a space) when there is one.
 
 ### 8.3 The finish
 
 1. The flow must exist, be of this server and not be expired: else `NOT_FOUND`. `state` must be the one of the flow (compared in constant time): else `INVALID_ARGUMENT`, and the flow stays.
 2. `error` not empty: the flow ends; `TOOL_FAILED` with "The login page refused the login." The text of `error` goes to the log only.
 3. The token request: a `POST` of a form to `token_endpoint`: `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier`, `resource`, and `client_secret` when the registration gave one. The answer must have `access_token` and `token_type` `Bearer` (no case). `expires_at_ms` = now + `expires_in` seconds (no `expires_in`: 0, never refreshed early). The flow ends, whatever the answer.
-4. The token goes into `oauth`; the server connects (state `CONNECTING`); the result is the server.
+4. The token goes into `oauth`; when the flow holds a new client, it goes into `oauth-client` and the issuer and the redirect URI into the two columns, in this order (store row, then secrets); the server connects (state `CONNECTING`); the result is the server. A login that is never finished changes nothing that was stored.
 
 ### 8.4 Refresh
 
 1. Before a message to the server, when `expires_at_ms` is not 0 and is less than `OAUTH_REFRESH_EARLY` away, and after a `401` (6.3 rule 4).
-2. A `POST` of `grant_type=refresh_token`, `refresh_token`, `client_id`, `resource` (and `client_secret`). A new `refresh_token` in the answer replaces the old one.
+2. A `POST` of `grant_type=refresh_token`, `refresh_token`, `client_id`, `resource` (and `client_secret`). In every request of section 8, `resource` is the server URL without its query. A new `refresh_token` in the answer replaces the old one.
 3. One refresh at a time for a server: the other calls wait for it.
 4. An answer `400` or `401`, or no refresh token: `oauth` is removed, the state is `NEEDS_LOGIN`. A network fault: `FAILED` (6.4 retry), and the token stays.
 
 ### 8.5 The catcher (card A404)
 
 1. The app binds a TCP listener on `127.0.0.1` with a port that the system chooses, then sends `begin_mcp_login` with that port.
-2. It reads `state` from the query of `authorize_url`, checks that the URL is `https` (or `http` on loopback), and opens it in the default browser. Any other scheme: no open, and the sheet shows "The server gave a login page that Pitwall does not open.".
+2. It reads `state` from the query of `authorize_url`, checks that the URL is `https` (or loopback `http` when the server URL is loopback `http`, as 8.1), and opens it in the default browser. Any other scheme: no open, and the sheet shows "The server gave a login page that Pitwall does not open.".
 3. It answers each request: `GET /callback` with the `state` of the flow: a short page "You can close this tab and go back to Pitwall.", then it closes the listener and sends `finish_mcp_login` with `code`, `state` and `error` of the query. Another `state`: `400` and it keeps waiting. Another path or method: `404`. A request above `OAUTH_CATCHER_REQUEST_MAX_BYTES`: the connection is closed.
-4. It closes by itself after `OAUTH_LOGIN_WAIT`. One catcher at a time.
+4. It closes by itself after its wait (`OAuthCatcher(wait:)`; the app passes `OAUTH_LOGIN_WAIT`, a test a short one). One catcher at a time.
 5. This is a loopback TCP port of the **app**, open only during one login. The rule "no loopback TCP port" (CONTRACTS.md 11.3) is a rule of the engine, and stays.
 
 ## 9. The engine asks before an outside tool and `run_agent` (card E411, lead)
@@ -386,13 +431,14 @@ Each HTTP request of this section: within `MCP_CONNECT_WAIT`, a body of at most 
    - `ALLOW_ALWAYS`: the engine writes the row `tool_state` (the organization of the chat, workspace `''`, `hub:<hub name>`, `always`), sends `tools_changed`, and the call runs. The panel shows it and can set it back.
    - `DENY`: the result `isError` true, text "The owner denied this tool call." and, when `message` is not empty, a line end and the message.
    - `DENY_AND_STOP` (part 5): as `DENY`, and the turn is interrupted.
-   - `ALLOW_SESSION`: `INVALID_ARGUMENT`, as before.
-4. **No answer** in `HUB_APPROVAL_WAIT`: the note `approval` with `EXPIRED` by `TIME_LIMIT`; the result `isError` true, "Nobody answered in <n> minutes. The tool did not run.".
-5. **Cancel** (5.3): the note `approval` with `CANCELLED` by `AGENT`. The end of the process: `EXPIRED` by `PROCESS_END`, as for every pending approval (CONTRACTS-3.md section 8 rules 5 and 6).
+   - `ALLOW_SESSION`, and a `choice_id` (part 5) on an engine question: `INVALID_ARGUMENT`.
+   - `ALLOW_ALWAYS` on a question of the agent (a `request_id` with no `hub-` prefix): `INVALID_ARGUMENT`. Part 3's `answer_approval` (`engine/work/src/chats.rs`) tells the two apart by the prefix **before** it writes any line to the agent; card E411 changes it.
+4. **No answer** in `HUB_APPROVAL_WAIT` (from `Waits`, 16.1): the note `approval` with `EXPIRED` by `TIME_LIMIT`; the result `isError` true, "Nobody answered in <n> minutes. The tool did not run.".
+5. **The end of a question that waits** (5.3, "Every call that waits ends"): a cancel of the agent, the end of the turn, `interrupt_chat`, or the end of the `pitwall mcp` connection give the note `approval` with `CANCELLED` by `AGENT`; the call does not run, and no reply is written (the agent no longer waits, or its connection is gone). The end of the process: `EXPIRED` by `PROCESS_END`, as for every pending approval (CONTRACTS-3.md section 8 rules 5 and 6). An answer that comes after any of these changes nothing (`done`, CONTRACTS-3.md section 8 rule 4).
 6. Several calls at once each get their card.
 7. **No second question.** Claude: `--allowedTools mcp__pitwall` (5.4). Codex: `readOnlyHint` true on every hub tool (5.2). OpenCode asks for no MCP tool (CONTRACTS-5.md section 14).
 8. CONTRACTS-3.md section 8 rule 7 holds: the engine never answers by itself. `ALWAYS` is an answer of the owner that the engine keeps.
-9. The two new note kinds, `hub_approval` and `nested_run` (section 13), make events, so the Claude `DECODER_VERSION` grows by 1 (section 22).
+9. The two new note kinds, `hub_approval` and `nested_run` (section 13), make events, so the Claude `DECODER_VERSION` grows by 1 (section 22). **Where the decoder reads them depends on the order of the merges.** Part 4 first: in `engine/agent/src/claude/decode.rs`, beside the other notes (card E411). Part 5 first: its skeleton S5 moved the notes out of the Claude decoder into a shared `notes_events.rs` (CONTRACTS-5.md section 25, S5), so E411 writes them there, and the `decoder_version` of each kind grows by 1. The lead fixes the path in E411's card at the start of its wave.
 
 ## 10. The tool profile
 
@@ -404,7 +450,7 @@ Each HTTP request of this section: within `MCP_CONNECT_WAIT`, a body of at most 
 | `hub:<hub name>` | A hub tool | `hub:run_agent`, `hub:notion__search` |
 | `server:<server name>` | Every tool of an outside server at once | `server:notion` |
 
-A key is at most `TOOL_KEY_MAX_BYTES`. A key of a tool that does not exist (yet) is allowed: the owner can turn off a tool before an agent reported it.
+A key is at most `TOOL_KEY_MAX_BYTES`. The `<name>` of a `builtin:` key is 1 or more characters of `A-Z`, `a-z`, `0-9`, `_` and `-`: Claude splits `--disallowedTools` at a comma or a space, so a name with one of these would turn off two tools. A name of the init frame that breaks this rule is not shown and gets no key (and is logged). `<family>` is `claude`, `codex` or `opencode`. A key of a tool that does not exist (yet) is allowed: the owner can turn off a tool before an agent reported it.
 
 ### 10.2 What holds for a chat
 
@@ -420,7 +466,7 @@ For the chat of workspace W of organization O:
 | Family | The list | Source |
 |---|---|---|
 | `claude` | `SessionStarted.tools` of the last `session_started` of this chat (the `tools` of the `system` `init` frame), without the names that start with `mcp__pitwall__`. A chat that never started: the row `agent_tools` of `claude`. Then the names of `OFF` rows of `builtin:claude:` keys that are not in the list are added at the end, because a tool that `--disallowedTools` removed may no longer be reported, and the owner must be able to turn it on again | The D1 fixtures (`tests/fixtures/claude-stream/text.frames.jsonl`, `claude` 2.1.322) report 29 tools, among them `Bash`, `Edit`, `Read`, `Write`, `WebSearch`, `Task`; `mcp_servers` is empty there, so no agent MCP tool is in a fixture |
-| `codex` | `shell`, `apply_patch`, `web_search`, `view_image`, `image_generation` | `codex features list` of `codex-cli` 0.153.4 in this sandbox (the features `shell_tool`, `view_image`, `image_generation` are stable and on); `web_search` is the config key of Codex (not checked here). The adapter of part 5 reports no tools (CONTRACTS-5.md 6.2), so the list is fixed here |
+| `codex` | `shell`, `apply_patch`, `web_search`, `view_image`, `image_generation`, `browser_use`, `computer_use`, `sleep_tool`, `tool_suggest` | `codex features list` of `codex-cli` 0.153.4, run in this sandbox with a scratch `CODEX_HOME` (round 4; `codex --version` printed `codex-cli 0.153.4`): `shell_tool`, `unified_exec`, `view_image`, `image_generation`, `browser_use`, `browser_use_external`, `browser_use_full_cdp_access`, `in_app_browser`, `computer_use`, `sleep_tool`, `tool_suggest` and `multi_agent` are stable and on. `web_search` is the config key of Codex (not checked here). The adapter of part 5 reports no tools (CONTRACTS-5.md 6.2), so the list is fixed here. A row is one switch for the owner; 10.5 says which features each one turns off |
 | `opencode` | `bash`, `read`, `edit`, `glob`, `grep`, `webfetch`, `task`, `todowrite`, `websearch`, `lsp`, `skill` | `opencode agent create --help` of `opencode` 1.18.28 in this sandbox. The ACP adapter reports no tools (CONTRACTS-5.md 8.3) |
 | none (plain ACP) | No list. `builtin_known` false | |
 
@@ -428,11 +474,11 @@ For the chat of workspace W of organization O:
 
 ### 10.4 The list of a chat (`list_chat_tools`, card E403)
 
-The pure function `tools::chat_tools(input: &ChatToolsInput) -> ChatTools` makes `ChatTools`. The engine fills the input from memory (4.2 rule 8): the family, the built-in list of 10.3, the rows of `tool_state` of O and W, the servers with their state and `mcp_tool` rows, the devices, and whether the chat is nested.
+The pure function `tools::chat_tools(input: &ChatToolsInput) -> ChatTools` makes `ChatTools` (signatures in 21.2). The engine fills the input from `ToolMemory` (4.2 rule 8): the family, the built-in list of 10.3, the rows of `tool_state` of O and W, the servers with their state and `mcp_tool` rows, the devices, the agents of the registry, whether the chat is nested, and `outside` (5.2: false for a family other than `claude` until E417).
 
 1. **Order:** built-in tools in the order of the list; agent MCP tools by server, then name; the engine tools `workspace_info`, `run_agent`, `device_run`; outside tools by server name, then their place in the server's list.
-2. **A row** (`ToolEntry`): `key`; `name` as the agent calls it (`WebSearch`; `mcp__pitwall__notion__search` for Claude and Codex, `pitwall_notion__search` for OpenCode); `origin`; `server`; `description` cut at `TOOL_DESCRIPTION_SHOW_BYTES`; `state` and `scope` of 10.2; `locked`; `asks` (an outside tool or `run_agent` in state `ON`); `offered` and `why`; `next_prompt` (true for built-in and agent MCP rows).
-3. **Not offered** (`offered` false, `why` of section 18): a server that is not `READY`; the name, schema and count rules of 5.1 and 5.2; `run_agent` in a nested chat. `device_run` with no device is not in the list at all.
+2. **A row** (`ToolEntry`): `key`; `name` as the agent calls it (`WebSearch`; `mcp__pitwall__notion__search` for Claude and Codex, `pitwall_notion__search` for OpenCode); `origin`; `server`; `description` cut at `TOOL_DESCRIPTION_SHOW_BYTES`; `state` and `scope` of 10.2; `locked`; `asks` (an outside tool or `run_agent` in state `ON`); `offered` and `why`; `next_prompt`: true for built-in and agent MCP rows, and for a hub row (an engine tool, an outside tool, a `server:` row) whose state is `ON` or `ALWAYS`, because a tool turned on reaches the agent only with its next process (10.6). A hub row in state `OFF` has `next_prompt` false: it is refused at once (5.3).
+3. **Not offered** (`offered` false, `why` of section 18): a server that is not `READY`; the name, schema and count rules of 5.1 and 5.2; `run_agent` in a nested chat; an outside tool or `run_agent` when `outside` is false. `device_run` with no device is not in the list at all.
 4. Rows from the end are left out when the encoded `ChatTools` would pass `CHAT_TOOLS_MAX_BYTES`; then `cut` is true.
 
 ### 10.5 How each family gets it
@@ -440,20 +486,20 @@ The pure function `tools::chat_tools(input: &ChatToolsInput) -> ChatTools` makes
 | Family | Built-in tools that are `OFF` | Hub tools that are `OFF` |
 |---|---|---|
 | `claude` | `--disallowedTools <names joined with ",">`, after `--allowedTools` (left out with none). Checked: the flag is in `claude --help` | Left out of `tools/list`; a call is refused (5.3) |
-| `codex` | `shell`: `-c features.shell_tool=false`; `web_search`: `-c web_search="disabled"`; `view_image`: `-c features.view_image=false`; `image_generation`: `-c features.image_generation=false`. Not checked by a turn (section 23) | The same |
+| `codex` | `shell`: `-c features.shell_tool=false` **and** `-c features.unified_exec=false` (`unified_exec` gives the model a second command tool, `exec_command`); `web_search`: `-c web_search="disabled"`; `view_image`: `-c features.view_image=false`; `image_generation`: `-c features.image_generation=false`; `browser_use`: `-c features.browser_use=false`, `-c features.browser_use_external=false`, `-c features.browser_use_full_cdp_access=false` and `-c features.in_app_browser=false`; `computer_use`: `-c features.computer_use=false`; `sleep_tool`: `-c features.sleep_tool=false`; `tool_suggest`: `-c features.tool_suggest=false`. The feature names are from `codex features list` (0.153.4); that each flag removes its tool is not checked by a turn (section 23). E417 records one turn with `shell` off and checks that no `commandExecution` item comes | The same |
 | `opencode` | In `OPENCODE_CONFIG_CONTENT` (CONTRACTS-5.md 7.1): `"<tool>":"deny"` in the top-level `permission` and in the `permission` of each agent entry, after `bash` and `edit` (so an `OFF` `bash` is `deny`, not `ask`). Not checked by a turn | The same |
 
 ### 10.6 When a change counts
 
 1. **A call of a hub tool:** at once. The hub reads the state at each call (5.3).
-2. **Everything else** (built-in tools, agent MCP tools, the hub list that the agent holds, sub-agents): from the next start of the agent process. The session manager keeps, for each live process, a digest of what 10.5 and 12.3 to 12.4 put on its command line and in its environment. After `tools_changed`, `subagent_upserted` or `subagent_removed`, each live process of that organization (or workspace) whose digest changed is stopped: an `IDLE` one at once, one in a turn at the end of that turn and before the next prompt of the queue (reason `stopped`, as `update_chat` with an empty model in CONTRACTS-3.md 11.1). The next prompt starts it again with `--resume` (or the native session of part 5). The engine writes one note `notice` with the level `info`: "The tools changed. They count from the next prompt.".
+2. **Everything else** (built-in tools, agent MCP tools, the hub list that the agent holds, sub-agents): from the next start of the agent process. The session manager keeps, for each live process, a digest of what 10.5 and 12.3 to 12.4 put on its command line and in its environment, **and of the sorted list of hub names that `tools/list` offers the chat** (5.2), so that a hub tool turned on, or a new tool of a server, also restarts the process. A hub tool turned off changes the digest too, and it is refused at once meanwhile (5.3). After `tools_changed`, `subagent_upserted` or `subagent_removed`, each live process of that organization (or workspace) whose digest changed is stopped: an `IDLE` one at once, one in a turn at the end of that turn and before the next prompt of the queue (reason `stopped`, as `update_chat` with an empty model in CONTRACTS-3.md 11.1). The next prompt starts it again with `--resume` (or the native session of part 5). The engine writes one note `notice` with the level `info`: "The tools changed. They count from the next prompt.". Cost, accepted by the lead: with `--resume` the conversation stays, but the prompt cache of the vendor starts cold at that next turn.
 
 ## 11. The app (cards A401 to A408)
 
 1. **The tools panel** is a drawer of design 15, `DrawerKind.tools` with the title "Tools", beside Files, Changes, Checks and Terminal. Its head: "Tools" and the name of the agent of the chat. Groups: "Built-in" (with a sub-head for each agent MCP server), "Pitwall", then one group for each outside server with its state dot (`ok` for `READY`, `warn` for `CONNECTING` and `NEEDS_LOGIN`, `del` for `FAILED`, `faint` for `OFF`) and a switch for the whole server. A row: the name in `body`, the description on one line in `soft`, a switch; a lock mark for `locked`; for a row that asks, a small menu "Ask each time" / "Always"; a row with `offered` false in `mute` with its `why`. After a change of a row with `next_prompt`, the row says "Counts from the next prompt.". The colors and sizes come from `Theme` (design 15, `design/reference/SHEET.md`).
 2. **Scope.** A switch in the panel writes the workspace of the chat. A row whose `scope` is `WORKSPACE` has the menu item "Use the setting of the organization" (`INHERIT`). The organization settings sheet (`OrganizationSettingsSheet`) gets a "Tools" tab with the same rows for the organization scope; it lists the keys of the last chat that the app read for that organization, plus the hub tools.
 3. **When the app reads the list:** when the drawer opens; on `tools_changed` for the organization or workspace of the chat; on `mcp_server_upserted` and `mcp_server_removed`; on a `session_started` of the chat.
-4. **The MCP servers sheet**, from the host menu: the list with state dots; "Add", "Edit", "Remove" (with a confirmation), "Reconnect", "Log in" (OAuth, 8.5), and the `error` text. The edit sheet: name; transport; for stdio the command line (split into arguments by `CommandLine.split`: spaces, double and single quotes, backslash; never run by a shell) and the environment names, each with a secure field; for HTTP the URL, the login kind, the header name and a secure field. **A secure field is write-only:** after a save it shows "Set" (from `secrets_set`) and a "Replace" button, never a value. The app sends a value only in `set_mcp_secret`, never keeps it after the command, and never logs it.
+4. **The MCP servers sheet**, from the host menu: the list with state dots; "Add", "Edit", "Remove" (with a confirmation), "Reconnect", "Log in" (OAuth, 8.5), and the `error` text. The add sheet also has "On in": the organization where the new server is on (6.1, by default the organization of the open chat). The edit sheet: name; transport; for stdio the command line (split into arguments by `CommandSplit.split`: spaces, double and single quotes, backslash; never run by a shell) and the environment names, each with a secure field; for HTTP the URL, the login kind, the header name and a secure field. **A secure field is write-only:** after a save it shows "Set" (from `secrets_set`) and a "Replace" button, never a value. The app sends a value only in `set_mcp_secret`, never keeps it after the command, and never logs it.
 5. **The approval card** of an engine question shows the server name before the title, and the three buttons "Allow once", "Always", "Deny" (`ALLOW_ALWAYS` is in `options`).
 6. **A nested run** (`nested_run`) is a row in the calling chat: "<agent name> · <model> — <title>"; a click opens the nested chat. A nested chat shows "Started by <title of the parent>" in its head, with a link back. The chat list shows a nested chat under its parent, indented.
 7. **The sub-agents editor**, a tab of the organization settings: a list by family; fields name, family (Claude, OpenCode; Codex shown off with "Codex: not supported yet"), description, prompt, model (free text; for Claude the hints `haiku`, `sonnet`, `opus`), tools (names, one per line; empty: all).
@@ -470,7 +516,7 @@ The pure function `tools::chat_tools(input: &ChatToolsInput) -> ChatTools` makes
 | `family` | `claude` or `opencode`. `codex` is refused (12.5) |
 | `description` | 1 to `SUBAGENT_DESCRIPTION_MAX_BYTES`, no control character but the line end |
 | `prompt` | 1 to `SUBAGENT_PROMPT_MAX_BYTES` |
-| `model` | Empty, or 1 to `SUBAGENT_MODEL_MAX_BYTES` with no space and no control character. `opencode`: `<provider>/<model>` (one `/` or more) |
+| `model` | Empty, or a model name (13.2 rule 3: 1 to `SUBAGENT_MODEL_MAX_BYTES`, no space, no control character, not starting with `-`). `opencode`: `<provider>/<model>` (one `/` or more) |
 | `tools` | At most `SUBAGENT_TOOLS_MAX` names. `opencode`: each a name of 10.3. `claude`: each of `A-Z`, `a-z`, `0-9`, `_` (the list of Claude is not fixed) |
 
 At most `SUBAGENTS_MAX` for one organization and one family.
@@ -487,7 +533,7 @@ The command line of a Claude chat gets `--agents <json>`, one line, with the sub
 {"<name>":{"description":<description>,"prompt":<prompt>,"model":<model>,"tools":[<tools>]},…}
 ```
 
-`model` is left out when empty (the agent's default), `tools` when empty (all). Built with `serde_json`. Left out with no sub-agent. Checked: `claude --help` (version 2.1.6 in this sandbox) shows `--agents <json>` with the example `{"reviewer": {"description": "Reviews code", "prompt": "You are a code reviewer"}}`. The keys `model` and `tools` are those of Claude Code's sub-agent files (its docs, from memory; not checked by a run). When the JSON is above `SUBAGENTS_ARG_MAX_BYTES`, the flag is left out, and the note `notice` with the level `warning` says "The sub-agents are too large for one command line. They are off in this chat."
+`model` is left out when empty (the agent's default), `tools` when empty (all). Built with `serde_json`. Left out with no sub-agent. Checked: `claude --help` (version 2.1.6 in this sandbox) shows `--agents <json>` with the example `{"reviewer": {"description": "Reviews code", "prompt": "You are a code reviewer"}}`. The keys `model` and `tools` are those of Claude Code's sub-agent files (its docs, from memory; not checked by a run). When the JSON is above `SUBAGENTS_ARG_MAX_BYTES`, the flag is left out, and the note `notice` with the level `warning` says "The sub-agents are too large for one command line. They are off in this chat.". The limit is the same on every host: Linux refuses one argument or environment string above `MAX_ARG_STRLEN` (32 pages, 131,072 bytes) with `E2BIG` (from memory, not run here), and the behavior must not differ between a Mac and a Linux host. With `SUBAGENT_PROMPT_MAX_BYTES` at 6,144, 16 sub-agents fit unless JSON escapes double their prompts; then the notice shows.
 
 **The proof that a sub-agent runs on its model:** its turn has a row of `usage_turn` (CONTRACTS-3.md section 9) whose `model` is the sub-agent's model (for an alias: a model whose name holds the alias), beside the row of the chat's model. Claude's `result` frame lists each model that the turn used (`modelUsage`).
 
@@ -499,7 +545,7 @@ The variable `OPENCODE_CONFIG_CONTENT` of CONTRACTS-5.md 7.1 gets one entry in `
 "<name>":{"mode":"subagent","description":…,"prompt":…,"model":…,"permission":{"bash":"ask","edit":"ask",…}}
 ```
 
-`model` is left out when empty. `permission` holds the two `ask` rules of part 5, then `"<tool>":"deny"` for each built-in tool of 10.3 that is not in `tools` (when `tools` is not empty) and for each `OFF` tool of 10.5. A name that is also an agent of the owner's config: ours wins in a Pitwall chat (the variable is the last layer, CONTRACTS-5.md 7.1). The wildcard check of 7.1 runs for these entries too. Checked: `opencode agent create --help` has `--mode subagent`, `--model <provider/model>` and the permission names; the config keys `mode`, `description`, `prompt`, `model` are OpenCode's docs (from memory; not checked by a run). This changes a part 5 file (section 22).
+`model` is left out when empty. The JSON of all the sub-agent entries together is at most `SUBAGENTS_ARG_MAX_BYTES` (the variable is one environment string, with the limit of 12.3); above it they are left out with the same notice as 12.3. `permission` holds the two `ask` rules of part 5, then `"<tool>":"deny"` for each built-in tool of 10.3 that is not in `tools` (when `tools` is not empty) and for each `OFF` tool of 10.5. A name that is also an agent of the owner's config: ours wins in a Pitwall chat (the variable is the last layer, CONTRACTS-5.md 7.1). A warning in the editor about such a name needs the owner's agents from part 5 (`debug config`): not in part 4. The wildcard check of 7.1 runs for these entries too. Checked: `opencode agent create --help` has `--mode subagent`, `--model <provider/model>` and the permission names; the config keys `mode`, `description`, `prompt`, `model` are OpenCode's docs (from memory; not checked by a run). This changes a part 5 file (section 22).
 
 ### 12.5 Codex: not supported in part 4
 
@@ -529,17 +575,17 @@ The list in the description is the registry of the host (CONTRACTS-5.md section 
 
 1. The engine question of section 9, unless `hub:run_agent` is `ALWAYS`.
 2. **One level.** A nested chat is not offered `run_agent`; a call from one gets "A nested chat cannot start another agent.". Reason: no loop of agents that start agents.
-3. `agent` must be an entry of the registry, else "No agent <agent>. Agents: <ids>.". `task`: 1 to `PROMPT_TEXT_MAX_BYTES`. `model`: any text; a model that the agent does not know fails the start of the nested chat (rule 9).
+3. `agent` must be an entry of the registry, else "No agent <agent>. Agents: <ids>.". `task`: 1 to `PROMPT_TEXT_MAX_BYTES`. `model`: empty, or a **model name**: 1 to `SUBAGENT_MODEL_MAX_BYTES` bytes, no space, no control character, and not starting with `-`; else "Not a model name: <model>." (the text cut at 64 bytes). Reason: the model goes onto the command line of the other agent (`--model <model>`), and it comes from an agent that may have read a prompt injection; `--dangerously-skip-permissions` must never reach a parser. How Claude's parser reads `--model -x` is not checked. The same rule holds for `model` of `create_chat` and `update_chat` (a change of CONTRACTS-3.md 11.1, 22.5). A model that the agent does not know fails the start of the nested chat (rule 9). The check is `pitwall_agent::tools::is_model_name(model: &str) -> bool` (pure, card E403); card E414 calls it in `run_agent`, `create_chat` and `update_chat`, and card E412 in `check_subagent`.
 4. **One nested run at a time for a workspace** (one worktree). A second call while one runs gets at once "Another agent runs in this workspace now. Try again when it ends.". No queue. The lock is in memory, taken before step 5 and given back at the end of the run.
 5. The engine makes the nested chat as `create_chat` does, in the workspace of the calling chat: that `agent`, that `model`, the default account of the organization for that agent, `parent_chat_id` = the calling chat, and the title = the first line of `task`, cut at `CHAT_TITLE_MAX`. `CHATS_MAX` counts: a full workspace gets "This workspace has too many chats.".
 6. It writes the note `nested_run` (`chat_id`, `agent`, `model`, `title`) into the journal of the calling chat; the decoder makes the event `nested_run`. Then it sends the prompt (one text block: `task`) to the nested chat, as `send_prompt`.
-7. It waits for the end of the first turn of the nested chat, at most `RUN_AGENT_MAX`. The questions of the nested agent are cards of the nested chat; the app notifies them as for any chat.
-8. **Stop.** The call is cancelled (5.3), or `RUN_AGENT_MAX` passes: the engine interrupts the nested chat (`interrupt_chat` with `cancel_queued`). For the time limit the result is "The agent did not end in <n> minutes. It was stopped. Its chat stays.".
+7. It waits for the end of the first turn of the nested chat, at most `RUN_AGENT_MAX` (from `Waits`, 16.1), counted from the answer of the question. The questions of the nested agent are cards of the nested chat; the app notifies them as for any chat.
+8. **Stop.** The call ends by one of the four ways of 5.3 ("Every call that waits ends": a cancel of the agent, the end of the turn of the calling chat, `interrupt_chat` of the calling chat or a stop of its process, the end of its `pitwall mcp` connection), or `RUN_AGENT_MAX` passes: the engine interrupts the nested chat (`interrupt_chat` with `cancel_queued`) and gives back the lock of rule 4. For the time limit the result is "The agent did not end in <n> minutes. It was stopped. Its chat stays."; for the other ways no reply is written.
 9. **The result.** A turn `COMPLETED`: the text of its last assistant text item, cut at `RUN_AGENT_RESULT_MAX_BYTES` with the line `[cut by Pitwall]`, then a line end and `(chat: <title>)`; `isError` false. Any other end (a failed start, `FAILED`, `INTERRUPTED`): `isError` true, "The agent's turn ended: <status>. <the error or notice text>".
 10. The nested chat stays, as a chat of the owner: he can read it, answer in it and go on. Its usage rows are its own.
 11. **Tests before part 5** use the stand-in of `claude` that replays fixtures (`tests/claude-stream/replay_agent.py`, through `claude_path`): the nested chat is a second Claude chat.
 
-## 14. The device tool (cards E415 lead, E416, A406 lead)
+## 14. The device tool (cards E415a and E415b lead, E416, A406 lead)
 
 ### 14.1 The path
 
@@ -551,15 +597,17 @@ agent on the host ──hub──▶ host engine ──`device` stream──▶ 
 
 The host never reaches the Local engine of the device: the app holds both connections and decides.
 
-### 14.2 Pairing
+### 14.2 Pairing (card E415a on the host, A406 on the device)
 
 1. In the app of the device, the menu of a host has the switch "Let agents on <host> run commands on this Mac". Off by default.
-2. On: the app sends `register_device { name }` on its connection to that host (the name of the Mac, which the owner can change in the same menu), then subscribes to `device`. The app keeps the switch for each host and registers again at each connection (safe to repeat: it updates the name).
-3. `name`: 1 to `DEVICE_NAME_MAX` characters, no control character, unique on the host with no case (`ALREADY_EXISTS`). At most `DEVICES_MAX` devices on a host (`LIMIT_EXCEEDED`). The device is the `device_id` of the connection (CONTRACTS.md 11.2): one Mac with two hosts is two registrations, and each host knows it by its own name.
-4. Off: `unregister_device`. The host removes the row and ends every request of that device that waits ("<name> turned the device tool off."). A revoked token (`pitwall token revoke`) removes the row too.
-5. `connected` is true while the device holds a `device` subscription.
+2. On: the app sends `register_device { name }` on its connection to that host (the name of the Mac, which the owner can change in the same menu), then subscribes to `device`. The app keeps the switch for each host and registers again at each connection (safe to repeat: it updates the name). **Off: the app sends `unregister_device` at each connection to that host**, not only when the owner turns it off, so a registration that a lost connection left on the host goes.
+3. `name`: 1 to `DEVICE_NAME_MAX` characters, no control character, unique on the host with no case (`ALREADY_EXISTS`). At most `DEVICES_MAX` devices on a host (`LIMIT_EXCEEDED`). The device is the `Caller.device_id` of the connection (CONTRACTS.md 11.2, 21.2): one Mac with two hosts is two registrations, and each host knows it by its own name. The local socket and the device `cli` are refused (`FAILED_PRECONDITION`).
+4. Off: `unregister_device`. The host removes the row, ends every request of that device that waits (the agent gets "<name> turned the device tool off."), and ends its `device` stream (section 2). A revoked token (`pitwall token revoke`) removes the row too, at the next start of the engine or when the engine reads the devices file again.
+5. `connected` is true while the device holds a `device` subscription. The engine learns the end of it when the receiver of `DeviceSubscription.events` is dropped (`Sender::closed`), and then writes `seen_ms` and sends `device_upserted`.
+6. **The app checks the host.** The app keys everything of the device tool (the switch, the allow list, the answers it keeps) by **its own host record ID** (the record of `HostStore`), never by what the host says. At each connection it compares `Welcome.host_id` with the `host_id` that the record saw first; another one: the app does not register, does not subscribe to `device`, shows "This host says it is another host. The device tool is off for it.", and logs it. Reason: a host that was taken over can say the ID of another host.
+7. **"Always" is opt-in for each host.** The device settings of a host have a second switch, "Allow 'Always' for <host>", off by default (ARCHITECTURE.md section 19: "an allow list for exact commands is opt-in for each device"). While it is off, the card has no "Always" button and the allow list of that host is not used.
 
-### 14.3 On the host: a call of `device_run`
+### 14.3 On the host: a call of `device_run` (card E415b)
 
 ```
 {"name":"device_run",
@@ -572,30 +620,36 @@ The host never reaches the Local engine of the device: the app holds both connec
   "required":["device","command"]}}
 ```
 
-1. Arguments outside the schema or the rules of 14.5 (2 to 4): `isError` with the rule that failed.
+1. **What the host checks**, else `isError` with the rule that failed: `command` 1 to `DEVICE_COMMAND_MAX_BYTES` with no NUL; `cwd` at most `DEVICE_CWD_MAX_BYTES` with no NUL; `timeout` 1 to `DEVICE_RUN_MAX_TIMEOUT`. Nothing else: the host cannot know the folders of the device, so the device checks the folder (14.5 rule 3).
 2. A name that no device has (no case): "No device named <device>. Devices: <names>.". A device that is not connected: at once, "<name> is not connected now. It must be awake, with Pitwall open.".
 3. At most `DEVICE_PENDING_MAX` requests of a device wait: one more gets "<name> has too many commands that wait.".
-4. The request gets a `request_id`, the chat title, the workspace name, the name of the agent entry, and `expires_ms` = now + `DEVICE_APPROVAL_WAIT` + `timeout` + `DEVICE_REPLY_MARGIN`. It goes as `device_event` to the subscription of the device. It is kept in memory only.
+4. The request gets a `request_id`, the chat title, the workspace name, the name of the agent entry, and `expires_ms` = now + `DEVICE_APPROVAL_WAIT` + `timeout` + `DEVICE_REPLY_MARGIN` (the waits from `Waits`, 16.1). It goes as `device_event` to the subscription of the device. It is kept in memory only.
 5. The host waits until `expires_ms`. A device that loses its connection gets the request again in `DeviceReset` when it comes back in time. At `expires_ms`: the event `cancelled`, and the agent gets "<name> did not answer.".
-6. `answer_device_run`: only for a request of the device of that connection that waits. Any other `request_id`: `done`, and nothing changes (the first answer counts).
-7. **The chat** shows the call as the agent's own tool item, with the command in its input. The engine writes no question in the chat: the question is on the device.
-8. The log of the host holds the device, the chat, the decision, the exit code and the time; of the command only its length (the command can hold a secret, and the output can hold files).
+6. **The end of the call** (5.3, "Every call that waits ends": a cancel of the agent, the end of the turn, `interrupt_chat` or a stop of the process, the end of the `pitwall mcp` connection): the host sends the event `cancelled` for the request, forgets it, and writes no reply. A "Run once" that comes after it changes nothing.
+7. `answer_device_run`: only for a request that waits **and that was sent to the device of `Caller.device_id`**. Any other `request_id`: `done`, and nothing changes (the first answer counts). Nothing of the answer can name another device.
+8. **The chat** shows the call as the agent's own tool item, with the command in its input. The engine writes no question in the chat: the question is on the device.
+9. The log of the host holds the device, the chat, the decision, the exit code and the time; of the command only its length (the command can hold a secret, and the output can hold files).
 
 ### 14.4 On the device: the card (card A406)
 
-1. The app takes requests only on a connection to a host whose switch is on.
-2. It checks the rules 2 to 4 of 14.5 first; a request that breaks one is answered `FAILED` with the rule, and no card shows.
-3. **The allow list** (14.6) holds this host, this exact command and this exact `cwd`: no card, the decision `ALLOWED_BY_LIST`, and the command runs.
-4. **Else the card**, a panel above the other windows of this Mac, also when the app is not in front, and a notification: the host with its color and short name (ARCHITECTURE.md section 20), the chat title, the workspace, the agent, the **whole command** in a monospace font (scrolled, never cut; each control character shown as an escape such as `\x1b`), the folder, the time limit. Three buttons: "Run once", "Always for this exact command", "Deny". Host data is text: the app never parses or runs it before "Run".
-5. No answer in `DEVICE_APPROVAL_WAIT` from the time the card showed (the clock of the device): `NO_ANSWER`, and the card goes. The event `cancelled`: the card goes with no answer.
-6. Run: `run_device_command` on its own Local engine, then `answer_device_run` with the decision and the result. A Local engine that fails: `FAILED` with "The Local engine could not run it.".
-7. Several requests: one card each, in the order they came.
+1. The app takes requests only on a connection to a host whose switch is on and whose `host_id` matches (14.2 rule 6).
+2. **No run twice.** The app keeps the answer of the last `DEVICE_PENDING_MAX × 4` request IDs of each host (in memory). A request that it answered already gets the same answer again, at once, with no card and no run. Reason: the connection can drop between the run and the answer, and the host then sends the request again in `DeviceReset`.
+3. **A `DeviceReset` replaces the cards of that host**: a card whose request is not in the reset goes, with no answer (the host restarted, or stopped waiting).
+4. It checks the rules of 14.5 (2 to 4) first; a request that breaks one is answered `FAILED` with the rule, and no card shows.
+5. **At most `DEVICE_PENDING_MAX` cards for one host.** One more request is answered `FAILED` with "Too many requests.", with no card. Reason: the host checks this limit too, but the host is the party that may have been taken over.
+6. **The allow list** (14.6) holds this host, this exact command and this exact `cwd`, and "Always" is on for this host (14.2 rule 7): no card, the decision `ALLOWED_BY_LIST`, and the command runs. A notification says "<host short name> ran <the first 80 characters of the command, escaped as rule 7>".
+7. **Else the card**, a panel above the other windows of this Mac, also when the app is not in front, and a notification: the host with its color and short name (ARCHITECTURE.md section 20), the chat title, the workspace, the agent, the **whole command** in a monospace font (scrolled, never cut), its byte length and its line count, the folder, the time limit, and "The output goes to the agent.". **Every character of the Unicode classes Cc, Cf, Zl and Zp** (control characters; format characters such as U+202E, U+2066 to U+2069 and the zero-width ones; U+2028; U+2029) is shown as an escape `\u{XXXX}` (and `\n`, `\t` as such, with the line also broken after `\n`), so the command on screen is the bytes that run. Host data is text: the app never parses or runs it before "Run".
+8. **The card never takes the keyboard.** The panel does not become the key window, it has no default button, and Return or Space typed while it shows do nothing. "Run once" and "Always for this exact command" are disabled for the first `DEVICE_CARD_ARM` after the card shows. Reason: a card that shows under the cursor or while the owner types in another app must not be pressed by mistake. Three buttons: "Run once", "Always for this exact command" (only when 14.2 rule 7 allows it, and the list is not full), "Deny".
+9. No answer in `DEVICE_APPROVAL_WAIT` from the time the card showed (the clock of the device; `DeviceRequests(wait:)` takes it, so a test sets a short one): `NO_ANSWER`, and the card goes. The event `cancelled`: the card goes with no answer.
+10. **Before a run** ("Run once", "Always", or the allow list), the app checks two things, else it answers `FAILED` with "The request expired." and runs nothing: the connection that brought the request is up, and, by the clock of the host (the device's clock plus the offset that it measured from `Welcome.host_time_ms` at the connect), at least `timeout_s + DEVICE_REPLY_MARGIN` is left before `expires_ms`. Reason: a run that the host no longer waits for gives the agent "did not answer", and the agent tries again.
+11. Run: `run_device_command` on its own Local engine, then `answer_device_run` with the decision and the result. A Local engine that fails: `FAILED` with "The Local engine could not run it.".
+12. Several requests: one card each, in the order they came.
 
 ### 14.5 On the device: `run_device_command` (card E416)
 
-1. Only an engine of the role `local`, only on its local socket, never from the device `cli` (`FAILED_PRECONDITION`). Reason: only the app shows the card.
+1. Only an engine of the role `local`, only on its local socket, never from the device `cli` (`FAILED_PRECONDITION`). Reason: only the app shows the card. The guard is in `engine.rs` (card E419), with `Caller`; `device_run::run` itself only runs.
 2. `command`: 1 to `DEVICE_COMMAND_MAX_BYTES`, no NUL.
-3. `cwd`: at most `DEVICE_CWD_MAX_BYTES`; empty is the home folder; a leading `~` is the home folder; then it must be absolute and an existing folder.
+3. `cwd`: at most `DEVICE_CWD_MAX_BYTES`, no NUL. Empty is the home folder. Exactly `~` is the home folder, and `~/` followed by more is that path under the home folder; `~user` and every other form are taken as they are (and then fail the next check, as a relative path). Then it must be absolute and an existing folder.
 4. `timeout_s`: 1 to `DEVICE_RUN_MAX_TIMEOUT`.
 5. **The process:** the login shell of the user (from the user database, as a terminal: CONTRACTS.md 8.2), with the arguments `-l`, `-c`, `<command>`. The environment of the Local engine with `TERM=dumb`. stdin is `/dev/null`. stdout and stderr are one pipe, so the output keeps its order. The process is the leader of its own process group.
 6. **Output:** the first `DEVICE_OUTPUT_MAX_BYTES` bytes are kept, the rest is read and dropped (`output_cut`). The text is UTF-8 with bad bytes replaced.
@@ -605,7 +659,7 @@ The host never reaches the Local engine of the device: the app holds both connec
 
 ### 14.6 The allow list (card A406)
 
-`~/Library/Application Support/Pitwall/device-allow.json`, mode 0600: `{"version":1,"entries":[{"host_id":…,"command":…,"cwd":…,"added_ms":…}]}`. Only "Always" on a card of that Mac adds an entry. The compare is exact, byte for byte, with no trim. **The host never sees it and no command of a host changes it.** The device settings show the entries of each host with "Remove". At most `DEVICE_ALLOW_MAX` entries for a host: then "Always" is off on the card, with "The list is full.".
+`~/Library/Application Support/Pitwall/device-allow.json`, mode 0600: `{"version":1,"entries":[{"host_record":…,"command":…,"cwd":…,"added_ms":…}]}`. `host_record` is the app's own ID of the host record (14.2 rule 6), never `Welcome.host_id`. Only "Always" on a card of that Mac adds an entry. The compare is exact, byte for byte, with no trim and no Unicode normalization. **The host never sees it and no command of a host changes it.** The device settings show the entries of each host with "Remove". At most `DEVICE_ALLOW_MAX` entries for a host: then "Always" is off on the card, with "The list is full.". The app writes the file to a new file of mode 0600 and renames it.
 
 ### 14.7 What the agent gets
 
@@ -620,14 +674,17 @@ The host never reaches the Local engine of the device: the app holds both connec
 
 | Who | Can | Cannot |
 |---|---|---|
-| An agent on the host | Call the hub tools of its chat that are on. Read what a tool returns | Read a secret through Pitwall (no command or tool returns one). Run an outside tool or `run_agent` with no card, unless the owner chose "Always". Run a command on a device with no card on that device, unless the owner allowed that exact command there. Start an agent from a nested chat. On Linux it can read `secrets.json` as the same user: not a boundary (7.1) |
+| An agent on the host | Call the hub tools of its chat that are on. Read what a tool returns. **As a process of the same user, with shell commands:** read `state/secrets/secrets.json` (7.1), read `state/cli.token` and speak to the engine as the device `cli` (CONTRACTS.md 9.1), read the journals | Read a secret through a command or a tool of Pitwall (none returns one). Answer an engine question, change the tool profile, change a server or a sub-agent, or log a server in **through the device `cli`**: those commands are refused for it (section 2, "Only the app changes the tools"), so `pitwall chat allow` cannot approve the agent's own call. Run a command on a device with no card on that device, unless the owner allowed that exact command there and turned "Always" on for the host. Start an agent from a nested chat |
 | An outside server | See the arguments of its own tools, its own secret (environment or header), and the token of its own login | See another server's secret or calls, a path of a chat, the journals. Its descriptions and results reach the agent as text: a prompt injection is possible, and the card shows the full input before each call that is not "Always" |
 | An OAuth login server | Get the redirect of its own flow on `127.0.0.1` of the Mac in front of the owner | Make the app open a page that is not `https` (8.5 rule 2). Finish a flow with another `state` |
 | The host (an engine, or a person or program on it) | Ask a device to run a command | Add to the allow list of a device. Run a command with no card when the list does not hold it exactly. Reach the Local engine of the device. Read a file of the device without a command that the owner approved |
 | A device | Answer the requests of its own `device` stream. Turn its own registration on and off | Answer a request of another device. Register on the local socket of the host |
 | Another device of the owner on the tailnet | What the token checks of CONTRACTS.md 11 allow | Answer a device request in the name of the device that got it |
 
+**The engine question is not a boundary against an agent on the host.** An agent that runs shell commands as the owner's user can do what any process of that user can: read the secrets file, read `cli.token` and send every command that the device `cli` may still send, read the journals, or read the token of an app that runs on the same Mac. Part 4 closes the one-command path (`pitwall chat allow`) and keeps no promise beyond it, as ARCHITECTURE.md section 11 accepts "full control" for a process of the same user. **Only the device card is a boundary**: it is on another Mac, and nothing of the host can press it or add to its allow list.
+
 - The output of a device command goes to the agent, so to the model vendor: the card says "The output goes to the agent." under the command.
+- **One session of an outside server is shared** by the chats of every organization that has it on (W6): a stateful server sees the calls of all of them in one session, and its own login is one login. A server that must not mix organizations is added once for each, under two names.
 - `McpServer.url`, `command` and `env_names` are data of the owner: never in the log of the engine (it names a server by its `name`).
 - The catcher (8.5) is the only listener of part 4 that is not the engine's, on `127.0.0.1` only, for at most `OAUTH_LOGIN_WAIT`.
 - A secret goes into `tracing` never: `Secret` has no `Display`, and its `Debug` hides the value.
@@ -668,10 +725,10 @@ The Rust names go into `engine/core/src/limits.rs`, the Swift names into `Limits
 | `SUBAGENTS_MAX` | 16 | Sub-agents of one organization and family | |
 | `SUBAGENT_NAME_MAX` | 32 characters | | |
 | `SUBAGENT_DESCRIPTION_MAX_BYTES` | 1,024 | | |
-| `SUBAGENT_PROMPT_MAX_BYTES` | 12,288 | | 16 of them stay below `SUBAGENTS_ARG_MAX_BYTES` |
+| `SUBAGENT_PROMPT_MAX_BYTES` | 6,144 | | 16 of them (98,304 bytes) stay below `SUBAGENTS_ARG_MAX_BYTES` with room for the other fields; JSON escapes can still pass it (12.3) |
 | `SUBAGENT_MODEL_MAX_BYTES` | 128 | | |
 | `SUBAGENT_TOOLS_MAX` | 64 | | |
-| `SUBAGENTS_ARG_MAX_BYTES` | 262,144 | The JSON of `--agents` (engine only) | macOS takes 1 MiB of arguments and environment together (`ARG_MAX`) |
+| `SUBAGENTS_ARG_MAX_BYTES` | 131,000 | The JSON of `--agents`, and the sub-agent part of `OPENCODE_CONFIG_CONTENT` (engine only) | Linux refuses one argument or environment string above `MAX_ARG_STRLEN`, 131,072 bytes (from memory, not run); the same value on every host |
 | `RUN_AGENT_MAX` | 1,800 seconds | A nested run waits for its turn | A real coding task takes minutes |
 | `RUN_AGENT_RESULT_MAX_BYTES` | 65,536 | The answer of a nested run for the calling agent | |
 | `DEVICES_MAX` | 16 | Devices of a host | |
@@ -680,24 +737,34 @@ The Rust names go into `engine/core/src/limits.rs`, the Swift names into `Limits
 | `DEVICE_CWD_MAX_BYTES` | 1,024 | | |
 | `DEVICE_RUN_DEFAULT_TIMEOUT`, `DEVICE_RUN_MAX_TIMEOUT` | 60, 600 seconds | The time limit of a device command | |
 | `DEVICE_APPROVAL_WAIT` | 300 seconds | A device card waits | |
-| `DEVICE_REPLY_MARGIN` | 15 seconds | Added to the host's wait for the answer (engine only) | The answer crosses two connections |
+| `DEVICE_REPLY_MARGIN` | 15 seconds | Added to the host's wait for the answer; the app runs nothing with less time left (14.4 rule 10) | The answer crosses two connections |
 | `DEVICE_PENDING_MAX` | 4 | Requests of one device that wait | |
 | `DEVICE_OUTPUT_MAX_BYTES` | 65,536 | The output of a device command | Goes to the agent's context |
 | `DEVICE_ALLOW_MAX` | 200 | Allow list entries for one host (client only) | |
+| `DEVICE_CARD_ARM` | 1 second | "Run once" and "Always" are disabled this long after a card shows (client only) | A card that shows under the cursor must not be clicked by mistake (14.4 rule 8) |
 
-The two time limits of the hub entry (5.4) are derived, never written a second time: `RUN_AGENT_MAX + HUB_APPROVAL_WAIT` (2,700 seconds). It is above the longest call of each kind: an outside call (`HUB_APPROVAL_WAIT + MCP_CALL_MAX`), a device call (`DEVICE_APPROVAL_WAIT + DEVICE_RUN_MAX_TIMEOUT + DEVICE_REPLY_MARGIN`), a nested run (`HUB_APPROVAL_WAIT + RUN_AGENT_MAX`). A unit test of `limits.rs` (card E403) checks these three sums.
+The two time limits of the hub entry (5.4) are derived, never written a second time: `RUN_AGENT_MAX + HUB_APPROVAL_WAIT` (2,700 seconds). It is above the longest call of each kind: an outside call (`HUB_APPROVAL_WAIT + MCP_CALL_MAX`), a device call (`DEVICE_APPROVAL_WAIT + DEVICE_RUN_MAX_TIMEOUT + DEVICE_REPLY_MARGIN`), a nested run (`HUB_APPROVAL_WAIT + RUN_AGENT_MAX`). The acceptance test `e403_limit_sums` checks these three sums. The cache of answers of 14.4 rule 2 is `DEVICE_PENDING_MAX × 4`, derived in the code, not a new limit.
+
+### 16.1 Short waits in tests
+
+No test waits for a limit of minutes (`HUB_APPROVAL_WAIT` 900 s, `RUN_AGENT_MAX` 1,800 s, `DEVICE_APPROVAL_WAIT` 300 s, `OAUTH_LOGIN_WAIT` 600 s, `MCP_CALL_MAX` 600 s, `MCP_RETRY_MAX` 300 s), and no limit is written a second time (AGENTS.md rule 8). So:
+
+1. **A module takes its wait as an argument**, and the engine passes the limit: `McpClient::call(…, wait)` (E406), `HttpTransport::new(…, waits: HttpWaits)` (E407), `Flows::new(wait)` (E408), `Retry::new(first, max)` (E410), `DeviceRequests(wait:)` and `OAuthCatcher(wait:)` (A406, A404). A test of the module passes a wait of milliseconds.
+2. **An engine test** starts the engine with `Engine::start_with_waits(options, waits)`, a `#[doc(hidden)] pub` function beside `Engine::start` (21.2). `Waits` (in `engine.rs`) has one field for each of: `hub_approval`, `run_agent`, `device_approval`, `device_reply_margin`, `mcp_connect`, `mcp_call`, `mcp_retry_first`, `mcp_retry_max`, `oauth_login`. `Waits::default()` takes each from `limits.rs`; `Engine::start(options)` is `start_with_waits(options, Waits::default())`. `EngineOptions` gets no field: four tests that exist build it with every field.
+3. The tests of the cards say which way each one uses: `e406_call_time_limit_sends_cancelled` (1), `e408_expired_flow_is_not_found` (1), `e410_retry_doubles_up_to_max` (1, with `Retry`), `e410_connect_time_limit` (2), `e411_time_limit_expires` (2), `e414_time_limit_interrupts` (2), `e415b_expiry_cancels` (2), `a404_closesAfterTheWait` (1), `a406_noAnswerAfterWait` (1).
 
 ## 17. Paths
 
 ```
 <root>/state/mcp/<server_id>/              the folder of a stdio server, mode 0700
 <root>/state/mcp/<server_id>/stderr.log    its stderr with secrets replaced, mode 0600; and stderr.log.1
-<root>/state/secrets.json                  the protected store on Linux, or with "secrets": "file", mode 0600
-<root>/state/settings.json                 also: "secrets": "file". Optional
+<root>/state/secrets/                      the folder of the protected store, mode 0700
+<root>/state/secrets/secrets.json          the protected store, mode 0600 (7.1)
+<root>/state/secrets/secrets.json.new      only during a write, then renamed
 ~/Library/Application Support/Pitwall/device-allow.json    the allow list, in the app of a device, mode 0600
 ```
 
-`remove_mcp_server` removes the folder of the server. `pitwall doctor` gets the check `secrets`: the protected store opens (Keychain: one item written, read and removed under the account `<host_id>/doctor/check`; file: mode 0600). Card E409.
+`remove_mcp_server` removes the folder of the server. `pitwall doctor` gets the check `secrets` (card E409): it passes when the folder `state/secrets/` is missing, or has mode 0700 and the file is missing or has mode 0600 and parses. It fails, with what is wrong, for another mode or a file that does not parse ("The secrets file does not parse. Move it away; the engine then starts with no secrets, and each server asks for its secret again."). It reads no value and prints none: it names the count of slots only. `state/settings.json` gets no new key in part 4.
 
 ## 18. Errors and fixed texts
 
@@ -707,18 +774,22 @@ No new `ErrorCode`. Every text that comes from a server, a login page or a proce
 
 **`TOOL_FAILED` of the login:** "The server has no login data." · "The login data of the server does not match its URL." · "The login server could not be reached." · "The login server does not support PKCE." · "This server needs a client ID that Pitwall cannot register." · "The registration of Pitwall failed." · "The login page refused the login." · "The token request failed.". `NOT_FOUND` of `finish_mcp_login`: "The login took too long, or the engine restarted. Log in again.".
 
-**`ToolEntry.why`:** "The server is not connected." · "The server is off." · "Its name clashes with another tool of this server." · "It has no name." · "Its input schema is too large." · "Its input schema is not valid." · "Too many tools: turn some off." · "A nested chat cannot start another agent." · "The agent did not report its tools yet."
+**`ToolEntry.why`:** "The server is not connected." · "The server is off." · "Its name clashes with another tool of this server." · "It has no name." · "Its input schema is too large." · "Its input schema is not valid." · "Too many tools: turn some off." · "A nested chat cannot start another agent." · "The agent did not report its tools yet." · "Pitwall does not give this tool to this agent yet."
+
+**`DeviceRunResult.error`** (with `FAILED`, written by the app of the device): the rule of 14.5 that failed ("The command is empty." · "The command is longer than <n> bytes." · "The command holds a NUL." · "The folder is longer than <n> bytes." · "The folder is not an absolute path." · "The folder does not exist." · "The time limit is not 1 to <n> seconds.") · "Too many requests." · "The request expired." · "The Local engine could not run it.".
+
+**Errors of commands:** "Use the app." (`FAILED_PRECONDITION`, the device `cli`, section 2) · "The secrets file of the engine does not parse. Run `pitwall doctor` on the host." (`FAILED_PRECONDITION`, 7.3) · "Not a model name: <model>." (`INVALID_ARGUMENT` of `create_chat` and `update_chat`; the result text of `run_agent`, 13.2 rule 3).
 
 **Results for the agent** (`isError` true): the texts of 5.3, 6.5, 9, 13.2 and 14.7, each written once in the module of its card.
 
 ## 19. What was decided
 
-The lead's 14 decisions of the card P4C hold as written; the sections that carry them are 6 and 8 (1), 22 (2), 5.1 (3), 9 (4), 7 (5), 10 (6), 12 (7), 13 (8), 14 (9), 16 (10), 4.1 (11), 21 (12, 13), 20 (14). The writer decided these, each with its reason:
+The lead's 14 decisions of the card P4C hold as written, but decision 5: its macOS half (the login Keychain) is replaced by W17, after the lead's answer of round 2, and its Linux half now holds on every host. Decision 9 gets the opt-in of "Always" (14.2 rule 7) and the checks of 14.4, from the checker. The lead's answers of round 3: a secrets file that does not parse refuses every write (7.3), and a server with no dynamic registration is not supported in part 4 (8.1 rule 5). The sections that carry them are 6 and 8 (1), 22 (2), 5.1 (3), 9 (4), 7 (5), 10 (6), 12 (7), 13 (8), 14 (9), 16 (10), 4.1 (11), 21 (12, 13), 20 (14). The writer decided these, each with its reason:
 
 | # | Decision | Reason |
 |---|---|---|
 | W1 | The list `MIGRATIONS` is in the order of the merges; the part that merges second appends its file | `PRAGMA user_version` counts files; no change of the runner (4.1) |
-| W2 | Every hub tool says `readOnlyHint` true | Codex would ask a second time; the engine or the device already asks (5.2). Cost: the hint no longer tells an agent which tools only read |
+| W2 | Every hub tool says `readOnlyHint` true | Codex would ask a second time; the engine or the device already asks (5.2). Cost: the hint no longer tells an agent which tools only read, and Codex may use it for more than its question. The case `hub-outside` of the Codex suite (E418) checks that one card shows and the tool runs once |
 | W3 | No `notifications/tools/list_changed`; a change of the agent's tool list restarts an idle process (10.6) | `pitwall mcp` only answers requests. Claude and the others read `tools/list` at their start; a refusal at the call covers the time between |
 | W4 | `hub::handle` and `HubContext` stay; `hub::step` is new beside them | The tests `e40_` must not change (AGENTS.md rule 3) |
 | W5 | `pitwall mcp` sends only `tools/call` side by side | The order that the `e40_` tests pin holds for every other line (5.5) |
@@ -733,10 +804,19 @@ The lead's 14 decisions of the card P4C hold as written; the sections that carry
 | W14 | Device requests are kept in memory on the host | A restart of the host stops the agent process that waits anyway (CONTRACTS-3.md 6.5) |
 | W15 | `run_device_command` is a stored command | A second run of the same `command_id` must not run the command again |
 | W16 | `device_run` gives `isError` false for a command that ran, whatever its exit code | The exit code is the answer; `isError` means "it did not run" |
-| W17 | The Keychain on macOS through `security-framework`, which `rustls-native-certs` brings anyway | No `security` program with a secret on its command line or stdin; one crate fewer than a separate Keychain crate |
-| W18 | `"secrets": "file"` in `settings.json` turns the file store on, on macOS too | Tests never touch the owner's Keychain; a host with a locked Keychain still works |
+| W17 | The protected store is a file of mode 0600 in a folder of mode 0700 in the engine's state folder, on every host, written by a new file and a rename; no Keychain code in part 4 (the lead's answer of round 2) | The engine is signed ad hoc, so each build is a new program for the Keychain: on a host with no one at its screen, an item made by one build cannot be read by the next one without a click. Cost: the file is not a boundary against an agent of the same user (7.1). The Keychain comes with a stable signing identity, behind the same `SecretStore` API |
+| W18 | The commands that change what an agent may run with no card are refused for the device `cli` ("Use the app.") | `pitwall chat allow` speaks as the device `cli`, whose token any process of the user reads; an agent must not approve its own call in two commands (finding 6). Cost: the owner cannot answer an engine question from a terminal of the host |
+| W19 | `Caller` (device, local, connection) reaches the upper engine through `Upper::execute_from`, with a default body that calls `execute`; `watch_device` and `connection_closed` are new methods with default bodies | The five test implementations of `Upper` in `engine/net/tests/` must build unchanged (AGENTS.md rule 3) |
+| W20 | `ToolMemory` is one struct of its own card (E420) that E410, E412, E413 and E415a call | One owner for the memory copy of 4.2 rule 8; no two cards write it differently |
+| W21 | `pitwall mcp` is one `select!` loop over stdin, the engine and a ping timer, with no new client API | `Client::command` takes `&mut self` and waits for its own result; `run(&mut Client, …)` keeps its signature, which the `e40_` tests call |
+| W22 | Outside tools and `run_agent` go to `claude` chats only until E417 | A Codex or OpenCode decoder that does not read `hub_approval` would show no card, and the call would hang for 15 minutes |
+| W23 | The hub names of the digest (10.6) restart a live process when a hub tool is turned on or a server lists a new tool | The hub sends no `list_changed` (W3); without the restart the agent would not see a tool that the panel shows on |
+| W24 | A new origin of `url` or a new program of a stdio server drops its `header`, `env:` and OAuth secrets and its "Always" rows | A token or an "Always" is for one site or program (6.1) |
+| W25 | `parent_chat_id` is read through `Store` functions, not a field of `ChatRow` | `engine/store/tests/e47_usage_query.rs` builds a `ChatRow` with every field |
 
 ## 20. Done when (part 4)
+
+Every step by hand is in card E418 (the `done-*.sh` scripts) and card A408 (the app), the last two cards: they need the app, the wiring of the engine and the question. No earlier card has a step by hand in its "Done when".
 
 | # | What the owner sees | How it is proven | The owner's hands |
 |---|---|---|---|
@@ -744,51 +824,496 @@ The lead's 14 decisions of the card P4C hold as written; the sections that carry
 | 2 | A switch in the tools panel turns a built-in tool and a hub tool off; the agent no longer has it | Automatic: `e413_off_builtin_is_disallowed_at_next_start` (the stand-in writes its arguments), `e413_idle_process_stops_after_a_change`, `e404_off_tool_is_refused`. By hand: `done-mcp.sh` step 4: `WebSearch` and `notion__search` off; the next `init` frame in the journal has no `WebSearch`, and the next `tools/list` of the hub has no `notion__search` | Yes: two switches and one prompt |
 | 3 | He makes a sub-agent with its own model in the editor; a Claude chat uses it and its turn runs on that model | Automatic: `e413_agents_flag_holds_the_subagents`. By hand: `tests/p4/done-subagent.sh`: a sub-agent `quick` with the model `haiku` in a chat on `sonnet`, the prompt "Use the quick agent to list the files"; the script checks a row of `usage_turn` of that turn with a model that holds `haiku` (12.3) | Yes: the editor and one prompt |
 | 4 | A Claude chat calls `run_agent` with OpenCode and a DeepSeek model; the nested run shows in the app and its result comes back | Automatic: `e414_` with two stand-in Claude chats. By hand, after part 5: `tests/p4/done-run-agent.sh` with the owner's OpenCode provider for DeepSeek | Yes: his DeepSeek provider in OpenCode, the card of `run_agent`, a look at the nested chat |
-| 5 | An agent on the 14 runs `hostname` on the 16 after the approval card on the 16 | Automatic: `e415_` (host side with a fake device client), `e416_` (the run), `a406_` (the card logic and the allow list). By hand: `tests/p4/done-device.sh` on the 14: a Claude chat is asked to run `hostname` on the 16; the result in the journal holds the name of the 16 | Yes: the switch on the 16 once, and "Run once" on the 16 |
+| 5 | An agent on the 14 runs `hostname` on the 16 after the approval card on the 16 | Automatic: `e415a_` and `e415b_` (host side with a fake device client), `e416_` (the run), `a406_` (the card logic and the allow list). By hand: `tests/p4/done-device.sh` on the 14: a Claude chat is asked to run `hostname` on the 16; the result in the journal holds the name of the 16 | Yes: the switch on the 16 once, and "Run once" on the 16 |
 
 ## 21. The cards
 
-P4.0 is the lead's skeleton: the signature files with `not_built("<ID>")`, the acceptance tests, `MIGRATIONS` with 0005, the limits of section 16, the schema in Swift and Rust. P4.1 is the lead's crate change of section 22, alone on main, first.
+P4.1 is the lead's crate change of 22.1: merged on main. P4.0 is the lead's skeleton, in two commits that two writers can make from this section alone: one for `engine/` (21.2), one for `apple/` (21.3). After P4.0 every test that existed before passes, `cargo clippy --workspace --all-targets -- -D warnings` passes, both Swift packages build, and every acceptance test of part 4 exists and fails (or does not build its card's path yet). The card files are `tasks/<ID>.md` once the lead moves them from `cards-p4/`.
+
+### 21.1 The table
 
 | ID | Card | Writer | Needs | Changes |
 |---|---|---|---|---|
 | E401 | Store: servers, their tools, the tool profile, the agent tools | builder | P4.0 | `engine/store/src/tools.rs` |
 | E402 | Store: sub-agents, devices, the parent of a chat | builder | P4.0 | `engine/store/src/subagents.rs` |
-| E403 | Hub names and the tool list of a chat (pure) | builder | P4.0 | `engine/agent/src/tools.rs` |
-| E404 | `hub::step` and `hub::call_reply` | builder | E403 | `engine/agent/src/hub.rs` (new items only) |
+| E403 | Hub names, the tool list of a chat, the hub tools of a chat (pure) | builder | P4.0 | `engine/agent/src/tools.rs` |
+| E404 | `hub::step` and `hub::call_reply` | builder | P4.0 | `engine/agent/src/hub.rs` (new items only) |
 | E405 | `pitwall mcp` carries calls side by side | builder | P4.0 | `engine/cli/src/mcp.rs` |
-| E406 | MCP client over lines (stdio): handshake, list, call, cancel | builder | P4.0 | `engine/agent/src/mcp_client.rs` |
-| E407 | Streamable HTTP transport, SSE, TLS | builder; the lead reviews TLS | P4.1 | `engine/net/src/mcp_http.rs` |
+| E406 | MCP client over whole messages, and the stdio transport | builder | P4.0 | `engine/agent/src/mcp_client.rs` |
+| E407 | Streamable HTTP transport, SSE, TLS, the small HTTPS client | builder; the lead reviews TLS | P4.0, P4.1, E406 | `engine/net/src/mcp_http.rs` |
 | E408 | OAuth: discovery, registration, PKCE, token, refresh | lead | E407 | `engine/net/src/oauth.rs` |
-| E409 | The protected store | lead | P4.1 | `engine/work/src/secrets.rs`, `engine/cli/src/doctor.rs` (the check `secrets`) |
-| E410 | The server manager and the six server commands | lead | E401, E406 to E409 | `engine/work/src/mcp_servers.rs` |
-| E411 | The engine question; the notes `hub_approval` and `nested_run` in the Claude decoder | lead | E404 | `engine/work/src/chats/hub_approval.rs`, `engine/agent/src/notes.rs`, `engine/agent/src/claude/decode.rs` |
-| E412 | `list_chat_tools`, `set_tool_state`, the three sub-agent commands | builder | E401, E402, E403 | `engine/work/src/tool_profile.rs` |
-| E413 | The Claude start of part 4 and the restart rule of 10.6 | lead | E412 | `engine/work/src/chats/start.rs`, `engine/work/src/chats.rs` |
-| E414 | `run_agent` | lead | E411, E413 | `engine/work/src/chats/run_agent.rs` |
-| E415 | The device tool on the host: registration, the `device` stream, `device_run` | lead | E402, E404 | `engine/work/src/device_tool.rs` |
+| E409 | The protected store (a file), the doctor check | lead | P4.0 | `engine/work/src/secrets.rs`, `engine/cli/src/doctor.rs` (the check `secrets`) |
+| E420 | `ToolMemory`: the memory copy of 4.2 rule 8 | builder | E401, E402, E403 | `engine/work/src/tool_memory.rs` |
+| E410 | The server manager and the six server commands | lead | E401, E406 to E409, E420 | `engine/work/src/mcp_servers.rs` |
+| E412 | `list_chat_tools`, `set_tool_state`, the three sub-agent commands | builder | E401, E402, E403, E420 | `engine/work/src/tool_profile.rs` |
+| E411 | The engine question, the calls that wait, the switch of `hub_call` to the steps, the two notes in the decoder | lead | E403, E404, E420 | `engine/work/src/chats/hub_approval.rs`, `engine/work/src/chats/hub_calls.rs`, `engine/work/src/chats/hub_upload.rs` (two bodies, 21.2), `engine/work/src/chats.rs` (`answer_approval`, the turn end, `interrupt_chat`), `engine/agent/src/notes.rs`, `engine/agent/src/claude/decode.rs` (or the shared notes module of part 5, 9 rule 9) |
+| E413 | The Claude start of part 4 and the restart rule of 10.6 | lead | E411, E412 | `engine/agent/src/claude/driver.rs` (`arguments`), `engine/work/src/chats/start.rs`, `engine/work/src/chats.rs` (the digest and the stop) |
+| E414 | `run_agent`, and the model rule of `create_chat` and `update_chat` | lead | E413 | `engine/work/src/chats/run_agent.rs`, `engine/work/src/chats.rs` (a chat with a parent; the wait for its first turn; `tools::is_model_name` in `create_chat` and `update_chat`) |
+| E415a | The device tool on the host: registration and the `device` stream | lead | E402, E420 | `engine/work/src/device_tool.rs` (the items of 21.2 marked E415a) |
+| E415b | The device tool on the host: the `device_run` call | lead | E411, E415a | `engine/work/src/device_tool.rs` (the items marked E415b) |
 | E416 | `run_device_command` on a Local engine | builder | P4.0 | `engine/work/src/device_run.rs` |
-| E417 | Codex and OpenCode: the hub time limit, tools off, OpenCode sub-agents, the two notes in their decoders | lead | part 5, E413 | the part 5 files of section 22 |
-| E418 | The case `hub-outside` in each contract suite; the `done-*.sh` scripts | lead | E410, E414, E415 | `tests/p4/`, `tests/chat/contract-suite.sh` |
-| E419 | The wiring of the engine: commands, the `device` stream, the snapshot, `pitwalld` | lead | E401 to E416 | `engine/work/src/engine.rs`, `engine/work/src/chats/hub_upload.rs`, `engine/net/src/conn.rs`, `engine/cli/src/bin/pitwalld.rs`, `engine/store/src/lib.rs` (22.7), the `delete_workspace` transaction |
+| E419 | The wiring: the guards of the device `cli`, the role and the carrier; the start (secrets, memory, servers); the snapshot; `pitwalld`; the leak test | lead | E401 to E413, E415a, E415b, E416, E420 | `engine/work/src/engine.rs`, `engine/store/src/workspaces.rs` (`delete_workspace_rows`), `engine/cli/src/bin/pitwalld.rs` |
+| E417 | Codex and OpenCode: the hub time limit, tools off, OpenCode sub-agents, the two notes in their decoders, `outside` true | lead | part 5, E413 | the part 5 files of 22.6, `engine/work/src/tool_memory.rs` (`outside`) |
+| E418 | The case `hub-outside` in each contract suite; the `done-*.sh` scripts; every step by hand of section 20 | lead | E411, E419, A408 | `tests/p4/`, `tests/chat/contract-suite.sh`, `engine/work/tests/e418_hub_outside.rs` |
 | A401 | PitwallKit: the part 4 state of a host and its commands | builder | P4.0 | `apple/PitwallKit/Sources/PitwallKit/Tools/ToolsStore.swift`, `.../Connection/ToolCommands.swift` |
 | A402 | The tools drawer | screen | A401 | `apple/MacApp/Sources/PitwallMacUI/Tools/ToolsDrawerView.swift` |
-| A403 | The MCP servers sheet and `CommandLine.split` | screen | A401 | `.../PitwallMacUI/Tools/McpServersSheet.swift`, `.../PitwallKit/Tools/CommandLine.swift` |
+| A403 | The MCP servers sheet and `CommandSplit` | screen | A401 | `.../PitwallMacUI/Tools/McpServersSheet.swift`, `.../PitwallKit/Tools/CommandSplit.swift` |
 | A404 | The OAuth catcher | builder | A401 | `.../PitwallKit/Tools/OAuthCatcher.swift` |
 | A405 | The sub-agents editor | screen | A401 | `.../PitwallMacUI/Tools/SubAgentsEditor.swift` |
-| A406 | The device tool on the device: the switch, the stream, the card, the allow list, the run | lead | A401, E415, E416 | `.../PitwallKit/Tools/DeviceAllowList.swift`, `.../PitwallKit/Tools/DeviceRequests.swift`, `.../PitwallMacUI/Tools/DeviceCardPanel.swift`, `.../PitwallKit/Connection/Connection.swift` (the `device` stream) |
+| A406 | The device tool on the device: the switches, the stream, the card, the allow list, the run | lead | A401 | `.../PitwallKit/Tools/DeviceAllowList.swift`, `.../PitwallKit/Tools/DeviceRequests.swift`, `.../PitwallMacUI/Tools/DeviceCardPanel.swift`, `.../PitwallKit/Connection/Connection.swift` (the `device` stream and the check of `host_id`) |
 | A407 | The engine question card, the nested run row, nested chats in the list | screen | A401 | `.../PitwallMacUI/Chat/NestedRunViews.swift`, `.../PitwallKit/Chat/NestedRuns.swift` |
-| A408 | The wiring of part 4 in the window | lead | A402 to A407 | `ShellModel.swift`, `Shell/FocusShellView.swift`, `AppModel.swift`, `Hosts/HostChipMenu.swift`, `Work/OrganizationSettingsSheet.swift`, `Chat/ChatBlockViews.swift`, `Chat/ChatListView.swift` |
+| A408 | The wiring of part 4 in the window | lead | A402 to A407 | `ShellModel.swift`, `Shell/FocusShellView.swift`, `AppModel.swift`, `Hosts/HostChipMenu.swift`, `Work/OrganizationSettingsSheet.swift`, `Chat/ChatBlockViews.swift`, `Chat/ChatListView.swift`, `Review/ReviewController.swift` (the arm of `.tools`), `Fixture/`, `PitwallKit/.../Stores/HostStore.swift` |
 
-The acceptance tests of each card are named in its card file (`cards-p4/<ID>.md`). Every test that listens on a fixed port uses a port of 47000 to 47999: E407 47401 to 47409, E408 47411 to 47419, E409 47421, E410 47431 to 47439, A404 47441 to 47449.
+**Waves.** 1: E401, E402, E403, E404, E405, E406, E409, E416, A401. 2: E407, E420, A402 to A405, A407. 3: E408, E411, E412, E415a, A406. 4: E410, E413, E415b. 5: E414, E419. 6: A408. 7: E418, then E417 after part 5. Two cards of one wave never change the same file: `chats.rs` goes E411, E413, E414 in that order (by Needs), and `device_tool.rs` E415a, then E415b.
+
+**A split.** When the skeleton shows that E410 or E413 passes about 400 lines of diff, the lead splits it before its wave: E410 into `E410a` the manager (6.2 to 6.5) and `E410b` the six commands; E413 into `E413a` the flags of the start (10.5, 12.3) and `E413b` the restart rule (10.6). The tests keep their names; each goes to the card that makes it pass.
+
+**Test servers.** Every test server listens on `127.0.0.1:0` and gives its port to the code under test. No part 4 test uses a fixed port (decision 12 then has nothing to number). The servers and fixtures of the tests are made by P4.0 (21.2), never by a builder.
+
+**How the tests reach the code.** Through `Engine::execute_from` (or `execute`) of a real engine on a temp root, started with `Engine::start_with_waits` (16.1), with `Caller` values that the test makes (a device, the device `cli`, a `pitwall mcp` connection): E410, E411, E412, E413, E414, E415a, E415b (with `Upper::watch_device` for the stream). Through a real connection of `pitwall_net` (the guards of the local socket and the WebSocket): E419. By calling the module: E401, E402 (the `Store`), E403, E404 (pure), E405 (`run` against the fake hub of 5.5 rule 8), E406 (`McpClient` over a fake server), E407, E408 (functions against a test server), E409 (`SecretStore`), E416 (`device_run::run`), E420 (`ToolMemory` over a store in memory).
+
+### 21.2 P4.0 in `engine/`
+
+The engine writer of P4.0 does exactly this, in one commit, and runs `cargo build --workspace`, `cargo test --workspace` (every test that existed passes; the part 4 tests fail or panic with "not built yet"), and `cargo clippy --workspace --all-targets -- -D warnings`. A body marked `not_built("<ID>")` is `pitwall_core::not_built("<ID>")`; every other body below is real code of P4.0.
+
+**Cargo.** `engine/net/Cargo.toml`: `pitwall-agent.workspace = true` (E407 implements `McpTransport` of the agent crate). `engine/work/Cargo.toml`: `pitwall-net.workspace = true` (E410 uses `mcp_http` and `oauth`). No cycle: `agent` depends on neither. `pitwall-protocol`'s build script: 22.3.
+
+**The four fixes of HEAD** (the schema of this card does not build without them):
+- `engine/agent/src/claude/decode.rs:788`: `server: String::new(),` in the `ApprovalRequested` of an agent's question.
+- `decode.rs`, `fn bound`: an arm `Some(Body::NestedRun(run)) => { bound_name(&mut run.chat_id); bound_name(&mut run.agent); bound_name(&mut run.model); bound_text(&mut run.title) }` (with the helpers the function already uses for a name and a short text).
+- `engine/agent/src/notes.rs`: `outcome_name` gets `pb::ApprovalOutcome::AllowAlways => "allow_always"` and `outcome_of` `"allow_always" => pb::ApprovalOutcome::AllowAlways`; `by_name` gets `pb::ApprovalBy::TimeLimit => "time_limit"` and `by_of` `"time_limit" => pb::ApprovalBy::TimeLimit`.
+
+**The three test changes of finding 1** (a decision of the lead, as the count of `SCHEMA_VERSION`; AGENTS.md rule 3 lets only the lead change a test):
+- `engine/agent/src/hub.rs`: `allowed_tools()` returns `format!("mcp__{SERVER_NAME}")`, and its doc comment says "The whole hub: the engine or the device asks before each call that changes something (CONTRACTS-4.md 5.4)".
+- `engine/agent/tests/e40_hub.rs`, `e40_allowed_tools_names_the_tool_as_the_agent_does`: `assert_eq!(allowed_tools(), "mcp__pitwall");`.
+- `engine/work/tests/e37_chats.rs` (line 723): `assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall"]);` (still 14 arguments: no tool off, no sub-agent).
+- The unit test in `engine/agent/src/claude/driver.rs` builds its own `Spec` with the literal `mcp__pitwall__workspace_info`; it does not call `allowed_tools()` and stays as it is.
+
+**`engine/store/src/lib.rs`.** `MIGRATIONS` becomes `[&str; 4]` with `include_str!("../../migrations/0005_part4.sql")` last. `pub mod tools; pub mod subagents;` and `pub use tools::{McpServerRow, McpToolRow, ToolStateRow}; pub use subagents::{DeviceToolRow, SubAgentRow};`. The four asserts of the count in the two unit tests (lines 222, 223, 326, 327: `store.version()` and `SCHEMA_VERSION`) become 4.
+
+**`engine/core/src/limits.rs`.** Every engine name of section 16 with its row as the doc comment; the head comment adds "and of CONTRACTS-4.md section 16". Sizes are `usize`, counts `usize`, times `Duration`.
+
+**`engine/core/src/secret.rs`** (new, real; `pub mod secret; pub use secret::Secret;` in `lib.rs`): `pub struct Secret(String)` with `new(String) -> Secret`, `expose(&self) -> &str`, `len(&self) -> usize`, `is_empty(&self) -> bool`, `Clone`, `PartialEq`, a `Debug` that prints `Secret(<n> bytes)`, no `Display`, no `Serialize`. It is in `core` because `net` (E407, E408) and `work` (E409, E410) both hold secrets; `engine/work/src/secrets.rs` re-exports it (`pub use pitwall_core::Secret;`), so 7.3 holds.
+
+**`engine/protocol`.** `build.rs`: `.skip_debug(["pitwall.v1.SetMcpSecret"])` on the `prost_build::Config`. `src/lib.rs` (or the module that includes `pb`): `impl std::fmt::Debug for pb::SetMcpSecret` printing `SetMcpSecret { server_id: <its value>, slot: <its value>, value: <n> bytes }`. `src/ids.rs`: `StreamName::Device`, read from and written as `"device"`, with a unit test `e419_device_stream_name` (its prefix is E419's; it passes from P4.0).
+
+**`engine/term/src/registry.rs`.**
+
+```rust
+/// Who sent a command or a subscribe (CONTRACTS-4.md 21.2).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Caller {
+    /// The device ID of the `hello`. Empty when not known (a call of `Upper::execute`).
+    pub device_id: String,
+    /// True on the local socket.
+    pub local: bool,
+    /// The number of the connection, from 1, unique in this run of the engine. 0: none.
+    pub connection: u64,
+}
+
+/// What a subscriber of the `device` stream gets.
+pub struct DeviceSubscription {
+    /// The requests for this device that wait.
+    pub reset: pb::DeviceReset,
+    /// Each later event. `None`: the device tool is off for this device.
+    pub events: tokio::sync::mpsc::Receiver<pb::device_event::Event>,
+}
+
+// In `trait Upper`, three new methods with default bodies:
+fn execute_from(&self, command: pb::Command, caller: &Caller)
+    -> Pin<Box<dyn Future<Output = pb::CommandResult> + Send>> { self.execute(command, caller.local) }
+fn watch_device(&self, caller: &Caller)
+    -> Pin<Box<dyn Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
+    Box::pin(async move { Err(EngineError::new(ErrorCode::FailedPrecondition, "no device stream on this engine")) })
+}
+/// The connection of `caller` ended. Called once, after its last command.
+fn connection_closed(&self, _caller: &Caller) {}
+```
+
+The five test implementations of `Upper` in `engine/net/tests/` build unchanged.
+
+**`engine/net/src/conn.rs`.** A connection gets its number from a static `AtomicU64` (from 1) after a good `hello`, and builds `Caller { device_id: hello.device_id, local, connection }`. `command_loop` takes the `Caller` and calls `upper.execute_from(command, &caller)` where it called `upper.execute(command, local)`; `takes` and `beside` stay. `subscribe_to` takes `&Caller`; its `match` gets `StreamName::Device => device_stream(registry, caller, handle, outbox)`: `upper.watch_device(&caller)`; an `Err` is a `stream_error` with its code and `ended` true; an `Ok` sends `resume_reset` with `reason` `SNAPSHOT_ONLY` and `device` = `reset`, then each event as `HostMessage.device_event { handle, event }`, and at `None` a `stream_error` `FAILED_PRECONDITION` "The device tool is off for this device." with `ended` true. With no upper engine: `stream_error` `FAILED_PRECONDITION`. At the end of the connection, after the command loop ended: `upper.connection_closed(&caller)`.
+
+**`engine/net/src/lib.rs`.** `pub mod mcp_http; pub mod oauth;`.
+
+**`engine/work/src/engine.rs`.**
+- `pub struct Waits { pub hub_approval: Duration, pub run_agent: Duration, pub device_approval: Duration, pub device_reply_margin: Duration, pub mcp_connect: Duration, pub mcp_call: Duration, pub mcp_retry_first: Duration, pub mcp_retry_max: Duration, pub oauth_login: Duration }` with `impl Default` from `limits.rs`, `#[derive(Debug, Clone)]`.
+- `#[doc(hidden)] pub async fn start_with_waits(options: EngineOptions, waits: Waits) -> Result<Engine, EngineError>`; `start(options)` calls it with `Waits::default()`. E419 adds to it the start of part 4 (the order of 21.4).
+- `Inner` gets: `waits: Waits`; `secrets: tokio::sync::OnceCell<SecretStore>`; `tool_memory: tokio::sync::OnceCell<ToolMemory>`; `hub_calls: HubCalls` (`HubCalls::new()`, real and empty, 21.2 `hub_calls.rs`); `servers: Servers` (`Servers::new()`, real and empty); `devices: DeviceTools` (`DeviceTools::new()`, real and empty); `run_locks: std::sync::Mutex<HashSet<String>>` (13.2 rule 4).
+- `pub(crate) async fn secrets(&self) -> Result<&SecretStore, EngineError>`: `get_or_try_init(|| SecretStore::open(self.paths()))`. `pub(crate) async fn tool_memory(&self) -> Result<&ToolMemory, EngineError>`: `get_or_try_init` of `ToolMemory::load` under the store lock. Both lazy, so no engine test that existed reaches a body of part 4.
+- `execute_command(command, caller: &Caller)` and `run(body, caller: &Caller)` take the `Caller` in place of `local` (`local` is `caller.local`). `impl Upper for Engine`: `execute(command, local)` calls `execute_from` with `Caller { local, ..Default::default() }`; `execute_from` runs `execute_command`; `watch_device` calls `Engine::watch_device(&caller)` of `device_tool.rs`; `connection_closed` calls `Engine::hub_connection_closed(&caller)` of `hub_upload.rs`.
+- **The arms of `run`** (each before the fallback):
+
+```rust
+Body::HubCall(call) => self.hub_call(call, caller).await.map(Outcome::HubReply),          // the arm of part 3, with `caller`
+Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
+Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
+Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
+Body::BeginMcpLogin(begin) => self.begin_mcp_login(begin).await.map(Outcome::McpLogin),
+Body::FinishMcpLogin(finish) => self.finish_mcp_login(finish).await.map(Outcome::McpServer),
+Body::ReconnectMcpServer(re) => self.reconnect_mcp_server(&re.server_id).await.map(Outcome::McpServer),
+Body::ListChatTools(list) => self.list_chat_tools(&list.chat_id).await.map(Outcome::ChatTools),
+Body::SetToolState(set) => self.set_tool_state(set).await.map(done),
+Body::UpsertSubagent(up) => self.upsert_subagent(up).await.map(Outcome::Subagent),
+Body::RemoveSubagent(rm) => self.remove_subagent(&rm.subagent_id).await.map(done),
+Body::ReadSubagent(read) => self.read_subagent(&read.subagent_id).await.map(Outcome::Subagent),
+Body::RegisterDevice(reg) => self.register_device(caller, reg).await.map(Outcome::Device),
+Body::UnregisterDevice(_) => self.unregister_device(caller).await.map(done),
+Body::AnswerDeviceRun(answer) => self.answer_device_run(caller, answer).await.map(done),
+Body::RunDeviceCommand(run) => device_run::run(&run, &self.inner.options.home).await.map(Outcome::DeviceRunResult),
+other => Err(EngineError::internal("a command", format!("{} is not a command of this engine", body_name(&other)))),
+```
+
+  `body_name(&Body) -> &'static str` (new, real) gives the snake-case name of the variant, so no field of a command reaches an error (finding 18). The guards of section 2 and 14.5 rule 1 are **not** in P4.0: E419 puts them before these arms.
+- `is_stored` gets `Body::FinishMcpLogin(_) | Body::RunDeviceCommand(_)`. `beside` (in `impl Upper`) gets the "yes" rows of section 2: `RemoveMcpServer`, `BeginMcpLogin`, `FinishMcpLogin`, `ReconnectMcpServer`, `ListChatTools`, `ReadSubagent`, `RunDeviceCommand`, and `HubCall`.
+
+**`engine/work/src/chats/hub_upload.rs`.**
+
+```rust
+/// Section 16.2 of CONTRACTS-3.md. Until card E411, the part 3 path;
+/// E411 replaces this body with `self.hub_call_steps(call, caller).await`.
+pub(crate) async fn hub_call(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError>;
+/// CONTRACTS-4.md 5.3. Real code of P4.0, in this order.
+pub(crate) async fn hub_call_steps(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError>;
+/// The `pitwall mcp` connection of `caller` ended (5.3, rule 4 of the end).
+/// P4.0: an empty body. E411: `self.inner.hub_calls.end_connection(caller.connection)`.
+pub(crate) fn hub_connection_closed(&self, caller: &Caller);
+```
+
+`hub_call_steps`: (1) the size check and the `HubContext` of part 3; (2) `let input = self.tool_memory().await?.input_for(&chat_facts)` (E420); (3) `let tools = tools::offered_hub_tools(&input)` (E403); (4) `match hub::step(&call.message, &context, &tools)` (E404): `Reply(r)` → `HubReply { reply: r.unwrap_or_default() }`; `Cancel { request_id }` → `self.inner.hub_calls.cancel(caller.connection, &request_id)`, empty reply; `Call { id, tool, arguments }` → (5) `let Some(guard) = self.inner.hub_calls.register(caller.connection, &id, &chat.chat_id) else { empty reply }`; (6) when `tool.asks`: `hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await` (E411), whose `Asked::Ended` gives an empty reply, `Asked::Reply(outcome)` the reply of that outcome, `Asked::Run` goes on; (7) by `tool.kind`: `Outside { server, tool }` → `self.call_outside_tool(&server, &tool, arguments, &guard).await` (E410), `RunAgent` → `self.run_agent(&chat, arguments, &guard).await` (E414), `DeviceRun` → `self.device_run(&chat, arguments, &guard).await` (E415b), `WorkspaceInfo` → `step` never gives it, so a text error "internal: workspace_info is answered by the hub"; (8) `Some(outcome)` → `HubReply { reply: hub::call_reply(&id, &outcome) }`, `None` → an empty reply. `chat_facts` is `ChatFacts { chat_id, organization_id, workspace_id, family, nested: !parent.is_empty() }` (21.2 `tool_memory.rs`).
+
+**Signature files** (each body `not_built("<ID>")` unless marked real; doc comments say what this contract says):
+
+`engine/store/src/tools.rs` (E401):
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerRow { pub server_id: String, pub name: String, pub transport: String, pub command: Vec<String>,
+    pub env_names: Vec<String>, pub url: String, pub auth: String, pub header_name: String, pub enabled: bool,
+    pub oauth_issuer: String, pub oauth_redirect_uri: String, pub created_ms: u64 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpToolRow { pub server_id: String, pub position: u32, pub tool: String, pub hub_name: Option<String>,
+    pub description: String, pub input_schema: String, pub read_only: bool, pub listed_ms: u64 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolStateRow { pub organization_id: String, pub workspace_id: String, pub key: String, pub state: String, pub changed_ms: u64 }
+impl Store {
+    pub fn mcp_servers(&self) -> Result<Vec<McpServerRow>>;                       // by name
+    pub fn mcp_server(&self, server_id: &str) -> Result<Option<McpServerRow>>;
+    /// Insert or replace. A new name renames the keys `server:<old>` and `hub:<old>__…` and the
+    /// `hub_name` of its tools, in the same transaction. `reset_always`: every `always` row of
+    /// `hub:<name>__…` becomes `on` (6.1); the answer is the organizations whose rows changed.
+    pub fn upsert_mcp_server(&self, row: &McpServerRow, reset_always: bool, now_ms: u64) -> Result<Vec<String>>;
+    /// `NotFound`. Its tools go by cascade; its keys in the same transaction (4.2 rule 3).
+    pub fn remove_mcp_server(&self, server_id: &str) -> Result<()>;
+    pub fn set_oauth_client(&self, server_id: &str, issuer: &str, redirect_uri: &str) -> Result<()>;
+    pub fn mcp_tools(&self) -> Result<Vec<McpToolRow>>;                           // by server_id, position
+    pub fn replace_mcp_tools(&self, server_id: &str, tools: &[McpToolRow]) -> Result<()>;
+    pub fn tool_states(&self) -> Result<Vec<ToolStateRow>>;
+    pub fn set_tool_state(&self, row: &ToolStateRow) -> Result<()>;
+    pub fn remove_tool_state(&self, organization_id: &str, workspace_id: &str, key: &str) -> Result<()>;
+    pub fn agent_tools(&self, family: &str) -> Result<Option<Vec<String>>>;
+    pub fn set_agent_tools(&self, family: &str, tools: &[String], now_ms: u64) -> Result<()>;
+}
+```
+
+`engine/store/src/subagents.rs` (E402):
+
+```rust
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubAgentRow { pub subagent_id: String, pub organization_id: String, pub name: String, pub family: String,
+    pub description: String, pub prompt: String, pub model: String, pub tools: Vec<String>, pub updated_ms: u64 }
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceToolRow { pub device_id: String, pub name: String, pub paired_ms: u64, pub seen_ms: u64 }
+impl Store {
+    pub fn subagents(&self) -> Result<Vec<SubAgentRow>>;                         // empty prompts; by organization, family, name
+    pub fn subagents_of(&self, organization_id: &str, family: &str) -> Result<Vec<SubAgentRow>>; // with prompts, by name
+    pub fn subagent(&self, subagent_id: &str) -> Result<Option<SubAgentRow>>;   // with its prompt
+    pub fn count_subagents(&self, organization_id: &str, family: &str) -> Result<usize>;
+    pub fn upsert_subagent(&self, row: &SubAgentRow) -> Result<()>;             // `Exists` for the name
+    pub fn remove_subagent(&self, subagent_id: &str) -> Result<()>;             // `NotFound`
+    pub fn device_tools(&self) -> Result<Vec<DeviceToolRow>>;                   // by name with no case
+    pub fn upsert_device_tool(&self, row: &DeviceToolRow) -> Result<()>;        // `Exists` for a name of another device
+    pub fn remove_device_tool(&self, device_id: &str) -> Result<bool>;
+    pub fn set_device_seen(&self, device_id: &str, seen_ms: u64) -> Result<()>;
+    pub fn parent_chat_id(&self, chat_id: &str) -> Result<String>;              // `NotFound` for no chat
+    pub fn parent_chat_ids(&self) -> Result<HashMap<String, String>>;           // only chats with a parent
+    /// Writes only when the column is ''. The same value again: Ok. Another value: `Refused`.
+    pub fn set_parent_chat_id(&self, chat_id: &str, parent_chat_id: &str) -> Result<()>;
+}
+```
+
+`engine/agent/src/tools.rs` (E403; `pub mod tools;` in `lib.rs`):
+
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Family { Claude, Codex, OpenCode }
+impl Family {
+    /// `claude` → Claude; `codex` → Codex; `acp` with the flavor `opencode` → OpenCode; else None.
+    pub fn of(kind: &str, flavor: &str) -> Option<Family>;
+    pub fn name(self) -> &'static str;                 // "claude", "codex", "opencode"
+    /// The fixed lists of 10.3 (Codex, OpenCode). Empty for Claude.
+    pub fn builtins(self) -> &'static [&'static str];
+}
+pub fn hub_name(server: &str, tool: &str, taken: &HashSet<String>) -> Option<String>;
+pub fn assign_hub_names(server: &str, tools: &[String], before: &HashMap<String, String>) -> Vec<Option<String>>;
+pub fn parse_key(key: &str) -> Option<ToolKey>;      // 10.1; None for a key that does not parse
+/// 13.2 rule 3: empty, or 1 to SUBAGENT_MODEL_MAX_BYTES, no space, no control character, not starting with '-'.
+pub fn is_model_name(model: &str) -> bool;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolKey { Builtin { family: Family, name: String }, Hub(String), Server(String) }
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerFacts { pub name: String, pub state: pb::McpServerState, pub tools: Vec<McpToolRow> }
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ChatToolsInput {
+    pub chat_id: String,
+    pub family: Option<Family>,
+    /// 10.3: the built-in list; None when the agent never reported (Claude) or has no family.
+    pub builtins: Option<Vec<String>>,
+    pub organization: HashMap<String, pb::ToolState>, // key → state of the organization rows
+    pub workspace: HashMap<String, pb::ToolState>,    // key → state of the workspace rows
+    pub servers: Vec<ServerFacts>,                    // by name
+    pub devices: Vec<(String, bool)>,                 // name, connected; by name with no case
+    pub agents: Vec<(String, String)>,                // the registry: id, name
+    pub nested: bool,
+    pub outside: bool,                                // 5.2
+}
+#[derive(Debug, Clone, PartialEq)]
+pub enum HubToolKind { WorkspaceInfo, RunAgent, DeviceRun, Outside { server: String, tool: String } }
+#[derive(Debug, Clone, PartialEq)]
+pub struct HubTool { pub hub_name: String, pub description: String, pub input_schema: serde_json::Value,
+    pub kind: HubToolKind, pub offered: bool, pub why: String, pub asks: bool }
+pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools;
+/// Every hub tool of the chat in the order of 5.2, `offered` false ones included (a call of
+/// one is refused with its `why`); a tool whose state is OFF is in the list with `offered` false
+/// and `why` "This tool is off in Pitwall.". `HUB_TOOLS_MAX` counts the offered ones.
+pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool>;
+```
+
+`McpToolRow` comes from `pitwall_store` (the agent crate depends on the store crate already).
+
+`engine/agent/src/hub.rs` (E404, new items beside the old):
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub enum HubStep { Reply(Option<String>), Call { id: serde_json::Value, tool: HubTool, arguments: serde_json::Value },
+    Cancel { request_id: serde_json::Value } }
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallOutcome {
+    /// The `result` of an outside server, passed as it came (6.5 rule 4).
+    Result(serde_json::Value),
+    /// A text for the agent.
+    Text { text: String, is_error: bool },
+    /// A JSON-RPC error of the server (6.5 rule 5).
+    ServerError { server: String, code: i64, message: String },
+}
+pub fn step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep;
+pub fn call_reply(id: &serde_json::Value, outcome: &CallOutcome) -> String;
+```
+
+`engine/cli/src/mcp.rs` (E405): the signature of `run` stays; its doc comment becomes 5.5.
+
+`engine/agent/src/mcp_client.rs` (E406; `pub mod mcp_client;`):
+
+```rust
+/// Carries whole JSON-RPC messages. `send` returns when the message is handed over, never when
+/// its answer comes; answers and requests of the server come through `recv`.
+pub trait McpTransport: Send + 'static {
+    fn send(&mut self, message: String) -> impl Future<Output = Result<(), McpClientError>> + Send;
+    /// `Ok(None)`: the connection ended.
+    fn recv(&mut self) -> impl Future<Output = Result<Option<String>, McpClientError>> + Send;
+}
+pub struct StdioTransport { _private: () }
+impl StdioTransport { pub fn new(stdin: tokio::process::ChildStdin, stdout: tokio::process::ChildStdout) -> StdioTransport; }
+impl McpTransport for StdioTransport { /* not_built("E406") */ }
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServerTool { pub name: String, pub description: String, pub input_schema: serde_json::Value, pub read_only: bool }
+#[derive(Debug, thiserror::Error)]
+pub enum McpClientError {
+    #[error("the server did not answer in time")] Timeout,
+    #[error("the server did not speak MCP: {0}")] NotMcp(String),
+    #[error("the connection ended")] Closed,
+    #[error("a message above the limit")] TooLarge,
+    #[error("{0}")] Transport(String),
+}
+#[derive(Clone)]
+pub struct McpClient { _private: () }
+pub enum ServerEvent { ToolsChanged, Closed }
+impl McpClient {
+    /// The handshake of 6.4 rule 1 within `wait` for each answer, then the list. One reader task.
+    pub async fn start<T: McpTransport>(transport: T, version: &str, wait: Duration)
+        -> Result<(McpClient, Vec<ServerTool>, tokio::sync::mpsc::Receiver<ServerEvent>), McpClientError>;
+    pub async fn list_tools(&self, wait: Duration) -> Result<Vec<ServerTool>, McpClientError>;
+    /// Dropping the future before the answer sends `notifications/cancelled` for it.
+    pub async fn call(&self, tool: &str, arguments: serde_json::Value, wait: Duration)
+        -> Result<Result<serde_json::Value, (i64, String)>, McpClientError>;
+    pub async fn close(&self);
+}
+```
+
+`engine/net/src/mcp_http.rs` (E407):
+
+```rust
+pub trait TokenSource: Send + Sync + 'static {
+    fn token(&self) -> Pin<Box<dyn Future<Output = Result<Secret, HttpError>> + Send + '_>>;
+    /// The server answered 401 with `token`: refresh once (8.4).
+    fn refused(&self, token: &Secret) -> Pin<Box<dyn Future<Output = Result<Secret, HttpError>> + Send + '_>>;
+}
+#[derive(Clone)]
+pub enum LoginHeader { None, Header { name: String, value: Secret }, Bearer(Arc<dyn TokenSource>) }
+#[derive(Debug, Clone, Copy)]
+pub struct HttpWaits { pub connect: Duration, pub answer: Duration }
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum HttpError {      // each Display is the fixed text of section 18; `at` is the origin and path only
+    #[error("The server could not be reached.")] Unreachable { at: String, cause: String },
+    #[error("The certificate of the server is not valid.")] Certificate { at: String, cause: String },
+    #[error("The server did not answer in time.")] Timeout { at: String },
+    #[error("The server did not speak MCP.")] NotMcp { at: String, cause: String },
+    #[error("The server refused the login.")] Refused { at: String },
+    #[error("The server answered with a redirect.")] Redirect { at: String },
+    #[error("The server did not speak MCP.")] TooLarge { at: String },
+    #[error("Log in to use this server.")] NeedsLogin,
+}
+pub struct HttpTransport { _private: () }
+impl HttpTransport { pub fn new(url: &str, login: LoginHeader, version: &str, waits: HttpWaits) -> Result<HttpTransport, HttpError>; }
+impl McpTransport for HttpTransport { /* not_built("E407") */ }
+/// One HTTPS (or loopback HTTP) request, no redirect followed, a body of at most `max_bytes`. For OAuth (E408).
+pub struct HttpAnswer { pub status: u16, pub headers: Vec<(String, String)>, pub body: Vec<u8> }
+pub async fn request(method: &str, url: &str, headers: &[(&str, &str)], body: Option<Vec<u8>>,
+    max_bytes: usize, waits: HttpWaits, allow_loopback_http: bool) -> Result<HttpAnswer, HttpError>;
+pub struct SseReader { _private: () }
+impl SseReader { pub fn new() -> SseReader; pub fn push(&mut self, bytes: &[u8]) -> Vec<String>; } // the data of each event
+```
+
+`engine/net/src/oauth.rs` (E408):
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct Discovery { pub issuer: String, pub authorization_endpoint: String, pub token_endpoint: String,
+    pub registration_endpoint: Option<String>, pub scope: Option<String>, pub resource: String }
+#[derive(Debug, Clone)]
+pub struct OAuthClient { pub client_id: String, pub client_secret: Option<Secret> }
+#[derive(Debug, Clone)]
+pub struct Token { pub access_token: Secret, pub refresh_token: Option<Secret>, pub expires_at_ms: u64, pub scope: String }
+impl Token { pub fn to_secret(&self) -> Secret; pub fn from_secret(value: &Secret) -> Result<Token, OAuthError>; }
+impl OAuthClient { pub fn to_secret(&self) -> Secret; pub fn from_secret(value: &Secret) -> Result<OAuthClient, OAuthError>; }
+pub struct Flow { pub flow_id: String, pub server_id: String, pub discovery: Discovery, pub client: OAuthClient,
+    pub new_client: bool, pub redirect_uri: String, pub expires_ms: u64, /* private: the verifier, the state */ }
+pub struct Flows { _private: () }
+impl Flows {
+    pub fn new(wait: Duration) -> Flows;
+    pub fn begin(&self, server_id: &str, discovery: Discovery, client: OAuthClient, new_client: bool, redirect_uri: &str, now_ms: u64) -> pb::McpLogin;
+    /// `FlowNotFound`; `StateMismatch` keeps the flow (8.3 rule 1).
+    pub fn take(&self, server_id: &str, flow_id: &str, state: &str, now_ms: u64) -> Result<Flow, OAuthError>;
+}
+pub async fn discover(server_url: &str, waits: HttpWaits) -> Result<Discovery, OAuthError>;
+pub async fn register(discovery: &Discovery, redirect_uri: &str, waits: HttpWaits) -> Result<OAuthClient, OAuthError>;
+pub async fn exchange(flow: &Flow, code: &str, now_ms: u64, waits: HttpWaits) -> Result<Token, OAuthError>;
+pub async fn refresh(discovery: &Discovery, client: &OAuthClient, token: &Token, now_ms: u64, waits: HttpWaits) -> Result<Token, OAuthError>;
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OAuthError {     // each Display is a fixed text of section 18; `at` holds no query
+    #[error("The server has no login data.")] NoLoginData { at: String },
+    #[error("The login data of the server does not match its URL.")] Mismatch { at: String },
+    #[error("The login server could not be reached.")] Unreachable { at: String, cause: String },
+    #[error("The login server does not support PKCE.")] NoPkce,
+    #[error("This server needs a client ID that Pitwall cannot register.")] NoRegistration,
+    #[error("The registration of Pitwall failed.")] RegistrationFailed { cause: String },
+    #[error("The login page refused the login.")] Refused,
+    #[error("The token request failed.")] TokenFailed { cause: String },
+    #[error("The login took too long, or the engine restarted. Log in again.")] FlowNotFound,
+    #[error("the state of the redirect is not the one of the login")] StateMismatch,
+    #[error("The login expired. Log in again.")] LoginAgain,
+}
+```
+
+`engine/work/src/secrets.rs` (E409): 7.3, with `pub use pitwall_core::Secret;` and `impl From<SecretError> for EngineError` (`Corrupt` → `FAILED_PRECONDITION`, `Io` → `INTERNAL`). `engine/cli/src/doctor.rs`: the check `secrets` as a function `fn check_secrets(paths: &Paths) -> Check` (the type of the other checks) whose body is `not_built("E409")`, **not yet called** by the list of checks (E409 adds the call), so `pitwall doctor` keeps working.
+
+`engine/work/src/tool_memory.rs` (E420; `pub(crate) mod tool_memory;`):
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatFacts { pub chat_id: String, pub organization_id: String, pub workspace_id: String,
+    pub family: Option<Family>, pub nested: bool }
+pub struct ToolMemory { _private: () }
+impl ToolMemory {
+    /// Reads the servers, their tools, the tool states, the devices and the `agent_tools` rows.
+    pub fn load(store: &Store) -> Result<ToolMemory, StoreError>;
+    pub fn set_server(&self, row: McpServerRow);
+    pub fn set_server_state(&self, server_id: &str, state: pb::McpServerState);
+    pub fn remove_server(&self, server_id: &str);
+    pub fn set_tools(&self, server_id: &str, tools: Vec<McpToolRow>);
+    pub fn set_tool_state(&self, organization_id: &str, workspace_id: &str, key: &str, state: Option<pb::ToolState>);
+    pub fn remove_workspace(&self, workspace_id: &str);
+    pub fn set_devices(&self, devices: Vec<(String, bool)>);
+    /// The last built-in list of a chat (10.3), and the `agent_tools` row of its family.
+    pub fn set_chat_builtins(&self, chat_id: &str, family: Family, tools: Vec<String>);
+    pub fn set_agents(&self, agents: Vec<(String, String)>);
+    /// Every field of `ChatToolsInput` for this chat (10.4). `outside` is `family == Some(Claude)` (5.2).
+    pub fn input_for(&self, chat: &ChatFacts) -> ChatToolsInput;
+    /// The sorted hub names that `tools/list` offers the chat: a part of the digest of 10.6.
+    pub fn offered_names(&self, chat: &ChatFacts) -> Vec<String>;
+}
+```
+
+`engine/work/src/mcp_servers.rs` (E410; `pub(crate) mod mcp_servers;`): `pub(crate) struct Servers { _private: () }` with a real `Servers::new()`; `pub struct Retry` with `new(first, max)`, `next(&mut self) -> Duration`, `reset(&mut self)`; `impl Engine`: `upsert_mcp_server(&self, pb::UpsertMcpServer) -> Result<pb::McpServer, EngineError>`, `remove_mcp_server(&self, &str) -> Result<(), EngineError>`, `set_mcp_secret(&self, pb::SetMcpSecret) -> Result<(), EngineError>`, `begin_mcp_login(&self, pb::BeginMcpLogin) -> Result<pb::McpLogin, EngineError>`, `finish_mcp_login(&self, pb::FinishMcpLogin) -> Result<pb::McpServer, EngineError>`, `reconnect_mcp_server(&self, &str) -> Result<pb::McpServer, EngineError>`, `start_mcp_servers(&self)` (6.4 rule 6; E419 calls it), `stop_mcp_servers(&self)` (async; E419 calls it at the stop), `call_outside_tool(&self, server: &str, tool: &str, arguments: Value, guard: &CallGuard) -> Option<CallOutcome>`, and `mcp_server_snapshot(&self) -> Vec<pb::McpServer>` (for `HostSnapshot`). All `pub(crate)`, all async but `start_mcp_servers` and the snapshot.
+
+`engine/work/src/tool_profile.rs` (E412; `pub(crate) mod tool_profile;`): `impl Engine`: `list_chat_tools(&self, &str) -> Result<pb::ChatTools, EngineError>`, `set_tool_state(&self, pb::SetToolState) -> Result<(), EngineError>`, `upsert_subagent(&self, pb::UpsertSubAgent) -> Result<pb::SubAgent, EngineError>`, `remove_subagent(&self, &str) -> Result<(), EngineError>`, `read_subagent(&self, &str) -> Result<pb::SubAgent, EngineError>`, `subagent_snapshot(&self) -> Result<Vec<pb::SubAgent>, EngineError>`, and the pure `pub fn check_subagent(&pb::SubAgent) -> Result<(), EngineError>` (12.1).
+
+`engine/work/src/chats/hub_calls.rs` (E411): `HubCalls` with a real `new()`; `register(&self, connection: u64, id: &Value, chat_id: &str) -> Option<CallGuard>` (None: the key was cancelled before), `cancel(&self, connection: u64, id: &Value)`, `end_chat(&self, chat_id: &str)`, `end_connection(&self, connection: u64)`; `CallGuard` (dropping it removes the key) with `async fn ended(&self)` and `fn chat_id(&self) -> &str`.
+
+`engine/work/src/chats/hub_approval.rs` (E411): `pub(crate) enum Asked { Run, Reply(CallOutcome), Ended }`; `pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, arguments: &Value, guard: &CallGuard) -> Asked`; and `pub(crate) async fn answer_engine_question(engine: &Engine, answer: &pb::AnswerApproval) -> Result<(), EngineError>`, which `answer_approval` of `chats.rs` calls for a `hub-` request (E411 adds that call). `engine/agent/src/notes.rs`: `pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description: &str, input: &serde_json::Value, server: &str) -> Vec<u8>` and `pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u8>` (E411).
+
+`engine/work/src/chats/run_agent.rs` (E414): `impl Engine { pub(crate) async fn run_agent(&self, chat: &pb::Chat, arguments: Value, guard: &CallGuard) -> Option<CallOutcome> }`.
+
+`engine/work/src/device_tool.rs` (E415a, E415b; `pub(crate) mod device_tool;`): `pub(crate) struct DeviceTools { _private: () }` with a real `new()`; `impl Engine`: E415a `register_device(&self, caller: &Caller, pb::RegisterDevice) -> Result<pb::DeviceTool, EngineError>`, `unregister_device(&self, caller: &Caller) -> Result<(), EngineError>`, `watch_device(&self, caller: &Caller) -> Result<DeviceSubscription, EngineError>`, `device_snapshot(&self) -> Result<Vec<pb::DeviceTool>, EngineError>`, `forget_revoked_devices(&self)`; E415b `answer_device_run(&self, caller: &Caller, pb::AnswerDeviceRun) -> Result<(), EngineError>`, `device_run(&self, chat: &pb::Chat, arguments: Value, guard: &CallGuard) -> Option<CallOutcome>`.
+
+`engine/work/src/device_run.rs` (E416; `pub mod device_run;`): `pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::DeviceRunResult, EngineError>` (14.5 rules 2 to 9; the checks of rule 1 are E419's guard).
+
+`engine/agent/src/claude/driver.rs`: `Spec` gets `pub disallowed_tools: Vec<String>` and `pub agents_json: String` (empty: no flag), both empty by `Default`; `arguments` does not read them yet (E413 does). No test builds a `Spec` with every field.
+
+**Acceptance tests** (each in its card; they exist after P4.0 and fail): `engine/store/tests/e401_tools.rs`, `engine/store/tests/e402_subagents.rs`, `engine/agent/tests/e403_tools.rs`, `engine/agent/tests/e404_hub_step.rs`, `engine/cli/tests/e405_mcp_calls.rs`, `engine/agent/tests/e406_mcp_client.rs`, `engine/net/tests/e407_mcp_http.rs`, `engine/net/tests/e408_oauth.rs`, `engine/work/tests/e409_secrets.rs`, `engine/cli/tests/e409_doctor.rs`, `engine/work/tests/e410_mcp_servers.rs`, `engine/agent/tests/e411_notes.rs`, `engine/work/tests/e411_hub_approval.rs`, `engine/work/tests/e412_tool_profile.rs`, `engine/work/tests/e413_claude_start.rs`, `engine/work/tests/e414_run_agent.rs`, `engine/work/tests/e415a_device_register.rs`, `engine/work/tests/e415b_device_run.rs`, `engine/work/tests/e416_device_run.rs`, `engine/work/tests/e419_wiring.rs` (with a real connection: `pitwall_net` over the local socket and the WebSocket of a test engine), `engine/work/tests/e420_tool_memory.rs`, and the unit test `e419_device_stream_name` in `engine/protocol/src/ids.rs`. Their test names are in each card.
+
+**Test support** (P4.0, no secret in any): `engine/cli/tests/support/fake_hub.rs` (5.5 rule 8); `engine/agent/tests/support/fake_mcp_server.py` (a stdio MCP server whose answers, pages, delays, pings and requests the test sets by arguments); `engine/work/tests/support/mcp_echo.py` (a stdio server with one tool `echo` that answers `ok` when `TOKEN` is the value of its argument `expect`, and prints the value of `TOKEN` to stderr); `engine/net/tests/support/http_server.rs` (an HTTP/1.1 test server on `127.0.0.1:0` whose answers each test scripts, with TLS from the fixture below); `engine/net/tests/fixtures/self-signed.pem` and `self-signed.key` (a certificate for `127.0.0.1` that no system trusts, made once by the lead with `openssl req -x509`, valid 100 years; not a secret); `tests/fixtures/p4/` (the `init` frame of D1 with one agent MCP tool added, for E403 and E413).
+
+**`tasks/xfail.txt`**, one line each: `E401`, `E402`, `E403`, `E404`, `E405`, `E406`, `E407`, `E408`, `E409`, `E410`, `E411`, `E412`, `E413`, `E414`, `E415a`, `E415b`, `E416`, `E417`, `E418`, `E419`, `E420`, `A401`, `A402`, `A403`, `A404`, `A405`, `A406`, `A407`, `A408`. The lead removes a line in the commit that merges the card.
+
+### 21.3 P4.0 in `apple/`
+
+The app writer of P4.0 does exactly this, in one commit, and runs `swift build` and `swift test` of both packages (every test that existed passes; the part 4 tests fail or stop at "not built yet" and are left out by `xfail.txt`).
+
+- `apple/PitwallKit/Sources/PitwallKit/Proto/pitwall.pb.swift`: generated again from the schema of this card, with the same `protoc-gen-swift` as the file of today. Every `switch` of the two packages that no longer compiles (a new case of an enum, a new `oneof`) gets the arm that the nearest arm gives an unknown value; no behavior.
+- `Proto/SecretDebug.swift` (new, real): `extension PWSetMcpSecret { public var debugDescription: String }` printing `SetMcpSecret(serverID: …, slot: …, value: <n> bytes)`.
+- `Codec/IDs.swift`: `StreamName.device`, read from and written as `"device"` (real). A test `a401_deviceStreamName` (its prefix is A401's; it passes from P4.0).
+- `Limits.swift`: the names of 22.2, in the lower camel case of the file (`MCP_SERVER_NAME_MAX` → `mcpServerNameMax`), times as `TimeInterval`.
+- `MacApp/Sources/PitwallMacUI/ShellModel.swift`: `DrawerKind.tools` last, title "Tools", symbol `wrench.and.screwdriver`, empty text "Open a chat to see its tools."; `Shell/ShellMarks.swift`: a mark for it; `Review/ReviewController.swift`: `case .tools` beside `case .terminal` in each `switch` (no behavior; A408 gives it its drawer). The `a02_` tests iterate `DrawerKind.allCases`; the writer checks that they pass with five drawers, and stops and tells the lead if one does not.
+- **Signature files** (every body `notBuilt("<ID>")`, every type `Sendable`, stores `@MainActor` as `HostStore`):
+  - `PitwallKit/Tools/ToolsStore.swift` (A401): `@MainActor public final class ToolsStore` with `servers: [PWMcpServer]`, `subagents: [PWSubAgent]`, `devices: [PWDeviceTool]`, `init()`, `apply(snapshot: PWHostSnapshot)`, `apply(event: PWHostEvent) -> ToolsChange?` (`enum ToolsChange: Equatable, Sendable { case servers, subagents, devices, tools(organizationID: String, workspaceID: String) }`).
+  - `PitwallKit/Connection/ToolCommands.swift` (A401): `extension Connection` with one `async throws` function for each command of section 2 but `run_device_command` and the three device commands of the host: `upsertMcpServer(_:) -> PWMcpServer`, `removeMcpServer(_:)`, `setMcpSecret(serverID:slot:value:)`, `beginMcpLogin(serverID:redirectPort:) -> PWMcpLogin`, `finishMcpLogin(serverID:flowID:code:state:error:) -> PWMcpServer`, `reconnectMcpServer(_:) -> PWMcpServer`, `listChatTools(_:) -> PWChatTools`, `setToolState(organizationID:workspaceID:key:state:)`, `upsertSubAgent(_:) -> PWSubAgent`, `removeSubAgent(_:)`, `readSubAgent(_:) -> PWSubAgent`; and, for A406, `registerDevice(name:) -> PWDeviceTool`, `unregisterDevice()`, `answerDeviceRun(requestID:decision:result:)`, `runDeviceCommand(_:cwd:timeoutS:) -> PWDeviceRunResult`.
+  - `PitwallKit/Tools/CommandSplit.swift` (A403): `public enum CommandSplit { public static func split(_ line: String) throws -> [String] }`, `public struct CommandSplitError: Error, Equatable`. Not `CommandLine`: that name is the standard library's, and `main.swift` uses `CommandLine.arguments`.
+  - `PitwallKit/Tools/OAuthCatcher.swift` (A404): `public final class OAuthCatcher: Sendable` with `init(wait: TimeInterval)`, `start() async throws -> UInt16` (the port), `redirect(forState:) async throws -> OAuthRedirect`, `stop()`, and `static func mayOpen(_ url: URL, serverURL: URL) -> Bool`; `public struct OAuthRedirect: Equatable, Sendable { code, state, error }`.
+  - `PitwallKit/Tools/DeviceAllowList.swift` (A406): `public struct DeviceAllowList` with `init(file: URL) throws`, `contains(hostRecord:command:cwd:) -> Bool`, `add(hostRecord:command:cwd:now:) throws`, `remove(hostRecord:command:cwd:) throws`, `entries(hostRecord:) -> [Entry]`, `isFull(hostRecord:) -> Bool`.
+  - `PitwallKit/Tools/DeviceRequests.swift` (A406): `@MainActor public final class DeviceRequests` with `init(wait: TimeInterval, allowList: DeviceAllowList, clock: @escaping @Sendable () -> Date)`, `reset(hostRecord:pending:hostOffset:)`, `receive(hostRecord:event:) -> [DeviceAction]`, `answer(requestID:decision:) -> [DeviceAction]`, `cards(hostRecord:) -> [DeviceCard]`, `static func escaped(_ command: String) -> String` (14.4 rule 7); `public enum DeviceAction: Equatable, Sendable { case show(DeviceCard), remove(String), run(PWDeviceRunRequest, PWDeviceDecision), answer(requestID: String, decision: PWDeviceDecision, result: PWDeviceRunResult?), notify(String) }`; `public struct DeviceCard: Equatable, Sendable`.
+  - `PitwallKit/Chat/NestedRuns.swift` (A407): `public enum NestedRuns { static func row(_ run: PWNestedRun) -> NestedRunRow; static func ordered(_ chats: [PWChat]) -> [(chat: PWChat, depth: Int, orphan: Bool)] }`, `public struct NestedRunRow: Equatable, Sendable`.
+  - `MacUI/Tools/ToolsDrawerView.swift` (A402): `ToolsDrawerModel` (built from `PWChatTools` and the agent name), `enum ToolsDrawerAction { case set(key: String, state: PWToolState) }`, `final class ToolsDrawerView: NSView` with `model` and `onAction`.
+  - `MacUI/Tools/McpServersSheet.swift` (A403): `McpServersModel`, `McpServerForm` (with `validate() -> [String]` of 6.1), `enum McpServersAction`, `final class McpServersSheet: NSView`.
+  - `MacUI/Tools/SubAgentsEditor.swift` (A405): `SubAgentsModel`, `SubAgentForm` (with `validate() -> [String]` of 12.1), `enum SubAgentsAction`, `final class SubAgentsEditor: NSView`.
+  - `MacUI/Tools/DeviceCardPanel.swift` (A406): `final class DeviceCardPanel: NSPanel` with `init(card: DeviceCard)`, `onDecision`, and `override var canBecomeKey: Bool { false }` (real: 14.4 rule 8).
+  - `MacUI/Chat/NestedRunViews.swift` (A407): `final class NestedRunRowView: NSView`, `final class EngineQuestionButtons: NSView`.
+- **Acceptance tests**: `PitwallKit/Tests/PitwallKitTests/A401ToolsTests.swift`, `A403CommandSplitTests.swift`, `A404CatcherTests.swift`, `A406DeviceTests.swift`, `A407NestedTests.swift`; `MacApp/Tests/PitwallMacUITests/A402ToolsDrawerTests.swift`, `A403ServersSheetTests.swift`, `A405SubAgentsTests.swift`, `A406CardPanelTests.swift`, `A407NestedViewsTests.swift`, `A408WiringTests.swift`. Names in each card.
+- **Fixtures**: `MacApp/Sources/PitwallMacUI/Fixture/chat-tools.json` (a `ChatTools` of a Claude chat with every kind of row of 10.4), `mcp-servers.json` (one server in each state), `subagents.json`, `device-request.json` (a command with a U+202E and a line end).
+
+### 21.4 The start of part 4 in the engine (card E419)
+
+In `start_with_waits`, after the engine listens, beside the rest: `secrets()` (a `Corrupt` file is logged and the engine starts, 7.3), `tool_memory()` and `ToolMemory::set_agents` from the registry of agents (before part 5: `claude` only, with the name of its entry), the `PATH` of the login shell (6.2 rule 8), `start_mcp_servers()`, `forget_revoked_devices()`. In the stop of the engine: `stop_mcp_servers()` before the agents stop. `HostSnapshot` gets `mcp_servers`, `subagents` and `devices` (section 2), and `Chat.parent_chat_id` from `parent_chat_ids()` wherever a `pb::Chat` is made.
 
 ## 22. Shared changes
 
 Each is the lead's, in its own commit. The text below is the change.
 
-### 22.1 Crates (P4.1, alone on main, first)
+### 22.1 Crates (P4.1: merged on main)
 
-The smallest set for HTTPS with no OpenSSL: `rustls` with the `ring` provider, `tokio-rustls` for the stream, `rustls-native-certs` for the roots of the system, and `hyper`'s own client (no `hyper-util` client, no `reqwest`). `security-framework` comes with `rustls-native-certs` on macOS, and the protected store uses it directly (W17). `base64` and `percent-encoding` are in `Cargo.lock` already (as crates of other crates); they become direct dependencies.
+**P4.1 is merged on main** as this section says, without `security-framework` as a direct dependency, and with `base64` in `pitwall-work` too. **No card uses `base64` in `work` yet**: PKCE (E408) is in `net`, and `work` stores tokens as JSON text. The lead may take the line out of `engine/work/Cargo.toml` in a later commit; no card of part 4 needs it. P4.0 adds two path dependencies (21.2, "Cargo"): `pitwall-agent` to `net`, `pitwall-net` to `work`.
+
+The smallest set for HTTPS with no OpenSSL: `rustls` with the `ring` provider, `tokio-rustls` for the stream, `rustls-native-certs` for the roots of the system, and `hyper`'s own client (no `hyper-util` client, no `reqwest`). `security-framework` is not a direct dependency: the protected store is a file (W17). It may still come into `Cargo.lock` on macOS as a crate of `rustls-native-certs`, which reads the trust settings of the system through it (6.3 rule 6). `base64` and `percent-encoding` are in `Cargo.lock` already (as crates of other crates); they become direct dependencies.
 
 `engine/Cargo.toml`, `[workspace.dependencies]` (the `hyper` line is replaced; the others are new):
 
@@ -800,17 +1325,11 @@ percent-encoding = "2.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-native-certs = "0.8"
-security-framework = "3"
 ```
 
 `engine/net/Cargo.toml`, `[dependencies]`: `http-body-util.workspace = true`, `base64.workspace = true`, `percent-encoding.workspace = true`, `rustls.workspace = true`, `tokio-rustls.workspace = true`, `rustls-native-certs.workspace = true`.
 
-`engine/work/Cargo.toml`: `base64.workspace = true` in `[dependencies]`, and
-
-```toml
-[target.'cfg(target_os = "macos")'.dependencies]
-security-framework.workspace = true
-```
+`engine/work/Cargo.toml`: `base64.workspace = true` in `[dependencies]` (merged; no user yet, see above). No target-specific section.
 
 `engine/agent/Cargo.toml`: `sha2.workspace = true` when it is not there yet (the hash of 5.1).
 
@@ -824,7 +1343,7 @@ security-framework.workspace = true
 | `tokio-rustls` | MIT OR Apache-2.0 | allowed |
 | `rustls-native-certs` | Apache-2.0 OR ISC OR MIT | allowed |
 | `openssl-probe` (Linux) | MIT OR Apache-2.0 | allowed |
-| `security-framework`, `security-framework-sys`, `core-foundation`, `core-foundation-sys` (macOS) | MIT OR Apache-2.0 | allowed |
+| `security-framework`, `security-framework-sys`, `core-foundation`, `core-foundation-sys` (macOS, only as crates of `rustls-native-certs`; not direct) | MIT OR Apache-2.0 | allowed |
 | `zeroize` | Apache-2.0 OR MIT | allowed |
 | `cc` (to build `ring`) | MIT OR Apache-2.0 | allowed |
 
@@ -832,16 +1351,20 @@ The licenses and versions are from memory, except `ring`: the sandbox has no int
 
 ### 22.2 The limits files
 
-Every name of section 16 goes into `engine/core/src/limits.rs` with the row as its doc comment, but those marked "client only"; the head comment adds "and of CONTRACTS-4.md section 16". `Limits.swift` gets the names that the app uses: `MCP_SERVER_NAME_MAX`, `MCP_COMMAND_ARGS_MAX`, `MCP_COMMAND_ARG_MAX_BYTES`, `MCP_ENV_MAX`, `MCP_URL_MAX_BYTES`, `SECRET_MAX_BYTES`, `OAUTH_LOGIN_WAIT`, `OAUTH_CATCHER_REQUEST_MAX_BYTES`, `TOOL_DESCRIPTION_SHOW_BYTES`, `SUBAGENTS_MAX`, `SUBAGENT_NAME_MAX`, `SUBAGENT_DESCRIPTION_MAX_BYTES`, `SUBAGENT_PROMPT_MAX_BYTES`, `SUBAGENT_MODEL_MAX_BYTES`, `SUBAGENT_TOOLS_MAX`, `DEVICE_NAME_MAX`, `DEVICE_COMMAND_MAX_BYTES`, `DEVICE_CWD_MAX_BYTES`, `DEVICE_RUN_MAX_TIMEOUT`, `DEVICE_APPROVAL_WAIT`, `DEVICE_OUTPUT_MAX_BYTES`, `DEVICE_ALLOW_MAX`.
+Every name of section 16 goes into `engine/core/src/limits.rs` with the row as its doc comment, but those marked "client only"; the head comment adds "and of CONTRACTS-4.md section 16". `Limits.swift` gets the names that the app uses: `MCP_SERVER_NAME_MAX`, `MCP_COMMAND_ARGS_MAX`, `MCP_COMMAND_ARG_MAX_BYTES`, `MCP_ENV_MAX`, `MCP_URL_MAX_BYTES`, `SECRET_MAX_BYTES`, `OAUTH_LOGIN_WAIT`, `OAUTH_CATCHER_REQUEST_MAX_BYTES`, `TOOL_DESCRIPTION_SHOW_BYTES`, `SUBAGENTS_MAX`, `SUBAGENT_NAME_MAX`, `SUBAGENT_DESCRIPTION_MAX_BYTES`, `SUBAGENT_PROMPT_MAX_BYTES`, `SUBAGENT_MODEL_MAX_BYTES`, `SUBAGENT_TOOLS_MAX`, `DEVICE_NAME_MAX`, `DEVICE_COMMAND_MAX_BYTES`, `DEVICE_CWD_MAX_BYTES`, `DEVICE_RUN_MAX_TIMEOUT`, `DEVICE_APPROVAL_WAIT`, `DEVICE_OUTPUT_MAX_BYTES`, `DEVICE_PENDING_MAX`, `DEVICE_REPLY_MARGIN`, `DEVICE_ALLOW_MAX`, `DEVICE_CARD_ARM`. In `Limits.swift` each name is in the lower camel case of that file (`MCP_SERVER_NAME_MAX` → `mcpServerNameMax`), and a time is a `TimeInterval`. `DEVICE_PENDING_MAX` and `DEVICE_REPLY_MARGIN` go to both files (the app caps its cards and checks the time left, 14.4).
 
 ### 22.3 The schema
 
 Done in this card: `proto/pitwall/v1/pitwall.proto`, section 3. The head comment of the file gets "and part 4 (CONTRACTS-4.md)", and rule 4 gets: "except `folder` (see OpenTerminal) and `McpServer.command` (CONTRACTS-4.md section 3)".
 
+`engine/protocol/build.rs` (P4.0): `prost_build::Config::new().skip_debug(["pitwall.v1.SetMcpSecret"])` before `.file_descriptor_set_path(…)`, and the hand-written `Debug` of section 3.
+
 ### 22.4 `CONTRACTS.md`
 
 - Section 5, after the table: "Part 4 adds the limits of CONTRACTS-4.md section 16."
 - Section 11.3, a last line: "The app opens a loopback port of its own only for an OAuth login (CONTRACTS-4.md 8.5). It is not a listener of the engine."
+- Section 6 (the streams), a row: "`device` (part 4): the requests of the device tool for the device of this connection. No position; a subscribe always gets a reset. Only on the WebSocket, only for a device that called `register_device` (CONTRACTS-4.md section 2)."
+- Section 9.1, a line: "The device `cli` may not send the commands of CONTRACTS-4.md section 2 that change the tools, nor answer an engine question."
 
 ### 22.5 `CONTRACTS-3.md`
 
@@ -849,9 +1372,9 @@ Done in this card: `proto/pitwall/v1/pitwall.proto`, section 3. The head comment
 |---|---|
 | 4 (notes) | Two rows: `hub_approval` (`request_id`, `tool_name`, `title`, `description`, `input`, `server`; CONTRACTS-4.md section 9) and `nested_run` (`chat_id`, `agent`, `model`, `title`; CONTRACTS-4.md section 13). `DECODER_VERSION` of Claude grows by 1 (4 when part 4 merges after part 6 and before part 5) |
 | 6.2 | The command line: `--allowedTools mcp__pitwall`, then `[--disallowedTools <names>]`, then `[--agents <json>]`, before `[--resume …]`; the environment gets `MCP_TOOL_TIMEOUT` (CONTRACTS-4.md 5.4, 10.5, 12.3) |
-| 8 | A rule 8: "An approval can also be a question of the engine (CONTRACTS-4.md section 9): its `request_id` starts with `hub-`, `server` is set, and its options are `ALLOW_ONCE`, `ALLOW_ALWAYS` and `DENY`. Its answer writes no line to the agent." |
+| 8 | A rule 8: "An approval can also be a question of the engine (CONTRACTS-4.md section 9): its `request_id` starts with `hub-`, `server` is set, and its options are `ALLOW_ONCE`, `ALLOW_ALWAYS` and `DENY`. Its answer writes no line to the agent. `ALLOW_ALWAYS` on a question of the agent, and `choice_id` on a question of the engine, are `INVALID_ARGUMENT`. The device `cli` may not answer a question of the engine (`FAILED_PRECONDITION`)." |
 | 9 | `chat` gets `parent_chat_id` (migration 0005) |
-| 11.1 | `hub_call` runs beside the later commands of its connection |
+| 11.1 | `hub_call` runs beside the later commands of its connection. `model` of `create_chat` and `update_chat` is empty or a model name (CONTRACTS-4.md 13.2 rule 3: no space, no control character, not starting with `-`, at most `SUBAGENT_MODEL_MAX_BYTES`), else `INVALID_ARGUMENT` "Not a model name: <model>." |
 | 16.1 | "one call at a time" becomes the rule of CONTRACTS-4.md 5.5 |
 | 16.2, 16.3, 16.4 | The engine answers with `hub::step` (CONTRACTS-4.md 5.2, 5.3); `--allowedTools mcp__pitwall`; the tools `run_agent` and `device_run` |
 
@@ -866,24 +1389,43 @@ Done in this card: `proto/pitwall/v1/pitwall.proto`, section 3. The head comment
 
 ### 22.7 Older code
 
-- `engine/store/src/lib.rs`: `MIGRATIONS` gets `include_str!("../../migrations/0005_part4.sql")` at its end (4.1), and the lead's unit test `assert_eq!(SCHEMA_VERSION, 3)` in that file becomes 4 (a test of the lead's file that pins the count, changed with the count).
-- The transaction of `delete_workspace` (part 6, card E45's code) removes the rows of `tool_state` of that workspace (4.2 rule 3).
-- `engine/agent/src/hub.rs`: card E404 adds items; `handle`, `HubContext`, `allowed_tools` and `mcp_config` stay (W4). `allowed_tools()` then returns `mcp__pitwall`, and the doc comment says so (the lead, in E413: no `e40_` test pins its value).
-- The app: `DrawerKind` (`ShellModel.swift`) gets `case tools` with the title "Tools" (card A408). No `Package.swift` changes: the catcher uses `Network` of the system, which `PitwallKit` may import (no AppKit); the browser is opened in `MacApp`.
+Every change of P4.0 to code and tests that exist is in 21.2 and 21.3: the four fixes of HEAD, the three test changes of `--allowedTools` (finding 1), the four asserts of the count in `engine/store/src/lib.rs`, `Upper` and `Caller`, `conn.rs`, `StreamName` in Rust and Swift, the arms of `engine.rs`, `hub_upload.rs`, `Spec`, the `Debug` of `SetMcpSecret`, `DrawerKind.tools`. Later changes of older code by cards: `Store::delete_workspace_rows` (E419, 4.2 rule 3), `answer_approval`, the turn end and `interrupt_chat` in `chats.rs` (E411), `arguments` in `driver.rs` and the start in `start.rs` (E413), `create_chat` and `update_chat` (E414). No `Package.swift` changes: the catcher uses `Network` of the system, which `PitwallKit` may import (no AppKit); the browser is opened in `MacApp`.
+
+**Merge with part 5.** Part 5's card E65 changes `e40_` tests (the `annotations` of `workspace_info`). The `e40_allowed_tools…` change of P4.0 touches another test; the lead joins the two by hand at the second merge.
 
 ## 23. What was checked here, and what was not
 
-**Checked in this sandbox:** `claude --help` (2.1.6): `--agents <json>`, `--allowedTools`, `--disallowedTools`, `--tools`. The D1 fixture `text.frames.jsonl`: the `init` frame of `claude` 2.1.322 with `tools` (29 names), `mcp_servers` (empty) and `agents`. `codex-cli` 0.153.4 `codex features list` (with a scratch `CODEX_HOME`): `shell_tool`, `view_image`, `image_generation`, `multi_agent` stable. `opencode` 1.18.28 `opencode agent create --help`: `--mode subagent`, `--model <provider/model>`, the permission names. `ring` 0.17.14's license in the local crate cache. `protoc` 36.2 accepts the schema. Migration 0005 runs on 0001 to 0003 (first round).
+**Checked in this sandbox:** `claude --help` (2.1.6): `--agents <json>`, `--allowedTools`, `--disallowedTools`, `--tools`. The D1 fixture `text.frames.jsonl`: the `init` frame of `claude` 2.1.322 with `tools` (29 names), `mcp_servers` (empty) and `agents`. `codex-cli` 0.153.4 (`codex --version` printed it in round 4) `codex features list` (with a scratch `CODEX_HOME`): `shell_tool`, `unified_exec`, `view_image`, `image_generation`, `browser_use`, `browser_use_external`, `browser_use_full_cdp_access`, `in_app_browser`, `computer_use`, `sleep_tool`, `tool_suggest`, `multi_agent` stable and on. The code of the repository at HEAD, for the facts of 21.2: `Upper` and its five test implementations, `conn.rs` (`command_loop` gets `local` only), `StreamName` in Rust and Swift, `Client` (built on channels; `next` can be raced), `EngineOptions` built by four tests, `ChatRow` built by `e47_usage_query.rs`, the three pins of `--allowedTools`, the four asserts of the count, `engine.rs:770` `{other:?}`, the crate graph (`work` has no `net`, `net` has no `agent`), `cargo build -p pitwall-agent` failing with the four errors of 21.2. Migration 0005 (with `hub_name` now nullable) runs after 0001 to 0003 in `sqlite3`. `opencode` 1.18.28 `opencode agent create --help`: `--mode subagent`, `--model <provider/model>`, the permission names. `ring` 0.17.14's license in the local crate cache. `protoc` 36.2 accepts the schema. Migration 0005 runs on 0001 to 0003 (first round).
 
-**Not checked** (no internet, no model turn): the licenses and versions of the other new crates; that `--allowedTools mcp__pitwall` allows every tool of the server; `MCP_TOOL_TIMEOUT` of Claude and `tool_timeout_sec` of Codex and their defaults; how long OpenCode waits for an MCP call; the `-c` flags of Codex that turn a tool off, `web_search="disabled"` above all; that OpenCode drops a tool with `deny`; the `model` and `tools` keys of `--agents`; OpenCode's agent keys in its config; that Claude sends `notifications/cancelled` at an interrupt; that a disallowed tool leaves Claude's `init` list (10.3 covers both cases); Notion's OAuth server (dynamic registration, a loopback redirect with any port, the `resource` member); the tool count limits of each vendor; whether the login Keychain of the 14 is unlocked for an engine that runs with no screen.
+**Not checked** (no internet, no model turn): the licenses and versions of the other new crates; that `--allowedTools mcp__pitwall` allows every tool of the server; `MCP_TOOL_TIMEOUT` of Claude and `tool_timeout_sec` of Codex and their defaults; how long OpenCode waits for an MCP call; the `-c` flags of Codex that turn a tool off, `web_search="disabled"` above all, and that `features.unified_exec=false` removes `exec_command`; Linux `MAX_ARG_STRLEN` (12.3); how Claude parses `--model -x` (13.2); whether `protoc-gen-swift` of the repository's version is on the Mac of the lead (21.3); that the `a02_` tests pass with five drawers (21.3); that OpenCode drops a tool with `deny`; the `model` and `tools` keys of `--agents`; OpenCode's agent keys in its config; that Claude sends `notifications/cancelled` at an interrupt; that a disallowed tool leaves Claude's `init` list (10.3 covers both cases); that Notion's token endpoint takes the `resource` member and gives a `refresh_token` (its metadata names the grant); the tool count limits of each vendor.
+
+**Checked by the lead (13 Nov 2026), not here:** Notion's discovery, as the table at the head of section 8 shows: the `401` with `resource_metadata` and `scope`, the resource document, the issuer's metadata with `registration_endpoint`, `S256`, `none` and the two grants, and that a loopback redirect with any port is not checked.
 
 ## 24. Questions for the lead
 
-1. **Decision 5, the Keychain on the host.** The engine on the 14 may run when no one is logged in on its screen; the login Keychain is then locked, and every read fails. Proposal: the lead runs `pitwall doctor` (the check `secrets`, section 17) on the 14 before E409 is built. If it fails, the host uses `"secrets": "file"` (W18), with the same rule as on Linux: not a boundary against an agent of the same user.
-2. **Decision 1, OAuth with a loopback redirect.** Some servers accept only a redirect URI that was registered with its exact port, and some refuse dynamic registration. Notion's is not checked. Proposal: before E408, the lead runs one login against `https://mcp.notion.com/mcp` by hand (curl and a browser) to confirm discovery, registration and the port rule; a server with no registration is "not supported" in part 4 (section 18 has the text), and a field for a client ID typed by the owner is part 8.
-3. **Decision 2, `ring`.** It needs a C compiler for each target, also for the two Linux musl targets of `deny.toml`. Proposal: P4.1 builds all four targets before it merges; if a musl build fails, the Linux engine reaches HTTP servers only after a fix of the build, and stdio servers work.
-4. **Decision 4 with W2.** Every hub tool says `readOnlyHint` true so Codex never asks twice. Codex may use the hint for more than the question (for example to run read-only tools in parallel). Proposal: keep it; the case `hub-outside` of the Codex suite (E418) checks that one card shows and the tool runs once.
-5. **Decision 6, the restart.** A change of a built-in tool restarts an idle process. With `--resume` the conversation stays, but the prompt cache of the vendor starts cold: the next turn costs more input tokens. Proposal: keep, with the notice of 10.6; the panel says "Counts from the next prompt.".
-6. **Decision 7, a name clash in OpenCode.** A sub-agent named as an agent of the owner's OpenCode config replaces it in a Pitwall chat. Proposal: keep (ours is the last layer); the editor shows the names of his agents when part 5 reads them (`debug config`), and warns.
-7. **Decision 13, card sizes.** E410 (the server manager and six commands) and E413 (the start and the restart rule) can pass 400 lines. Proposal: if the skeleton shows that, E410 splits into the manager and the commands, and E413 into the flags and the restart.
-8. **This file is about 100 KB**, above the 40 to 70 KB of the card. The OAuth and device sections are long because each step needs a rule that a test can pin. Proposal: keep the length; a checker can mark the parts to cut.
+The questions of rounds 1 to 3 are answered: the file store (W17, 7.1), Notion (section 8), `ring` (22.1), `readOnlyHint` (W2), the restart with its notice (10.6), our sub-agents as the last layer in OpenCode (12.4), the split of E410 and E413 (21.1), a secrets file that does not parse (7.3), and a server with no dynamic registration (8.1 rule 5: not supported in part 4).
+
+**Open.**
+
+1. **Two path dependencies in P4.0** (21.2, "Cargo"): `pitwall-agent` in `net` and `pitwall-net` in `work`. The first version put the HTTP transport in `net` and its trait and its user in crates that cannot see it; nobody had seen it. The other way is to move `mcp_http.rs` and `oauth.rs` into `agent` and the TLS crates with them, which changes the merged P4.1. Proposal: the two lines.
+2. **The size of this file** is about 180 KB, against the 40 to 70 KB of the card: 21.2 and 21.3 hold every signature of P4.0, as round 4 asked. Proposal: keep it; the cards point at sections.
+
+**Checker findings not taken** (`review-p4/P4K.md`), with their number:
+
+- **1, in part.** The unit test of `engine/agent/src/claude/driver.rs` does not change: it builds its own `Spec` with the literal `mcp__pitwall__workspace_info` and never calls `allowed_tools()`, so it passes with the new value. The two other pins change in P4.0 (21.2). E413 does not change `allowed_tools`: P4.0 does, because the changed `e40_` test must pass from P4.0.
+- **3, the card.** `e409_secret_never_leaves` moves to E419 (not E418) as `e419_secret_never_leaves`: E419 is the card that joins the commands, the hub and the manager, and E418 waits for the app.
+- **4, `hub_upload.rs`.** P4.0 writes the order of `hub_call` as `hub_call_steps`, but the arm still runs the part 3 path until E411 switches one line. Reason: the steps call `ToolMemory`, `offered_hub_tools` and `step`, which panic until E420, E403 and E404 merge; the `e40_` tests of the CLI run `hub_call` through a real engine, and they would fail in every gate of waves 1 and 2.
+- **5, the signature.** `watch_device` takes `&Caller`, not `device_id` alone: the local socket and the device `cli` must be refused by the same function. A third method, `connection_closed`, is added for finding 8 (rule 4 of the end of a call).
+- **6, the guard of `begin_mcp_login` and `finish_mcp_login`.** Taken. But `list_chat_tools` and `read_subagent` stay open to the device `cli`: they change nothing.
+- **11, the API.** No `Client::split` and no change of `client.rs`: `run` is one `select!` loop over the public `Client::next` and `Client::send_frame` (5.5, W21). `run(&mut Client, …)` must keep its signature for the `e40_` tests, so it cannot hand the client to a new type.
+- **12, `EngineOptions`.** The waits are not a field of `EngineOptions`: four tests that exist build it with every field. They come through `Engine::start_with_waits` (16.1).
+- **13, decision 12.** Taken: no fixed port at all. Decision 12 of the lead then has nothing to number.
+- **19, `next_prompt` of a hub row turned off.** It stays false: an off hub tool is refused at once (5.3).
+- **21, one name.** `e404_description_cut` is `e403_hub_description_cut`: the description of a hub tool is cut in `offered_hub_tools` (E403), and `step` only passes it on.
+- **22, the test.** `e419_codex_gets_no_outside_tool_before_e417` cannot run before part 5 (no Codex chat exists). The rule is tested where it lives: `e420_outside_only_for_claude` (`ToolMemory` sets `outside`) and `e403_outside_false_not_offered` (the rows).
+- **24.** P4.0 writes the four fixes, and also the arm of `NestedRun` in `bound` with the helpers that the function already has.
+- **31, the event of an organization that is removed.** Removed, with the test `e402_remove_organization_removes_subagents`: no command removes an organization.
+- **33.** No reference picture: the snapshot tests become tests of the model rows and the frames (`a402_rowsMatchTheFixture`, `a403_sheetRowsMatchTheFixture`, `a405_rowsMatchTheFixture`); the look is checked by the screenshot of each card's "Done when" and by the lead.
+- **35, the card path.** The cards say `tasks/<ID>.md`: the lead moves them there from `cards-p4/`.
+- **37.** The `PATH` comes from the login shell (6.2 rule 8), not from an absolute path in the sheet: `npx` must work as the owner types it.
+- **40.** E415 is split (E415a, E415b). E419 is not split: P4.0 now holds its arms and the order of `hub_call`, so E419 keeps the guards, the start, the snapshot, `pitwalld`, `delete_workspace_rows` and the leak test.
