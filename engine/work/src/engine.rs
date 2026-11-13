@@ -74,6 +74,8 @@ pub(crate) struct Inner {
     pub(crate) crash: crate::archive::CrashHook,
     /// Part 6: the scans of the ports that listen.
     pub(crate) ports: crate::ports::Scans,
+    /// Part 5: the statuses of `check_agent` that are kept (card E57).
+    pub(crate) agent_status: crate::agent_check::StatusCache,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -265,6 +267,7 @@ impl Engine {
                 #[cfg(test)]
                 crash: Default::default(),
                 ports: Default::default(),
+                agent_status: Default::default(),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -767,6 +770,16 @@ impl Engine {
             Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
             Body::RestoreWorkspace(ask) => self.restore_workspace(ask).await.map(Outcome::Workspace),
             Body::DeleteWorkspace(ask) => self.delete_workspace(ask).await.map(done),
+            // Part 5 (CONTRACTS-5.md section 2): each command to the one
+            // function of the card that owns it.
+            Body::UpsertAgent(upsert) => self.upsert_agent(upsert).await.map(Outcome::Agent),
+            Body::RemoveAgent(remove) => self.remove_agent(remove).await.map(done),
+            Body::CheckAgent(check) => self.check_agent(check).await.map(Outcome::AgentStatus),
+            Body::OpenAgentLogin(open) => self.open_agent_login(open).await.map(Outcome::Terminal),
+            Body::ReadProjectConfig(read) => self.read_project_config(read).await.map(Outcome::ProjectConfig),
+            Body::AllowProjectConfig(allow) => self.allow_project_config(allow).await.map(done),
+            Body::RemoveNestedRepo(remove) => self.remove_nested_repo(remove).await.map(done),
+            Body::ListModels(list) => self.list_models(list).await.map(Outcome::Models),
             other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
         }
     }
@@ -1161,6 +1174,8 @@ impl Engine {
                 | Body::ArchiveWorkspace(_)
                 | Body::RestoreWorkspace(_)
                 | Body::DeleteWorkspace(_)
+                // Part 5 (the table of CONTRACTS-5.md section 2).
+                | Body::OpenAgentLogin(_)
         )
     }
 
@@ -1276,6 +1291,12 @@ impl Upper for Engine {
                 | Some(Body::ArchiveWorkspace(_))
                 | Some(Body::RestoreWorkspace(_))
                 | Some(Body::DeleteWorkspace(_))
+                // Part 5 (the table of CONTRACTS-5.md section 2): a program
+                // of an agent, the files of a workspace, git, a side process.
+                | Some(Body::CheckAgent(_))
+                | Some(Body::ReadProjectConfig(_))
+                | Some(Body::RemoveNestedRepo(_))
+                | Some(Body::ListModels(_))
         )
     }
 

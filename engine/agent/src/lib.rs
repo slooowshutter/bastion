@@ -5,8 +5,9 @@
 //! `notes.rs`, `notes_events.rs`, `decode.rs` and this file are the lead's.
 //! Each other file belongs to one card, named in its head: `journal.rs`
 //! (E33), `claude/decode.rs` (E34), `usage.rs` (E35), `hub.rs` (E40),
-//! `claude/usage_text.rs` (E41), `codex/decode.rs` (E51) and
-//! `acp/decode.rs` (E52).
+//! `claude/usage_text.rs` (E41), `rpc.rs` (E50), `codex/decode.rs` (E51),
+//! `acp/decode.rs` (E52), `codex/wire.rs` (E53), `codex/side.rs` (E54) and
+//! `acp/wire.rs` (E55).
 //!
 //! These files are not async. `journal.rs` touches the disk with blocking
 //! calls, and its caller decides on which thread they run. That is the
@@ -24,6 +25,7 @@ pub mod hub;
 pub mod journal;
 pub mod notes;
 pub mod notes_events;
+pub mod rpc;
 pub mod usage;
 
 pub use journal::{RecordRef, Source};

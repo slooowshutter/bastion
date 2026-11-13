@@ -9,10 +9,14 @@
 pub mod add_clone;
 pub mod add_create;
 pub mod add_open;
+pub mod agent_check;
+pub mod agent_login;
+mod agents;
 mod archive;
 pub mod attachments;
 pub mod chats;
 pub mod checkpoint;
+pub mod config_digest;
 pub mod copy;
 pub mod create;
 pub mod diff;

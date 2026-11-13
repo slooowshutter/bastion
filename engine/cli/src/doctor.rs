@@ -36,6 +36,39 @@ pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
     vec![claude(paths).await, chats(paths)]
 }
 
+/// Card E58. The checks that part 5 adds (CONTRACTS-5.md 19.1), after
+/// those of `run_checks_part3`, in this order: `codex`, then `opencode`.
+/// `home` is the home folder of the host user (the config folders of the
+/// Codex accounts are under it, 13.1). The tool adds the call to its
+/// `doctor` command (`bin/pitwall.rs`) when this card is built.
+///
+/// Each check, for the built-in entry of that name (3.2: `codex` with the
+/// command `codex`, `opencode` with `opencode`):
+///
+/// - The program: `agent_check::find_program` with `state/settings.json`
+///   of `paths` and the `PATH` of this process. Not found (no program, or
+///   `agent_status` says `found` false): `ok` true (an agent that the owner
+///   does not use is no fault), and `detail` "not installed: no
+///   <Codex|OpenCode> chat can run".
+/// - Found: `agent_check::agent_status` for the account `a` with
+///   `AGENT_STATUS_WAIT`. A found program that printed no version: `ok`
+///   false, `detail` "<program> --version printed no version". Else `ok`
+///   true and `detail` "<version>, tested" or "<version>, not tested with
+///   Pitwall (tested: <CODEX_TESTED_VERSION|OPENCODE_TESTED_VERSION>)".
+/// - For `codex`, then the login of each account: `a`, then each account
+///   of the kind `codex` of every organization of the store (by name, each
+///   once, in the order of the organizations and then of their accounts),
+///   as `; account <name>: logged in`, `logged out` or `unknown` after the
+///   detail. The store is opened with `Store::open_read_only`; a store that
+///   cannot be read gives the account `a` alone. The
+///   login is never `ok` false: a logged-out account is said, not failed.
+///
+/// No output of a command is shown, but the version.
+pub async fn run_checks_part5(paths: &Paths, home: &Path) -> Vec<Check> {
+    let _ = (paths, home);
+    pitwall_protocol::not_built("E58")
+}
+
 /// The agent is found, and `claude --version` prints its version. That
 /// asks the vendor nothing: it uses no usage of an account.
 // ponytail: the PATH of this command, as for `tools`.

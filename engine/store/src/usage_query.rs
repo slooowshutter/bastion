@@ -15,7 +15,7 @@
 //! from a value of the client: a value is always a parameter (`?1`).
 //!
 //! `local_time` is the lead's and is written. `standard_window` and the two
-//! methods are card E47's.
+//! methods are card E47's. `codex_standard_window` is card E64's (part 5).
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -97,6 +97,10 @@ pub fn local_time(ts_ms: u64, utc_offset_minutes: i32) -> LocalTime {
 /// 4. Any other name is given back as it is: `Current week`, `seven_day_`,
 ///    `opus_daily`, an empty name.
 pub fn standard_window(native: &str) -> String {
+    // Part 5: the windows of Codex (card E64).
+    if native.starts_with("codex:") {
+        return codex_standard_window(native);
+    }
     match native {
         "five_hour" | "Current session" => return "session".to_string(),
         "seven_day" | "Current week (all models)" => return "weekly_all".to_string(),
@@ -113,6 +117,22 @@ pub fn standard_window(native: &str) -> String {
         return format!("weekly_{}", inner.to_lowercase());
     }
     native.to_string()
+}
+
+/// Card E64. The standard window of a native name of a Codex window
+/// (CONTRACTS-5.md 12.2: the two rows that part 5 adds to the table of
+/// CONTRACTS-6.md 10.2). Pure. `standard_window` calls it for every name
+/// that starts with `codex:`, before its own rules.
+///
+/// `codex:primary:300` and `codex:secondary:300` give `session`;
+/// `codex:primary:10080` and `codex:secondary:10080` give `weekly_all`. Any
+/// other name is given back as it is: another slot (`codex:third:300`),
+/// another length (`codex:primary:60`), no length (`codex:primary`), more
+/// parts (`codex:primary:300:x`), a length with a sign or a space. The
+/// names are compared exactly, with their case.
+pub fn codex_standard_window(native: &str) -> String {
+    let _ = native;
+    pitwall_protocol::not_built("E64")
 }
 
 // ------------------------------------------------------------ the helpers
