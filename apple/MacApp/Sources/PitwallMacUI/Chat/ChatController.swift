@@ -940,7 +940,8 @@ public final class ChatController {
 
     /// The prompt of the composer: its text, then one block for each
     /// attachment that is ready. The draft and the chips are cleared. When
-    /// the host refuses, they come back. A text above
+    /// the host refuses, they come back: the text into the box, above what
+    /// the owner wrote since, with a blank line between them. A text above
     /// `PROMPT_TEXT_MAX_BYTES` (CONTRACTS-3.md 7.2) is not sent, and the
     /// draft stays as it is.
     private func sendPrompt(_ text: String, to chat: ShownChat) {
@@ -967,16 +968,23 @@ public final class ChatController {
         attachments[chat.chatID] = []
         setDraft("", of: chat.chatID)
         lastError = nil
-        let giveBack: @MainActor () -> Void = { [weak self] in
+        // The owner may have begun the next prompt while this one was on
+        // its way. Both texts stay, apart, and the notice says so: neither
+        // is lost, and they are not sent as one by surprise (review finding 12).
+        let giveBack: @MainActor (_ reason: String) -> Void = { [weak self] reason in
             guard let self else { return }
-            if (self.drafts[chat.chatID] ?? "").isEmpty { self.setDraft(text, of: chat.chatID) }
+            let since = self.draft(of: chat.chatID)
+            let both = !text.isEmpty && !since.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if both {
+                self.setDraft(text + "\n\n" + since, of: chat.chatID)
+            } else if !text.isEmpty {
+                self.setDraft(text, of: chat.chatID)
+            }
             self.attachments[chat.chatID] = files + (self.attachments[chat.chatID] ?? [])
+            self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason)
         }
         guard let model, model.chatID == chat.chatID else {
-            Task {
-                giveBack()
-                self.fail("The prompt was not sent", "no connection to this host")
-            }
+            Task { giveBack("no connection to this host") }
             return
         }
         Task {
@@ -989,8 +997,7 @@ public final class ChatController {
                 try await model.send(blocks)
                 for file in files { self.uploaded[file.id] = nil }
             } catch {
-                giveBack()
-                self.fail("The prompt was not sent", error)
+                giveBack(Self.text(of: error))
             }
             await showSending.value
             if self.model === model { self.stateChanged(from: self.shellKey()) }

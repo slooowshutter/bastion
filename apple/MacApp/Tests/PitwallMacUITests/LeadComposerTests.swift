@@ -27,6 +27,36 @@ private func prompts(_ bench: A35Bench) async -> [PWSendPrompt] {
     await bench.commands { if case .sendPrompt(let send) = $0 { send } else { nil } }
 }
 
+// Review finding 12: a prompt refused after the owner began the next one comes back, and the new text stays.
+@MainActor @Test func lead_aRefusedPromptComesBackAboveTheTextTypedSince() async throws {
+    try await withA35(answer: { command in
+        if case .sendPrompt = command.body { return a35Error(.limitExceeded, "the queue of this chat is full") }
+        return nil
+    }) { bench in
+        let view = try composer(bench)
+        // The answer of the host is slow.
+        await bench.host.hold { if case .sendPrompt = $0.body { true } else { false } }
+        paste(view, "Use the member id for the order")
+        #expect(press(bench.shell, ComposerID.send))
+        try await a35Until("the prompt is at the host") { await prompts(bench).count == 1 }
+        #expect(view.string.isEmpty)
+
+        // The owner writes the next prompt meanwhile, then the host refuses the first one.
+        view.insertText("Then run the tests", replacementRange: NSRange(location: 0, length: 0))
+        await bench.host.release()
+        try await a35Until("the refusal shows") { bench.chat.lastError?.hasPrefix("The prompt was not sent") == true }
+
+        #expect(view.string == "Use the member id for the order\n\nThen run the tests", "a text is lost: \(view.string)")
+        #expect(
+            bench.chat.lastError
+                == "The prompt was not sent: the queue of this chat is full. It is back in the box, above your new text")
+        #expect(view.selectedRange().location == (view.string as NSString).length, "the cursor left the end of the new text")
+        // Nothing went out a second time by itself.
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await prompts(bench).count == 1)
+    }
+}
+
 // Review finding 6: a paste above PROMPT_TEXT_MAX_BYTES of UTF-8 stays in the box, is not sent, and the line says why.
 @MainActor @Test func lead_aPromptAboveTheByteLimitStaysInTheBoxAndIsNotSent() async throws {
     try await withA35(answer: { command in
