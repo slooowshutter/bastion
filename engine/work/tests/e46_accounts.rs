@@ -1045,3 +1045,100 @@ async fn e46_a_chat_that_waits_still_waits_with_no_process() {
     assert_eq!(w.prompts().last().map(String::as_str), Some("b: Fix the login"));
     w.stop().await;
 }
+
+// ------------------------------------------------- the checker of card E46
+
+/// Waits a short while for a count of prompts that the agent got.
+async fn prompts_within(w: &World, count: usize, wait: Duration) -> Vec<String> {
+    let deadline = Instant::now() + wait;
+    loop {
+        let prompts = w.prompts();
+        if prompts.len() >= count || Instant::now() >= deadline {
+            return prompts;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// Checker finding 1. The engine restarts (a planned stop, as a deploy
+/// makes it) between the turn that ended at a limit and the start of the
+/// next process. The prompt that the engine was about to start again is
+/// only in memory: after the restart the chat is on the new account, not
+/// in LIMIT_WAIT, and `retry_chat` starts nothing. The owner's prompt is
+/// dropped with no word.
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_checker_a_restart_during_the_automatic_change_keeps_the_turn() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    // The process of account a takes its time to end: the engine stops
+    // while it waits for that end to start the process of b.
+    w.flag("linger");
+    w.send(&chat, "Fix the login").await;
+    assert_eq!(limits(&w.turns(&chat, 1).await), [true]);
+    w.restart().await;
+    w.unflag("linger");
+    assert_eq!(w.prompts(), ["a: Fix the login"], "nothing started before the restart");
+    let listed = w.listed(&chat);
+    // Either the chat says that it waits, or `retry_chat` starts the turn
+    // again: one of the two must tell the owner that the prompt is not done.
+    w.retry(&chat).await;
+    let prompts = prompts_within(&w, 2, Duration::from_secs(20)).await;
+    assert!(
+        prompts.len() == 2 && prompts[1].ends_with(": Fix the login"),
+        "after a restart the turn that ended at a limit is gone: the chat is {:?} on account {}, the agent got {prompts:?}",
+        listed.state(),
+        listed.account
+    );
+    w.stop().await;
+}
+
+/// Checker finding 2. An account of the organization that never logged in
+/// (it has no config folder at all) is chosen at a limit: it has no
+/// sample, so it qualifies. The engine makes its config folder, copies the
+/// transcript into it and moves the chat there.
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_checker_an_account_with_no_config_folder_is_not_chosen_at_a_limit() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "ghost"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    assert!(!w.config("ghost").exists());
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    assert_eq!(limits(&w.turns(&chat, 1).await)[0], true);
+    let listed = w
+        .listed_when(&chat, "the limit is handled", |chat| {
+            chat.state() == SessionState::LimitWait || chat.account != "a"
+        })
+        .await;
+    assert_eq!(
+        (listed.account.as_str(), w.config("ghost").exists()),
+        ("a", false),
+        "the chat went to an account with no config folder, and the engine made the folder"
+    );
+    w.stop().await;
+}
+
+/// A check that passes: "Continue on account b" of card A36 with the
+/// process of the limit still alive: `update_chat` and `retry_chat` one
+/// after the other, with no wait between them.
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_checker_continue_on_another_account_with_a_live_process() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "manual").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits at the limit", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    w.send(&chat, "Then the tests").await;
+    let _ = w.account(&chat, "b").await.expect("the change");
+    w.retry(&chat).await;
+    w.retry(&chat).await;
+    let turns = w.turns(&chat, 3).await;
+    assert_eq!(limits(&turns), [true, false, false]);
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Fix the login", "b: Then the tests"]);
+    assert_eq!(w.started_on(), ["a", "b"]);
+    w.stop().await;
+}

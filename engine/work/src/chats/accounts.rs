@@ -510,4 +510,29 @@ mod tests {
         }
         assert!(!to.exists());
     }
+
+    /// Checker finding 3. The two names that the copy reads under the old
+    /// account are followed when the agent made them links: what a link
+    /// points at, anywhere on the disk, lands in the config folder of the
+    /// new account. The doc of `copy_folder` says that the copy never
+    /// reads what a link of the agent points at: that holds one level down
+    /// only.
+    #[test]
+    fn e46_checker_a_transcript_that_is_a_link_is_not_followed() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let (from, to) = (temp.path().join(".claude"), temp.path().join(".claude-b"));
+        write(&temp.path().join("outside/key.txt"), "a secret");
+        write(&from.join("projects/-w/keep"), "");
+        std::os::unix::fs::symlink(temp.path().join("outside/key.txt"), from.join("projects/-w/s-1.jsonl")).expect("link");
+        std::os::unix::fs::symlink(temp.path().join("outside"), from.join("projects/-w/s-1")).expect("link");
+        let _ = copy_transcript(&from, &to, Path::new("/w"), "s-1");
+        assert!(
+            std::fs::read_to_string(to.join("projects/-w/s-1.jsonl")).is_err(),
+            "the file that the link names was copied as the transcript"
+        );
+        assert!(
+            !to.join("projects/-w/s-1/key.txt").exists(),
+            "the folder that the link names was copied as the files of the session"
+        );
+    }
 }
