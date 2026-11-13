@@ -116,6 +116,10 @@ public final class ReviewController {
         /// The text of the view is not the text that was read or saved.
         var isDirty: Bool { view.isDirty }
         let view: EditorView
+        /// Grows at each read of the file, and at the start and the answer
+        /// of each save. The answer of a read that came after another step
+        /// is old and changes nothing (review finding 15).
+        var step = 0
 
         init(path: String) {
             self.path = path
@@ -858,24 +862,31 @@ public final class ReviewController {
     }
 
     /// Reads the file of the editor again. `asked`: the owner asked for it
-    /// (the first read, "Reload", "Try again", "Take theirs"), and what he
-    /// typed is replaced. Else it is the reload after a poll: when the
-    /// owner typed while the read was on its way, his text stays and the
-    /// editor says "Changed on disk" (CONTRACTS-6.md 3.6).
-    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) {
+    /// (the first read, "Reload", "Try again", "Take theirs"), and the text
+    /// that he had then is replaced. Else it is the reload after a poll,
+    /// and a text that is not saved stays. Either way, when the owner typed
+    /// while the read was on its way, his text stays and the editor says
+    /// "Changed on disk" (CONTRACTS-6.md 3.6). An answer that another read
+    /// or a save overtook changes nothing: it may be older than the file.
+    @discardableResult
+    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) -> Task<Void, Never>? {
         guard let connection = connection(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
-            return
+            return nil
         }
         let path = session.path
-        Task {
+        session.step += 1
+        let mine = session.step
+        // A click on "Reload" agrees to lose this text, not what comes after it (review finding 15).
+        let typed = session.view.text
+        return Task {
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
-            guard self.editors[key] === session else { return }
+            guard self.editors[key] === session, session.step == mine else { return }
             switch result {
             case .success(let content):
-                if !asked, session.isDirty {
-                    session.model.diskChanged = true
+                if session.view.text != typed || (!asked && session.isDirty) {
+                    if content.revision != session.model.document?.revision { session.model.diskChanged = true }
                 } else {
                     session.model.document = Self.document(path, content)
                     session.model.diskChanged = false
@@ -920,6 +931,7 @@ public final class ReviewController {
         }
         session.model.isSaving = true
         session.model.error = ""
+        session.step += 1
         show(session)
         let path = session.path
         Task {
@@ -932,6 +944,8 @@ public final class ReviewController {
             }
             guard self.editors[key] === session else { return }
             session.model.isSaving = false
+            // A read sent before this answer may hold the file before the save.
+            session.step += 1
             switch result {
             case .success(let (answer, theirs)):
                 if answer.written {
