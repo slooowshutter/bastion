@@ -682,7 +682,7 @@ private func block(_ text: String) -> PWPromptBlock {
 
 // MARK: - The test
 
-@Test @MainActor func p310_aThousandCutsOfTheChatStreamLoseNothing() async throws {
+@Test(.timeLimit(.minutes(2))) @MainActor func p310_aThousandCutsOfTheChatStreamLoseNothing() async throws {
     let cuts = 1_000
     let seed = ProcessInfo.processInfo.environment["P310_SEED"].flatMap { UInt64($0) } ?? UInt64.random(in: 1...999_999_999)
     print("p310: seed \(seed). The same cuts again: P310_SEED=\(seed) swift test --filter p310_")
