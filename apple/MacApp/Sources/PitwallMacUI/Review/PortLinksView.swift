@@ -34,13 +34,14 @@ public struct PortLink: Equatable, Sendable, Identifiable {
     /// The text of the link: "localhost:<port>", with the port of the
     /// forward when one is open, else the port of the host.
     public var title: String {
-        notBuilt("A33b")
+        "localhost:\(localPort ?? port)"
     }
 
     /// The address that the browser opens once the forward is open:
     /// "http://localhost:<localPort>". `nil` with no forward.
     public var url: URL? {
-        notBuilt("A33b")
+        guard let localPort else { return nil }
+        return URL(string: "http://localhost:\(localPort)")
     }
 
     /// The tooltip, these sentences joined with one space, each only when
@@ -52,7 +53,20 @@ public struct PortLink: Equatable, Sendable, Identifiable {
     ///   port can need the same number." (CONTRACTS-6.md 11.2 rule 1);
     /// - an error: "The forward did not open: <error>".
     public var help: String {
-        notBuilt("A33b")
+        var sentences: [String] = []
+        if command.isEmpty {
+            sentences.append("Port \(port) of the host.")
+        } else {
+            sentences.append("\(command) on port \(port) of the host.")
+        }
+        if let localPort, localPort != port {
+            sentences.append(
+                "Port \(port) is taken on this Mac: the forward is on \(localPort). A dev server that names its own port can need the same number.")
+        }
+        if !error.isEmpty {
+            sentences.append("The forward did not open: \(error)")
+        }
+        return sentences.joined(separator: " ")
     }
 }
 
@@ -69,6 +83,131 @@ public enum PortLinksID {
     public static func link(_ port: UInt16) -> String { "ports.link.\(port)" }
     /// The chip "+<n>" for the ports that do not fit.
     public static let more = "ports.more"
+}
+
+/// One chip of the header: the title of a link, its dot while a forward is
+/// open, and its menu. `ShellButton` reports the click; the chip changes
+/// nothing on its own.
+@MainActor
+private final class PortChip: ShellButton {
+    private let titleField = shellLabel("", font: Theme.Font.mono(Theme.Review.chipSize), color: Theme.Color.soft)
+    private let dotView = NSView()
+    private var showsDot = false
+    private var pointerInside = false
+    private var tracking: NSTrackingArea?
+
+    var onClose: (@MainActor () -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        layer?.cornerRadius = Theme.Review.chipRadius
+        addSubview(dotView)
+        addSubview(titleField)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("PortChip is made in code")
+    }
+
+    /// One link, with its dot when a forward is open, its menu and its
+    /// click.
+    func configure(_ link: PortLink) {
+        identifier = NSUserInterfaceItemIdentifier(PortLinksID.link(link.port))
+        toolTip = link.help
+        titleField.stringValue = link.title
+        titleField.textColor = color(for: link)
+
+        showsDot = link.localPort != nil
+        dotView.wantsLayer = true
+        dotView.layer?.backgroundColor = Theme.Color.add.cgColor
+        dotView.layer?.cornerRadius = Theme.Metric.tabDot / 2
+        dotView.isHidden = !showsDot
+
+        isEnabled = !link.isOpening
+        applyBackground()
+
+        let item = NSMenuItem(title: "Stop forwarding", action: #selector(stopForwarding), keyEquivalent: "")
+        item.target = self
+        item.isEnabled = link.localPort != nil
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        menu.addItem(item)
+        self.menu = menu
+
+        needsLayout = true
+    }
+
+    /// The chip "+<n>" of the ports that do not fit.
+    func configureMore(count: Int, titles: [String]) {
+        identifier = NSUserInterfaceItemIdentifier(PortLinksID.more)
+        toolTip = titles.joined(separator: ", ")
+        titleField.stringValue = "+\(count)"
+        titleField.textColor = Theme.Color.mute
+        showsDot = false
+        dotView.isHidden = true
+        isEnabled = false
+        menu = nil
+        applyBackground()
+        needsLayout = true
+    }
+
+    /// The width of the title, as the test measures it.
+    private var titleWidth: CGFloat {
+        guard let font = titleField.font else { return fittedSize(titleField).width }
+        return shellTextSize(titleField.stringValue, font: font).width
+    }
+
+    /// The width of the chip: its padding and its parts.
+    func measuredWidth() -> CGFloat {
+        let content = (showsDot ? Theme.Metric.tabDot + Theme.Chat.chipInnerGap : 0) + titleWidth
+        return content + 2 * Theme.Review.chipPaddingX
+    }
+
+    private func color(for link: PortLink) -> NSColor {
+        if link.localPort != nil { return Theme.Color.text }
+        if link.isOpening { return Theme.Color.mute }
+        if !link.error.isEmpty { return Theme.Color.del }
+        return Theme.Color.soft
+    }
+
+    private func applyBackground() {
+        layer?.backgroundColor = (pointerInside ? Theme.Color.hover : Theme.Color.raised).cgColor
+    }
+
+    @objc private func stopForwarding() {
+        onClose?()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        pointerInside = true
+        applyBackground()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        pointerInside = false
+        applyBackground()
+    }
+
+    override func layout() {
+        super.layout()
+        let height = bounds.height
+        var x = Theme.Review.chipPaddingX
+        if showsDot {
+            dotView.frame = NSRect(x: x, y: (height - Theme.Metric.tabDot) / 2, width: Theme.Metric.tabDot, height: Theme.Metric.tabDot)
+            x += Theme.Metric.tabDot + Theme.Chat.chipInnerGap
+        }
+        let size = fittedSize(titleField)
+        titleField.frame = NSRect(x: x, y: (height - size.height) / 2, width: size.width, height: size.height)
+    }
 }
 
 /// The links of the ports in the header: one chip of the header for each
@@ -98,17 +237,27 @@ public final class PortLinksView: NSView {
     /// How many links show before "+<n>".
     public static let shown = 3
 
+    private var storedLinks: [PortLink] = []
+    private var chips: [PortChip] = []
+
     /// A new value never sends an action. The view calls
     /// `invalidateIntrinsicContentSize()` when its width changes.
     public var links: [PortLink] {
-        get { notBuilt("A33b") }
-        set { notBuilt("A33b") }
+        get { storedLinks }
+        set {
+            let before = intrinsicContentSize.width
+            build(newValue)
+            if intrinsicContentSize.width != before {
+                invalidateIntrinsicContentSize()
+            }
+        }
     }
 
     public var onAction: (@MainActor (PortLinksAction) -> Void)?
 
     public init(links: [PortLink]) {
-        notBuilt("A33b")
+        super.init(frame: NSRect(x: 0, y: 0, width: 0, height: Theme.Review.chipHeight))
+        build(links)
     }
 
     @available(*, unavailable)
@@ -117,5 +266,45 @@ public final class PortLinksView: NSView {
     }
 
     /// The width of the chips with their gaps, and `chipHeight`.
-    public override var intrinsicContentSize: NSSize { notBuilt("A33b") }
+    public override var intrinsicContentSize: NSSize {
+        let width = chips.reduce(0) { $0 + $1.measuredWidth() }
+            + CGFloat(max(0, chips.count - 1)) * Theme.Review.chipGap
+        return NSSize(width: width, height: Theme.Review.chipHeight)
+    }
+
+    public override func layout() {
+        super.layout()
+        var x: CGFloat = 0
+        let height = bounds.height
+        for chip in chips {
+            let width = chip.measuredWidth()
+            chip.frame = NSRect(x: x, y: (height - Theme.Review.chipHeight) / 2, width: width, height: Theme.Review.chipHeight)
+            x += width + Theme.Review.chipGap
+        }
+    }
+
+    private func build(_ newLinks: [PortLink]) {
+        storedLinks = newLinks
+        for chip in chips { chip.removeFromSuperview() }
+        chips = []
+
+        for link in newLinks.prefix(PortLinksView.shown) {
+            let chip = PortChip(frame: .zero)
+            chip.configure(link)
+            chip.onClick = { [weak self] in self?.onAction?(.open(port: link.port)) }
+            chip.onClose = { [weak self] in self?.onAction?(.close(port: link.port)) }
+            addSubview(chip)
+            chips.append(chip)
+        }
+
+        let rest = newLinks.dropFirst(PortLinksView.shown)
+        if !rest.isEmpty {
+            let more = PortChip(frame: .zero)
+            more.configureMore(count: rest.count, titles: rest.map(\.title))
+            addSubview(more)
+            chips.append(more)
+        }
+
+        needsLayout = true
+    }
 }
