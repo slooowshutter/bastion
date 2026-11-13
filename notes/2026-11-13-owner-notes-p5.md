@@ -58,3 +58,9 @@ Word for word, as PLAN.md section 7 asks. In a file of its own, because four wor
 > Then tell me what you ran, the results, what did not run, and what you need from me.
 
 Answer: the shared change went to main alone first (PR #2: Opus and Sonnet on `:nitro` in `opencode.json`, `--model` for `start-card.sh`, `PITWALL_BUILD` for the card scripts). The lead of this chat runs on Claude Opus 5.5 in Claude Code (the model it reports), not Fable 5.2.
+
+## Note p5-2: the OpenRouter limit (after the lead's report that the key reached $250)
+
+> done go on
+
+Answer: the lead resumes the cards that the limit cut (S5c, E62, F1) and the reviews (S5a, E62), then the builder cards.
