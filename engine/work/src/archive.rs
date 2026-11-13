@@ -529,14 +529,19 @@ impl Engine {
         if from <= 3 {
             step(3).map_err(Stop::Back)?;
             self.crash_point("archive:3").await;
-            let taken = self
-                .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
-                    Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
-                })?;
-            self.keep_index(workspace, project, taken.n).await;
+            // The owner's index is part of what the checkpoint keeps.
+            let taken = async {
+                let taken = self
+                    .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
+                    .await?;
+                self.keep_index(workspace, project, taken.n).await?;
+                Ok::<_, EngineError>(taken)
+            }
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
+                Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
+            })?;
             // The number and step 4 in one write: an archive that goes on
             // from step 4 always knows a checkpoint.
             self.store(|s| s.set_archive_checkpoint(&id, taken.n, intent, 4))
@@ -687,21 +692,17 @@ impl Engine {
 
     /// The index of the owner, kept beside checkpoint `n`
     /// (`checkpoint::keep_index`). One that cannot be kept (an index with
-    /// a conflict in it) does not stop an archive: the files of the folder
-    /// are in the checkpoint.
-    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) {
+    /// a conflict in it, a ref that cannot be written) stops the archive
+    /// before anything is removed: the bytes that only the index holds are
+    /// in no checkpoint (review finding 2).
+    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) -> Result<(), EngineError> {
         let id = &workspace.workspace_id;
-        let kept = async {
-            let folder = self.worktree_folder(id)?;
-            let (tools, env) = (self.tools()?, self.project_env(project)?);
-            // Under the line of the workspace: a checkpoint sweeps the scratch files.
-            let line = self.checkpoint_line(id);
-            let _one_at_a_time = line.lock().await;
-            checkpoint::keep_index(tools, &folder, &env, id, n).await
-        };
-        if let Err(error) = kept.await {
-            tracing::warn!(%error, workspace = %id, "the index of the owner could not be kept beside the checkpoint of an archive");
-        }
+        let folder = self.worktree_folder(id)?;
+        let (tools, env) = (self.tools()?, self.project_env(project)?);
+        // Under the line of the workspace: a checkpoint sweeps the scratch files.
+        let line = self.checkpoint_line(id);
+        let _one_at_a_time = line.lock().await;
+        checkpoint::keep_index(tools, &folder, &env, id, n).await
     }
 
     /// Step 7 of an archive. First a last look, on every way that leads
@@ -735,7 +736,7 @@ impl Engine {
                 let taken = self
                     .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
                     .await?;
-                self.keep_index(workspace, project, taken.n).await;
+                self.keep_index(workspace, project, taken.n).await?;
                 self.store(|s| s.set_archive_checkpoint(id, taken.n, intent, 7))?;
             }
             self.crash_point("archive:7:checkpoint").await;
