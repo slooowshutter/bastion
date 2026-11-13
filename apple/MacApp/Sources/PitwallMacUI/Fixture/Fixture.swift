@@ -770,3 +770,33 @@ extension Fixture {
         "",
     ].joined(separator: "\n")
 }
+
+// Card A408. The sample data of part 4, read from the files
+// `Resources/Fixtures/chat-tools.json` (a `ChatTools`), `mcp-servers.json`
+// and `subagents.json` (a `HostSnapshot` with only those lists), and
+// `device-request.json` (a `DeviceRunRequest`), in the JSON form of
+// SwiftProtobuf. The fixture window shows them: the Tools drawer of the
+// sample chat, the servers and sub-agents of the host "home".
+
+extension Fixture {
+    /// The tools of the sample chat: a Claude chat with every kind of row
+    /// of CONTRACTS-4.md 10.4.
+    public static func chatTools() throws -> PWChatTools {
+        notBuilt("A408")
+    }
+
+    /// The outside servers of the host "home": one in each state.
+    public static func mcpServers() throws -> [PWMcpServer] {
+        notBuilt("A408")
+    }
+
+    /// The sub-agents of the sample organizations.
+    public static func subAgents() throws -> [PWSubAgent] {
+        notBuilt("A408")
+    }
+
+    /// A device request whose command holds a U+202E and a line end.
+    public static func deviceRequest() throws -> PWDeviceRunRequest {
+        notBuilt("A408")
+    }
+}

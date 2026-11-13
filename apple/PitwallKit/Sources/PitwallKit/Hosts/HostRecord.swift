@@ -17,6 +17,15 @@ public struct HostRecord: Codable, Equatable, Sendable, Identifiable {
     public var endpoint: Endpoint
     /// The device ID of this app at this host.
     public var deviceID: String
+    /// Part 4 (CONTRACTS-4.md 14.2 rule 6): the `Welcome.host_id` that this
+    /// record saw at its first connection, kept from then on. `nil` until
+    /// then. The app (card A408) writes it at the first `welcome`, and passes
+    /// it to `Connection.setDeviceTool` as `expectedHostID` ("" while `nil`).
+    public var firstHostID: String?
+    /// Part 4 (14.2 rules 1, 2 and 7): the two switches of the device tool for
+    /// this host. `nil`: both off. The app (card A408) writes them from the
+    /// host menu.
+    public var deviceTool: DeviceToolSwitches?
 
     public enum Endpoint: Codable, Equatable, Sendable {
         /// The Local engine: the path of its socket.

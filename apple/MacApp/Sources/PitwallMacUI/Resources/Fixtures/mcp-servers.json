@@ -1,0 +1,9 @@
+{
+  "mcpServers": [
+    {"serverId": "7a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d", "name": "archive", "transport": "MCP_TRANSPORT_STDIO", "command": ["npx", "-y", "@acme/archive-mcp"], "auth": "MCP_AUTH_NONE", "enabled": false, "state": "MCP_SERVER_STATE_OFF", "toolCount": 3, "createdMs": "1763000000000"},
+    {"serverId": "8b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e", "name": "files", "transport": "MCP_TRANSPORT_STDIO", "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/marc/notes"], "envNames": ["FILES_TOKEN"], "auth": "MCP_AUTH_NONE", "enabled": true, "state": "MCP_SERVER_STATE_FAILED", "error": "The server stopped.", "toolCount": 1, "secretsSet": ["env:FILES_TOKEN"], "createdMs": "1763000001000"},
+    {"serverId": "9c3d4e5f-6a7b-4c8d-8e9f-1a2b3c4d5e6f", "name": "linear", "transport": "MCP_TRANSPORT_HTTP", "url": "https://mcp.linear.app/mcp", "auth": "MCP_AUTH_OAUTH", "enabled": true, "state": "MCP_SERVER_STATE_NEEDS_LOGIN", "error": "Log in to use this server.", "createdMs": "1763000002000"},
+    {"serverId": "0d4e5f6a-7b8c-4d9e-9f0a-2b3c4d5e6f7a", "name": "notion", "transport": "MCP_TRANSPORT_HTTP", "url": "https://mcp.notion.com/mcp", "auth": "MCP_AUTH_OAUTH", "enabled": true, "state": "MCP_SERVER_STATE_READY", "toolCount": 4, "secretsSet": ["oauth"], "createdMs": "1763000003000"},
+    {"serverId": "1e5f6a7b-8c9d-4e0f-8a1b-3c4d5e6f7a8b", "name": "search", "transport": "MCP_TRANSPORT_HTTP", "url": "https://search.example.com/mcp?key=k-123", "auth": "MCP_AUTH_HEADER", "headerName": "X-Api-Key", "enabled": true, "state": "MCP_SERVER_STATE_CONNECTING", "secretsSet": ["header"], "createdMs": "1763000004000"}
+  ]
+}
