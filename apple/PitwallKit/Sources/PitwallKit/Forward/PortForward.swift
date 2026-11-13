@@ -220,6 +220,9 @@ public actor PortForwarder {
     /// Starts a listener on `127.0.0.1:<port>` and answers when it is ready.
     /// A port that is taken fails in the state handler (`.failed` or
     /// `.waiting`), and the caller tries the next one.
+    /// How long a new listener may take to say ready or failed.
+    private static let listenWait: TimeInterval = 5
+
     private static func listen(port: UInt16, handler: @escaping @Sendable (NWConnection) -> Void) async throws -> NWListener {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else { throw ForwardError.noFreePort }
         let parameters = NWParameters.tcp
@@ -228,21 +231,29 @@ public actor PortForwarder {
         listener.newConnectionHandler = handler
         return try await withCheckedThrowingContinuation { waiter in
             let once = Once()
-            listener.stateUpdateHandler = { [weak listener] state in
-                guard let listener else { return }
+            // The handler holds the listener strongly until the first answer:
+            // with a weak reference nothing kept the listener alive while the
+            // caller waited, and a listener freed before `.ready` left this
+            // wait open for ever (the PitwallKit tests hung in the gate of
+            // 13 Nov). The handler is cleared at the answer, which ends the
+            // cycle.
+            @Sendable func answer(_ result: Result<NWListener, any Error>) {
+                guard once.first() else { return }
+                listener.stateUpdateHandler = nil
+                if case .failure = result { listener.cancel() }
+                waiter.resume(with: result)
+            }
+            listener.stateUpdateHandler = { state in
                 switch state {
-                case .ready:
-                    if once.first() { waiter.resume(returning: listener) }
-                case .failed(let error), .waiting(let error):
-                    if once.first() {
-                        listener.cancel()
-                        waiter.resume(throwing: error)
-                    }
-                case .cancelled:
-                    if once.first() { waiter.resume(throwing: ForwardError.noFreePort) }
-                default:
-                    break
+                case .ready: answer(.success(listener))
+                case .failed(let error), .waiting(let error): answer(.failure(error))
+                case .cancelled: answer(.failure(ForwardError.noFreePort))
+                default: break
                 }
+            }
+            // A listener that says nothing is a port that is not free.
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.listenWait) {
+                answer(.failure(ForwardError.noFreePort))
             }
             listener.start(queue: .global(qos: .userInitiated))
         }
