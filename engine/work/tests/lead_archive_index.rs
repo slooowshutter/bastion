@@ -6,7 +6,7 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-use common::archive_world::{archive, archive_columns, choices, preview, project, restore};
+use common::archive_world::{archive, archive_columns, archive_keeping_all, choices, preview, project, restore};
 use common::engine_world::EngineWorld;
 use common::{git, write};
 use pitwall_protocol::pb;
@@ -27,6 +27,38 @@ fn read(path: &Path) -> String {
 /// Every object that a ref of the repository holds.
 fn held(main: &Path) -> String {
     git(main, &["rev-list", "--all", "--objects"])
+}
+
+// Review finding 1.
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_archive_keeps_each_staged_version() {
+    let w = EngineWorld::new("exit 1").await;
+    let (workspace, folder, main) = plain(&w).await;
+    let id = workspace.workspace_id.clone();
+    let in_folder = "pub fn one() -> u32 {\n    // what the folder holds\n    5\n}\n";
+    let mut staged = Vec::new();
+    // Two archives with the same files and the same `HEAD`, each with
+    // another version that only the index holds.
+    for version in ["first", "second"] {
+        write(
+            &folder.join("src/lib.rs"),
+            &format!("pub fn one() -> u32 {{\n    // the {version} staged version\n    6\n}}\n"),
+        );
+        git(&folder, &["add", "src/lib.rs"]);
+        staged.push(git(&folder, &["rev-parse", ":src/lib.rs"]).trim().to_string());
+        write(&folder.join("src/lib.rs"), in_folder);
+        archive_keeping_all(&w, &id).await;
+        restore(&w, &id).await.expect("the restore");
+        assert_eq!(read(&folder.join("src/lib.rs")), in_folder);
+    }
+    let held = held(&main);
+    for (blob, version) in staged.iter().zip(["first", "second"]) {
+        assert!(
+            held.contains(blob.as_str()),
+            "the {version} staged version hangs on no ref: the next gc removes it"
+        );
+    }
+    w.registry.shutdown().await;
 }
 
 // Review finding 2.

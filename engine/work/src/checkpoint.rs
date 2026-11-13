@@ -42,6 +42,10 @@ fn ref_of(workspace_id: &str, n: u32) -> String {
     format!("refs/pitwall/cp/{workspace_id}/{n}")
 }
 
+fn index_ref_of(workspace_id: &str, n: u32) -> String {
+    format!("refs/pitwall/cp/{workspace_id}/index-{n}")
+}
+
 /// One git command in the worktree. Status not 0 is `TOOL_FAILED`.
 async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result<String, EngineError> {
     let what = format!("git {}", args.first().copied().unwrap_or(""));
@@ -177,7 +181,9 @@ impl Drop for Scratch {
 /// are never inside.
 ///
 /// When the tree and `HEAD` equal those of the highest checkpoint, none is
-/// made, and the answer is that one with `made` false.
+/// made, and the answer is that one with `made` false. For `BEFORE_ARCHIVE`
+/// also the owner's index must equal the one kept beside it, if one is
+/// (`keep_index`).
 ///
 /// A folder that is a git repository of its own with no commit yet cannot
 /// be a link entry: it is in `skipped`, with the size 0.
@@ -442,40 +448,73 @@ async fn clear_marks(tools: &Tools, worktree: &Path, own: &Env, paths: &[&[u8]])
 /// (a staged version that was edited again, a staged file that was removed
 /// from the folder) stay in the repository until the workspace is deleted.
 /// The owner's index is read through a copy, and never written. A ref that
-/// is there stays.
+/// is there stays, and is never replaced: when it holds another index than
+/// the one of now, that is an error, and nothing is kept (`take` gives an
+/// archive a new number in that case).
+///
+/// An error of any step is returned: the caller removes nothing then. An
+/// index with a conflict in it has no tree, so it is such an error.
 pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<(), EngineError> {
-    let name = format!("refs/pitwall/cp/{workspace_id}/index-{n}");
-    if commit_of(tools, worktree, env, &name).await?.is_some() {
+    // No index: nothing is staged.
+    let Some(tree) = index_tree(tools, worktree, env).await? else {
         return Ok(());
+    };
+    let name = index_ref_of(workspace_id, n);
+    if let Some(kept) = commit_of(tools, worktree, env, &name).await? {
+        if git(tools, worktree, env, &["rev-parse", &format!("{kept}^{{tree}}")]).await? == tree {
+            return Ok(());
+        }
+        return Err(EngineError::internal(
+            "the index of the owner",
+            format!("it changed since it was kept beside checkpoint {n}"),
+        ));
     }
-    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
-    let scratch = Scratch::new(&git_dir);
-    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
-        Ok(_) => {}
-        // No index: nothing is staged.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(EngineError::internal("the copy of an index", error)),
-    }
-    let mut own: Vec<(String, String)> = env.to_vec();
-    own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
-    let tree = git(tools, worktree, &own, &["write-tree"]).await?;
     let head = git(tools, worktree, env, &["rev-parse", "HEAD"]).await?;
+    let mut author: Vec<(String, String)> = env.to_vec();
     for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-        own.push((key.to_string(), "Pitwall".to_string()));
+        author.push((key.to_string(), "Pitwall".to_string()));
     }
     for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-        own.push((key.to_string(), "pitwall@localhost".to_string()));
+        author.push((key.to_string(), "pitwall@localhost".to_string()));
     }
     let message = format!("pitwall index of checkpoint {n}");
     let commit = git(
         tools,
         worktree,
-        &own,
+        &author,
         &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &head, "-m", &message],
     )
     .await?;
-    git(tools, worktree, env, &["update-ref", &name, &commit]).await?;
+    // The old value of all zeros: the ref must be new.
+    let zero = "0".repeat(commit.len());
+    git(tools, worktree, env, &["update-ref", &name, &commit, &zero]).await?;
     Ok(())
+}
+
+/// The tree of what the owner's index holds now, written through a copy
+/// of it: the owner's index is never written. `None`: no index, so nothing
+/// is staged.
+async fn index_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<Option<String>, EngineError> {
+    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
+    let scratch = Scratch::new(&git_dir);
+    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(EngineError::internal("the copy of an index", error)),
+    }
+    let mut own: Vec<(String, String)> = env.to_vec();
+    own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
+    Ok(Some(git(tools, worktree, &own, &["write-tree"]).await?))
+}
+
+/// True when checkpoint `n` can stand for the owner's index of now too:
+/// no index is kept beside it yet, or the one kept is the same.
+async fn index_fits(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<bool, EngineError> {
+    let Some(kept) = commit_of(tools, worktree, env, &index_ref_of(workspace_id, n)).await? else {
+        return Ok(true);
+    };
+    let kept = git(tools, worktree, env, &["rev-parse", &format!("{kept}^{{tree}}")]).await?;
+    Ok(index_tree(tools, worktree, env).await?.is_none_or(|now| now == kept))
 }
 
 /// `take`, and the path of every entry that was left out, as git printed
@@ -509,7 +548,11 @@ async fn take_all(
     if let Some(commit) = &before_commit {
         let same_tree = git(tools, worktree, env, &["rev-parse", &format!("{commit}^{{tree}}")]).await? == tree;
         let same_head = commit_of(tools, worktree, env, &format!("{commit}^1")).await?.as_deref() == Some(&head_id);
-        if same_tree && same_head {
+        // An archive keeps the owner's index beside its checkpoint, and a
+        // kept index is never replaced: another staged version needs a
+        // number of its own, or no ref would hold it (review finding 1).
+        let archive = kind == pb::CheckpointKind::BeforeArchive;
+        if same_tree && same_head && (!archive || index_fits(tools, worktree, env, workspace_id, before).await?) {
             let found = Taken {
                 n: before,
                 commit_id: commit.clone(),
