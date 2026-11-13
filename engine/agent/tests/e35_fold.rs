@@ -3,6 +3,7 @@
 //!
 //! The events are made by hand here, so that this card needs no decoder.
 
+use pitwall_agent::decode::AgentKind;
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
@@ -17,6 +18,7 @@ fn context() -> FoldContext {
         organization_id: "org-1".into(),
         workspace_id: "workspace-1".into(),
         agent: "claude".into(),
+        kind: AgentKind::Claude,
         agent_version: String::new(),
         account: "a".into(),
     }

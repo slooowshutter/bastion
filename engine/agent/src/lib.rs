@@ -2,9 +2,11 @@
 //! the decoder that turns its records into events, and the fold that turns
 //! events into usage rows (CONTRACTS-3.md sections 2, 4, 5 and 9).
 //!
-//! `notes.rs` and this file are the lead's. Each other file belongs to one
-//! card, named in its head: `journal.rs` (E33), `claude/decode.rs` (E34),
-//! `usage.rs` (E35), `hub.rs` (E40) and `claude/usage_text.rs` (E41).
+//! `notes.rs`, `notes_events.rs`, `decode.rs` and this file are the lead's.
+//! Each other file belongs to one card, named in its head: `journal.rs`
+//! (E33), `claude/decode.rs` (E34), `usage.rs` (E35), `hub.rs` (E40),
+//! `claude/usage_text.rs` (E41), `codex/decode.rs` (E51) and
+//! `acp/decode.rs` (E52).
 //!
 //! These files are not async. `journal.rs` touches the disk with blocking
 //! calls, and its caller decides on which thread they run. That is the
@@ -14,10 +16,14 @@
 //! An event is stored when its `raw_ref` is set, and only then (section
 //! 5.1, rule 3). There is no other mark.
 
+pub mod acp;
 pub mod claude;
+pub mod codex;
+pub mod decode;
 pub mod hub;
 pub mod journal;
 pub mod notes;
+pub mod notes_events;
 pub mod usage;
 
 pub use journal::{RecordRef, Source};
