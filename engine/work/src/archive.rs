@@ -13,7 +13,7 @@
 //!
 //! `lost.rs` has the lost list and the choices, `moves.rs` the moves.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,6 +52,7 @@ const ARCHIVE_STOPPED: &str =
     "the archive stopped at a step. The log of the engine has the cause. Send the archive again: it goes on from that step.";
 const RESTORE_STOPPED: &str =
     "the restore stopped at a step. The log of the engine has the cause. Send the restore again: it goes on from that step.";
+const FOLDER_THERE: &str = "the folder of this workspace is there already: move it away first";
 const DELETE_STOPPED: &str = "the delete stopped. The log of the engine has the cause. Send the delete again: it goes on.";
 
 /// The files in the git folder of a worktree that say that git is in the
@@ -589,10 +590,10 @@ impl Engine {
             .filter(|(_, wanted)| *wanted == LostChoice::MoveToShared)
             .map(|(path, _)| lost::top_of(path))
             .collect();
+        let named: BTreeMap<&str, LostChoice> = choices.iter().map(|(path, wanted)| (path.as_str(), *wanted)).collect();
         for entry in &list.entries {
-            let wanted = choices.iter().find(|(path, _)| *path == entry.path).map(|(_, wanted)| *wanted);
-            let keep = match wanted {
-                Some(wanted) => wanted == LostChoice::Keep,
+            let keep = match named.get(entry.path.as_str()) {
+                Some(wanted) => *wanted == LostChoice::Keep,
                 // It goes with its folder to the main folder, and is kept there.
                 None => !tops.contains(lost::top_of(&entry.path)),
             };
@@ -763,6 +764,13 @@ impl Engine {
         if workspace.state != WorkspaceState::Archived as i32 {
             return Err(failed(ErrorCode::FailedPrecondition, "only an archived workspace can be restored"));
         }
+        // A delete that stopped removed some of what a restore needs.
+        if self.open_intent_of(DELETE, workspace_id)?.is_some() {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "a delete of this workspace did not finish: send the delete again",
+            ));
+        }
         // Step 1: what refuses a restore. Nothing changes.
         let look = hidden(LOOK_FAILED);
         let (tools, env) = (self.tools()?, self.project_env(&project)?);
@@ -821,10 +829,7 @@ impl Engine {
         // The folder of an archived workspace was removed. One that is
         // there holds something that the engine did not make.
         if std::fs::symlink_metadata(self.worktree_folder(workspace_id)?).is_ok() {
-            return Err(failed(
-                ErrorCode::FailedPrecondition,
-                "the folder of this workspace is there already: move it away first",
-            ));
+            return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
         }
         // Step 2. The unique index of the ports counts `RESTORING`: a
         // block that another workspace took is given up first.
@@ -896,10 +901,21 @@ impl Engine {
             self.crash_point("restore:2").await;
             let line = self.line(&project.project_id);
             let _turn = line.lock().await;
-            // A second run of this step: what the first one left is only
-            // what git checked out. The work comes in steps 3 and 4.
-            if again && std::fs::symlink_metadata(&folder).is_ok() {
-                self.drop_worktree(&id, &main, &folder, &env).await?;
+            // A second run of this step. A worktree of this project at the
+            // folder is what git checked out the first time, and nothing
+            // else: the work comes in steps 3 and 4. Anything else there
+            // is not the engine's, and stays.
+            if again {
+                if self.own_git_folder(&main, &folder, &env).await?.is_some() {
+                    self.drop_worktree(&id, &main, &folder, &env).await?;
+                } else if std::fs::symlink_metadata(&folder).is_ok() {
+                    return Err(failed(ErrorCode::FailedPrecondition, FOLDER_THERE));
+                } else {
+                    // A worktree that git wrote down and never made.
+                    run(&tools.git, &["worktree", "prune"], &main, &env, TOOL_TIMEOUT)
+                        .await?
+                        .ok("git worktree prune")?;
+                }
             }
             let branch_ref = format!("refs/heads/{}", workspace.branch);
             if git::commit_of(tools, &main, &branch_ref, &env).await?.is_none() {

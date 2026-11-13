@@ -474,6 +474,68 @@ async fn e45_an_archive_keeps_moves_and_deletes_by_the_choices() {
     w.registry.shutdown().await;
 }
 
+/// 7.3 and 7.4: a list above `LOST_LIST_MAX` ends with the entry `…`,
+/// which can only be kept, and which holds for every entry that the
+/// client did not see.
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_the_rest_of_a_long_list_is_kept_as_a_whole() {
+    let w = EngineWorld::new("exit 1").await;
+    let work = work(&w).await;
+    let (id, folder) = (work.id().to_string(), work.folder.clone());
+    for n in 0..1_005 {
+        write(&folder.join(format!("logs/f{n:04}.log")), &format!("log {n}\n"));
+    }
+    let before = picture(&folder);
+    let seen = preview(&w, &id).await.expect("the preview");
+    assert_eq!(seen.lost.len(), 1_001, "LOST_LIST_MAX entries and the rest");
+    let rest = seen.lost.last().expect("the rest");
+    // What sorts after the first thousand: nine logs, `sub/` and `top.log`.
+    assert_eq!((rest.path.as_str(), rest.count, rest.why()), ("…", 11, LostWhy::Unspecified));
+    assert!(rest.bytes > 9 * 9);
+    assert!(seen.lost.iter().all(|entry| entry.path != "sub/" && entry.path != "top.log"));
+    let paths: Vec<&str> = seen.lost[..1_000].iter().map(|entry| entry.path.as_str()).collect();
+    assert!(paths.windows(2).all(|pair| pair[0] < pair[1]), "sorted by path");
+
+    // The rest is never deleted and never moved, and it needs its choice.
+    for wrong in [LostChoice::Delete, LostChoice::MoveToShared] {
+        let text = refused(archive(&w, &id, choices(&seen, &[("…", wrong)])).await, ErrorCode::InvalidArgument);
+        assert_eq!(text, "the entry \"…\" can only be kept");
+    }
+    let mut no_rest = choices(&seen, &[]);
+    no_rest.pop();
+    assert_eq!(
+        refused(archive(&w, &id, no_rest.clone()).await, ErrorCode::InvalidArgument),
+        "\"…\" has no choice"
+    );
+    // A choice for an entry that the owner did not see.
+    no_rest.push(pb::ArchiveChoice {
+        path: "top.log".to_string(),
+        choice: LostChoice::Delete as i32,
+    });
+    refused(archive(&w, &id, no_rest).await, ErrorCode::InvalidArgument);
+    untouched(&w, &work, &before);
+
+    // The shown logs are deleted by choice. Everything of the rest is kept.
+    let delete_shown: Vec<(&str, LostChoice)> = paths
+        .iter()
+        .filter(|path| path.starts_with("logs/"))
+        .map(|path| (*path, LostChoice::Delete))
+        .collect();
+    archive(&w, &id, choices(&seen, &delete_shown)).await.expect("the archive");
+    let files = picture(&kept(&w, &id).join("files"));
+    assert_eq!(files.keys().filter(|path| path.starts_with("logs/")).count(), 9);
+    for path in ["logs/f0996.log", "logs/f1004.log", "top.log", "sub/s.txt", "big.bin"] {
+        assert_eq!(files.get(path), before.get(path), "{path}");
+    }
+    restore(&w, &id).await.expect("the restore");
+    let expected: std::collections::BTreeMap<String, String> = before
+        .into_iter()
+        .filter(|(path, _)| !path.starts_with("logs/") || path.as_str() >= "logs/f0996.log")
+        .collect();
+    assert_eq!(picture(&folder), expected);
+    w.registry.shutdown().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e45_a_checkpoint_that_fails_ends_the_archive_with_nothing_moved() {
     let w = EngineWorld::new("exit 1").await;
@@ -1153,6 +1215,54 @@ async fn e45_delete_removes_an_archived_workspace_and_nothing_else() {
         Ok(Outcome::Done(_))
     ));
     refused(delete(&w, &id, &archived.name).await, ErrorCode::NotFound);
+    w.engine.stop_agents().await;
+    w.registry.shutdown().await;
+}
+
+/// 7.6: a delete that stops in the middle keeps its intent. The workspace
+/// cannot come back then (some of it is gone), and the same delete again
+/// goes on to the end.
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_a_delete_that_failed_goes_on_at_the_resend_and_no_restore_comes_between() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = EngineWorld::new("exit 1").await;
+    fake_agent(&w);
+    let work = work(&w).await;
+    let id = work.id().to_string();
+    let chat_id = chat(&w, &id).await.expect("a chat");
+    w.run(send(&chat_id, "first")).await.expect("a prompt");
+    until(
+        "the end of the turn",
+        || listed(&w, &chat_id),
+        |chat| chat.state() == SessionState::Idle,
+    )
+    .await;
+    let archived = archive_keeping_all(&w, &id).await;
+    let journal = w.top.join("root/state/chats").join(&chat_id);
+    assert!(journal.is_dir());
+    // The folder of its checkpoint refs cannot be written: git cannot remove them.
+    let refs = work.main.join(".git/refs/pitwall/cp").join(&id);
+    std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o555)).expect("mode");
+
+    let error = delete(&w, &id, &archived.name).await.expect_err("the refs stay");
+    assert_eq!(error.code, ErrorCode::ToolFailed as i32);
+    assert!(error.message.starts_with("the delete stopped."), "{error:?}");
+    assert!(!error.message.contains(&*w.top.to_string_lossy()), "no path of the host: {error:?}");
+    // The journal went first. The rows, the refs and the kept files are there.
+    assert!(!journal.exists());
+    assert_eq!(w.stored_workspace(&id), archived);
+    assert!(!checkpoint_refs(&work.main, &id).is_empty());
+    assert!(kept(&w, &id).join("files/big.bin").exists(), "the kept files go after the refs");
+    assert_eq!(open_intents(&w), [("delete".to_string(), 0)]);
+    let text = refused(restore(&w, &id).await, ErrorCode::FailedPrecondition);
+    assert_eq!(text, "a delete of this workspace did not finish: send the delete again");
+    assert_eq!(w.stored_workspace(&id), archived);
+
+    std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    delete(&w, &id, &archived.name).await.expect("the resend goes on");
+    assert_eq!(w.store.lock().expect("lock").workspace(&id).expect("read"), None);
+    assert!(open_intents(&w).is_empty());
+    assert!(!kept(&w, &id).exists() && checkpoint_refs(&work.main, &id).is_empty());
     w.engine.stop_agents().await;
     w.registry.shutdown().await;
 }

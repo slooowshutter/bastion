@@ -25,9 +25,8 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::{LostChoice, WorkspaceState};
 use pitwall_term::registry::Upper;
 
-/// Sends `body`, waits until the engine stopped at `point`, and starts a
-/// second engine as after a kill.
-async fn crash(w: &mut EngineWorld, point: &str, body: Body) {
+/// Sends `body`, and waits until the engine stopped at `point` for ever.
+async fn stop_at(w: &EngineWorld, point: &str, body: Body) {
     w.engine.crash_at(point);
     let engine = w.engine.clone();
     let command = tokio::spawn(async move {
@@ -41,6 +40,11 @@ async fn crash(w: &mut EngineWorld, point: &str, body: Body) {
         .await
         .unwrap_or_else(|_| panic!("the engine never came to the crash point {point}"));
     command.abort();
+}
+
+/// `stop_at`, then a second engine as after a kill.
+async fn crash(w: &mut EngineWorld, point: &str, body: Body) {
+    stop_at(w, point, body).await;
     w.restart(false).await;
 }
 
@@ -177,18 +181,7 @@ async fn e45_a_file_that_came_while_the_engine_was_down_stops_the_archive() {
     let (mut w, work) = world().await;
     let id = work.id().to_string();
     let seen = preview(&w, &id).await.expect("the preview");
-    w.engine.crash_at("archive:4");
-    let engine = w.engine.clone();
-    let body = archive_body(&id, choices(&seen, &[]));
-    let command = tokio::spawn(async move {
-        let command = pb::Command {
-            command_id: new_id(),
-            body: Some(body),
-        };
-        engine.execute(command, true).await
-    });
-    tokio::time::timeout(PATIENCE, w.engine.crashed()).await.expect("the crash point");
-    command.abort();
+    stop_at(&w, "archive:4", archive_body(&id, choices(&seen, &[]))).await;
     write(&work.folder.join("late.log"), "came after the preview");
     let before = picture(&work.folder);
     w.restart(false).await;
@@ -240,6 +233,43 @@ restore_kills! {
     e45_a_kill_after_the_git_folders_of_the_submodules_moved_back_goes_on: "restore:4:modules";
     e45_a_kill_before_the_setup_goes_on: "restore:5";
     e45_a_kill_before_the_last_write_of_a_restore_goes_on: "restore:6";
+}
+
+/// A kill before the worktree of a restore was added, then a folder at its
+/// place that the engine did not make: the start does not remove it. The
+/// restore waits with an error, and goes on when the folder is away.
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_a_folder_that_came_while_the_engine_was_down_is_never_removed() {
+    let (mut w, work) = world().await;
+    let id = work.id().to_string();
+    let before = picture(&work.folder);
+    archive_keeping_all(&w, &id).await;
+    stop_at(&w, "restore:2", restore_body(&id)).await;
+    write(&work.folder.join("of-the-owner.txt"), "not of the engine");
+    w.restart(false).await;
+
+    let stuck = stored_when(&w, &id, "the error of the restore", |now| {
+        now.is_some_and(|now| now.error.is_some())
+    })
+    .await
+    .expect("the workspace");
+    assert_eq!(stuck.state, WorkspaceState::Restoring as i32);
+    let error = stuck.error.expect("the error");
+    assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
+    assert_eq!(error.message, "the folder of this workspace is there already: move it away first");
+    assert_eq!(
+        std::fs::read_to_string(work.folder.join("of-the-owner.txt")).expect("the file stays"),
+        "not of the engine"
+    );
+    assert!(kept(&w, &id).join("files/big.bin").exists(), "the kept files wait");
+
+    // The same answer at a resend, and the file still stays.
+    assert!(restore(&w, &id).await.is_err());
+    assert!(work.folder.join("of-the-owner.txt").exists());
+    std::fs::remove_dir_all(&work.folder).expect("the owner moves it away");
+    restore(&w, &id).await.expect("the restore goes on");
+    assert_eq!(picture(&work.folder), before);
+    w.registry.shutdown().await;
 }
 
 /// A kill of the engine at `point` of a delete: the start finds the

@@ -253,12 +253,14 @@ pub fn check_choices(entries: &[Lost], sent: &[pb::ArchiveChoice]) -> Result<Cho
 /// for. `Err` with the path of an entry that no choice covers: a file came
 /// after the preview.
 pub fn resolve(entries: &[Lost], choices: &Choices) -> Result<Choices, String> {
-    let rest = choices.iter().any(|(path, _)| path == REST);
-    let last_named = choices.iter().filter(|(path, _)| path != REST).map(|(path, _)| path.as_str()).max();
+    // A list can hold many thousands of entries: one look for each.
+    let named: BTreeMap<&str, LostChoice> = choices.iter().map(|(path, wanted)| (path.as_str(), *wanted)).collect();
+    let rest = named.contains_key(REST);
+    let last_named = named.keys().copied().filter(|path| *path != REST).max();
     let mut resolved = Vec::new();
     for entry in entries {
-        let wanted = match choices.iter().find(|(path, _)| *path == entry.path) {
-            Some((_, wanted)) => *wanted,
+        let wanted = match named.get(entry.path.as_str()) {
+            Some(wanted) => *wanted,
             None if rest && last_named.is_none_or(|last| entry.path.as_str() > last) => LostChoice::Keep,
             None => return Err(entry.path.clone()),
         };
@@ -272,12 +274,15 @@ pub fn resolve(entries: &[Lost], choices: &Choices) -> Result<Choices, String> {
 /// top, and every entry under that top has the same choice. `resolved` has
 /// one choice for each entry. The answer is the top of each such choice.
 pub fn shared_tops(list: &LostList, resolved: &Choices) -> Result<BTreeSet<String>, EngineError> {
-    let wanted = |path: &str| resolved.iter().find(|(known, _)| known == path).map(|(_, wanted)| *wanted);
+    let named: BTreeMap<&str, LostChoice> = resolved.iter().map(|(path, wanted)| (path.as_str(), *wanted)).collect();
+    let moves = |entry: &Lost| named.get(entry.path.as_str()) == Some(&LostChoice::MoveToShared);
+    // The first entry under each top that does not move.
+    let mut stays: BTreeMap<&str, &Lost> = BTreeMap::new();
+    for entry in list.entries.iter().filter(|entry| !moves(entry)) {
+        stays.entry(top_of(&entry.path)).or_insert(entry);
+    }
     let mut tops = BTreeSet::new();
-    for entry in &list.entries {
-        if wanted(&entry.path) != Some(LostChoice::MoveToShared) {
-            continue;
-        }
+    for entry in list.entries.iter().filter(|entry| moves(entry)) {
         let top = top_of(&entry.path);
         if entry.why == LostWhy::ChangedCopy {
             return Err(EngineError::invalid(format!(
@@ -290,11 +295,7 @@ pub fn shared_tops(list: &LostList, resolved: &Choices) -> Result<BTreeSet<Strin
                 "\"{top}\" holds files that git tracks or that a checkpoint keeps: it cannot become a shared folder"
             )));
         }
-        let other = list
-            .entries
-            .iter()
-            .find(|other| top_of(&other.path) == top && wanted(&other.path) != Some(LostChoice::MoveToShared));
-        if let Some(other) = other {
+        if let Some(other) = stays.get(top) {
             return Err(EngineError::invalid(format!(
                 "\"{}\" is under \"{top}\" too: every entry under a folder that becomes shared has the same choice",
                 other.path
