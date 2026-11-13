@@ -83,6 +83,21 @@ pub struct CheckpointRow {
     pub skipped: Vec<pb::SkippedFile>,
 }
 
+/// The capabilities of a chat of kind `claude`, in the order of the table of
+/// CONTRACTS-5.md 3.6. A chat row of part 3 gets them (section 21 rule 3).
+pub const CLAUDE_CAPABILITIES: [&str; 5] = ["images", "effort", "deny_message", "account", "limits"];
+
+/// A list of texts as the JSON text of its column.
+pub(crate) fn list_text(list: &[String]) -> String {
+    serde_json::Value::from(list.to_vec()).to_string()
+}
+
+/// The JSON list of texts of a column. `Corrupt`, naming the column, for
+/// anything else.
+pub(crate) fn list_of(text: &str, column: &str) -> Result<Vec<String>> {
+    serde_json::from_str(text).map_err(|error| StoreError::Corrupt(format!("{column} is no list of texts: {error}")))
+}
+
 const CHAT_COLUMNS: &str = "chat_id, workspace_id, agent, account, title, model, effort, \
      native_session_id, last_seq, cuts, created_ms, active_ms";
 
@@ -322,6 +337,30 @@ impl Store {
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound(chat.chat_id.clone()));
+        }
+        Ok(())
+    }
+
+    /// The capabilities of a chat (CONTRACTS-5.md 3.6), in their order.
+    /// `NotFound` for no such chat.
+    pub fn chat_capabilities(&self, chat_id: &str) -> Result<Vec<String>> {
+        let text: Option<String> = self
+            .conn()
+            .query_row("SELECT capabilities FROM chat WHERE chat_id = ?1", params![chat_id], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        list_of(&text.ok_or_else(|| StoreError::NotFound(chat_id.to_string()))?, "capabilities")
+    }
+
+    /// Replaces the capabilities of a chat. `NotFound` for no such chat.
+    pub fn set_chat_capabilities(&self, chat_id: &str, capabilities: &[String]) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE chat SET capabilities = ?1 WHERE chat_id = ?2",
+            params![list_text(capabilities), chat_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(chat_id.to_string()));
         }
         Ok(())
     }
