@@ -434,6 +434,15 @@ struct Item {
 ///    The state of a `1` record is `git_state(XY)`. A path with a `?`
 ///    record and another record (a file taken out of the index with
 ///    `git rm --cached` and kept on the disk) is `UNTRACKED`.
+///
+///    The git helper adds `--ignore-submodules=all` (CONTRACTS-5.md section
+///    16 rule 6): git never walks into a nested repository for this list.
+///    So a gitlink whose inner `HEAD` moved, or whose inner work tree has
+///    changes, shows `CLEAN`: nothing inside it is read. That also hides
+///    the staged state of a gitlink, so a gitlink gets that one from a
+///    fourth run that reads no work tree (`staged_gitlinks`): a gitlink
+///    whose index entry differs from `HEAD`'s gets `ADDED`, `DELETED` or
+///    `MODIFIED`, as `git_state` gives it.
 /// 3. **The paths** are those of both sources together: a file deleted
 ///    with `git rm` is in the second source only, and is an entry of the
 ///    kind `FILE`. Each path is listed once (git lists a path in conflict
@@ -536,7 +545,7 @@ async fn list_folder(workspace: &Path, project: &ProjectRow, after: &str) -> Res
     .map_err(|error| EngineError::internal("the file list", error))?
 }
 
-/// A page of a project of kind `GIT`: three git runs, then the parse and
+/// A page of a project of kind `GIT`: four git runs, then the parse and
 /// the walks off the runtime. The output files go away in every case.
 async fn list_git(
     tools: &Tools,
@@ -547,6 +556,7 @@ async fn list_git(
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     let files = [
+        tmp.join(format!("pitwall-files-{}", new_id())),
         tmp.join(format!("pitwall-files-{}", new_id())),
         tmp.join(format!("pitwall-files-{}", new_id())),
         tmp.join(format!("pitwall-files-{}", new_id())),
@@ -562,13 +572,13 @@ async fn list_git(
     result
 }
 
-/// The three git lists, their output read, then `build_git_list`.
+/// The four git lists, their output read, then `build_git_list`.
 async fn gather_git(
     tools: &Tools,
     workspace: &Path,
     project: &ProjectRow,
     env: &Env,
-    files: &[PathBuf; 3],
+    files: &[PathBuf; 4],
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     run_list(
@@ -602,15 +612,103 @@ async fn gather_git(
         &files[2],
     )
     .await?;
+    let staged_links = staged_gitlinks(tools, workspace, env, &files[3]).await?;
     let first = read_output(&files[0]).await?;
     let second = read_output(&files[1]).await?;
     let copies = read_output(&files[2]).await?;
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let after = after.to_string();
-    tokio::task::spawn_blocking(move || build_git_list(&workspace, &project, &first, &second, &copies, &after))
+    tokio::task::spawn_blocking(move || build_git_list(&workspace, &project, &first, &second, &copies, staged_links.as_deref(), &after))
         .await
         .map_err(|error| EngineError::internal("the file list", error))?
+}
+
+/// The tree of `HEAD`, for the staged state of the gitlinks (CONTRACTS-5.md
+/// section 16 rule 6). `git status` runs with `--ignore-submodules=all`, so
+/// that it never walks into a nested repository, and that also hides a
+/// gitlink that is staged. So the gitlinks of the index (the first list)
+/// are compared with those of `git ls-tree -r -z --full-tree HEAD`, which
+/// reads no work tree. `None`: the worktree has no commit yet, so each
+/// gitlink of the index is added.
+async fn staged_gitlinks(tools: &Tools, workspace: &Path, env: &Env, out: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    let args = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
+    let outcome = run_to_file(&tools.git, &args, workspace, env, TOOL_TIMEOUT, out)
+        .await
+        .map_err(list_failed)?;
+    if outcome.success() {
+        return read_output(out).await.map(Some);
+    }
+    match crate::git::commit_of(tools, workspace, "HEAD", env).await {
+        Ok(None) => Ok(None),
+        Ok(Some(_)) => Err(list_failed(format!(
+            "git ls-tree ended with {:?}: {}",
+            outcome.status,
+            outcome.stderr.trim()
+        ))),
+        Err(error) => Err(list_failed(error)),
+    }
+}
+
+/// The mode, the object ID and the path of each record of `git ls-files -s
+/// -z` (`<mode> <id> <stage>\t<path>`, stage 0 only: a conflict has its
+/// state from `git status`) or of `git ls-tree -r -z` (`<mode> <type>
+/// <id>\t<path>`). The bare paths of untracked files are left out.
+fn entries_of(listed: &[u8], tree: bool) -> BTreeMap<&[u8], (&[u8], &[u8])> {
+    let mut out = BTreeMap::new();
+    for record in listed.split(|&byte| byte == 0) {
+        let Some(tab) = record.iter().position(|&byte| byte == b'\t') else {
+            continue;
+        };
+        let fields: Vec<&[u8]> = record[..tab].split(|&byte| byte == b' ').collect();
+        if fields.len() != 3 {
+            continue;
+        }
+        let (mode, id) = if tree {
+            (fields[0], fields[2])
+        } else {
+            if !is_tracked_record(&fields) || fields[2] != b"0" {
+                continue;
+            }
+            (fields[0], fields[1])
+        };
+        out.insert(&record[tab + 1..], (mode, id));
+    }
+    out
+}
+
+/// The states of the gitlinks: the index (`first`, the `git ls-files -s`
+/// list) against the tree of `HEAD` (`head`, see `staged_gitlinks`). A path
+/// that is a gitlink on one side only, or on both with another commit, is
+/// added, deleted, or modified. `None`: no commit yet, and every gitlink of
+/// the index is added.
+fn parse_staged_gitlinks(first: &[u8], head: Option<&[u8]>, map: &mut BTreeMap<Vec<u8>, Item>) {
+    const LINK: &[u8] = b"160000";
+    let index = entries_of(first, false);
+    let Some(head) = head else {
+        for (path, _) in index.iter().filter(|(_, (mode, _))| *mode == LINK) {
+            set_state(map, path, git_state("A."), false);
+        }
+        return;
+    };
+    let head = entries_of(head, true);
+    for (path, (_, id)) in index.iter().filter(|(_, (mode, _))| *mode == LINK) {
+        let state = match head.get(path) {
+            None => "A.",
+            Some((then, then_id)) if *then == LINK && then_id == id => continue,
+            Some((then, _)) if *then == LINK => "M.",
+            Some(_) => "T.",
+        };
+        set_state(map, path, git_state(state), false);
+    }
+    for (path, _) in head.iter().filter(|(_, (mode, _))| *mode == LINK) {
+        let state = match index.get(path) {
+            None => "D.",
+            Some((now, _)) if *now == LINK => continue,
+            Some(_) => "T.",
+        };
+        set_state(map, path, git_state(state), false);
+    }
 }
 
 /// One git list, to a file. A command that does not start, does not end in
@@ -642,6 +740,7 @@ fn build_git_list(
     first: &[u8],
     second: &[u8],
     copies: &[u8],
+    staged_links: Option<&[u8]>,
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     let mut map: BTreeMap<Vec<u8>, Item> = BTreeMap::new();
@@ -652,6 +751,7 @@ fn build_git_list(
     for record in second.split(|&byte| byte == 0) {
         parse_status(record, false, &mut map);
     }
+    parse_staged_gitlinks(first, staged_links, &mut map);
     for record in second.split(|&byte| byte == 0) {
         parse_status(record, true, &mut map);
     }
