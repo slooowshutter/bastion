@@ -46,6 +46,8 @@ message HostMessage {
     GitEvent git_event = 11;
     // Part 3: one event of a `session:<chat_id>` stream.
     SessionEvent session_event = 12;
+    // Part 4: one request of the `device` stream (CONTRACTS-4.md section 14).
+    DeviceEvent device_event = 13;
   }
 }
 
@@ -197,6 +199,8 @@ message ResumeReset {
     GitReset git = 6;
     // For a `session:<chat_id>` stream.
     SessionReset session = 7;
+    // Part 4: for the `device` stream (CONTRACTS-4.md section 14).
+    DeviceReset device = 8;
   }
 }
 
@@ -237,6 +241,11 @@ message HostSnapshot {
   repeated Chat chats = 6;
   // Part 6.
   repeated WorkspacePorts ports = 7;
+  // Part 4 (CONTRACTS-4.md section 2). Number 8 is part 5 (`agents`).
+  repeated McpServer mcp_servers = 9;
+  // Each with an empty `prompt`: `read_subagent` gives it (CONTRACTS-4.md 12.2).
+  repeated SubAgent subagents = 10;
+  repeated DeviceTool devices = 11;
 }
 
 // One change of the `host` stream. `seq` grows by 1.
@@ -256,6 +265,17 @@ message HostEvent {
     Removed chat_removed = 12;
     // Part 6: sent when the list of a workspace changed.
     WorkspacePorts workspace_ports = 13;
+    // Part 4 (CONTRACTS-4.md section 2). Numbers 14 and 15 are part 5.
+    McpServer mcp_server_upserted = 16;
+    Removed mcp_server_removed = 17;
+    // With an empty `prompt`, as in the snapshot.
+    SubAgent subagent_upserted = 18;
+    Removed subagent_removed = 19;
+    DeviceTool device_upserted = 20;
+    Removed device_removed = 21;
+    // The tool profile of an organization or a workspace changed. The app
+    // asks `list_chat_tools` again for the chats it shows.
+    ToolsChanged tools_changed = 22;
   }
 }
 
@@ -362,6 +382,22 @@ message Command {
     UsageQuery usage_query = 44;
     LimitHistory limit_history = 45;
     PushBranch push_branch = 46;
+    // Part 4 (CONTRACTS-4.md section 2). Numbers 47 to 54 are part 5.
+    UpsertMcpServer upsert_mcp_server = 55;
+    RemoveMcpServer remove_mcp_server = 56;
+    SetMcpSecret set_mcp_secret = 57;
+    BeginMcpLogin begin_mcp_login = 58;
+    FinishMcpLogin finish_mcp_login = 59;
+    ReconnectMcpServer reconnect_mcp_server = 60;
+    ListChatTools list_chat_tools = 61;
+    SetToolState set_tool_state = 62;
+    UpsertSubAgent upsert_subagent = 63;
+    RemoveSubAgent remove_subagent = 64;
+    ReadSubAgent read_subagent = 65;
+    RegisterDevice register_device = 66;
+    UnregisterDevice unregister_device = 67;
+    AnswerDeviceRun answer_device_run = 68;
+    RunDeviceCommand run_device_command = 69;
   }
 }
 
@@ -411,6 +447,19 @@ message CommandResult {
     ArchivePreview archive_preview = 24;
     UsageReport usage_report = 25;
     LimitSamples limit_samples = 26;
+    // Part 4. Numbers 27 to 31 are part 5.
+    // For upsert_mcp_server, finish_mcp_login and reconnect_mcp_server.
+    McpServer mcp_server = 32;
+    // For begin_mcp_login.
+    McpLogin mcp_login = 33;
+    // For list_chat_tools.
+    ChatTools chat_tools = 34;
+    // For upsert_subagent and read_subagent (with its `prompt`).
+    SubAgent subagent = 35;
+    // For register_device.
+    DeviceTool device = 36;
+    // For run_device_command (on a Local engine only).
+    DeviceRunResult device_run_result = 37;
   }
 }
 
@@ -901,6 +950,9 @@ message Chat {
   uint32 queued = 14;
   // Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
   uint64 resets_at_ms = 15;
+  // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
+  // section 13). Empty: a chat of the owner. Number 16 is part 5.
+  string parent_chat_id = 17;
 }
 
 // The place of a record in the journal of its chat.
@@ -1117,6 +1169,9 @@ enum ApprovalOption {
   APPROVAL_OPTION_ALLOW_ONCE = 1;
   APPROVAL_OPTION_ALLOW_SESSION = 2;
   APPROVAL_OPTION_DENY = 3;
+  // Part 4: allow, and never ask again for this hub tool in this
+  // organization (CONTRACTS-4.md section 9). Number 4 is part 5.
+  APPROVAL_OPTION_ALLOW_ALWAYS = 5;
 }
 
 message ApprovalRequested {
@@ -1127,6 +1182,10 @@ message ApprovalRequested {
   string input_json = 5;
   bool input_cut = 6;
   repeated ApprovalOption options = 7;
+  // Part 4: set when the engine asks, for a tool of an outside MCP server:
+  // the name of that server. "pitwall" for `run_agent`. Empty when the
+  // agent asks (CONTRACTS-4.md section 9). Number 8 is part 5.
+  string server = 9;
 }
 
 enum ApprovalOutcome {
@@ -1138,6 +1197,8 @@ enum ApprovalOutcome {
   APPROVAL_OUTCOME_EXPIRED = 4;
   // The agent took the question back, or the turn ended.
   APPROVAL_OUTCOME_CANCELLED = 5;
+  // Part 4. Number 6 is part 5.
+  APPROVAL_OUTCOME_ALLOW_ALWAYS = 7;
 }
 
 enum ApprovalBy {
@@ -1145,6 +1206,9 @@ enum ApprovalBy {
   APPROVAL_BY_USER = 1;
   APPROVAL_BY_AGENT = 2;
   APPROVAL_BY_PROCESS_END = 3;
+  // Part 4: a question of the engine that nobody answered in
+  // HUB_APPROVAL_WAIT (CONTRACTS-4.md section 9).
+  APPROVAL_BY_TIME_LIMIT = 4;
 }
 
 message ApprovalResolved {
@@ -1276,6 +1340,8 @@ message AgentEvent {
     SessionExited session_exited = 24;
     CheckpointEvent checkpoint = 25;
     RawEvent raw = 26;
+    // Part 4: this chat started a nested chat with `run_agent`.
+    NestedRun nested_run = 27;
   }
 }
 
@@ -1742,4 +1808,386 @@ message ListeningPort {
 message WorkspacePorts {
   string workspace_id = 1;
   repeated ListeningPort ports = 2;
+}
+
+// ====================================================================== part 4
+// Tools: outside MCP servers through the hub, the tool profile, sub-agents,
+// "run another agent" and the device tool. CONTRACTS-4.md.
+//
+// Rule 4 of this file has one more exception: `McpServer.command`, which is
+// what the owner typed, as `OpenTerminal.folder` is (CONTRACTS-4.md section 3). The
+// leak test skips it. `DeviceRunRequest.cwd` is a path of the device, not of
+// the host.
+
+// ---------------------------------------------------------- outside servers
+
+enum McpTransport {
+  MCP_TRANSPORT_UNSPECIFIED = 0;
+  // A program on the host that speaks MCP on its stdin and stdout.
+  MCP_TRANSPORT_STDIO = 1;
+  // A URL that speaks MCP Streamable HTTP.
+  MCP_TRANSPORT_HTTP = 2;
+}
+
+enum McpAuth {
+  MCP_AUTH_UNSPECIFIED = 0;
+  MCP_AUTH_NONE = 1;
+  // One header with a secret value, for example "Authorization".
+  MCP_AUTH_HEADER = 2;
+  // OAuth 2.1 with PKCE and dynamic client registration (CONTRACTS-4.md section 8).
+  MCP_AUTH_OAUTH = 3;
+}
+
+enum McpServerState {
+  MCP_SERVER_STATE_UNSPECIFIED = 0;
+  // `enabled` is false.
+  MCP_SERVER_STATE_OFF = 1;
+  MCP_SERVER_STATE_CONNECTING = 2;
+  // Connected, and its tool list is known.
+  MCP_SERVER_STATE_READY = 3;
+  // OAuth: no token, or the refresh failed. The owner presses "Log in".
+  MCP_SERVER_STATE_NEEDS_LOGIN = 4;
+  // `error` says why. The engine tries again (CONTRACTS-4.md 6.4).
+  MCP_SERVER_STATE_FAILED = 5;
+}
+
+// One outside MCP server of this host. It never holds a secret.
+message McpServer {
+  // UUID v4, made by the client in `upsert_mcp_server`. It never changes.
+  string server_id = 1;
+  // 1 to MCP_SERVER_NAME_MAX of a-z, 0-9 and "-", the first a letter.
+  // Unique on the host. The first part of the hub name of its tools.
+  string name = 2;
+  McpTransport transport = 3;
+  // STDIO: the program and its arguments, as the owner typed them.
+  repeated string command = 4;
+  // STDIO: the names of the environment variables of the program. Their
+  // values are secrets, set with `set_mcp_secret` and never sent back.
+  repeated string env_names = 5;
+  // HTTP: the URL of the server.
+  string url = 6;
+  McpAuth auth = 7;
+  // HEADER: the name of the header.
+  string header_name = 8;
+  bool enabled = 9;
+  // Set by the host. Ignored in `upsert_mcp_server`.
+  McpServerState state = 10;
+  // Set by the host: a fixed text of CONTRACTS-4.md section 18. Empty when
+  // the state is not FAILED or NEEDS_LOGIN.
+  string error = 11;
+  // Set by the host: the tools of the last list, at most MCP_SERVER_TOOLS_MAX.
+  uint32 tool_count = 12;
+  // Set by the host: the secret slots that hold a value: "env:<NAME>",
+  // "header", "oauth". Never a value.
+  repeated string secrets_set = 13;
+  // Set by the host.
+  uint64 created_ms = 14;
+}
+
+// Makes a server, or replaces every field of one that the client sets
+// (`state`, `error`, `tool_count`, `secrets_set` and `created_ms` are the
+// host's). The result is `mcp_server`.
+message UpsertMcpServer {
+  McpServer server = 1;
+}
+
+// Stops the server, removes it, its tools, its tool states and its secrets.
+// The result is `done`.
+message RemoveMcpServer {
+  string server_id = 1;
+}
+
+// Writes one secret of a server into the protected store of the host
+// (CONTRACTS-4.md section 7). Write only: no command reads it back. The
+// result is `done`. Never stored, never logged.
+message SetMcpSecret {
+  string server_id = 1;
+  // "env:<NAME>" for a name of `env_names`, "header", or "oauth" (only
+  // with an empty value: the owner logs out).
+  string slot = 2;
+  // At most SECRET_MAX_BYTES. Empty: the secret is removed.
+  string value = 3;
+}
+
+// Starts an OAuth login of a server (CONTRACTS-4.md 8.2). The result is `mcp_login`.
+message BeginMcpLogin {
+  string server_id = 1;
+  // The port of the app's catcher on 127.0.0.1 of the Mac in front of the owner.
+  uint32 redirect_port = 2;
+}
+
+message McpLogin {
+  // UUID v4, made by the host.
+  string flow_id = 1;
+  // The page that the app opens in the browser.
+  string authorize_url = 2;
+  // After this time (host clock) `finish_mcp_login` is refused.
+  uint64 expires_ms = 3;
+}
+
+// The app caught the redirect of the login (CONTRACTS-4.md 8.3). The result
+// is `mcp_server`.
+message FinishMcpLogin {
+  string server_id = 1;
+  string flow_id = 2;
+  // `code` of the redirect.
+  string code = 3;
+  // `state` of the redirect.
+  string state = 4;
+  // `error` of the redirect, when the login page refused. Then `code` is empty.
+  string error = 5;
+}
+
+// Connects the server again now, with no wait. The result is `mcp_server`.
+message ReconnectMcpServer {
+  string server_id = 1;
+}
+
+// ------------------------------------------------------------- tool profile
+
+enum ToolOrigin {
+  TOOL_ORIGIN_UNSPECIFIED = 0;
+  // A tool of the agent program itself, for example "WebSearch".
+  TOOL_ORIGIN_BUILT_IN = 1;
+  // A tool of an MCP server of the agent's own config (Claude Code only).
+  TOOL_ORIGIN_AGENT_MCP = 2;
+  // A tool of the engine: workspace_info, run_agent, device_run.
+  TOOL_ORIGIN_ENGINE = 3;
+  // A tool of an outside server of the hub.
+  TOOL_ORIGIN_OUTSIDE = 4;
+}
+
+enum ToolState {
+  TOOL_STATE_UNSPECIFIED = 0;
+  TOOL_STATE_ON = 1;
+  TOOL_STATE_OFF = 2;
+  // On, and the engine asks no question before a call (CONTRACTS-4.md section 9).
+  TOOL_STATE_ALWAYS = 3;
+  // Only in `set_tool_state`: removes the entry of that scope.
+  TOOL_STATE_INHERIT = 4;
+}
+
+enum ToolScope {
+  TOOL_SCOPE_UNSPECIFIED = 0;
+  // No entry: the default of CONTRACTS-4.md 10.2.
+  TOOL_SCOPE_DEFAULT = 1;
+  TOOL_SCOPE_ORGANIZATION = 2;
+  TOOL_SCOPE_WORKSPACE = 3;
+}
+
+// One row of the tools panel (CONTRACTS-4.md 10.4).
+message ToolEntry {
+  // The key of the tool profile: "builtin:<family>:<name>",
+  // "hub:<hub name>" or "server:<server name>" (CONTRACTS-4.md 10.1).
+  string key = 1;
+  // What the agent calls it, for example "WebSearch" or
+  // "mcp__pitwall__notion__search".
+  string name = 2;
+  ToolOrigin origin = 3;
+  // AGENT_MCP and OUTSIDE: the name of the server. Else empty.
+  string server = 4;
+  // Cut at TOOL_DESCRIPTION_SHOW_BYTES. Empty for a built-in tool.
+  string description = 5;
+  // ON, OFF or ALWAYS: what holds for this chat.
+  ToolState state = 6;
+  // Where `state` comes from.
+  ToolScope scope = 7;
+  // The tool cannot be turned off (CONTRACTS-4.md 10.2 rule 4).
+  bool locked = 8;
+  // The engine asks before each call: an OUTSIDE tool or run_agent in state ON.
+  bool asks = 9;
+  // False: the tool is on, and the agent does not get it now. `why` says why.
+  bool offered = 10;
+  // A fixed text of CONTRACTS-4.md section 18.
+  string why = 11;
+  // A change of this row reaches the agent at the next prompt, when its
+  // process starts again (CONTRACTS-4.md 10.6).
+  bool next_prompt = 12;
+}
+
+message ChatTools {
+  string chat_id = 1;
+  // In the order of CONTRACTS-4.md 10.4.
+  repeated ToolEntry tools = 2;
+  // False: the agent did not report its built-in tools yet.
+  bool builtin_known = 3;
+  // Rows were left out: more than CHAT_TOOLS_MAX_BYTES.
+  bool cut = 4;
+}
+
+message ListChatTools {
+  string chat_id = 1;
+}
+
+// Writes one entry of the tool profile. The result is `done`.
+message SetToolState {
+  string organization_id = 1;
+  // Empty: the entry of the organization. Else a workspace of it.
+  string workspace_id = 2;
+  string key = 3;
+  ToolState state = 4;
+}
+
+message ToolsChanged {
+  string organization_id = 1;
+  // Empty: the entry of the organization changed, which counts for every
+  // workspace of it.
+  string workspace_id = 2;
+}
+
+// --------------------------------------------------------------- sub-agents
+
+// One sub-agent of an organization (CONTRACTS-4.md section 12).
+message SubAgent {
+  // UUID v4, made by the client. It never changes.
+  string subagent_id = 1;
+  string organization_id = 2;
+  // 1 to SUBAGENT_NAME_MAX of a-z, 0-9 and "-", the first a letter. Unique
+  // in the organization for its family.
+  string name = 3;
+  // "claude" or "opencode": the agents that get it.
+  string family = 4;
+  // When the agent should use it. 1 to SUBAGENT_DESCRIPTION_MAX_BYTES.
+  string description = 5;
+  // The system prompt of the sub-agent. 1 to SUBAGENT_PROMPT_MAX_BYTES.
+  // Empty in the `host` stream: `read_subagent` gives it.
+  string prompt = 6;
+  // Empty: the model of the chat. Claude: an alias ("haiku") or a full
+  // model name. OpenCode: "<provider>/<model>".
+  string model = 7;
+  // Built-in tools of the family that it may use. Empty: all of them.
+  repeated string tools = 8;
+  // Set by the host.
+  uint64 updated_ms = 9;
+}
+
+// Makes a sub-agent, or replaces one. The result is `subagent`.
+message UpsertSubAgent {
+  SubAgent subagent = 1;
+}
+
+// The result is `done`.
+message RemoveSubAgent {
+  string subagent_id = 1;
+}
+
+// The result is `subagent`, with its `prompt`.
+message ReadSubAgent {
+  string subagent_id = 1;
+}
+
+// One nested chat that `run_agent` started (CONTRACTS-4.md section 13).
+message NestedRun {
+  string chat_id = 1;
+  // The ID of the agent entry, for example "opencode".
+  string agent = 2;
+  // Empty: the default of that agent.
+  string model = 3;
+  // The title of the nested chat.
+  string title = 4;
+}
+
+// --------------------------------------------------------------- the device tool
+
+// A Mac of the owner that lets agents of this host run commands on it
+// (CONTRACTS-4.md section 14).
+message DeviceTool {
+  // The ID of the device of its connection (CONTRACTS.md 11.2).
+  string device_id = 1;
+  // 1 to DEVICE_NAME_MAX characters. Unique on the host, with no case.
+  string name = 2;
+  // True while the device holds a subscription to its `device` stream.
+  bool connected = 3;
+  uint64 paired_ms = 4;
+  // The last time it was connected. 0: never.
+  uint64 seen_ms = 5;
+}
+
+// The device of this connection turns the device tool on for this host. The
+// result is `device`. Only on the WebSocket listener.
+message RegisterDevice {
+  string name = 1;
+}
+
+// The device of this connection turns the device tool off for this host.
+// The result is `done`.
+message UnregisterDevice {}
+
+// One command that an agent of the host asks to run on the device.
+message DeviceRunRequest {
+  // UUID v4, made by the host.
+  string request_id = 1;
+  // The shell command, run as `<login shell> -l -c <command>`.
+  string command = 2;
+  // A folder of the device. Empty: the home folder. A leading "~" is the home folder.
+  string cwd = 3;
+  // 1 to DEVICE_RUN_MAX_TIMEOUT.
+  uint32 timeout_s = 4;
+  // What the card shows, as text: host data, never run.
+  string chat_title = 5;
+  string workspace_name = 6;
+  // The name of the agent entry of the chat, for example "Claude Code".
+  string agent_name = 7;
+  // After this time (host clock) the host no longer waits for an answer.
+  uint64 expires_ms = 8;
+}
+
+message DeviceEvent {
+  uint32 handle = 1;
+  oneof event {
+    DeviceRunRequest request = 2;
+    // The host no longer waits for this request: the app removes its card.
+    string cancelled = 3;
+  }
+}
+
+// The answer to a subscribe of the `device` stream: the requests that wait.
+message DeviceReset {
+  repeated DeviceRunRequest pending = 1;
+}
+
+enum DeviceDecision {
+  DEVICE_DECISION_UNSPECIFIED = 0;
+  DEVICE_DECISION_RUN_ONCE = 1;
+  // Run, and the device adds the exact command and folder to its allow list.
+  DEVICE_DECISION_ALWAYS = 2;
+  // Run with no card: the allow list of the device holds it.
+  DEVICE_DECISION_ALLOWED_BY_LIST = 3;
+  DEVICE_DECISION_DENY = 4;
+  // Nobody answered in DEVICE_APPROVAL_WAIT.
+  DEVICE_DECISION_NO_ANSWER = 5;
+  // The device refused it before any card (CONTRACTS-4.md 14.4), or could not run it.
+  DEVICE_DECISION_FAILED = 6;
+}
+
+message DeviceRunResult {
+  // Not set: the process ended by a signal, or never started.
+  optional int32 exit_code = 1;
+  // For example "SIGKILL".
+  string signal = 2;
+  // stdout and stderr, in the order they came, as UTF-8 with bad bytes
+  // replaced. At most DEVICE_OUTPUT_MAX_BYTES.
+  string output = 3;
+  bool output_cut = 4;
+  // The time limit stopped it.
+  bool timed_out = 5;
+  uint64 duration_ms = 6;
+  // For DEVICE_DECISION_FAILED: a fixed text of CONTRACTS-4.md section 18.
+  string error = 7;
+}
+
+// The device answers one request of its `device` stream. The result is `done`.
+message AnswerDeviceRun {
+  string request_id = 1;
+  DeviceDecision decision = 2;
+  // Set for RUN_ONCE, ALWAYS, ALLOWED_BY_LIST and FAILED.
+  DeviceRunResult result = 3;
+}
+
+// Runs one command on this Mac. Only a Local engine takes it, only on its
+// local socket (CONTRACTS-4.md 14.5). The result is `device_run_result`.
+message RunDeviceCommand {
+  string command = 1;
+  string cwd = 2;
+  uint32 timeout_s = 3;
 }
