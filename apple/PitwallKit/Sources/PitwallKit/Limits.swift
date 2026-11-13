@@ -118,6 +118,11 @@ public enum Limits {
     /// Choices of one approval (`APPROVAL_CHOICES_MAX` of CONTRACTS-5.md
     /// section 20).
     public static let approvalChoicesMax = 8
+
+    /// The longest model name of an agent entry, and the cut of a choice's
+    /// label and ID (`EVENT_NAME_MAX_BYTES` of CONTRACTS-3.md section 12;
+    /// CONTRACTS-5.md 17.1 and section 20).
+    public static let eventNameMaxBytes = 512
     /// The start of one file in `read_project_config`, in bytes (8 KiB,
     /// `PROJECT_CONFIG_SHOW_BYTES` of CONTRACTS-5.md section 20).
     public static let projectConfigShowBytes = 8_192

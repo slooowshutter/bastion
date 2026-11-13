@@ -1,5 +1,5 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
-//! CONTRACTS-3.md section 12 and of CONTRACTS-6.md section 14. Code never writes one of these numbers a
+//! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14 and of CONTRACTS-5.md section 20. Code never writes one of these numbers a
 //! second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
