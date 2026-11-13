@@ -57,7 +57,9 @@ async fn commit_of(tools: &Tools, worktree: &Path, env: &Env, rev: &str) -> Resu
     crate::git::commit_of(tools, worktree, rev, env).await
 }
 
-/// The highest checkpoint number that has a ref. 0: none.
+/// The highest checkpoint number that has a ref. 0: none. For `take` and
+/// `restore`, the functions of the old tests only: the engine never reads
+/// a number from a ref name (CONTRACTS-5.md section 16 rule 5).
 async fn highest_ref(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str) -> Result<u32, EngineError> {
     let prefix = format!("refs/pitwall/cp/{workspace_id}/");
     let refs = git(tools, worktree, env, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
@@ -129,6 +131,12 @@ impl Drop for Scratch {
 ///
 /// A folder that is a git repository of its own with no commit yet cannot
 /// be a link entry: it is in `skipped`, with the size 0.
+///
+/// For the old tests only (E38, test 17), which have no store: the number
+/// and the checkpoint before come from the refs. The engine never calls it:
+/// it calls `take_after`, which takes both from the rows (CONTRACTS-5.md
+/// section 16 rule 5). `FAILED_PRECONDITION`: a ref has the highest number.
+#[doc(hidden)]
 pub async fn take(
     tools: &Tools,
     worktree: &Path,
@@ -138,7 +146,50 @@ pub async fn take(
     turn_id: &str,
     known_n: u32,
 ) -> Result<Taken, EngineError> {
-    Ok(take_all(tools, worktree, env, workspace_id, kind, turn_id, known_n).await?.0)
+    let last = last_by_ref(tools, worktree, env, workspace_id).await?;
+    let next = next_n(highest_ref(tools, worktree, env, workspace_id).await?.max(known_n))?;
+    Ok(take_all(tools, worktree, env, workspace_id, kind, turn_id, next, last).await?.0)
+}
+
+/// One more than `highest`. `FAILED_PRECONDITION` past the last number.
+fn next_n(highest: u32) -> Result<u32, EngineError> {
+    highest
+        .checked_add(1)
+        .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the workspace has no checkpoint number left"))
+}
+
+/// `take`, with the checkpoint before taken from the store: `last` is the
+/// number and the commit of the highest row of the workspace (`None`: no
+/// row). Its commit is the second parent of the new one, and a checkpoint
+/// equal to it is not made. The number of the new one is one more than
+/// that of `last`: the engine trusts its own record, and never reads a
+/// number from a ref name (CONTRACTS-5.md section 16 rule 5). A ref that is
+/// already at that number has no row, so it is not the engine's: it is
+/// overwritten.
+pub async fn take_after(
+    tools: &Tools,
+    worktree: &Path,
+    env: &Env,
+    workspace_id: &str,
+    kind: pb::CheckpointKind,
+    turn_id: &str,
+    last: Option<(u32, &str)>,
+) -> Result<Taken, EngineError> {
+    let next = next_n(last.map_or(0, |(n, _)| n))?;
+    let last = last.map(|(n, commit)| (n, commit.to_string()));
+    Ok(take_all(tools, worktree, env, workspace_id, kind, turn_id, next, last).await?.0)
+}
+
+/// The highest checkpoint ref and its commit, for `take` and `restore`, the
+/// functions of the old tests only. The engine never calls it: it resolves
+/// a ref.
+async fn last_by_ref(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str) -> Result<Option<(u32, String)>, EngineError> {
+    match highest_ref(tools, worktree, env, workspace_id).await? {
+        0 => Ok(None),
+        n => Ok(commit_of(tools, worktree, env, &ref_of(workspace_id, n))
+            .await?
+            .map(|commit| (n, commit))),
+    }
 }
 
 /// The worktree tree of CONTRACTS-6.md section 1: what `worktree_tree` gives.
@@ -185,32 +236,45 @@ pub async fn worktree_tree_all(tools: &Tools, worktree: &Path, env: &Env) -> Res
     Ok((now.tree, now.left_out))
 }
 
-/// `HEAD` of the worktree at the moment of checkpoint `n`: the first
-/// parent of its commit. `None`: no such checkpoint. `folder` is any
+/// `HEAD` of the worktree at the moment of checkpoint `n`, whose commit is
+/// `commit_id` of its row: the first parent of that commit. `None`: the
+/// commit is gone, or is not checkpoint `n` (`verify`). `folder` is any
 /// folder of the project.
-pub async fn head_of(tools: &Tools, folder: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<Option<String>, EngineError> {
-    commit_of(tools, folder, env, &format!("{}^1", ref_of(workspace_id, n))).await
+pub async fn head_of(tools: &Tools, folder: &Path, env: &Env, n: u32, commit_id: &str) -> Result<Option<String>, EngineError> {
+    match verify(tools, folder, env, n, commit_id).await {
+        Ok(()) => commit_of(tools, folder, env, &format!("{commit_id}^1")).await,
+        Err(error) if error.code == ErrorCode::FailedPrecondition => Ok(None),
+        Err(error) => Err(error),
+    }
 }
 
-/// The files of checkpoint `n` into a worktree that was made new on the
-/// branch of the workspace, for the restore of an archive (CONTRACTS-6.md
-/// 7.5 step 3). The last two commands of a restore (CONTRACTS-3.md 10.7):
-/// the first of the three makes the index the present state, and the index
-/// of a new worktree is that already. After it the branch and the index
-/// are at the `HEAD` that `n` recorded, and the files are those of the
-/// checkpoint: the work is back as work that is not committed and not
-/// staged. It can run a second time.
+/// The files of checkpoint `n` (`commit_id` of its row) into a worktree
+/// that was made new on the branch of the workspace, for the restore of an
+/// archive (CONTRACTS-6.md 7.5 step 3). The last two commands of a restore
+/// (CONTRACTS-3.md 10.7): the first of the three makes the index the
+/// present state, and the index of a new worktree is that already. After it
+/// the branch and the index are at the `HEAD` that `n` recorded, and the
+/// files are those of the checkpoint: the work is back as work that is not
+/// committed and not staged. It can run a second time.
 ///
-/// `NOT_FOUND`: no such checkpoint.
-pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<(), EngineError> {
-    let commit = commit_of(tools, worktree, env, &ref_of(workspace_id, n))
-        .await?
-        .ok_or_else(|| failed(ErrorCode::NotFound, format!("no checkpoint {n}")))?;
-    let head_then = commit_of(tools, worktree, env, &format!("{commit}^1"))
+/// First the commit is checked (`verify`) and its objects are hashed again
+/// within `TOOL_TIMEOUT` (`check_objects_within`, CONTRACTS-5.md section 16
+/// rule 5): `FAILED_PRECONDITION` when it is gone or damaged, and no file
+/// changed.
+pub async fn checkout(tools: &Tools, worktree: &Path, env: &Env, n: u32, commit_id: &str) -> Result<(), EngineError> {
+    verify(tools, worktree, env, n, commit_id).await?;
+    check_objects_within(tools, worktree, env, n, commit_id, TOOL_TIMEOUT).await?;
+    let head_then = commit_of(tools, worktree, env, &format!("{commit_id}^1"))
         .await?
         .ok_or_else(|| EngineError::internal("a checkpoint", "it has no parent"))?;
     let both = async {
-        git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
+        git(
+            tools,
+            worktree,
+            env,
+            &["read-tree", "--reset", "-u", &format!("{commit_id}^{{tree}}")],
+        )
+        .await?;
         git(tools, worktree, env, &["reset", "-q", &head_then]).await
     };
     if let Err(first) = both.await {
@@ -281,7 +345,7 @@ async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, whole: bool) -> Res
     if whole {
         unmark(tools, worktree, &own, &scratch.list).await?;
     }
-    git(tools, worktree, &own, &["add", "-u"]).await?;
+    add_tracked(tools, worktree, &own, &scratch).await?;
     run_to_file(
         &tools.git,
         &["ls-files", "--others", "--exclude-standard", "-z"],
@@ -347,6 +411,55 @@ async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, whole: bool) -> Res
     })
 }
 
+/// The paths of the gitlink entries (mode 160000) of a `git ls-files -s -z`
+/// output: `<mode> <id> <stage>\t<path>`, each record ended by a NUL.
+fn gitlinks(listed: &[u8]) -> Vec<&[u8]> {
+    listed
+        .split(|byte| *byte == 0)
+        .filter(|record| record.starts_with(b"160000 "))
+        .filter_map(|record| {
+            let tab = record.iter().position(|byte| *byte == b'\t')?;
+            Some(&record[tab + 1..])
+        })
+        .collect()
+}
+
+/// `git add -u` on the index that `own` names, which never walks into a
+/// gitlink (CONTRACTS-5.md section 16 rule 6): the gitlinks of that index
+/// are read first with `git ls-files -s -z`, and each is left out with
+/// `:(exclude,literal)<path>`. `literal`: the agent chooses the name, and a
+/// folder named `*` must not exclude everything. The pathspecs go through
+/// a file with NUL ends, so a name of any bytes and any count fit. This
+/// one command runs without `--literal-pathspecs`, which refuses the magic
+/// (`tools::add_update_excluding`, the only way to run it).
+/// A gitlink entry stays as the index has it: it is not refreshed.
+async fn add_tracked(tools: &Tools, worktree: &Path, own: &Env, scratch: &Scratch) -> Result<(), EngineError> {
+    run_to_file(&tools.git, &["ls-files", "-s", "-z"], worktree, own, TOOL_TIMEOUT, &scratch.list)
+        .await?
+        .ok("git ls-files -s")?;
+    let listed = tokio::fs::read(&scratch.list)
+        .await
+        .map_err(|error| EngineError::internal("the list of the index of a checkpoint", error))?;
+    let links = gitlinks(&listed);
+    if links.is_empty() {
+        git(tools, worktree, own, &["add", "-u"]).await?;
+        return Ok(());
+    }
+    let mut specs = b".\0".to_vec();
+    for path in links {
+        specs.extend_from_slice(b":(exclude,literal)");
+        specs.extend_from_slice(path);
+        specs.push(0);
+    }
+    tokio::fs::write(&scratch.keep, &specs)
+        .await
+        .map_err(|error| EngineError::internal("the pathspecs of a checkpoint", error))?;
+    crate::tools::add_update_excluding(&tools.git, worktree, own, &scratch.keep, TOOL_TIMEOUT)
+        .await?
+        .ok("git add -u")?;
+    Ok(())
+}
+
 /// Clears `--skip-worktree` and `--assume-unchanged` in the index that
 /// `own` names (never the owner's), for each marked path that is on the
 /// disk: `add -u` then reads the file. `list` is a scratch file.
@@ -394,19 +507,21 @@ async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path) -> Resul
 /// archive (CONTRACTS-6.md 7.5), but the bytes that only the index held
 /// (a staged version that was edited again, a staged file that was removed
 /// from the folder) stay in the repository until the workspace is deleted.
-/// The owner's index is read through a copy, and never written. A ref that
-/// is there stays.
+/// The owner's index is read through a copy, and never written. The ref is
+/// always written with the engine's own commit, over any value that it has:
+/// an agent can write refs (CONTRACTS-5.md section 16 rule 5). With no
+/// index, nothing is staged, and a ref of that name is deleted.
 pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<(), EngineError> {
     let name = format!("refs/pitwall/cp/{workspace_id}/index-{n}");
-    if commit_of(tools, worktree, env, &name).await?.is_some() {
-        return Ok(());
-    }
     let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
     let scratch = Scratch::new(&git_dir);
     match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
         Ok(_) => {}
         // No index: nothing is staged.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            git(tools, worktree, env, &["update-ref", "-d", &name]).await?;
+            return Ok(());
+        }
         Err(error) => return Err(EngineError::internal("the copy of an index", error)),
     }
     let mut own: Vec<(String, String)> = env.to_vec();
@@ -433,6 +548,9 @@ pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id:
 
 /// `take`, and the path of every entry that was left out, as git printed
 /// it: `Taken.skipped` holds at most `CHECKPOINT_SKIPPED_MAX` of them.
+/// `last` is the checkpoint before: its number and its commit. `next`: the
+/// number of a new one.
+#[allow(clippy::too_many_arguments)]
 async fn take_all(
     tools: &Tools,
     worktree: &Path,
@@ -440,7 +558,8 @@ async fn take_all(
     workspace_id: &str,
     kind: pb::CheckpointKind,
     turn_id: &str,
-    known_n: u32,
+    next: u32,
+    last: Option<(u32, String)>,
 ) -> Result<(Taken, Vec<Vec<u8>>), EngineError> {
     let TreeNow {
         head_id,
@@ -454,10 +573,9 @@ async fn take_all(
         .trim()
         .to_string();
 
-    let before = highest_ref(tools, worktree, env, workspace_id).await?;
-    let before_commit = match before {
-        0 => None,
-        n => commit_of(tools, worktree, env, &ref_of(workspace_id, n)).await?,
+    let (before, before_commit) = match last {
+        Some((n, commit)) => (n, Some(commit)),
+        None => (0, None),
     };
     if let Some(commit) = &before_commit {
         let same_tree = git(tools, worktree, env, &["rev-parse", &format!("{commit}^{{tree}}")]).await? == tree;
@@ -475,7 +593,7 @@ async fn take_all(
         }
     }
 
-    let n = before.max(known_n) + 1;
+    let n = next;
     let skipped_json = serde_json::to_string(&skipped.iter().map(|s| (&s.path, s.bytes)).collect::<Vec<_>>())
         .map_err(|error| EngineError::internal("the skipped list", error))?;
     let message = format!(
@@ -495,9 +613,8 @@ async fn take_all(
         author.push((key.to_string(), "pitwall@localhost".to_string()));
     }
     let commit_id = git(tools, worktree, &author, &args).await?;
-    // The old value of all zeros: the ref must be new.
-    let zero = "0".repeat(commit_id.len());
-    git(tools, worktree, env, &["update-ref", &ref_of(workspace_id, n), &commit_id, &zero]).await?;
+    // With no old value: a ref at this number has no row, so it is not ours.
+    git(tools, worktree, env, &["update-ref", &ref_of(workspace_id, n), &commit_id]).await?;
     let made = Taken {
         n,
         commit_id,
@@ -540,32 +657,85 @@ async fn held_by(tools: &Tools, worktree: &Path, env: &Env, commit: &str, left_o
     Ok(held.map(|path| String::from_utf8_lossy(path).into_owned()))
 }
 
-/// Puts the files and the branch back to checkpoint `n`. First it takes a
-/// `BEFORE_RESTORE` checkpoint of the present state, which is the answer: a
-/// restore to that one undoes this restore.
-///
-/// After it: the branch is at the `HEAD` that `n` recorded, the index is
-/// the tree of that `HEAD`, and the files are those of the checkpoint. A
-/// file that the present state holds and `n` does not is removed. Ignored
-/// files and skipped files are not touched.
-///
-/// `NOT_FOUND`: no such checkpoint. `FAILED_PRECONDITION`: `HEAD` does not
-/// name the branch that the checkpoint recorded, or the checkpoint holds a
-/// file that is now too big for a checkpoint (the restore would replace it,
-/// and `BEFORE_RESTORE` has no copy). Then no file changed.
-///
-/// When a step after the first one fails, the index goes back to the tree
-/// of `HEAD`, so that the owner does not find every file staged.
+/// Puts the files and the branch back to checkpoint `n`, for the old tests
+/// only (E38, test 17), which have no store: the commit is the one that its
+/// ref names, and the number and the checkpoint before come from the refs.
+/// The engine never calls it: it calls `restore_row`, which takes both from
+/// the rows (CONTRACTS-5.md section 16 rule 5). `NOT_FOUND`: no such ref.
+/// The rest is `restore_row`.
+#[doc(hidden)]
 pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32, known_n: u32) -> Result<Taken, EngineError> {
     let commit = commit_of(tools, worktree, env, &ref_of(workspace_id, n))
         .await?
         .ok_or_else(|| failed(ErrorCode::NotFound, format!("no checkpoint {n}")))?;
+    let last = last_by_ref(tools, worktree, env, workspace_id).await?;
+    let next = next_n(highest_ref(tools, worktree, env, workspace_id).await?.max(known_n))?;
+    restore_all(tools, worktree, env, workspace_id, n, &commit, next, last).await
+}
+
+/// Puts the files and the branch back to checkpoint `n`, whose commit is
+/// `commit_id` of its row. `last` is the number and the commit of the
+/// highest row of the workspace. First it takes a `BEFORE_RESTORE`
+/// checkpoint of the present state, which is the answer: a restore to that
+/// one undoes this restore.
+///
+/// After it: the branch is at the `HEAD` that `n` recorded, the index is
+/// the tree of that `HEAD`, and the files are those of the checkpoint. A
+/// file that the present state holds and `n` does not is removed. Ignored
+/// files and skipped files are not touched. A gitlink is put back as the
+/// checkpoint holds it, and no file of its folder is touched.
+///
+/// `FAILED_PRECONDITION`: the commit is gone or is not checkpoint `n`
+/// (`verify`); `HEAD` does not name the branch that the checkpoint
+/// recorded; or the checkpoint holds a file that is now too big for a
+/// checkpoint (the restore would replace it, and `BEFORE_RESTORE` has no
+/// copy). Then no file changed. The objects are not hashed here: the
+/// caller runs `check_objects` first, as the owner chose.
+///
+/// When a step after the first one fails, the index goes back to the tree
+/// of `HEAD`, so that the owner does not find every file staged.
+pub async fn restore_row(
+    tools: &Tools,
+    worktree: &Path,
+    env: &Env,
+    workspace_id: &str,
+    n: u32,
+    commit_id: &str,
+    last: Option<(u32, &str)>,
+) -> Result<Taken, EngineError> {
+    let next = next_n(last.map_or(0, |(n, _)| n))?;
+    let last = last.map(|(n, commit)| (n, commit.to_string()));
+    restore_all(tools, worktree, env, workspace_id, n, commit_id, next, last).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn restore_all(
+    tools: &Tools,
+    worktree: &Path,
+    env: &Env,
+    workspace_id: &str,
+    n: u32,
+    commit: &str,
+    next: u32,
+    last: Option<(u32, String)>,
+) -> Result<Taken, EngineError> {
+    verify(tools, worktree, env, n, commit).await?;
     let head_then = commit_of(tools, worktree, env, &format!("{commit}^1"))
         .await?
         .ok_or_else(|| EngineError::internal("a checkpoint", "it has no parent"))?;
-    let body = git(tools, worktree, env, &["log", "-1", "--format=%B", &commit]).await?;
+    let body = git(tools, worktree, env, &["log", "-1", "--format=%B", commit]).await?;
     let branch_then = body.lines().find_map(|line| line.strip_prefix("branch: ")).unwrap_or("").trim();
-    let (saved, left_out) = take_all(tools, worktree, env, workspace_id, pb::CheckpointKind::BeforeRestore, "", known_n).await?;
+    let (saved, left_out) = take_all(
+        tools,
+        worktree,
+        env,
+        workspace_id,
+        pb::CheckpointKind::BeforeRestore,
+        "",
+        next,
+        last,
+    )
+    .await?;
     if saved.branch != branch_then {
         return Err(failed(
             ErrorCode::FailedPrecondition,
@@ -575,7 +745,7 @@ pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
             ),
         ));
     }
-    if let Some(path) = held_by(tools, worktree, env, &commit, &left_out).await? {
+    if let Some(path) = held_by(tools, worktree, env, commit, &left_out).await? {
         return Err(failed(
             ErrorCode::FailedPrecondition,
             format!(
@@ -589,7 +759,8 @@ pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
     //    that git knows every file that it may have to remove.
     git(tools, worktree, env, &["read-tree", &format!("{}^{{tree}}", saved.commit_id)]).await?;
     let rest = async {
-        // 2. The files become the tree of the checkpoint.
+        // 2. The files become the tree of the checkpoint. The git helper adds
+        //    `-c submodule.recurse=false` (CONTRACTS-5.md section 16 rule 6).
         git(tools, worktree, env, &["read-tree", "--reset", "-u", &format!("{commit}^{{tree}}")]).await?;
         // 3. The branch and the index go to the `HEAD` of then. The files stay.
         git(tools, worktree, env, &["reset", "-q", &head_then]).await
@@ -603,4 +774,595 @@ pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
         return Err(first);
     }
     Ok(saved)
+}
+
+// ------------------------------------------- the record of a checkpoint
+
+/// The answer when the commit of a row is not checkpoint `n` any more.
+pub fn gone_text(n: u32) -> String {
+    format!("Checkpoint {n} is gone from the repository. Choose another checkpoint.")
+}
+
+/// The answer when an object of checkpoint `n` is missing or has other bytes.
+pub fn damaged_text(n: u32) -> String {
+    format!("Checkpoint {n} is damaged in the repository. Choose another checkpoint.")
+}
+
+/// True when `message` (a commit as `git cat-file commit` prints it) has a
+/// message whose first line is `pitwall checkpoint <n> <kind>`.
+fn is_checkpoint_message(commit: &str, n: u32) -> bool {
+    let Some((_, message)) = commit.split_once("\n\n") else {
+        return false;
+    };
+    let first = message.lines().next().unwrap_or("");
+    first
+        .strip_prefix(&format!("pitwall checkpoint {n} "))
+        .is_some_and(|kind| !kind.is_empty() && kind.bytes().all(|byte| byte.is_ascii_lowercase() || byte == b'_'))
+}
+
+/// Checks the commit of a row before it is used (CONTRACTS-5.md section 16
+/// rule 5): the object exists, is a commit, and its message starts with
+/// the line `pitwall checkpoint <n> <kind>`. Else `FAILED_PRECONDITION`
+/// with `gone_text`. Git runs with replace objects off (the git helper),
+/// so the bytes are those of that name.
+pub async fn verify(tools: &Tools, folder: &Path, env: &Env, n: u32, commit_id: &str) -> Result<(), EngineError> {
+    let well_formed = !commit_id.is_empty() && commit_id.bytes().all(|byte| byte.is_ascii_hexdigit());
+    if !well_formed {
+        return Err(failed(ErrorCode::FailedPrecondition, gone_text(n)));
+    }
+    let kind = run(&tools.git, &["cat-file", "-t", commit_id], folder, env, TOOL_TIMEOUT).await?;
+    if !kind.success() || kind.stdout.trim() != "commit" {
+        return Err(failed(ErrorCode::FailedPrecondition, gone_text(n)));
+    }
+    let body = run(&tools.git, &["cat-file", "commit", commit_id], folder, env, TOOL_TIMEOUT)
+        .await?
+        .ok("git cat-file commit")?;
+    if !is_checkpoint_message(&body.stdout, n) {
+        return Err(failed(ErrorCode::FailedPrecondition, gone_text(n)));
+    }
+    Ok(())
+}
+
+/// What `check_objects` found, when nothing is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checked {
+    /// Every object of the checkpoint has the bytes of its ID.
+    Sound,
+    /// The check did not end within its time: nothing is known.
+    /// `estimated_ms` is about how long the whole check takes; 0: not known.
+    Needed { estimated_ms: u64 },
+}
+
+/// The objects of checkpoint `n` (its commit, its trees and its blobs) are
+/// read and hashed again (CONTRACTS-5.md section 16 rule 5):
+/// `git rev-list --objects --no-object-names --no-walk <commit>` lists
+/// them (a gitlink names no object of this repository and is not
+/// followed), `git cat-file --batch` gives each one's type, size and
+/// bytes, and the ID is computed from them with the hash of the repository
+/// (`git rev-parse --show-object-format`).
+///
+/// `FAILED_PRECONDITION` with `damaged_text`: the list ended with a status
+/// that is not 0 (a missing tree or blob cuts it), an object is missing, or
+/// its bytes give another ID. What git printed on stderr is in the log.
+///
+/// `wait`: at most this long, from the start. Over it the process group of
+/// each git command of the check is killed, and the answer is
+/// `Checked::Needed`, with the time so far times the count of all objects
+/// divided by the count that were hashed (0 when the list did not end or
+/// nothing was hashed). A restore gives `CHECKPOINT_CHECK_WAIT`; the long
+/// commands call `check_objects_within`.
+pub async fn check_objects(
+    tools: &Tools,
+    folder: &Path,
+    env: &Env,
+    n: u32,
+    commit_id: &str,
+    wait: std::time::Duration,
+) -> Result<Checked, EngineError> {
+    let started = std::time::Instant::now();
+    let total = std::sync::atomic::AtomicU64::new(0);
+    let hashed = std::sync::atomic::AtomicU64::new(0);
+    let work = hash_all(tools, folder, env, n, commit_id, &total, &hashed);
+    match tokio::time::timeout(wait, work).await {
+        Ok(done) => done.map(|()| Checked::Sound),
+        // The future of the check is dropped: its `Group`s kill its processes.
+        Err(_) => {
+            let (total, hashed) = (total.into_inner(), hashed.into_inner());
+            let so_far = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let estimated_ms = so_far.saturating_mul(total).checked_div(hashed).unwrap_or(0);
+            tracing::warn!(n, estimated_ms, "the check of the objects of a checkpoint did not end in its time");
+            Ok(Checked::Needed { estimated_ms })
+        }
+    }
+}
+
+/// `check_objects` for the commands that have no `check_needed` answer: the
+/// archive and the restore of a workspace (CONTRACTS-6.md section 7), whose
+/// limit is the tool limit, and the check `FULL` of a restore. A check that
+/// does not end in `wait` is `TOOL_FAILED` with that cause, and its
+/// processes are killed.
+pub async fn check_objects_within(
+    tools: &Tools,
+    folder: &Path,
+    env: &Env,
+    n: u32,
+    commit_id: &str,
+    wait: std::time::Duration,
+) -> Result<(), EngineError> {
+    match check_objects(tools, folder, env, n, commit_id, wait).await? {
+        Checked::Sound => Ok(()),
+        Checked::Needed { .. } => Err(failed(
+            ErrorCode::ToolFailed,
+            format!(
+                "the check of the objects of checkpoint {n} did not end in {} seconds",
+                wait.as_secs()
+            ),
+        )),
+    }
+}
+
+/// The process group of one git command of a check, killed when this is
+/// dropped: at the limit of `check_objects`, or when a damaged object ends
+/// the check while git still runs. Each command runs in a group of its own.
+struct Group(Option<rustix::process::Pid>);
+
+impl Group {
+    fn of(child: &tokio::process::Child) -> Group {
+        Group(child.id().and_then(|pid| rustix::process::Pid::from_raw(pid as i32)))
+    }
+
+    /// The command ended and was waited for: nothing is left to kill.
+    fn ended(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(group) = self.0
+            && let Err(error) = rustix::process::kill_process_group(group, rustix::process::Signal::KILL)
+            && error != rustix::io::Errno::SRCH
+        {
+            tracing::warn!(%error, "a git command of the check of a checkpoint could not be killed");
+        }
+    }
+}
+
+/// A git command of a check: the git helper's process, in a group of its
+/// own, with stderr kept.
+fn check_command(tools: &Tools, folder: &Path, env: &Env, args: &[&str]) -> tokio::process::Command {
+    let mut command = crate::tools::command(&tools.git, args, folder, env);
+    command
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .process_group(0)
+        .kill_on_drop(true);
+    command
+}
+
+/// The body of `check_objects`, with no limit of time. `total` gets the
+/// count of the list, `hashed` counts up. The processes that this leaves
+/// when it is dropped are killed with their groups.
+async fn hash_all(
+    tools: &Tools,
+    folder: &Path,
+    env: &Env,
+    n: u32,
+    commit_id: &str,
+    total: &std::sync::atomic::AtomicU64,
+    hashed: &std::sync::atomic::AtomicU64,
+) -> Result<(), EngineError> {
+    use std::sync::atomic::Ordering;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+
+    let damaged = || failed(ErrorCode::FailedPrecondition, damaged_text(n));
+    // In a group of its own like the rest, so that the limit kills all of it.
+    let asked = check_command(tools, folder, env, &["rev-parse", "--show-object-format"])
+        .spawn()
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-parse did not start: {error}")))?;
+    let asked_group = Group::of(&asked);
+    let said = asked
+        .wait_with_output()
+        .await
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-parse: {error}")))?;
+    asked_group.ended();
+    if !said.status.success() {
+        return Err(failed(
+            ErrorCode::ToolFailed,
+            format!(
+                "git rev-parse --show-object-format failed with status {:?}: {}",
+                said.status.code(),
+                String::from_utf8_lossy(&said.stderr).trim()
+            ),
+        ));
+    }
+    let format = String::from_utf8_lossy(&said.stdout).trim().to_string();
+    let sha256 = match format.as_str() {
+        "sha1" => false,
+        "sha256" => true,
+        other => {
+            return Err(EngineError::internal(
+                "the check of a checkpoint",
+                format!("the object format {other}"),
+            ));
+        }
+    };
+    let width = if sha256 { 64 } else { 40 };
+
+    // 1. The list. It is read whole: its count is the base of the estimate.
+    let list = check_command(
+        tools,
+        folder,
+        env,
+        &["rev-list", "--objects", "--no-object-names", "--no-walk", commit_id],
+    )
+    .spawn()
+    .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-list did not start: {error}")))?;
+    let list_group = Group::of(&list);
+    let listed = list
+        .wait_with_output()
+        .await
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git rev-list: {error}")))?;
+    list_group.ended();
+    if !listed.status.success() {
+        let stderr = String::from_utf8_lossy(&listed.stderr);
+        tracing::warn!(
+            status = ?listed.status.code(),
+            n,
+            stderr = %stderr.trim(),
+            "the list of the objects of a checkpoint failed: it is damaged"
+        );
+        return Err(damaged());
+    }
+    let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+    let ids: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    if ids
+        .iter()
+        .any(|id| id.len() != width || !id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err(EngineError::internal(
+            "the check of a checkpoint",
+            "git rev-list printed a line that is no ID",
+        ));
+    }
+    total.store(ids.len() as u64, Ordering::SeqCst);
+
+    // 2. Each object, hashed from its type, its size and its bytes.
+    let mut child = check_command(tools, folder, env, &["cat-file", "--batch"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("git cat-file did not start: {error}")))?;
+    let group = Group::of(&child);
+    let (Some(mut input), Some(output), Some(mut errors)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        return Err(EngineError::internal("the check of a checkpoint", "git cat-file has no pipes"));
+    };
+    // Its stderr is read beside the rest, so that a failure is logged with
+    // what git said up to then.
+    let said: std::sync::Arc<std::sync::Mutex<Vec<u8>>> = std::sync::Arc::default();
+    let reader_of_errors = {
+        let said = said.clone();
+        tokio::spawn(async move {
+            let mut buf = [0u8; 4096];
+            while let Ok(read) = errors.read(&mut buf).await {
+                if read == 0 {
+                    break;
+                }
+                if let Ok(mut said) = said.lock()
+                    && said.len() < 64 * 1024
+                {
+                    said.extend_from_slice(&buf[..read]);
+                }
+            }
+        })
+    };
+    let stderr_now = || match said.lock() {
+        Ok(bytes) => String::from_utf8_lossy(&bytes).trim().to_string(),
+        Err(_) => String::new(),
+    };
+    let mut asked = String::with_capacity(ids.len() * (width + 1));
+    for id in &ids {
+        asked.push_str(id);
+        asked.push('\n');
+    }
+    // The questions are written beside the reading: both pipes have a size.
+    let writer = tokio::spawn(async move {
+        let written = input.write_all(asked.as_bytes()).await;
+        drop(input);
+        written
+    });
+    // The tasks end with the pipes, which end with the killed group.
+    let _tasks = AbortOnDrop([writer.abort_handle(), reader_of_errors.abort_handle()]);
+    let mut reader = BufReader::new(output);
+    let mut head = String::new();
+    let mut chunk = vec![0u8; 64 * 1024];
+    let cut = |error: std::io::Error| EngineError::internal("the output of git cat-file", format!("{error}; git said: {}", stderr_now()));
+    for id in &ids {
+        head.clear();
+        reader.read_line(&mut head).await.map_err(cut)?;
+        let mut parts = head.trim_end_matches('\n').split(' ');
+        let (Some(said), Some(kind), Some(size), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+            // `<id> missing`, or the end of the output.
+            tracing::warn!(n, object = %id, stderr = %stderr_now(), "an object of a checkpoint is missing");
+            return Err(damaged());
+        };
+        let size: u64 = size
+            .parse()
+            .map_err(|error| EngineError::internal("the output of git cat-file", error))?;
+        let mut hasher = ObjectHasher::new(sha256);
+        hasher.update(format!("{kind} {size}\0").as_bytes());
+        let mut left = size;
+        while left > 0 {
+            let take = usize::try_from(left.min(chunk.len() as u64)).unwrap_or(chunk.len());
+            reader.read_exact(&mut chunk[..take]).await.map_err(cut)?;
+            hasher.update(&chunk[..take]);
+            left -= take as u64;
+        }
+        let mut end = [0u8; 1];
+        reader.read_exact(&mut end).await.map_err(cut)?;
+        if said != *id || hasher.hex() != *id {
+            tracing::warn!(n, object = %id, "an object of a checkpoint has other bytes than its ID");
+            return Err(damaged());
+        }
+        hashed.fetch_add(1, Ordering::SeqCst);
+    }
+    match writer.await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(EngineError::internal("the input of git cat-file", error)),
+        Err(error) => return Err(EngineError::internal("the input of git cat-file", error)),
+    }
+    let status = child.wait().await.map_err(|error| EngineError::internal("git cat-file", error))?;
+    group.ended();
+    if !status.success() {
+        return Err(failed(
+            ErrorCode::ToolFailed,
+            format!("git cat-file --batch failed with status {:?}: {}", status.code(), stderr_now()),
+        ));
+    }
+    Ok(())
+}
+
+/// Tasks that are stopped when the check that started them is dropped.
+struct AbortOnDrop<const N: usize>([tokio::task::AbortHandle; N]);
+
+impl<const N: usize> Drop for AbortOnDrop<N> {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// The hash of a git object: SHA-1 or SHA-256, by the format of the
+/// repository.
+enum ObjectHasher {
+    Sha1(Sha1),
+    Sha256(sha2::Sha256),
+}
+
+impl ObjectHasher {
+    fn new(sha256: bool) -> ObjectHasher {
+        if sha256 {
+            ObjectHasher::Sha256(<sha2::Sha256 as sha2::Digest>::new())
+        } else {
+            ObjectHasher::Sha1(Sha1::new())
+        }
+    }
+
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            ObjectHasher::Sha1(state) => state.update(bytes),
+            ObjectHasher::Sha256(state) => sha2::Digest::update(state, bytes),
+        }
+    }
+
+    fn hex(self) -> String {
+        let bytes: Vec<u8> = match self {
+            ObjectHasher::Sha1(state) => state.finish().to_vec(),
+            ObjectHasher::Sha256(state) => sha2::Digest::finalize(state).to_vec(),
+        };
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+/// SHA-1 (FIPS 180-4), for the IDs of a git repository of that format.
+/// The crate has `sha2` and no SHA-1, and AGENTS.md rule 4 allows no new
+/// dependency. Not for any secret: git's own name of an object.
+struct Sha1 {
+    state: [u32; 5],
+    block: [u8; 64],
+    filled: usize,
+    length: u64,
+}
+
+impl Sha1 {
+    fn new() -> Sha1 {
+        Sha1 {
+            state: [0x6745_2301, 0xEFCD_AB89, 0x98BA_DCFE, 0x1032_5476, 0xC3D2_E1F0],
+            block: [0; 64],
+            filled: 0,
+            length: 0,
+        }
+    }
+
+    fn update(&mut self, mut bytes: &[u8]) {
+        self.length = self.length.wrapping_add(bytes.len() as u64);
+        while !bytes.is_empty() {
+            let take = (64 - self.filled).min(bytes.len());
+            self.block[self.filled..self.filled + take].copy_from_slice(&bytes[..take]);
+            self.filled += take;
+            bytes = &bytes[take..];
+            if self.filled == 64 {
+                let block = self.block;
+                self.compress(&block);
+                self.filled = 0;
+            }
+        }
+    }
+
+    fn finish(mut self) -> [u8; 20] {
+        let bits = self.length.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.filled != 56 {
+            self.update(&[0]);
+        }
+        self.update(&bits.to_be_bytes());
+        let mut out = [0u8; 20];
+        for (place, word) in out.chunks_mut(4).zip(self.state) {
+            place.copy_from_slice(&word.to_be_bytes());
+        }
+        out
+    }
+
+    fn compress(&mut self, block: &[u8; 64]) {
+        let mut w = [0u32; 80];
+        for (i, word) in block.chunks(4).enumerate() {
+            w[i] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
+        }
+        for i in 16..80 {
+            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e] = self.state;
+        for (i, word) in w.iter().enumerate() {
+            let (f, k) = match i {
+                0..=19 => ((b & c) | (!b & d), 0x5A82_7999),
+                20..=39 => (b ^ c ^ d, 0x6ED9_EBA1),
+                40..=59 => ((b & c) | (b & d) | (c & d), 0x8F1B_BCDC),
+                _ => (b ^ c ^ d, 0xCA62_C1D6),
+            };
+            let next = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*word);
+            e = d;
+            d = c;
+            c = b.rotate_left(30);
+            b = a;
+            a = next;
+        }
+        for (place, value) in self.state.iter_mut().zip([a, b, c, d, e]) {
+            *place = place.wrapping_add(value);
+        }
+    }
+}
+
+// ------------------------------------------------- the repair of the refs
+
+/// Sets the checkpoint refs of a workspace back to its rows, at the end of
+/// a turn (CONTRACTS-5.md section 16 rule 5). `rows` are the number and the
+/// commit of every row of the workspace. Reads the refs under
+/// `refs/pitwall/cp/<workspace_id>/` once: a ref whose value is not the
+/// commit of its row is set back to it, a ref with no row is deleted, and a
+/// row whose ref is missing gets it again when its commit is still there.
+/// The refs `index-<n>` of an archive are not checkpoints, and stay.
+///
+/// The answer is one line for each repair, for the log. A repair that git
+/// refuses is a line too, with its cause: the others still run. The caller
+/// holds the line of the workspace.
+pub async fn repair_refs(
+    tools: &Tools,
+    folder: &Path,
+    env: &Env,
+    workspace_id: &str,
+    rows: &[(u32, String)],
+) -> Result<Vec<String>, EngineError> {
+    let prefix = format!("refs/pitwall/cp/{workspace_id}/");
+    let listed = git(tools, folder, env, &["for-each-ref", "--format=%(refname) %(objectname)", &prefix]).await?;
+    let mut seen: HashSet<u32> = HashSet::new();
+    let mut repairs = Vec::new();
+    for line in listed.lines() {
+        let Some((name, value)) = line.split_once(' ') else { continue };
+        let Some(n) = name.strip_prefix(&prefix).and_then(|rest| rest.parse::<u32>().ok()) else {
+            continue;
+        };
+        // `parse` takes `+7` and `07`: only the name that the engine writes is ours.
+        if name != ref_of(workspace_id, n) {
+            continue;
+        }
+        seen.insert(n);
+        let done = match rows.iter().find(|(row_n, _)| *row_n == n) {
+            Some((_, commit)) if commit == value => continue,
+            Some((_, commit)) => git(tools, folder, env, &["update-ref", name, commit])
+                .await
+                .map(|_| format!("the ref of checkpoint {n} was moved to {value}: set back to {commit}")),
+            None => git(tools, folder, env, &["update-ref", "-d", name, value])
+                .await
+                .map(|_| format!("a ref of checkpoint {n} with no row, at {value}: deleted")),
+        };
+        repairs.push(done.unwrap_or_else(|error| format!("the ref of checkpoint {n} could not be repaired: {error}")));
+    }
+    for (n, commit) in rows.iter().filter(|(n, _)| !seen.contains(n)) {
+        let present = run(
+            &tools.git,
+            &["cat-file", "-e", &format!("{commit}^{{commit}}")],
+            folder,
+            env,
+            TOOL_TIMEOUT,
+        )
+        .await?;
+        if !present.success() {
+            continue;
+        }
+        let zero = "0".repeat(commit.len());
+        let done = git(tools, folder, env, &["update-ref", &ref_of(workspace_id, *n), commit, &zero])
+            .await
+            .map(|_| format!("the ref of checkpoint {n} was missing: made again at {commit}"));
+        repairs.push(done.unwrap_or_else(|error| format!("the ref of checkpoint {n} could not be made again: {error}")));
+    }
+    Ok(repairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sha1_hex(bytes: &[u8]) -> String {
+        let mut hasher = ObjectHasher::new(false);
+        hasher.update(bytes);
+        hasher.hex()
+    }
+
+    #[test]
+    fn e62_sha1_gives_the_known_values() {
+        assert_eq!(sha1_hex(b""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            sha1_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+        );
+        // The empty blob of git.
+        assert_eq!(sha1_hex(b"blob 0\0"), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+        // A long input, fed in odd pieces.
+        let long = vec![b'a'; 1_000_000];
+        let mut hasher = ObjectHasher::new(false);
+        for piece in long.chunks(997) {
+            hasher.update(piece);
+        }
+        assert_eq!(hasher.hex(), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+    }
+
+    #[test]
+    fn e62_the_gitlinks_of_an_index_list_are_read_by_mode() {
+        let listed = [
+            &b"100644 aaaa 0\tsrc/a.txt"[..],
+            b"160000 bbbb 0\tsub",
+            b"160000 cccc 0\t*",
+            b"100755 dddd 0\trun.sh",
+            b"160000 eeee 0\t:x y",
+            b"",
+        ]
+        .join(&0u8);
+        let listed = listed.as_slice();
+        assert_eq!(gitlinks(listed), [&b"sub"[..], b"*", b":x y"]);
+        assert!(gitlinks(b"").is_empty());
+    }
+
+    #[test]
+    fn e62_only_the_first_line_of_the_engine_names_a_checkpoint() {
+        let commit = "tree t\nparent p\nauthor A\ncommitter C\n\npitwall checkpoint 3 turn_end\n\nbranch: x\n";
+        assert!(is_checkpoint_message(commit, 3));
+        assert!(!is_checkpoint_message(commit, 4));
+        assert!(!is_checkpoint_message("tree t\n\npitwall checkpoint 3 \n", 3));
+        assert!(!is_checkpoint_message(
+            "tree t\n\nsomething else\npitwall checkpoint 3 turn_end\n",
+            3
+        ));
+        assert!(!is_checkpoint_message("tree t\n", 3));
+    }
 }

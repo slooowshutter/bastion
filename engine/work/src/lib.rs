@@ -13,6 +13,7 @@ mod archive;
 pub mod attachments;
 pub mod chats;
 pub mod checkpoint;
+pub mod codex_profile;
 pub mod copy;
 pub mod create;
 pub mod diff;
