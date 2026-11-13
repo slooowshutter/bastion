@@ -68,9 +68,9 @@ private func itemView(_ menu: NSMenu?, holding id: String) -> NSView? {
     let spinner = try #require(itemView(waiting, holding: ComposerID.modelSpinner) as? NSProgressIndicator)
     #expect(spinner.style == .spinning)
     #expect(choiceItems(waiting).isEmpty)
-    let field = try #require(itemView(waiting, holding: ComposerID.modelField) as? NSTextField)
+    let field = try #require(anotherModelField(composer, in: waiting))
     #expect(field.isEditable && field.placeholderString == "Another model, by its name")
-    #expect(waiting.items.last?.view != nil && waiting.items.contains { $0.isSeparatorItem })
+    #expect(waiting.items.last?.title == "Another model…" && waiting.items.contains { $0.isSeparatorItem })
 
     // The list came: the choices, the one of the chat on.
     bench.set { $0.modelList = .loaded(AgentSamples.models) }
@@ -84,7 +84,7 @@ private func itemView(_ menu: NSMenu?, holding id: String) -> NSView? {
     #expect(bench.seen.actions == [.pickModel("gpt-5.6-terra")])
 
     // A model by its name, from the field.
-    let named = try #require(itemView(loaded, holding: ComposerID.modelField) as? NSTextField)
+    let named = try #require(anotherModelField(composer, in: loaded))
     named.stringValue = "  gpt-9  "
     _ = named.sendAction(named.action, to: named.target)
     #expect(bench.seen.actions.last == .pickModel("gpt-9"))
@@ -110,7 +110,7 @@ private func itemView(_ menu: NSMenu?, holding id: String) -> NSView? {
     let color = problem.attributedTitle?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor
     #expect(color.map { close($0, Theme.Color.del) } == true)
     #expect(pickItem(menu, ComposerID.retryModels) && bench.seen.actions == [.retryModels])
-    #expect(itemView(menu, holding: ComposerID.modelField) != nil, "a model can always be named")
+    #expect(anotherModelField(bench.composer, in: menu) != nil, "a model can always be named")
 
     bench.set { $0.modelList = .failed("the side process did not answer") }
     #expect(bench.modelMenu?.items.contains { $0.attributedTitle?.string == "the side process did not answer" } == true)
