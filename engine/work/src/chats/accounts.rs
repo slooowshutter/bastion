@@ -6,6 +6,12 @@
 //! samples is in this file: `Engine::claude_accounts` and
 //! `Engine::fresh_limits`. Part 5 keys the samples by the agent and the
 //! account: that change is here.
+//!
+//! Card E64 (part 5) adds the public functions `kind_accounts`,
+//! `kind_samples` and `account_folder`: every lookup of a limit is by the
+//! kind and the account together (CONTRACTS-5.md 12.3, 13.1). The lead's
+//! card E61 then uses them in place of the lookups of `claude` (the
+//! methods of `Engine` below and their calls in `chats.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -211,6 +217,40 @@ pub(super) fn next_account(
         .map(|step| &accounts[(start + step) % accounts.len()])
         .find(|account| *account != current && !tried.contains(*account) && qualifies(account))
         .cloned()
+}
+
+/// Card E64. The names of the accounts of `organization` whose `agent` is
+/// `kind` (`claude`, `codex` or `acp`: the kind of 13.1, never the ID of an
+/// agent entry), in their order. An account of another kind is never in
+/// the list, also with the same name.
+pub fn kind_accounts(organization: &pitwall_protocol::pb::Organization, kind: &str) -> Vec<String> {
+    let _ = (organization, kind);
+    pitwall_protocol::not_built("E64")
+}
+
+/// Card E64. The fresh samples of one account of one kind (12.3,
+/// CONTRACTS-6.md 9.2): of `samples`, those whose `agent` is `kind` and
+/// whose `account` is `account` (both compared exactly), then
+/// `fresh_windows` of them at `now_ms`. So a full window of Claude `a`
+/// never counts against Codex `a`. The windows of Codex are grouped by
+/// `standard_window`, which knows their names (`codex:<slot>:300` and
+/// `codex:<slot>:10080`, 12.2).
+pub fn kind_samples(samples: Vec<LimitSampleRow>, kind: &str, account: &str, now_ms: u64) -> Vec<LimitSampleRow> {
+    let _ = (samples, kind, account, now_ms);
+    pitwall_protocol::not_built("E64")
+}
+
+/// Card E64. The config folder of an account of a kind on the disk (13.1),
+/// to know if the account ever logged in on this host (9.2: an account with
+/// no folder never takes a chat): `<home>/.claude-<account>` for `claude`,
+/// `<home>/.codex-<account>` for `codex`. `None` for the account `a` (its
+/// folder is the default, and it can always take a chat), for the kind
+/// `acp` (one login, 13.1), for an account `provider:<x>`, and for another
+/// kind. An account name with a `/`, or that is `.` or `..`, gives `None`
+/// too: it is a part of a path.
+pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf> {
+    let _ = (home, kind, account);
+    pitwall_protocol::not_built("E64")
 }
 
 impl Engine {

@@ -20,11 +20,16 @@
 //! subscribe, the usage rows), `checkpoints.rs` keeps the rows of the
 //! checkpoints (section 10), `accounts.rs` has the accounts of a chat: the
 //! copy of a transcript and the choice at a limit (CONTRACTS-6.md section 9).
+//! Part 5: `project_config.rs` (card E66), `nested.rs` (E59) and
+//! `models.rs` (E60) hold three commands of CONTRACTS-5.md section 2.
 
-mod accounts;
+pub mod accounts;
 mod checkpoints;
 mod hub_upload;
+mod models;
+mod nested;
 mod probe;
+mod project_config;
 mod read;
 mod start;
 
