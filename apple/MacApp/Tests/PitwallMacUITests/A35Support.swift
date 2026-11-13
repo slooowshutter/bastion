@@ -61,6 +61,27 @@ actor A35Host {
 
     func setGit(_ state: PWGitState, of workspaceID: String) { gitStates[workspaceID] = state }
 
+    /// Checker of A35: the `git:` streams that the host ends with an error,
+    /// now and at each subscribe after (a worktree that is gone, a git that
+    /// does not run: `git_state` of the engine fails each time).
+    private var gitEnds: [String: String] = [:]
+
+    func endGit(of workspaceID: String, message: String) {
+        gitEnds[workspaceID] = message
+        guard let handle = handles.first(where: { $0.value == "git:\(workspaceID)" })?.key else { return }
+        handles[handle] = nil
+        push(gitEnd(handle, message))
+    }
+
+    private func gitEnd(_ handle: UInt32, _ text: String) -> PWHostMessage {
+        var message = PWHostMessage()
+        message.streamError.handle = handle
+        message.streamError.ended = true
+        message.streamError.error.code = .failedPrecondition
+        message.streamError.error.message = text
+        return message
+    }
+
     func accept() -> Int {
         newest += 1
         links[newest] = Link()
@@ -160,6 +181,11 @@ actor A35Host {
             }
             subscribed.append(subscribe.stream)
             handles[subscribe.handle] = subscribe.stream
+            if subscribe.stream.hasPrefix("git:"), let text = gitEnds[String(subscribe.stream.dropFirst(4))] {
+                handles[subscribe.handle] = nil
+                reply = gitEnd(subscribe.handle, text)
+                break
+            }
             guard subscribe.stream.hasPrefix("git:"), let state = gitStates[String(subscribe.stream.dropFirst(4))] else { return }
             reply.resumeReset.handle = subscribe.handle
             reply.resumeReset.reason = .first
