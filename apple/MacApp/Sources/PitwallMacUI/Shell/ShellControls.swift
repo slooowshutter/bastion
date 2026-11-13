@@ -1,4 +1,5 @@
 import AppKit
+import PitwallKit
 import QuartzCore
 
 // Card A2. The pieces that the Focus shell draws with: the base button, the
@@ -316,6 +317,10 @@ final class TabButton: ShellButton {
 @MainActor
 final class DrawerPanel: FlippedView {
     var onClose: (@MainActor () -> Void)?
+    /// The drawer that this panel shows.
+    private(set) var kind: DrawerKind?
+    /// Card A35: what the owner of the drawer shows under its head.
+    private var body: NSView?
 
     private let titleField = shellLabel("", font: Theme.Font.ui(Theme.Metric.drawerTitleSize, .semibold), color: Theme.Color.text)
     private let metaField = shellLabel("", font: Theme.Font.ui(Theme.Metric.drawerMetaSize), color: Theme.Color.mute)
@@ -326,6 +331,7 @@ final class DrawerPanel: FlippedView {
     private var slot: NSView?
 
     func configure(kind: DrawerKind, meta: String = "") {
+        self.kind = kind
         identifier = NSUserInterfaceItemIdentifier(ShellID.drawer)
         wantsLayer = true
         layer?.backgroundColor = Theme.Color.surface.cgColor
@@ -379,6 +385,22 @@ final class DrawerPanel: FlippedView {
         }
     }
 
+    /// Fills the body with a view of the owner of the drawer, from the head
+    /// down to the bottom. `nil`: the line of text shows again.
+    func setBody(_ view: NSView?) {
+        if body !== view {
+            if body?.superview === self { body?.removeFromSuperview() }
+            body = view
+        }
+        if let view {
+            if view.superview !== self { addSubview(view) }
+            emptyField.isHidden = true
+        } else {
+            emptyField.isHidden = false
+        }
+        needsLayout = true
+    }
+
     /// A click in the drawer never reaches the chat under it.
     override func mouseDown(with event: NSEvent) {}
 
@@ -411,9 +433,89 @@ final class DrawerPanel: FlippedView {
             bodyTop = tabLine.frame.maxY
         }
 
+        body?.frame = NSRect(x: 0, y: head, width: width, height: max(0, height - head))
+
         let emptySize = fittedSize(emptyField)
         let bodyHeight = height - bodyTop
         emptyField.frame = NSRect(
             x: (width - emptySize.width) / 2, y: bodyTop + (bodyHeight - emptySize.height) / 2, width: emptySize.width, height: emptySize.height)
     }
+}
+
+/// The host chip of the header. A click reports through `onClick`: its
+/// owner opens the menu of the host (card A35).
+@MainActor
+final class HostChipView: FlippedView {
+    var onClick: (@MainActor () -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?()
+        return true
+    }
+}
+
+/// The count on an icon of the icon bar (design 15, line 1018): a round
+/// badge of `Theme.Review.countBadge` on `raised`, its number in `soft`,
+/// with a ring of 2 in the color of the window around it. With a count of
+/// 0 it is hidden. It takes no click.
+@MainActor
+final class ToolBadgeView: NSView {
+    private let label = NSTextField(labelWithString: "")
+
+    var count: Int {
+        didSet {
+            label.stringValue = NextUnread.countText(count)
+            isHidden = count == 0
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+            needsLayout = true
+        }
+    }
+
+    init(count: Int) {
+        self.count = count
+        super.init(frame: .zero)
+        label.font = Theme.Font.ui(Theme.Review.countBadgeSize, .semibold)
+        label.textColor = Theme.Color.soft
+        label.alignment = .center
+        label.stringValue = NextUnread.countText(count)
+        addSubview(label)
+        isHidden = count == 0
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ToolBadgeView is made in code")
+    }
+
+    private static let ring: CGFloat = 2
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard count > 0 else { return }
+        Theme.Color.bg.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        let inner = bounds.insetBy(dx: Self.ring, dy: Self.ring)
+        Theme.Color.raised.setFill()
+        NSBezierPath(roundedRect: inner, xRadius: inner.height / 2, yRadius: inner.height / 2).fill()
+    }
+
+    override var intrinsicContentSize: NSSize {
+        guard count > 0 else { return .zero }
+        let look = Theme.Review.self
+        let text = label.fittingSize.width
+        let width = label.stringValue.count > 1 ? max(look.countBadge, text + 2 * look.countBadgePaddingX) : look.countBadge
+        return NSSize(width: width + 2 * Self.ring, height: look.countBadge + 2 * Self.ring)
+    }
+
+    override func layout() {
+        super.layout()
+        let text = label.fittingSize
+        label.frame = NSRect(x: (bounds.width - text.width) / 2, y: (bounds.height - text.height) / 2, width: text.width, height: text.height)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

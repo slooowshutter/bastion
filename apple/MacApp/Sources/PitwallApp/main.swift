@@ -39,7 +39,7 @@ func fail(_ message: String) -> Never {
 /// The menu items call this object. A menu holds its target weakly, so the
 /// program keeps it.
 @MainActor
-final class Commands: NSObject, NSApplicationDelegate {
+final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let model: AppModel
 
     init(model: AppModel) {
@@ -68,6 +68,22 @@ final class Commands: NSObject, NSApplicationDelegate {
             return
         }
         Task { await model.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID) }
+    }
+
+    // Part 6 (card A35).
+    @objc func nextUnread(_ sender: Any?) { model.showNextUnread() }
+    /// The usage sheet is card A32b, the archive cards A30a and A30b: not
+    /// merged yet. Their items are in the menu, off, and say why.
+    @objc func showUsage(_ sender: Any?) {}
+    @objc func archiveWorkspace(_ sender: Any?) {}
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(nextUnread(_:)): return model.hasNextUnread
+        case #selector(showUsage(_:)): return AppModel.usageIsBuilt
+        case #selector(archiveWorkspace(_:)): return AppModel.archiveIsBuilt && model.work.selected != nil
+        default: return true
+        }
     }
 
     /// Sends an action of the Edit menu to the text view that has the
@@ -108,6 +124,11 @@ final class Commands: NSObject, NSApplicationDelegate {
             if target { item.target = self }
             return item
         }
+        /// An item of a part that is not merged: off, with the reason.
+        func off(_ item: NSMenuItem, _ why: String) -> NSMenuItem {
+            item.toolTip = why
+            return item
+        }
         func menu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -133,6 +154,11 @@ final class Commands: NSObject, NSApplicationDelegate {
                     item("New Chat", #selector(newChat(_:)), "n"),
                     item("New Terminal", #selector(newTerminal(_:)), "t"),
                     item("Close Terminal", #selector(closeTerminal(_:)), "w"),
+                    .separator(),
+                    NextUnreadMenu.makeItem(target: self, action: #selector(nextUnread(_:))),
+                    .separator(),
+                    off(item("Usage", #selector(showUsage(_:)), "u", [.command, .shift]), "The usage sheet is not in this build yet."),
+                    off(item("Archive Workspace…", #selector(archiveWorkspace(_:)), ""), "Archiving a workspace is not in this build yet."),
                 ]))
         main.addItem(
             menu(

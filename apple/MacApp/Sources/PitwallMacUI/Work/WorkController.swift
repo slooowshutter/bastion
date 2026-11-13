@@ -327,6 +327,17 @@ public final class WorkController {
         }
     }
 
+    /// Shows a workspace of a host: a click on a notification, and "Next
+    /// Unread" (card A35). A workspace that the host does not have changes
+    /// nothing.
+    public func show(workspaceID: String, onHost hostID: String) {
+        guard work(of: hostID)?.workspaces.contains(where: { $0.workspaceID == workspaceID }) == true else { return }
+        selectedWorkspaceID = workspaceID
+        pickedHostID = hostID
+        isListOpen = false
+        changed()
+    }
+
     /// The bar of the selected workspace.
     public func send(_ action: WorkspaceBarAction) {
         guard let hostID = selected?.hostID else { return }

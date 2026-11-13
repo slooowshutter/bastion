@@ -162,6 +162,8 @@ extension Fixture {
             project.settingsSource = .file
             project.setupApproved = true
             project.branchPrefix = "marc/"
+            // A GitHub origin: the branch can have a pull request (part 6).
+            project.originURL = "https://github.com/fitfight/fitfight.git"
         } else {
             project.settingsSource = .engine
         }
@@ -224,6 +226,8 @@ public final class FixtureWindow {
     /// The chats of the selected workspace (card A23). Nothing is kept
     /// after the program ends, and nothing is read from the settings.
     public let chat: ChatController
+    /// The review of the selected workspace (card A35), from sample data.
+    public let review: ReviewController
     private let state: WorkState
     private var terminals: [String: SwiftTermSurface] = [:]
     private var shownTerminalID: String?
@@ -235,19 +239,49 @@ public final class FixtureWindow {
         shell = FocusShellView(model: model)
         work = WorkController(shell: shell)
         chat = ChatController(shell: shell, defaults: defaults)
+        review = ReviewController(shell: shell)
         let hosts = model.hosts.map { chip in
             WorkHost(chip: chip, work: chip.id == Fixture.workHostID ? state : WorkState())
         }
         work.hosts = { hosts }
         work.changed = { [weak self] in self?.refresh() }
         work.notice = { text in NSLog("Pitwall: %@", text) }
-        work.chatSheetIsOpen = { [weak self] in self?.chat.hasSheet ?? false }
+        work.chatSheetIsOpen = { [weak self] in (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) }
         chat.selection = { [weak self] in self?.work.selected }
         chat.hosts = { hosts }
         chat.changed = { [weak self] in self?.refresh() }
         chat.notice = { text in NSLog("Pitwall: %@", text) }
-        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil }
+        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true }
+        chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         chat.sampleState = { chats[$0] }
+        // The reference chat was written at 2:21 PM of 12 Nov 2026, UTC.
+        chat.now = { Date(timeIntervalSince1970: 1_794_493_380) }
+        review.selection = { [weak self] in self?.work.selected }
+        review.hosts = { hosts }
+        review.changed = { [weak self] in self?.refresh() }
+        review.notice = { [weak self] text in
+            NSLog("Pitwall: %@", text)
+            self?.chat.showNotice(text)
+        }
+        review.chatTitles = { [weak self] in
+            guard let self, let selected = self.work.selected else { return [] }
+            return self.chat.chats(ofWorkspace: selected.workspace.workspaceID, onHost: selected.hostID)
+                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
+        }
+        review.sendPrompt = { [weak self] text, selection in
+            Task { await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) }
+        }
+        review.showWorkspaces = { [weak self] in
+            guard let self, !self.work.isListOpen else { return }
+            self.work.toggleList()
+        }
+        review.openDrawer = { [weak self] kind in
+            self?.model.drawer = kind
+            self?.refresh()
+        }
+        review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
+        // Only the window of design 15 has the sample of its review.
+        if chats[Fixture.chatIDs[0]] != nil { review.sample = Fixture.reviewSample() }
         // The times of the reference picture, on every Mac.
         chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
         chat.locale = Locale(identifier: "en_US_POSIX")
@@ -257,10 +291,33 @@ public final class FixtureWindow {
 
     /// The commands of the chat go to this connection, and the chat on the
     /// screen is watched there. For a test with a host that it scripts.
-    public func connect(_ connection: Connection) {
+    /// `review`: the review asks this host too, in place of its sample
+    /// (the files, the diff, and the `git:` stream of the workspace on the
+    /// screen), and the events of the chats are read (card A35).
+    public func connect(_ connection: Connection, review joinsReview: Bool = false) {
         chat.connection = { _ in connection }
+        if joinsReview {
+            review.forget()
+            review.sample = nil
+            review.connection = { _ in connection }
+            gitReader?.cancel()
+            gitReader = Task { [weak self] in
+                for await event in connection.gitEvents {
+                    self?.review.receive(event, from: Fixture.workHostID)
+                }
+            }
+            chatReader?.cancel()
+            chatReader = Task { [weak self] in
+                for await event in connection.chatEvents {
+                    self?.chat.receive(event, from: Fixture.workHostID)
+                }
+            }
+        }
         refresh()
     }
+
+    private var gitReader: Task<Void, Never>?
+    private var chatReader: Task<Void, Never>?
 
     /// Opens the list, or the list with one sheet over it: a sheet is
     /// always opened from the list.
@@ -294,12 +351,15 @@ public final class FixtureWindow {
 
     private func refresh() {
         chat.follow()
-        let decorated = chat.decorate(work.decorate(model), railHostID: work.currentHostID)
+        review.follow()
+        let decorated = review.decorate(chat.decorate(work.decorate(model), railHostID: work.currentHostID))
         if shell.model != decorated {
             shell.model = decorated
         }
         work.render()
         chat.render()
+        review.render()
+        shell.unreadCount = NextUnread.count(rail: chat.railDots())
         showTerminal()
     }
 
@@ -532,4 +592,146 @@ extension Fixture {
         ]
         return ["t-tests": tests.joined(separator: "\r\n"), "t-zsh": zsh.joined(separator: "\r\n")]
     }()
+}
+
+// Card A35. The sample of the review of "Standings tie-break": the files,
+// the changes and the checks of design 15 (`v15-drawer-files.png`,
+// `v15-drawer-changes.png`, `v15-drawer-checks.png`).
+
+extension Fixture {
+    /// The file that the Files drawer shows as open, and whose diff shows.
+    public static let reviewFile = "web/lib/scoring/score-fight.ts"
+
+    public static func reviewSample() -> ReviewSample {
+        var sample = ReviewSample()
+        let files: [(String, FileState)] = [
+            (".github/workflows/ci.yml", .clean), ("AGENTS.md", .clean), ("FitFight/App.swift", .clean), ("docs/README.md", .clean),
+            ("supabase/config.toml", .clean), ("web/app/api/v1/fights/[id]/standings/route.ts", .modified), ("web/lib/http.ts", .clean),
+            ("web/lib/scoring/civil-day.ts", .clean), ("web/lib/scoring/score-fight.test.ts", .modified), (reviewFile, .modified),
+            ("web/lib/supabase/client.ts", .clean), ("web/lib/types/database.ts", .clean), ("web/package.json", .clean),
+        ]
+        sample.listing.items = files.map { FileItem(path: $0.0, state: $0.1) }
+        sample.expanded = [
+            "web", "web/app", "web/app/api", "web/app/api/v1", "web/app/api/v1/fights", "web/app/api/v1/fights/[id]",
+            "web/app/api/v1/fights/[id]/standings", "web/lib", "web/lib/scoring", "web/lib/types",
+        ]
+        sample.files[reviewFile] = reviewFileText
+        sample.openFile = reviewFile
+        sample.selectedChange = reviewFile
+
+        sample.diff.base = "origin/main"
+        sample.diff.added = 32
+        sample.diff.removed = 4
+        // In the order of the host: by path.
+        sample.diff.files = [
+            ("web/app/api/v1/fights/[id]/standings/route.ts", 2, 1), ("web/lib/scoring/score-fight.test.ts", 18, 0), (reviewFile, 12, 3),
+        ].map { path, added, removed in
+            var entry = PWDiffEntry()
+            entry.path = path
+            entry.status = .modified
+            entry.added = UInt32(added)
+            entry.removed = UInt32(removed)
+            return entry
+        }
+        sample.fileDiffs[reviewFile] = reviewDiff
+        sample.fileDiffs["web/lib/scoring/score-fight.test.ts"] = [
+            "@@ -3,3 +3,6 @@ import { competitionRank } from \"./score-fight\";",
+            " test(\"tied members share a rank\", () => {",
+            "+    assert.equal(competitionRank(9000, [9000, 9000, 7000]), 1);",
+            "+});",
+            "+test(\"next rank skips tied places\", () => {",
+            "     assert.equal(competitionRank(7000, [9000, 9000, 7000]), 3);",
+            " });",
+        ].joined(separator: "\n")
+        sample.fileDiffs["web/app/api/v1/fights/[id]/standings/route.ts"] = [
+            "@@ -17,4 +17,5 @@ export async function GET(request: Request) {",
+            "     rank: row.rank,",
+            "-    total: row.total,",
+            "+    total: row.total,",
+            "+    tied: row.tiedWith,",
+            " }));",
+        ].joined(separator: "\n")
+
+        sample.git.branch = "bern/standings-tie-break"
+        sample.git.ahead = 2
+        var pullRequest = PWPullRequest()
+        pullRequest.number = 412
+        pullRequest.url = "https://github.com/fitfight/fitfight/pull/412"
+        pullRequest.state = .open
+        pullRequest.checks = [
+            ("Bugbot review", PWCheckState.skipped), ("Database tests", .passed), ("Typecheck", .passed), ("Web tests", .passed),
+            ("iOS simulator build", .pending),
+        ].map { name, state in
+            var check = PWCheck()
+            check.name = name
+            check.state = state
+            check.url = "https://github.com/fitfight/fitfight/actions"
+            return check
+        }
+        pullRequest.checksPassed = 3
+        pullRequest.checksPending = 1
+        sample.git.pullRequest = pullRequest
+
+        return sample
+    }
+
+    /// The diff of `v15-drawer-changes.png` (lines 677 to 702 of the design).
+    static let reviewDiff = [
+        "diff --git a/web/lib/scoring/score-fight.ts b/web/lib/scoring/score-fight.ts",
+        "--- a/web/lib/scoring/score-fight.ts",
+        "+++ b/web/lib/scoring/score-fight.ts",
+        "@@ -6,5 +6,6 @@ export type ScoreMemberResult = {",
+        "     currentValue: number;",
+        "     rank: number;",
+        "+    tiedWith: number;",
+        "     hitGoal: boolean;",
+        " };",
+        " ",
+        "@@ -11,5 +13,7 @@ export type ScoreMemberResult = {",
+        "+// Members with the same total share a rank. The next rank skips",
+        "+// the tied places, so 1, 1, 3 (standard competition ranking).",
+        " export function competitionRank(value: number, values: number[]): number {",
+        "-    return values.filter((other) => other >= value).length;",
+        "+    return values.filter((other) => other > value).length + 1;",
+        " }",
+        "@@ -28,6 +31,8 @@ export function scoreFight(",
+        "         const rank = competitionRank(member.steps, values);",
+        "+        const tiedWith = values.filter((other) => other === member.steps).length;",
+        "         return {",
+        "+            tiedWith,",
+        "-    .sort((a, b) => a.rank - b.rank);",
+        "+    .sort((a, b) => a.rank - b.rank || a.userId.localeCompare(b.userId));",
+        "",
+    ].joined(separator: "\n")
+
+    /// The file of the peek of design 15 (lines 538 to 606).
+    static let reviewFileText = [
+        "import { civilDay } from \"./civil-day\";",
+        "",
+        "export type ScoreMemberResult = {",
+        "    userId: string;",
+        "    currentValue: number;",
+        "    rank: number;",
+        "    tiedWith: number;",
+        "    hitGoal: boolean;",
+        "};",
+        "",
+        "// Members with the same total share a rank. The next rank skips",
+        "// the tied places, so 1, 1, 3 (standard competition ranking).",
+        "export function competitionRank(value: number, values: number[]): number {",
+        "    return values.filter((other) => other > value).length + 1;",
+        "}",
+        "",
+        "export function scoreFight(members: Member[], goal: number): ScoreMemberResult[] {",
+        "    const values = members.map((member) => member.steps);",
+        "    return members",
+        "        .map((member) => {",
+        "            const rank = competitionRank(member.steps, values);",
+        "            const tiedWith = values.filter((other) => other === member.steps).length;",
+        "            return { userId: member.userId, currentValue: member.steps, rank, tiedWith, hitGoal: member.steps >= goal };",
+        "        })",
+        "        .sort((a, b) => a.rank - b.rank || a.userId.localeCompare(b.userId));",
+        "}",
+        "",
+    ].joined(separator: "\n")
 }

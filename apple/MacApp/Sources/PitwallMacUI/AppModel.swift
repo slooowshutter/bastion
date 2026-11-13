@@ -99,6 +99,10 @@ public final class AppModel {
         var listener: Task<Void, Never>
         /// Reads the events of the chats of this connection (card A23).
         var chatListener: Task<Void, Never>
+        /// Reads the `git:` streams of this connection (card A35).
+        var gitListener: Task<Void, Never>
+        /// The ports that listen in the workspaces of the host (part 6).
+        var ports = PortsState()
         var connectionState = ConnectionState.disconnected
         /// Why the last try to connect failed (`Connection.lastFailure`).
         var failure: String?
@@ -118,6 +122,19 @@ public final class AppModel {
     public let work: WorkController
     /// The chat of the selected workspace (card A23).
     public let chat: ChatController
+    /// The review of the selected workspace: files, changes, checks and
+    /// the state of the workspace in the header (card A35).
+    public let review: ReviewController
+    /// The notifications of the chats (card A31). A test gives its own.
+    public var notifier = Notifier(bundleIdentifier: Bundle.main.bundleIdentifier, makePoster: { SystemNotificationPoster() }) {
+        didSet { wireNotifier() }
+    }
+    /// True while the app is the active app of the Mac. A test sets its own.
+    public var appIsActive: @MainActor () -> Bool = { NSApp?.isActive ?? false }
+    /// Opens Screen Sharing for a host (card A34). A test sets its own.
+    public var openScreenSharing: @MainActor (URL) -> Void = { _ = HostChipMenu.openScreenSharing($0) }
+    /// The menu of the host chip, while it is open: a menu keeps its target weakly.
+    private var chipMenu: NSMenu?
     private let config: AppConfig
     private let tokens: any TokenStore
     private let engine: LocalEngine
@@ -150,6 +167,7 @@ public final class AppModel {
                 selectedTabID: nil, drawer: nil))
         self.work = WorkController(shell: shell)
         self.chat = ChatController(shell: shell, defaults: defaults)
+        self.review = ReviewController(shell: shell)
         shell.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -160,15 +178,116 @@ public final class AppModel {
             self?.render()
         }
         work.focusTerminal = { [weak self] in self?.focusContent() }
-        work.chatSheetIsOpen = { [weak self] in self?.chat.hasSheet ?? false }
+        work.chatSheetIsOpen = { [weak self] in (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) }
         chat.selection = { [weak self] in self?.work.selected }
         chat.hosts = { [weak self] in self?.workHosts() ?? [] }
         chat.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         chat.changed = { [weak self] in self?.render() }
         chat.notice = { [weak self] text in self?.notice(text) }
-        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil }
+        // The peek takes Return and Escape too: no approval is answered under it.
+        chat.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true }
+        chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
+        review.selection = { [weak self] in self?.work.selected }
+        review.hosts = { [weak self] in self?.workHosts() ?? [] }
+        review.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
+        review.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
+        review.changed = { [weak self] in self?.render() }
+        review.notice = { [weak self] text in
+            self?.notice(text)
+            self?.chat.showNotice(text)
+        }
+        review.ports = { [weak self] hostID in self?.hosts[hostID]?.ports ?? PortsState() }
+        review.forwardTarget = { [weak self] hostID, workspaceID, port in self?.forwardTarget(hostID, workspaceID, port) }
+        review.chatTitles = { [weak self] in
+            guard let self, let selected = self.work.selected else { return [] }
+            // The newest chat first: its title is the title of the pull request.
+            return self.chat.chats(ofWorkspace: selected.workspace.workspaceID, onHost: selected.hostID)
+                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
+        }
+        review.sendPrompt = { [weak self] text, selection in
+            Task { await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) }
+        }
+        review.showWorkspaces = { [weak self] in
+            guard let self, !self.work.isListOpen else { return }
+            self.work.toggleList()
+        }
+        review.openDrawer = { [weak self] kind in
+            self?.drawer = kind
+            self?.render()
+        }
+        review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
+        shell.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
+        wireNotifier()
     }
+
+    /// Where a forward to a port of a workspace goes (CONTRACTS-6.md
+    /// 11.2): the address of the host with this device and its token.
+    /// `nil` for the Local engine: its ports are on this Mac already.
+    private func forwardTarget(_ hostID: String, _ workspaceID: String, _ port: UInt16) -> ForwardTarget? {
+        guard let record = hosts[hostID]?.record, case .webSocket(let url) = record.endpoint else { return nil }
+        let token: String
+        do {
+            token = try tokens.token(forHost: hostID) ?? ""
+        } catch {
+            notice("The token of \(record.name) was not read: \(error)")
+            token = ""
+        }
+        return ForwardTarget(socketURL: url, deviceID: record.deviceID, token: token, workspaceID: workspaceID, port: port)
+    }
+
+    // MARK: - Notifications, "Next Unread" and the host chip (cards A31 and A34)
+
+    private func wireNotifier() {
+        notifier.onOpen = { [weak self] chatID, workspaceID in
+            self?.showChat(chatID, inWorkspace: workspaceID)
+            NSApp?.activate(ignoringOtherApps: true)
+            self?.shell.window?.makeKeyAndOrderFront(nil)
+        }
+    }
+
+    /// Shows a chat: its workspace is selected, and the chat in it.
+    public func showChat(_ chatID: String, inWorkspace workspaceID: String) {
+        guard let hostID = chat.hostID(ofWorkspace: workspaceID) else { return }
+        chat.show(chatID, inWorkspace: workspaceID)
+        work.show(workspaceID: workspaceID, onHost: hostID)
+        chat.focusComposer()
+    }
+
+    /// True when "Next Unread" has a chat to show (the menu item is on).
+    public var hasNextUnread: Bool {
+        NextUnread.next(rail: chat.railDots(), currentChatID: chat.shown?.chatID) != nil
+    }
+
+    /// "Next Unread" (cmd-J): the next chat that needs the owner, then
+    /// the unread ones, then the failed ones (CONTRACTS-6.md section 8).
+    public func showNextUnread() {
+        let rail = chat.railDots()
+        guard let next = NextUnread.next(rail: rail, currentChatID: chat.shown?.chatID), let info = rail.first(where: { $0.id == next }) else {
+            NSSound.beep()
+            return
+        }
+        showChat(info.id, inWorkspace: info.workspaceID)
+    }
+
+    /// The menu of the host chip of the header: "Screen Sharing" for a
+    /// host on the tailnet. `nil` for the Local engine: this Mac is the screen.
+    public func hostChipMenu() -> NSMenu? {
+        guard let hostID = shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+        return HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
+    }
+
+    private func showHostChipMenu(at chip: NSView) {
+        guard let menu = hostChipMenu() else { return }
+        chipMenu = menu
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chip.bounds.maxY + 6), in: chip)
+    }
+
+    /// The usage sheet (card A32b) and the archive of a workspace (cards
+    /// A30a and A30b) are not merged yet: their menu items are off, and
+    /// say so.
+    public static let usageIsBuilt = false
+    public static let archiveIsBuilt = false
 
     /// Gives the keyboard to what the window shows: the terminal, when it
     /// is on the screen, else the composer of the chat.
@@ -222,8 +341,11 @@ public final class AppModel {
             await host.connection.stop()
             host.listener.cancel()
             host.chatListener.cancel()
+            host.gitListener.cancel()
         }
         hosts = [:]
+        // Every forward ends when the app quits (CONTRACTS-6.md 11.2 rule 5).
+        await review.stop()
         await engine.stop()
     }
 
@@ -270,7 +392,12 @@ public final class AppModel {
                 self?.chat.receive(event, from: id)
             }
         }
-        hosts[id] = Host(record: record, connection: connection, listener: listener, chatListener: chatListener)
+        let gitListener = Task { [weak self] in
+            for await event in connection.gitEvents {
+                self?.review.receive(event, from: id)
+            }
+        }
+        hosts[id] = Host(record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener)
         await connection.start()
         if !record.isLocal {
             warnWhenUnreachable(id)
@@ -286,6 +413,7 @@ public final class AppModel {
             host.connectionState = state
             if state == .ready { host.failure = nil }
             hosts[hostID] = host
+            if state == .ready { review.reconnected(hostID) }
             if state != .ready {
                 // The reason of the last failure, for the "+" menu.
                 let connection = host.connection
@@ -312,7 +440,11 @@ public final class AppModel {
                 notice("\(host.record.name): an event of the terminal list is missing")
             }
             WorkStore.reduce(&host.work, message)
+            PortsStore.reduce(&host.ports, message)
             hosts[hostID] = host
+            // A snapshot after a start or a reconnect: what changed while
+            // the app did not look notifies nothing (CONTRACTS-6.md section 8).
+            if case .resumeReset? = message.body { notifier.reset() }
             chat.receive(message, from: hostID)
             followTerminals(of: hostID)
         case .terminalReset(let terminalID, let cols, let rows):
@@ -409,6 +541,7 @@ public final class AppModel {
                 await host.connection.stop()
                 host.listener.cancel()
                 host.chatListener.cancel()
+                host.gitListener.cancel()
                 try self.tokens.setToken(nil, forHost: record.id)
                 await self.engine.stop()
                 let fresh = try await self.startLocalEngine(record)
@@ -706,6 +839,7 @@ public final class AppModel {
         // The chat of the workspace fills the middle (card A23): its
         // terminals are in the Terminal drawer then.
         chat.follow()
+        review.follow()
         let shown = inputs.map { input in
             var input = input
             input.state.terminals.removeAll { $0.workspaceID != workspaceID }
@@ -762,7 +896,7 @@ public final class AppModel {
             drawer: drawer)
         // The rail of the workspaces and the header of the selected one,
         // then the dots of the agents and the header of a chat.
-        let model = chat.decorate(work.decorate(base), railHostID: work.currentHostID)
+        let model = review.decorate(chat.decorate(work.decorate(base), railHostID: work.currentHostID))
         // The shell builds its views again, and the terminal leaves the
         // window for a moment. It keeps the keyboard when it had it: the
         // steps of a new workspace change the model while the owner types.
@@ -773,6 +907,11 @@ public final class AppModel {
         }
         work.render()
         chat.render()
+        review.render()
+        // The count of the rail and the notifications, from the dots of now.
+        let dots = chat.railDots()
+        shell.unreadCount = NextUnread.count(rail: dots)
+        notifier.update(current: dots, onScreenChatID: chat.shown?.chatID, appActive: appIsActive(), now: Date())
         if hadKeyboard, let shownView, shownView.window != nil {
             shell.window?.makeFirstResponder(shownView)
         }

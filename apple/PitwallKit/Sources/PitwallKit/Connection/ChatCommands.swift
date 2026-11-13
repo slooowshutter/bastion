@@ -31,12 +31,15 @@ extension Connection {
     }
 
     /// Only a value that is not `nil` changes.
-    public func updateChat(_ chatID: String, title: String? = nil, model: String? = nil, effort: String? = nil) async throws -> PWChat {
+    /// `account` (part 6): the name of an account of the organization, or
+    /// "a" (CONTRACTS-6.md 9.1).
+    public func updateChat(_ chatID: String, title: String? = nil, model: String? = nil, effort: String? = nil, account: String? = nil) async throws -> PWChat {
         var update = PWUpdateChat()
         update.chatID = chatID
         if let title { update.title = title }
         if let model { update.model = model }
         if let effort { update.effort = effort }
+        if let account { update.account = account }
         guard case .chat(let chat) = try await result(of: .updateChat(update)) else { throw Self.otherKind }
         return chat
     }
@@ -132,12 +135,12 @@ extension Connection {
         return saved
     }
 
-    private static var otherKind: CommandError {
+    static var otherKind: CommandError {
         CommandError(code: .internal, message: "the host answered with a result of another kind")
     }
 
     /// Runs a command. An error of the host is thrown as `CommandError`.
-    private func result(of command: PWCommand.OneOf_Body) async throws -> PWCommandResult.OneOf_Result {
+    func result(of command: PWCommand.OneOf_Body) async throws -> PWCommandResult.OneOf_Result {
         switch try await run(command).result {
         case .error(let error)?: throw CommandError(code: error.code, message: error.message)
         case let result?: return result

@@ -1,0 +1,1489 @@
+import AppKit
+import PitwallKit
+
+// Card A35 (lead). The review of the selected workspace joined to its host:
+// the Files, Changes and Checks drawers, the peek and the editor, and the
+// state of the workspace in the header (the counts of the diff, the pull
+// request, "Push", "Behind", the port links). `AppModel` owns one
+// controller and gives it the hosts. The fixture mode gives it sample data.
+// CONTRACTS-6.md sections 3 to 6 and 11.
+//
+// The views are those of the cards A25a to A33b: each takes a model and
+// sends actions. This file holds what they show and sends their commands.
+
+/// What the fixture mode shows in place of the answers of a host.
+public struct ReviewSample: Sendable {
+    public var listing = FileListing()
+    public var expanded: Set<String> = []
+    public var files: [String: String] = [:]
+    public var diff = PWWorkspaceDiff()
+    public var fileDiffs: [String: String] = [:]
+    public var git = PWGitState()
+    public var ports: [PWListeningPort] = []
+    /// The file whose diff shows first. `nil`: the first of the diff.
+    public var selectedChange: String?
+    /// The file that the Files drawer marks as open. `nil`: none.
+    public var openFile: String?
+
+    public init() {}
+}
+
+/// The identifiers of the views that this controller adds.
+public enum ReviewID {
+    /// The text and the button of a drawer that has nothing to show.
+    public static let hintText = "review.hint.text"
+    public static let hintButton = "review.hint.button"
+    /// The parts of the header, by their name: "counts", "pr", "behind", "ports".
+    public static func part(_ name: String) -> String { "review.header.\(name)" }
+}
+
+@MainActor
+public final class ReviewController {
+    private let shell: FocusShellView
+
+    // MARK: What the owner gives
+
+    var selection: @MainActor () -> WorkSelection? = { nil }
+    var hosts: @MainActor () -> [WorkHost] = { [] }
+    public var connection: @MainActor (String) -> Connection? = { _ in nil }
+    var isReady: @MainActor (String) -> Bool = { _ in true }
+    /// Called after a change that the shell shows: the owner draws again.
+    var changed: @MainActor () -> Void = {}
+    /// An error of a command, for the log and for the line above the composer.
+    var notice: @MainActor (String) -> Void = { _ in }
+    /// The ports that listen in the workspaces of a host.
+    var ports: @MainActor (String) -> PortsState = { _ in PortsState() }
+    /// Where a forward of a port of a workspace goes. `nil`: the host is
+    /// this Mac, and the port is on its own `localhost` already.
+    var forwardTarget: @MainActor (_ hostID: String, _ workspaceID: String, _ port: UInt16) -> ForwardTarget? = { _, _, _ in nil }
+    /// The titles of the chats of the selected workspace, the newest first.
+    var chatTitles: @MainActor () -> [String] = { [] }
+    /// Sends a prompt of the app to the chat on the screen ("Rebase").
+    var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) -> Void = { _, _ in }
+    /// Opens the list of the workspaces (the button of an empty drawer).
+    var showWorkspaces: @MainActor () -> Void = {}
+    /// Opens a drawer (a turn that edited files does not; the owner does).
+    var otherSheetIsOpen: @MainActor () -> Bool = { false }
+
+    /// Opens an address in the browser. Only `http` and `https` come here.
+    public var openURL: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Asks before unsaved text of the editor is dropped. True: drop it.
+    public var confirmDiscard: @MainActor (_ path: String) -> Bool = { path in
+        let alert = NSAlert()
+        alert.messageText = "Close \((path as NSString).lastPathComponent) without saving?"
+        alert.informativeText = "Your changes to this file are not saved."
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Close without saving")
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+    /// The fixture mode: what shows with no host.
+    public var sample: ReviewSample?
+    /// The forwards of this app (CONTRACTS-6.md 11.2).
+    public let forwarder = PortForwarder()
+    /// Between two looks at the open file, and at the lists. A test makes them short.
+    public var filePollInterval: TimeInterval = Limits.filePollInterval
+    public var listPollInterval: TimeInterval = Limits.listPollInterval
+
+    // MARK: State
+
+    public struct Key: Hashable, Sendable {
+        public var hostID: String
+        public var workspaceID: String
+    }
+
+    struct Peek {
+        var openPaths: [String] = []
+        var history: [String] = []
+        var path = ""
+        var line: Int?
+        /// What `read_file` gave for each open path.
+        var loaded: [String: PWFileContent] = [:]
+        var errors: [String: String] = [:]
+    }
+
+    @MainActor
+    final class EditorSession {
+        var path: String
+        var model = EditorModel()
+        var isDirty = false
+        let view: EditorView
+
+        init(path: String) {
+            self.path = path
+            view = EditorView(model: EditorModel())
+        }
+    }
+
+    struct Forward: Equatable {
+        var localPort: UInt16?
+        var isOpening = false
+        var error = ""
+    }
+
+    /// The workspace that the review shows: the selected one.
+    public private(set) var key: Key?
+    /// Grows when the workspace changes: an answer for the one before changes nothing.
+    private var generation = 0
+    private var shownDrawer: DrawerKind?
+    private var pollTask: Task<Void, Never>?
+
+    /// The state of the `git:` stream of the workspace on the screen.
+    public private(set) var git: PWGitState?
+    private var gitEnded = ""
+
+    public private(set) var listing: FileListing?
+    private var filesError = ""
+    private var expanded: Set<String> = []
+    private var filter = ""
+    private var filesLoading = false
+
+    private(set) var peek: Peek?
+    /// The editor of each workspace: what the owner typed stays while he
+    /// looks at another workspace.
+    private var editors: [Key: EditorSession] = [:]
+
+    public private(set) var diff: PWWorkspaceDiff?
+    private var diffError = ""
+    private var diffLoading = false
+    private var selectedChange: String?
+    private var fileDiff: (path: String, text: String, cut: Bool)?
+    private var fileDiffError = ""
+
+    private var isPushing = false
+    private var pushError = ""
+    public private(set) var pullRequestSheet: PullRequestSheetModel?
+    public private(set) var forcePush: ForcePushModel?
+    /// The key of the workspace that a sheet belongs to.
+    private var sheetKey: Key?
+    private var forwards: [Key: [UInt16: Forward]] = [:]
+
+    private var filesView: FilesDrawerView?
+    private var changesView: ChangesDrawerView?
+    private var checksView: ChecksDrawerView?
+    private var hintView: DrawerHintView?
+    private var peekView: PeekView?
+    private let header = HeaderPartsView()
+    private var overlay: SheetOverlay?
+    private var keyMonitor: Any?
+
+    public init(shell: FocusShellView) {
+        self.shell = shell
+        header.counts.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("counts"))
+        header.pullRequest.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("pr"))
+        header.behind.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("behind"))
+        header.ports.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("ports"))
+        header.pullRequest.onAction = { [weak self] action in self?.send(action) }
+        header.behind.onAction = { [weak self] action in self?.send(action) }
+        header.ports.onAction = { [weak self] action in self?.send(action) }
+    }
+
+    // MARK: - Which workspace shows
+
+    /// The selected workspace, when it is one that review can show: ready.
+    private var ready: WorkSelection? {
+        guard let selection = selection(), selection.workspace.state == .ready else { return nil }
+        return selection
+    }
+
+    private func isGit(_ selection: WorkSelection) -> Bool {
+        selection.project?.kind == .git
+    }
+
+    /// Follows the selection: lets go of the `git:` stream of the workspace
+    /// that showed, and watches the one that shows now. The owner calls it
+    /// before it builds the model of the shell.
+    public func follow() {
+        let next = ready.map { Key(hostID: $0.hostID, workspaceID: $0.workspace.workspaceID) }
+        if next != key {
+            if let old = key, let connection = connection(old.hostID) {
+                Task { await connection.unwatchGit(old.workspaceID) }
+            }
+            key = next
+            generation += 1
+            watched = false
+            git = nil
+            gitEnded = ""
+            listing = nil
+            filesError = ""
+            filesLoading = false
+            expanded = []
+            filter = ""
+            peek = nil
+            diff = nil
+            diffError = ""
+            diffLoading = false
+            selectedChange = nil
+            fileDiff = nil
+            fileDiffError = ""
+            isPushing = false
+            pushError = ""
+            shownDrawer = nil
+            filesView = nil
+            changesView = nil
+            if let sample, next != nil { seed(sample) }
+        }
+        // The connection of a host can come after its workspace is selected.
+        if let key, !watched, let selection = ready, isGit(selection), let connection = connection(key.hostID) {
+            watched = true
+            Task { await connection.watchGit(key.workspaceID) }
+            // The counts of the header are read when the workspace shows (4.3).
+            loadDiff()
+        }
+    }
+
+    private var watched = false
+
+    /// Forgets what it shows of the workspace on the screen: the next
+    /// `follow` reads it again. For a window that gets another source (the
+    /// fixture window that a test joins to a host).
+    public func forget() {
+        if let old = key, let connection = connection(old.hostID) {
+            Task { await connection.unwatchGit(old.workspaceID) }
+        }
+        key = nil
+    }
+    private var sampleOpenFile: String?
+
+    private func seed(_ sample: ReviewSample) {
+        git = sample.git
+        listing = sample.listing
+        expanded = sample.expanded
+        diff = sample.diff
+        selectedChange = sample.selectedChange ?? sample.diff.files.first?.path
+        sampleOpenFile = sample.openFile
+        if let path = selectedChange, let text = sample.fileDiffs[path] {
+            fileDiff = (path, text, false)
+        }
+    }
+
+    /// A state of the `git:` stream of a host.
+    public func receive(_ event: GitStreamEvent, from hostID: String) {
+        switch event {
+        case .state(let workspaceID, let state):
+            guard key == Key(hostID: hostID, workspaceID: workspaceID), git != state else { return }
+            git = state
+            changed()
+        case .ended(let workspaceID, _, let message):
+            guard key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
+            gitEnded = message
+            watched = false
+            // It is asked again at the next connection, not in a loop.
+            changed()
+        }
+    }
+
+    /// The connection to a host is ready again: its streams start again.
+    public func reconnected(_ hostID: String) {
+        guard key?.hostID == hostID else { return }
+        if gitEnded.isEmpty == false {
+            gitEnded = ""
+            watched = false
+        }
+        refresh()
+    }
+
+    /// The end of a turn that edited files in a workspace (3.5 and 4.3).
+    public func turnEdited(hostID: String, workspaceID: String) {
+        guard key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
+        refresh()
+        pollOpenFile()
+    }
+
+    /// Reads again what the window shows: the list of the files when the
+    /// Files drawer or the peek is open, and the diff (the counts of the
+    /// header always, the diff of the selected file with the Changes drawer).
+    public func refresh() {
+        guard key != nil else { return }
+        if shownDrawer == .files || peek != nil { loadFiles() }
+        loadDiff()
+    }
+
+    // MARK: - The shell
+
+    /// The model of the shell with the small text of the open drawer.
+    public func decorate(_ model: ShellModel) -> ShellModel {
+        var model = model
+        guard let selection = ready else { return model }
+        switch model.drawer {
+        case .files:
+            // The name of the project, as design 15 has it.
+            if let name = selection.project?.name, !name.isEmpty { model.drawerMeta = name }
+        case .changes:
+            if diff != nil { model.drawerMeta = changesModel().meta }
+        case .checks:
+            let meta = checksModel().meta
+            if !meta.isEmpty { model.drawerMeta = meta }
+        case .terminal, nil:
+            break
+        }
+        return model
+    }
+
+    /// Puts the parts of the header, the body of the drawer, the peek, the
+    /// editor and the sheets into the shell, as the state says now.
+    public func render() {
+        installKeys()
+        renderHeader()
+        renderDrawer()
+        renderPeek()
+        renderEditor()
+        renderSheet()
+        keepPolling()
+    }
+
+    // MARK: - The header
+
+    private func renderHeader() {
+        guard let selection = ready, isGit(selection) || !portLinks().isEmpty else {
+            shell.setHeaderRight(nil)
+            shell.changesCount = 0
+            return
+        }
+        let counts = (added: diff?.added ?? 0, removed: diff?.removed ?? 0)
+        header.showsCounts = diff != nil && (counts.added > 0 || counts.removed > 0)
+        if header.counts.added != counts.added { header.counts.added = counts.added }
+        if header.counts.removed != counts.removed { header.counts.removed = counts.removed }
+        let bar = pullRequestBar(selection)
+        if header.pullRequest.model != bar { header.pullRequest.model = bar }
+        let behind = behindModel(selection)
+        if header.behind.model != behind { header.behind.model = behind }
+        let links = portLinks()
+        if header.ports.links != links { header.ports.links = links }
+        header.needsLayout = true
+        shell.setHeaderRight(header, width: header.wantedWidth)
+        shell.changesCount = diff?.files.count ?? 0
+    }
+
+    private func pullRequestBar(_ selection: WorkSelection) -> PullRequestBarModel {
+        var bar = PullRequestBarModel()
+        guard let git else { return bar }
+        if git.hasPullRequest { bar.pullRequest = PullRequestInfo(git.pullRequest) }
+        bar.canCreate = canCreatePullRequest(selection) && isReady(selection.hostID)
+        bar.unpushed = git.unpushed
+        bar.isPushing = isPushing
+        bar.error = pushError.isEmpty ? git.prError : pushError
+        return bar
+    }
+
+    /// CONTRACTS-6.md 5.1: a GitHub origin, and an organization with a
+    /// GitHub login.
+    private func canCreatePullRequest(_ selection: WorkSelection) -> Bool {
+        guard let project = selection.project, project.kind == .git, Self.isGitHub(project.originURL) else { return false }
+        let work = hosts().first { $0.chip.id == selection.hostID }?.work
+        let organization = work?.organizations.first { $0.organizationID == project.organizationID }
+        return !(organization?.gitLoginID ?? "").isEmpty
+    }
+
+    /// The three forms of a GitHub origin (CONTRACTS-6.md 5.1).
+    static func isGitHub(_ origin: String) -> Bool {
+        ["https://github.com/", "git@github.com:", "ssh://git@github.com/"].contains { origin.hasPrefix($0) }
+    }
+
+    private func behindModel(_ selection: WorkSelection) -> BehindModel {
+        guard let git, !git.noOrigin, git.behind > 0 else { return BehindModel() }
+        return BehindModel(base: Self.base(selection), behind: git.behind, isEnabled: isReady(selection.hostID))
+    }
+
+    /// The base as the owner reads it: "origin/main".
+    static func base(_ selection: WorkSelection) -> String {
+        let branch = selection.project?.settings.baseBranch ?? ""
+        return "origin/\(branch.isEmpty ? "main" : branch)"
+    }
+
+    private func portLinks() -> [PortLink] {
+        guard let key else { return [] }
+        let listening = sample?.ports ?? ports(key.hostID).byWorkspace[key.workspaceID] ?? []
+        let open = forwards[key] ?? [:]
+        return listening.compactMap { port in
+            guard let number = UInt16(exactly: port.port) else { return nil }
+            let forward = open[number] ?? Forward()
+            return PortLink(port: number, command: port.command, localPort: forward.localPort, isOpening: forward.isOpening, error: forward.error)
+        }
+    }
+
+    // MARK: - The drawers
+
+    private func renderDrawer() {
+        let drawer = shell.model.drawer
+        let opened = drawer != shownDrawer
+        shownDrawer = drawer
+        guard let drawer, drawer != .terminal else {
+            shell.setDrawerBody(nil)
+            return
+        }
+        guard let selection = selection() else {
+            hint("No workspace is open.", button: "Show workspaces") { [weak self] in self?.showWorkspaces() }
+            return
+        }
+        guard selection.workspace.state == .ready else {
+            hint("This workspace is not ready yet. Its \(drawer.title.lowercased()) show when its setup is done.", button: nil, action: nil)
+            return
+        }
+        switch drawer {
+        case .files:
+            if opened { loadFiles() }
+            if listing == nil, !filesError.isEmpty {
+                hint("The files were not read: \(filesError)", button: "Try again") { [weak self] in self?.loadFiles() }
+                return
+            }
+            let model = filesModel()
+            if let filesView {
+                if filesView.model != model { filesView.model = model }
+            } else {
+                let view = FilesDrawerView(model: model)
+                view.onAction = { [weak self] action in self?.send(action) }
+                filesView = view
+            }
+            shell.setDrawerBody(filesView)
+        case .changes:
+            guard isGit(selection) else {
+                hint("This project is a plain folder, with no git: there is nothing to compare.", button: "Show its files") { [weak self] in
+                    self?.openDrawer(.files)
+                }
+                return
+            }
+            if opened { loadDiff() }
+            if diff == nil, !diffError.isEmpty {
+                hint("The changes were not read: \(diffError)", button: "Try again") { [weak self] in self?.loadDiff() }
+                return
+            }
+            let model = changesModel()
+            if let changesView {
+                if changesView.model != model { changesView.model = model }
+            } else {
+                let view = ChangesDrawerView(model: model)
+                view.onAction = { [weak self] action in self?.send(action) }
+                changesView = view
+            }
+            shell.setDrawerBody(changesView)
+        case .checks:
+            guard isGit(selection) else {
+                hint("This project is a plain folder, with no git: it has no pull request.", button: "Show its files") { [weak self] in
+                    self?.openDrawer(.files)
+                }
+                return
+            }
+            // A branch with no pull request: the drawer offers to make one.
+            if let git, !git.hasPullRequest, canCreatePullRequest(selection) {
+                let pushes = git.unpushed > 0 || git.ahead > 0
+                hint(
+                    pushes ? "This branch has no pull request." : "This branch has no pull request, and no commit to propose yet.",
+                    button: pushes ? "Open PR" : nil
+                ) { [weak self] in self?.send(PullRequestBarAction.createPullRequest) }
+                return
+            }
+            let model = checksModel()
+            if let checksView {
+                if checksView.model != model { checksView.model = model }
+            } else {
+                let view = ChecksDrawerView(model: model)
+                view.onAction = { [weak self] action in self?.send(action) }
+                checksView = view
+            }
+            shell.setDrawerBody(checksView)
+        case .terminal:
+            break
+        }
+    }
+
+    /// Asks the owner to open a drawer. The owner of this controller sets it.
+    var openDrawer: @MainActor (DrawerKind) -> Void = { _ in }
+
+    private func hint(_ text: String, button: String?, action: (@MainActor () -> Void)?) {
+        let view = hintView ?? DrawerHintView()
+        hintView = view
+        view.show(text: text, button: button, action: action)
+        shell.setDrawerBody(view)
+    }
+
+    private func filesModel() -> FilesDrawerModel {
+        guard let listing else {
+            var model = FilesDrawerModel()
+            model.emptyText = "Loading…"
+            return model
+        }
+        var model = FilesDrawerModel.make(
+            items: listing.items, expanded: expanded, filter: filter, selectedPath: peek?.path ?? shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
+            skippedNames: listing.skippedNames)
+        if !filesError.isEmpty {
+            // The list is the last one that was read.
+            model.note = ["The list could not be read again: \(filesError)", model.note].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        return model
+    }
+
+    private func changesModel() -> ChangesDrawerModel {
+        var model = ChangesDrawerModel()
+        guard let diff else {
+            model.emptyText = "Loading…"
+            return model
+        }
+        model.files = diff.files.map(ChangedFile.init)
+        model.emptyText = diff.files.isEmpty ? "No changes against \(diff.base)." : ""
+        var notes: [String] = []
+        if diff.cut { notes.append("The list is cut: more than \(diff.files.count) files changed.") }
+        if !diff.skipped.isEmpty {
+            notes.append(
+                diff.skipped.count == 1 ? "1 file is too large for the diff." : "\(diff.skipped.count) files are too large for the diff.")
+        }
+        if !diffError.isEmpty { notes.append("The changes could not be read again: \(diffError)") }
+        model.note = notes.joined(separator: " ")
+        guard let path = selectedChange, let file = model.files.first(where: { $0.path == path }) else { return model }
+        model.selectedPath = path
+        if let fileDiff, fileDiff.path == path {
+            model.hunks = UnifiedDiff.parse(fileDiff.text)
+            if fileDiff.cut {
+                model.diffNote = "The diff is cut: the file changed too much."
+            } else if model.hunks.isEmpty {
+                model.diffNote = file.binary ? "A binary file." : "No line of this file changed (its mode or its name did)."
+            }
+        } else {
+            model.diffNote = fileDiffError.isEmpty ? "Loading…" : "The diff was not read: \(fileDiffError)"
+        }
+        return model
+    }
+
+    private func checksModel() -> ChecksDrawerModel {
+        guard let git else {
+            var model = ChecksDrawerModel()
+            model.emptyText = gitEnded.isEmpty ? "Loading…" : "The state of the branch was not read: \(gitEnded)"
+            return model
+        }
+        return ChecksDrawerModel.make(pullRequest: git.hasPullRequest ? PullRequestInfo(git.pullRequest) : nil, error: git.prError)
+    }
+
+    // MARK: - Files
+
+    /// Reads the list of the files again (CONTRACTS-6.md 3.2 and 3.5).
+    public func loadFiles() {
+        guard let key, sample == nil, !filesLoading else { return }
+        guard let connection = connection(key.hostID) else {
+            filesError = "no connection to this host"
+            return
+        }
+        filesLoading = true
+        let mine = generation
+        Task {
+            let result = await Self.attempt { try await connection.listFiles(workspaceID: key.workspaceID) }
+            guard mine == self.generation else { return }
+            self.filesLoading = false
+            switch result {
+            case .success(let listing):
+                let changes = listing != self.listing || !self.filesError.isEmpty
+                self.listing = listing
+                self.filesError = ""
+                if changes { self.changed() }
+            case .failure(let failure):
+                self.filesError = failure.message
+                self.changed()
+            }
+        }
+    }
+
+    func send(_ action: FilesDrawerAction) {
+        switch action {
+        case .toggleFolder(let path):
+            if expanded.contains(path) { expanded.remove(path) } else { expanded.insert(path) }
+            renderDrawer()
+        case .filterChanged(let text):
+            filter = text
+            renderDrawer()
+        case .open(let path):
+            openPeek(path, line: nil)
+        }
+    }
+
+    // MARK: - The peek
+
+    /// Shows a file in the peek, at a line when one is given.
+    public func openPeek(_ path: String, line: Int?) {
+        guard key != nil else { return }
+        var next = peek ?? Peek()
+        if !next.path.isEmpty, next.path != path { next.history.append(next.path) }
+        if !next.openPaths.contains(path) { next.openPaths.append(path) }
+        next.path = path
+        next.line = line
+        let isNew = peek == nil
+        peek = next
+        if let text = sample?.files[path] {
+            var content = PWFileContent()
+            content.path = path
+            content.data = Data(text.utf8)
+            content.bytes = UInt64(content.data.count)
+            content.revision = "sample"
+            content.text = true
+            peek?.loaded[path] = content
+        } else {
+            readForPeek(path)
+        }
+        // The list is read when a peek opens (3.5).
+        if isNew, listing == nil { loadFiles() }
+        changed()
+    }
+
+    private func readForPeek(_ path: String) {
+        guard let key, sample == nil else { return }
+        guard let connection = connection(key.hostID) else {
+            peek?.errors[path] = "no connection to this host"
+            return
+        }
+        let mine = generation
+        Task {
+            let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
+            guard mine == self.generation, self.peek?.openPaths.contains(path) == true else { return }
+            switch result {
+            case .success(let content):
+                self.peek?.loaded[path] = content
+                self.peek?.errors[path] = nil
+            case .failure(let failure):
+                self.peek?.errors[path] = failure.message
+            }
+            self.renderPeek()
+        }
+    }
+
+    private func peekModel(_ peek: Peek) -> PeekModel {
+        var model = PeekModel()
+        model.path = peek.path
+        model.openPaths = peek.openPaths
+        model.canGoBack = !peek.history.isEmpty
+        model.line = peek.line
+        if let host = hosts().first(where: { $0.chip.id == key?.hostID })?.chip {
+            model.hostName = host.name
+            model.hostColorHex = host.colorHex
+        }
+        if let content = peek.loaded[peek.path] {
+            let document = EditorDocument.open(
+                path: peek.path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary,
+                isText: content.text)
+            model.text = document.text
+            model.status = document.readOnly?.text ?? ""
+        } else if let error = peek.errors[peek.path] {
+            model.status = "Not read: \(error)"
+            model.statusIsError = true
+        } else {
+            model.status = "Loading…"
+        }
+        return model
+    }
+
+    private func renderPeek() {
+        guard let peek else {
+            if peekView != nil {
+                peekView = nil
+                shell.setPeek(nil)
+            }
+            return
+        }
+        let model = peekModel(peek)
+        if let peekView {
+            if peekView.model != model { peekView.model = model }
+        } else {
+            let view = PeekView(model: model)
+            view.identifier = NSUserInterfaceItemIdentifier(ShellID.peek)
+            view.onAction = { [weak self] action in self?.send(action) }
+            peekView = view
+        }
+        shell.setPeek(peekView)
+    }
+
+    func send(_ action: PeekAction) {
+        guard var next = peek else { return }
+        switch action {
+        case .close:
+            peek = nil
+        case .back:
+            guard let before = next.history.popLast() else { return }
+            next.path = before
+            next.line = nil
+            if !next.openPaths.contains(before) { next.openPaths.append(before) }
+            peek = next
+            if next.loaded[before] == nil { readForPeek(before) }
+        case .selectTab(let path):
+            guard next.openPaths.contains(path), path != next.path else { return }
+            next.history.append(next.path)
+            next.path = path
+            next.line = nil
+            peek = next
+        case .closeTab(let path):
+            next.openPaths.removeAll { $0 == path }
+            next.history.removeAll { $0 == path }
+            next.loaded[path] = nil
+            next.errors[path] = nil
+            if next.openPaths.isEmpty {
+                peek = nil
+            } else {
+                if next.path == path {
+                    next.path = next.history.popLast() ?? next.openPaths[next.openPaths.count - 1]
+                    next.line = nil
+                }
+                peek = next
+            }
+        case .openFull:
+            let path = next.path
+            let content = next.loaded[path]
+            peek = nil
+            openEditor(path, content: content)
+        }
+        changed()
+    }
+
+    // MARK: - The editor
+
+    private var shownEditor: EditorSession? { key.flatMap { editors[$0] } }
+
+    /// True while the editor of the workspace on the screen has text that
+    /// is not saved.
+    public var editorIsDirty: Bool { shownEditor?.isDirty ?? false }
+
+    /// Shows a file in the editor, in the place of the chat. With unsaved
+    /// text of another file, the owner is asked first.
+    public func openEditor(_ path: String, content: PWFileContent? = nil) {
+        guard let key else { return }
+        if let open = editors[key] {
+            if open.path == path {
+                changed()
+                return
+            }
+            if open.isDirty, !confirmDiscard(open.path) { return }
+        }
+        let session = EditorSession(path: path)
+        session.view.identifier = NSUserInterfaceItemIdentifier(ShellID.cover)
+        session.view.onAction = { [weak self, weak session] action in
+            guard let self, let session else { return }
+            self.send(action, in: session, of: key)
+        }
+        if let host = hosts().first(where: { $0.chip.id == key.hostID })?.chip {
+            session.model.hostName = host.name
+            session.model.hostColorHex = host.colorHex
+        }
+        editors[key] = session
+        if let content {
+            session.model.document = Self.document(path, content)
+            session.view.model = session.model
+        } else {
+            session.view.model = session.model
+            readForEditor(session, of: key)
+        }
+        changed()
+    }
+
+    private static func document(_ path: String, _ content: PWFileContent) -> EditorDocument {
+        EditorDocument.open(path: path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary, isText: content.text)
+    }
+
+    private func show(_ session: EditorSession) {
+        if session.view.model != session.model { session.view.model = session.model }
+    }
+
+    /// Reads the file of the editor again: the first read, "Reload", and
+    /// "Take theirs". What the owner typed is replaced.
+    private func readForEditor(_ session: EditorSession, of key: Key) {
+        guard let connection = connection(key.hostID) else {
+            session.model.error = "The file was not read: no connection to this host"
+            show(session)
+            return
+        }
+        let path = session.path
+        Task {
+            let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
+            guard self.editors[key] === session else { return }
+            switch result {
+            case .success(let content):
+                session.model.document = Self.document(path, content)
+                session.model.diskChanged = false
+                session.model.conflict = nil
+                session.model.error = ""
+                session.isDirty = false
+            case .failure(let failure):
+                session.model.error = "The file was not read: \(failure.message)"
+            }
+            self.show(session)
+        }
+    }
+
+    /// Writes the text of the editor with the revision that was read
+    /// (CONTRACTS-6.md 3.4). An answer `written` false shows both texts.
+    private func write(_ text: String, baseRevision: String, in session: EditorSession, of key: Key) {
+        guard let document = session.model.document, !session.model.isSaving else { return }
+        guard let connection = connection(key.hostID) else {
+            session.model.error = "Not saved: no connection to this host"
+            show(session)
+            return
+        }
+        let data = document.data(for: text)
+        guard data.count <= Limits.fileWriteMaxBytes else {
+            session.model.error = "Not saved: the file is larger than \(Limits.fileWriteMaxBytes / 1024) KB now."
+            show(session)
+            return
+        }
+        session.model.isSaving = true
+        session.model.error = ""
+        show(session)
+        let path = session.path
+        Task {
+            let result = await Self.attempt {
+                let answer = try await connection.writeFile(workspaceID: key.workspaceID, path: path, baseRevision: baseRevision, data: data)
+                // Not written: the file on disk is another one. Its text is "theirs".
+                let theirs = answer.written ? nil : try await connection.readFile(workspaceID: key.workspaceID, path: path)
+                return (answer, theirs)
+            }
+            guard self.editors[key] === session else { return }
+            session.model.isSaving = false
+            switch result {
+            case .success(let (answer, theirs)):
+                if answer.written {
+                    var saved = document
+                    saved.revision = answer.revision
+                    // The view holds "\n" only, as the document does.
+                    saved.text = text
+                    session.model.document = saved
+                    session.model.conflict = nil
+                    session.model.diskChanged = false
+                    session.isDirty = false
+                    // The tree and the diff show the change at once.
+                    self.refresh()
+                } else if let theirs {
+                    session.model.conflict = EditorModel.Conflict(theirs: Self.document(path, theirs).text, revision: theirs.revision)
+                }
+            case .failure(let failure):
+                session.model.error = "Not saved: \(failure.message)"
+            }
+            self.show(session)
+        }
+    }
+
+    private func send(_ action: EditorAction, in session: EditorSession, of key: Key) {
+        switch action {
+        case .save(let text):
+            guard let document = session.model.document else { return }
+            write(text, baseRevision: document.revision, in: session, of: key)
+        case .keepMine(let text):
+            guard let conflict = session.model.conflict else { return }
+            write(text, baseRevision: conflict.revision, in: session, of: key)
+        case .takeTheirs, .reload:
+            readForEditor(session, of: key)
+        case .dirtyChanged(let dirty):
+            session.isDirty = dirty
+        case .close:
+            if session.isDirty, !confirmDiscard(session.path) { return }
+            editors[key] = nil
+            changed()
+        }
+    }
+
+    private func renderEditor() {
+        shell.setCover(shownEditor?.view)
+    }
+
+    /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). A
+    /// peek shows the new text. The editor never replaces what the owner
+    /// typed: it says "Changed on disk" (3.6).
+    public func pollOpenFile() {
+        guard let key, sample == nil, let connection = connection(key.hostID) else { return }
+        let mine = generation
+        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty {
+            let path = peek.path
+            Task {
+                guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0), mine == self.generation else { return }
+                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { self.readForPeek(path) }
+            }
+        }
+        if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
+            session.model.conflict == nil
+        {
+            let path = session.path
+            Task {
+                guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0),
+                    self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving,
+                    now.revision != document.revision
+                else { return }
+                if session.isDirty {
+                    session.model.diskChanged = true
+                    self.show(session)
+                } else {
+                    self.readForEditor(session, of: key)
+                }
+            }
+        }
+    }
+
+    // MARK: - Changes
+
+    /// `diff_workspace`, and the diff of the selected file while the
+    /// Changes drawer is open (CONTRACTS-6.md 4.3).
+    public func loadDiff() {
+        guard let key, sample == nil, !diffLoading, let selection = ready, isGit(selection) else { return }
+        guard let connection = connection(key.hostID) else {
+            diffError = "no connection to this host"
+            return
+        }
+        diffLoading = true
+        let mine = generation
+        Task {
+            let result = await Self.attempt { try await connection.diffWorkspace(workspaceID: key.workspaceID) }
+            guard mine == self.generation else { return }
+            self.diffLoading = false
+            switch result {
+            case .success(let diff):
+                self.diff = diff
+                self.diffError = ""
+                if !diff.files.contains(where: { $0.path == self.selectedChange }) {
+                    self.selectedChange = diff.files.first?.path
+                    self.fileDiff = nil
+                }
+                if self.shownDrawer == .changes { self.loadFileDiff() }
+            case .failure(let failure):
+                self.diffError = failure.message
+            }
+            self.changed()
+        }
+    }
+
+    private func loadFileDiff() {
+        guard let key, sample == nil, let path = selectedChange, let file = diff?.files.first(where: { $0.path == path }) else { return }
+        guard let connection = connection(key.hostID) else {
+            fileDiffError = "no connection to this host"
+            return
+        }
+        let mine = generation
+        Task {
+            let result = await Self.attempt { try await connection.diffFile(workspaceID: key.workspaceID, path: path, oldPath: file.oldPath) }
+            guard mine == self.generation, self.selectedChange == path else { return }
+            switch result {
+            case .success(let answer):
+                self.fileDiff = (path, answer.text, answer.cut)
+                self.fileDiffError = ""
+            case .failure(let failure):
+                self.fileDiffError = failure.message
+            }
+            self.renderDrawer()
+        }
+    }
+
+    func send(_ action: ChangesDrawerAction) {
+        switch action {
+        case .select(let path):
+            guard path != selectedChange else { return }
+            selectedChange = path
+            fileDiffError = ""
+            if let text = sample?.fileDiffs[path] {
+                fileDiff = (path, text, false)
+            } else {
+                fileDiff = nil
+                loadFileDiff()
+            }
+            renderDrawer()
+        case .openLine(let path, let line):
+            openPeek(path, line: line)
+        }
+    }
+
+    // MARK: - The pull request, the push and the checks
+
+    func send(_ action: ChecksDrawerAction) {
+        if case .openURL(let url) = action { open(url) }
+    }
+
+    /// Only an `https` address opens (CONTRACTS-6.md 5.4 rule 6).
+    private func open(_ url: String) {
+        guard isOpenableURL(url), let address = URL(string: url) else { return }
+        openURL(address)
+    }
+
+    func send(_ action: PullRequestBarAction) {
+        guard let key, let selection = ready else { return }
+        switch action {
+        case .openURL(let url):
+            open(url)
+        case .push:
+            push(force: false, key)
+        case .createPullRequest:
+            guard !otherSheetIsOpen() else { return }
+            var model = PullRequestSheetModel()
+            model.draft = PullRequestDraft.make(chatTitles: chatTitles())
+            model.branch = selection.workspace.branch
+            model.baseBranch = selection.project?.settings.baseBranch ?? ""
+            model.uncommitted = listing?.uncommitted ?? 0
+            pullRequestSheet = model
+            sheetKey = key
+            changed()
+            // The count of files that are not committed: the list of now.
+            guard let connection = connection(key.hostID), sample == nil else { return }
+            Task {
+                guard let listing = try? await connection.listFiles(workspaceID: key.workspaceID), self.sheetKey == key,
+                    self.pullRequestSheet != nil
+                else { return }
+                if self.key == key { self.listing = listing }
+                self.pullRequestSheet?.uncommitted = listing.uncommitted
+                self.renderSheet()
+            }
+        }
+    }
+
+    /// The text of `push_branch` when origin moved (CONTRACTS-6.md 5.2).
+    /// The app offers "Push with force" for it, and for no other refusal:
+    /// a project with no GitHub origin has the same code.
+    static let originMoved = "origin has commits that this branch does not have"
+
+    private func push(force: Bool, _ key: Key) {
+        guard !isPushing else { return }
+        guard let connection = connection(key.hostID) else {
+            pushFailed("no connection to this host", key)
+            return
+        }
+        isPushing = true
+        pushError = ""
+        forcePush?.isPushing = true
+        forcePush?.error = ""
+        changed()
+        let branch = selection()?.workspace.branch ?? ""
+        Task {
+            let result = await Self.attempt { try await connection.pushBranch(workspaceID: key.workspaceID, force: force) }
+            guard self.key == key else { return }
+            self.isPushing = false
+            self.forcePush?.isPushing = false
+            switch result {
+            case .success(let pullRequest):
+                self.forcePush = nil
+                // The stream says the same a moment later.
+                self.git?.unpushed = 0
+                if let pullRequest { self.git?.pullRequest = pullRequest }
+                self.changed()
+            case .failure(let failure):
+                if failure.code == .failedPrecondition, failure.message == Self.originMoved, !force {
+                    var model = ForcePushModel()
+                    model.branch = branch
+                    self.forcePush = model
+                    self.sheetKey = key
+                    self.changed()
+                } else if self.forcePush != nil {
+                    self.forcePush?.error = failure.message
+                    self.changed()
+                } else {
+                    self.pushFailed(failure.message, key)
+                }
+            }
+        }
+    }
+
+    private func pushFailed(_ message: String, _ key: Key) {
+        pushError = "The push failed: \(message)"
+        notice(pushError)
+        changed()
+    }
+
+    func send(_ action: ForcePushAction) {
+        guard let key = sheetKey, forcePush != nil else { return }
+        switch action {
+        case .cancel:
+            guard forcePush?.isPushing != true else { return }
+            forcePush = nil
+            changed()
+        case .forcePush:
+            push(force: true, key)
+        }
+    }
+
+    func send(_ action: PullRequestSheetAction) {
+        guard let key = sheetKey, let model = pullRequestSheet else { return }
+        switch action {
+        case .cancel:
+            guard !model.isCreating else { return }
+            pullRequestSheet = nil
+            changed()
+        case .create(let draft):
+            guard !model.isCreating else { return }
+            guard let connection = connection(key.hostID) else {
+                pullRequestSheet?.error = "no connection to this host"
+                renderSheet()
+                return
+            }
+            pullRequestSheet?.isCreating = true
+            pullRequestSheet?.error = ""
+            renderSheet()
+            Task {
+                let result = await Self.attempt {
+                    try await connection.createPullRequest(workspaceID: key.workspaceID, title: draft.title, body: draft.body, draft: draft.isDraft)
+                }
+                guard self.sheetKey == key, self.pullRequestSheet != nil else { return }
+                switch result {
+                case .success(let pullRequest):
+                    self.pullRequestSheet = nil
+                    if self.key == key {
+                        self.git?.unpushed = 0
+                        if let pullRequest { self.git?.pullRequest = pullRequest }
+                    }
+                    self.changed()
+                case .failure(let failure):
+                    // The sheet stays with what the owner wrote, and the reason.
+                    self.pullRequestSheet?.isCreating = false
+                    self.pullRequestSheet?.error = failure.message
+                    self.renderSheet()
+                }
+            }
+        }
+    }
+
+    /// True while a sheet of this controller is over the window.
+    public var hasSheet: Bool { pullRequestSheet != nil || forcePush != nil }
+
+    /// True while the peek takes the keys of the window.
+    public var hasPeek: Bool { peek != nil }
+
+    private func renderSheet() {
+        if let model = forcePush {
+            if let sheet = overlay?.content as? ForcePushSheet {
+                if sheet.model != model { sheet.model = model }
+            } else {
+                let sheet = ForcePushSheet(model: model)
+                sheet.onAction = { [weak self] action in self?.send(action) }
+                present(sheet, size: ForcePushSheet.size) { [weak self] in self?.send(ForcePushAction.cancel) }
+            }
+        } else if let model = pullRequestSheet {
+            if let sheet = overlay?.content as? PullRequestSheet {
+                if sheet.model != model { sheet.model = model }
+            } else {
+                let sheet = PullRequestSheet(model: model)
+                sheet.onAction = { [weak self] action in self?.send(action) }
+                present(sheet, size: PullRequestSheet.size) { [weak self] in self?.send(PullRequestSheetAction.cancel) }
+                if let title = Self.view(in: sheet, withID: PullRequestSheetID.title) { shell.window?.makeFirstResponder(title) }
+            }
+        } else if overlay != nil {
+            overlay = nil
+            shell.setSheet(nil)
+        }
+    }
+
+    private func present(_ content: NSView, size: NSSize, cancel: @escaping @MainActor () -> Void) {
+        let view = SheetOverlay(content: content, size: size)
+        view.onCancel = cancel
+        overlay = view
+        shell.setSheet(view)
+        shell.window?.makeFirstResponder(view)
+    }
+
+    private static func view(in root: NSView, withID id: String) -> NSView? {
+        if root.identifier?.rawValue == id { return root }
+        for child in root.subviews {
+            if let hit = view(in: child, withID: id) { return hit }
+        }
+        return nil
+    }
+
+    // MARK: - Behind
+
+    func send(_ action: BehindAction) {
+        guard let selection = ready, case .rebase(let prompt) = action else { return }
+        sendPrompt(prompt, selection)
+    }
+
+    // MARK: - Ports
+
+    func send(_ action: PortLinksAction) {
+        guard let key else { return }
+        switch action {
+        case .open(let port):
+            Task { await self.openPort(port, of: key) }
+        case .close(let port):
+            forwards[key]?[port] = nil
+            changed()
+            Task { await self.forwarder.close(workspaceID: key.workspaceID, port: port) }
+        }
+    }
+
+    /// A click on a port link: the forward first (CONTRACTS-6.md 11.2),
+    /// then the browser at `localhost`. A port of this Mac needs no forward.
+    public func openPort(_ port: UInt16, of key: Key? = nil) async {
+        guard let key = key ?? self.key else { return }
+        guard let target = forwardTarget(key.hostID, key.workspaceID, port) else {
+            if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
+            return
+        }
+        if let open = forwards[key]?[port]?.localPort {
+            if let url = PortLink(port: port, localPort: open).url { openURL(url) }
+            return
+        }
+        guard forwards[key]?[port]?.isOpening != true else { return }
+        forwards[key, default: [:]][port] = Forward(isOpening: true)
+        changed()
+        do {
+            let info = try await forwarder.open(target)
+            forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
+            changed()
+            if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
+        } catch {
+            let text: String =
+                switch error as? ForwardError {
+                case .tooManyForwards: "\(Limits.forwardsMax) forwards are open already. Stop one first."
+                case .noFreePort: "no port is free on this Mac"
+                case .badHost: "the address of the host is not a WebSocket address"
+                case nil: "\(error)"
+                }
+            forwards[key, default: [:]][port] = Forward(error: text)
+            notice("The forward of port \(port) did not open: \(text)")
+            changed()
+        }
+    }
+
+    /// Closes every forward: the app quits.
+    public func stop() async {
+        pollTask?.cancel()
+        pollTask = nil
+        forwards = [:]
+        await forwarder.closeAll()
+    }
+
+    // MARK: - Keys and the polls
+
+    private func installKeys() {
+        guard keyMonitor == nil else { return }
+        // The peek gets the keys of the window first (Escape, cmd-F, cmd-L).
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, event.window === self.shell.window, self.handleKey(event) else { return event }
+            return nil
+        }
+    }
+
+    /// A key of the window. True: the peek used it.
+    public func handleKey(_ event: NSEvent) -> Bool {
+        guard peek != nil, !hasSheet, !otherSheetIsOpen(), let peekView else { return false }
+        return peekView.handleKey(event)
+    }
+
+    /// While a file or a list is on the screen, it is read again: the
+    /// revision of the open file every `filePollInterval`, the lists every
+    /// `listPollInterval` (CONTRACTS-6.md 3.5 and 4.3).
+    private func keepPolling() {
+        let needed = key != nil && sample == nil && (peek != nil || shownEditor != nil || shownDrawer == .files || shownDrawer == .changes)
+        if !needed {
+            pollTask?.cancel()
+            pollTask = nil
+            return
+        }
+        guard pollTask == nil else { return }
+        pollTask = Task { [weak self] in
+            var sinceLists: TimeInterval = 0
+            while !Task.isCancelled {
+                let wait = self?.filePollInterval ?? Limits.filePollInterval
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled, let self else { return }
+                self.pollOpenFile()
+                sinceLists += wait
+                if sinceLists >= self.listPollInterval {
+                    sinceLists = 0
+                    self.refresh()
+                }
+            }
+        }
+    }
+
+    // MARK: - Commands
+
+    struct Failure: Error, Equatable {
+        var code: PWErrorCode
+        var message: String
+    }
+
+    private static func attempt<T: Sendable>(_ run: @Sendable () async throws -> T) async -> Result<T, Failure> {
+        do {
+            return .success(try await run())
+        } catch let error as CommandError {
+            return .failure(Failure(code: error.code, message: error.message))
+        } catch {
+            return .failure(Failure(code: .unspecified, message: "\(error)"))
+        }
+    }
+}
+
+// MARK: - From the schema to the views
+
+extension ChangedFile {
+    /// An entry of `diff_workspace`.
+    public init(_ entry: PWDiffEntry) {
+        let status: Status =
+            switch entry.status {
+            case .added: .added
+            case .deleted: .deleted
+            case .renamed: .renamed
+            case .typeChanged: .typeChanged
+            default: .modified
+            }
+        self.init(
+            path: entry.path, oldPath: entry.oldPath, status: status, added: entry.hasAdded ? entry.added : nil,
+            removed: entry.hasRemoved ? entry.removed : nil, binary: entry.binary)
+    }
+}
+
+extension PullRequestInfo {
+    /// `GitState.pull_request`.
+    public init(_ pullRequest: PWPullRequest) {
+        let state: State =
+            switch pullRequest.state {
+            case .draft: .draft
+            case .merged: .merged
+            case .closed: .closed
+            default: .open
+            }
+        self.init(
+            number: pullRequest.number, url: pullRequest.url, state: state, checks: pullRequest.checks.map(CheckInfo.init),
+            passed: pullRequest.checksPassed, failed: pullRequest.checksFailed, pending: pullRequest.checksPending)
+    }
+}
+
+extension CheckInfo {
+    public init(_ check: PWCheck) {
+        let state: State =
+            switch check.state {
+            case .passed: .passed
+            case .failed: .failed
+            case .skipped: .skipped
+            case .cancelled: .cancelled
+            default: .pending
+            }
+        self.init(name: check.name, state: state, url: check.url)
+    }
+}
+
+// MARK: - The views of this controller
+
+/// The parts at the right of the header, from the left: "Behind", the port
+/// links, the pull request, the counts of the diff. With little room the
+/// parts at the left go first.
+@MainActor
+final class HeaderPartsView: FlippedView {
+    let behind = BehindView(model: BehindModel())
+    let ports = PortLinksView(links: [])
+    let pullRequest = PullRequestBarView(model: PullRequestBarModel())
+    let counts = DiffCountView(added: 0, removed: 0)
+    var showsCounts = false {
+        didSet { needsLayout = true }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ShellID.headerRight)
+        for part in parts { addSubview(part) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("HeaderPartsView is made in code")
+    }
+
+    private var parts: [NSView] { [behind, ports, pullRequest, counts] }
+
+    private func width(of part: NSView) -> CGFloat {
+        if part === counts, !showsCounts { return 0 }
+        return ceil(part.intrinsicContentSize.width)
+    }
+
+    /// The width of every part with the gaps between them.
+    var wantedWidth: CGFloat {
+        let widths = parts.map(width(of:)).filter { $0 > 0 }
+        return widths.reduce(0, +) + CGFloat(max(0, widths.count - 1)) * Theme.Review.headerGap
+    }
+
+    override var fittingSize: NSSize {
+        NSSize(width: wantedWidth, height: Theme.Review.chipHeight)
+    }
+
+    override func layout() {
+        super.layout()
+        // From the right edge: the part nearest to the host chip stays longest.
+        var right = bounds.width
+        for part in parts.reversed() {
+            let width = width(of: part)
+            guard width > 0, right - width >= 0 else {
+                part.isHidden = true
+                if width > 0 { right = -1 }
+                continue
+            }
+            part.isHidden = false
+            let height = min(bounds.height, max(part.intrinsicContentSize.height, 1))
+            part.frame = NSRect(x: right - width, y: ((bounds.height - height) / 2).rounded(), width: width, height: height)
+            right -= width + Theme.Review.headerGap
+        }
+    }
+}
+
+/// The body of a drawer that has nothing to show: one text that says why
+/// and what to do, and a button when there is something to do (the owner's
+/// rule: no dead end).
+@MainActor
+final class DrawerHintView: FlippedView {
+    private let text = NSTextField(wrappingLabelWithString: "")
+    private let button = HintButton()
+    private var action: (@MainActor () -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ShellID.drawerBody)
+        text.identifier = NSUserInterfaceItemIdentifier(ReviewID.hintText)
+        text.font = Theme.Font.ui(Theme.Review.emptySize)
+        text.textColor = Theme.Color.mute
+        text.alignment = .center
+        addSubview(text)
+        button.onClick = { [weak self] in self?.action?() }
+        addSubview(button)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("DrawerHintView is made in code")
+    }
+
+    func show(text: String, button title: String?, action: (@MainActor () -> Void)?) {
+        self.text.stringValue = text
+        self.action = action
+        button.isHidden = title == nil
+        if let title { button.show(title) }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let side: CGFloat = 32
+        let width = max(0, bounds.width - 2 * side)
+        let height = ceil(text.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height ?? 0)
+        text.frame = NSRect(x: side, y: Theme.Review.emptyTop, width: width, height: height)
+        let wide = button.measuredWidth()
+        button.frame = NSRect(x: ((bounds.width - wide) / 2).rounded(), y: text.frame.maxY + 16, width: wide, height: Theme.Sheet.buttonHeight)
+    }
+}
+
+/// The button of a hint, as a button of a sheet (`Theme.Sheet`).
+@MainActor
+private final class HintButton: NSButton {
+    var onClick: (@MainActor () -> Void)?
+    private let titleFont = Theme.Font.ui(Theme.Sheet.buttonSize, .medium)
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ReviewID.hintButton)
+        isBordered = false
+        wantsLayer = true
+        focusRingType = .none
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = Theme.Sheet.buttonRadius
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("HintButton is made in code")
+    }
+
+    func show(_ title: String) {
+        attributedTitle = NSAttributedString(string: title, attributes: [.font: titleFont, .foregroundColor: Theme.Color.text])
+    }
+
+    func measuredWidth() -> CGFloat {
+        shellTextSize(title, font: titleFont).width + 2 * Theme.Sheet.buttonPaddingX
+    }
+
+    @objc private func fire() {
+        onClick?()
+    }
+}

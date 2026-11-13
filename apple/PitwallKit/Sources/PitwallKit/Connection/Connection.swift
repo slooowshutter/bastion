@@ -72,6 +72,17 @@ public enum ChatEvent: Sendable {
 }
 
 /// The times of a connection. The app uses `standard`. Tests use short ones.
+/// What the `git:` stream of a watched workspace tells (card A35,
+/// CONTRACTS-2.md section 9 and CONTRACTS-6.md 5.4).
+public enum GitStreamEvent: Sendable {
+    /// The state of the branch, always whole: after a subscribe, and at
+    /// each change.
+    case state(workspaceID: String, PWGitState)
+    /// The host ended the stream (a workspace that is not ready, a project
+    /// of a plain folder). The workspace is not watched any more.
+    case ended(workspaceID: String, code: PWErrorCode, message: String)
+}
+
 public struct ConnectionTiming: Sendable {
     public var pingInterval: TimeInterval
     public var handshakeTimeout: TimeInterval
@@ -175,6 +186,9 @@ public actor Connection {
     // reading the socket here too.
     public nonisolated let chatEvents: AsyncStream<ChatEvent>
     private let emitChat: AsyncStream<ChatEvent>.Continuation
+    /// The states of the watched `git:` streams. One reader.
+    public nonisolated let gitEvents: AsyncStream<GitStreamEvent>
+    private let emitGit: AsyncStream<GitStreamEvent>.Continuation
 
     private var state: ConnectionState = .disconnected
 
@@ -204,6 +218,10 @@ public actor Connection {
     /// The handles of the `session:` streams, and the watched chats by their ID.
     private var chatHandles: [UInt16: String] = [:]
     private var chats: [String: ChatWatch] = [:]
+    /// The watched `git:` streams: the handle of each workspace ID (`nil`
+    /// while it has no subscription), and the workspace of each handle.
+    private var gits: [String: UInt16?] = [:]
+    private var gitHandles: [UInt16: String] = [:]
     private var hostHandle: UInt16?
     private var hostSeq: SeqCursor?
     private var commands: [String: PendingCommand] = [:]
@@ -220,6 +238,7 @@ public actor Connection {
         let (queued, emit) = AsyncStream<ConnectionEvent>.makeStream()
         self.emit = emit
         (chatEvents, emitChat) = AsyncStream<ChatEvent>.makeStream()
+        (gitEvents, emitGit) = AsyncStream<GitStreamEvent>.makeStream()
         // The reader pulls each event through the taker, so the connection
         // knows what the reader took. The queue itself has no limit: the
         // read loop stops before it grows.
@@ -312,6 +331,22 @@ public actor Connection {
         guard let watch = chats.removeValue(forKey: chatID) else { return }
         if let handle = watch.handle {
             chatHandles[handle] = nil
+            sendUnsubscribe(handle)
+        }
+    }
+
+    /// Follows the `git:` stream of a workspace, and subscribes again after
+    /// each reconnect. `gitEvents` then gives its state, whole, at each change.
+    public func watchGit(_ workspaceID: String) {
+        guard gits[workspaceID] == nil else { return }
+        gits[workspaceID] = .some(nil)
+        if state == .ready { subscribeGit(workspaceID) }
+    }
+
+    public func unwatchGit(_ workspaceID: String) {
+        guard let handle = gits.removeValue(forKey: workspaceID) else { return }
+        if let handle {
+            gitHandles[handle] = nil
             sendUnsubscribe(handle)
         }
     }
@@ -490,6 +525,7 @@ public actor Connection {
         subscribeHost()
         for terminalID in watches.keys.sorted() { subscribe(terminalID) }
         for chatID in chats.keys.sorted() { subscribeChat(chatID) }
+        for workspaceID in gits.keys.sorted() { subscribeGit(workspaceID) }
         for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
     }
 
@@ -515,6 +551,8 @@ public actor Connection {
         // A chat keeps its position: the next subscribe sends it.
         for chatID in chatHandles.values { chats[chatID]?.handle = nil }
         chatHandles.removeAll()
+        for workspaceID in gitHandles.values { gits[workspaceID] = .some(nil) }
+        gitHandles.removeAll()
         let ended = transport
         transport = nil
         return ended
@@ -642,6 +680,22 @@ public actor Connection {
             message.subscribe.position.epoch = epoch
             message.subscribe.position.at = watch.cursor.seq
         }
+        send(message)
+    }
+
+    /// Subscribes a watched `git:` stream on a new handle. It has no
+    /// position: its state always comes whole.
+    private func subscribeGit(_ workspaceID: String) {
+        guard let known = gits[workspaceID], let handle = takeHandle() else { return }
+        if let old = known {
+            gitHandles[old] = nil
+            sendUnsubscribe(old)
+        }
+        gits[workspaceID] = .some(handle)
+        gitHandles[handle] = workspaceID
+        var message = PWClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = "git:\(workspaceID)"
         send(message)
     }
 
@@ -790,7 +844,10 @@ public actor Connection {
                 chats[chatID]?.epoch = reset.epoch
                 chats[chatID]?.cursor = SeqCursor(seq: session.seq)
                 emitChat.yield(.reset(chatID: chatID, session))
-            case .git?, nil:
+            case .git(let git)?:
+                guard let workspaceID = UInt16(exactly: reset.handle).flatMap({ gitHandles[$0] }) else { return }
+                emitGit.yield(.state(workspaceID: workspaceID, git.state))
+            case nil:
                 break
             }
         case .hostEvent(let event):
@@ -824,7 +881,19 @@ public actor Connection {
                 // An event is missing. The host sends it again from the position.
                 subscribeChat(chatID)
             }
+        case .gitEvent(let event):
+            // The state is whole each time: a missing event changes nothing
+            // that the next one does not say again.
+            guard let workspaceID = UInt16(exactly: event.handle).flatMap({ gitHandles[$0] }) else { return }
+            emitGit.yield(.state(workspaceID: workspaceID, event.state))
         case .streamError(let error):
+            if let handle = UInt16(exactly: error.handle), let workspaceID = gitHandles[handle] {
+                guard error.ended else { return }
+                gitHandles[handle] = nil
+                gits[workspaceID] = nil
+                emitGit.yield(.ended(workspaceID: workspaceID, code: error.error.code, message: error.error.message))
+                return
+            }
             if let chatID = chat(for: error.handle) {
                 chatStreamError(chatID, error)
                 return
@@ -844,9 +913,7 @@ public actor Connection {
             }
         case .goodbye:
             closeTransport()
-        // ponytail: the `git:` stream of part 2 has no reader in the app yet
-        // (card A16 wires it). Its events are dropped here.
-        case .welcome, .reject, .gitEvent, nil:
+        case .welcome, .reject, nil:
             break
         }
     }
