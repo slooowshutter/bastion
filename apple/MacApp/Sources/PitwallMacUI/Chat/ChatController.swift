@@ -940,8 +940,16 @@ public final class ChatController {
 
     /// The prompt of the composer: its text, then one block for each
     /// attachment that is ready. The draft and the chips are cleared. When
-    /// the host refuses, they come back.
+    /// the host refuses, they come back. A text above
+    /// `PROMPT_TEXT_MAX_BYTES` (CONTRACTS-3.md 7.2) is not sent, and the
+    /// draft stays as it is.
     private func sendPrompt(_ text: String, to chat: ShownChat) {
+        // Before the draft is cleared: the composer keeps a text this large
+        // in its box (review finding 6).
+        guard text.utf8.count <= Limits.promptTextMaxBytes else {
+            fail("The prompt was not sent", "its text is larger than \(Limits.promptTextMaxBytes / 1024) KB")
+            return
+        }
         let files = attachments[chat.chatID] ?? []
         var blocks: [PWPromptBlock] = []
         if !text.isEmpty {

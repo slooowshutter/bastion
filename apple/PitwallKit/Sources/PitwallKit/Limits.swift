@@ -49,6 +49,9 @@ public enum Limits {
     /// One attached file, in bytes (32 MiB, `ATTACHMENT_MAX_BYTES` of
     /// CONTRACTS-3.md section 12).
     public static let attachmentMaxBytes = 33_554_432
+    /// The text of one prompt, all its text blocks together, in UTF-8
+    /// bytes (512 KiB, `PROMPT_TEXT_MAX_BYTES` of CONTRACTS-3.md section 12).
+    public static let promptTextMaxBytes = 524_288
     /// The data of one `read_file`, in bytes (512 KiB, `FILE_READ_MAX_BYTES`
     /// of CONTRACTS-6.md section 14). A bigger file opens read-only.
     public static let fileReadMaxBytes = 524_288
