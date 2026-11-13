@@ -78,9 +78,12 @@ fn after_the_choices(before: &BTreeMap<String, String>, main: &Path) -> BTreeMap
     expected
 }
 
-fn before_archive_checkpoints(w: &EngineWorld, id: &str) -> usize {
+/// The number in the row is the newest checkpoint of the workspace: the
+/// one that was taken right before the worktree went.
+fn newest_checkpoint_is_stored(w: &EngineWorld, id: &str) -> bool {
     let rows = w.store.lock().expect("lock").checkpoints_of(id, 100).expect("read");
-    rows.iter().filter(|row| row.kind == pb::CheckpointKind::BeforeArchive).count()
+    rows.first()
+        .is_some_and(|row| row.kind == pb::CheckpointKind::BeforeArchive && row.n == archive_columns(w, id).0)
 }
 
 /// A kill of the engine at `point` of an archive. Before step 4 the
@@ -115,7 +118,8 @@ async fn kill_in_an_archive(point: &str, goes_on: bool) {
     assert!(workspace.archived_ms > 0);
     stored_when(&w, &id, "the end of the intent", |_| open_intents(&w).is_empty()).await;
     assert!(!work.folder.exists(), "{point}: the worktree is gone");
-    assert_eq!(before_archive_checkpoints(&w, &id), 1, "{point}: step 3 never runs a second time");
+    assert!(newest_checkpoint_is_stored(&w, &id), "{point}: the row names the last checkpoint");
+    assert!(!kept(&w, &id).join("removing").exists(), "{point}: the mark of the removal is gone");
     assert_eq!(
         std::fs::read_to_string(work.main.join("cache/c1.bin")).expect("shared"),
         "cache one"
@@ -168,6 +172,8 @@ archive_kills! {
     e45_a_kill_between_the_shared_move_and_the_project_file_goes_on: "archive:5:shared", true;
     e45_a_kill_before_the_context_moves_goes_on: "archive:6", true;
     e45_a_kill_before_the_worktree_is_removed_goes_on: "archive:7", true;
+    e45_a_kill_after_the_last_look_goes_on: "archive:7:kept", true;
+    e45_a_kill_after_the_last_checkpoint_goes_on: "archive:7:checkpoint", true;
     e45_a_kill_after_the_git_folders_of_the_submodules_moved_goes_on: "archive:7:modules", true;
     e45_a_kill_in_the_removal_of_the_worktree_goes_on: "archive:7:removed", true;
     e45_a_kill_before_the_last_write_of_an_archive_goes_on: "archive:8", true;
@@ -189,6 +195,29 @@ async fn e45_a_file_that_came_while_the_engine_was_down_stops_the_archive() {
     assert_eq!(picture(&work.folder), before);
     assert_eq!(archive_columns(&w, &id), (0, String::new()));
     assert!(open_intents(&w).is_empty());
+    w.registry.shutdown().await;
+}
+
+/// A kill after the removal of the worktree began, with half of its files
+/// gone: the start does not take the checkpoint again (it would hold half
+/// of the work). It removes the rest, and the restore gives everything back.
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_a_worktree_that_is_half_removed_never_becomes_the_checkpoint() {
+    let (mut w, work) = world().await;
+    let id = work.id().to_string();
+    let before = picture(&work.folder);
+    let seen = preview(&w, &id).await.expect("the preview");
+    stop_at(&w, "archive:7:modules", archive_body(&id, choices(&seen, &[]))).await;
+    assert!(kept(&w, &id).join("removing").exists(), "the mark is written before anything goes");
+    let stored = archive_columns(&w, &id).0;
+    // What a kill in the middle of `git worktree remove` leaves.
+    std::fs::remove_file(work.folder.join("README.md")).expect("remove");
+    std::fs::remove_dir_all(work.folder.join("src")).expect("remove");
+    w.restart(false).await;
+    in_state(&w, &id, WorkspaceState::Archived).await;
+    assert_eq!(archive_columns(&w, &id).0, stored, "no checkpoint of the half that was left");
+    restore(&w, &id).await.expect("the restore");
+    assert_eq!(picture(&work.folder), before);
     w.registry.shutdown().await;
 }
 

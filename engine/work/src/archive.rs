@@ -52,6 +52,11 @@ const ARCHIVE_STOPPED: &str =
     "the archive stopped at a step. The log of the engine has the cause. Send the archive again: it goes on from that step.";
 const RESTORE_STOPPED: &str =
     "the restore stopped at a step. The log of the engine has the cause. Send the restore again: it goes on from that step.";
+/// The file in `state/archive/<id>` that says: the removal of the worktree
+/// began.
+const REMOVING: &str = "removing";
+/// What an archive keeps of `<git folder>/worktrees/<id>/`.
+const GIT_PARTS: [&str; 3] = ["modules", "logs", "refs"];
 const FOLDER_THERE: &str = "the folder of this workspace is there already: move it away first";
 const DELETE_STOPPED: &str = "the delete stopped. The log of the engine has the cause. Send the delete again: it goes on.";
 
@@ -279,11 +284,19 @@ impl Engine {
         let files = [
             tmp.join(format!("pitwall-lost-{}", new_id())),
             tmp.join(format!("pitwall-lost-{}", new_id())),
+            tmp.join(format!("pitwall-lost-{}", new_id())),
         ];
         let printed = async {
-            run_to_file(&tools.git, &["ls-tree", "-r", "-z", &tree], &folder, &env, TOOL_TIMEOUT, &files[0])
-                .await?
-                .ok("git ls-tree")?;
+            run_to_file(
+                &tools.git,
+                &["ls-tree", "-r", "-l", "-z", &tree],
+                &folder,
+                &env,
+                TOOL_TIMEOUT,
+                &files[0],
+            )
+            .await?
+            .ok("git ls-tree")?;
             let status = [
                 "--no-optional-locks",
                 "status",
@@ -297,8 +310,12 @@ impl Engine {
             run_to_file(&tools.git, &status, &folder, &env, TOOL_TIMEOUT, &files[1])
                 .await?
                 .ok("git status")?;
+            let eol = ["ls-files", "--cached", "--others", "--exclude-standard", "--eol", "-z"];
+            run_to_file(&tools.git, &eol, &folder, &env, TOOL_TIMEOUT, &files[2])
+                .await?
+                .ok("git ls-files --eol")?;
             let read = |path: &Path| std::fs::read(path).map_err(|error| EngineError::internal("the lost list", error));
-            Ok::<_, EngineError>((read(&files[0])?, read(&files[1])?))
+            Ok::<_, EngineError>((read(&files[0])?, read(&files[1])?, read(&files[2])?))
         }
         .await;
         for file in &files {
@@ -308,7 +325,13 @@ impl Engine {
                 tracing::warn!(%error, "a temporary file of the lost list could not be removed");
             }
         }
-        let (tree, status) = printed?;
+        let (tree, status, eol) = printed?;
+        // What a checkout writes into a text file: status 1 is "not set".
+        let mut crlf_out = false;
+        for (key, wanted) in [("core.autocrlf", "true"), ("core.eol", "crlf")] {
+            let set = run(&tools.git, &["config", "--get", key], &folder, &env, TOOL_TIMEOUT).await?;
+            crlf_out |= set.success() && set.stdout.trim().eq_ignore_ascii_case(wanted);
+        }
         let (main, settings) = (PathBuf::from(&project.main_path), project.settings.clone());
         // The sizes of the folders are read from the disk.
         tokio::task::spawn_blocking(move || {
@@ -319,6 +342,8 @@ impl Engine {
                 &lost::Printed {
                     status: &status,
                     tree: &tree,
+                    eol: &eol,
+                    crlf_out,
                     left_out: &left_out,
                 },
             )
@@ -506,8 +531,9 @@ impl Engine {
                     tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
                     Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
                 })?;
+            self.keep_index(workspace, project, taken.n).await;
             // The number and step 4 in one write: an archive that goes on
-            // from step 4 always knows its checkpoint, and never makes a second one.
+            // from step 4 always knows a checkpoint.
             self.store(|s| s.set_archive_checkpoint(&id, taken.n, intent, 4))
                 .map_err(Stop::Back)?;
         }
@@ -553,7 +579,9 @@ impl Engine {
         if from <= 7 {
             step(7).map_err(stay)?;
             self.crash_point("archive:7").await;
-            self.remove_worktree(&id, project, &folder).await.map_err(stay)?;
+            self.last_look_and_removal(workspace, project, &folder, intent)
+                .await
+                .map_err(stay)?;
         }
         step(8).map_err(stay)?;
         self.crash_point("archive:8").await;
@@ -652,32 +680,94 @@ impl Engine {
         Ok(())
     }
 
-    /// Step 7 of an archive: `git worktree remove --force`, then whatever
-    /// is left of `<root>/w/<id>`, then `git worktree prune`. The branch
-    /// stays. Before anything goes, the checkpoint of the archive must be
-    /// there: it is what keeps the work that git tracks.
-    async fn remove_worktree(&self, id: &str, project: &ProjectRow, folder: &Path) -> Result<(), EngineError> {
+    /// The index of the owner, kept beside checkpoint `n`
+    /// (`checkpoint::keep_index`). One that cannot be kept (an index with
+    /// a conflict in it) does not stop an archive: the files of the folder
+    /// are in the checkpoint.
+    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) {
+        let id = &workspace.workspace_id;
+        let kept = async {
+            let folder = self.worktree_folder(id)?;
+            let (tools, env) = (self.tools()?, self.project_env(project)?);
+            // Under the line of the workspace: a checkpoint sweeps the scratch files.
+            let line = self.checkpoint_line(id);
+            let _one_at_a_time = line.lock().await;
+            checkpoint::keep_index(tools, &folder, &env, id, n).await
+        };
+        if let Err(error) = kept.await {
+            tracing::warn!(%error, workspace = %id, "the index of the owner could not be kept beside the checkpoint of an archive");
+        }
+    }
+
+    /// Step 7 of an archive. First a last look, on every way that leads
+    /// here (the first run, a resend, a start of the engine): an archive
+    /// can wait for hours between its checkpoint and this step, with the
+    /// worktree in place. So what would be lost now and has no `DELETE`
+    /// is kept, as in step 5, and the checkpoint is taken again: its
+    /// number is the one that a restore reads. Then a mark says that the
+    /// removal begins, and from there on nothing is looked at again (a
+    /// worktree that is half removed must never become the checkpoint).
+    /// Then `git worktree remove --force`, whatever is left of
+    /// `<root>/w/<id>`, and `git worktree prune`. The branch stays.
+    async fn last_look_and_removal(
+        &self,
+        workspace: &pb::Workspace,
+        project: &ProjectRow,
+        folder: &Path,
+        intent: &str,
+    ) -> Result<(), EngineError> {
+        let id = &workspace.workspace_id;
         let (tools, env) = (self.tools()?, self.project_env(project)?);
         let main = Path::new(&project.main_path);
-        let n = self.store(|s| s.archive_of(id))?.0;
-        if n == 0 || checkpoint::head_of(tools, main, &env, id, n).await?.is_none() {
-            return Err(EngineError::internal(
-                "the removal of a worktree",
-                "the checkpoint of the archive is not there: nothing was removed",
-            ));
+        let kept = self.kept_folder(id)?;
+        let mark = kept.join(REMOVING);
+        if std::fs::symlink_metadata(&mark).is_err() {
+            if self.own_git_folder(main, folder, &env).await?.is_some() {
+                let now = self.lost_of(workspace, project).await?;
+                let choices = self.stored_choices(id)?;
+                self.keep_and_share(id, project, folder, &now, &choices).await?;
+                self.crash_point("archive:7:kept").await;
+                let taken = self
+                    .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
+                    .await?;
+                self.keep_index(workspace, project, taken.n).await;
+                self.store(|s| s.set_archive_checkpoint(id, taken.n, intent, 7))?;
+            }
+            self.crash_point("archive:7:checkpoint").await;
+            // The checkpoint of the row must be there before anything goes:
+            // it is what keeps the work that git tracks.
+            let n = self.store(|s| s.archive_of(id))?.0;
+            if n == 0 || checkpoint::head_of(tools, main, &env, id, n).await?.is_none() {
+                return Err(EngineError::internal(
+                    "the removal of a worktree",
+                    "the checkpoint of the archive is not there: nothing was removed",
+                ));
+            }
+            let marked = (|| {
+                std::fs::create_dir_all(&kept)?;
+                std::fs::File::create(&mark)?.sync_all()?;
+                std::fs::File::open(&kept)?.sync_all()
+            })();
+            marked.map_err(|error| EngineError::internal("the mark of a removal", error))?;
         }
-        // The git folders of the submodules that were fetched in this
-        // worktree are in its own folder inside the repository, which goes
-        // with the worktree. They can hold commits that are nowhere else.
+        // What git keeps for this worktree alone, in its own folder inside
+        // the repository, which goes with the worktree: the git folders of
+        // its submodules, the reflog of its `HEAD`, and its own refs. They
+        // can hold commits that are nowhere else.
         if let Some(own) = self.own_git_folder(main, folder, &env).await? {
-            moved(own.join("modules"), self.kept_folder(id)?.join("modules"), Conflict::Beside)
-                .await
-                .map_err(move_error)?;
+            for part in GIT_PARTS {
+                moved(own.join(part), kept.join("git").join(part), Conflict::Beside)
+                    .await
+                    .map_err(move_error)?;
+            }
         }
         self.crash_point("archive:7:modules").await;
-        let line = self.line(&project.project_id);
-        let _turn = line.lock().await;
-        self.drop_worktree(id, main, folder, &env).await
+        {
+            let line = self.line(&project.project_id);
+            let _turn = line.lock().await;
+            self.drop_worktree(id, main, folder, &env).await?;
+        }
+        std::fs::remove_file(&mark).map_err(|error| EngineError::internal("the mark of a removal", error))
     }
 
     /// The folder of a worktree inside the repository of its project
@@ -957,8 +1047,12 @@ impl Engine {
         if from <= 4 {
             step(4)?;
             self.crash_point("restore:4").await;
-            // The kept files first: the copy step skips a file that is there.
-            moved(kept.join("files"), folder.clone(), Conflict::Beside)
+            // The kept files first: the copy step skips a file that is
+            // there. A kept file takes the place of the file that step 3
+            // wrote at its path: it holds the bytes that the owner had (a
+            // file whose line ends git changed), and the checkpoint still
+            // holds the other.
+            moved(kept.join("files"), folder.clone(), Conflict::Replace)
                 .await
                 .map_err(move_error)?;
             self.crash_point("restore:4:files").await;
@@ -966,15 +1060,15 @@ impl Engine {
                 .await
                 .map_err(move_error)?;
             self.crash_point("restore:4:context").await;
-            // The git folders of its submodules, where the kept folders point.
-            if std::fs::symlink_metadata(kept.join("modules")).is_ok() {
+            // What git kept for the old worktree alone: where the kept
+            // submodules point, the reflog, the refs. They take the place
+            // of what `git worktree add` just made.
+            if std::fs::symlink_metadata(kept.join("git")).is_ok() {
                 let own = self
                     .own_git_folder(&main, &folder, &env)
                     .await?
                     .ok_or_else(|| EngineError::internal("the restore", "the new worktree has no git folder"))?;
-                moved(kept.join("modules"), own.join("modules"), Conflict::Beside)
-                    .await
-                    .map_err(move_error)?;
+                moved(kept.join("git"), own, Conflict::Replace).await.map_err(move_error)?;
             }
             self.crash_point("restore:4:modules").await;
             // The steps of `create_workspace` from COPY, with the settings of now.
@@ -983,6 +1077,20 @@ impl Engine {
             let tracked = git::tracked(tools, &folder, &env).await?;
             let exclude = git::common_dir(tools, &main, &env).await?.join("info/exclude");
             for entry in &project.settings.shared_folders {
+                // A folder that this workspace kept, under a name that the
+                // project shares since: no link can take its place. The
+                // owner cannot move it (no terminal opens in `RESTORING`),
+                // so the text says what he can do from the app.
+                let real = std::fs::symlink_metadata(folder.join(entry)).is_ok_and(|meta| meta.is_dir());
+                if real && std::fs::read_dir(folder.join(entry)).is_ok_and(|mut inside| inside.next().is_some()) {
+                    return Err(failed(
+                        ErrorCode::FailedPrecondition,
+                        format!(
+                            "\"{entry}\" is a folder with files in this workspace, and a shared folder of the project: \
+                             take it out of the shared folders of the project, then restore again"
+                        ),
+                    ));
+                }
                 shared::link_shared(&main, &folder, entry, &tracked, &exclude)?;
             }
             shared::make_context(&folder, &exclude)?;

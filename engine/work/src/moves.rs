@@ -20,6 +20,11 @@ pub enum Conflict {
     /// The file that moves gets a name beside the one that is there:
     /// `<name>.pitwall-kept-<n>`. Both stay.
     Beside,
+    /// The file that moves takes the place. Only for a target that the
+    /// engine itself just made from something that it still holds: the
+    /// files of a checkpoint in a new worktree, the git folder of a new
+    /// worktree.
+    Replace,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -53,8 +58,9 @@ fn look(path: &Path) -> Result<Option<std::fs::Metadata>, MoveError> {
 /// already.
 ///
 /// With nothing at `dest`: a rename. Across two disks: a copy to a new file
-/// beside `dest`, `fsync`, a rename to `dest`, and only then the removal of
-/// the source, file by file.
+/// beside `dest` (`<name>.pitwall-part-<random>`, made new, never an old
+/// file), `fsync`, a rename to `dest`, and only then the removal of the
+/// source, file by file. A kill in the middle can leave such a part file.
 ///
 /// With a folder at both places, each entry of `src` moves into `dest` by
 /// these same rules, and the empty `src` is removed. With the same bytes at
@@ -92,7 +98,20 @@ fn move_tree(src: &Path, dest: &Path, conflict: Conflict, rename: Rename<'_>) ->
     match conflict {
         Conflict::Refuse => Err(MoveError::Taken(dest.to_path_buf())),
         Conflict::Beside => move_tree(src, &free_beside(dest)?, conflict, rename),
+        // A rename takes the place of a file in one step.
+        Conflict::Replace => match rename(src, dest) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == ErrorKind::CrossesDevices => copy_over(src, &from, dest, conflict, rename),
+            Err(error) => Err(io("move", src)(error)),
+        },
     }
+}
+
+/// Syncs a folder: the names in it are on the disk after that.
+fn sync_folder(folder: &Path) -> Result<(), MoveError> {
+    std::fs::File::open(folder)
+        .and_then(|folder| folder.sync_all())
+        .map_err(io("sync the folder", folder))
 }
 
 /// Every entry of the folder `src` into the folder `dest`, then the
@@ -165,24 +184,40 @@ fn copy_over(src: &Path, from: &std::fs::Metadata, dest: &Path, conflict: Confli
             .mode(from.permissions().mode() | 0o700)
             .create(dest)
             .map_err(io("make the folder", dest))?;
+        // The name of the new folder must be on the disk before a source
+        // under it goes.
+        if let Some(parent) = dest.parent() {
+            sync_folder(parent)?;
+        }
         return merge(src, dest, conflict, rename);
     }
     if kind.is_symlink() {
         let target = std::fs::read_link(src).map_err(io("read the link", src))?;
+        // With `Replace` a file can be at the place.
+        if look(dest)?.is_some() {
+            std::fs::remove_file(dest).map_err(io("replace", dest))?;
+        }
         std::os::unix::fs::symlink(target, dest).map_err(io("make the link", dest))?;
     } else if kind.is_file() {
+        // A new file with a name that nothing has: `create_new` never
+        // writes into a file that is there, and never follows a link.
         let mut part = dest.file_name().unwrap_or_default().to_os_string();
-        part.push(".pitwall-part");
+        part.push(format!(".pitwall-part-{:032x}", rand::random::<u128>()));
         let part = dest.with_file_name(part);
         let written = (|| -> std::io::Result<()> {
-            std::fs::copy(src, &part)?;
-            let file = std::fs::File::options().write(true).open(&part)?;
+            let mut reader = std::fs::File::open(src)?;
+            let mut file = std::fs::File::options().write(true).create_new(true).open(&part)?;
+            std::io::copy(&mut reader, &mut file)?;
+            file.set_permissions(from.permissions())?;
             file.set_modified(from.modified()?)?;
             file.sync_all()?;
             std::fs::rename(&part, dest)
         })();
         if let Err(error) = written {
-            let _ = std::fs::remove_file(&part);
+            // Only when this call made it: a name that was taken is not ours.
+            if error.kind() != ErrorKind::AlreadyExists {
+                let _ = std::fs::remove_file(&part);
+            }
             return Err(io("copy", src)(error));
         }
     } else {
@@ -191,9 +226,7 @@ fn copy_over(src: &Path, from: &std::fs::Metadata, dest: &Path, conflict: Confli
     }
     // The name of the copy must be on the disk before the source goes.
     if let Some(parent) = dest.parent() {
-        std::fs::File::open(parent)
-            .and_then(|folder| folder.sync_all())
-            .map_err(io("sync the folder", parent))?;
+        sync_folder(parent)?;
     }
     std::fs::remove_file(src).map_err(io("remove the moved", src))
 }
@@ -320,14 +353,15 @@ mod tests {
         write(&src.join("not-yet.txt"), "not yet");
         write(&dest.join("done.txt"), "done");
         write(&dest.join("gone-from-source.txt"), "moved before");
-        // A part file that the crash left.
-        write(&dest.join("not-yet.txt.pitwall-part"), "half");
+        // A part file that the crash left: it is never opened again.
+        let part = dest.join("not-yet.txt.pitwall-part-000102030405060708090a0b0c0d0e0f");
+        write(&part, "half");
         move_tree(&src, &dest, Conflict::Refuse, &other_disk).expect("move");
         assert!(!src.exists());
         assert_eq!(read(&dest.join("done.txt")), "done");
         assert_eq!(read(&dest.join("not-yet.txt")), "not yet");
         assert_eq!(read(&dest.join("gone-from-source.txt")), "moved before");
-        assert!(!dest.join("not-yet.txt.pitwall-part").exists());
+        assert_eq!(read(&part), "half");
     }
 
     #[test]
@@ -353,6 +387,27 @@ mod tests {
         move_into(&src, &dest, Conflict::Beside).expect("beside again");
         assert_eq!(read(&dest.join("a.txt.pitwall-kept-2")), "a third");
         assert_eq!(read(&dest.join("a.txt.pitwall-kept-1")), "of the workspace");
+    }
+
+    #[test]
+    fn e45_replace_puts_the_moving_file_at_its_place() {
+        for cross in [false, true] {
+            let dir = tempfile::tempdir().expect("temp");
+            let (src, dest) = (dir.path().join("keep"), dir.path().join("w"));
+            write(&src.join("a/export.csv"), "a,b\r\n");
+            write(&src.join("new.txt"), "new");
+            write(&dest.join("a/export.csv"), "a,b\n");
+            write(&dest.join("a/other.txt"), "stays");
+            if cross {
+                move_tree(&src, &dest, Conflict::Replace, &other_disk).expect("move");
+            } else {
+                move_into(&src, &dest, Conflict::Replace).expect("move");
+            }
+            assert_eq!(read(&dest.join("a/export.csv")), "a,b\r\n", "across two disks: {cross}");
+            assert_eq!(read(&dest.join("a/other.txt")), "stays");
+            assert_eq!(read(&dest.join("new.txt")), "new");
+            assert!(!src.exists());
+        }
     }
 
     #[test]

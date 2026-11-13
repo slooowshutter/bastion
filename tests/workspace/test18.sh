@@ -18,10 +18,13 @@ top="/tmp/pw-test18"
 root="$top/root"
 engine=""
 
+# Only the engine that this script started, by its process ID: other tests
+# run on this Mac at the same time, and their engines look the same.
 cleanup() {
-    [ -z "$engine" ] || kill -TERM "$engine" 2>/dev/null || true
-    sleep 0.5
-    pkill -f "$top/" 2>/dev/null || true
+    if [ -n "$engine" ]; then
+        kill -TERM "$engine" 2>/dev/null || true
+        wait "$engine" 2>/dev/null || true
+    fi
     rm -rf "$top"
 }
 trap cleanup EXIT

@@ -416,12 +416,21 @@ async fn e45_an_archive_keeps_moves_and_deletes_by_the_choices() {
     );
     // Step 2: the terminal is closed.
     assert!(w.registry.session(&terminal.terminal_id).is_none());
-    // Step 3: one checkpoint of the kind BEFORE_ARCHIVE, and its number in the row.
+    // Steps 3 and 7: checkpoints of the kind BEFORE_ARCHIVE only (the one
+    // of step 3, and the one right before the worktree went, which no
+    // longer holds what step 5 moved), and the number of the newest in the row.
     let rows = w.store.lock().expect("lock").checkpoints_of(&id, 10).expect("read");
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].kind, pb::CheckpointKind::BeforeArchive);
+    assert!(rows.len() == 1 || rows.len() == 2, "{rows:?}");
+    assert!(rows.iter().all(|row| row.kind == pb::CheckpointKind::BeforeArchive));
     assert_eq!(archive_columns(&w, &id).0, rows[0].n);
-    assert_eq!(checkpoint_refs(&work.main, &id).len(), 1);
+    // Each checkpoint has its ref, and the ref that keeps the owner's index.
+    let refs = checkpoint_refs(&work.main, &id);
+    for row in &rows {
+        for name in [format!("{}", row.n), format!("index-{}", row.n)] {
+            assert!(refs.contains(&format!("refs/pitwall/cp/{id}/{name}")), "{name} in {refs:?}");
+        }
+    }
+    assert_eq!(refs.len(), rows.len() * 2);
     // Step 5, KEEP: under `state/archive/<id>/files/`, at its path.
     let files = kept(&w, &id).join("files");
     let kept_now = picture(&files);
@@ -875,9 +884,10 @@ async fn e45_a_resend_goes_on_from_the_step_that_failed_with_the_stored_choices(
     assert_eq!(files.get("big.bin"), before.get("big.bin"), "kept, as the first command said");
     assert_eq!(files.get(".env"), before.get(".env"));
     assert!(!files.contains_key("top.log"), "deleted, as the first command said");
-    // Step 3 did not run again.
-    assert_eq!(archive_columns(&w, &id).0, checkpoint);
-    assert_eq!(checkpoint_refs(&work.main, &id).len(), 1);
+    // The row names the checkpoint that was taken right before the worktree went.
+    let rows = w.store.lock().expect("lock").checkpoints_of(&id, 10).expect("read");
+    assert_eq!(archive_columns(&w, &id).0, rows[0].n);
+    assert!(rows[0].n >= checkpoint);
 
     restore(&w, &id).await.expect("the restore");
     let mut expected = before.clone();
@@ -1057,6 +1067,57 @@ async fn e45_a_submodule_of_the_workspace_keeps_its_commits_over_an_archive() {
     assert_eq!(git(&folder.join("lib"), &["status", "--porcelain"]).trim(), "?? dirty.txt");
     assert!(git(&folder.join("lib"), &["log", "--oneline"]).contains("local work"));
     assert!(!kept(&w, &id).exists(), "nothing is left in the archive");
+    w.registry.shutdown().await;
+}
+
+/// A folder that the workspace kept, under a name that the project shares
+/// since the archive: step 4 of the restore cannot put a link there. The
+/// error names the folder and says what the owner can do from the app (no
+/// terminal opens in `RESTORING`), and the resend after that works.
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_a_kept_folder_at_the_name_of_a_shared_folder_says_what_to_do() {
+    let w = EngineWorld::new("exit 1").await;
+    let work = work(&w).await;
+    let (id, folder) = (work.id().to_string(), work.folder.clone());
+    let before = picture(&folder);
+    archive_keeping_all(&w, &id).await;
+    // `build` was kept with the archive. Now the project shares that name.
+    let file = work.main.join("pitwall.json");
+    write(&file, r#"{"copyList": [".env*"], "sharedFolders": ["data", "build"]}"#);
+
+    let error = restore(&w, &id).await.expect_err("step 4 cannot link it");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+    assert_eq!(
+        error.message,
+        "\"build\" is a folder with files in this workspace, and a shared folder of the project: \
+         take it out of the shared folders of the project, then restore again"
+    );
+    assert!(!error.message.contains(&*w.top.to_string_lossy()));
+    let stuck = w.stored_workspace(&id);
+    assert_eq!(stuck.state, WorkspaceState::Restoring as i32);
+    assert_eq!(stuck.error.as_ref(), Some(&error));
+    assert_eq!(
+        std::fs::read_to_string(folder.join("build/out/o.bin")).expect("the kept folder is whole"),
+        "12345"
+    );
+    // The same answer for as long as the project shares the name.
+    assert_eq!(restore(&w, &id).await.expect_err("still shared"), error);
+
+    // What the text says, as the app does it: the settings of the project.
+    let mut settings = w.row(&work.project.project_id).settings;
+    settings.shared_folders.retain(|entry| entry != "build");
+    let update = Body::UpdateProject(pb::UpdateProject {
+        project_id: work.project.project_id.clone(),
+        name: work.project.name.clone(),
+        organization_id: work.project.organization_id.clone(),
+        branch_prefix: work.project.branch_prefix.clone(),
+        settings: Some(settings),
+        approve_setup: false,
+    });
+    w.run(update).await.expect("update_project works while a workspace restores");
+    let restored = restore(&w, &id).await.expect("the resend goes on");
+    assert_eq!(restored.state, WorkspaceState::Ready as i32);
+    assert_eq!(picture(&folder), before);
     w.registry.shutdown().await;
 }
 

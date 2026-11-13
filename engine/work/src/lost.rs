@@ -53,8 +53,13 @@ pub struct Printed<'a> {
     /// `git status --porcelain=v2 -z --ignored=matching
     /// --untracked-files=normal --no-renames --ignore-submodules=all`.
     pub status: &'a [u8],
-    /// `git ls-tree -r -z <the worktree tree>`.
+    /// `git ls-tree -r -l -z <the worktree tree>`.
     pub tree: &'a [u8],
+    /// `git ls-files --cached --others --exclude-standard --eol -z`.
+    pub eol: &'a [u8],
+    /// True when a checkout writes CRLF into a text file with no `eol`
+    /// attribute (`core.autocrlf` true, or `core.eol` crlf).
+    pub crlf_out: bool,
     /// What the worktree tree left out (`checkpoint::worktree_tree_all`).
     pub left_out: &'a [Vec<u8>],
 }
@@ -70,11 +75,41 @@ pub struct LostList {
 
 /// True when a part of the path is a folder that a build makes again
 /// (`REBUILD_FOLDERS` and `rebuildable` of the project): left out at any
-/// depth.
+/// depth, when git ignores it.
 fn rebuilt(path: &[u8], settings: &pb::ProjectSettings) -> bool {
     path.split(|byte| *byte == b'/').any(|part| {
         REBUILD_FOLDERS.iter().any(|name| name.as_bytes() == part) || settings.rebuildable.iter().any(|name| name.as_bytes() == part)
     })
+}
+
+/// The folders under `dir` that hold a `.git` of their own and that
+/// nothing in `covered` names: git reads no such folder as a repository
+/// (its `HEAD` is broken, a clone stopped in the middle), so it walks past
+/// its `.git`, and neither the tree nor `git status` holds what is in it.
+/// No link is followed, and no covered folder is entered.
+fn stray_repositories(dir: &Path, relative: &[u8], covered: &BTreeSet<Vec<u8>>, found: &mut Vec<Vec<u8>>) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let mut child = relative.to_vec();
+        if !child.is_empty() {
+            child.push(b'/');
+        }
+        child.extend_from_slice(name.as_bytes());
+        // The git folder of the worktree itself is a file, and `.git` of
+        // a folder below is looked at from its parent.
+        if name.as_bytes() == b".git" || covered.contains(&child) {
+            continue;
+        }
+        if std::fs::symlink_metadata(entry.path().join(".git")).is_ok() {
+            found.push(child);
+        } else {
+            stray_repositories(&entry.path(), &child, covered, found);
+        }
+    }
 }
 
 /// The lost entries of a worktree (7.3), sorted by path.
@@ -82,9 +117,28 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
     let mut found: BTreeMap<Vec<u8>, (u64, LostWhy)> = BTreeMap::new();
     let on_disk = |raw: &[u8]| worktree.join(OsStr::from_bytes(raw.strip_suffix(b"/").unwrap_or(raw)));
     let mut tree_tops = BTreeSet::new();
+    // What a folder walk must not enter: every folder that an entry or a
+    // rule already speaks for.
+    let mut covered: BTreeSet<Vec<u8>> = BTreeSet::new();
 
-    // A folder that is a git repository of its own: the tree has it as a
-    // link with no content (mode 160000), or left it out (no commit yet).
+    // How git read each file: `i/<ends> w/<ends> attr/<attributes>`, a tab, the path.
+    let mut ends: BTreeMap<&[u8], &[u8]> = BTreeMap::new();
+    for record in printed.eol.split(|byte| *byte == 0) {
+        if let Some(tab) = record.iter().position(|byte| *byte == b'\t') {
+            ends.insert(&record[tab + 1..], &record[..tab]);
+        }
+    }
+    // True when a checkout of the tree writes the bytes that the file has
+    // now, though its blob has another size: a file with CRLF whose
+    // checkout writes CRLF again.
+    let comes_back = |path: &[u8]| {
+        let Some(read) = ends.get(path).map(|read| String::from_utf8_lossy(read)) else {
+            return false;
+        };
+        let crlf_out = read.contains("eol=crlf") || (!read.contains("eol=lf") && printed.crlf_out);
+        read.split_whitespace().any(|field| field == "w/crlf") && crlf_out
+    };
+
     for record in printed.tree.split(|byte| *byte == 0).filter(|record| !record.is_empty()) {
         let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
             continue;
@@ -92,14 +146,34 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
         let path = &record[tab + 1..];
         let top = path.split(|byte| *byte == b'/').next().unwrap_or(path);
         tree_tops.insert(String::from_utf8_lossy(top).into_owned());
-        // A link whose folder holds no repository (a submodule that was
-        // never fetched) has nothing to lose.
-        if record.starts_with(b"160000 ") && std::fs::symlink_metadata(on_disk(path).join(".git")).is_ok() {
-            let mut folder = path.to_vec();
-            folder.push(b'/');
-            found.insert(folder, (tree_bytes(&on_disk(path)), LostWhy::NestedRepo));
+        let about = String::from_utf8_lossy(&record[..tab]);
+        let mut about = about.split_whitespace();
+        let (mode, size) = (about.next().unwrap_or(""), about.nth(2).unwrap_or(""));
+        if mode == "160000" {
+            // A folder that is a git repository of its own: the tree has
+            // it as a link with no content. A link whose folder holds no
+            // repository (a submodule that was never fetched) has nothing
+            // to lose.
+            covered.insert(path.to_vec());
+            if std::fs::symlink_metadata(on_disk(path).join(".git")).is_ok() {
+                let mut folder = path.to_vec();
+                folder.push(b'/');
+                found.insert(folder, (tree_bytes(&on_disk(path)), LostWhy::NestedRepo));
+            }
+        } else if let (true, Ok(size)) = (mode.starts_with("100"), size.parse::<u64>()) {
+            // A file whose bytes in the tree are not its bytes on the
+            // disk: git changed its line ends, or a filter changed it. A
+            // restore would write the bytes of the tree.
+            let Ok(meta) = std::fs::symlink_metadata(on_disk(path)) else {
+                continue;
+            };
+            if meta.file_type().is_file() && meta.len() != size && !comes_back(path) {
+                found.insert(path.to_vec(), (meta.len(), LostWhy::Unspecified));
+            }
         }
     }
+    // What the tree left out: a file that is too big, or a repository
+    // with no commit yet (`sub/`).
     for path in printed.left_out {
         let Ok(meta) = std::fs::symlink_metadata(on_disk(path)) else {
             continue;
@@ -118,8 +192,12 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
         let place = on_disk(path);
         let Ok(meta) = std::fs::symlink_metadata(&place) else { continue };
         let bare = path.strip_suffix(b"/").unwrap_or(path);
+        covered.insert(bare.to_vec());
         let name = bare.rsplit(|byte| *byte == b'/').next().unwrap_or(bare);
-        if bare == b".context" || name.starts_with(b".pitwall-write-") {
+        // Only here: a folder that git ignores and that has the name of a
+        // build folder is made again. A file that git shows as its own
+        // work is never left out for a name.
+        if bare == b".context" || name.starts_with(b".pitwall-write-") || rebuilt(bare, settings) {
             continue;
         }
         let text = std::str::from_utf8(bare).ok();
@@ -144,9 +222,18 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
         found.insert(path.to_vec(), (tree_bytes(&place), why));
     }
 
+    // A `.git` on the disk that nothing above speaks for.
+    covered.extend(found.keys().map(|raw| raw.strip_suffix(b"/").unwrap_or(raw).to_vec()));
+    let mut stray = Vec::new();
+    stray_repositories(worktree, b"", &covered, &mut stray);
+    for mut folder in stray {
+        let bytes = tree_bytes(&on_disk(&folder));
+        folder.push(b'/');
+        found.insert(folder, (bytes, LostWhy::NestedRepo));
+    }
+
     let mut entries: Vec<Lost> = found
         .into_iter()
-        .filter(|(raw, _)| !rebuilt(raw.strip_suffix(b"/").unwrap_or(raw), settings))
         .map(|(raw, (bytes, why))| Lost {
             path: String::from_utf8_lossy(&raw).into_owned(),
             raw,
@@ -531,11 +618,31 @@ mod tests {
             "",
         ]
         .join("\0");
+        // What the tree holds with other bytes than the disk: a file with
+        // CRLF that comes back with LF, and one whose checkout writes CRLF.
+        write(&worktree.join("README.md"), "# readme\n");
+        write(&worktree.join("export.csv"), "a,b\r\n1,2\r\n");
+        write(&worktree.join("windows.bat"), "echo\r\n");
+        // A `.git` that git could not read: nothing that git printed names it.
+        write(&worktree.join("vendor/lib/.git/objects/ab/cdef"), "an object");
+        write(&worktree.join("vendor/lib/code.c"), "code");
+        // In a folder that git ignores and a build makes again: not looked at.
+        write(&worktree.join("node_modules/dep/.git/HEAD"), "ref");
         let tree = [
-            "100644 blob aaa\tREADME.md",
-            "160000 commit bbb\tsub",
-            "160000 commit ccc\tmodule",
-            "100644 blob ddd\tsrc/deep/a.rs",
+            "100644 blob aaa       9\tREADME.md",
+            "100644 blob eee       8\texport.csv",
+            "100755 blob fff       5\twindows.bat",
+            "160000 commit bbb       -\tsub",
+            "160000 commit ccc       -\tmodule",
+            "100644 blob ddd      10\tsrc/deep/a.rs",
+            "100644 blob ggg       4\tvendor/lib/code.c",
+            "",
+        ]
+        .join("\0");
+        let eol = [
+            "i/lf    w/lf    attr/text=auto        \tREADME.md",
+            "i/      w/crlf  attr/text=auto        \texport.csv",
+            "i/lf    w/crlf  attr/text eol=crlf    \twindows.bat",
             "",
         ]
         .join("\0");
@@ -545,16 +652,19 @@ mod tests {
             b"target/huge.bin".to_vec(),
             b"gone.bin".to_vec(),
         ];
-        let list = entries(
+        let first = entries(
             &worktree,
             &main,
             &settings,
             &Printed {
                 status: status.as_bytes(),
                 tree: tree.as_bytes(),
+                eol: eol.as_bytes(),
+                crlf_out: false,
                 left_out: &left_out,
             },
         );
+        let list = first.clone();
         let got: Vec<(&str, u64, LostWhy)> = list
             .entries
             .iter()
@@ -567,16 +677,38 @@ mod tests {
                 (".env.new", 10, LostWhy::ChangedCopy),
                 ("big.bin", 24, LostWhy::TooLarge),
                 ("build/", 8, LostWhy::Ignored),
+                ("export.csv", 10, LostWhy::Unspecified),
                 ("fresh/", 3, LostWhy::NestedRepo),
                 ("real/", 4, LostWhy::Ignored),
                 ("sub/", 4, LostWhy::NestedRepo),
+                // Too big, in a folder that git does not ignore: its name does not hide it.
+                ("target/huge.bin", 20, LostWhy::TooLarge),
                 ("top.log", 3, LostWhy::Ignored),
+                ("vendor/lib/", 13, LostWhy::NestedRepo),
             ]
         );
+        // With a checkout that writes CRLF, the file with CRLF comes back as it is.
+        let list = entries(
+            &worktree,
+            &main,
+            &settings,
+            &Printed {
+                status: status.as_bytes(),
+                tree: tree.as_bytes(),
+                eol: eol.as_bytes(),
+                crlf_out: true,
+                left_out: &left_out,
+            },
+        );
+        assert!(list.entries.iter().all(|entry| entry.path != "export.csv"));
+        let list = first;
         assert_eq!(list.entries[3].relative(), Path::new("build"));
         assert_eq!(
             list.tree_tops,
-            ["README.md", "module", "src", "sub"].into_iter().map(str::to_string).collect()
+            ["README.md", "export.csv", "module", "src", "sub", "vendor", "windows.bat"]
+                .into_iter()
+                .map(str::to_string)
+                .collect()
         );
         assert_eq!(top_of("data/big.bin"), "data");
         assert_eq!(top_of("data/"), "data");

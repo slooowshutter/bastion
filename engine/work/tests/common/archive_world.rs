@@ -154,8 +154,6 @@ pub fn picture(folder: &Path) -> BTreeMap<String, String> {
             } else if meta.is_dir() {
                 walk(top, &path, into);
             } else {
-                // The index of a repository of its own holds file times
-                // that git may write again: its bytes are not the work.
                 let bytes = std::fs::read(&path).expect("read");
                 let sum = bytes
                     .iter()

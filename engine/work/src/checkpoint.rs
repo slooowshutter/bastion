@@ -167,7 +167,7 @@ pub struct WorktreeTree {
 /// that fails: `TOOL_FAILED`, with what git printed (the caller hides it
 /// from a client).
 pub async fn worktree_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<WorktreeTree, EngineError> {
-    let now = tree_now(tools, worktree, env).await?;
+    let now = tree_now(tools, worktree, env, false).await?;
     Ok(WorktreeTree {
         tree_id: now.tree,
         skipped: now.skipped,
@@ -181,7 +181,7 @@ pub async fn worktree_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<
 /// archive needs them all (CONTRACTS-6.md 7.3). The caller holds the line
 /// of the workspace, as for `worktree_tree`.
 pub async fn worktree_tree_all(tools: &Tools, worktree: &Path, env: &Env) -> Result<(String, Vec<Vec<u8>>), EngineError> {
-    let now = tree_now(tools, worktree, env).await?;
+    let now = tree_now(tools, worktree, env, true).await?;
     Ok((now.tree, now.left_out))
 }
 
@@ -247,7 +247,11 @@ struct TreeNow {
 
 /// The tree of the worktree as it is now, written with an index of its
 /// own. `take_all` and `worktree_tree` share it.
-async fn tree_now(tools: &Tools, worktree: &Path, env: &Env) -> Result<TreeNow, EngineError> {
+///
+/// `whole`: for an archive, whose worktree goes after it. A file that the
+/// owner marked `--skip-worktree` or `--assume-unchanged` is then read as
+/// every other file: the mark is cleared in the index of this tree only.
+async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, whole: bool) -> Result<TreeNow, EngineError> {
     let head_id = commit_of(tools, worktree, env, "HEAD")
         .await?
         .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the workspace has no commit yet"))?;
@@ -273,6 +277,9 @@ async fn tree_now(tools: &Tools, worktree: &Path, env: &Env) -> Result<TreeNow, 
             }
             git(tools, worktree, &own, &["read-tree", "HEAD"]).await?;
         }
+    }
+    if whole {
+        unmark(tools, worktree, &own, &scratch.list).await?;
     }
     git(tools, worktree, &own, &["add", "-u"]).await?;
     run_to_file(
@@ -340,6 +347,90 @@ async fn tree_now(tools: &Tools, worktree: &Path, env: &Env) -> Result<TreeNow, 
     })
 }
 
+/// Clears `--skip-worktree` and `--assume-unchanged` in the index that
+/// `own` names (never the owner's), for each marked path that is on the
+/// disk: `add -u` then reads the file. `list` is a scratch file.
+async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path) -> Result<(), EngineError> {
+    run_to_file(&tools.git, &["ls-files", "-v", "-z"], worktree, own, TOOL_TIMEOUT, list)
+        .await?
+        .ok("git ls-files -v")?;
+    let listed = tokio::fs::read(list)
+        .await
+        .map_err(|error| EngineError::internal("the list of marked files", error))?;
+    // `S`: skip-worktree. A lower-case letter: assume-unchanged.
+    let marked: Vec<&[u8]> = listed
+        .split(|byte| *byte == 0)
+        .filter(|record| record.len() > 2 && (record[0] == b'S' || record[0].is_ascii_lowercase()))
+        .map(|record| &record[2..])
+        .filter(|path| std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path))).is_ok())
+        .collect();
+    // A few at a time: a command line has a limit.
+    for some in marked.chunks(100) {
+        let mut args: Vec<&OsStr> = [
+            "--literal-pathspecs",
+            "update-index",
+            "--no-skip-worktree",
+            "--no-assume-unchanged",
+            "--",
+        ]
+        .iter()
+        .map(OsStr::new)
+        .collect();
+        args.extend(some.iter().map(|path| OsStr::from_bytes(path)));
+        // A name that is not UTF-8 cannot be an argument of `run`: it is
+        // left marked, as before.
+        let Some(args) = args.iter().map(|arg| arg.to_str()).collect::<Option<Vec<&str>>>() else {
+            tracing::warn!("a marked file has a name that is not UTF-8: its mark stays");
+            continue;
+        };
+        git(tools, worktree, own, &args).await?;
+    }
+    Ok(())
+}
+
+/// Keeps what the owner's index holds, under
+/// `refs/pitwall/cp/<workspace_id>/index-<n>`, beside checkpoint `n`: a
+/// commit whose tree is the index. Work comes back unstaged after an
+/// archive (CONTRACTS-6.md 7.5), but the bytes that only the index held
+/// (a staged version that was edited again, a staged file that was removed
+/// from the folder) stay in the repository until the workspace is deleted.
+/// The owner's index is read through a copy, and never written. A ref that
+/// is there stays.
+pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<(), EngineError> {
+    let name = format!("refs/pitwall/cp/{workspace_id}/index-{n}");
+    if commit_of(tools, worktree, env, &name).await?.is_some() {
+        return Ok(());
+    }
+    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
+    let scratch = Scratch::new(&git_dir);
+    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
+        Ok(_) => {}
+        // No index: nothing is staged.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(EngineError::internal("the copy of an index", error)),
+    }
+    let mut own: Vec<(String, String)> = env.to_vec();
+    own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
+    let tree = git(tools, worktree, &own, &["write-tree"]).await?;
+    let head = git(tools, worktree, env, &["rev-parse", "HEAD"]).await?;
+    for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
+        own.push((key.to_string(), "Pitwall".to_string()));
+    }
+    for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
+        own.push((key.to_string(), "pitwall@localhost".to_string()));
+    }
+    let message = format!("pitwall index of checkpoint {n}");
+    let commit = git(
+        tools,
+        worktree,
+        &own,
+        &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &head, "-m", &message],
+    )
+    .await?;
+    git(tools, worktree, env, &["update-ref", &name, &commit]).await?;
+    Ok(())
+}
+
 /// `take`, and the path of every entry that was left out, as git printed
 /// it: `Taken.skipped` holds at most `CHECKPOINT_SKIPPED_MAX` of them.
 async fn take_all(
@@ -356,7 +447,7 @@ async fn take_all(
         tree,
         skipped,
         left_out,
-    } = tree_now(tools, worktree, env).await?;
+    } = tree_now(tools, worktree, env, kind == pb::CheckpointKind::BeforeArchive).await?;
     let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)
         .await?
         .stdout
