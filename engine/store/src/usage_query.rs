@@ -131,8 +131,11 @@ pub fn standard_window(native: &str) -> String {
 /// parts (`codex:primary:300:x`), a length with a sign or a space. The
 /// names are compared exactly, with their case.
 pub fn codex_standard_window(native: &str) -> String {
-    let _ = native;
-    pitwall_protocol::not_built("E64")
+    match native {
+        "codex:primary:300" | "codex:secondary:300" => "session".to_string(),
+        "codex:primary:10080" | "codex:secondary:10080" => "weekly_all".to_string(),
+        _ => native.to_string(),
+    }
 }
 
 // ------------------------------------------------------------ the helpers
