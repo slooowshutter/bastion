@@ -695,6 +695,8 @@ More roles to think about (suggestions, not decided):
 | Messenger | Texts the owner's other bots (idea 6), with the tag |
 | Researcher | Searches and reads the web, writes notes |
 | Guest | For a person the owner invites: sees one project only, no secrets, no push |
+| Judge | A strict pass or fail on work inside a workflow (26.2). Idea of 13 Nov, not started. Not in the permissions table below |
+| "Jev" | Suggests a workflow: how many nodes, their types, the models and the prompts (26.3). The name is to be clarified. Idea of 13 Nov, not started. Not in the permissions table below |
 
 Ideas:
 
@@ -1120,6 +1122,8 @@ The code goes in, not only the line numbers, because the agent may have changed 
 5. The tag for code copied from elsewhere: search the workspace for it, or always paste as plain code? Proposed: search, three lines or more.
 6. Part 6 with the code view, or later? Proposed: the search filters, cmd-K and the tag go in part 6. "Send to agent" from search and the search for pasted code from elsewhere come after.
 
+A tool to fetch or grep the discussion, not the files, is a separate idea (section 33). Idea of 13 Nov, not started.
+
 ## 12. A data browser: Postgres first, then S3
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
@@ -1355,6 +1359,8 @@ Asked by the owner on 12 Nov (note 40 in `notes/2026-11-12-owner-notes.md`), in 
 
 New: a clock, a saved prompt, and the rules of 15.5 on what a run may write.
 
+A clock on a workspace that already exists is 15.10. A habit in 15.4 starts a new workspace for each run. That note is from 13 Nov. Idea only, no build. Not started.
+
 ### 15.1 What the best do, and what we take
 
 | Who | What they do | What we take |
@@ -1407,6 +1413,8 @@ Sources, read on 12 Nov: `learn.chatgpt.com/docs/automations`, `github.github.co
 | Fixes | Small, clear fixes as draft PRs, for example a dependency update or a missing auth check. At most 3. The rest stays in the report |
 | Private | Findings stay in Pitwall. Never a GitHub issue, and a PR title does not describe the hole |
 | Never | Anything against the live app: no scan, no fuzzing, no login to production. That needs a written scope from you, and it is not this habit |
+
+On 13 Nov you asked for a wider weekly check (15.11): hit the website, and also use the knowledge, notes and examples, and keep a saved suite of pen tests that runs again each week. Idea only, no build. Not started. The table above stays as it is.
 
 ### 15.3 More habits, later (suggestions, not asked)
 
@@ -1487,6 +1495,39 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 11. The first test of 15.7: run the three prompts by hand on FitFight before any code, and build the clock only if two of the three give a PR you would merge? Proposed: yes.
 12. The numbers of 15.2 and 15.4: at least 10 events or 3 people for an error, a query cost cut by half for an index, the whole repository every fourth security run, the last 12 hours and 20% left before the weekly reset, no start above 80% of the 5-hour window, at most 3 PRs and 1 hour for each run. Proposed: these values. Once confirmed, they go to `CONTRACTS.md` like every other limit.
 13. The three habits you asked for (15.2) and the five suggestions (15.3): which ones, and in what order? Proposed: the three of 15.2 first, errors before database and security.
+14. The notes of 13 Nov (15.10, 15.11, 15.12) are not proposals in this list. They stay idea only, not started, until you say otherwise.
+
+### 15.10 A clock on one workspace (13 Nov)
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+A habit belongs to a project, and each run starts a new workspace (15.4). You also want schedules on one workspace: agents of that workspace that wake on a clock, in the style of cron. The example is a weekly security check.
+
+A workspace opened for one CVE (15.12) would use the same kind of schedule to wake itself when a patch is due.
+
+**Open.** How the clock is written is not decided: a day and an hour, as in 15.4, or a fuller schedule. Whether a run continues the same chat, or starts a new chat in the same workspace, is not decided.
+
+### 15.11 The weekly security check, wider than a hit on the website (13 Nov)
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+The weekly security check should do more than hit the website. It should also use the knowledge, the notes and the examples of the work, run pen tests, and keep those pen tests as a saved suite. The suite runs again every week, so a regression is caught.
+
+The security habit in 15.2 is narrower. It reads the code, the config and the dependencies. It does not hit a website. Its "Never" line says no scan, no fuzzing and no login to production, and 15.8 leaves tests against the live app out until you write a scope. Those lines stay as they are. This subsection only records the wider ask. What a pen test may touch, and where the suite is saved, stay open. No tool is chosen.
+
+One place the notes and examples might be read from is the `.context` folder (section 33). That is not a decision.
+
+### 15.12 A weekly watch for new CVEs (13 Nov)
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+Once a week, an agent searches the web for the incidents and CVEs disclosed that week. Which CVE databases and which sites is to research. None is chosen here.
+
+When a CVE matters for your work, the agent opens a workspace that watches it. Your example of a name is "security week 42, 2026". A workspace today is named from the city list (ARCHITECTURE.md 22.2), so a name like that is part of this idea.
+
+That workspace can create its own scheduled job (15.10). If a patch for the CVE is announced for a date and a time, the job wakes then, fetches the advisory and the patch, and implements the patch. It goes through the normal review (15.5): a draft, and you read it before anything merges.
+
+**Open.** What "matters" means is not decided. Where the date and time of a patch are read from is not decided. The sites to search are to research.
 
 ## 16. See any file: Markdown, images, PDF, Word, spreadsheets, and images in the database
 
@@ -2507,6 +2548,30 @@ Asked by the owner on 12 Nov.
 
 **Open.** The owner's message stops at "there could be workflow for": the list of the first workflows is still to come from him.
 
+**Added 13 Nov, from a voice note. Idea only, no build. Not started.** The three subsections below are wider than a workflow on a recording.
+
+### 26.1 A core feature, drafted by talking
+
+Workflows are a core feature of the app. The owner describes what he wants, and an agent drafts the workflow. An example he gave is creating a "contract", his word for a task.
+
+He mostly looks at it, as a visual graph of the steps: which agents, which research or web agents, the context, and which model each node uses. Editing the graph is possible, and it is optional.
+
+### 26.2 Loops, and a strict judge
+
+The list at the top of this section already includes loops: back to the builder until the reviewer passes the work, with a limit on the count.
+
+**Added 13 Nov. Idea only, no build. Not started.** One shape: a review agent, and a strict judge agent with high criteria. If the judge does not pass the work, the workflow goes back for another attempt. Each pass can see what the previous turn did. The judge is named in 7.2 as an idea. The permissions table there has no column for it.
+
+No new limit is set here. The limit on the count is the one already named above, and its number is still open.
+
+### 26.3 "Jev", an agent that recommends the workflow
+
+Idea only, no build. Not started. The owner called this agent "Jev". The name is to be clarified, so it stays in quotes.
+
+"Jev" suggests how many nodes, the type of each node, the model and the prompts. Node types he named, as examples: an LLM call, an image, a resume. The list of types is not closed. The same name is in the role list of 7.2, as a pointer only.
+
+**Open question.** Can one agent propose the whole schema (the nodes, the types, the model and the concrete prompts), or should a main agent split that work? Not decided.
+
 ## 27. Skills for all agents, kept on the laptop with the app
 
 Asked by the owner on 12 Nov.
@@ -3027,6 +3092,8 @@ Asked by the owner on 13 Nov, note 62 in `notes/2026-11-13-owner-notes.md`, in t
 
 Idea only, no build. Builds on Chief (section 5), Ideas (section 19) and "Needs you" (section 30).
 
+A notebook for one workspace or one conversation is a different idea (section 33). This section is the memory of the owner, across projects.
+
 **The idea.** One memory of everything Pitwall learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
 
 **The problem today.** Each Claude account folder (`~/.claude-a`, `~/.claude-b`, …) keeps its own memory. Codex and OpenCode have their own, or none. A rule given to one account ("keep replies brief", "never `git commit -a`") is unknown to the others. A switch of account or of agent loses it.
@@ -3081,7 +3148,28 @@ Merge the memory folders of the Claude accounts into one folder, and point every
 3. Import the memories that exist today (each Claude account, Codex) one time? Proposed: yes, read only, each fact marked with where it came from.
 4. Should whole chats go in, or only briefs? Proposed: briefs only. Whole chats stay where they are and are found by the search of section 11.
 
-## 33. Still to do for this list
+## 33. A notebook for one workspace and one conversation
+
+Asked by the owner on 13 Nov, from a voice note. Idea only, no build. Not started.
+
+Section 32 is the memory of the owner, across projects. This section is the notes of one workspace and of one conversation.
+
+**The idea.** Each workspace and each conversation has metadata and a scratchpad. The metadata says what the workspace is and what it does. The scratchpad says what the conversation is about. The main agent (section 5) can follow that knowledge, resume the work, and keep the attachments.
+
+**Where it lives.** Tie it to the `.context` folder the engine already makes (ARCHITECTURE.md 22.2 and 22.3).
+
+- The engine creates `.context/` in the worktree. It writes `.context/` into `info/exclude` of the common git folder, one time for each project, and it never changes the project's `.gitignore`. Git does not commit the folder, so a push does not send it to GitHub. That is the rule already. This idea uses it.
+- `.context/` is already the place for notes, plans and files that must not be committed. Files the owner attaches are already in `.context/attachments/`.
+- The chat itself is not copied into `.context` today. It stays in the journal (ARCHITECTURE.md 22.3, and section 20).
+- A brief for each chat is already proposed as `.context/brief.md` (5.2). Notes of a habit are already proposed as `.context/habit-notes.md` (15.4). The scratchpad sits beside those.
+- The owner says this works with the collector. What "the collector" is does not appear in ARCHITECTURE.md. To research, before this idea relies on it.
+
+**A tool for the discussion.** An agent should be able to fetch and to grep parts of the discussion. The owner recalls an experimental context feature in OpenAI Codex that did something of this kind. To research, and to confirm what that feature is, before this idea relies on it. It is not the search in files of section 11.
+
+**Open.** The fields of the metadata are not decided. Whether the scratchpad is one file or several is not decided. Whether a conversation's notes live in the workspace `.context` or next to the chat journal (section 20) is not decided.
+
+## 34. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
+- Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
