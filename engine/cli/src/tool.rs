@@ -479,7 +479,16 @@ pub async fn chat_read(client: &mut Client, chat_id: &str, follow: bool, mut pri
     let mut seq = 0;
     let (mut last, mut waits, mut ended) = (0, false, false);
     while reset.is_none() || seq < last || (follow && waits && !ended) {
-        let message = match client.next().await.map_err(text_of)?.ok_or("the engine closed the connection")? {
+        // The engine closes a client that sends nothing for `PING_TIMEOUT`:
+        // while a turn is silent, the tool pings each `PING_INTERVAL`.
+        let next = match tokio::time::timeout(pitwall_core::limits::PING_INTERVAL, client.next()).await {
+            Ok(next) => next,
+            Err(_) => {
+                client.ping().await.map_err(text_of)?;
+                continue;
+            }
+        };
+        let message = match next.map_err(text_of)?.ok_or("the engine closed the connection")? {
             Incoming::Message(pb::HostMessage { body: Some(body) }) => body,
             _ => continue,
         };

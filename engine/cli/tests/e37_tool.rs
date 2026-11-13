@@ -227,3 +227,39 @@ fn e37_a_chat_from_the_command_line_with_the_real_engine() {
     assert_eq!(listed.lines().count(), 3);
     assert!(listed.lines().all(|line| line.contains("exited")), "{listed}");
 }
+
+/// `chat read --follow` stays on a turn that is silent for longer than the
+/// engine waits for a client (`PING_TIMEOUT`, 25 s): the tool pings while
+/// it waits. Before, the engine closed the connection after 25 s of a
+/// silent turn (found by the writer of card E48, 13 Nov).
+#[test]
+fn lead_follow_stays_on_a_turn_that_is_silent_for_30_seconds() {
+    let dir = tempfile::Builder::new().prefix("pw-e37-").tempdir_in("/tmp").expect("temp dir");
+    let top = std::fs::canonicalize(dir.path()).expect("resolve");
+    let top = top.as_path();
+    let folder = top.join("home/Code/plain");
+    for made in [top.join("root/state"), folder.clone()] {
+        std::fs::create_dir_all(made).expect("folder");
+    }
+    // `claude` says nothing for 30 s, then replays the fixture `text`. The
+    // limit probe (`-p`) answers at once.
+    let claude = top.join("claude");
+    let script = format!(
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo '9.9.9 (stand-in)'; exit 0; fi\n\
+         case \" $* \" in *' -p '*) ;; *) sleep 30;; esac\n\
+         exec python3 '{REPLAY}' --fixture text \"$@\"\n"
+    );
+    std::fs::write(&claude, script).expect("script");
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+    let settings = format!("{{\"claude_path\": \"{}\"}}", claude.display());
+    std::fs::write(top.join("root/state/settings.json"), settings).expect("settings");
+
+    let _reaper = Reaper(vec![start(top)]);
+    wait_until("the engine answers", || tool(top, &["term", "list"]).status.success());
+    ok(top, &["project", "open", folder.to_str().expect("utf-8")]);
+    let workspace = first_word(&ok(top, &["workspace", "list"]));
+    let chat = ok(top, &["chat", "new", &workspace]).trim().to_string();
+    ok(top, &["chat", "send", &chat, "Say ready"]);
+    let followed = ok(top, &["chat", "read", &chat, "--follow"]);
+    assert!(followed.contains("item_completed      assistant_text  ready"), "{followed}");
+}
