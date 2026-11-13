@@ -14,11 +14,14 @@
 set -euo pipefail
 id="${1:?usage: scripts/start-card.sh <ID> [--again <notes file>]}"
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-build="$HOME/pitwall-build"
+build="${PITWALL_BUILD:-$HOME/pitwall-build}"
 tree="$build/$id"
 log="$build/logs/$id.log"
-model="openrouter/deepseek/deepseek-v4.1-flash:nitro"
+# PITWALL_MODEL picks the model; PITWALL_BUILD the build root (one per part).
+model="${PITWALL_MODEL:-openrouter/deepseek/deepseek-v4.1-flash:nitro}"
+case "$model" in openrouter/*:nitro) ;; *) echo "model $model: only openrouter/...:nitro" >&2; exit 2 ;; esac
 mkdir -p "$build/logs"
+echo "$model" > "$build/logs/$id.model"
 
 run_builder() {  # run_builder <prompt> [extra opencode arguments...]
     local prompt="$1"; shift

@@ -15,14 +15,14 @@
 set -uo pipefail
 id="${1:?usage: scripts/check-card.sh <ID>}"
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-tree="$HOME/pitwall-build/$id"
+tree="${PITWALL_BUILD:-$HOME/pitwall-build}/$id"
 card="$root/tasks/$id.md"
 [ -f "$card" ] || { echo "no card $card" >&2; exit 2; }
 [ -d "$tree" ] || { echo "no folder $tree" >&2; exit 2; }
 g() { git -C "$tree" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external= "$@"; }
 
-if [ -f "$HOME/pitwall-build/logs/$id.base" ]; then
-    base="$(cat "$HOME/pitwall-build/logs/$id.base")"
+if [ -f "${PITWALL_BUILD:-$HOME/pitwall-build}/logs/$id.base" ]; then
+    base="$(cat "${PITWALL_BUILD:-$HOME/pitwall-build}/logs/$id.base")"
 else
     # A card from before the sandbox is a worktree of this repository.
     base="$(g merge-base HEAD "$(git -C "$root" rev-parse HEAD)")" || { echo "no common commit" >&2; exit 2; }

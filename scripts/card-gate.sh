@@ -13,7 +13,7 @@ set -euo pipefail
 id="${1:?usage: scripts/card-gate.sh <ID> [--rust|--swift] | <ID> -- <command...>}"
 shift
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
-tree="$HOME/pitwall-build/$id"
+tree="${PITWALL_BUILD:-$HOME/pitwall-build}/$id"
 if [ "${1:-}" = "--" ]; then
     shift
     exec "$root/scripts/sandboxed.sh" "$tree" "$@"

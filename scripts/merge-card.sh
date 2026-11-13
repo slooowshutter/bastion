@@ -12,8 +12,8 @@ id="${1:?usage: scripts/merge-card.sh <ID> \"<review notes>\" [rounds]}"
 notes="${2:?the review notes are missing}"
 rounds="${3:-1}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
-tree="$HOME/pitwall-build/$id"
-logs="$HOME/pitwall-build/logs"
+tree="${PITWALL_BUILD:-$HOME/pitwall-build}/$id"
+logs="${PITWALL_BUILD:-$HOME/pitwall-build}/logs"
 title="$(head -1 "$root/tasks/$id.md" | sed 's/^# //')"
 
 # Git in the folder of a card runs with hooks and helpers off: nothing that a
@@ -21,7 +21,7 @@ title="$(head -1 "$root/tasks/$id.md" | sed 's/^# //')"
 g() { git -C "$tree" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c diff.external= "$@"; }
 g add -A
 if ! g diff --cached --quiet; then
-    g commit -q --no-verify -m "card $id: builder work" -m "Co-Authored-By: DeepSeek V4.1 Flash (OpenCode builder) <noreply@openrouter.ai>"
+    g commit -q --no-verify -m "card $id: builder work" -m "Co-Authored-By: $(cat "$logs/$id.model" 2>/dev/null || echo deepseek-v4.1-flash) (OpenCode builder) <noreply@openrouter.ai>"
 fi
 cd "$root"
 if [ -d "$tree/.git" ]; then
