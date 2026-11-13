@@ -79,18 +79,27 @@ public struct ArchivePlan: Equatable, Sendable {
 
     /// Every entry starts with `.keep` (CONTRACTS-6.md decision 8).
     public init(entries: [LostEntry]) {
-        notBuilt("A30a")
+        var seen: Set<String> = []
+        var unique: [LostEntry] = []
+        var choices: [String: LostChoice] = [:]
+        for entry in entries where !seen.contains(entry.path) {
+            seen.insert(entry.path)
+            unique.append(entry)
+            choices[entry.path] = .keep
+        }
+        self.entries = unique
+        self.chosen = choices
     }
 
     /// The first part of a path: "data" for "data/", "data/cache/" and
     /// "data/big.bin"; ".env" for ".env".
     public static func top(of path: String) -> String {
-        notBuilt("A30a")
+        String(path.prefix { $0 != "/" })
     }
 
     /// The choice of an entry. `.keep` for a path that is no entry.
     public func choice(for path: String) -> LostChoice {
-        notBuilt("A30a")
+        chosen[path] ?? .keep
     }
 
     /// The choices that the menu of an entry offers, in the order of
@@ -104,7 +113,12 @@ public struct ArchivePlan: Equatable, Sendable {
     ///
     /// A path that is no entry: empty.
     public func allowed(for path: String) -> [LostChoice] {
-        notBuilt("A30a")
+        guard let entry = entries.first(where: { $0.path == path }) else { return [] }
+        if path == ArchivePlan.restPath { return [.keep] }
+        if entry.reason == .changedCopy { return [.keep, .delete] }
+        let top = ArchivePlan.top(of: path)
+        let blocked = entries.contains { ArchivePlan.top(of: $0.path) == top && $0.reason == .changedCopy }
+        return blocked ? [.keep, .delete] : [.moveToShared, .keep, .delete]
     }
 
     /// Sets the choice of an entry. A choice that `allowed` does not hold
@@ -114,30 +128,51 @@ public struct ArchivePlan: Equatable, Sendable {
     /// - `.keep` or `.delete` is set for this entry, and every other entry
     ///   with the same `top` that had `.moveToShared` goes back to `.keep`.
     public mutating func choose(_ choice: LostChoice, for path: String) {
-        notBuilt("A30a")
+        guard allowed(for: path).contains(choice) else { return }
+        let top = ArchivePlan.top(of: path)
+        switch choice {
+        case .moveToShared:
+            for entry in entries where ArchivePlan.top(of: entry.path) == top {
+                chosen[entry.path] = .moveToShared
+            }
+        case .keep, .delete:
+            chosen[path] = choice
+            for entry in entries where entry.path != path && ArchivePlan.top(of: entry.path) == top {
+                if chosen[entry.path] == .moveToShared {
+                    chosen[entry.path] = .keep
+                }
+            }
+        }
     }
 
     /// The choices for `archive_workspace`, one for each entry, in the
     /// order of `entries`.
     public var choices: [ChosenEntry] {
-        notBuilt("A30a")
+        entries.map { ChosenEntry(path: $0.path, choice: choice(for: $0.path)) }
     }
 
     /// The count of entries with `.delete`, and the sum of their bytes.
     public var deleted: (count: Int, bytes: UInt64) {
-        notBuilt("A30a")
+        var count = 0
+        var bytes: UInt64 = 0
+        for entry in entries where choice(for: entry.path) == .delete {
+            count += 1
+            bytes += entry.bytes
+        }
+        return (count, bytes)
     }
 
     /// The name of an entry in its row: its path; for "…":
     /// "1 more entry" or "<count> more entries".
     public static func name(of entry: LostEntry) -> String {
-        notBuilt("A30a")
+        guard entry.path == ArchivePlan.restPath else { return entry.path }
+        return entry.count == 1 ? "1 more entry" : "\(entry.count) more entries"
     }
 
     /// A size for people: `ByteCountFormatter.string(fromByteCount:
     /// countStyle:)` with `.file` ("1.07 GB").
     public static func bytesText(_ bytes: UInt64) -> String {
-        notBuilt("A30a")
+        ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)
     }
 
     /// The line above the buttons of the sheet. The parts that count 0 are
@@ -147,6 +182,26 @@ public struct ArchivePlan: Equatable, Sendable {
     /// counts as its `count` entries. With no entry: "Nothing is lost:
     /// the checkpoint keeps every file."
     public var summary: String {
-        notBuilt("A30a")
+        guard !entries.isEmpty else { return "Nothing is lost: the checkpoint keeps every file." }
+        var kept = 0
+        var moved = 0
+        var deletedCount = 0
+        var deletedBytes: UInt64 = 0
+        for entry in entries {
+            switch choice(for: entry.path) {
+            case .keep:
+                kept += entry.path == ArchivePlan.restPath ? entry.count : 1
+            case .moveToShared:
+                moved += 1
+            case .delete:
+                deletedCount += 1
+                deletedBytes += entry.bytes
+            }
+        }
+        var parts: [String] = []
+        if kept > 0 { parts.append("\(kept) kept with the archive") }
+        if moved > 0 { parts.append("\(moved) moved to a shared folder") }
+        if deletedCount > 0 { parts.append("\(deletedCount) deleted for good (\(ArchivePlan.bytesText(deletedBytes)))") }
+        return parts.joined(separator: " · ")
     }
 }
