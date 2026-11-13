@@ -330,7 +330,8 @@ mod tests {
 
     #[test]
     fn a35_fetch_error_is_one_of_three_fixed_texts() {
-        let refused = "remote: Invalid username or password.\nfatal: Authentication failed for 'https://x:ghp_secret@github.com/o/r.git/'\n";
+        let refused =
+            "remote: Invalid username or password.\nfatal: Authentication failed for 'https://x:ghp_secret@github.com/o/r.git/'\n";
         assert_eq!(fetch_error_text(refused), FETCH_REFUSED);
         let ssh = "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository.\n";
         assert_eq!(fetch_error_text(ssh), FETCH_REFUSED);
