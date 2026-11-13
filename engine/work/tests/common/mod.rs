@@ -113,4 +113,5 @@ pub fn world(gh_script: &str) -> World {
     }
 }
 
+pub mod archive_world;
 pub mod engine_world;

@@ -121,6 +121,17 @@ impl Paths {
         self.state().join("tmp")
     }
 
+    /// What the archives of the workspaces keep: `state/archive`
+    /// (CONTRACTS-6.md 7.4).
+    pub fn archives(&self) -> PathBuf {
+        self.state().join("archive")
+    }
+
+    /// The kept files and the `.context` of one archived workspace.
+    pub fn archive(&self, workspace_id: &str) -> PathBuf {
+        self.archives().join(workspace_id)
+    }
+
     // Part 3 (CONTRACTS-3.md section 13).
 
     /// The journals of the chats: `state/chats`.

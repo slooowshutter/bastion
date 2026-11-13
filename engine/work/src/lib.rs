@@ -9,6 +9,7 @@
 pub mod add_clone;
 pub mod add_create;
 pub mod add_open;
+mod archive;
 pub mod attachments;
 pub mod chats;
 pub mod checkpoint;
@@ -21,6 +22,8 @@ pub mod folders;
 pub mod git;
 mod git_stream;
 pub mod logins;
+pub mod lost;
+pub mod moves;
 pub mod names;
 pub mod ports;
 pub mod project_file;
@@ -30,3 +33,10 @@ pub mod shared;
 pub mod tools;
 
 pub use pitwall_store::SharedStore;
+
+// The crash tests of card E45 use the helpers of the acceptance tests,
+// which name this crate as a test from outside does.
+#[cfg(test)]
+extern crate self as pitwall_work;
+#[cfg(test)]
+mod archive_crash_tests;

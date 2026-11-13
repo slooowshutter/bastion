@@ -190,6 +190,26 @@ enum WorkspaceCommand {
         #[arg(long)]
         fetched: bool,
     },
+    /// Archives a workspace: its agents and terminals stop, its work is kept, its folder goes. Prints
+    /// what an archive would not keep by itself (why, bytes, path), then the ID. Each such entry is
+    /// kept with the archive unless an option names it.
+    Archive {
+        id: String,
+        /// Only print what would not be kept, the chats that run and the terminals that live. Archive nothing.
+        #[arg(long)]
+        preview: bool,
+        /// Delete this entry with the folder. Can be given more than once.
+        #[arg(long, value_name = "PATH")]
+        delete: Vec<String>,
+        /// Move the folder of this entry to the main folder, as a shared folder. Can be given more than once.
+        #[arg(long, value_name = "PATH")]
+        share: Vec<String>,
+    },
+    /// Brings an archived workspace back: its folder, its work as it was (not staged), its kept files.
+    Restore { id: String },
+    /// Removes an archived workspace for good: its record, its chats, its checkpoints, its kept files.
+    /// The branch stays. The name of the workspace must be typed.
+    Delete { id: String, name: String },
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -616,6 +636,74 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
                 "{}  behind {}  ahead {}  {}",
                 state.branch, state.behind, state.ahead, state.fetch_error
             );
+        }
+        WorkspaceCommand::Archive {
+            id,
+            preview,
+            delete,
+            share,
+        } => {
+            let workspace_id = find(&id)?;
+            let ask = Body::PreviewArchive(pb::PreviewArchive {
+                workspace_id: workspace_id.clone(),
+            });
+            let seen = match tool::command(&mut client, ask).await? {
+                Outcome::ArchivePreview(seen) => seen,
+                other => return Err(format!("the engine answered {other:?}")),
+            };
+            for entry in &seen.lost {
+                let why = entry.why().as_str_name().trim_start_matches("LOST_WHY_").to_lowercase();
+                println!("{why:<12}  {:>12}  {}", entry.bytes, entry.path);
+            }
+            if preview {
+                for chat in &seen.running_chats {
+                    println!("running       chat      {chat}");
+                }
+                for terminal in &seen.live_terminals {
+                    println!("live          terminal  {terminal}");
+                }
+            } else {
+                // An option that names no entry would be a choice that the owner thinks he made.
+                if let Some(unknown) = delete
+                    .iter()
+                    .chain(&share)
+                    .find(|path| !seen.lost.iter().any(|entry| entry.path == **path))
+                {
+                    return Err(format!("\"{unknown}\" is not an entry of the list above"));
+                }
+                let choices = seen
+                    .lost
+                    .iter()
+                    .map(|entry| pb::ArchiveChoice {
+                        path: entry.path.clone(),
+                        choice: if delete.contains(&entry.path) {
+                            pb::LostChoice::Delete
+                        } else if share.contains(&entry.path) {
+                            pb::LostChoice::MoveToShared
+                        } else {
+                            pb::LostChoice::Keep
+                        } as i32,
+                    })
+                    .collect();
+                print(tool::command(&mut client, Body::ArchiveWorkspace(pb::ArchiveWorkspace { workspace_id, choices })).await?)?;
+            }
+        }
+        WorkspaceCommand::Restore { id } => print(
+            tool::command(
+                &mut client,
+                Body::RestoreWorkspace(pb::RestoreWorkspace { workspace_id: find(&id)? }),
+            )
+            .await?,
+        )?,
+        WorkspaceCommand::Delete { id, name } => {
+            tool::command(
+                &mut client,
+                Body::DeleteWorkspace(pb::DeleteWorkspace {
+                    workspace_id: find(&id)?,
+                    name,
+                }),
+            )
+            .await?;
         }
     }
     client.close().await;

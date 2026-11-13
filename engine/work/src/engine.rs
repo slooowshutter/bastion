@@ -65,6 +65,13 @@ pub(crate) struct Inner {
     pub(crate) git: crate::git_stream::GitWatch,
     /// Part 3: the chats and their agent processes.
     pub(crate) chats: crate::chats::Chats,
+    /// Part 6: one line for each workspace, for its archive, its restore
+    /// and its delete: one of them at a time.
+    pub(crate) archive_lines: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
+    /// Where a test stops an archive, a restore or a delete, as a kill of
+    /// the engine would.
+    #[cfg(test)]
+    pub(crate) crash: crate::archive::CrashHook,
     /// Part 6: the scans of the ports that listen.
     pub(crate) ports: crate::ports::Scans,
 }
@@ -254,6 +261,9 @@ impl Engine {
                 logins: Mutex::new(HashMap::new()),
                 git: Default::default(),
                 chats: Default::default(),
+                archive_lines: Mutex::new(HashMap::new()),
+                #[cfg(test)]
+                crash: Default::default(),
                 ports: Default::default(),
             }),
         };
@@ -271,8 +281,17 @@ impl Engine {
             });
             engine.store(|s| s.update_workspace(&workspace))?;
         }
+        // An archive, a restore or a delete that did not finish goes on
+        // (CONTRACTS-6.md 7.1): the short part now, the long part beside
+        // the start, when the engine is whole. Every other intent is of a
+        // creation, which the owner tries again.
+        let mut unfinished = Vec::new();
         for intent in engine.store(|s| s.open_intents())? {
-            engine.store(|s| s.close_intent(&intent.intent_id, now_ms()))?;
+            if crate::archive::is_archive_intent(&intent.kind) {
+                unfinished.extend(engine.intent_at_start(intent).await);
+            } else {
+                engine.store(|s| s.close_intent(&intent.intent_id, now_ms()))?;
+            }
         }
         // 2. Orphans are named, never removed.
         for orphan in engine.orphans()? {
@@ -289,6 +308,9 @@ impl Engine {
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
+        for intent in unfinished {
+            tokio::spawn(engine.clone().go_on(intent));
+        }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
         // The terminal of a login that lived through the restart, or got a
@@ -413,6 +435,17 @@ impl Engine {
                 let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
                 if is_folder && !workspaces.iter().any(|w| w.workspace_id == name) {
                     found.push(format!("the folder w/{name} has no workspace"));
+                }
+            }
+        }
+        // What an archive kept, with no workspace: a delete removes the
+        // folder before the row, so only a store from a backup leaves one.
+        if let Ok(entries) = std::fs::read_dir(paths.archives()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+                if is_folder && !workspaces.iter().any(|w| w.workspace_id == name) {
+                    found.push(format!("the folder state/archive/{name} has no workspace"));
                 }
             }
         }
@@ -729,7 +762,11 @@ impl Engine {
             Body::CreatePullRequest(create) => self.create_pull_request(create).await.map(Outcome::PullRequest),
             Body::UsageQuery(query) => self.store(|s| s.usage_query(&query)).map(Outcome::UsageReport),
             Body::LimitHistory(query) => self.store(|s| s.limit_history(&query)).map(Outcome::LimitSamples),
-            // The other commands of part 6 wait for their cards (E45).
+            // Card E45: `archive.rs`.
+            Body::PreviewArchive(ask) => self.preview_archive(ask).await.map(Outcome::ArchivePreview),
+            Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
+            Body::RestoreWorkspace(ask) => self.restore_workspace(ask).await.map(Outcome::Workspace),
+            Body::DeleteWorkspace(ask) => self.delete_workspace(ask).await.map(done),
             other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
         }
     }
@@ -1044,6 +1081,7 @@ impl Engine {
         }
         if !open.workspace_id.is_empty() {
             let workspace = self.workspace(&open.workspace_id)?;
+            self.not_archived(&workspace)?;
             let project = self.project(&workspace.project_id)?;
             let has_folder = project.kind == pb::ProjectKind::Folder
                 || workspace.state == pb::WorkspaceState::Ready as i32
@@ -1120,6 +1158,9 @@ impl Engine {
                 | Body::WriteFile(_)
                 | Body::PushBranch(_)
                 | Body::CreatePullRequest(_)
+                | Body::ArchiveWorkspace(_)
+                | Body::RestoreWorkspace(_)
+                | Body::DeleteWorkspace(_)
         )
     }
 
@@ -1230,6 +1271,11 @@ impl Upper for Engine {
                 | Some(Body::CreatePullRequest(_))
                 | Some(Body::UsageQuery(_))
                 | Some(Body::LimitHistory(_))
+                // An archive waits for the agents to stop, and moves files.
+                | Some(Body::PreviewArchive(_))
+                | Some(Body::ArchiveWorkspace(_))
+                | Some(Body::RestoreWorkspace(_))
+                | Some(Body::DeleteWorkspace(_))
         )
     }
 

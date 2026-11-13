@@ -350,6 +350,105 @@ impl Store {
         Ok(())
     }
 
+    /// The two archive columns of a workspace (CONTRACTS-6.md 7.1): the
+    /// number of the checkpoint of its archive (0: none) and the choices of
+    /// the archive as JSON (empty: none). `NotFound` for no such workspace.
+    pub fn archive_of(&self, workspace_id: &str) -> Result<(u32, String)> {
+        let found: Option<(Option<i64>, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT archive_checkpoint, archive_choices FROM workspace WHERE workspace_id = ?1",
+                params![workspace_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let Some((checkpoint, choices)) = found else {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        };
+        Ok((u32_of(checkpoint.unwrap_or(0), "archive_checkpoint")?, choices.unwrap_or_default()))
+    }
+
+    /// Writes the choices of an archive. `NotFound` for no such workspace.
+    pub fn set_archive_choices(&self, workspace_id: &str, choices: &str) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE workspace SET archive_choices = ?1 WHERE workspace_id = ?2",
+            params![choices, workspace_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Writes the number of the checkpoint of an archive and the step of
+    /// its intent, in one transaction: an intent at that step always finds
+    /// the number (CONTRACTS-6.md 7.4 step 3). `NotFound` for no such
+    /// workspace or intent.
+    pub fn set_archive_checkpoint(&self, workspace_id: &str, n: u32, intent_id: &str, step: u32) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let changed = tx.execute(
+            "UPDATE workspace SET archive_checkpoint = ?1 WHERE workspace_id = ?2",
+            params![i64::from(n), workspace_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        let changed = tx.execute(
+            "UPDATE intent SET step = ?1 WHERE intent_id = ?2",
+            params![i64::from(step), intent_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(intent_id.to_string()));
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Clears the two archive columns. `NotFound` for no such workspace.
+    pub fn clear_archive(&self, workspace_id: &str) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE workspace SET archive_checkpoint = NULL, archive_choices = NULL WHERE workspace_id = ?1",
+            params![workspace_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// True when another workspace that holds a port block (every state
+    /// but ARCHIVED and MOVED) has the block of this one. False for a
+    /// workspace with no block.
+    pub fn port_block_taken(&self, workspace_id: &str) -> Result<bool> {
+        let count: i64 = self.conn().query_row(
+            "SELECT count(*) FROM workspace AS other, workspace AS mine \
+             WHERE mine.workspace_id = ?1 AND other.workspace_id != ?1 AND mine.port_base != 0 \
+             AND other.port_base = mine.port_base AND other.state NOT IN (?2, ?3)",
+            params![workspace_id, pb::WorkspaceState::Archived as i32, pb::WorkspaceState::Moved as i32],
+            |row| row.get(0),
+        )?;
+        Ok(count > 0)
+    }
+
+    /// The end of `delete_workspace` (CONTRACTS-6.md 7.6), in one
+    /// transaction: the rows of the workspace, of its chats with their
+    /// prompts and turns, and of its checkpoints go, and the intent is
+    /// closed. The usage rows stay. A workspace that is gone already is no
+    /// error: a delete that runs again ends here too.
+    pub fn delete_workspace_rows(&self, workspace_id: &str, intent_id: &str, now_ms: u64) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        // `chat_turn` and `chat_prompt` go with their chat, `checkpoint`
+        // with its workspace (ON DELETE CASCADE).
+        tx.execute("DELETE FROM chat WHERE workspace_id = ?1", params![workspace_id])?;
+        tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
+        tx.execute(
+            "UPDATE intent SET done_ms = COALESCE(done_ms, ?1) WHERE intent_id = ?2",
+            params![i64_of(now_ms, "done_ms")?, intent_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The intents with no `done_ms`, in the order of `created_ms`, then of the ID.
     pub fn open_intents(&self) -> Result<Vec<IntentRow>> {
         let mut stmt = self.conn().prepare(
@@ -394,6 +493,93 @@ mod tests {
             created_ms,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn e45_the_archive_columns_are_written_and_cleared() {
+        let (store, project_id) = store_with_project();
+        let one = workspace(&project_id, 1);
+        store.insert_workspace(&one).expect("insert");
+        let id = &one.workspace_id;
+        assert_eq!(store.archive_of(id).expect("read"), (0, String::new()));
+        store.set_archive_choices(id, "[]").expect("choices");
+        let intent = store.open_intent("archive", id, 5).expect("intent");
+        store.set_archive_checkpoint(id, 7, &intent, 4).expect("checkpoint");
+        assert_eq!(store.archive_of(id).expect("read"), (7, "[]".to_string()));
+        assert_eq!(store.open_intents().expect("intents")[0].step, 4);
+        // `update_workspace` does not touch them.
+        store.update_workspace(&one).expect("update");
+        assert_eq!(store.archive_of(id).expect("read"), (7, "[]".to_string()));
+        // No intent: the number is not written either.
+        assert!(store.set_archive_checkpoint(id, 9, "no-such-intent", 4).is_err());
+        assert_eq!(store.archive_of(id).expect("read").0, 7);
+        store.clear_archive(id).expect("clear");
+        assert_eq!(store.archive_of(id).expect("read"), (0, String::new()));
+        assert!(matches!(store.archive_of("none"), Err(StoreError::NotFound(_))));
+    }
+
+    #[test]
+    fn e45_a_block_is_taken_when_another_workspace_holds_it() {
+        let (store, project_id) = store_with_project();
+        let first = workspace(&project_id, 1);
+        store.insert_workspace(&first).expect("first");
+        assert_eq!(store.take_port_block(&first.workspace_id).expect("block"), PORT_FIRST);
+        assert!(!store.port_block_taken(&first.workspace_id).expect("alone"));
+        let mut archived = store.workspace(&first.workspace_id).expect("read").expect("there");
+        archived.state = pb::WorkspaceState::Archived as i32;
+        store.update_workspace(&archived).expect("archive");
+        let second = workspace(&project_id, 2);
+        store.insert_workspace(&second).expect("second");
+        assert_eq!(store.take_port_block(&second.workspace_id).expect("the freed block"), PORT_FIRST);
+        assert!(store.port_block_taken(&first.workspace_id).expect("taken"));
+        // The one that holds it: the archived one does not count.
+        assert!(!store.port_block_taken(&second.workspace_id).expect("the holder"));
+    }
+
+    #[test]
+    fn e45_delete_removes_the_rows_of_a_workspace_and_closes_the_intent() {
+        let (store, project_id) = store_with_project();
+        let (gone, stays) = (workspace(&project_id, 1), workspace(&project_id, 2));
+        for one in [&gone, &stays] {
+            store.insert_workspace(one).expect("insert");
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO chat (chat_id, workspace_id, agent, account, created_ms, active_ms) VALUES (?1, ?2, 'claude', 'a', 1, 1)",
+                    params![format!("chat-{}", one.workspace_id), one.workspace_id],
+                )
+                .expect("chat");
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO chat_prompt (chat_id, prompt_id, state, segment, \"offset\", accepted_ms) VALUES (?1, 'p', 'accepted', 1, 0, 1)",
+                    params![format!("chat-{}", one.workspace_id)],
+                )
+                .expect("prompt");
+            store
+                .conn()
+                .execute(
+                    "INSERT INTO checkpoint (workspace_id, n, commit_id, head_id, branch, kind, created_ms, skipped) VALUES (?1, 1, 'c', 'h', 'b', 1, 1, '[]')",
+                    params![one.workspace_id],
+                )
+                .expect("checkpoint");
+        }
+        let intent = store.open_intent("delete", &gone.workspace_id, 5).expect("intent");
+        store.delete_workspace_rows(&gone.workspace_id, &intent, 9).expect("delete");
+        let count = |table: &str| -> i64 {
+            store
+                .conn()
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row.get(0))
+                .expect("count")
+        };
+        for table in ["workspace", "chat", "chat_prompt", "checkpoint"] {
+            assert_eq!(count(table), 1, "{table}");
+        }
+        assert_eq!(store.workspace(&gone.workspace_id).expect("read"), None);
+        assert!(store.workspace(&stays.workspace_id).expect("read").is_some());
+        assert!(store.open_intents().expect("intents").is_empty());
+        // A second run: nothing is there, and that is no error.
+        store.delete_workspace_rows(&gone.workspace_id, &intent, 10).expect("again");
     }
 
     #[test]
