@@ -10,7 +10,7 @@ use common::archive_world::{archive, archive_columns, archive_keeping_all, choic
 use common::engine_world::EngineWorld;
 use common::{git, write};
 use pitwall_protocol::pb;
-use pitwall_protocol::pb::WorkspaceState;
+use pitwall_protocol::pb::{ErrorCode, WorkspaceState};
 
 /// A project and a workspace with no work in it yet.
 async fn plain(w: &EngineWorld) -> (pb::Workspace, PathBuf, PathBuf) {
@@ -106,5 +106,36 @@ async fn lead_archive_stops_when_the_index_backup_fails() {
     restore(&w, &id).await.expect("the restore");
     assert_eq!(read(&folder.join("src/lib.rs")), in_folder);
     assert!(held(&main).contains(&staged), "the staged version hangs on no ref");
+    w.registry.shutdown().await;
+}
+
+// Review finding 2: an index with a conflict in it has no tree to keep, so
+// the archive refuses it before anything, as it refuses a merge.
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_an_index_with_a_conflict_is_refused_before_the_archive() {
+    let w = EngineWorld::new("exit 1").await;
+    let (workspace, folder, _) = plain(&w).await;
+    let id = workspace.workspace_id.clone();
+    write(&folder.join("src/lib.rs"), "pub fn one() -> u32 {\n    3\n}\n");
+    git(&folder, &["stash"]);
+    write(&folder.join("src/lib.rs"), "pub fn one() -> u32 {\n    4\n}\n");
+    git(&folder, &["commit", "-qam", "four"]);
+    // `stash pop` leaves the conflict in the index, and no mark in the git folder.
+    let popped = std::process::Command::new("git")
+        .args(["stash", "pop"])
+        .current_dir(&folder)
+        .envs(common::git_env())
+        .output()
+        .expect("git runs");
+    assert!(!popped.status.success(), "the pop conflicts");
+    assert!(!git(&folder, &["ls-files", "--unmerged"]).is_empty());
+
+    for answer in [preview(&w, &id).await.map(|_| ()), archive(&w, &id, Vec::new()).await.map(|_| ())] {
+        let error = answer.expect_err("refused");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition as i32, "{error:?}");
+        assert_eq!(error.message, "finish or abort the git operation first");
+    }
+    assert_eq!(w.stored_workspace(&id).state, WorkspaceState::Ready as i32);
+    assert!(folder.join(".git").exists(), "the worktree is in place");
     w.registry.shutdown().await;
 }

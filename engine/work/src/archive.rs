@@ -264,7 +264,14 @@ impl Engine {
             .and_then(|done| done.ok("git rev-parse --absolute-git-dir"))
             .map_err(&look)?;
         let git_dir = PathBuf::from(git_dir.stdout.trim());
-        if OPERATIONS.iter().any(|name| std::fs::symlink_metadata(git_dir.join(name)).is_ok()) {
+        // A conflict left in the index (a `stash pop` leaves no mark in the
+        // git folder) is an operation too: such an index has no tree, so the
+        // archive could not keep it (review finding 2).
+        let conflicts = run(&tools.git, &["ls-files", "--unmerged"], &folder, &env, TOOL_TIMEOUT)
+            .await
+            .and_then(|done| done.ok("git ls-files --unmerged"))
+            .map_err(&look)?;
+        if OPERATIONS.iter().any(|name| std::fs::symlink_metadata(git_dir.join(name)).is_ok()) || !conflicts.stdout.trim().is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "finish or abort the git operation first"));
         }
         Ok((workspace, project))
