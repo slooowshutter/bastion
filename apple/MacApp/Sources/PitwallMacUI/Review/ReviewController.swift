@@ -1441,6 +1441,10 @@ public final class ReviewController {
             forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
             changed()
             if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
+        } catch is CancellationError {
+            // The owner closed the link while it opened: nothing to say.
+            forwards[key]?[port] = nil
+            changed()
         } catch {
             let text: String =
                 switch error as? ForwardError {
