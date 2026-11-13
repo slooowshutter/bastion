@@ -5,6 +5,12 @@
       "models": {
         "deepseek/deepseek-v4.1-flash:nitro": {
           "name": "DeepSeek V4.1 Flash (nitro)"
+        },
+        "anthropic/claude-opus-5.5:nitro": {
+          "name": "Claude Opus 5.5 (nitro)"
+        },
+        "anthropic/claude-sonnet-5.5:nitro": {
+          "name": "Claude Sonnet 5.5 (nitro)"
         }
       }
     }
