@@ -259,3 +259,21 @@ private func twoFiles() -> Disk {
         #expect(bench.editor?.text == "one\nmine\n")
     }
 }
+
+// Review finding 19: a quit right after typing writes the newest draft, before its timer fires.
+@MainActor @Test func lead_quitWritesTheNewestDraftOfTheChat() async throws {
+    try await withQuitBench(twoFiles()) { bench in
+        try await a35Until("a chat shows") { bench.app.chat.shown != nil }
+        let chatID = try #require(bench.app.chat.shown?.chatID)
+        let composer = try #require(find(bench.app.shell, ComposerID.text) as? NSTextView)
+        composer.string = "Use the member id"
+        composer.didChangeText()
+        composer.insertText(" for the order", replacementRange: NSRange(location: (composer.string as NSString).length, length: 0))
+
+        // Within the second of the timer: no editor to ask about, the app stops.
+        let quit = bench.app.mayQuit(then: {})
+        #expect(quit)
+        await bench.app.stop()
+        #expect(bench.defaults.string(forKey: "pitwall.chat.draft.\(chatID)") == "Use the member id for the order")
+    }
+}

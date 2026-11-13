@@ -394,8 +394,10 @@ public final class AppModel {
     }
 
     /// Ends every connection, then the Local engine. The terminals of the
-    /// other hosts live on.
+    /// other hosts live on. The drafts of the chats are written first: the
+    /// app may end before their timer fires (review finding 19).
     public func stop() async {
+        chat.saveDrafts()
         stopping = true
         for id in order {
             guard let host = hosts[id] else { continue }

@@ -737,8 +737,9 @@ public final class ChatController {
     }
 
     /// Writes the drafts that changed. While the owner types, at most one
-    /// time each second.
-    private func saveDrafts() {
+    /// time each second. The app calls it when it stops: the last words
+    /// typed must not wait for a timer that never fires (review finding 19).
+    func saveDrafts() {
         draftSaver?.cancel()
         draftSaver = nil
         for chatID in unsavedDrafts {
