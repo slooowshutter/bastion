@@ -336,6 +336,17 @@ public enum ChatStore {
             return
         }
         let old = state.entries[index]
+        // Rule 3 of `output(_:_:to:)`: an item with no output does not wipe
+        // what streamed. `item_completed` replaces it.
+        if !entry.isStreaming, !isCompleted(event), item.kind == .toolCall, item.output.isEmpty, case .item(let held) = old.body,
+            held.kind == .toolCall, !held.output.isEmpty
+        {
+            var kept = item
+            kept.output = held.output
+            kept.outputCut = held.outputCut
+            entry.body = .item(kept)
+            entry.held[.output] = old.held[.output]
+        }
         if entry.isStreaming {
             // The start of an item that streams came again, with its text so
             // far after it (CONTRACTS-3.md 11.2 rule 5). A stored item stays.
@@ -348,8 +359,7 @@ public enum ChatStore {
             state.entries.append(entry)
         } else {
             // CONTRACTS-3.md 5.10 rule 1.
-            if case .item(let held) = old.body, item.inputJson.isEmpty {
-                var kept = item
+            if case .item(let held) = old.body, item.inputJson.isEmpty, case .item(var kept) = entry.body {
                 kept.inputJson = held.inputJson
                 kept.inputCut = held.inputCut
                 entry.body = .item(kept)
@@ -358,6 +368,11 @@ public enum ChatStore {
             entry.tsMs = old.tsMs
             state.entries[index] = entry
         }
+    }
+
+    private static func isCompleted(_ event: PWAgentEvent) -> Bool {
+        if case .itemCompleted? = event.body { return true }
+        return false
     }
 
     /// Card A38. An `item_delta` of the channel `OUTPUT`, stored or
@@ -387,7 +402,18 @@ public enum ChatStore {
     /// So at the end of a call, a client that saw the transient deltas and
     /// one that did not hold the same output: the one of `item_completed`.
     static func output(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
-        notBuilt("A38")
+        guard let index = index(state, itemID), case .item(var item) = state.entries[index].body, item.kind == .toolCall else { return }
+        switch item.status {
+        case .completed, .failed, .declined, .cancelled: return
+        default: break
+        }
+        let held = state.entries[index].held[.output] ?? 0
+        guard !delta.text.isEmpty, delta.offset == held || (delta.cut && held == 0) else { return }
+        // The row lets go of the item, so that the output grows in place.
+        state.entries[index].body = .item(PWItem())
+        item.output += delta.text
+        state.entries[index].body = .item(item)
+        state.entries[index].held[.output] = delta.offset + UInt64(delta.text.utf8.count)
     }
 
     private static func append(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
@@ -433,6 +459,7 @@ public enum ChatStore {
     /// is kept, not dropped as a gap.
     private static func joined(_ older: ChatEntry, _ newer: ChatEntry) -> ChatEntry {
         var entry = older
+        entry.held = newer.held
         switch (older.body, newer.body) {
         case (.item(let held), .item(var item)):
             if item.inputJson.isEmpty {

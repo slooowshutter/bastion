@@ -749,13 +749,63 @@ public enum ChatBlockViews {
     /// of the notes (or of the box) to the inner edge of the border: see
     /// "The buttons of part 5" in the doc comment of `ChatBlockViews`.
     private static func partFiveButtonsHeight(_ approval: ApprovalRow, inner: CGFloat) -> CGFloat {
-        notBuilt("A38")
+        let places = partFiveButtonPlaces(approval.buttons, inner: inner)
+        let rows = CGFloat((places.last?.row ?? 0) + 1)
+        var height = Theme.Chat.approvalButtonsTop + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap
+        if approval.denyNote != nil { height += Theme.Chat.approvalDenyNoteTop + Theme.Chat.approvalNoteHeight }
+        return height
     }
 
     /// Card A38. Adds the buttons of a card of part 5 and its deny note,
     /// starting at `y` (the end of the notes, or of the box), and no hint.
     private static func addPartFiveButtons(_ approval: ApprovalRow, to card: NSView, at y: CGFloat, inner: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) {
-        notBuilt("A38")
+        let inset = 1 + Theme.Chat.approvalPadding
+        let top = y + Theme.Chat.approvalButtonsTop
+        let places = partFiveButtonPlaces(approval.buttons, inner: inner)
+        let requestID = approval.requestID
+        for (button, place) in zip(approval.buttons, places) {
+            let isAllow = button.style == .allow
+            let view = approvalButton(
+                button.title, id: ChatBlockID.choice(requestID, button.id),
+                font: Theme.Font.ui(Theme.Chat.approvalButtonSize, isAllow ? Theme.Chat.approvalAllowWeight : Theme.Chat.approvalDenyWeight),
+                color: isAllow ? Theme.Color.bg : Theme.Color.soft, fill: isAllow ? Theme.Color.text : nil,
+                paddingX: isAllow ? Theme.Chat.approvalAllowPaddingX : Theme.Chat.approvalDenyPaddingX
+            ) { onAction(.choose(requestID: requestID, answer: button.answer)) }
+            if isAllow, approval.summary.inputCut {
+                view.isEnabled = false
+                view.alphaValue = Theme.Chat.approvalOffOpacity
+            }
+            view.frame.origin = NSPoint(x: inset + place.x, y: top + CGFloat(place.row) * (Theme.Chat.approvalButtonHeight + Theme.Chat.approvalButtonGap))
+            card.addSubview(view)
+        }
+        guard let text = approval.denyNote else { return }
+        let firstDeny = zip(approval.buttons, places).first { $0.0.style == .deny }
+        let rows = CGFloat((places.last?.row ?? 0) + 1)
+        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: Theme.Color.mute)
+        let noteY = top + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap + Theme.Chat.approvalDenyNoteTop
+        note.frame = NSRect(x: inset + (firstDeny?.1.x ?? 0), y: noteY, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        note.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.denyNote(requestID))
+        card.addSubview(note)
+    }
+
+    /// The row and the left edge (from the inner left edge) of each button.
+    private static func partFiveButtonPlaces(_ buttons: [ApprovalButton], inner: CGFloat) -> [(row: Int, x: CGFloat)] {
+        var places: [(row: Int, x: CGFloat)] = []
+        var row = 0
+        var x: CGFloat = 0
+        for button in buttons {
+            let isAllow = button.style == .allow
+            let font = Theme.Font.ui(Theme.Chat.approvalButtonSize, isAllow ? Theme.Chat.approvalAllowWeight : Theme.Chat.approvalDenyWeight)
+            let padding = isAllow ? Theme.Chat.approvalAllowPaddingX : Theme.Chat.approvalDenyPaddingX
+            let width = ceil((button.title as NSString).size(withAttributes: [.font: font]).width) + 2 * padding
+            if x > 0, x + width > inner {
+                row += 1
+                x = 0
+            }
+            places.append((row, x))
+            x += width + Theme.Chat.approvalButtonGap
+        }
+        return places
     }
 
     private static func addNote(_ card: NSView, at y: CGFloat, text: String, color: NSColor, id: String) -> CGFloat {
