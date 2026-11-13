@@ -319,3 +319,38 @@ delete_kills! {
     e45_a_kill_before_the_kept_files_go_lets_the_delete_go_on: "delete:kept";
     e45_a_kill_before_the_rows_go_lets_the_delete_go_on: "delete:rows";
 }
+
+/// The checker of card E45, finding 1. A kill of the engine after step 3
+/// of an archive, then work in the worktree while the engine is down (the
+/// folder is there, and nothing tells the owner to keep out): the start
+/// goes on with the checkpoint of before the kill, and step 7 removes the
+/// edit of a tracked file and a new small file. No entry named them: a
+/// fresh worktree tree holds them, so the lost list of step 4 or 5 is
+/// silent, and the checkpoint that is kept is the old one.
+async fn work_while_the_engine_was_down(point: &str) {
+    let (mut w, work) = world().await;
+    let id = work.id().to_string();
+    let seen = preview(&w, &id).await.expect("the preview");
+    stop_at(&w, point, archive_body(&id, choices(&seen, &[]))).await;
+    write(&work.folder.join("README.md"), "# test\n\nwritten while the engine was down\n");
+    write(&work.folder.join("notes/late.txt"), "a new small file\n");
+    let before = picture(&work.folder);
+    w.restart(false).await;
+    in_state(&w, &id, WorkspaceState::Archived).await;
+    stored_when(&w, &id, "the end of the intent", |_| open_intents(&w).is_empty()).await;
+    restore(&w, &id).await.expect("the restore");
+    let after = picture(&work.folder);
+    let differs: Vec<&String> = before.keys().filter(|path| after.get(*path) != before.get(*path)).collect();
+    assert!(differs.is_empty(), "{point}: gone or older after the restore: {differs:?}");
+    w.registry.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_check_work_done_while_the_engine_was_down_at_step_4_is_lost() {
+    work_while_the_engine_was_down("archive:4").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e45_check_work_done_while_the_engine_was_down_at_step_5_is_lost() {
+    work_while_the_engine_was_down("archive:5").await;
+}

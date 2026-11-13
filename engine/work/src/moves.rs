@@ -421,4 +421,18 @@ mod tests {
         assert!(!same_bytes(&dir.path().join("longer"), &dir.path().join("t/a")).expect("compare"));
         assert!(!same_bytes(&dir.path().join("t/a"), &dir.path().join("other")).expect("compare"));
     }
+
+    /// The checker of card E45, finding 8. Across two disks a file is
+    /// copied to `<name>.pitwall-part` beside its target, with no look at
+    /// what has that name: a file of the owner with that name is written
+    /// over, and then renamed away.
+    #[test]
+    fn e45_check_a_part_named_file_at_the_target_is_not_written_over() {
+        let dir = tempfile::tempdir().expect("temp");
+        let (src, dest) = (dir.path().join("w/data"), dir.path().join("main/data"));
+        write(&src.join("a"), "of the workspace");
+        write(&dest.join("a.pitwall-part"), "of the owner, in the main folder");
+        move_tree(&src, &dest, Conflict::Refuse, &other_disk).expect("move");
+        assert_eq!(read(&dest.join("a.pitwall-part")), "of the owner, in the main folder");
+    }
 }
