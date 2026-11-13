@@ -98,7 +98,8 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
 /// older copy would miss the newer turns. The folder `<session>/` beside
 /// it goes the same way when it is there. Nothing is copied when both
 /// paths resolve to the same file. `from` and `to` are config folders,
-/// `folder` is the absolute folder of the workspace. Blocking.
+/// `folder` is the absolute folder of the workspace. The config folder
+/// `to` is never made: with none there, the copy fails. Blocking.
 pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &str) -> io::Result<Copied> {
     if !is_session_name(session) {
         return Err(io::Error::new(
@@ -118,6 +119,9 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
     }
     if same_place(&source, &target) {
         return Ok(Copied::Same);
+    }
+    if !to.is_dir() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "the new account has no config folder"));
     }
     std::fs::create_dir_all(&target_dir)?;
     let new_file = target_dir.join(format!(".pitwall-copy-{name}"));
@@ -427,6 +431,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("temp dir");
         let (from, to) = (temp.path().join(".claude-b"), temp.path().join(".claude-c"));
         write(&from.join("projects/-w/s-1.jsonl"), "turn 1\n");
+        // The config folder of an account is never made by the engine.
+        let refused = copy_transcript(&from, &to, Path::new("/w"), "s-1").expect_err("no config folder");
+        assert_eq!(refused.kind(), io::ErrorKind::NotFound);
+        assert!(!to.exists());
+        std::fs::create_dir(&to).expect("the account logged in");
         assert_eq!(copy_transcript(&from, &to, Path::new("/w"), "s-1").expect("copy"), Copied::Done);
         assert_eq!(std::fs::read_to_string(to.join("projects/-w/s-1.jsonl")).expect("read"), "turn 1\n");
         assert!(!to.join("projects/-w/s-1").exists(), "no folder of the session: none is made");

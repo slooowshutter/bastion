@@ -1634,6 +1634,17 @@ impl Engine {
         {
             return Err(EngineError::not_found(format!("the organization has no claude account {account}")));
         }
+        // An account with no config folder never logged in on this host,
+        // and the engine never makes that folder.
+        if let Some(account) = &update.account
+            && account != "a"
+            && !accounts::config_folder(&self.inner.options.home, account).is_dir()
+        {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                format!("account {account} is not logged in on this host"),
+            ));
+        }
         if let Some(title) = &update.title {
             check_title(title)?;
         }
@@ -1949,6 +1960,15 @@ impl Engine {
     /// automatic change and a next account: the change of 9.1 and the
     /// start of the turn by the engine. Else the note `limit_wait`: the
     /// queue waits for the owner.
+    ///
+    /// Two named limits. A new process that dies before its turn (it does
+    /// not start, or ends before it is ready) leaves the chat in
+    /// `LIMIT_WAIT` on the new account: only a first turn that ends in an
+    /// error with no item sends the chat back to the account it came from.
+    /// And the ID of the engine's prompt, kept from its acceptance to its
+    /// `turn` note so that `retry_chat` starts that head again, is in
+    /// memory only: after a restart of the engine in that window a
+    /// `retry_chat` makes a second prompt.
     fn at_limit(&self, chat: &Arc<Chat>, st: &mut State) {
         let current = st.row.account.clone();
         st.limited.insert(current.clone());

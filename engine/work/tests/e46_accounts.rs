@@ -524,8 +524,16 @@ fn limits(turns: &[pb::TurnCompleted]) -> Vec<bool> {
 #[tokio::test(flavor = "multi_thread")]
 async fn e46_update_chat_takes_an_account_of_the_organization_or_a() {
     let w = World::new().await;
-    let (workspace, _) = w.workspace(&["b", "c"], "").await;
+    let (workspace, _) = w.workspace(&["b", "c", "ghost"], "").await;
+    w.logged_in(&["b", "c"]);
     let chat = w.chat(&workspace, "b").await;
+    // An account of the organization that never logged in on this host
+    // (no config folder): FAILED_PRECONDITION, and nothing changes.
+    let refused = w.account(&chat, "ghost").await.expect_err("refused");
+    assert_eq!(refused.code, ErrorCode::FailedPrecondition as i32);
+    assert_eq!(refused.message, "account ghost is not logged in on this host");
+    assert!(!w.config("ghost").exists(), "the engine never makes a config folder");
+    assert_eq!(w.listed(&chat).account, "b");
     // Another name, and the account of another agent: NOT_FOUND.
     for unknown in ["z", "x", "", "B"] {
         let refused = w.account(&chat, unknown).await.expect_err("refused");
@@ -551,7 +559,7 @@ async fn e46_update_chat_takes_an_account_of_the_organization_or_a() {
     assert_eq!(w.listed(&chat).account, "c");
     assert_eq!(w.stored(|s| s.chat(&chat)).expect("the row").account, "c");
     // A chat with no session has no transcript: nothing is copied, and no process started.
-    assert!(!w.config("c").exists());
+    assert!(!w.config("c").join("projects").exists());
     assert!(w.starts().is_empty());
     w.stop().await;
 }
@@ -560,6 +568,7 @@ async fn e46_update_chat_takes_an_account_of_the_organization_or_a() {
 async fn e46_a_change_by_hand_copies_the_transcript_and_resumes_under_the_new_account() {
     let w = World::new().await;
     let (workspace, folder) = w.workspace(&["b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.send(&chat, "one").await;
     w.turns(&chat, 1).await;
@@ -655,6 +664,7 @@ async fn e46_a_change_by_hand_copies_the_transcript_and_resumes_under_the_new_ac
 async fn e46_a_change_during_a_turn_takes_effect_at_its_end() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.flag("hold");
     w.send(&chat, "one").await;
@@ -742,6 +752,7 @@ async fn e46_linked_config_folders_keep_one_transcript() {
 async fn e46_a_transcript_that_is_not_there_is_a_warning_in_the_chat() {
     let w = World::new().await;
     let (workspace, folder) = w.workspace(&["b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.send(&chat, "one").await;
     w.turns(&chat, 1).await;
@@ -952,6 +963,7 @@ async fn e46_the_samples_choose_among_the_accounts() {
 async fn e46_with_manual_the_chat_waits_and_the_owner_continues_on_another_account() {
     let mut w = World::new().await;
     let (workspace, _) = w.workspace(&["a", "b"], "manual").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.flag("limit-a");
     w.flag("work-a");
@@ -1153,6 +1165,7 @@ async fn e46_checker_an_account_with_no_config_folder_is_not_chosen_at_a_limit()
 async fn e46_checker_continue_on_another_account_with_a_live_process() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["a", "b"], "manual").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.flag("limit-a");
     w.send(&chat, "Fix the login").await;
