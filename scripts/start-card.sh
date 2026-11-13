@@ -26,8 +26,12 @@ set -- ${args[@]+"${args[@]}"}
 case "$model" in *:nitro) ;; *) echo "model $model: only :nitro models" >&2; exit 2 ;; esac
 grep -qF "\"${model#openrouter/}\"" "$(dirname "$0")/../opencode.json" || { echo "model $model is not declared in opencode.json" >&2; exit 2; }
 id="${1:?usage: scripts/start-card.sh <ID> [--model <name>] [--again|--more <notes file>]}"
+# A card ID is one plain name, so its folder can never be the logs folder,
+# the lead's tools, or a folder that holds other cards.
+[[ "$id" =~ ^[A-Za-z0-9_-]+$ ]] && [ "$id" != logs ] && [ "$id" != lead-bin ] || { echo "bad card ID $id" >&2; exit 2; }
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
 build="${PITWALL_BUILD:-$HOME/pitwall-build}"
+case "$build" in "$HOME/pitwall-build"|"$HOME/pitwall-build/"?*) ;; *) echo "PITWALL_BUILD must be under ~/pitwall-build" >&2; exit 2 ;; esac
 tree="$build/$id"
 log="$build/logs/$id.log"
 mkdir -p "$build/logs"
