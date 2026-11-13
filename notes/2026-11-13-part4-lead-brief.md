@@ -60,3 +60,7 @@ Word for word, as PLAN.md section 7 asks. A file of its own, so that the leads o
 The lead reported that the OpenRouter key had reached its total limit ($253 of $250) and that every OpenCode run had stopped. The owner's answer:
 
 > all good on % limit now lets go on
+
+## 13 Nov, evening: a question of the owner
+
+> is this ready to be merged or make pr after comit?
