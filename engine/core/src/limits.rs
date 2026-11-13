@@ -413,6 +413,9 @@ pub const WRITE_LEFTOVER_AGE: Duration = Duration::from_secs(3_600);
 /// Ports listed for one workspace.
 pub const PORTS_MAX: usize = 64;
 
+/// Characters of the command of a listed port (CONTRACTS-6.md 11.1).
+pub const PORT_COMMAND_MAX_CHARS: usize = 80;
+
 /// Folder names that a build makes again (ARCHITECTURE.md 22.6).
 pub const REBUILD_FOLDERS: [&str; 11] = [
     "node_modules",
@@ -446,6 +449,14 @@ pub const LIMIT_REPORT_BYTES: usize = 786_432;
 
 /// Between two looks at the ports that listen.
 pub const PORT_SCAN_INTERVAL: Duration = Duration::from_secs(5);
+
+/// One run of `lsof` or `ps` for a scan of the ports. A forward waits for
+/// a scan, so this is short.
+pub const PORT_SCAN_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The client side of a forward waits this long for the answer of the host
+/// to one connection.
+pub const FORWARD_DIAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// One WebSocket message of a forward (64 KiB).
 pub const FORWARD_CHUNK_BYTES: usize = 65_536;

@@ -6,5 +6,6 @@ pub mod carrier;
 pub mod client;
 pub mod conn;
 pub mod devices;
+pub mod fwd;
 pub mod local;
 pub mod ws;
