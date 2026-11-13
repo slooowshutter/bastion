@@ -302,5 +302,5 @@ fn e40_mcp_config_is_json_with_the_args_in_order() {
 
 #[test]
 fn e40_allowed_tools_names_the_tool_as_the_agent_does() {
-    assert_eq!(allowed_tools(), "mcp__pitwall__workspace_info");
+    assert_eq!(allowed_tools(), "mcp__pitwall");
 }

@@ -16,7 +16,10 @@
 
 use std::path::Path;
 
+use pitwall_core::not_built;
 use serde_json::{Value, json};
+
+use crate::tools::HubTool;
 
 /// What the hub knows of the chat that calls it. The engine fills it for each call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,11 +60,12 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", 
 /// The version that `initialize` answers with for any other request.
 const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
 
-/// The hub tools that only read, for `--allowedTools`:
-/// `mcp__pitwall__workspace_info`. One tool in part 3, so no separator.
+/// The value of `--allowedTools`: `mcp__pitwall`. The whole hub: the engine
+/// or the device asks before each call that changes something
+/// (CONTRACTS-4.md 5.4).
 pub fn allowed_tools() -> String {
     // The lead wrote this and `mcp_config`: the start of a chat needs them before E40.
-    format!("mcp__{SERVER_NAME}__workspace_info")
+    format!("mcp__{SERVER_NAME}")
 }
 
 /// The JSON of `--mcp-config` (section 16.3). Valid JSON for any path: it
@@ -215,6 +219,80 @@ pub fn handle(message: &str, ctx: &HubContext) -> Option<String> {
         _ => error_json(id, -32601, "method not found"),
     };
     Some(reply.to_string())
+}
+
+/// What `step` makes of one JSON-RPC message of an agent (CONTRACTS-4.md 5.3).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HubStep {
+    /// The hub answers at once. `None` for a notification: the engine then
+    /// sends an empty `reply`.
+    Reply(Option<String>),
+    /// A `tools/call` of an offered tool that the engine runs: an outside
+    /// tool, `run_agent` or `device_run`. `id` is the JSON-RPC `id` exactly as
+    /// it came; `arguments` is `params.arguments`, an empty object when it is
+    /// missing.
+    Call { id: Value, tool: HubTool, arguments: Value },
+    /// `notifications/cancelled` with `params.requestId`, as it came.
+    Cancel { request_id: Value },
+}
+
+/// The outcome of a call that the engine ran, for `call_reply`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallOutcome {
+    /// The `result` of an outside server, passed as it came (6.5 rule 4).
+    Result(Value),
+    /// A text for the agent.
+    Text { text: String, is_error: bool },
+    /// A JSON-RPC error of the server (6.5 rule 5).
+    ServerError { server: String, code: i64, message: String },
+}
+
+/// Answers one JSON-RPC message of an agent with the hub tools of its chat
+/// (CONTRACTS-4.md 5.2, 5.3). Pure, as `handle`: no clock, no log, never a
+/// panic. `tools` is the list of `tools::offered_hub_tools`, `offered` false
+/// ones included.
+///
+/// - Every method other than `tools/list`, `tools/call` and
+///   `notifications/cancelled` gives `Reply` with what `handle` gives
+///   (CONTRACTS-3.md 16.2): the steps 1 to 3 of `handle`, `initialize`,
+///   `ping`, -32601.
+/// - `tools/list`: `Reply` with `{"tools":[…]}`, each tool of `tools` with
+///   `offered` true, in their order, as
+///   `{"name":<hub_name>,"description":<description>,"inputSchema":<input_schema>,"annotations":{"readOnlyHint":true}}`.
+///   Every tool says `readOnlyHint` true (5.2). No `nextCursor`.
+/// - `tools/call` (a request, with `id`): `params.arguments` that is present
+///   and not an object: the error -32602 `arguments must be an object`. Then
+///   by `params.name`:
+///   - `workspace_info` (offered): `Reply` with what `handle` gives.
+///   - another tool of `tools` with `offered` true: `Call` with the `id`, the
+///     tool, and the arguments (an empty object when missing).
+///   - a tool of `tools` with `offered` false: `Reply` with the result
+///     `{"content":[{"type":"text","text":<its why, or "This tool is off in Pitwall.">}],"isError":true}`.
+///   - any other name: the error -32602 `unknown tool <name>`.
+/// - `notifications/cancelled` with `params.requestId`: `Cancel` with that
+///   value. With no `requestId`: `Reply(None)`.
+pub fn step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep {
+    let _ = (message, ctx, tools);
+    not_built("E404")
+}
+
+/// The reply line of a call that the engine ran, for the JSON-RPC `id` as it
+/// came. One JSON object on one line.
+///
+/// - `Result(value)`: `{"jsonrpc":"2.0","id":<id>,"result":<value>}` when the
+///   whole line fits in `HUB_RESULT_MAX_BYTES`. Else the text blocks of
+///   `content` are kept in order until the budget, the last one cut at a
+///   character border, the other blocks and `structuredContent` dropped, and
+///   one text block `[Pitwall cut this result: <n> bytes left out]` added;
+///   `isError` stays (6.5 rule 4).
+/// - `Text { text, is_error }`: the result
+///   `{"content":[{"type":"text","text":<text>}],"isError":<is_error>}`.
+/// - `ServerError { server, code, message }`: the result with `isError` true
+///   and the text `<server> answered with error <code>: <message>`, the
+///   message cut at `EVENT_TEXT_MAX_BYTES` (6.5 rule 5).
+pub fn call_reply(id: &Value, outcome: &CallOutcome) -> String {
+    let _ = (id, outcome);
+    not_built("E404")
 }
 
 /// One JSON-RPC error object.

@@ -109,8 +109,12 @@ A record with the source 3 holds one JSON object that the engine made. Its key `
 | `checkpoint` | `n`, `kind`, `turn_id` | A checkpoint was made or found (section 10) |
 | `restore` | `n`, `saved_as` | The files were restored to checkpoint `n` |
 | `notice` | `level` (`info`, `warning`, `error`), `text` | The engine has something to say in the chat: a process that did not start, a checkpoint that failed |
+| `hub_approval` | `request_id`, `tool_name`, `title`, `description`, `input`, `server` | Part 4: the engine asks before an outside tool or `run_agent` (CONTRACTS-4.md section 9) |
+| `nested_run` | `chat_id`, `agent`, `model`, `title` | Part 4: a `run_agent` call made a nested chat (CONTRACTS-4.md section 13) |
 
 In a `blocks` list an attachment is its path and its media type. A note never holds a picture.
+
+The two notes of part 4 make events, so the Claude `DECODER_VERSION` grows by 1 (4 when part 4 merges after part 6 and before part 5).
 
 ## 5. Events and the Claude decoder (card E34)
 
@@ -261,9 +265,12 @@ The command line, in this order:
 <claude> --input-format stream-json --output-format stream-json --verbose
          --include-partial-messages --permission-prompt-tool stdio
          [--model <model>] [--effort <effort>] --append-system-prompt <start instruction>
-         --mcp-config <the hub entry> --allowedTools <the read-only hub tools>
+         --mcp-config <the hub entry> --allowedTools mcp__pitwall
+         [--disallowedTools <names>] [--agents <json>]
          [--resume <native_session_id>]
 ```
+
+Part 4: `--allowedTools mcp__pitwall`, then `[--disallowedTools <names>]`, then `[--agents <json>]`, before `[--resume …]`; the environment gets `MCP_TOOL_TIMEOUT` (CONTRACTS-4.md 5.4, 10.5, 12.3).
 
 The two hub flags are those of section 16.3 (third version).
 
@@ -356,6 +363,7 @@ Writes the interrupt line (6.3) when a turn runs, else it does nothing and answe
 5. A pending approval ends with `EXPIRED` when the process ends, and with `CANCELLED` (by `AGENT`) when the agent takes it back or the turn ends with the request still open (5.3). The decoder makes these events from the frames: the engine writes the note `approval` only for an answer of the owner.
 6. The pending approvals of a chat are in the state of the decoder. After a restart of the engine they are all `EXPIRED`: the process is gone (6.5).
 7. The engine never answers an approval by itself. No setting allows a tool for every chat in part 3: the owner's own Claude settings (`permissions` in his `settings.json`) already do that inside the agent.
+8. An approval can also be a question of the engine (CONTRACTS-4.md section 9): its `request_id` starts with `hub-`, `server` is set, and its options are `ALLOW_ONCE`, `ALLOW_ALWAYS` and `DENY`. Its answer writes no line to the agent. `ALLOW_ALWAYS` on a question of the agent, and `choice_id` on a question of the engine, are `INVALID_ARGUMENT`. The device `cli` may not answer a question of the engine (`FAILED_PRECONDITION`).
 
 ## 9. The store
 
@@ -363,7 +371,8 @@ Migration `0002_part3.sql`. `SCHEMA_VERSION` becomes 2.
 
 ```
 chat          chat_id PK, workspace_id FK, agent, account, title, model, effort,
-              native_session_id, last_seq, cuts, created_ms, active_ms
+              native_session_id, last_seq, cuts, created_ms, active_ms,
+              parent_chat_id (part 4, migration 0005)
 chat_turn     chat_id FK, turn_no (from 1), turn_id, first_seq, segment, offset,
               decoder_version, decoder_state, PK (chat_id, turn_no)
 chat_prompt   chat_id FK, prompt_id, state (accepted | delivered | cancelled),
@@ -419,6 +428,8 @@ ARCHITECTURE.md section 22.4 holds the method. What it leaves open:
 | `list_checkpoints`, `restore_checkpoint` | Section 10 | |
 
 All are commands of the upper engine (CONTRACTS-2.md section 5). A result that fits in no message frame is answered as an error of that command (`INTERNAL`), never with silence. The result of `create_chat` and of `restore_checkpoint` is stored for a repeated `command_id`. The others are not stored and are safe to repeat: `send_prompt` by its `prompt_id`, `answer_approval` by rule 4 of section 8, the rest by what they do. `restore_checkpoint` and `stop_chat` run beside the later commands of their connection: a process that does not listen takes `AGENT_STOP_WAIT` and `AGENT_KILL_WAIT` to stop.
+
+Part 4: `hub_call` runs beside the later commands of its connection. `model` of `create_chat` and `update_chat` is empty or a model name (CONTRACTS-4.md 13.2 rule 3: no space, no control character, not starting with `-`, at most `SUBAGENT_MODEL_MAX_BYTES`), else `INVALID_ARGUMENT` "Not a model name: <model>."
 
 ### 11.2 The stream `session:<chat_id>`
 
@@ -571,7 +582,7 @@ The owner pastes or drops a picture or a file, or picks one with the paperclip. 
 claude ──stdio── pitwall mcp --chat <chat_id> ──local socket── engine (the hub)
 ```
 
-`pitwall mcp` is a sub-command of the tool. It connects to the engine as the tool does (the local socket and its token), reads one JSON-RPC message for each line of its stdin, sends each as the command `hub_call { chat_id, message }`, and writes the `reply` of the answer as one line to its stdout when it is not empty. It writes nothing else to stdout: its errors go to stderr. It ends at the end of its stdin, and when the engine closes the connection (exit status 1 then). It keeps the order of the messages: one call at a time.
+`pitwall mcp` is a sub-command of the tool. It connects to the engine as the tool does (the local socket and its token), reads one JSON-RPC message for each line of its stdin, sends each as the command `hub_call { chat_id, message }`, and writes the `reply` of the answer as one line to its stdout when it is not empty. It writes nothing else to stdout: its errors go to stderr. It ends at the end of its stdin, and when the engine closes the connection (exit status 1 then). It keeps the order of the messages: one call at a time. Part 4: this becomes the rule of CONTRACTS-4.md 5.5 (calls side by side).
 
 ### 16.2 The hub
 
@@ -591,18 +602,24 @@ The methods (MCP, the version that the agent names):
 
 The hub is a pure function of the message and of what the engine knows of the chat (its workspace, project, organization, host): `hub::handle(message, &HubContext) -> Option<String>`. The engine fills `HubContext` for each call.
 
+Part 4: the engine answers with `hub::step` (CONTRACTS-4.md 5.2, 5.3); `handle` stays for the tests of part 3.
+
 ### 16.3 The entry of the agent
 
 The engine adds to the command line of 6.2, at each start of a process:
 
 ```
 --mcp-config {"mcpServers":{"pitwall":{"type":"stdio","command":"<tool>","args":["--root","<root>","mcp","--chat","<chat_id>"]}}}
---allowedTools mcp__pitwall__workspace_info
+--allowedTools mcp__pitwall
 ```
+
+Part 4: `--allowedTools mcp__pitwall`, the whole hub (CONTRACTS-4.md 5.4).
 
 `<tool>` is the program `pitwall` in the folder of the running `pitwalld` (the two always ship together: `/opt/pitwall/bin`, the `Helpers` of the app bundle, the folder of the Local service). The owner's own MCP servers stay: the engine never passes `--strict-mcp-config` to a chat. The name of the server is `pitwall`, so the tools are `mcp__pitwall__<tool>` for the agent, and `tool_call.source` is `mcp:pitwall` (decision 14).
 
 ### 16.4 The tools of part 3
+
+Part 4 adds the tools `run_agent` and `device_run`, and the tools of the outside servers (CONTRACTS-4.md sections 5, 13 and 14).
 
 `workspace_info`, with no argument (`inputSchema` `{"type":"object","properties":{}}`). A line with an empty value is left out (a plain folder has no branch). Description: `Where this chat works: the project, the branch and its base, the port block, the shared folders and the host.` The text, one fact on each line:
 

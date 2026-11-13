@@ -377,6 +377,7 @@ pub fn kind(event: &pb::AgentEvent) -> &'static str {
         Body::TurnCompleted(_) => "turn_completed",
         Body::SessionExited(_) => "session_exited",
         Body::Checkpoint(_) => "checkpoint",
+        Body::NestedRun(_) => "nested_run",
         Body::Raw(_) => "raw",
     }
 }

@@ -63,7 +63,7 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         case .checks:
             #expect(text(shell, ShellID.drawerMeta) == "3 of 4 passed")
             #expect(words.contains("Typecheck") && words.contains("iOS simulator build") && words.contains("running"))
-        case .terminal: break
+        case .terminal, .tools: break
         }
         // The header of design 15: the counts of the diff left of the host chip.
         let header = try #require(find(shell, ShellID.header))

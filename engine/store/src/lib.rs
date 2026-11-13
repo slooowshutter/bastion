@@ -3,7 +3,8 @@
 //! This file is the lead's: it opens the database and runs the migrations.
 //! Each table has its own file, written by one card: `orgs.rs` (E15),
 //! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
-//! `usage.rs` (E35), `usage_query.rs` (E47) and `agents.rs` (E56). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
+//! `usage.rs` (E35), `usage_query.rs` (E47), `agents.rs` (E56), `tools.rs`
+//! (E401) and `subagents.rs` (E402). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
 //! blocking call, and its caller decides on which thread it runs. That is the
@@ -20,7 +21,9 @@ pub mod agents;
 pub mod chats;
 pub mod orgs;
 pub mod projects;
+pub mod subagents;
 pub mod terminals;
+pub mod tools;
 pub mod usage;
 pub mod usage_query;
 pub mod workspaces;
@@ -28,17 +31,21 @@ pub mod workspaces;
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
 pub use orgs::GitLoginRow;
 pub use projects::ProjectRow;
+pub use subagents::{DeviceToolRow, SubAgentRow};
 pub use terminals::TerminalRow;
+pub use tools::{McpServerRow, McpToolRow, ToolStateRow};
 pub use usage::{LimitSampleRow, ToolCallRow, UsageRows, UsageTurnRow};
 pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 4] = [
+const MIGRATIONS: [&str; 5] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
     include_str!("../../migrations/0004_part5.sql"),
+    // In the order of the merges, not of the file numbers (CONTRACTS-4.md 4.1).
+    include_str!("../../migrations/0005_part4.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -233,8 +240,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 4);
-        assert_eq!(SCHEMA_VERSION, 4);
+        assert_eq!(store.version().expect("version"), 5);
+        assert_eq!(SCHEMA_VERSION, 5);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -267,7 +274,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 4 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 5 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -338,7 +345,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 4);
+        assert_eq!(SCHEMA_VERSION, 5);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(

@@ -38,6 +38,12 @@ pub struct Spec {
     pub allowed_tools: String,
     /// The session of the agent to go on with. Empty: a new one.
     pub resume: String,
+    /// The built-in tools that are off, for `--disallowedTools` (CONTRACTS-4.md
+    /// 10.5). Empty: no flag. `arguments` reads it from card E413.
+    pub disallowed_tools: Vec<String>,
+    /// The JSON of `--agents`: the sub-agents of the chat's organization
+    /// (CONTRACTS-4.md 12.3). Empty: no flag. `arguments` reads it from card E413.
+    pub agents_json: String,
 }
 
 /// The arguments after the program, in the order of CONTRACTS-3.md 6.2.

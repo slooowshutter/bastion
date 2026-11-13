@@ -69,6 +69,19 @@ pub async fn run_checks_part5(paths: &Paths, home: &Path) -> Vec<Check> {
     pitwall_protocol::not_built("E58")
 }
 
+/// The check `secrets` (CONTRACTS-4.md section 17): it passes when the
+/// folder `state/secrets/` is missing, or has mode 0700 and the file
+/// `secrets.json` is missing or has mode 0600 and parses. It fails, with what
+/// is wrong, for another mode or a file that does not parse ("The secrets
+/// file does not parse. Move it away; the engine then starts with no
+/// secrets, and each server asks for its secret again."). It reads no value
+/// and prints none: it names the count of slots only. Card E409 adds it to
+/// the list of checks.
+pub fn check_secrets(paths: &Paths) -> Check {
+    let _ = paths;
+    pitwall_core::not_built("E409")
+}
+
 /// The agent is found, and `claude --version` prints its version. That
 /// asks the vendor nothing: it uses no usage of an account.
 // ponytail: the PATH of this command, as for `tools`.

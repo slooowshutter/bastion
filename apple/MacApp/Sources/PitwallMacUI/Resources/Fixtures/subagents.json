@@ -1,0 +1,8 @@
+{
+  "subagents": [
+    {"subagentId": "2f6a7b8c-9d0e-4f1a-9b2c-4d5e6f7a8b9c", "organizationId": "o1", "name": "quick", "family": "claude", "description": "Small lookups in the code: list files, find a name.", "model": "haiku", "updatedMs": "1763000010000"},
+    {"subagentId": "3a7b8c9d-0e1f-4a2b-8c3d-5e6f7a8b9c0d", "organizationId": "o1", "name": "reviewer", "family": "claude", "description": "Reviews a diff before a commit.", "tools": ["Read", "Grep", "Glob"], "updatedMs": "1763000011000"},
+    {"subagentId": "4b8c9d0e-1f2a-4b3c-9d4e-6f7a8b9c0d1e", "organizationId": "o1", "name": "docs", "family": "opencode", "description": "Writes the docs of a change.", "model": "deepseek/deepseek-chat", "tools": ["read", "edit"], "updatedMs": "1763000012000"},
+    {"subagentId": "5c9d0e1f-2a3b-4c4d-8e5f-7a8b9c0d1e2f", "organizationId": "o2", "name": "planner", "family": "claude", "description": "Plans a feature of Fitfight.", "model": "opus", "updatedMs": "1763000013000"}
+  ]
+}

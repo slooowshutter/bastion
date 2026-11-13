@@ -4,8 +4,9 @@
 //! `create.rs` has the steps of `create_workspace`. `chats.rs` (card E37)
 //! has the chats of part 3 and their commands.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use pitwall_core::limits::FOLDER_ACCESS_WAIT;
 use std::sync::{Arc, Mutex};
@@ -18,15 +19,20 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{GitLoginRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
-use pitwall_term::registry::{OpenSpec, Registry, RestartPlace, Upper};
+use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, Upper};
 use pitwall_term::session::State as SessionState;
 use prost::Message;
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::add_open::AddContext;
+use crate::chats::hub_calls::HubCalls;
+use crate::device_tool::DeviceTools;
 use crate::folders::FolderTokens;
+use crate::mcp_servers::Servers;
+use crate::secrets::SecretStore;
+use crate::tool_memory::ToolMemory;
 use crate::tools::Tools;
-use crate::{add_clone, add_create, add_open, copy, folders, git, logins, project_file};
+use crate::{add_clone, add_create, add_open, copy, device_run, folders, git, logins, project_file};
 
 /// What an engine is made of.
 #[derive(Clone)]
@@ -42,6 +48,57 @@ pub struct EngineOptions {
     /// The two Finder settings of CONTRACTS-2.md 5.4.
     pub documents_synced: bool,
     pub desktop_synced: bool,
+}
+
+/// The waits of part 4 (CONTRACTS-4.md 16.1). `Waits::default()` takes each
+/// from `limits.rs`; a test passes short ones to `Engine::start_with_waits`.
+#[derive(Debug, Clone)]
+pub struct Waits {
+    /// `HUB_APPROVAL_WAIT`: an engine question waits.
+    pub hub_approval: Duration,
+    /// `RUN_AGENT_MAX`: a nested run waits for its turn.
+    pub run_agent: Duration,
+    /// `DEVICE_APPROVAL_WAIT`: a device card waits.
+    pub device_approval: Duration,
+    /// `DEVICE_REPLY_MARGIN`: added to the host's wait for a device answer.
+    pub device_reply_margin: Duration,
+    /// `MCP_CONNECT_WAIT`: a connect, one answer of the handshake, one request of OAuth.
+    pub mcp_connect: Duration,
+    /// `MCP_CALL_MAX`: the answer to one `tools/call`.
+    pub mcp_call: Duration,
+    /// `MCP_RETRY_FIRST`: the first wait before a server is connected again.
+    pub mcp_retry_first: Duration,
+    /// `MCP_RETRY_MAX`: the longest wait before a server is connected again.
+    pub mcp_retry_max: Duration,
+    /// `OAUTH_LOGIN_WAIT`: a login flow.
+    pub oauth_login: Duration,
+}
+
+impl Default for Waits {
+    fn default() -> Waits {
+        Waits {
+            hub_approval: limits::HUB_APPROVAL_WAIT,
+            run_agent: limits::RUN_AGENT_MAX,
+            device_approval: limits::DEVICE_APPROVAL_WAIT,
+            device_reply_margin: limits::DEVICE_REPLY_MARGIN,
+            mcp_connect: limits::MCP_CONNECT_WAIT,
+            mcp_call: limits::MCP_CALL_MAX,
+            mcp_retry_first: limits::MCP_RETRY_FIRST,
+            mcp_retry_max: limits::MCP_RETRY_MAX,
+            oauth_login: limits::OAUTH_LOGIN_WAIT,
+        }
+    }
+}
+
+/// The role of the engine, as `pitwalld --role` says (CONTRACTS-4.md 14.5
+/// rule 1). Not a field of `EngineOptions`: four tests that exist build it
+/// with every field. `pitwalld` gives it to `Engine::start_with`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineRole {
+    /// The engine of a host (also every engine of a test that does not say).
+    Host,
+    /// The Local engine of the app on a Mac of the owner.
+    Local,
 }
 
 /// What the engine knows about a login beside its row: `gh` says the rest.
@@ -76,6 +133,27 @@ pub(crate) struct Inner {
     pub(crate) ports: crate::ports::Scans,
     /// Part 5: the statuses of `check_agent` that are kept (card E57).
     pub(crate) agent_status: crate::agent_check::StatusCache,
+    /// Part 4: the role of the engine (14.5 rule 1).
+    #[allow(dead_code)] // The guard of card E419 reads it.
+    pub(crate) role: EngineRole,
+    /// Part 4: the waits of the engine (CONTRACTS-4.md 16.1).
+    #[allow(dead_code)] // Read by the cards E410, E411, E414 and E415b.
+    pub(crate) waits: Waits,
+    /// Part 4: the protected store, opened at its first use (`secrets`).
+    pub(crate) secrets: tokio::sync::OnceCell<SecretStore>,
+    /// Part 4: the memory copy of the tools, loaded at its first use (`tool_memory`).
+    pub(crate) tool_memory: tokio::sync::OnceCell<ToolMemory>,
+    /// Part 4: the calls of the hub that wait (5.3).
+    pub(crate) hub_calls: HubCalls,
+    /// Part 4: the outside MCP servers (section 6).
+    #[allow(dead_code)] // Card E410 keeps its servers here.
+    pub(crate) servers: Servers,
+    /// Part 4: the devices of the device tool (section 14).
+    #[allow(dead_code)] // The cards E415a and E415b keep their state here.
+    pub(crate) devices: DeviceTools,
+    /// Part 4: the workspaces where a nested run runs now (13.2 rule 4).
+    #[allow(dead_code)] // Card E414 takes and gives back these locks.
+    pub(crate) run_locks: Mutex<HashSet<String>>,
 }
 
 /// The engine of part 2. Cheap to clone. All clones are the same engine.
@@ -239,6 +317,12 @@ pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_i
     env
 }
 
+/// The registry of agents for `run_agent` (CONTRACTS-4.md 13.1): id and
+/// name. Before part 5 only `claude`; part 5 gives its registry here.
+fn agents() -> Vec<(String, String)> {
+    vec![("claude".to_string(), "Claude Code".to_string())]
+}
+
 fn done(_: ()) -> Outcome {
     Outcome::Done(pb::Done {})
 }
@@ -253,10 +337,27 @@ fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
 impl Engine {
     /// Makes the engine, does the work of a start (CONTRACTS-2.md 6.6 and
     /// 7), and sets itself above the registry.
+    /// The role is `Host`.
     pub async fn start(options: EngineOptions) -> Result<Engine, EngineError> {
+        Engine::start_with(options, Waits::default(), EngineRole::Host).await
+    }
+
+    /// `start` with the waits of part 4 that a test sets short
+    /// (CONTRACTS-4.md 16.1). The role is `Host`.
+    #[doc(hidden)]
+    pub async fn start_with_waits(options: EngineOptions, waits: Waits) -> Result<Engine, EngineError> {
+        Engine::start_with(options, waits, EngineRole::Host).await
+    }
+
+    /// `start` with the waits and the role (CONTRACTS-4.md 14.5 rule 1, 16.1).
+    /// `pitwalld` calls it with `Waits::default()` and its `--role`; a test
+    /// with short waits and the role it checks. Card E419 adds the start of
+    /// part 4 (21.4).
+    pub async fn start_with(options: EngineOptions, waits: Waits, role: EngineRole) -> Result<Engine, EngineError> {
         let engine = Engine {
             inner: Arc::new(Inner {
                 options,
+                role,
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
                 lines: Mutex::new(HashMap::new()),
@@ -268,6 +369,13 @@ impl Engine {
                 crash: Default::default(),
                 ports: Default::default(),
                 agent_status: Default::default(),
+                waits,
+                secrets: tokio::sync::OnceCell::new(),
+                tool_memory: tokio::sync::OnceCell::new(),
+                hub_calls: HubCalls::new(),
+                servers: Servers::new(),
+                devices: DeviceTools::new(),
+                run_locks: Mutex::new(HashSet::new()),
             }),
         };
         // 1. A workspace that was being made when the engine stopped.
@@ -308,6 +416,10 @@ impl Engine {
         }
         // Part 3: every chat is read from its journal (CONTRACTS-3.md 6.5).
         engine.load_chats().await?;
+        // Part 4: a device whose token was revoked loses its row before the
+        // snapshot is made (14.2 rule 4). Card E415a writes it; until then it
+        // does nothing.
+        engine.forget_revoked_devices().await;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
@@ -339,6 +451,31 @@ impl Engine {
 
     pub(crate) fn paths(&self) -> &Paths {
         &self.inner.options.paths
+    }
+
+    /// The protected store of part 4 (CONTRACTS-4.md section 7), opened at
+    /// its first use, so no engine of an older test reaches it.
+    #[allow(dead_code)] // Called by the cards E410 and E419.
+    pub(crate) async fn secrets(&self) -> Result<&SecretStore, EngineError> {
+        self.inner
+            .secrets
+            .get_or_try_init(|| async { SecretStore::open(self.paths()).await.map_err(EngineError::from) })
+            .await
+    }
+
+    /// The memory copy of the tools (CONTRACTS-4.md 4.2 rule 8), loaded
+    /// under the store lock at its first use, with the agents of the
+    /// registry. It takes the store lock: never call it inside
+    /// `self.store(|s| …)`, get it before.
+    pub(crate) async fn tool_memory(&self) -> Result<&ToolMemory, EngineError> {
+        self.inner
+            .tool_memory
+            .get_or_try_init(|| async {
+                let memory = self.store(ToolMemory::load)?;
+                memory.set_agents(agents());
+                Ok(memory)
+            })
+            .await
     }
 
     pub(crate) fn registry(&self) -> &Registry {
@@ -642,7 +779,8 @@ impl Engine {
 
     // ---------------------------------------------------------- commands
 
-    async fn run(&self, body: Body, local: bool) -> Result<Outcome, EngineError> {
+    async fn run(&self, body: Body, caller: &Caller) -> Result<Outcome, EngineError> {
+        let local = caller.local;
         match body {
             Body::ListFolder(list) => {
                 check_folder_access(&self.folder_of(&list.folder_token)?).await?;
@@ -753,7 +891,7 @@ impl Engine {
                 ErrorCode::FailedPrecondition,
                 "the tool hub answers only on the local socket of the host",
             )),
-            Body::HubCall(call) => self.hub_call(call).await.map(Outcome::HubReply),
+            Body::HubCall(call) => self.hub_call(call, caller).await.map(Outcome::HubReply),
             // Part 6 (CONTRACTS-6.md section 2). `review.rs` has the wiring
             // of the cards E42, E43 and E44; card E47 is in the store.
             Body::ListFiles(list) => self.list_files(list).await.map(Outcome::Files),
@@ -780,7 +918,28 @@ impl Engine {
             Body::AllowProjectConfig(allow) => self.allow_project_config(allow).await.map(done),
             Body::RemoveNestedRepo(remove) => self.remove_nested_repo(remove).await.map(done),
             Body::ListModels(list) => self.list_models(list).await.map(Outcome::Models),
-            other => Err(EngineError::internal("a command", format!("{other:?} is not a command of part 2"))),
+            // Part 4 (CONTRACTS-4.md section 2). The guards of the device
+            // `cli`, the role and the carrier come before these arms (card E419).
+            Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
+            Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
+            Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
+            Body::BeginMcpLogin(begin) => self.begin_mcp_login(begin).await.map(Outcome::McpLogin),
+            Body::FinishMcpLogin(finish) => self.finish_mcp_login(finish).await.map(Outcome::McpServer),
+            Body::ReconnectMcpServer(re) => self.reconnect_mcp_server(&re.server_id).await.map(Outcome::McpServer),
+            Body::ListChatTools(list) => self.list_chat_tools(&list.chat_id).await.map(Outcome::ChatTools),
+            Body::SetToolState(set) => self.set_tool_state(set).await.map(done),
+            Body::UpsertSubagent(up) => self.upsert_subagent(up).await.map(Outcome::Subagent),
+            Body::RemoveSubagent(rm) => self.remove_subagent(&rm.subagent_id).await.map(done),
+            Body::ReadSubagent(read) => self.read_subagent(&read.subagent_id).await.map(Outcome::Subagent),
+            Body::RegisterDevice(reg) => self.register_device(caller, reg).await.map(Outcome::Device),
+            Body::UnregisterDevice(_) => self.unregister_device(caller).await.map(done),
+            Body::AnswerDeviceRun(answer) => self.answer_device_run(caller, answer).await.map(done),
+            Body::RunDeviceCommand(run) => device_run::run(&run, &self.inner.options.home).await.map(Outcome::DeviceRunResult),
+            // The name only: a field of a command can hold a secret.
+            other => Err(EngineError::internal(
+                "a command",
+                format!("{} is not a command of this engine", body_name(&other)),
+            )),
         }
     }
 
@@ -1176,10 +1335,13 @@ impl Engine {
                 | Body::DeleteWorkspace(_)
                 // Part 5 (the table of CONTRACTS-5.md section 2).
                 | Body::OpenAgentLogin(_)
+                // Part 4 (the table of CONTRACTS-4.md section 2).
+                | Body::FinishMcpLogin(_)
+                | Body::RunDeviceCommand(_)
         )
     }
 
-    async fn execute_command(&self, command: pb::Command, local: bool) -> pb::CommandResult {
+    async fn execute_command(&self, command: pb::Command, caller: &Caller) -> pb::CommandResult {
         let command_id = command.command_id.clone();
         let answer = |result: Result<Outcome, EngineError>| pb::CommandResult {
             command_id: command_id.clone(),
@@ -1239,7 +1401,7 @@ impl Engine {
         let ran = again.is_none();
         let result = match again {
             Some(result) => result,
-            None => answer(self.run(body, local).await),
+            None => answer(self.run(body, caller).await),
         };
         if ran
             && stored
@@ -1297,12 +1459,47 @@ impl Upper for Engine {
                 | Some(Body::ReadProjectConfig(_))
                 | Some(Body::RemoveNestedRepo(_))
                 | Some(Body::ListModels(_))
+                // Part 4 (the "yes" rows of CONTRACTS-4.md section 2): a
+                // call of the hub can wait many minutes, a login asks a
+                // server, a device command runs.
+                | Some(Body::HubCall(_))
+                | Some(Body::RemoveMcpServer(_))
+                | Some(Body::BeginMcpLogin(_))
+                | Some(Body::FinishMcpLogin(_))
+                | Some(Body::ReconnectMcpServer(_))
+                | Some(Body::ListChatTools(_))
+                | Some(Body::ReadSubagent(_))
+                | Some(Body::RunDeviceCommand(_))
         )
     }
 
     fn execute(&self, command: pb::Command, local: bool) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
-        let engine = self.clone();
-        Box::pin(async move { engine.execute_command(command, local).await })
+        let caller = Caller {
+            local,
+            ..Default::default()
+        };
+        self.execute_from(command, &caller)
+    }
+
+    fn execute_from(
+        &self,
+        command: pb::Command,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = pb::CommandResult> + Send>> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        Box::pin(async move { engine.execute_command(command, &caller).await })
+    }
+
+    fn watch_device(
+        &self,
+        caller: &Caller,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<DeviceSubscription, EngineError>> + Send>> {
+        let (engine, caller) = (self.clone(), caller.clone());
+        Box::pin(async move { engine.watch_device(&caller).await })
+    }
+
+    fn connection_closed(&self, caller: &Caller) {
+        self.hub_connection_closed(caller);
     }
 
     fn refresh(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
@@ -1344,6 +1541,82 @@ impl Upper for Engine {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<pitwall_term::registry::SessionSubscription, EngineError>> + Send>> {
         let engine = self.clone();
         Box::pin(async move { engine.watch_session(&chat_id, position, lagged).await })
+    }
+}
+
+/// The snake-case name of a command, for an error that must not hold a field
+/// of the command (CONTRACTS-4.md 21.2: the value of `set_mcp_secret` is a
+/// secret).
+fn body_name(body: &Body) -> &'static str {
+    match body {
+        Body::OpenTerminal(_) => "open_terminal",
+        Body::ResizeTerminal(_) => "resize_terminal",
+        Body::CloseTerminal(_) => "close_terminal",
+        Body::ListTerminals(_) => "list_terminals",
+        Body::ListFolder(_) => "list_folder",
+        Body::OpenProject(_) => "open_project",
+        Body::ListRepos(_) => "list_repos",
+        Body::CloneProject(_) => "clone_project",
+        Body::CreateProject(_) => "create_project",
+        Body::UpdateProject(_) => "update_project",
+        Body::RemoveProject(_) => "remove_project",
+        Body::CreateWorkspace(_) => "create_workspace",
+        Body::RetryWorkspace(_) => "retry_workspace",
+        Body::DiscardWorkspace(_) => "discard_workspace",
+        Body::CopyAgain(_) => "copy_again",
+        Body::CreateOrganization(_) => "create_organization",
+        Body::UpdateOrganization(_) => "update_organization",
+        Body::CreateGitLogin(_) => "create_git_login",
+        Body::CheckGitLogin(_) => "check_git_login",
+        Body::CreateChat(_) => "create_chat",
+        Body::UpdateChat(_) => "update_chat",
+        Body::SendPrompt(_) => "send_prompt",
+        Body::CancelPrompt(_) => "cancel_prompt",
+        Body::InterruptChat(_) => "interrupt_chat",
+        Body::AnswerApproval(_) => "answer_approval",
+        Body::StopChat(_) => "stop_chat",
+        Body::RetryChat(_) => "retry_chat",
+        Body::ReadEvents(_) => "read_events",
+        Body::ListCheckpoints(_) => "list_checkpoints",
+        Body::RestoreCheckpoint(_) => "restore_checkpoint",
+        Body::UploadAttachment(_) => "upload_attachment",
+        Body::HubCall(_) => "hub_call",
+        Body::ListFiles(_) => "list_files",
+        Body::ReadFile(_) => "read_file",
+        Body::WriteFile(_) => "write_file",
+        Body::DiffWorkspace(_) => "diff_workspace",
+        Body::DiffFile(_) => "diff_file",
+        Body::CreatePullRequest(_) => "create_pull_request",
+        Body::PreviewArchive(_) => "preview_archive",
+        Body::ArchiveWorkspace(_) => "archive_workspace",
+        Body::RestoreWorkspace(_) => "restore_workspace",
+        Body::DeleteWorkspace(_) => "delete_workspace",
+        Body::UsageQuery(_) => "usage_query",
+        Body::LimitHistory(_) => "limit_history",
+        Body::PushBranch(_) => "push_branch",
+        Body::UpsertAgent(_) => "upsert_agent",
+        Body::RemoveAgent(_) => "remove_agent",
+        Body::CheckAgent(_) => "check_agent",
+        Body::OpenAgentLogin(_) => "open_agent_login",
+        Body::ListModels(_) => "list_models",
+        Body::AllowProjectConfig(_) => "allow_project_config",
+        Body::RemoveNestedRepo(_) => "remove_nested_repo",
+        Body::ReadProjectConfig(_) => "read_project_config",
+        Body::UpsertMcpServer(_) => "upsert_mcp_server",
+        Body::RemoveMcpServer(_) => "remove_mcp_server",
+        Body::SetMcpSecret(_) => "set_mcp_secret",
+        Body::BeginMcpLogin(_) => "begin_mcp_login",
+        Body::FinishMcpLogin(_) => "finish_mcp_login",
+        Body::ReconnectMcpServer(_) => "reconnect_mcp_server",
+        Body::ListChatTools(_) => "list_chat_tools",
+        Body::SetToolState(_) => "set_tool_state",
+        Body::UpsertSubagent(_) => "upsert_subagent",
+        Body::RemoveSubagent(_) => "remove_subagent",
+        Body::ReadSubagent(_) => "read_subagent",
+        Body::RegisterDevice(_) => "register_device",
+        Body::UnregisterDevice(_) => "unregister_device",
+        Body::AnswerDeviceRun(_) => "answer_device_run",
+        Body::RunDeviceCommand(_) => "run_device_command",
     }
 }
 

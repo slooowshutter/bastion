@@ -135,6 +135,8 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
     case changes
     case checks
     case terminal
+    /// Part 4: the tools of the open chat (CONTRACTS-4.md 11.1, card A402).
+    case tools
 
     /// The title in the head of the drawer, and the tooltip of its icon.
     public var title: String {
@@ -143,6 +145,7 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         case .changes: "Changes"
         case .checks: "Checks"
         case .terminal: "Terminal"
+        case .tools: "Tools"
         }
     }
 
@@ -154,6 +157,7 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         case .changes: "plusminus"
         case .checks: "checklist"
         case .terminal: "terminal"
+        case .tools: "wrench.and.screwdriver"
         }
     }
 
@@ -166,6 +170,7 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         case .changes: "Changes come with workspaces."
         case .checks: "Checks come with the review part."
         case .terminal: "The terminals are in the middle while no chat is open."
+        case .tools: "Open a chat to see its tools."
         }
     }
 }

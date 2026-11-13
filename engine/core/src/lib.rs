@@ -4,10 +4,12 @@
 pub mod error;
 pub mod limits;
 pub mod paths;
+pub mod secret;
 
 pub use error::EngineError;
 pub use paths::Paths;
 pub use pitwall_protocol::not_built;
+pub use secret::Secret;
 
 /// The build string of this engine. `hello.build` must equal it (exact build
 /// match, ARCHITECTURE.md section 5.2). The release and deploy scripts set
