@@ -1581,6 +1581,10 @@ enum LostWhy {
   LOST_WHY_CHANGED_COPY = 3;
   // A folder that is a git repository of its own.
   LOST_WHY_NESTED_REPO = 4;
+  // A file whose bytes a checkout would change: git changes its line ends,
+  // or a clean filter changes its size (CONTRACTS-6.md decision 37). A
+  // restore would write the bytes of the tree, not those on the disk.
+  LOST_WHY_CHANGED_BYTES = 5;
 }
 
 message LostFile {

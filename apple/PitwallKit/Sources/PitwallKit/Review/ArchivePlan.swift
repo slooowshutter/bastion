@@ -6,15 +6,20 @@ import Foundation
 /// Why an archive would not keep an entry by itself (`LostWhy` of the schema).
 public enum LostReason: String, Equatable, Sendable {
     case tooLarge, ignored, changedCopy, nestedRepo
+    /// A checkout would change the bytes of the file (line ends, a clean
+    /// filter): CONTRACTS-6.md decision 37.
+    case changedBytes
 
     /// The words of the sheet: "Too large for a checkpoint", "Ignored by
-    /// git", "A changed copy of a project file", "A git repository of its own".
+    /// git", "A changed copy of a project file", "A git repository of its
+    /// own", "Git would change its bytes".
     public var text: String {
         switch self {
         case .tooLarge: "Too large for a checkpoint"
         case .ignored: "Ignored by git"
         case .changedCopy: "A changed copy of a project file"
         case .nestedRepo: "A git repository of its own"
+        case .changedBytes: "Git would change its bytes"
         }
     }
 }
