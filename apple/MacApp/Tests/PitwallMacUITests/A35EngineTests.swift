@@ -109,6 +109,8 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
     app.notifier = Notifier(bundleIdentifier: "dev.pitwall.test", makePoster: { poster })
     var opened: [URL] = []
     app.review.openURL = { opened.append($0) }
+    // No alert in a test: a close of unsaved text would wait for a click.
+    app.review.confirmDiscard = { _ in true }
     var vnc: [URL] = []
     app.openScreenSharing = { vnc.append($0) }
 
@@ -145,7 +147,8 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         try await eventually("the peek shows the file") { (find(shell, PeekID.code) as? CodeView)?.text == "one\ntwo\nthree\n" }
         #expect(press(shell, PeekID.openFull))
         let editor = try #require(find(shell, ShellID.cover) as? EditorView)
-        editor.onAction?(.save("one\ntwo\nthree\nfour\n"))
+        try a35Type(editor, "one\ntwo\nthree\nfour\n")
+        #expect(press(shell, EditorID.save))
         try await eventually("the save is on the disk") {
             (try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "one\ntwo\nthree\nfour\n"
         }
@@ -155,12 +158,14 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
 
         // The file changes under the editor: a save with the old revision is a conflict, and nothing is written.
         try Data("theirs\n".utf8).write(to: folder.appendingPathComponent("notes.txt"))
-        editor.onAction?(.save("mine\n"))
+        try a35Type(editor, "mine\n")
+        #expect(press(shell, EditorID.save))
         try await eventually("the conflict shows both texts") { editor.model.conflict?.theirs == "theirs\n" }
         #expect((try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "theirs\n")
-        editor.onAction?(.keepMine("mine\n"))
+        #expect(press(shell, EditorID.keepMine))
         try await eventually("mine is on the disk") { (try? String(contentsOf: folder.appendingPathComponent("notes.txt"), encoding: .utf8)) == "mine\n" }
-        editor.onAction?(.close)
+        try await eventually("the editor is clean again") { !app.review.editorIsDirty && editor.model.conflict == nil }
+        #expect(press(shell, EditorID.close) && find(shell, ShellID.cover) == nil)
 
         // The Changes drawer: the file and its diff, from the real `git diff`.
         #expect(press(shell, ShellID.tool(.changes)))
@@ -175,7 +180,8 @@ private func git(_ folder: URL, _ arguments: [String]) throws {
         // The Checks drawer of a branch with no GitHub origin: no pull request, and it says so.
         #expect(press(shell, ShellID.tool(.checks)))
         shell.layoutSubtreeIfNeeded()
-        #expect(text(shell, ChecksID.empty) == "This branch has no pull request.")
+        #expect(text(shell, ReviewID.hintText)?.contains("the origin of this project is not there") == true)
+        #expect(text(shell, ReviewID.hintButton) == "Show changes" && isOn(shell, ReviewID.hintButton))
         #expect(find(shell, PullRequestBarID.create)?.isHidden != false, "no Open PR without a GitHub origin")
 
         // The host chip of the Local engine has no Screen Sharing: this Mac is the screen.

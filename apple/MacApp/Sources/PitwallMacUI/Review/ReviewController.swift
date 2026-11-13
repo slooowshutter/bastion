@@ -59,7 +59,15 @@ public final class ReviewController {
     /// The titles of the chats of the selected workspace, the newest first.
     var chatTitles: @MainActor () -> [String] = { [] }
     /// Sends a prompt of the app to the chat on the screen ("Rebase").
-    var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) -> Void = { _, _ in }
+    /// It answers when the prompt was sent or refused.
+    var sendPrompt: @MainActor (_ text: String, _ selection: WorkSelection) async -> Void = { _, _ in }
+    /// Why no forward can go to a host (it has no token on this Mac), for
+    /// the owner. `nil`: nothing stands in the way.
+    var forwardProblem: @MainActor (_ hostID: String) -> String? = { _ in nil }
+    /// "Try again" of a workspace whose setup failed, as its bar does.
+    var retryWorkspace: @MainActor (_ workspaceID: String) -> Void = { _ in }
+    /// Opens the settings of an organization (its GitHub login).
+    var openOrganizationSettings: @MainActor (_ organizationID: String) -> Void = { _ in }
     /// Opens the list of the workspaces (the button of an empty drawer).
     var showWorkspaces: @MainActor () -> Void = {}
     /// Opens a drawer (a turn that edited files does not; the owner does).
@@ -105,7 +113,8 @@ public final class ReviewController {
     final class EditorSession {
         var path: String
         var model = EditorModel()
-        var isDirty = false
+        /// The text of the view is not the text that was read or saved.
+        var isDirty: Bool { view.isDirty }
         let view: EditorView
 
         init(path: String) {
@@ -156,6 +165,8 @@ public final class ReviewController {
     /// The key of the workspace that a sheet belongs to.
     private var sheetKey: Key?
     private var forwards: [Key: [UInt16: Forward]] = [:]
+    /// The workspaces whose "Rebase" prompt is on its way: one at a time.
+    private var rebasing: Set<Key> = []
 
     private var filesView: FilesDrawerView?
     private var changesView: ChangesDrawerView?
@@ -223,7 +234,9 @@ public final class ReviewController {
             if let sample, next != nil { seed(sample) }
         }
         // The connection of a host can come after its workspace is selected.
-        if let key, !watched, let selection = ready, isGit(selection), let connection = connection(key.hostID) {
+        // A stream that the host ended is not asked again here: only at a
+        // new connection or on "Try again" (else each answer would ask again).
+        if let key, !watched, gitEnded.isEmpty, let selection = ready, isGit(selection), let connection = connection(key.hostID) {
             watched = true
             Task { await connection.watchGit(key.workspaceID) }
             // The counts of the header are read when the workspace shows (4.3).
@@ -265,9 +278,10 @@ public final class ReviewController {
             changed()
         case .ended(let workspaceID, _, let message):
             guard key == Key(hostID: hostID, workspaceID: workspaceID) else { return }
-            gitEnded = message
+            // The connection let go of the stream. It is asked again at the
+            // next connection or on "Try again", never by itself.
+            gitEnded = message.isEmpty ? "the host ended the stream" : message
             watched = false
-            // It is asked again at the next connection, not in a loop.
             changed()
         }
     }
@@ -280,6 +294,14 @@ public final class ReviewController {
             watched = false
         }
         refresh()
+    }
+
+    /// "Try again" of a `git:` stream that the host ended.
+    public func retryGit() {
+        guard key != nil, !gitEnded.isEmpty else { return }
+        gitEnded = ""
+        watched = false
+        changed()
     }
 
     /// The end of a turn that edited files in a workspace (3.5 and 4.3).
@@ -323,6 +345,7 @@ public final class ReviewController {
     /// editor and the sheets into the shell, as the state says now.
     public func render() {
         installKeys()
+        closeStaleForwards()
         renderHeader()
         renderDrawer()
         renderPeek()
@@ -359,7 +382,9 @@ public final class ReviewController {
         guard let git else { return bar }
         if git.hasPullRequest { bar.pullRequest = PullRequestInfo(git.pullRequest) }
         bar.canCreate = canCreatePullRequest(selection) && isReady(selection.hostID)
-        bar.unpushed = git.unpushed
+        // Only a GitHub origin is ever pushed (5.1): else the button could
+        // only answer "this project has no GitHub origin".
+        bar.unpushed = Self.isGitHub(selection.project?.originURL ?? "") ? git.unpushed : 0
         bar.isPushing = isPushing
         bar.error = pushError.isEmpty ? git.prError : pushError
         return bar
@@ -381,7 +406,8 @@ public final class ReviewController {
 
     private func behindModel(_ selection: WorkSelection) -> BehindModel {
         guard let git, !git.noOrigin, git.behind > 0 else { return BehindModel() }
-        return BehindModel(base: Self.base(selection), behind: git.behind, isEnabled: isReady(selection.hostID))
+        let busy = key.map(rebasing.contains) ?? false
+        return BehindModel(base: Self.base(selection), behind: git.behind, isEnabled: isReady(selection.hostID) && !busy)
     }
 
     /// The base as the owner reads it: "origin/main".
@@ -390,9 +416,31 @@ public final class ReviewController {
         return "origin/\(branch.isEmpty ? "main" : branch)"
     }
 
+    /// The ports that listen in a workspace now.
+    private func listening(_ key: Key) -> [PWListeningPort] {
+        if let sample, key == self.key { return sample.ports }
+        return ports(key.hostID).byWorkspace[key.workspaceID] ?? []
+    }
+
+    /// A forward whose port stopped listening on the host is closed: its
+    /// link is gone, so nothing else could stop it, and it would count in
+    /// `FORWARDS_MAX` for good.
+    private func closeStaleForwards() {
+        for (key, open) in forwards {
+            let listed = Set(listening(key).compactMap { UInt16(exactly: $0.port) })
+            for (port, forward) in open where !listed.contains(port) && !forward.isOpening {
+                forwards[key]?[port] = nil
+                if forward.localPort != nil {
+                    Task { await self.forwarder.close(workspaceID: key.workspaceID, port: port) }
+                }
+            }
+            if forwards[key]?.isEmpty == true { forwards[key] = nil }
+        }
+    }
+
     private func portLinks() -> [PortLink] {
         guard let key else { return [] }
-        let listening = sample?.ports ?? ports(key.hostID).byWorkspace[key.workspaceID] ?? []
+        let listening = listening(key)
         let open = forwards[key] ?? [:]
         return listening.compactMap { port in
             guard let number = UInt16(exactly: port.port) else { return nil }
@@ -416,7 +464,15 @@ public final class ReviewController {
             return
         }
         guard selection.workspace.state == .ready else {
-            hint("This workspace is not ready yet. Its \(drawer.title.lowercased()) show when its setup is done.", button: nil, action: nil)
+            if selection.workspace.state == .failed {
+                // A failed setup is never done by itself: the owner tries again.
+                let id = selection.workspace.workspaceID
+                hint("The setup of this workspace failed. Its \(drawer.title.lowercased()) show once it is ready.", button: "Try again") { [weak self] in
+                    self?.retryWorkspace(id)
+                }
+            } else {
+                hint("This workspace is being set up. Its \(drawer.title.lowercased()) show when that is done.", button: nil, action: nil)
+            }
             return
         }
         switch drawer {
@@ -465,13 +521,32 @@ public final class ReviewController {
                 }
                 return
             }
-            // A branch with no pull request: the drawer offers to make one.
-            if let git, !git.hasPullRequest, canCreatePullRequest(selection) {
-                let pushes = git.unpushed > 0 || git.ahead > 0
-                hint(
-                    pushes ? "This branch has no pull request." : "This branch has no pull request, and no commit to propose yet.",
-                    button: pushes ? "Open PR" : nil
-                ) { [weak self] in self?.send(PullRequestBarAction.createPullRequest) }
+            // The stream ended before it said anything: the owner asks again.
+            if git == nil, !gitEnded.isEmpty {
+                hint("The state of the branch was not read: \(gitEnded)", button: "Try again") { [weak self] in self?.retryGit() }
+                return
+            }
+            // A branch with no pull request: the drawer says the next step.
+            if let git, !git.hasPullRequest {
+                if canCreatePullRequest(selection) {
+                    let pushes = git.unpushed > 0 || git.ahead > 0
+                    hint(
+                        pushes ? "This branch has no pull request." : "This branch has no pull request, and no commit to propose yet.",
+                        button: pushes ? "Open PR" : "Show changes"
+                    ) { [weak self] in
+                        if pushes { self?.send(PullRequestBarAction.createPullRequest) } else { self?.openDrawer(.changes) }
+                    }
+                } else if Self.isGitHub(selection.project?.originURL ?? ""), let organizationID = selection.project?.organizationID {
+                    hint(
+                        "This branch has no pull request. To make one, the organization of this project needs a GitHub login.",
+                        button: "Organization settings"
+                    ) { [weak self] in self?.openOrganizationSettings(organizationID) }
+                } else {
+                    hint(
+                        "This branch has no pull request. Pull requests are made on GitHub, and the origin of this project is not there.",
+                        button: "Show changes"
+                    ) { [weak self] in self?.openDrawer(.changes) }
+                }
                 return
             }
             let model = checksModel()
@@ -694,6 +769,10 @@ public final class ReviewController {
         switch action {
         case .close:
             peek = nil
+        case .retry:
+            next.errors[next.path] = nil
+            peek = next
+            readForPeek(next.path)
         case .back:
             guard let before = next.history.popLast() else { return }
             next.path = before
@@ -765,7 +844,7 @@ public final class ReviewController {
             session.view.model = session.model
         } else {
             session.view.model = session.model
-            readForEditor(session, of: key)
+            readForEditor(session, of: key, asked: true)
         }
         changed()
     }
@@ -778,9 +857,12 @@ public final class ReviewController {
         if session.view.model != session.model { session.view.model = session.model }
     }
 
-    /// Reads the file of the editor again: the first read, "Reload", and
-    /// "Take theirs". What the owner typed is replaced.
-    private func readForEditor(_ session: EditorSession, of key: Key) {
+    /// Reads the file of the editor again. `asked`: the owner asked for it
+    /// (the first read, "Reload", "Try again", "Take theirs"), and what he
+    /// typed is replaced. Else it is the reload after a poll: when the
+    /// owner typed while the read was on its way, his text stays and the
+    /// editor says "Changed on disk" (CONTRACTS-6.md 3.6).
+    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) {
         guard let connection = connection(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
@@ -792,13 +874,23 @@ public final class ReviewController {
             guard self.editors[key] === session else { return }
             switch result {
             case .success(let content):
-                session.model.document = Self.document(path, content)
-                session.model.diskChanged = false
-                session.model.conflict = nil
-                session.model.error = ""
-                session.isDirty = false
+                if !asked, session.isDirty {
+                    session.model.diskChanged = true
+                } else {
+                    session.model.document = Self.document(path, content)
+                    session.model.diskChanged = false
+                    session.model.deleted = false
+                    session.model.conflict = nil
+                    session.model.error = ""
+                }
             case .failure(let failure):
-                session.model.error = "The file was not read: \(failure.message)"
+                if failure.code == .notFound, session.model.document != nil {
+                    // The file is gone: the text of the owner stays, with a way on.
+                    session.model.deleted = true
+                    session.model.conflict = nil
+                } else if asked || session.model.document == nil {
+                    session.model.error = "The file was not read: \(failure.message)"
+                }
             }
             self.show(session)
         }
@@ -806,10 +898,17 @@ public final class ReviewController {
 
     /// Writes the text of the editor with the revision that was read
     /// (CONTRACTS-6.md 3.4). An answer `written` false shows both texts.
-    private func write(_ text: String, baseRevision: String, in session: EditorSession, of key: Key) {
+    /// `create`: a new file, for one that was deleted on disk.
+    private func write(_ text: String, baseRevision: String, create: Bool = false, in session: EditorSession, of key: Key) {
         guard let document = session.model.document, !session.model.isSaving else { return }
         guard let connection = connection(key.hostID) else {
             session.model.error = "Not saved: no connection to this host"
+            show(session)
+            return
+        }
+        guard create || !baseRevision.isEmpty else {
+            // The file on disk became binary or too large: it has no revision to write over.
+            session.model.error = "Not saved: the file on disk cannot be written over now. Take theirs, or close."
             show(session)
             return
         }
@@ -825,9 +924,10 @@ public final class ReviewController {
         let path = session.path
         Task {
             let result = await Self.attempt {
-                let answer = try await connection.writeFile(workspaceID: key.workspaceID, path: path, baseRevision: baseRevision, data: data)
+                let answer = try await connection.writeFile(
+                    workspaceID: key.workspaceID, path: path, baseRevision: create ? "" : baseRevision, data: data, create: create)
                 // Not written: the file on disk is another one. Its text is "theirs".
-                let theirs = answer.written ? nil : try await connection.readFile(workspaceID: key.workspaceID, path: path)
+                let theirs = answer.written || create ? nil : try await connection.readFile(workspaceID: key.workspaceID, path: path)
                 return (answer, theirs)
             }
             guard self.editors[key] === session else { return }
@@ -835,21 +935,36 @@ public final class ReviewController {
             switch result {
             case .success(let (answer, theirs)):
                 if answer.written {
+                    // Only the revision and the saved text change. The view
+                    // keeps what the owner typed while the save was on its
+                    // way: it is dirty again when that differs.
                     var saved = document
                     saved.revision = answer.revision
-                    // The view holds "\n" only, as the document does.
                     saved.text = text
                     session.model.document = saved
                     session.model.conflict = nil
                     session.model.diskChanged = false
-                    session.isDirty = false
+                    session.model.deleted = false
+                    session.view.saved(session.model)
                     // The tree and the diff show the change at once.
                     self.refresh()
                 } else if let theirs {
                     session.model.conflict = EditorModel.Conflict(theirs: Self.document(path, theirs).text, revision: theirs.revision)
+                } else {
+                    session.model.error = "Not saved: the host wrote nothing."
                 }
             case .failure(let failure):
-                session.model.error = "Not saved: \(failure.message)"
+                if failure.code == .notFound, !create {
+                    session.model.deleted = true
+                    session.model.conflict = nil
+                } else if failure.code == .alreadyExists, create {
+                    // Something is at the path again: the owner sees both texts.
+                    session.model.deleted = false
+                    session.model.error = "Not saved: a file is at this path again. Reload it, or save over it."
+                    session.model.diskChanged = true
+                } else {
+                    session.model.error = "Not saved: \(failure.message)"
+                }
             }
             self.show(session)
         }
@@ -859,14 +974,22 @@ public final class ReviewController {
         switch action {
         case .save(let text):
             guard let document = session.model.document else { return }
-            write(text, baseRevision: document.revision, in: session, of: key)
+            if session.model.deleted {
+                write(text, baseRevision: "", create: true, in: session, of: key)
+            } else {
+                write(text, baseRevision: document.revision, in: session, of: key)
+            }
+        case .saveAsNew(let text):
+            write(text, baseRevision: "", create: true, in: session, of: key)
         case .keepMine(let text):
             guard let conflict = session.model.conflict else { return }
             write(text, baseRevision: conflict.revision, in: session, of: key)
         case .takeTheirs, .reload:
-            readForEditor(session, of: key)
-        case .dirtyChanged(let dirty):
-            session.isDirty = dirty
+            session.model.error = ""
+            readForEditor(session, of: key, asked: true)
+        case .dirtyChanged:
+            // The view is asked when it matters (`EditorSession.isDirty`).
+            break
         case .close:
             if session.isDirty, !confirmDiscard(session.path) { return }
             editors[key] = nil
@@ -892,19 +1015,26 @@ public final class ReviewController {
             }
         }
         if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
-            session.model.conflict == nil
+            session.model.conflict == nil, !session.model.deleted
         {
             let path = session.path
             Task {
-                guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0),
-                    self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving,
-                    now.revision != document.revision
-                else { return }
-                if session.isDirty {
-                    session.model.diskChanged = true
+                let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0) }
+                guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
+                switch result {
+                case .success(let now):
+                    guard now.revision != document.revision else { return }
+                    if session.isDirty {
+                        session.model.diskChanged = true
+                        self.show(session)
+                    } else {
+                        self.readForEditor(session, of: key, asked: false)
+                    }
+                case .failure(let failure):
+                    // Deleted on disk: said, with "Save as new file" and "Close".
+                    guard failure.code == .notFound else { return }
+                    session.model.deleted = true
                     self.show(session)
-                } else {
-                    self.readForEditor(session, of: key)
                 }
             }
         }
@@ -1042,30 +1172,38 @@ public final class ReviewController {
         let branch = selection()?.workspace.branch ?? ""
         Task {
             let result = await Self.attempt { try await connection.pushBranch(workspaceID: key.workspaceID, force: force) }
-            guard self.key == key else { return }
-            self.isPushing = false
-            self.forcePush?.isPushing = false
+            // The sheet belongs to the workspace of the push (`sheetKey`),
+            // the header to the one on the screen: the owner may look at
+            // another workspace by now, and the sheet must still close.
+            let onScreen = self.key == key
+            let hasSheet = self.sheetKey == key && self.forcePush != nil
+            if onScreen { self.isPushing = false }
+            if hasSheet { self.forcePush?.isPushing = false }
             switch result {
             case .success(let pullRequest):
-                self.forcePush = nil
-                // The stream says the same a moment later.
-                self.git?.unpushed = 0
-                if let pullRequest { self.git?.pullRequest = pullRequest }
-                self.changed()
+                if hasSheet { self.forcePush = nil }
+                if onScreen {
+                    // The stream says the same a moment later.
+                    self.git?.unpushed = 0
+                    if let pullRequest { self.git?.pullRequest = pullRequest }
+                }
             case .failure(let failure):
                 if failure.code == .failedPrecondition, failure.message == Self.originMoved, !force {
+                    guard onScreen else { break }
                     var model = ForcePushModel()
                     model.branch = branch
                     self.forcePush = model
                     self.sheetKey = key
-                    self.changed()
-                } else if self.forcePush != nil {
+                } else if hasSheet {
                     self.forcePush?.error = failure.message
-                    self.changed()
-                } else {
+                } else if onScreen {
                     self.pushFailed(failure.message, key)
+                    return
+                } else {
+                    self.notice("The push failed: \(failure.message)")
                 }
             }
+            self.changed()
         }
     }
 
@@ -1176,8 +1314,18 @@ public final class ReviewController {
     // MARK: - Behind
 
     func send(_ action: BehindAction) {
-        guard let selection = ready, case .rebase(let prompt) = action else { return }
-        sendPrompt(prompt, selection)
+        guard let key, let selection = ready, case .rebase(let prompt) = action else { return }
+        // One at a time: a second click would make a second chat, or send
+        // the prompt twice, and two agents would rebase one worktree.
+        guard !rebasing.contains(key) else { return }
+        rebasing.insert(key)
+        Task {
+            // The button is off while the prompt is on its way.
+            self.renderHeader()
+            await self.sendPrompt(prompt, selection)
+            self.rebasing.remove(key)
+            self.changed()
+        }
     }
 
     // MARK: - Ports
@@ -1198,6 +1346,15 @@ public final class ReviewController {
     /// then the browser at `localhost`. A port of this Mac needs no forward.
     public func openPort(_ port: UInt16, of key: Key? = nil) async {
         guard let key = key ?? self.key else { return }
+        // Only a port that the host lists for this workspace (11.2 rule 3).
+        guard listening(key).contains(where: { $0.port == UInt32(port) }) else { return }
+        // A host with no token would give a dead page: no forward, and the reason.
+        if let problem = forwardProblem(key.hostID) {
+            forwards[key, default: [:]][port] = Forward(error: problem)
+            notice(problem)
+            changed()
+            return
+        }
         guard let target = forwardTarget(key.hostID, key.workspaceID, port) else {
             if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
             return

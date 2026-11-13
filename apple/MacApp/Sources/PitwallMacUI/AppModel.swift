@@ -213,7 +213,12 @@ public final class AppModel {
                 .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
         }
         review.sendPrompt = { [weak self] text, selection in
-            Task { await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) }
+            _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
+        }
+        review.forwardProblem = { [weak self] hostID in self?.forwardProblem(hostID) }
+        review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
+        review.openOrganizationSettings = { [weak self] organizationID in
+            self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
         }
         review.showWorkspaces = { [weak self] in
             guard let self, !self.work.isListOpen else { return }
@@ -251,14 +256,18 @@ public final class AppModel {
     /// `nil` for the Local engine: its ports are on this Mac already.
     private func forwardTarget(_ hostID: String, _ workspaceID: String, _ port: UInt16) -> ForwardTarget? {
         guard let record = hosts[hostID]?.record, case .webSocket(let url) = record.endpoint else { return nil }
-        let token: String
-        do {
-            token = try tokens.token(forHost: hostID) ?? ""
-        } catch {
-            notice("The token of \(record.name) was not read: \(error)")
-            token = ""
-        }
+        // `forwardProblem` refused a host with no token before this is asked.
+        guard let token = (try? tokens.token(forHost: hostID)) ?? nil, !token.isEmpty else { return nil }
         return ForwardTarget(socketURL: url, deviceID: record.deviceID, token: token, workspaceID: workspaceID, port: port)
+    }
+
+    /// Why no forward can go to a host: it is on the tailnet and has no
+    /// token on this Mac (a forward with an empty token would open a dead
+    /// page). `nil` for the Local engine and for a host with its token.
+    func forwardProblem(_ hostID: String) -> String? {
+        guard let record = hosts[hostID]?.record, case .webSocket = record.endpoint else { return nil }
+        if let token = (try? tokens.token(forHost: hostID)) ?? nil, !token.isEmpty { return nil }
+        return "\(record.name) has no token on this Mac. Pair it again."
     }
 
     // MARK: - Notifications, "Next Unread" and the host chip (cards A31 and A34)

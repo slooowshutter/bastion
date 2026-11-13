@@ -336,3 +336,18 @@ func a35Error(_ code: PWErrorCode, _ message: String) -> PWCommandResult.OneOf_R
     error.message = message
     return .error(error)
 }
+
+/// Replaces the whole text of the editor, as the owner does when he types:
+/// the code view sends `textChanged`.
+@MainActor
+func a35Type(_ editor: EditorView, _ text: String) throws {
+    func search(_ view: NSView) -> NSTextView? {
+        if let view = view as? NSTextView, view.string == editor.text { return view }
+        for child in view.subviews {
+            if let hit = search(child) { return hit }
+        }
+        return nil
+    }
+    let view = try #require(find(editor, EditorID.code).flatMap(search))
+    view.insertText(text, replacementRange: NSRange(location: 0, length: (view.string as NSString).length))
+}

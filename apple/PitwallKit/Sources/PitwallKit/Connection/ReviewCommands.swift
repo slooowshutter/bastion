@@ -132,12 +132,15 @@ extension Connection {
     /// `write_file` over a file that was read at `baseRevision`. `written`
     /// false in the answer: the file has another revision now, and nothing
     /// was written.
-    public func writeFile(workspaceID: String, path: String, baseRevision: String, data: Data) async throws -> PWFileContent {
+    /// With `create` (and an empty `baseRevision`): a new file, where
+    /// nothing may exist (3.4 rule 2).
+    public func writeFile(workspaceID: String, path: String, baseRevision: String, data: Data, create: Bool = false) async throws -> PWFileContent {
         var write = PWWriteFile()
         write.workspaceID = workspaceID
         write.path = path
         write.baseRevision = baseRevision
         write.data = data
+        write.create = create
         guard case .file(let file) = try await result(of: .writeFile(write)) else { throw Self.otherKind }
         return file
     }

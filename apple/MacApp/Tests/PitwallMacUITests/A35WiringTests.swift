@@ -133,8 +133,14 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
     // A workspace that is being made.
     plain.work.railClick("w-lisbon")
     plain.shell.layoutSubtreeIfNeeded()
-    #expect(text(plain.shell, ReviewID.hintText)?.contains("not ready yet") == true)
+    #expect(text(plain.shell, ReviewID.hintText)?.contains("is being set up") == true)
     #expect(find(plain.shell, ReviewID.hintButton)?.isHidden == true)
+
+    // One whose setup failed: "Try again", as its bar has it.
+    plain.work.railClick("w-osaka")
+    plain.shell.layoutSubtreeIfNeeded()
+    #expect(text(plain.shell, ReviewID.hintText)?.contains("The setup of this workspace failed") == true)
+    #expect(text(plain.shell, ReviewID.hintButton) == "Try again" && isOn(plain.shell, ReviewID.hintButton))
 }
 
 // MARK: - Files, the peek and the editor
@@ -233,25 +239,26 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-editor.png")
 
         // A save writes the bytes with the line ends of the file and the revision that was read.
-        bench.review.send(FilesDrawerAction.filterChanged(""))
-        editor.onAction?(.dirtyChanged(true))
-        editor.onAction?(.save("one\ntwo\nthree\n"))
+        try a35Type(editor, "one\ntwo\nthree\n")
+        #expect(bench.review.editorIsDirty)
+        #expect(press(shell, EditorID.save))
         try await a35Until("the save is written") { editor.model.document?.revision == disk.value.revision && disk.value.revision != "r1" }
         var writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
         #expect(writes.count == 1 && writes[0].path == "notes.txt" && writes[0].workspaceID == a35Workspace)
         #expect(writes[0].baseRevision == "r1" && !writes[0].create && String(decoding: writes[0].data, as: UTF8.self) == "one\r\ntwo\r\nthree\r\n")
         #expect(!editor.model.isSaving && editor.model.conflict == nil && editor.model.error.isEmpty && !bench.review.editorIsDirty)
+        #expect(editor.text == "one\ntwo\nthree\n")
 
         // An agent writes the file. The owner has typed: the editor says "changed on disk" and keeps his text.
         let saved = disk.value.revision
         disk.value = ("theirs\r\n", "r-agent")
-        editor.onAction?(.dirtyChanged(true))
+        try a35Type(editor, "mine\n")
         bench.review.pollOpenFile()
         try await a35Until("the editor says that the disk changed") { editor.model.diskChanged }
-        #expect(editor.model.document?.revision == saved, "the text of the owner is not replaced")
+        #expect(editor.model.document?.revision == saved && editor.text == "mine\n", "the text of the owner is not replaced")
 
         // His save answers `written` false: both texts show.
-        editor.onAction?(.save("mine\n"))
+        #expect(press(shell, EditorID.save))
         try await a35Until("the conflict shows") { editor.model.conflict != nil }
         #expect(editor.model.conflict == EditorModel.Conflict(theirs: "theirs\n", revision: "r-agent"))
         writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
@@ -260,18 +267,19 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
         try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-editor-conflict.png")
 
         // "Keep mine" writes again with the revision of theirs.
-        editor.onAction?(.keepMine("mine\n"))
+        #expect(press(shell, EditorID.keepMine))
         try await a35Until("mine is written") { disk.value.text == "mine\r\n" }
         try await a35Until("the conflict is gone") { editor.model.conflict == nil && !editor.model.isSaving }
         writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
-        #expect(writes.count == 3 && writes[2].baseRevision == "r-agent")
+        #expect(writes.count == 3 && writes[2].baseRevision == "r-agent" && !bench.review.editorIsDirty)
 
         // "Take theirs" reads the file again.
         disk.value = ("again\r\n", "r-again")
         refuse.value = true
-        editor.onAction?(.save("x\n"))
+        try a35Type(editor, "x\n")
+        #expect(press(shell, EditorID.save))
         try await a35Until("a second conflict") { editor.model.conflict != nil }
-        editor.onAction?(.takeTheirs)
+        #expect(press(shell, EditorID.takeTheirs))
         try await a35Until("theirs is the document") { editor.model.document?.text == "again\n" && editor.model.conflict == nil }
         #expect(editor.text == "again\n")
 
@@ -280,12 +288,21 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
             if case .writeFile = command.body { return a35Error(.failedPrecondition, "the workspace is not ready") }
             return nil
         })
-        editor.onAction?(.save("kept\n"))
+        try a35Type(editor, "kept\n")
+        #expect(press(shell, EditorID.save))
         try await a35Until("the error shows") { editor.model.error == "Not saved: the workspace is not ready" }
+        #expect(editor.text == "kept\n" && bench.review.editorIsDirty)
 
-        // The close button gives the chat back.
-        editor.onAction?(.close)
-        #expect(find(shell, ShellID.cover) == nil)
+        // The close button asks before the text is dropped, and gives the chat back.
+        var asked: [String] = []
+        bench.review.confirmDiscard = { path in
+            asked.append(path)
+            return asked.count > 1
+        }
+        #expect(press(shell, EditorID.close))
+        #expect(find(shell, ShellID.cover) != nil, "\"Keep editing\": the editor stays")
+        #expect(press(shell, EditorID.close))
+        #expect(find(shell, ShellID.cover) == nil && asked == ["notes.txt", "notes.txt"])
     }
 }
 
@@ -862,5 +879,162 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         // The close button takes the sheet away.
         #expect(press(bench.shell, UsageSheetID.close))
         #expect(!usage.hasSheet && find(bench.shell, WorkShellID.sheet) == nil)
+    }
+}
+
+// MARK: - Round 2: what the checker's notes asked for
+
+/// The app offers "Push with force" for one text of the host. The engine
+/// has it as `pulls::ORIGIN_MOVED`: the two must be the same characters.
+@Test func a35_theForceTextOfTheAppIsTheTextOfTheEngine() async throws {
+    let source = try String(contentsOf: repoRoot.appendingPathComponent("engine/work/src/pulls.rs"), encoding: .utf8)
+    let line = try #require(source.split(separator: "\n").first { $0.contains("pub const ORIGIN_MOVED: &str =") })
+    let quoted = line.split(separator: "\"", omittingEmptySubsequences: false)
+    #expect(quoted.count == 3, "one text in quotes on the line: \(line)")
+    let engineText = await MainActor.run { ReviewController.originMoved }
+    #expect(String(quoted[1]) == engineText)
+}
+
+@MainActor @Test func a35_aFileDeletedOnDiskCanBeSavedAsANewFileAndAFailedReadCanBeTriedAgain() async throws {
+    let exists = Shared(true)
+    let fails = Shared(false)
+    try await withA35(answer: { command in
+        switch command.body {
+        case .readFile(let read):
+            if fails.value { return a35Error(.internal, "the disk did not answer") }
+            if !exists.value { return a35Error(.notFound, "no such file") }
+            return a35File(read.path, "one\n", revision: "r1", withData: read.maxBytes > 0)
+        case .writeFile(let write):
+            if !write.create, !exists.value { return a35Error(.notFound, "no such file") }
+            exists.value = true
+            return a35File(write.path, "", revision: "r-new", written: true, withData: false)
+        case .listFiles: return files([("notes.txt", .clean)])
+        case .diffWorkspace: return diff([], added: 0, removed: 0)
+        default: return nil
+        }
+    }) { bench in
+        let shell = bench.shell
+        // A read that fails: the peek says so, with "Try again".
+        fails.value = true
+        bench.review.openPeek("notes.txt", line: nil)
+        try await a35Until("the peek says that the read failed") { text(shell, PeekID.status) == "Not read: the disk did not answer" }
+        bench.layout()
+        #expect(isOn(shell, PeekID.retry))
+        fails.value = false
+        #expect(press(shell, PeekID.retry))
+        try await a35Until("the peek shows the file") { (find(shell, PeekID.code) as? CodeView)?.text == "one\n" }
+        #expect(find(shell, PeekID.retry)?.isHidden == true)
+        bench.review.send(PeekAction.close)
+
+        // The same in the editor, which has no document yet.
+        fails.value = true
+        bench.review.openEditor("notes.txt")
+        let editor = try #require(find(shell, ShellID.cover) as? EditorView)
+        try await a35Until("the editor says that the read failed") { editor.model.error == "The file was not read: the disk did not answer" }
+        bench.layout()
+        #expect(isOn(shell, EditorID.reload) && text(shell, EditorID.reload) == "Try again")
+        fails.value = false
+        #expect(press(shell, EditorID.reload))
+        try await a35Until("the editor has the file") { editor.text == "one\n" && editor.model.error.isEmpty }
+
+        // An agent deletes the file while the owner edits it: a notice with two ways on.
+        try a35Type(editor, "one\nmine\n")
+        exists.value = false
+        bench.review.pollOpenFile()
+        try await a35Until("the editor says that the file is gone") { editor.model.deleted }
+        bench.layout()
+        #expect(text(shell, EditorID.notice) == "This file was deleted on disk." && editor.text == "one\nmine\n")
+        #expect(isOn(shell, EditorID.saveAsNew) && isOn(shell, EditorID.noticeClose))
+        try shoot(shell, size: Theme.Metric.referenceSize, as: "a35-editor-deleted.png")
+        // No poll asks again while it is gone.
+        let reads = await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }.count
+        bench.review.pollOpenFile()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await bench.commands { if case .readFile(let read) = $0 { read } else { nil } }.count == reads)
+
+        // "Save as new file" sends `create` with no revision.
+        #expect(press(shell, EditorID.saveAsNew))
+        try await a35Until("the new file is written") { editor.model.document?.revision == "r-new" && !editor.model.deleted }
+        let writes = await bench.commands { if case .writeFile(let write) = $0 { write } else { nil } }
+        #expect(writes.count == 1 && writes[0].create && writes[0].baseRevision.isEmpty && String(decoding: writes[0].data, as: UTF8.self) == "one\nmine\n")
+        #expect(!bench.review.editorIsDirty && find(shell, EditorID.saveAsNew)?.isHiddenOrHasHiddenAncestor == true)
+    }
+}
+
+@MainActor @Test func a35_noForwardForAHostWithNoTokenOrForAPortThatIsNotListed() async throws {
+    try await withA35 { bench in
+        let shell = bench.shell
+        var ports = PortsState()
+        bench.review.ports = { _ in ports }
+        var listening = PWWorkspacePorts()
+        listening.workspaceID = a35Workspace
+        var port = PWListeningPort()
+        port.port = 5173
+        listening.ports = [port]
+        var message = PWHostMessage()
+        message.hostEvent.event = .workspacePorts(listening)
+        PortsStore.reduce(&ports, message)
+        bench.review.forwardTarget = { _, workspaceID, port in
+            ForwardTarget(socketURL: URL(string: "ws://127.0.0.1:9/v1/socket")!, deviceID: "device-1", token: "", workspaceID: workspaceID, port: port)
+        }
+        bench.review.render()
+
+        // A port that the host does not list for the workspace: nothing opens.
+        await bench.review.openPort(8080)
+        #expect(await bench.review.forwarder.forwards.isEmpty && bench.opened.isEmpty)
+
+        // A host with no token: no forward and no browser, and the owner is told what to do.
+        bench.review.forwardProblem = { _ in "Home Mac has no token on this Mac. Pair it again." }
+        await bench.review.openPort(5173)
+        #expect(await bench.review.forwarder.forwards.isEmpty && bench.opened.isEmpty)
+        #expect(bench.chat.lastError == "Home Mac has no token on this Mac. Pair it again.")
+        bench.layout()
+        #expect(find(shell, PortLinksID.link(5173))?.toolTip?.contains("Pair it again") == true)
+    }
+}
+
+@MainActor @Test func a35_continueOnIsSentOnceAlsoAfterALookAtAnotherChat() async throws {
+    try await withA35(answer: { command in
+        switch command.body {
+        case .updateChat(let update):
+            var chat = PWChat()
+            chat.chatID = update.chatID
+            chat.account = update.account
+            return .chat(chat)
+        case .diffWorkspace: return diff([], added: 0, removed: 0)
+        default: return nil
+        }
+    }) { bench in
+        let shell = bench.shell
+        let chatID = Fixture.chatIDs[0]
+        var hosts = bench.review.hosts()
+        for index in hosts.indices where hosts[index].chip.id == Fixture.workHostID {
+            for chat in hosts[index].work.chats.indices where hosts[index].work.chats[chat].chatID == chatID {
+                hosts[index].work.chats[chat].state = .limitWait
+            }
+        }
+        let fixed = hosts
+        bench.window.work.hosts = { fixed }
+        bench.chat.hosts = { fixed }
+        bench.review.hosts = { fixed }
+        bench.chat.sampleState = { _ in nil }
+        bench.window.work.changed()
+        bench.layout()
+        #expect(isOn(shell, LimitWaitID.continueOn("Claude Max 1")))
+
+        // The answer of the host waits. The owner looks at another chat and comes back.
+        await bench.host.hold { if case .updateChat = $0.body { true } else { false } }
+        #expect(press(shell, LimitWaitID.continueOn("Claude Max 1")))
+        try await a35Until("the change is at the host") { await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }.count == 1 }
+        #expect(press(shell, ChatTabsID.tab(Fixture.chatIDs[1])))
+        #expect(press(shell, ChatTabsID.tab(chatID)))
+        bench.layout()
+        #expect(!isOn(shell, LimitWaitID.continueOn("Claude Max 1")), "the choice is still on its way: its buttons are off")
+        bench.chat.send(LimitWaitAction.continueOn(account: "Claude Max 1"))
+        await bench.host.release()
+        try await a35Until("the turn is asked again") { await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count == 1 }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }.count == 1)
+        #expect(await bench.commands { if case .retryChat(let retry) = $0 { retry } else { nil } }.count == 1)
     }
 }

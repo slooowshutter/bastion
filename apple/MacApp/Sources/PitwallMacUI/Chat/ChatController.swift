@@ -74,8 +74,13 @@ public final class ChatController {
     /// The chats in `LIMIT_WAIT` whose line the owner hid with "Wait",
     /// with the reset that the line named.
     private var limitsHidden: [String: UInt64] = [:]
-    /// A choice of the limit line is on its way.
-    private var limitBusy = false
+    /// The chats whose choice of the limit line is on its way. By chat: a
+    /// look at another chat and back does not let the owner send it twice.
+    private var limitBusy: Set<String> = []
+    /// The account that each waiting chat was on when it reached its
+    /// limit: the line names it, also after the chat moved to another one
+    /// (the engine keeps `LIMIT_WAIT` over a change of account).
+    private var limitAccounts: [String: String] = [:]
     /// The turns of the chat on the screen that had a tool call of the
     /// kind `EDIT` (CONTRACTS-6.md 3.5).
     private var editTurns: Set<String> = []
@@ -173,7 +178,6 @@ public final class ChatController {
             model = nil
             lastError = nil
             editTurns = []
-            limitBusy = false
             header.endRename(commit: false)
             pane.replaceList()
             pane.list.onAction = { [weak self] action in self?.send(action) }
@@ -448,14 +452,22 @@ public final class ChatController {
         let waits = state.chat.chatID.isEmpty ? record.state == .limitWait : state.sessionState == .limitWait
         guard waits else {
             limitsHidden[chat.chatID] = nil
+            limitAccounts[chat.chatID] = nil
             return nil
         }
+        // The account at its limit is the one the chat was on when it
+        // began to wait, not the one the owner moved it to since.
+        let limited = limitAccounts[chat.chatID] ?? record.account
+        limitAccounts[chat.chatID] = limited
         let resets = max(record.resetsAtMs, state.chat.resetsAtMs)
         if limitsHidden[chat.chatID] == resets { return nil }
         var model = LimitWaitModel()
-        model.text = ChatAccounts.limitText(account: record.account, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
-        model.otherAccounts = ChatAccounts.others(names, current: record.account)
-        model.isEnabled = isReady(chat.hostID) && !limitBusy
+        model.text = ChatAccounts.limitText(account: limited, resetsAtMs: resets, now: now(), timeZone: timeZone, locale: locale)
+        // Every account but the limited one: also the one the chat is on
+        // now, when it was moved and its turn did not start ("try again").
+        let all = names.contains(record.account) ? names : [record.account] + names
+        model.otherAccounts = ChatAccounts.others(all, current: limited)
+        model.isEnabled = isReady(chat.hostID) && !limitBusy.contains(chat.chatID)
         return model
     }
 
@@ -822,9 +834,21 @@ public final class ChatController {
             accountChange?.model.isChanging = true
             accountChange?.model.error = ""
             renderSheet()
+            // A chat that waits at a limit goes on at once on the account
+            // that the owner chose (CONTRACTS-6.md 9.2): the engine changes
+            // the account and keeps `LIMIT_WAIT` until a turn starts.
+            let waits = limitAccounts[chat.chatID] != nil
             Task {
                 do {
                     _ = try await connection.updateChat(chat.chatID, account: account)
+                    if waits {
+                        do {
+                            try await connection.retryChat(chat.chatID)
+                        } catch {
+                            // The account changed; the line keeps a button for the turn.
+                            self.fail("The chat is on \(ChatAccounts.label(account).lowercased()) now, but its turn did not start", error)
+                        }
+                    }
                     guard self.accountChange?.chat == chat else { return }
                     self.accountChange = nil
                     self.renderSheet()
@@ -850,25 +874,26 @@ public final class ChatController {
             limitsHidden[shown.chatID] = max(record(of: shown)?.resetsAtMs ?? 0, state.chat.resetsAtMs)
             renderPane()
         case .continueOn(let account):
-            guard !limitBusy else { return }
+            guard !limitBusy.contains(shown.chatID) else { return }
             guard let connection = connection(shown.hostID) else {
                 fail("The chat did not change its account", "no connection to this host")
                 return
             }
-            limitBusy = true
+            limitBusy.insert(shown.chatID)
             renderPane()
+            // The chat is on that account already (a change whose turn did
+            // not start): only the turn is asked again.
+            let current = record(of: shown)?.account ?? state.chat.account
             Task {
                 do {
                     // The change first, then the turn again (9.2).
-                    _ = try await connection.updateChat(shown.chatID, account: account)
+                    if account != current { _ = try await connection.updateChat(shown.chatID, account: account) }
                     try await connection.retryChat(shown.chatID)
                 } catch {
                     self.fail("The chat did not go on with \(ChatAccounts.label(account).lowercased())", error)
                 }
-                if self.shown == shown {
-                    self.limitBusy = false
-                    self.renderPane()
-                }
+                self.limitBusy.remove(shown.chatID)
+                if self.shown == shown { self.renderPane() }
             }
         }
     }

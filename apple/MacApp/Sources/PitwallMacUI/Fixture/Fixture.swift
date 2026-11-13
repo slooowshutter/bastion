@@ -269,7 +269,11 @@ public final class FixtureWindow {
                 .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
         }
         review.sendPrompt = { [weak self] text, selection in
-            Task { await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) }
+            _ = await self?.chat.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
+        }
+        review.retryWorkspace = { [weak self] workspaceID in self?.work.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
+        review.openOrganizationSettings = { [weak self] organizationID in
+            self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
         }
         review.showWorkspaces = { [weak self] in
             guard let self, !self.work.isListOpen else { return }
