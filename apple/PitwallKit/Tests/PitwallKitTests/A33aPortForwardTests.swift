@@ -83,38 +83,9 @@ private final class FakeHost: Sendable {
     }
 }
 
-/// A plain TCP client of the forward.
-private final class Client: Sendable {
-    let connection: NWConnection
-
-    init(port: UInt16) throws {
-        connection = NWConnection(host: "127.0.0.1", port: try #require(NWEndpoint.Port(rawValue: port)), using: .tcp)
-        connection.start(queue: .global())
-    }
-
-    func send(_ data: Data) async throws {
-        try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, any Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error { waiter.resume(throwing: error) } else { waiter.resume() }
-            })
-        }
-    }
-
-    /// The next bytes. `nil`: the other side closed, or the connection failed.
-    func receive() async -> Data? {
-        await withCheckedContinuation { (waiter: CheckedContinuation<Data?, Never>) in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { data, _, _, _ in
-                waiter.resume(returning: (data?.isEmpty ?? true) ? nil : data)
-            }
-        }
-    }
-
-    func receive(count: Int) async -> Data {
-        var out = Data()
-        while out.count < count, let more = await receive() { out.append(more) }
-        return out
-    }
-}
+/// A plain TCP client of the forward. Card F1: the client of before left a
+/// send waiting for ever when its connect failed; this one ends it.
+private typealias Client = ForwardTestClient
 
 /// A free port of 127.0.0.1, high enough to have free neighbours.
 private func freePort() throws -> UInt16 {
@@ -162,7 +133,7 @@ private func eventually(_ what: String, seconds: Double = 20, _ check: () async 
     #expect(info == ForwardInfo(workspaceID: "0190a1b2-0000-7000-8000-000000000001", port: port, localPort: port))
     #expect(await forwarder.forwards == [info])
 
-    let client = try Client(port: info.localPort)
+    let client = try await Client(port: info.localPort)
     try await client.send(Data("get / http".utf8))
     #expect(await client.receive(count: 10) == Data("GET / HTTP".utf8))
     try await client.send(Data("again".utf8))
@@ -183,7 +154,7 @@ private func eventually(_ what: String, seconds: Double = 20, _ check: () async 
     let host = try FakeHost()
     let forwarder = PortForwarder()
     let info = try await forwarder.open(try await host.target(port: try freePort()))
-    let client = try Client(port: info.localPort)
+    let client = try await Client(port: info.localPort)
     // 1 MiB of digits: the echo leaves them as they are.
     let body = Data((0..<1_048_576).map { UInt8(48 + $0 % 10) })
     async let back = client.receive(count: body.count)
@@ -213,7 +184,7 @@ private func eventually(_ what: String, seconds: Double = 20, _ check: () async 
     #expect(try await forwarder.open(try await host.target(port: port)) == info)
     #expect(await forwarder.forwards.count == 1)
     // It works on its real port.
-    let client = try Client(port: info.localPort)
+    let client = try await Client(port: info.localPort)
     try await client.send(Data("ok".utf8))
     #expect(await client.receive(count: 2) == Data("OK".utf8))
     await forwarder.closeAll()
@@ -227,14 +198,14 @@ private func eventually(_ what: String, seconds: Double = 20, _ check: () async 
     let first = try await forwarder.open(try await host.target(port: try freePort(), workspace: "0190a1b2-0000-7000-8000-00000000000b"))
     let second = try await forwarder.open(try await host.target(port: try freePort(), workspace: "0190a1b2-0000-7000-8000-00000000000a"))
     #expect(await forwarder.forwards.map(\.workspaceID) == [second.workspaceID, first.workspaceID], "sorted by workspace")
-    let client = try Client(port: first.localPort)
+    let client = try await Client(port: first.localPort)
     try await client.send(Data("a".utf8))
     #expect(await client.receive(count: 1) == Data("A".utf8))
 
     await forwarder.close(workspaceID: first.workspaceID, port: first.port)
     #expect(await client.receive() == nil, "the open connection ends")
     #expect(await forwarder.forwards == [second])
-    let late = try Client(port: first.localPort)
+    let late = try await Client(port: first.localPort)
     #expect(await late.receive() == nil, "nothing listens any more")
     await forwarder.close(workspaceID: "no such workspace", port: 1)
 
@@ -264,7 +235,7 @@ private func eventually(_ what: String, seconds: Double = 20, _ check: () async 
     let forwarder = PortForwarder()
     let target = ForwardTarget(socketURL: socket, deviceID: "d", token: "t", workspaceID: "w", port: try freePort())
     let info = try await forwarder.open(target)
-    let client = try Client(port: info.localPort)
+    let client = try await Client(port: info.localPort)
     try await client.send(Data("hello".utf8))
     #expect(await client.receive() == nil)
     await eventually("the connection is gone") { await forwarder.connectionCount(workspaceID: "w", port: target.port) == 0 }
@@ -282,9 +253,9 @@ private func eventually(_ what: String, seconds: Double = 20, _ check: () async 
     // 64 connections of one forward; one more is closed at once.
     let info = try await forwarder.open(try await host.target(port: try freePort()))
     var clients: [Client] = []
-    for _ in 0..<Limits.forwardConnectionsMax { clients.append(try Client(port: info.localPort)) }
+    for _ in 0..<Limits.forwardConnectionsMax { clients.append(try await Client(port: info.localPort)) }
     await eventually("64 connections", seconds: 10) { await forwarder.connectionCount(workspaceID: info.workspaceID, port: info.port) == Limits.forwardConnectionsMax }
-    let extra = try Client(port: info.localPort)
+    let extra = try await Client(port: info.localPort)
     #expect(await extra.receive() == nil)
     #expect(await forwarder.connectionCount(workspaceID: info.workspaceID, port: info.port) == Limits.forwardConnectionsMax)
     for client in clients { client.connection.cancel() }

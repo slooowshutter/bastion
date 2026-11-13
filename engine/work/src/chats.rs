@@ -37,8 +37,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::decode::Decoder;
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
+use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
 use pitwall_agent::usage::{FoldContext, fold};
@@ -55,6 +55,7 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::prompt_block::Block;
+use pitwall_store::chats::CLAUDE_CAPABILITIES;
 use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow};
 use pitwall_term::procinfo;
 use pitwall_term::pty::ProcessIdentity;
@@ -66,8 +67,18 @@ use crate::engine::{Engine, failed, now_ms, workspace_env, workspace_folder};
 pub use read::{RawRecord, raw_records, rebuild_usage};
 pub use start::check_journal;
 
-/// The agent of every chat of part 3.
+/// The agent of every chat of part 3, and of every new chat until
+/// `create_chat` takes an agent (card E61).
 const AGENT: &str = "claude";
+
+/// The notice of `update_chat` with `new_session` (CONTRACTS-5.md 5.5). A
+/// start of the engine reads it in the journal too: the session of the
+/// agent before it is forgotten.
+const NEW_SESSION: &str = "A new session of the agent starts here. The agent does not remember the turns above.";
+
+/// Why a process of a chat of an agent that the registry does not hold
+/// does not start (CONTRACTS-5.md section 21 rule 2).
+const NO_AGENT: &str = "This chat's agent is not in the list of agents";
 
 /// What the agent gets after a change of account at a limit, when the turn
 /// that ended there had made an item: its work is in the transcript, and
@@ -119,7 +130,13 @@ pub(crate) struct State {
     /// the store gets them at each turn end.
     row: ChatRow,
     journal: Journal,
-    decoder: Decoder,
+    /// Of the kind of the chat's agent (CONTRACTS-5.md 3.7).
+    decoder: AnyDecoder,
+    /// `Chat.capabilities` (CONTRACTS-5.md 3.6), as the store holds them.
+    capabilities: Vec<String>,
+    /// The owner asked for a new session while this process lived: the
+    /// session that it reports is the old one, and is not taken (5.5).
+    forget_session: Option<u64>,
     session: pb::SessionState,
     /// The number of the newest turn. 0: none yet.
     turn_no: u32,
@@ -255,8 +272,10 @@ struct Recorded {
 /// What the manager reads of a frame of the agent itself.
 #[derive(serde::Deserialize, Default)]
 struct Head {
+    /// Read for its form only: a frame with a `type` that is no text gives
+    /// the default head, as in part 3. `journaled` decides what is kept.
     #[serde(default, rename = "type")]
-    kind: String,
+    _kind: String,
     #[serde(default)]
     request: Option<HeadRequest>,
     #[serde(default)]
@@ -574,11 +593,29 @@ fn idle_left(idle_since: Option<Instant>, queue_empty: bool, now: Instant) -> Op
     }
 }
 
-/// The epoch of the `session:` stream of a chat (section 11.2 rule 1).
+/// The epoch of the `session:` stream of a chat (section 11.2 rule 1), with
+/// the decoder version of the kind of its agent (CONTRACTS-5.md 4.4).
+fn epoch_of_kind(kind: AgentKind, cuts: u32) -> u32 {
+    decoder_version(kind).wrapping_mul(65_536).wrapping_add(cuts % 65_536)
+}
+
+/// The epoch of a chat of `claude`, the form of part 3, for its test.
+#[cfg(test)]
 fn epoch_of(cuts: u32) -> u32 {
-    pitwall_agent::claude::decode::DECODER_VERSION
-        .wrapping_mul(65_536)
-        .wrapping_add(cuts % 65_536)
+    epoch_of_kind(AgentKind::Claude, cuts)
+}
+
+/// The kind of the agent of a chat. Until the registry (card E56) the
+/// agent `claude` is the only one: `None` for any other ID, and a process
+/// of that chat does not start (CONTRACTS-5.md section 21 rule 2).
+fn kind_of_agent(agent: &str) -> Option<AgentKind> {
+    (agent == AGENT).then_some(AgentKind::Claude)
+}
+
+/// The kind whose decoder reads a chat. A chat of an agent that is gone
+/// still opens and reads: every journal of part 3 is of `claude`.
+fn read_kind(agent: &str) -> AgentKind {
+    kind_of_agent(agent).unwrap_or(AgentKind::Claude)
 }
 
 impl State {
@@ -602,9 +639,16 @@ impl State {
                 pb::SessionState::LimitWait => self.limit_wait().unwrap_or(0),
                 _ => 0,
             },
+            capabilities: self.capabilities.clone(),
             // Filled from `Store::parent_chat_ids` by card E414 (CONTRACTS-4.md 21.2).
             parent_chat_id: String::new(),
         }
+    }
+
+    /// The process of now started before `update_chat` with `new_session`:
+    /// the session that it holds is forgotten (CONTRACTS-5.md 5.5).
+    fn holds_old_session(&self) -> bool {
+        self.forget_session.is_some() && self.forget_session == self.run.as_ref().map(|run| run.generation)
     }
 
     /// The prompt of the engine after a limit is accepted and not yet
@@ -839,6 +883,7 @@ impl Engine {
             organization_id: project.organization_id,
             workspace_id: st.row.workspace_id.clone(),
             agent: st.row.agent.clone(),
+            kind: st.decoder.kind(),
             agent_version: agent_version.to_string(),
             account: st.row.account.clone(),
         })
@@ -857,15 +902,15 @@ impl Engine {
     // ------------------------------------------------------- the one path
 
     /// Everything that enters a chat: the journal, the decoder, the
-    /// numbers, the subscribers (section 6.4, step 4). A `stream_event`
-    /// frame of the agent is not journaled.
+    /// numbers, the subscribers (section 6.4, step 4). What is not
+    /// journaled is decided by the kind of the chat (CONTRACTS-5.md 4.2).
     fn record(&self, chat: &Chat, st: &mut State, source: Source, payload: &[u8]) -> Result<Recorded, EngineError> {
         let ts = now_ms();
         let mut head = match source {
             Source::Agent => serde_json::from_slice::<Head>(payload).unwrap_or_default(),
             _ => Head::default(),
         };
-        let at = if head.kind == "stream_event" {
+        let at = if !journaled(st.decoder.kind(), source, payload) {
             None
         } else {
             // The journal is blocking disk code.
@@ -888,7 +933,10 @@ impl Engine {
             match &event.body {
                 Some(EventBody::SessionState(state)) => st.session = state.state(),
                 Some(EventBody::SessionStarted(started)) => {
-                    st.row.native_session_id = started.native_session_id.clone();
+                    // The process of before a new session still reports the old one.
+                    if !st.holds_old_session() {
+                        st.row.native_session_id = started.native_session_id.clone();
+                    }
                     st.agent_version = started.agent_version.clone();
                 }
                 Some(EventBody::ApprovalRequested(requested)) => st.pending.push(Pending {
@@ -1051,6 +1099,9 @@ impl Engine {
         if self.chats_stopping() {
             return Err(EngineError::new(ErrorCode::ShuttingDown, "the engine stops"));
         }
+        if kind_of_agent(&st.row.agent).is_none() {
+            return Err(failed(ErrorCode::FailedPrecondition, NO_AGENT));
+        }
         let spec = self.agent_spec(st)?;
         self.take_slot(&chat.chat_id)?;
         let (process, output) = match AgentProcess::start(&spec, &chat.chat_id) {
@@ -1188,7 +1239,7 @@ impl Engine {
                     self.begin_stop(chat, &mut st, "stopped");
                     st.want_start = !st.queue.is_empty();
                 }
-            } else if self.wants_default_model(&st) {
+            } else if self.wants_default_model(&st) || self.wants_new_session(&st) {
                 self.begin_stop(chat, &mut st, "stopped");
                 st.want_start = !st.queue.is_empty();
             } else {
@@ -1270,6 +1321,13 @@ impl Engine {
     /// one starts with no `--model`.
     fn wants_default_model(&self, st: &State) -> bool {
         st.process.is_some() && st.row.model.is_empty() && st.run.as_ref().is_some_and(|run| !run.model.is_empty())
+    }
+
+    /// True when the owner asked for a new session of the agent while this
+    /// process lived: it holds the old session, so it is stopped when no
+    /// turn runs, and the next one starts with no `--resume` (5.5).
+    fn wants_new_session(&self, st: &State) -> bool {
+        st.process.is_some() && st.holds_old_session()
     }
 
     /// Takes the process of a chat out and stops it in a task of its own:
@@ -1422,8 +1480,9 @@ impl Engine {
                     }
                 }
             }
-            // The head waits for a process with the default model.
-            (Some(run), true) if run.ready && self.wants_default_model(st) => {
+            // The head waits for a process with the default model, or with
+            // no session of before.
+            (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st)) => {
                 self.begin_stop(chat, st, "stopped");
                 st.want_start = true;
             }
@@ -1596,7 +1655,7 @@ impl Engine {
             first_seq,
             segment: at.segment,
             offset: at.offset,
-            decoder_version: pitwall_agent::claude::decode::DECODER_VERSION,
+            decoder_version: decoder_version(st.decoder.kind()),
             decoder_state,
         };
         self.store(|s| {
@@ -1675,8 +1734,15 @@ impl Engine {
         };
         let dir = self.paths().chat(&row.chat_id);
         let journal = tokio::task::block_in_place(|| Journal::open(&dir)).map_err(journal_error)?;
-        self.store(|s| s.insert_chat(&row))?;
-        let chat = self.add_chat(State::new(row, journal))?;
+        // The column "from the start" of CONTRACTS-5.md 3.6, for `claude`.
+        let capabilities: Vec<String> = CLAUDE_CAPABILITIES.map(String::from).to_vec();
+        self.store(|s| {
+            s.insert_chat(&row)?;
+            s.set_chat_capabilities(&row.chat_id, &capabilities)
+        })?;
+        let mut state = State::new(row, journal);
+        state.capabilities = capabilities;
+        let chat = self.add_chat(state)?;
         let mut st = chat.state.lock().await;
         self.publish_chat(&mut st);
         Ok(st.chat())
@@ -1744,6 +1810,18 @@ impl Engine {
                 let waited = starting || st.loading;
                 self.begin_stop(&chat, &mut st, "stopped");
                 st.want_start |= waited && (st.again.is_some() || !st.queue.is_empty());
+            }
+        }
+        // CONTRACTS-5.md 5.5: the session of the agent is forgotten. A live
+        // process holds it: it is stopped now when it is idle, at the end of
+        // the turn that runs, or when it is ready. The next one starts a new
+        // session. The journal and the events of the chat stay.
+        if update.new_session == Some(true) {
+            st.row.native_session_id.clear();
+            st.forget_session = st.run.as_ref().map(|run| run.generation);
+            self.notice(&chat, &mut st, pb::NoticeLevel::Info, NEW_SESSION);
+            if st.turn.is_none() && self.wants_new_session(&st) && st.run.as_ref().is_some_and(|run| run.ready) {
+                self.begin_stop(&chat, &mut st, "stopped");
             }
         }
         self.store(|s| s.update_chat(&st.row))?;
@@ -2218,9 +2296,11 @@ impl State {
     /// A chat with no process. `start.rs` fills what the journal holds.
     fn new(row: ChatRow, journal: Journal) -> State {
         State {
+            decoder: AnyDecoder::new(read_kind(&row.agent)),
             row,
             journal,
-            decoder: Decoder::new(),
+            capabilities: Vec::new(),
+            forget_session: None,
             // A new chat is `EXITED` with no process (section 6.1).
             session: pb::SessionState::Exited,
             turn_no: 0,

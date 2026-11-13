@@ -230,6 +230,7 @@ async fn e414_nested_chat_made_and_result_returned() {
             request_id: asked.request_id,
             decision: ApprovalOption::AllowOnce as i32,
             message: String::new(),
+            choice_id: String::new(),
         });
         assert!(matches!(w.run(answer).await, Ok(Outcome::Done(_))));
     });
@@ -368,6 +369,7 @@ async fn e414_create_chat_refuses_a_bad_model() {
             account: String::new(),
             model: model.to_string(),
             effort: String::new(),
+            agent: String::new(),
         })
     };
     for model in ["-x", "--dangerously-skip-permissions", "a b", "a\u{1}b"] {

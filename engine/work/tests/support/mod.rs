@@ -342,6 +342,7 @@ impl P4World {
             account: String::new(),
             model: model.to_string(),
             effort: String::new(),
+            agent: String::new(),
         });
         match self.run(create).await {
             Ok(Outcome::Chat(chat)) => chat,

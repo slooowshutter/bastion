@@ -143,6 +143,7 @@ pub fn outcome_name(outcome: pb::ApprovalOutcome) -> &'static str {
         pb::ApprovalOutcome::Deny => "deny",
         pb::ApprovalOutcome::Expired => "expired",
         pb::ApprovalOutcome::Cancelled => "cancelled",
+        pb::ApprovalOutcome::DenyAndStop => "",
         pb::ApprovalOutcome::AllowAlways => "allow_always",
     }
 }

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use pitwall_agent::claude::decode::{DECODER_VERSION, Decoder};
+use pitwall_agent::decode::{AnyDecoder, decoder_version};
 use pitwall_agent::journal::{self, Journal};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::limits::JOURNAL_RECORD_HEAD;
@@ -15,7 +15,7 @@ use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store};
 use serde_json::Value;
 
 use super::read::{Origin, blocks_at, rebuild_usage};
-use super::{Queued, State, journal_error, preview_of};
+use super::{NEW_SESSION, Queued, State, journal_error, preview_of, read_kind};
 use crate::engine::{Engine, now_ms};
 
 /// How the notice of a change of account that did not finish starts.
@@ -35,7 +35,7 @@ fn count(events: Vec<pb::AgentEvent>, seq: &mut u64, row: &mut ChatRow, agent_ve
 
 /// What the journal of a chat gave when it was read at the start.
 struct Reread {
-    decoder: Decoder,
+    decoder: AnyDecoder,
     /// The number of the last stored event.
     seq: u64,
     turn_no: u32,
@@ -53,14 +53,16 @@ struct Reread {
 /// to its end, and makes the rows that it finds no row for. After a cut it
 /// reads from the start, and every row of `chat_turn` is made again.
 fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool) -> Result<Reread, EngineError> {
+    let kind = read_kind(&row.agent);
+    let version = decoder_version(kind);
     let mut rebuild = false;
     // 2. The rows of another decoder hold states that this one cannot read.
     // After a cut the journal is read from its start too: a `turn` note or
     // a `cancel` note can be in the lost end while the row of its prompt
     // has its state, and only the notes say what is true.
     let mut newest = store.newest_chat_turn(chat_id)?;
-    let origin = match newest.as_ref().filter(|turn| turn.decoder_version == DECODER_VERSION && !cut) {
-        Some(turn) => Origin::of(Some(turn)).ok(),
+    let origin = match newest.as_ref().filter(|turn| turn.decoder_version == version && !cut) {
+        Some(turn) => Origin::of(kind, Some(turn)).ok(),
         None => None,
     };
     let origin = match origin {
@@ -70,7 +72,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
                 store.delete_chat_turns(chat_id)?;
                 rebuild = true;
             }
-            Origin::start()
+            Origin::start(kind)
         }
     };
     // 3. From the newest turn to the end.
@@ -84,6 +86,9 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
     let mut in_process = known.is_some();
     let mut agent_version = String::new();
     let mut changed_to = None;
+    // The owner asked for a new session (CONTRACTS-5.md 5.5): the process
+    // of before reports the old session until a `process` note.
+    let mut forgotten = false;
     for record in journal::read(dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
         let note: Value = match record.source {
@@ -104,7 +109,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
                         first_seq: seq + 1,
                         segment: record.at.segment,
                         offset: record.at.offset,
-                        decoder_version: DECODER_VERSION,
+                        decoder_version: version,
                         decoder_state: decoder.state(),
                     })?;
                 }
@@ -132,9 +137,11 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
             }
             Some("account") => changed_to = note["to"].as_str().map(str::to_string),
             Some("notice") if note["text"].as_str().is_some_and(|text| text.starts_with(UNFINISHED)) => changed_to = None,
+            Some("notice") if note["text"].as_str() == Some(NEW_SESSION) => forgotten = true,
             Some("process") => {
                 in_process = true;
                 changed_to = None;
+                forgotten = false;
             }
             Some("exit") => in_process = false,
             _ => {}
@@ -142,6 +149,9 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         row.active_ms = record.ts_ms;
         let events = decoder.push(record.source, record.ts_ms, &record.payload, Some(record.at));
         count(events, &mut seq, row, &mut agent_version);
+        if forgotten {
+            row.native_session_id.clear();
+        }
     }
     Ok(Reread {
         decoder,
@@ -191,7 +201,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         changed_to,
         ..
     } = read;
-    let mut own_note = |decoder: &mut Decoder, row: &mut ChatRow, seq: &mut u64, agent_version: &mut String, note: &[u8]| {
+    let mut own_note = |decoder: &mut AnyDecoder, row: &mut ChatRow, seq: &mut u64, agent_version: &mut String, note: &[u8]| {
         let ts = now_ms();
         let at = journal.append(Source::Engine, ts, note).map_err(journal_error)?;
         journal.sync().map_err(journal_error)?;
@@ -234,7 +244,9 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         let preview = preview_of(&prompt.prompt_id, &blocks_at(&dir, at)?);
         queue.push(Queued { row: prompt, preview });
     }
+    let capabilities = store.chat_capabilities(&chat_id)?;
     let mut state = State::new(row, journal);
+    state.capabilities = capabilities;
     state.decoder = decoder;
     state.turn_no = turn_no;
     state.queue = queue;

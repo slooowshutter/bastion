@@ -298,6 +298,7 @@ impl World {
             account: account.to_string(),
             model: model.to_string(),
             effort: effort.to_string(),
+            ..Default::default()
         });
         match self.run(create).await {
             Ok(Outcome::Chat(chat)) => chat,
@@ -765,6 +766,7 @@ async fn e37_the_account_the_model_and_the_effort_of_a_chat_reach_the_process() 
             account: account.to_string(),
             model: model.to_string(),
             effort: String::new(),
+            ..Default::default()
         })
     };
     assert_eq!(w.refused(create(id, "codex one", "")).await, ErrorCode::NotFound as i32);
@@ -811,6 +813,7 @@ fn answer(chat_id: &str, request_id: &str, decision: pb::ApprovalOption, message
         request_id: request_id.to_string(),
         decision: decision as i32,
         message: message.to_string(),
+        ..Default::default()
     })
 }
 
@@ -2050,6 +2053,7 @@ fn update(chat_id: &str, title: Option<&str>, model: Option<&str>, effort: Optio
         model: model.map(str::to_string),
         effort: effort.map(str::to_string),
         account: None,
+        ..Default::default()
     })
 }
 
@@ -2414,6 +2418,7 @@ fn restore(workspace_id: &str, n: u32, chat_id: &str) -> Body {
         workspace_id: workspace_id.to_string(),
         n,
         chat_id: chat_id.to_string(),
+        ..Default::default()
     })
 }
 

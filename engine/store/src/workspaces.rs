@@ -85,6 +85,16 @@ fn archived_column(workspace: &pb::Workspace) -> Result<Option<i64>> {
     }
 }
 
+/// The column of the allowed config of an agent kind (section 21).
+fn config_ok_column(kind: pb::AgentKind) -> Result<&'static str> {
+    match kind {
+        pb::AgentKind::Codex => Ok("codex_config_ok"),
+        pb::AgentKind::Acp => Ok("opencode_config_ok"),
+        pb::AgentKind::Claude => Ok("claude_config_ok"),
+        pb::AgentKind::Unspecified => Err(StoreError::Invalid("an agent kind is needed".to_string())),
+    }
+}
+
 fn intent_of(row: &rusqlite::Row<'_>) -> Result<IntentRow> {
     let step: i64 = row.get("step")?;
     let created_ms: i64 = row.get("created_ms")?;
@@ -409,6 +419,56 @@ impl Store {
         let changed = self.conn().execute(
             "UPDATE workspace SET archive_checkpoint = NULL, archive_choices = NULL WHERE workspace_id = ?1",
             params![workspace_id],
+        )?;
+        if changed == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The digest of the project's own config of an agent kind that the
+    /// owner allowed in this workspace (CONTRACTS-5.md 5.10 rule 6, section
+    /// 21): `CODEX`, `ACP` (OpenCode) or `CLAUDE`. `None`: none.
+    /// `NotFound` for no such workspace, `Invalid` for no kind.
+    pub fn config_ok(&self, workspace_id: &str, kind: pb::AgentKind) -> Result<Option<String>> {
+        let sql = format!("SELECT {} FROM workspace WHERE workspace_id = ?1", config_ok_column(kind)?);
+        let found: Option<Option<String>> = self.conn().query_row(&sql, params![workspace_id], |row| row.get(0)).optional()?;
+        found.ok_or_else(|| StoreError::NotFound(workspace_id.to_string()))
+    }
+
+    /// Writes that digest. `None` clears it. `NotFound` for no such
+    /// workspace, `Invalid` for no kind.
+    pub fn set_config_ok(&self, workspace_id: &str, kind: pb::AgentKind, digest: Option<&str>) -> Result<()> {
+        let sql = format!("UPDATE workspace SET {} = ?1 WHERE workspace_id = ?2", config_ok_column(kind)?);
+        if self.conn().execute(&sql, params![digest, workspace_id])? == 0 {
+            return Err(StoreError::NotFound(workspace_id.to_string()));
+        }
+        Ok(())
+    }
+
+    /// The relative paths of the git repositories that the engine reported
+    /// in this workspace (CONTRACTS-5.md 5.7 rule 8), in their order.
+    /// `NotFound` for no such workspace.
+    pub fn nested_reported(&self, workspace_id: &str) -> Result<Vec<String>> {
+        let text: Option<String> = self
+            .conn()
+            .query_row(
+                "SELECT nested_reported FROM workspace WHERE workspace_id = ?1",
+                params![workspace_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        crate::chats::list_of(
+            &text.ok_or_else(|| StoreError::NotFound(workspace_id.to_string()))?,
+            "nested_reported",
+        )
+    }
+
+    /// Replaces that list. `NotFound` for no such workspace.
+    pub fn set_nested_reported(&self, workspace_id: &str, paths: &[String]) -> Result<()> {
+        let changed = self.conn().execute(
+            "UPDATE workspace SET nested_reported = ?1 WHERE workspace_id = ?2",
+            params![crate::chats::list_text(paths), workspace_id],
         )?;
         if changed == 0 {
             return Err(StoreError::NotFound(workspace_id.to_string()));

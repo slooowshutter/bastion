@@ -164,6 +164,7 @@ fn answer_body(chat_id: &str, request_id: &str, decision: ApprovalOption, messag
         request_id: request_id.to_string(),
         decision: decision as i32,
         message: message.to_string(),
+        choice_id: String::new(),
     })
 }
 

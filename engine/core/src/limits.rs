@@ -1,7 +1,7 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
-//! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14 and of
-//! CONTRACTS-4.md section 16. Code never writes one of these numbers a
-//! second time. The Swift copy is `Limits.swift` in PitwallKit.
+//! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
+//! CONTRACTS-5.md section 20 and of CONTRACTS-4.md section 16. Code never
+//! writes one of these numbers a second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
 
@@ -467,6 +467,98 @@ pub const FORWARDS_MAX: usize = 20;
 
 /// Connections of one forward.
 pub const FORWARD_CONNECTIONS_MAX: usize = 64;
+
+// ------------------------------------------------ part 5 (CONTRACTS-5.md 20)
+
+/// Entries of the registry of agents.
+pub const AGENTS_MAX: usize = 32;
+
+/// Characters of an `agent_id`, and of the ID of a model provider.
+pub const AGENT_ID_MAX: usize = 32;
+
+/// Characters of the name of an agent.
+pub const AGENT_NAME_MAX: usize = 60;
+
+/// Entries of the `command` of an agent.
+pub const AGENT_ARGS_MAX: usize = 32;
+
+/// One entry of the `command` of an agent (1 KiB).
+pub const AGENT_ARG_MAX_BYTES: usize = 1_024;
+
+/// Variables of one agent entry.
+pub const AGENT_ENV_MAX: usize = 32;
+
+/// Characters of the name of a variable of an agent entry.
+pub const AGENT_ENV_NAME_MAX: usize = 128;
+
+/// The value of a variable of an agent entry (4 KiB).
+pub const AGENT_ENV_VALUE_MAX_BYTES: usize = 4_096;
+
+/// One encoded `Agent` (16 KiB). `AGENTS_MAX` of them are half of a message
+/// frame.
+pub const AGENT_ENTRY_MAX_BYTES: usize = 16_384;
+
+/// Models of one model provider.
+pub const AGENT_MODELS_MAX: usize = 100;
+
+/// For `<program> --version` and for `login status` of `check_agent`, and
+/// for `debug config` and `debug agent` of OpenCode (CONTRACTS-5.md 3.5, 7.1).
+pub const AGENT_STATUS_WAIT: Duration = Duration::from_secs(10);
+
+/// A status of `check_agent` is kept this long, for each agent and account.
+pub const AGENT_STATUS_FRESH: Duration = Duration::from_secs(60);
+
+/// For the answer to a host request after the handshake (`turn/start`,
+/// `turn/interrupt`). Not for `session/prompt`, which is open for the whole
+/// turn (CONTRACTS-5.md 5.2).
+pub const AGENT_REQUEST_WAIT: Duration = Duration::from_secs(60);
+
+/// For the start notification of the hub entry of Codex. Codex itself gives
+/// a server 30 seconds.
+pub const HUB_READY_WAIT: Duration = Duration::from_secs(45);
+
+/// The hashing of the objects of a checkpoint before `restore_checkpoint`
+/// (0.5 seconds for 50,502 objects, 25 MB). Over it: `check_needed`
+/// (CONTRACTS-5.md section 16 rule 5).
+pub const CHECKPOINT_CHECK_WAIT: Duration = Duration::from_secs(20);
+
+/// A config file of a project above this is not plain (64 KiB,
+/// CONTRACTS-5.md 5.10).
+pub const PROJECT_CONFIG_FILE_MAX_BYTES: u64 = 65_536;
+
+/// Entries of the places of CONTRACTS-5.md 5.10 that a digest covers. Above
+/// it: no digest.
+pub const PROJECT_CONFIG_FILES_MAX: usize = 500;
+
+/// Bytes of those entries (4 MiB). Above it: no digest.
+pub const PROJECT_CONFIG_TOTAL_MAX_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The start of one file in `read_project_config` (8 KiB). The whole answer
+/// is at most `FILE_READ_MAX_BYTES`.
+pub const PROJECT_CONFIG_SHOW_BYTES: usize = 8_192;
+
+/// Models of one `list_models` (OpenCode sent 401).
+pub const MODEL_LIST_MAX: usize = 2_000;
+
+/// Encoded models of one `list_models` (512 KiB).
+pub const MODEL_LIST_BYTES: usize = 524_288;
+
+/// A model list of Codex is kept this long for an agent and account (1 hour).
+pub const MODEL_LIST_FRESH: Duration = Duration::from_secs(3_600);
+
+/// Choices of one approval. The label and the ID are cut at
+/// `EVENT_NAME_MAX_BYTES`.
+pub const APPROVAL_CHOICES_MAX: usize = 8;
+
+/// The version of `codex` that the contract suite ran on (CONTRACTS-5.md 3.4).
+pub const CODEX_TESTED_VERSION: &str = "0.153.4";
+
+/// The version of `opencode` that the contract suite ran on (CONTRACTS-5.md 3.4).
+pub const OPENCODE_TESTED_VERSION: &str = "1.18.28";
+
+/// The `protocolVersion` of ACP that the engine speaks. An agent that
+/// answers `initialize` with another one does not start (CONTRACTS-5.md 3.4).
+pub const ACP_PROTOCOL_VERSION: u32 = 1;
 
 // ------------------------------------------------ part 4 (CONTRACTS-4.md 16)
 
