@@ -93,6 +93,26 @@ pub fn limit_wait(resets_at_ms: u64) -> Vec<u8> {
     bytes(json!({ "pitwall": "limit_wait", "resets_at_ms": resets_at_ms }))
 }
 
+/// The engine asks the owner before an outside tool or `run_agent` runs
+/// (CONTRACTS-4.md section 9 rule 2): `{"pitwall":"hub_approval","request_id":…,
+/// "tool_name":…,"title":…,"description":…,"input":…,"server":…}`. `request_id`
+/// is `hub-<UUID v4>`, `tool_name` `mcp__pitwall__<hub name>`, `server` the
+/// server name or `pitwall` for `run_agent`. The decoder makes
+/// `approval_requested` from it with the options `ALLOW_ONCE`, `ALLOW_ALWAYS`
+/// and `DENY`.
+pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description: &str, input: &Value, server: &str) -> Vec<u8> {
+    let _ = (request_id, tool_name, title, description, input, server);
+    pitwall_core::not_built("E411")
+}
+
+/// A `run_agent` call of this chat made a nested chat (CONTRACTS-4.md 13.2
+/// rule 6): `{"pitwall":"nested_run","chat_id":…,"agent":…,"model":…,"title":…}`.
+/// The decoder makes the event `nested_run` from it.
+pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u8> {
+    let _ = (chat_id, agent, model, title);
+    pitwall_core::not_built("E411")
+}
+
 /// Empty for `Unspecified`.
 pub fn level_name(level: pb::NoticeLevel) -> &'static str {
     match level {
@@ -123,6 +143,7 @@ pub fn outcome_name(outcome: pb::ApprovalOutcome) -> &'static str {
         pb::ApprovalOutcome::Deny => "deny",
         pb::ApprovalOutcome::Expired => "expired",
         pb::ApprovalOutcome::Cancelled => "cancelled",
+        pb::ApprovalOutcome::AllowAlways => "allow_always",
     }
 }
 
@@ -134,6 +155,7 @@ pub fn outcome_of(name: &str) -> pb::ApprovalOutcome {
         "deny" => pb::ApprovalOutcome::Deny,
         "expired" => pb::ApprovalOutcome::Expired,
         "cancelled" => pb::ApprovalOutcome::Cancelled,
+        "allow_always" => pb::ApprovalOutcome::AllowAlways,
         _ => pb::ApprovalOutcome::Unspecified,
     }
 }
@@ -145,6 +167,7 @@ pub fn by_name(by: pb::ApprovalBy) -> &'static str {
         pb::ApprovalBy::User => "user",
         pb::ApprovalBy::Agent => "agent",
         pb::ApprovalBy::ProcessEnd => "process_end",
+        pb::ApprovalBy::TimeLimit => "time_limit",
     }
 }
 
@@ -154,6 +177,7 @@ pub fn by_of(name: &str) -> pb::ApprovalBy {
         "user" => pb::ApprovalBy::User,
         "agent" => pb::ApprovalBy::Agent,
         "process_end" => pb::ApprovalBy::ProcessEnd,
+        "time_limit" => pb::ApprovalBy::TimeLimit,
         _ => pb::ApprovalBy::Unspecified,
     }
 }

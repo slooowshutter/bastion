@@ -460,6 +460,7 @@ pub fn event_line(event: &pb::AgentEvent) -> String {
             format!("{}  {}", checkpoint.n, word(checkpoint.kind().as_str_name(), "CHECKPOINT_KIND_")),
         ),
         Some(Event::Raw(raw)) => ("raw", raw.native_type.clone()),
+        Some(Event::NestedRun(run)) => ("nested_run", format!("{}  {}  {}", run.chat_id, run.agent, short(&run.title))),
         None => ("empty", String::new()),
     };
     format!("{:>6}  {kind:<18}  {text}", event.seq).trim_end().to_string()

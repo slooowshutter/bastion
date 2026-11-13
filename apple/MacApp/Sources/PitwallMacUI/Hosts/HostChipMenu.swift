@@ -7,6 +7,34 @@ import PitwallKit
 
 public enum HostChipMenuID {
     public static let screenSharing = "hostchip.screenSharing"
+    /// Part 4 (card A408): the items of the device tool and of the MCP
+    /// servers sheet.
+    public static let deviceTool = "hostchip.deviceTool"
+    public static let allowAlways = "hostchip.allowAlways"
+    public static let mcpServers = "hostchip.mcpServers"
+}
+
+// Card A408. The items of the device tool in the menu of a host
+// (CONTRACTS-4.md 14.2 rules 1, 2 and 7).
+extension HostChipMenu {
+    /// Adds the device items to `menu`, or makes a menu with them when it
+    /// is `nil`, and returns it. After a separator when `menu` has items:
+    /// - "Let agents on <hostName> run commands on this Mac"
+    ///   (`HostChipMenuID.deviceTool`), on (`.on` state) when
+    ///   `switches.enabled`;
+    /// - "Allow 'Always' for <hostName>" (`HostChipMenuID.allowAlways`), on
+    ///   when `switches.allowAlways`, and enabled only while
+    ///   `switches.enabled`.
+    ///
+    /// Each item has a target and an action of its own, so
+    /// `performActionForItem(at:)` picks it as a click does. A pick calls
+    /// `change` with the switches with that one flipped, one time. Turning
+    /// the first one off leaves `allowAlways` as it was.
+    public static func addDeviceItems(
+        to menu: NSMenu?, hostName: String, switches: DeviceToolSwitches, change: @escaping @MainActor (DeviceToolSwitches) -> Void
+    ) -> NSMenu {
+        notBuilt("A408")
+    }
 }
 
 @MainActor

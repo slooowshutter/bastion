@@ -1,15 +1,23 @@
 //! The lead's wiring of two commands of the third version of CONTRACTS-3.md:
 //! `upload_attachment` (section 15, card E39 does the files) and `hub_call`
-//! (section 16, card E40 does the protocol).
+//! (section 16, card E40 does the protocol), with the steps of part 4
+//! (CONTRACTS-4.md 5.3).
 
-use pitwall_agent::hub::{self, HubContext};
+use std::sync::Arc;
+
+use pitwall_agent::hub::{self, CallOutcome, HubContext, HubStep};
+use pitwall_agent::tools::{self, Family, HubToolKind};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
+use pitwall_term::registry::Caller;
 
 use crate::attachments;
+use crate::chats::Chat;
+use crate::chats::hub_approval::{self, Asked};
 use crate::engine::{Engine, failed, workspace_folder};
+use crate::tool_memory::ChatFacts;
 
 impl Engine {
     /// Section 15.1. The workspace must be ready. One part at a time for
@@ -28,8 +36,85 @@ impl Engine {
         attachments::upload(&folder, &part).await
     }
 
-    /// Section 16.2.
-    pub(crate) async fn hub_call(&self, call: pb::HubCall) -> Result<pb::HubReply, EngineError> {
+    /// Section 16.2 of CONTRACTS-3.md. Until card E411, the part 3 path;
+    /// E411 replaces this body with `self.hub_call_steps(call, caller).await`.
+    pub(crate) async fn hub_call(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
+        let _ = caller;
+        let (_, context) = self.hub_context(&call)?;
+        Ok(pb::HubReply {
+            reply: hub::handle(&call.message, &context).unwrap_or_default(),
+        })
+    }
+
+    /// CONTRACTS-4.md 5.3. Real code of P4.0, in this order.
+    #[allow(dead_code)] // `hub_call` calls it from card E411.
+    pub(crate) async fn hub_call_steps(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
+        let empty = || pb::HubReply { reply: String::new() };
+        // (1) The size check and the context of part 3.
+        let (chat, context) = self.hub_context(&call)?;
+        let chat = chat.state.lock().await.chat();
+        // (2) The tools of the chat, from memory (4.2 rule 8).
+        let chat_facts = self.chat_facts(&chat)?;
+        let input = self.tool_memory().await?.input_for(&chat_facts);
+        // (3)
+        let tools = tools::offered_hub_tools(&input);
+        // (4)
+        let (id, tool, arguments) = match hub::step(&call.message, &context, &tools) {
+            HubStep::Reply(reply) => {
+                return Ok(pb::HubReply {
+                    reply: reply.unwrap_or_default(),
+                });
+            }
+            HubStep::Cancel { request_id } => {
+                self.inner.hub_calls.cancel(caller.connection, &request_id);
+                return Ok(empty());
+            }
+            HubStep::Call { id, tool, arguments } => (id, tool, arguments),
+        };
+        // (5) A call whose key was cancelled before does not run.
+        let Some(guard) = self.inner.hub_calls.register(caller.connection, &id, &chat.chat_id) else {
+            return Ok(empty());
+        };
+        // (6) The engine question (section 9).
+        if tool.asks {
+            match hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await {
+                Asked::Run => {}
+                Asked::Reply(outcome) => {
+                    return Ok(pb::HubReply {
+                        reply: hub::call_reply(&id, &outcome),
+                    });
+                }
+                Asked::Ended => return Ok(empty()),
+            }
+        }
+        // (7)
+        let outcome = match &tool.kind {
+            HubToolKind::Outside { server, tool } => self.call_outside_tool(server, tool, arguments, &guard).await,
+            HubToolKind::RunAgent => self.run_agent(&chat, arguments, &guard).await,
+            HubToolKind::DeviceRun => self.device_run(&chat, arguments, &guard).await,
+            // `step` answers `workspace_info` itself.
+            HubToolKind::WorkspaceInfo => Some(CallOutcome::Text {
+                text: "internal: workspace_info is answered by the hub".to_string(),
+                is_error: true,
+            }),
+        };
+        // (8) No outcome: the call ended, and the agent no longer waits.
+        Ok(match outcome {
+            Some(outcome) => pb::HubReply {
+                reply: hub::call_reply(&id, &outcome),
+            },
+            None => empty(),
+        })
+    }
+
+    /// The `pitwall mcp` connection of `caller` ended (5.3, rule 4 of the end).
+    /// P4.0: an empty body. E411: `self.inner.hub_calls.end_connection(caller.connection)`.
+    pub(crate) fn hub_connection_closed(&self, caller: &Caller) {
+        let _ = caller;
+    }
+
+    /// The size check of 16.2 and the `HubContext` of the chat (part 3).
+    fn hub_context(&self, call: &pb::HubCall) -> Result<(Arc<Chat>, HubContext), EngineError> {
         if call.message.len() > HUB_MESSAGE_MAX_BYTES {
             return Err(EngineError::invalid(format!(
                 "a message for the tool hub is at most {HUB_MESSAGE_MAX_BYTES} bytes"
@@ -49,8 +134,21 @@ impl Engine {
             port_block: PORT_BLOCK as u16,
             shared: project.settings.shared_folders.clone(),
         };
-        Ok(pb::HubReply {
-            reply: hub::handle(&call.message, &context).unwrap_or_default(),
+        Ok((chat, context))
+    }
+
+    /// What `ToolMemory::input_for` needs to know of a chat (21.2). Before
+    /// part 5 every chat is of the agent `claude`.
+    fn chat_facts(&self, chat: &pb::Chat) -> Result<ChatFacts, EngineError> {
+        let workspace = self.workspace(&chat.workspace_id)?;
+        let project = self.project(&workspace.project_id)?;
+        let parent = self.store(|s| s.parent_chat_id(&chat.chat_id))?;
+        Ok(ChatFacts {
+            chat_id: chat.chat_id.clone(),
+            organization_id: project.organization_id.clone(),
+            workspace_id: chat.workspace_id.clone(),
+            family: Family::of(&chat.agent, ""),
+            nested: !parent.is_empty(),
         })
     }
 }

@@ -88,4 +88,61 @@ public enum Limits {
     /// A side of a forward closes after this long with no pong, in seconds
     /// (`PING_TIMEOUT` of CONTRACTS.md section 5).
     public static let pingTimeout: TimeInterval = 25
+
+    // Part 4: CONTRACTS-4.md section 16, the names of section 22.2.
+
+    /// A server name, in characters (`MCP_SERVER_NAME_MAX`).
+    public static let mcpServerNameMax = 24
+    /// Texts of the command of a stdio server (`MCP_COMMAND_ARGS_MAX`).
+    public static let mcpCommandArgsMax = 64
+    /// One text of the command of a stdio server, in bytes
+    /// (`MCP_COMMAND_ARG_MAX_BYTES`).
+    public static let mcpCommandArgMaxBytes = 4_096
+    /// Environment names of a stdio server (`MCP_ENV_MAX`).
+    public static let mcpEnvMax = 32
+    /// The URL of an HTTP server, in bytes (`MCP_URL_MAX_BYTES`).
+    public static let mcpUrlMaxBytes = 2_048
+    /// One secret, in bytes (`SECRET_MAX_BYTES`).
+    public static let secretMaxBytes = 16_384
+    /// A login flow, and the catcher, in seconds (`OAUTH_LOGIN_WAIT`).
+    public static let oauthLoginWait: TimeInterval = 600
+    /// One request to the catcher, in bytes (`OAUTH_CATCHER_REQUEST_MAX_BYTES`).
+    public static let oauthCatcherRequestMaxBytes = 16_384
+    /// A description in the tools panel, in bytes (`TOOL_DESCRIPTION_SHOW_BYTES`).
+    public static let toolDescriptionShowBytes = 512
+    /// Sub-agents of one organization and family (`SUBAGENTS_MAX`).
+    public static let subagentsMax = 16
+    /// A sub-agent name, in characters (`SUBAGENT_NAME_MAX`).
+    public static let subagentNameMax = 32
+    /// The description of a sub-agent, in bytes (`SUBAGENT_DESCRIPTION_MAX_BYTES`).
+    public static let subagentDescriptionMaxBytes = 1_024
+    /// The prompt of a sub-agent, in bytes (`SUBAGENT_PROMPT_MAX_BYTES`).
+    public static let subagentPromptMaxBytes = 6_144
+    /// The model of a sub-agent, in bytes (`SUBAGENT_MODEL_MAX_BYTES`).
+    public static let subagentModelMaxBytes = 128
+    /// Tool names of a sub-agent (`SUBAGENT_TOOLS_MAX`).
+    public static let subagentToolsMax = 64
+    /// A device name, in characters (`DEVICE_NAME_MAX`).
+    public static let deviceNameMax = 40
+    /// A device command, in bytes (`DEVICE_COMMAND_MAX_BYTES`).
+    public static let deviceCommandMaxBytes = 8_192
+    /// The folder of a device command, in bytes (`DEVICE_CWD_MAX_BYTES`).
+    public static let deviceCwdMaxBytes = 1_024
+    /// The longest time limit of a device command, in seconds
+    /// (`DEVICE_RUN_MAX_TIMEOUT`).
+    public static let deviceRunMaxTimeout: TimeInterval = 600
+    /// A device card waits, in seconds (`DEVICE_APPROVAL_WAIT`).
+    public static let deviceApprovalWait: TimeInterval = 300
+    /// The output of a device command, in bytes (`DEVICE_OUTPUT_MAX_BYTES`).
+    public static let deviceOutputMaxBytes = 65_536
+    /// Requests of one device that wait, and cards of one host (`DEVICE_PENDING_MAX`).
+    public static let devicePendingMax = 4
+    /// Added to the host's wait for a device answer; the app runs nothing
+    /// with less time left, in seconds (`DEVICE_REPLY_MARGIN`).
+    public static let deviceReplyMargin: TimeInterval = 15
+    /// Allow list entries for one host (`DEVICE_ALLOW_MAX`).
+    public static let deviceAllowMax = 200
+    /// "Run once" and "Always" are disabled this long after a card shows, in
+    /// seconds (`DEVICE_CARD_ARM`).
+    public static let deviceCardArm: TimeInterval = 1
 }

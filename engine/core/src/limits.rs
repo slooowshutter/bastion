@@ -1,5 +1,6 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
-//! CONTRACTS-3.md section 12 and of CONTRACTS-6.md section 14. Code never writes one of these numbers a
+//! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14 and of
+//! CONTRACTS-4.md section 16. Code never writes one of these numbers a
 //! second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
@@ -466,3 +467,161 @@ pub const FORWARDS_MAX: usize = 20;
 
 /// Connections of one forward.
 pub const FORWARD_CONNECTIONS_MAX: usize = 64;
+
+// ------------------------------------------------ part 4 (CONTRACTS-4.md 16)
+
+/// A hub name, in characters: 64 for a tool name at the model APIs, less
+/// `mcp__pitwall__` (5.1).
+pub const HUB_NAME_MAX: usize = 50;
+
+/// Hub tools in one `tools/list`. The OpenAI API took at most 128 tools (not
+/// checked); the agent adds its own.
+pub const HUB_TOOLS_MAX: usize = 100;
+
+/// The description of a hub tool for the agent. Each description costs
+/// context in every turn.
+pub const HUB_DESCRIPTION_MAX_BYTES: usize = 2_048;
+
+/// The result of an outside tool in a reply. Below `HUB_MESSAGE_MAX_BYTES`,
+/// with room for JSON escapes.
+pub const HUB_RESULT_MAX_BYTES: usize = 196_608;
+
+/// Calls of one `pitwall mcp` that wait at once. More parallel calls than an
+/// agent makes.
+pub const HUB_CALLS_MAX: usize = 8;
+
+/// An engine question waits. The owner may be in another room; a turn must
+/// not hang for ever.
+pub const HUB_APPROVAL_WAIT: Duration = Duration::from_secs(900);
+
+/// Outside servers of a host. Each one is a process or a connection.
+pub const MCP_SERVERS_MAX: usize = 32;
+
+/// A server name, in characters. Leaves 25 for the tool in a hub name.
+pub const MCP_SERVER_NAME_MAX: usize = 24;
+
+/// Tools kept for one server. Larger lists exist (GitHub's server has about
+/// 100; not checked).
+pub const MCP_SERVER_TOOLS_MAX: usize = 200;
+
+/// The input schema of one tool. Above it the tool costs too much context.
+pub const MCP_TOOL_SCHEMA_MAX_BYTES: usize = 32_768;
+
+/// Texts of the command of a stdio server. As `AGENT_ARGS_MAX` of part 5.
+pub const MCP_COMMAND_ARGS_MAX: usize = 64;
+
+/// One text of the command of a stdio server.
+pub const MCP_COMMAND_ARG_MAX_BYTES: usize = 4_096;
+
+/// Environment names of a stdio server.
+pub const MCP_ENV_MAX: usize = 32;
+
+/// The URL of an HTTP server.
+pub const MCP_URL_MAX_BYTES: usize = 2_048;
+
+/// One message from an outside server (4 MiB). A tool result with a picture;
+/// cut to `HUB_RESULT_MAX_BYTES` after.
+pub const MCP_MESSAGE_MAX_BYTES: usize = 4_194_304;
+
+/// A connect, TLS, one answer of the handshake, one request of OAuth. `npx`
+/// downloads a server at its first start.
+pub const MCP_CONNECT_WAIT: Duration = Duration::from_secs(30);
+
+/// The answer to one `tools/call`. A tool can run a long job.
+pub const MCP_CALL_MAX: Duration = Duration::from_secs(600);
+
+/// The first wait before a server is connected again.
+pub const MCP_RETRY_FIRST: Duration = Duration::from_secs(5);
+
+/// The longest wait before a server is connected again.
+pub const MCP_RETRY_MAX: Duration = Duration::from_secs(300);
+
+/// `stderr.log` of one server before it moves to `.1` (1 MiB).
+pub const MCP_STDERR_LOG_BYTES: usize = 1_048_576;
+
+/// One secret. A token with a long JWT fits.
+pub const SECRET_MAX_BYTES: usize = 16_384;
+
+/// A login flow, and the catcher. Time for a login with a second factor.
+pub const OAUTH_LOGIN_WAIT: Duration = Duration::from_secs(600);
+
+/// Flows of a host at once.
+pub const OAUTH_FLOWS_MAX: usize = 8;
+
+/// A token this close to its end is refreshed first.
+pub const OAUTH_REFRESH_EARLY: Duration = Duration::from_secs(60);
+
+/// One answer of discovery, registration or token.
+pub const OAUTH_BODY_MAX_BYTES: usize = 65_536;
+
+/// A key of the tool profile: `builtin:opencode:` and a Claude agent MCP name.
+pub const TOOL_KEY_MAX_BYTES: usize = 160;
+
+/// A description in the panel. One line, two at most.
+pub const TOOL_DESCRIPTION_SHOW_BYTES: usize = 512;
+
+/// An encoded `ChatTools` (768 KiB). Below `MAX_MESSAGE_FRAME`.
+pub const CHAT_TOOLS_MAX_BYTES: usize = 786_432;
+
+/// Sub-agents of one organization and family.
+pub const SUBAGENTS_MAX: usize = 16;
+
+/// The name of a sub-agent, in characters.
+pub const SUBAGENT_NAME_MAX: usize = 32;
+
+/// The description of a sub-agent.
+pub const SUBAGENT_DESCRIPTION_MAX_BYTES: usize = 1_024;
+
+/// The prompt of a sub-agent. 16 of them (98,304 bytes) stay below
+/// `SUBAGENTS_ARG_MAX_BYTES` with room for the other fields; JSON escapes can
+/// still pass it (12.3).
+pub const SUBAGENT_PROMPT_MAX_BYTES: usize = 6_144;
+
+/// A model name (of a sub-agent, of `run_agent`, of `create_chat`).
+pub const SUBAGENT_MODEL_MAX_BYTES: usize = 128;
+
+/// Tool names of one sub-agent.
+pub const SUBAGENT_TOOLS_MAX: usize = 64;
+
+/// The JSON of `--agents`, and the sub-agent part of
+/// `OPENCODE_CONFIG_CONTENT`. Linux refuses one argument or environment
+/// string above `MAX_ARG_STRLEN`, 131,072 bytes (from memory, not run); the
+/// same value on every host.
+pub const SUBAGENTS_ARG_MAX_BYTES: usize = 131_000;
+
+/// A nested run waits for its turn. A real coding task takes minutes.
+pub const RUN_AGENT_MAX: Duration = Duration::from_secs(1_800);
+
+/// The answer of a nested run for the calling agent.
+pub const RUN_AGENT_RESULT_MAX_BYTES: usize = 65_536;
+
+/// Devices of a host.
+pub const DEVICES_MAX: usize = 16;
+
+/// The name of a device, in characters.
+pub const DEVICE_NAME_MAX: usize = 40;
+
+/// A device command. The card must show all of it.
+pub const DEVICE_COMMAND_MAX_BYTES: usize = 8_192;
+
+/// The folder of a device command.
+pub const DEVICE_CWD_MAX_BYTES: usize = 1_024;
+
+/// The time limit of a device command when the agent gives none.
+pub const DEVICE_RUN_DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The longest time limit of a device command.
+pub const DEVICE_RUN_MAX_TIMEOUT: Duration = Duration::from_secs(600);
+
+/// A device card waits.
+pub const DEVICE_APPROVAL_WAIT: Duration = Duration::from_secs(300);
+
+/// Added to the host's wait for the answer; the app runs nothing with less
+/// time left (14.4 rule 10). The answer crosses two connections.
+pub const DEVICE_REPLY_MARGIN: Duration = Duration::from_secs(15);
+
+/// Requests of one device that wait.
+pub const DEVICE_PENDING_MAX: usize = 4;
+
+/// The output of a device command. Goes to the agent's context.
+pub const DEVICE_OUTPUT_MAX_BYTES: usize = 65_536;

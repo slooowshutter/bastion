@@ -23,9 +23,12 @@
 
 mod accounts;
 mod checkpoints;
+pub(crate) mod hub_approval;
+pub(crate) mod hub_calls;
 mod hub_upload;
 mod probe;
 mod read;
+mod run_agent;
 mod start;
 
 use std::collections::{HashMap, HashSet};
@@ -599,6 +602,8 @@ impl State {
                 pb::SessionState::LimitWait => self.limit_wait().unwrap_or(0),
                 _ => 0,
             },
+            // Filled from `Store::parent_chat_ids` by card E419 (CONTRACTS-4.md 21.4).
+            parent_chat_id: String::new(),
         }
     }
 
@@ -971,6 +976,9 @@ impl Engine {
             mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &st.row.chat_id),
             allowed_tools: hub::allowed_tools(),
             resume: st.row.native_session_id.clone(),
+            // Card E413 fills these (CONTRACTS-4.md 10.5, 12.3).
+            disallowed_tools: Vec::new(),
+            agents_json: String::new(),
         })
     }
 

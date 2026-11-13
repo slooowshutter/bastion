@@ -501,6 +501,7 @@ fn kind(event: &pb::AgentEvent) -> String {
         EventBody::Checkpoint(checkpoint) if checkpoint.restored => "restored".to_string(),
         EventBody::Checkpoint(checkpoint) => format!("checkpoint:{}", notes::kind_name(checkpoint.kind())),
         EventBody::Raw(raw) => format!("raw:{}", raw.native_type),
+        EventBody::NestedRun(_) => "nested_run".to_string(),
     }
 }
 
@@ -720,7 +721,7 @@ async fn e37_a_whole_turn_of_the_fixture_text() {
     assert_eq!(argv[10], "--mcp-config");
     let hub: Value = serde_json::from_str(argv[11]).expect("the hub entry is JSON");
     assert_eq!(hub["mcpServers"]["pitwall"]["type"], "stdio");
-    assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall__workspace_info"]);
+    assert_eq!(argv[12..14], ["--allowedTools", "mcp__pitwall"]);
     assert!(argv[9].starts_with(&format!(
         "You work in a git worktree of the project \"alpha\", on the branch {}, made from origin/main.\n",
         workspace.branch

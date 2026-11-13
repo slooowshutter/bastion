@@ -33,6 +33,9 @@ pub enum StreamName {
     Git(String),
     /// "session:<chat_id>" (part 3)
     Session(String),
+    /// "device": the requests of the device tool for the device of this
+    /// connection (part 4, CONTRACTS-4.md section 2)
+    Device,
 }
 
 impl StreamName {
@@ -41,6 +44,9 @@ impl StreamName {
     pub fn parse(name: &str) -> Option<StreamName> {
         if name == "host" {
             return Some(StreamName::Host);
+        }
+        if name == "device" {
+            return Some(StreamName::Device);
         }
         let (kind, id) = name.split_once(':')?;
         if !is_valid_id(id) {
@@ -63,6 +69,7 @@ impl fmt::Display for StreamName {
             StreamName::Terminal(id) => write!(f, "term:{id}"),
             StreamName::Git(id) => write!(f, "git:{id}"),
             StreamName::Session(id) => write!(f, "session:{id}"),
+            StreamName::Device => f.write_str("device"),
         }
     }
 }
@@ -88,6 +95,14 @@ mod tests {
         assert_eq!(StreamName::parse(&name).map(|n| n.to_string()), Some(name));
         assert_eq!(StreamName::parse("session:not-an-id"), None);
         assert_eq!(StreamName::parse("chat:11111111-1111-4111-8111-111111111111"), None);
+    }
+
+    #[test]
+    fn e419_device_stream_name() {
+        assert_eq!(StreamName::parse("device"), Some(StreamName::Device));
+        assert_eq!(StreamName::Device.to_string(), "device");
+        assert_eq!(StreamName::parse("device:11111111-1111-4111-8111-111111111111"), None);
+        assert_eq!(StreamName::parse("Device"), None);
     }
 
     #[test]

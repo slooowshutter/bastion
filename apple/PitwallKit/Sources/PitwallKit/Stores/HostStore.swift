@@ -180,6 +180,9 @@ public enum HostStore {
         // Part 6: the ports of a workspace (card A33). They change no terminal.
         case .workspacePorts:
             break
+        // Part 4: the tools of a host belong to `ToolsStore` (card A401).
+        case .mcpServerUpserted, .mcpServerRemoved, .subagentUpserted, .subagentRemoved, .deviceUpserted, .deviceRemoved, .toolsChanged:
+            break
         }
     }
 }

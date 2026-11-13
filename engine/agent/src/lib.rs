@@ -4,7 +4,8 @@
 //!
 //! `notes.rs` and this file are the lead's. Each other file belongs to one
 //! card, named in its head: `journal.rs` (E33), `claude/decode.rs` (E34),
-//! `usage.rs` (E35), `hub.rs` (E40) and `claude/usage_text.rs` (E41).
+//! `usage.rs` (E35), `hub.rs` (E40), `claude/usage_text.rs` (E41),
+//! `tools.rs` (E403) and `mcp_client.rs` (E406).
 //!
 //! These files are not async. `journal.rs` touches the disk with blocking
 //! calls, and its caller decides on which thread they run. That is the
@@ -17,7 +18,9 @@
 pub mod claude;
 pub mod hub;
 pub mod journal;
+pub mod mcp_client;
 pub mod notes;
+pub mod tools;
 pub mod usage;
 
 pub use journal::{RecordRef, Source};

@@ -793,6 +793,7 @@ impl Decoder {
                 input_json,
                 input_cut,
                 options: vec![pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32],
+                server: String::new(),
             }),
         )];
         let item = self.tool_call_item(&tool_use_id, pb::ToolStatus::AwaitingApproval, "", false, "", false);
@@ -1650,6 +1651,12 @@ fn bound(event: &mut pb::AgentEvent) {
             bound_name(&mut exited.reason);
         }
         Some(Body::Raw(raw)) => bound_name(&mut raw.native_type),
+        Some(Body::NestedRun(run)) => {
+            bound_name(&mut run.chat_id);
+            bound_name(&mut run.agent);
+            bound_name(&mut run.model);
+            bound_title(&mut run.title);
+        }
         Some(Body::ItemStarted(_))
         | Some(Body::ItemUpdated(_))
         | Some(Body::ItemCompleted(_))
