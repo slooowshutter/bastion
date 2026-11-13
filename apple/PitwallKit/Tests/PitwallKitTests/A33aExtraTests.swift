@@ -154,7 +154,7 @@ private func a33a_eventually(_ what: String, seconds: Double = 5, _ check: () as
     Issue.record("never happened: \(what)")
 }
 
-@Test func a33a_twoConnectionsDoNotMixTheirBytes() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_twoConnectionsDoNotMixTheirBytes() async throws {
     let host = try TaggingHost()
     let forwarder = PortForwarder()
     let workspace = "0190a1b2-0000-7000-8000-0000000000cc"
@@ -184,7 +184,7 @@ private func a33a_eventually(_ what: String, seconds: Double = 5, _ check: () as
     host.listener.cancel()
 }
 
-@Test func a33a_theHostClosingEndsTheTCPClient() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_theHostClosingEndsTheTCPClient() async throws {
     let host = try ClosingHost()
     let forwarder = PortForwarder()
     let workspace = "0190a1b2-0000-7000-8000-0000000000dd"
@@ -201,7 +201,7 @@ private func a33a_eventually(_ what: String, seconds: Double = 5, _ check: () as
     host.listener.cancel()
 }
 
-@Test func a33a_theLastPortTakenGivesNoFreePort() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_theLastPortTakenGivesNoFreePort() async throws {
     // Something of this Mac listens on 65535 already: nothing is left above it.
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: 65_535)
@@ -219,7 +219,7 @@ private func a33a_eventually(_ what: String, seconds: Double = 5, _ check: () as
     squatter.cancel()
 }
 
-@Test func a33a_aWorkspaceIDThatNeedsEscaping() throws {
+@Test(.timeLimit(.minutes(1))) func a33a_aWorkspaceIDThatNeedsEscaping() throws {
     let socket = try #require(URL(string: "ws://home-mac:41000/v1/socket"))
     let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
     for workspace in ["a b", "a/b", "a?b#c", "emoji-\u{1F600}", "pct%zz", "quote\"x", "semi;colon"] {

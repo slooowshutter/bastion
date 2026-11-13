@@ -138,7 +138,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     Issue.record("never happened: \(what)")
 }
 
-@Test func a33a_theAddressAndTheHeader() throws {
+@Test(.timeLimit(.minutes(1))) func a33a_theAddressAndTheHeader() throws {
     let socket = try #require(URL(string: "ws://home-mac:41000/v1/socket"))
     let target = ForwardTarget(socketURL: socket, deviceID: "d1", token: "t2", workspaceID: "0190a1b2-0000-7000-8000-000000000001", port: 3000)
     #expect(PortForwarder.url(for: target)?.absoluteString == "ws://home-mac:41000/v1/fwd/0190a1b2-0000-7000-8000-000000000001/3000")
@@ -154,7 +154,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     #expect(Limits.forwardPath == "/v1/fwd" && Limits.forwardChunkBytes == 65_536 && Limits.forwardsMax == 20 && Limits.forwardConnectionsMax == 64)
 }
 
-@Test func a33a_bytesGoBothWaysWithTheTokenInTheHeader() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_bytesGoBothWaysWithTheTokenInTheHeader() async throws {
     let host = try FakeHost()
     let forwarder = PortForwarder()
     let port = try freePort()
@@ -179,7 +179,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     host.listener.cancel()
 }
 
-@Test func a33a_aLargeBodyArrivesWholeInChunksOfTheLimit() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_aLargeBodyArrivesWholeInChunksOfTheLimit() async throws {
     let host = try FakeHost()
     let forwarder = PortForwarder()
     let info = try await forwarder.open(try await host.target(port: try freePort()))
@@ -195,7 +195,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     host.listener.cancel()
 }
 
-@Test func a33a_aTakenPortGivesTheNextFreeOne() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_aTakenPortGivesTheNextFreeOne() async throws {
     let host = try FakeHost()
     let forwarder = PortForwarder()
     let port = try freePort()
@@ -221,7 +221,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     host.listener.cancel()
 }
 
-@Test func a33a_closeStopsListeningAndEndsTheConnections() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_closeStopsListeningAndEndsTheConnections() async throws {
     let host = try FakeHost()
     let forwarder = PortForwarder()
     let first = try await forwarder.open(try await host.target(port: try freePort(), workspace: "0190a1b2-0000-7000-8000-00000000000b"))
@@ -247,7 +247,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     host.listener.cancel()
 }
 
-@Test func a33a_aHostThatRefusesEndsTheConnection() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_aHostThatRefusesEndsTheConnection() async throws {
     // A plain TCP listener that answers 404 before any upgrade, as the engine does for a port that is not listed.
     let parameters = NWParameters.tcp
     parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -273,7 +273,7 @@ private func eventually(_ what: String, seconds: Double = 5, _ check: () async -
     refuser.cancel()
 }
 
-@Test func a33a_theLimits() async throws {
+@Test(.timeLimit(.minutes(1))) func a33a_theLimits() async throws {
     let host = try FakeHost(echo: false)
     let forwarder = PortForwarder()
     let bad = ForwardTarget(socketURL: try #require(URL(string: "http://127.0.0.1:9/v1/socket")), deviceID: "d", token: "t", workspaceID: "w", port: 3000)
