@@ -49,6 +49,17 @@ public struct ComposerModel: Equatable, Sendable {
     /// (`ChatAccounts.names`). With fewer than two the account picker is
     /// not shown.
     public var accounts: [String] = []
+    /// Card A37. The name of the agent of the chat, for the agent chip
+    /// (`AgentChoices.name(of:in:)`). Empty: no chip, as in part 3. Card
+    /// A39 also names the agent with it in the menu of the model picker.
+    public var agentName = ""
+    /// Card A39. `Chat.capabilities`. `nil`: the composer of part 3, with
+    /// every control as before. Not `nil`: the controls follow "The pickers
+    /// by capability".
+    public var capabilities: [String]?
+    /// Card A39. What the model picker knows of `list_models`. `nil`: not
+    /// asked yet. Read only with the capability `model_list`.
+    public var modelList: ModelPickerState?
     public var attachments: [ComposerAttachment] = []
     /// The prompts that wait, from `ChatRows.queue`.
     public var queue: [ChatQueueRow] = []
@@ -90,10 +101,18 @@ public enum ComposerAction: Equatable, Sendable {
     case send(String)
     /// Stop the turn that runs.
     case stop
-    /// A choice of the model picker: an `id` of `AgentModels.models`.
+    /// A choice of the model picker: an `id` of `AgentModels.models`, or
+    /// with the capability `model_list` an `id` of `ModelChoices.models`
+    /// or the text of the field "Another model" (card A39).
     case pickModel(String)
-    /// A choice of the effort picker: an `id` of `AgentModels.efforts`.
+    /// A choice of the effort picker: an `id` of `AgentModels.efforts`, or
+    /// with the capability `effort` of `ModelChoices.efforts` (card A39).
     case pickEffort(String)
+    /// Card A39. The model picker of a chat with `model_list` opens: its
+    /// owner sets `modelList` to `.loading` and asks `list_models`.
+    case modelMenuOpened
+    /// Card A39. "Try again" of a model list that failed.
+    case retryModels
     /// Card A36a. A choice of the account picker: the name of an account.
     /// The owner of the view shows the confirmation (`AccountChangeSheet`)
     /// before it changes anything.
@@ -125,6 +144,18 @@ public enum ComposerID {
     public static let effort = "composer.effort"
     /// Card A36a. The account picker.
     public static let account = "composer.account"
+    /// Card A37. The agent chip: a view that is not a control.
+    public static let agent = "composer.agent"
+    /// Card A37. The label inside the agent chip.
+    public static let agentName = "composer.agentName"
+    /// Card A39. The field "Another model" in the menu of the model picker:
+    /// an `NSTextField`, in the `view` of the last item.
+    public static let modelField = "composer.modelField"
+    /// Card A39. The spinner of the menu of the model picker while the
+    /// list is on its way: an `NSProgressIndicator`, in the `view` of an item.
+    public static let modelSpinner = "composer.modelSpinner"
+    /// Card A39. The `representedObject` of "Try again" in that menu.
+    public static let retryModels = "composer.retryModels"
     public static let attach = "composer.attach"
     public static let dictate = "composer.dictate"
     public static let send = "composer.send"
@@ -239,6 +270,78 @@ public enum ComposerID {
 /// account only when its owner sets a new `model`. With fewer than two
 /// names the pill is not in the view. With `model.isEnabled` false it is
 /// not enabled.
+///
+/// **The agent chip (card A37).** When `model.agentName` is not empty, the
+/// row of controls starts with the chip (`ComposerID.agent`), and the
+/// model picker and every control after it move right by the width of the
+/// chip and `controlGap`. The chip is a label, not a control: the agent of
+/// a chat never changes (CONTRACTS-5.md 18.1). It is a view `pillHeight`
+/// high, centered in the row, with `raised` behind, corners of
+/// `agentChipRadius`, `pillPaddingX` at each side of its label, and as
+/// wide as that. The label (`ComposerID.agentName`) shows `agentName` in
+/// `Theme.Font.ui(controlSize, .medium)`, `soft`, on one line, at most
+/// `agentChipMaxWidth` wide, cut with "…" at its end, with the whole name
+/// as its tooltip. With `agentName` empty there is no chip and the row is
+/// as before.
+///
+/// **The pickers by capability (card A39).** When `model.capabilities` is
+/// not `nil`, the model picker, the effort picker and the account picker
+/// above are replaced by these, in this order, in the same places and
+/// looks (CONTRACTS-5.md 18.2). Let `c` be
+/// `ChatCapabilities(model.capabilities)`.
+/// - **The model picker** (`ComposerID.model`) is always shown.
+///   - Without `c.hasModelList`: the picker of part 3, as above.
+///   - With it: the text of the pill is `ModelChoices.label(modelID:list:)`
+///     with the list of `model.modelList` when it is `.loaded`, else `nil`.
+///     The menu has a delegate: when it opens (`menuWillOpen(_:)`) the view
+///     sends `.modelMenuOpened`. Its items, by `model.modelList`:
+///     - `nil` or `.loading`: one item that is not enabled, whose `view` is
+///       a row `pillHeight` high and `modelMenuWidth` wide with, from
+///       `pillPaddingX`, a spinner (`ComposerID.modelSpinner`, an
+///       `NSProgressIndicator` of the spinning style that runs, of
+///       `modelSpinnerSize`) and, `pillGap` after it, "Asking <agentName>
+///       for its models…" in `Theme.Font.ui(controlSize)`, `mute` (an
+///       empty `agentName` reads "the agent").
+///     - With `ModelChoices.problem(_:agentName:)` not `nil`: one item that
+///       is not enabled, with the problem as its `attributedTitle` in
+///       `Theme.Font.ui(controlSize)`, `del`; then "Try again", whose
+///       `representedObject` is `ComposerID.retryModels`, which sends
+///       `.retryModels`.
+///     - Else one item for each choice of `ModelChoices.models(list,
+///       current: model.modelID)`, as the items of part 3 are: the title is
+///       the name, the `representedObject` the `id`, the `state` `.on` for
+///       the `id` that is `model.modelID`, the `subtitle` the note on macOS
+///       14.4 and newer. A pick sends `.pickModel(id)`.
+///
+///     Then, in every state, a separator and a last item whose `view` holds
+///     the field "Another model": an `NSTextField` that can be edited
+///     (`ComposerID.modelField`), `modelMenuWidth` less 2 times
+///     `pillPaddingX` wide, `Theme.Sheet.fieldHeight` high, with the
+///     placeholder "Another model, by its name" and the font
+///     `Theme.Font.ui(controlSize)`. Its action (Return) sends
+///     `.pickModel(text)` with the text without the white space at its two
+///     ends, when that is not empty, and closes the menu
+///     (`cancelTracking()`). So a model can always be named.
+/// - **The effort picker** (`ComposerID.effort`) is shown only with
+///   `c.hasEffort`. Its text is `ModelChoices.effortName(model.effort)`.
+///   Its items, as the items of part 3 (title, `representedObject`,
+///   `state`, `subtitle`), are `ModelChoices.efforts(_:current:)` with
+///   `model.effort` and: with `c.hasModelList`, the `efforts` of
+///   `model.modelList` when it is `.loaded`, else none; without it, the
+///   `id`s of `AgentModels.efforts` other than "". A pick sends
+///   `.pickEffort(id)`.
+/// - **The account picker** (`ComposerID.account`): with
+///   `c.accountIsMenu`, as card A36a above (a menu with two names or more,
+///   no pill with fewer). Without it, always a label that is not a
+///   control, in the look of the agent chip ("The agent chip"), with the
+///   text `ModelChoices.accountLabel(model.account)`.
+/// - **The attachments**: without `c.sendsPictures`, the chip of an
+///   attachment with `isImage` in the state `.ready` reads "<size> · sent
+///   as a file path" as its second text, in `mute`, where part 3 reads the
+///   size alone. The paperclip, a paste and a drop work for every chat.
+///
+/// With `model.isEnabled` false no picker is enabled, as above. A new
+/// `model` never sends an action.
 ///
 /// **Send and stop.** One round button of `sendButton` is at that place:
 /// - The stop button (`ComposerID.stop`) while `model.isRunning` is true
@@ -575,20 +678,20 @@ public final class ComposerView: NSView {
         chipScroll = scroll
     }
 
-    private func buildControls() {
-        for view in controlViews { view.removeFromSuperview() }
-        controlViews.removeAll()
-        modelPill = nil
-        effortPill = nil
-        accountPill = nil
-        attachButton = nil
-        dictateButton = nil
-        hostLabel = nil
-        hostDot = nil
-        sendOrStop = nil
+    /// Card A37: adds the agent chip of "The agent chip" to the row, as the
+    /// first of `controlViews`.
+    private func buildAgentChip() {
+        notBuilt("A37")
+    }
 
-        let enabled = storedModel.isEnabled
+    /// Card A39: adds the pickers of "The pickers by capability" to the row,
+    /// after the agent chip and before the attach button.
+    private func buildPickersByCapability(_ capabilities: ChatCapabilities) {
+        notBuilt("A39")
+    }
 
+    /// The model, effort and account pickers of part 3 and card A36a.
+    private func buildPartThreePickers(enabled: Bool) {
         let model = makePickerPill(
             id: ComposerID.model, text: storedModel.modelLabel, weight: .medium, color: Theme.Color.text,
             choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
@@ -608,6 +711,31 @@ public final class ComposerView: NSView {
             account.isEnabled = enabled
             accountPill = account
             addControl(account)
+        }
+    }
+
+    private func buildControls() {
+        for view in controlViews { view.removeFromSuperview() }
+        controlViews.removeAll()
+        modelPill = nil
+        effortPill = nil
+        accountPill = nil
+        attachButton = nil
+        dictateButton = nil
+        hostLabel = nil
+        hostDot = nil
+        sendOrStop = nil
+
+        let enabled = storedModel.isEnabled
+
+        if !storedModel.agentName.isEmpty {
+            buildAgentChip()
+        }
+
+        if let capabilities = storedModel.capabilities {
+            buildPickersByCapability(ChatCapabilities(capabilities))
+        } else {
+            buildPartThreePickers(enabled: enabled)
         }
 
         let attach = makeRoundButton(

@@ -1,0 +1,1 @@
+host_event { handle: 1 seq: 78 agent_upserted { agent_id: "codex-local" kind: AGENT_KIND_CODEX name: "Codex local" command: "codex" model_provider { provider: "local" models: "qwen3-coder-next" models: "gpt-oss-120b" } } }

@@ -1,0 +1,1 @@
+command_result { command_id: "d4e5f6a7-b8c9-4d0e-9f1a-2b3c4d5e6f70" agent_status { agent_id: "codex" account: "a" found: true version: "0.153.4" tested: true login: AGENT_LOGIN_LOGGED_OUT } }

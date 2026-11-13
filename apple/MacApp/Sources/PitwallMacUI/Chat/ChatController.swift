@@ -613,6 +613,9 @@ public final class ChatController {
         case .rename(let chatID):
             let title = chats(ofWorkspace: workspaceID, onHost: selection.hostID).first { $0.chatID == chatID }?.title ?? ""
             header.beginRename(chatID, title: title)
+        case .agentMenu:
+            // Card A42 (lead) asks `check_agent` and opens `AgentMenu`.
+            break
         }
     }
 
@@ -678,6 +681,12 @@ public final class ChatController {
             renderSheet()
         case .answer(let requestID, let allow):
             answer(requestID, allow: allow)
+        case .choose:
+            // Card A42 (lead) sends `answer_approval` with the answer.
+            break
+        case .notice:
+            // Card A42 (lead) runs the button of the notice.
+            break
         }
     }
 
@@ -782,6 +791,9 @@ public final class ChatController {
             command("The model was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, model: id) }
         case .pickEffort(let id):
             command("The effort was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, effort: id) }
+        case .modelMenuOpened, .retryModels:
+            // Card A42 (lead) asks `list_models` and sets `modelList`.
+            break
         case .pickAccount(let name):
             // The owner confirms first: the sheet lists the costs (card A36a).
             var change = AccountChangeModel()

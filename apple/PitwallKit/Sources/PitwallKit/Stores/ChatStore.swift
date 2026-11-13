@@ -168,6 +168,9 @@ public enum ChatStore {
     ///   `CANCELLED` take it out.
     /// - `approval_requested` adds a waiting approval. `approval_resolved`
     ///   removes it, whatever the outcome. `session_exited` removes all.
+    /// - Card A38. `item_delta` of the channel `OUTPUT` (the output of a tool
+    ///   call while it runs, CONTRACTS-5.md section 22): see
+    ///   `output(_:_:to:)`.
     /// - `raw`, `session_started` and `turn_started` add nothing. A transient
     ///   event that is not `item_started` or `item_delta` changes nothing.
     ///
@@ -261,6 +264,8 @@ public enum ChatStore {
         switch event.body {
         case .itemStarted(let started)?:
             put(&state, started.item, event)
+        case .itemDelta(let delta)? where delta.channel == .output:
+            output(&state, delta, to: event.itemID)
         case .itemDelta(let delta)?:
             append(&state, delta, to: event.itemID)
         case .itemUpdated(let updated)? where stored:
@@ -355,6 +360,36 @@ public enum ChatStore {
         }
     }
 
+    /// Card A38. An `item_delta` of the channel `OUTPUT`, stored or
+    /// transient (Codex sends it transient: CONTRACTS-5.md 4.2).
+    ///
+    /// 1. It is for the row with the ID `itemID` when that row holds an
+    ///    item of the kind `toolCall` whose status is not final: not
+    ///    `COMPLETED`, `FAILED`, `DECLINED` or `CANCELLED`. The row may be
+    ///    stored (its `item_started` was stored, as Codex does) or known
+    ///    only from transient events. Any other delta of this channel
+    ///    changes nothing.
+    /// 2. Its text is added at the end of the `output` of the item when
+    ///    `offset` is the count of bytes of this channel held for the row
+    ///    (`held[.output]`, 0 when none), or when the delta is `cut` and
+    ///    nothing is held yet (a late subscriber, CONTRACTS-3.md 11.2 rule
+    ///    5). Then `held[.output]` becomes `offset` + the count of UTF-8
+    ///    bytes of the text. Any other offset: the delta is dropped (a
+    ///    repeat, or a gap). An empty text changes nothing.
+    /// 3. A stored `item_started` or `item_updated` that replaces a tool
+    ///    call whose new `output` is empty keeps the output and the count
+    ///    that the row held: the output streams on. `item_completed`
+    ///    replaces the item with its output, whatever was held, and the
+    ///    count held for the channel goes back to 0.
+    /// 4. The row does not move, and `isStreaming` of the row does not
+    ///    change. `estimated_tokens` of the delta is not read.
+    ///
+    /// So at the end of a call, a client that saw the transient deltas and
+    /// one that did not hold the same output: the one of `item_completed`.
+    static func output(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
+        notBuilt("A38")
+    }
+
     private static func append(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
         guard let index = index(state, itemID), state.entries[index].isStreaming, case .item(var item) = state.entries[index].body else { return }
         // The row lets go of the item, so that the text grows in place and
@@ -388,7 +423,14 @@ public enum ChatStore {
         }
     }
 
-    /// One row from its older part and its newer part.
+    /// One row from its older part and its newer part: the place, `turnID`
+    /// and `tsMs` of the older part, the body of the newer part.
+    ///
+    /// Card A38: the joined row also takes `held` of the newer part
+    /// (`isStreaming` stays the one of the older part, which is stored).
+    /// The stream goes on from the newer part, so after
+    /// `prepend` the next `OUTPUT` delta at the offset that the row held
+    /// is kept, not dropped as a gap.
     private static func joined(_ older: ChatEntry, _ newer: ChatEntry) -> ChatEntry {
         var entry = older
         switch (older.body, newer.body) {

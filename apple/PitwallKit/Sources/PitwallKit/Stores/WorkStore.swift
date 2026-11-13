@@ -3,7 +3,8 @@ import Foundation
 // Card A10. The projects, workspaces, organizations and GitHub logins of a
 // host, as the app keeps them, and the list that the app shows. Pure
 // functions. CONTRACTS-2.md sections 3 and 5 (the events of the `host` stream).
-// Card A17 added the chats (CONTRACTS-3.md section 3.1).
+// Card A17 added the chats (CONTRACTS-3.md section 3.1). Skeleton S5a added
+// the agents (CONTRACTS-5.md 3.1).
 
 /// What one host said about its projects and workspaces.
 public struct WorkState: Equatable, Sendable {
@@ -17,6 +18,9 @@ public struct WorkState: Equatable, Sendable {
     public var workspaces: [PWWorkspace] = []
     /// Part 3. In the order of `activeMs`, newest first, then of the ID.
     public var chats: [PWChat] = []
+    /// Part 5. The registry of agents (CONTRACTS-5.md 3.1), in the order of
+    /// the host: the order of the snapshot, and a new entry at the end.
+    public var agents: [PWAgent] = []
 
     public init() {}
 
@@ -31,10 +35,11 @@ public struct WorkState: Equatable, Sendable {
 public enum WorkStore {
     /// Applies one message of a host.
     ///
-    /// - `resume_reset` with a `host` state: the five lists are replaced by
+    /// - `resume_reset` with a `host` state: the six lists are replaced by
     ///   the lists of the snapshot, sorted as `WorkState` says.
-    /// - `host_event` with an event of part 2 or a chat: an `*_upserted` replaces the
-    ///   entry with the same ID or adds it, and the list is sorted again. A
+    /// - `host_event` with an event of part 2, a chat or an agent: an `*_upserted` replaces the
+    ///   entry with the same ID or adds it, and the list is sorted again (the
+    ///   agents keep the order of the host: a new one goes last). A
     ///   `*_removed` removes the entry. To remove what is not there is no error.
     /// - Anything else changes nothing.
     ///
@@ -52,6 +57,7 @@ public enum WorkStore {
                 state.projects = sortedProjects(snapshot.projects)
                 state.workspaces = sortedWorkspaces(snapshot.workspaces)
                 state.chats = sortedChats(snapshot.chats)
+                state.agents = snapshot.agents
             }
         case .hostEvent(let hostEvent)?:
             switch hostEvent.event {
@@ -76,6 +82,10 @@ public enum WorkStore {
                 state.chats = sortedChats(state.chats)
             case .chatRemoved(let removed)?:
                 state.chats.removeAll { $0.chatID == removed.id }
+            case .agentUpserted(let agent)?:
+                upsert(&state.agents, agent, id: \.agentID)
+            case .agentRemoved(let removed)?:
+                state.agents.removeAll { $0.agentID == removed.id }
             default:
                 break
             }

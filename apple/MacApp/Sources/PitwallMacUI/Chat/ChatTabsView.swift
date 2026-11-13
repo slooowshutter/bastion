@@ -30,6 +30,9 @@ public enum ChatTabsAction: Equatable, Sendable {
     case new
     /// A double click on a tab: its owner shows a field for the new title.
     case rename(String)
+    /// Card A37. A click on the arrow of "+": its owner asks `check_agent`
+    /// and opens `AgentMenu` under `agentMenuAnchor`.
+    case agentMenu
 }
 
 /// The identifiers of the views of the tabs: `view.identifier?.rawValue`.
@@ -42,6 +45,8 @@ public enum ChatTabsID {
     public static func dot(_ id: String) -> String { "chatTabs.dot.\(id)" }
     /// "+": an `NSControl`.
     public static let add = "chatTabs.new"
+    /// Card A37. The arrow of "+" that opens the agent menu: an `NSControl`.
+    public static let agentMenu = "chatTabs.agentMenu"
 }
 
 /// The color of a state dot, or nil for `.idle` (no dot view).
@@ -258,6 +263,20 @@ private final class ChatAddButton: ShellButton {
 /// `tabAddButton` wide, with the SF Symbol `plus` of `tabAddIcon` in
 /// `mute`, and `Theme.Color.hoverWash` behind it while the pointer is over
 /// it. Its tooltip is "New chat". A click sends `.new`.
+///
+/// **The agent menu (card A37).** While `showsAgentMenu` is true, an arrow
+/// stands right after "+", with no gap: a control with the identifier
+/// `ChatTabsID.agentMenu`, `tabAgentArrowWidth` wide and `tabAddButton`
+/// high, centered in the height of the view like "+", with the SF Symbol
+/// `chevron.down` of `tabAgentArrowIcon` in `mute`, centered in it, and
+/// `Theme.Color.hoverWash` behind it while the pointer is over it (corners
+/// of `tabAgentArrowRadius`). Its tooltip is "New chat with another
+/// agent". A click sends `.agentMenu`. `fittingWidth` then counts
+/// `tabAgentArrowWidth` more, and when the view is narrower, "+" and the
+/// arrow stay together at the right edge (the arrow at the edge, "+" just
+/// before it) and the tabs scroll in the space at their left, `tabGap`
+/// before "+". While `showsAgentMenu` is false the view is exactly as
+/// above: no arrow, and every place and width as before.
 @MainActor
 public final class ChatTabsView: NSView {
     private var storedTabs: [ChatTab]
@@ -291,6 +310,19 @@ public final class ChatTabsView: NSView {
     }
 
     public var onAction: (@MainActor (ChatTabsAction) -> Void)?
+
+    /// Card A37. Shows the arrow of the agent menu after "+". False when
+    /// the view is made. A new value lays the view out again.
+    public var showsAgentMenu: Bool {
+        get { notBuilt("A37") }
+        set { notBuilt("A37") }
+    }
+
+    /// Card A37. The arrow, for the owner to open `AgentMenu` under it.
+    /// `nil` while `showsAgentMenu` is false.
+    public var agentMenuAnchor: NSView? {
+        notBuilt("A37")
+    }
 
     public init(tabs: [ChatTab], selectedID: String?) {
         storedTabs = tabs
