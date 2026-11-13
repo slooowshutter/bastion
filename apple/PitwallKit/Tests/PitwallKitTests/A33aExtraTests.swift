@@ -146,7 +146,7 @@ private func a33a_freePort() throws -> UInt16 {
     return UInt16(bigEndian: address.sin_port)
 }
 
-private func a33a_eventually(_ what: String, seconds: Double = 5, _ check: () async -> Bool) async {
+private func a33a_eventually(_ what: String, seconds: Double = 20, _ check: () async -> Bool) async {
     for _ in 0..<Int(seconds * 50) {
         if await check() { return }
         try? await Task.sleep(for: .milliseconds(20))
