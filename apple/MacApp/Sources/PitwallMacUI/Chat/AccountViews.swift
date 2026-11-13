@@ -66,19 +66,187 @@ public final class AccountChangeSheet: NSView {
     public static let size = NSSize(width: 480, height: 340)
 
     public var model: AccountChangeModel {
-        get { notBuilt("A36a") }
-        set { notBuilt("A36a") }
+        get { storedModel }
+        set {
+            storedModel = newValue
+            render()
+        }
     }
 
     public var onAction: (@MainActor (AccountChangeAction) -> Void)?
 
+    private var storedModel: AccountChangeModel
+
+    private let headingLabel = NSTextField(labelWithString: "")
+    private let textLabel = NSTextField(wrappingLabelWithString: "")
+    private let costsHeading = NSTextField(labelWithString: "What it costs:")
+    private let problemLabel = NSTextField(labelWithString: "")
+    private let confirmButton: NSButton
+    private let cancelButton: NSButton
+    private let costLabels = ChatAccounts.costs.indices.map { _ in NSTextField(wrappingLabelWithString: "") }
+
     public init(model: AccountChangeModel) {
-        notBuilt("A36a")
+        storedModel = model
+        confirmButton = Self.makeButton()
+        cancelButton = Self.makeButton()
+        super.init(frame: NSRect(origin: .zero, size: Self.size))
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+
+        headingLabel.identifier = NSUserInterfaceItemIdentifier(AccountChangeID.heading)
+        textLabel.identifier = NSUserInterfaceItemIdentifier(AccountChangeID.text)
+        problemLabel.identifier = NSUserInterfaceItemIdentifier(AccountChangeID.problem)
+        confirmButton.identifier = NSUserInterfaceItemIdentifier(AccountChangeID.confirm)
+        cancelButton.identifier = NSUserInterfaceItemIdentifier(AccountChangeID.cancel)
+        for (index, label) in costLabels.enumerated() {
+            label.identifier = NSUserInterfaceItemIdentifier(AccountChangeID.cost(index))
+        }
+
+        textLabel.font = Theme.Font.ui(Theme.Sheet.textSize)
+        for label in costLabels { label.font = Theme.Font.ui(Theme.Sheet.textSize) }
+
+        headingLabel.font = Theme.Font.ui(Theme.Sheet.titleSize, .semibold)
+        headingLabel.textColor = Theme.Color.text
+        headingLabel.maximumNumberOfLines = 1
+        headingLabel.lineBreakMode = .byTruncatingTail
+
+        costsHeading.font = Theme.Font.ui(Theme.Sheet.textSize, .semibold)
+        costsHeading.textColor = Theme.Color.text
+        costsHeading.maximumNumberOfLines = 1
+        costsHeading.lineBreakMode = .byTruncatingTail
+
+        problemLabel.font = Theme.Font.ui(Theme.Sheet.problemSize)
+        problemLabel.textColor = Theme.Color.del
+        problemLabel.maximumNumberOfLines = 1
+        problemLabel.lineBreakMode = .byTruncatingTail
+
+        confirmButton.target = self
+        confirmButton.action = #selector(confirmPressed)
+        cancelButton.target = self
+        cancelButton.action = #selector(cancelPressed)
+
+        addSubview(headingLabel)
+        addSubview(textLabel)
+        addSubview(costsHeading)
+        for label in costLabels { addSubview(label) }
+        addSubview(problemLabel)
+        addSubview(confirmButton)
+        addSubview(cancelButton)
+
+        render()
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("AccountChangeSheet is made in code")
+    }
+
+    public override var isFlipped: Bool { true }
+
+    // MARK: - The model into the views
+
+    private func render() {
+        headingLabel.stringValue = "Change the account of this chat?"
+        Self.put(ChatAccounts.confirmText(from: storedModel.from, to: storedModel.to), into: textLabel, color: Theme.Color.body)
+        for (index, label) in costLabels.enumerated() {
+            Self.put("• \(ChatAccounts.costs[index])", into: label, color: Theme.Color.soft)
+        }
+        Self.put(storedModel.error, into: problemLabel, color: Theme.Color.del)
+        problemLabel.isHidden = storedModel.error.isEmpty
+
+        let title = storedModel.isChanging ? "Changing…" : "Continue on account \(storedModel.to)"
+        Self.style(confirmButton, title: title, main: true, enabled: !storedModel.isChanging)
+        Self.style(cancelButton, title: "Cancel", main: false, enabled: true)
+        needsLayout = true
+    }
+
+    private static func put(_ text: String, into label: NSTextField, color: NSColor) {
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = Theme.Sheet.textLineHeight
+        style.maximumLineHeight = Theme.Sheet.textLineHeight
+        label.attributedStringValue = NSAttributedString(
+            string: text,
+            attributes: [.font: label.font ?? Theme.Font.ui(Theme.Sheet.textSize), .foregroundColor: color, .paragraphStyle: style])
+    }
+
+    @discardableResult
+    private static func style(_ button: NSButton, title: String, main: Bool, enabled: Bool) -> CGFloat {
+        let titleColor: NSColor
+        let background: NSColor
+        if main {
+            titleColor = enabled ? Theme.Color.bg : Theme.Color.mute
+            background = enabled ? Theme.Color.text : Theme.Color.raised
+        } else {
+            titleColor = enabled ? Theme.Color.text : Theme.Color.mute
+            background = Theme.Color.raised
+        }
+        button.isEnabled = enabled
+        button.attributedTitle = NSAttributedString(
+            string: title,
+            attributes: [.font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: titleColor])
+        button.layer?.backgroundColor = background.cgColor
+        return ceil(button.attributedTitle.size().width) + 2 * Theme.Sheet.buttonPaddingX
+    }
+
+    private static func makeButton() -> NSButton {
+        let button = NSButton(title: "", target: nil, action: nil)
+        button.isBordered = false
+        button.wantsLayer = true
+        button.focusRingType = .none
+        button.layer?.cornerRadius = Theme.Sheet.buttonRadius
+        return button
+    }
+
+    // MARK: - Layout
+
+    public override func layout() {
+        super.layout()
+        let pad = Theme.Sheet.padding
+        let width = bounds.width - 2 * pad
+
+        var y = pad
+        headingLabel.frame = NSRect(x: pad, y: y, width: width, height: Theme.Sheet.titleHeight)
+        y += Theme.Sheet.titleHeight + Theme.Sheet.titleBottom
+
+        y = place(textLabel, at: y, x: pad, width: width, gap: Theme.Sheet.gap)
+        costsHeading.frame = NSRect(x: pad, y: y, width: width, height: Theme.Sheet.labelHeight)
+        y += Theme.Sheet.labelHeight + Theme.Sheet.labelGap
+        for label in costLabels {
+            y = place(label, at: y, x: pad, width: width, gap: Theme.Sheet.labelGap)
+        }
+        if !problemLabel.isHidden {
+            y += Theme.Sheet.gap
+            let height = ceil(problemLabel.fittingSize.height)
+            problemLabel.frame = NSRect(x: pad, y: y, width: width, height: height)
+        }
+
+        let buttonHeight = Theme.Sheet.buttonHeight
+        let buttonY = bounds.height - pad - buttonHeight
+        let confirmWidth = Self.style(
+            confirmButton,
+            title: storedModel.isChanging ? "Changing…" : "Continue on account \(storedModel.to)",
+            main: true,
+            enabled: !storedModel.isChanging)
+        confirmButton.frame = NSRect(x: bounds.width - pad - confirmWidth, y: buttonY, width: confirmWidth, height: buttonHeight)
+        let cancelWidth = Self.style(cancelButton, title: "Cancel", main: false, enabled: true)
+        cancelButton.frame = NSRect(
+            x: confirmButton.frame.minX - Theme.Sheet.buttonGap - cancelWidth, y: buttonY, width: cancelWidth, height: buttonHeight)
+    }
+
+    private func place(_ label: NSTextField, at y: CGFloat, x: CGFloat, width: CGFloat, gap: CGFloat) -> CGFloat {
+        let height = ceil(label.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        label.frame = NSRect(x: x, y: y, width: width, height: height)
+        return y + height + gap
+    }
+
+    // MARK: - The actions
+
+    @objc private func confirmPressed() {
+        onAction?(.confirm(account: storedModel.to))
+    }
+
+    @objc private func cancelPressed() {
+        onAction?(.cancel)
     }
 }
 

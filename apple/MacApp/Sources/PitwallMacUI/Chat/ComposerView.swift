@@ -328,6 +328,7 @@ public final class ComposerView: NSView {
 
     private var modelPill: PickerPill?
     private var effortPill: PickerPill?
+    private var accountPill: PickerPill?
     private var attachButton: RoundButton?
     private var dictateButton: RoundButton?
     private var hostLabel: NSTextField?
@@ -579,6 +580,7 @@ public final class ComposerView: NSView {
         controlViews.removeAll()
         modelPill = nil
         effortPill = nil
+        accountPill = nil
         attachButton = nil
         dictateButton = nil
         hostLabel = nil
@@ -590,16 +592,23 @@ public final class ComposerView: NSView {
         let model = makePickerPill(
             id: ComposerID.model, text: storedModel.modelLabel, weight: .medium, color: Theme.Color.text,
             choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
-        model.isSelectable = enabled
+        model.isEnabled = enabled
         modelPill = model
         addControl(model)
 
         let effort = makePickerPill(
             id: ComposerID.effort, text: storedModel.effortLabel, weight: .regular, color: Theme.Color.soft,
             choices: AgentModels.efforts, current: storedModel.effort, selector: #selector(effortItemPicked(_:)))
-        effort.isSelectable = enabled
+        effort.isEnabled = enabled
         effortPill = effort
         addControl(effort)
+
+        if storedModel.accounts.count >= 2 {
+            let account = makeAccountPill()
+            account.isEnabled = enabled
+            accountPill = account
+            addControl(account)
+        }
 
         let attach = makeRoundButton(
             id: ComposerID.attach, symbol: "paperclip", icon: Look.attachIcon, diameter: Look.attachButton,
@@ -711,6 +720,10 @@ public final class ComposerView: NSView {
             pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
             left = pill.frame.maxX + Look.controlGap
         }
+        if let pill = accountPill {
+            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
+            left = pill.frame.maxX + Look.controlGap
+        }
         if let button = attachButton {
             button.frame = NSRect(x: left, y: center - Look.attachButton / 2, width: Look.attachButton, height: Look.attachButton)
         }
@@ -771,6 +784,12 @@ public final class ComposerView: NSView {
     @objc private func effortItemPicked(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         onAction?(.pickEffort(id))
+    }
+
+    @objc private func accountItemPicked(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        guard name != storedModel.account else { return }
+        onAction?(.pickAccount(name))
     }
 
     @objc private func removeAttachmentPressed(_ sender: NSButton) {
@@ -835,6 +854,21 @@ public final class ComposerView: NSView {
             if #available(macOS 14.4, *), !choice.note.isEmpty {
                 item.subtitle = choice.note
             }
+            menu.addItem(item)
+        }
+        pill.menu = menu
+        return pill
+    }
+
+    private func makeAccountPill() -> PickerPill {
+        let pill = PickerPill(text: ChatAccounts.label(storedModel.account), weight: .regular, color: Theme.Color.soft)
+        pill.identifier = NSUserInterfaceItemIdentifier(ComposerID.account)
+        let menu = NSMenu()
+        for name in storedModel.accounts {
+            let item = NSMenuItem(title: ChatAccounts.label(name), action: #selector(accountItemPicked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = name
+            item.state = name == storedModel.account ? .on : .off
             menu.addItem(item)
         }
         pill.menu = menu
@@ -929,11 +963,11 @@ final class ComposerTextView: NSTextView {
 // MARK: - The small views
 
 /// A pill with a menu: the pointer over it shows `hoverWash` behind it, and a
-/// click opens the menu.
+/// click opens the menu. A pill is an `NSControl`, so `isEnabled` says if it
+/// can be clicked.
 @MainActor
-private final class PickerPill: NSView {
+private final class PickerPill: NSControl {
     let preferredWidth: CGFloat
-    var isSelectable = true
     private let label: NSTextField
     private let chevron = NSImageView()
 
@@ -949,6 +983,7 @@ private final class PickerPill: NSView {
         label.lineBreakMode = .byClipping
         preferredWidth = Look.pillPaddingX * 2 + ceil(label.fittingSize.width) + 2 + Look.pillGap + Look.pillChevron
         super.init(frame: .zero)
+        cell = NSCell()
         wantsLayer = true
         addSubview(label)
         chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
@@ -989,7 +1024,7 @@ private final class PickerPill: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard isSelectable, let menu else { return }
+        guard isEnabled, let menu else { return }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.minY), in: self)
     }
 }
