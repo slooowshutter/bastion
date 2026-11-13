@@ -379,6 +379,86 @@ Done by the lead on 11 Nov, after the message:
 
 What the sandbox does not stop: a builder can read OpenCode's own key file (it cannot send it anywhere but to the model service), and it can reach services that listen on loopback of this Mac. Before the review fix, the lead had run the tests of E1 to E5a and A1 outside the sandbox.
 
+## Note 25: one main agent over everything, and the IDE of tomorrow (idea only, no build)
+
+> et's think about all great ide or coding apps have as very nice feature we could implement? Deuxthing I like is in Claude Code and I think also Claude possibly. There's an agent managing all workspace. So you understand the workspace. It's pretty much acting like the user. And then the user is just like texting and like throwing stuff inside the main agent. And the main agent will have like a page with all the links that are currently running, all the apps that are currently on, all the simulators that you can click on to play with them and test them. And then you can just record your about like talking about anything and the main agent knows everything and talks to the other workspace. And inside each workspace there might be multiple conversations. So the main agent should know which conversation should be talked about. So maybe also each conversation should could also have like a permanent resume. Or maybe also this can be added inside the context, the .context and then the main agent can read those. Base of project, you can do some filtering based on the project, or something like this that would be excellent. As a new feature. Don't do it now, just think about the idea with me. And then also something like a Kanban board where you can see everything that is done, everything that has to be worked on. And the main agent can change all of this. And can write all it has and everything. I think that's a great thing. And in Grokbot also has this, sorry, Cursor has this main agent controlling everything. I think that's great. And then yeah, I think like this. I think that would be really awesome. Because even me like I have so many things I worked on, you know. I would just rather like, like just not having to click in every single conversation and every single workspace. I want to work at a much higher level. And so like that's why I would need some sort of like dashboard where I can see all my current like in a web apps that are open. Also the main agent make sure that there's no because often like for the same conversation  workspace, sometimes the agent because of conversation or whatever they run multiple times npm run dev for example. And so here the main agent will also like control this, control the processes, show them to the user. And so me I would just talk to one main agent that would send to the right workspace, to the right thing. So this is one feature. This is pretty big, you know. But let's focus on other thing like, like thing that could be really like improving the user experience. And let's think about where AI is going in the six to twelve months. User I think will have much less like workspace and many conversations. They will just have one main agent they talk to, one main guy. They can even like do like a voice chat with a live thing like that. And then we can talk to it. I think that would be a great, great thing. But yeah we need to think about like like other great ideas that could be added in this workspace and like how yeah AI is going to be like like six to twelve months. And how the user experience will be when users will talk to AI, you know. That's where we get. I think we have to build the IDE of tomorrow
+
+Answer, in the chat of 11 Nov: a proposed part 9, "Pit wall". One main agent over every project and workspace, a brief for each chat, a board, a live page for running apps and simulators, process control by the engine, and voice. Plus five more ideas: a "needs you" queue, proof of work, point and tell, a night shift, a collision radar. Nine decisions with defaults. Nothing is built, and nothing in part 1 changes.
+
+## Note 26: are we building a software factory?
+
+> Think what we talking about might be, are we building a software factory? You think? Also? Do some research about that.
+
+Answer, in the chat of 11 Nov and in `research/09-software-factory.md`: yes, a "lit" software factory for one person (Dan Shapiro's level 4), not a dark one. The card is the spine, verification is the core, with hidden scenarios, risk lanes and factory numbers. Six new decisions (10 to 15).
+
+## Note 27: shorter, and into the to-do list
+
+> can you reduce length of message a bit
+
+> can you make that added to todo.md?
+
+Answer: shorter answers from now on. Notes 25 and 26 are now `docs/TODO.md` section 5, "Pit wall".
+
+## Note 28: add everything
+
+> Did you add everything? Like all the ideas, all even the post-hug thing, all that stuff?
+
+Answer: no, the first version left out about a third. `docs/TODO.md` section 5 now has every idea of notes 25 and 26: where AI is going, every piece, the factory part with PostHog's product context, a table of what others do and what we take, what is left out and why, the first test, and the 15 decisions.
+
+## Note 29: push authority for each repository
+
+> Oh yeah, one idea also you should add in the to-do is maybe like authority on some like push authority. So for example right now we always review PRs and everything. Eventually in the future we should have like a mode also to review PR and then we should have yeah also permissions on where for example on some repo we don't care about looking at the code. For example like personal website like I just want the edit and then I will push. I want it pushed directly. I don't want to have to do anything. And then for other repos that maybe like more security because we want to review the PR, review the code, everything, you know. And so that's what I would be nice to have as a feature also.
+
+Answer: added as `docs/TODO.md` section 7.4, "Ship level for each repository". Five levels, from "Straight to main" to "Locked", set for each organization and project. Risky files still ask, checks run before any push by itself, each one has a revert button, and the engine enforces the level. The PR review mode is in it as a later idea.
+
+## Note 30: talk to Grok Bot, Hermes and the other bots
+
+> Also at the to-do that we have something I think to talk to Korogbot to use the computer, rock bot J R O K B O T on the computer. I'd also Hermes and all that.
+
+Answer: Grok Bot was already in `docs/TODO.md` section 6. Section 6 now also has Hermes Agent and OpenClaw: how an agent talks to each one (from code first, the screen last), one "Bots" list in the settings, and Hermes as a normal agent of the IDE through ACP.
+
+## Note 31: voice for Chief, and several conversations at once
+
+> Yeah, also there's an   to do that we should use voice agents so that voice agent so that the main agent, you know, the app is like the chief. Maybe the chief can become a voice agent or the voice agent could talk to the chief to see and to understand stuff. You know oh yeah, and also like the option to have multiple conversations in parallel maybe I don't know yeah just write this. I don't know if it I'm weird. I don't forgot.
+
+Answer: added as `docs/TODO.md` section 5.8. Two shapes for voice: Chief is the voice agent, or a voice agent talks to Chief. The proposal is the second. Also several conversations with Chief at once, each a thread that sees the same workspaces, with one open question.
+
+## Note 32: write all of it
+
+> Yeah, just just write all this please. Write everything, all your ideas so the next time I talk about them I'll think more about them
+
+Answer: `docs/TODO.md` section 5.8 now has everything: what others do (Claude Code `/voice`, GPT-Live with Codex, gpt-realtime-2, other voice APIs, Wispr Flow, Apple's speech on the device), three shapes for voice (dictation only, Chief is the voice, a voice agent in front of Chief), how the third one would work, several Chief threads and two ways to build them, what is left out, a first test in three steps, eight decisions with defaults (16 to 23), and open questions.
+
+## Note 32: the PR as a feed, like on GitHub
+
+> Also, we should have a nice UI for the PR. So we should, when we simulate to have a conductor has a nice UI for the PR but it was actually ugly and very hard to use. So we should replicate the PR the feed that there is on a given PR. So add this inside the to-do please. The feed of the PR on GitHub. That's what I'm talking about. Add this inside the to-do
+
+Answer: added as `docs/TODO.md` section 8. A PR drawer that shows the Conversation tab of GitHub: the description, commits, reviews, line comment threads, bot comments and events in one live feed, and the merge box at the bottom. "Send to agent" on any comment sends it into the chat to fix.
+
+## Note 33: agents that control the local computer, and traffic through another computer
+
+> Also 引s study do  Indie at the agent they mostly should be able to control my local PC, my local computer just like rockbot is doing. And also add something to route the IP maybe if you can see to route the the request to have the computer, one other computer as a proxy to decide which one. Add all those ideas inside the todo.md please.
+
+Answer: added as `docs/TODO.md` sections 9 and 10. Section 9: the device tool grows into a full "node", as in OpenClaw: run, look, act, open, files, clipboard, notify and browser on the Mac in front of the owner, each one asks by default, with a "Stop all" button in the menu bar. Section 10: one workspace can send its web traffic through another Mac of the owner, through a proxy on the engine link. Model traffic always stays direct (PLAN.md section 6). 18 open questions with proposed answers in 10.1, and two new rows in the permissions table of 7.3.
+
+## Note 34: write them as questions
+
+> can you add all those as interogations in the md?
+
+Answer: `docs/TODO.md` section 10.1 is now "Open questions for 9 and 10": 18 questions in four groups (what was meant, control of the Mac, traffic through another Mac, both), each with a proposed answer. Nothing there is decided.
+
+## Note 35: search in all the code, cmd-K to the chat, and code pasted as a tag
+
+> Oh yeah, also add is an agency to do MD that we could see some code. We can do control shift F to find a variable in all the code, all the files in the folder filtered by file, file type, file name, stuff like that. Okay good filtering. And then when we highlight the code we can do command K and then it would actually open a chat so we can chat on it. And then we can copy code paste it inside the chat, the same way Cursor does it or like paste and it tags the file name or the line from where to where. That's crazy. Nice also. Inside the chat.
+
+Answer: added as `docs/TODO.md` section 11. Search in all files with match case, whole word, regex, file type chips, include and exclude globs, ignored files and a "changed files only" scope. cmd-K on a selection puts it in the chat as a tag, `app.ts 12-30`. Code copied from the app pastes as the same tag, and code from elsewhere becomes a tag when the engine finds it in one place. Six open questions with proposals in 11.5. "Still to do for this list" is now section 12.
+
+## Note 36: a Postgres browser, and maybe S3, found from the `.env` files (idea only, no build)
+
+> Hey, um, can you also add because often there's not multiple about Postgres maybe even S3 that would be crazy. But Postgres editor where we can see all the tables, everything. It would be nice if the app can auto-detect what the current app and project is using from the environment file and then directly load it with a button where you can see the database, you can see all the tables, you can schemas, you can see the rows, you can see many things like this. That can be very useful. Don't build it, we'll just add it to the to-do MD
+
+Answer: added as `docs/TODO.md` section 12. The engine finds Postgres and S3 in the `.env*` files, the compose file and the ORM config, and shows a database button on the workspace. A "Data" tab has schemas, tables, rows with filters, structure, a SQL console and buckets as folders. Each connection is tagged Local, Remote or Production, and only Local allows edits by default. Read only is enforced by Postgres itself. Passwords never leave the engine. Eight open questions with proposals in 12.8. "Still to do for this list" is now section 13.
+
 ## Note 37: next steps after part 1: finish part 1, the home Mac, and start part 2 (build order)
 
 > Next steps. Work through this list without waiting for me, and never sit idle:
@@ -415,3 +495,11 @@ What the sandbox does not stop: a builder can read OpenCode's own key file (it c
 > When you stop, give me the list of what you need from me, most blocking first.
 
 Outcome: see the Progress table of `IMPLEMENTATION.md`.
+
+## Note 38: a notice for each update, a changelog, any version back, and the database across versions (idea only, no build)
+
+> I didn't say to do that we should add an option to have a backlog similar to Codex. We should have the pop-up notification when there is a new update. People should be able to from day one To update I mean not day one but like at least when we start implementing this backlog already this backlog ID they can go to any version. They can roll back So we should just script even for the database to manage people and even versions of the app. If you have a DB which we don't right now but So this incentivized to do
+
+> add this in todomd.
+
+Answer: added as `docs/TODO.md` section 13. "Backlog" is read as "changelog". A corner card for each new version, "What's new" after the update, a Versions list in the settings where any version can be installed, the last 2 versions kept for an instant rollback, and hosts that follow the app. For the database: up and down scripts for each migration, the down scripts stored in the database so an older build can undo a newer schema alone, a backup before each migration, additive changes first, and a gate test. Proposed: the database rules go into P2.0 now, before the first migration. Eight open questions in 13.7. "Still to do for this list" is now section 14.

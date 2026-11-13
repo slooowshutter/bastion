@@ -87,6 +87,7 @@ What became of the things you talked about:
 | Our own VM provider with a monthly fee (your fourth note) | Part 8, after vendor agreements |
 | Merge Conductor and Cursor (your note of 11 Nov) | Your own editor inside the app. It starts with a code view, small edits and the diff. It grows with the features that you miss from VS Code. No fork of VS Code and no VS Code code inside (decision B18). "Open in Cursor" stays as a button |
 | A usage dashboard: tokens by agent, account and model, every limit over time, and a log of every part (your notes 10 and 11) | Recorded from part 3. The dashboard is in part 6. See "Usage and logs" in section 4 |
+| One main agent over all workspaces, a brief for each chat, a board, a live page, process control and voice (note 25 of 11 Nov) | In `docs/TODO.md` section 5, with the software factory part (note 26). Proposed as part 9, "Pit wall", after part 3. Not in the build order yet |
 | Sub-agents on Fable 5.2 only | Done. All 13 sub-agents ran on Fable 5.2: 8 for research, 4 for review and 1 for a last check |
 
 ## 3. Principles
