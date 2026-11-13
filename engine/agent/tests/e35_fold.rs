@@ -739,6 +739,7 @@ fn e35_no_row_holds_content() {
         Body::Notice(pb::Notice {
             level: pb::NoticeLevel::Error as i32,
             text: secret.into(),
+            ..Default::default()
         }),
     ));
     events.push(turn_usage(3_040, "t3", vec![model_usage(HAIKU, [Some(1); 4], None)]));

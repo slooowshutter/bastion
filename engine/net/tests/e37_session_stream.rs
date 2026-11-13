@@ -28,6 +28,7 @@ fn event(seq: u64, text: &str) -> pb::AgentEvent {
         body: Some(pb::agent_event::Body::Notice(pb::Notice {
             level: pb::NoticeLevel::Info as i32,
             text: text.to_string(),
+            ..Default::default()
         })),
         ..Default::default()
     }

@@ -269,6 +269,7 @@ impl World {
             account: account.to_string(),
             model: String::new(),
             effort: String::new(),
+            ..Default::default()
         });
         match self.run(create).await {
             Ok(Outcome::Chat(chat)) => chat.chat_id,

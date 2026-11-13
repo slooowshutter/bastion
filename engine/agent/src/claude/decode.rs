@@ -498,6 +498,7 @@ impl Decoder {
         let notice = pb::Notice {
             level: notes::level_of(get_str(obj, "level")) as i32,
             text: get_str(obj, "text").to_string(),
+            ..Default::default()
         };
         vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Notice(notice))]
     }
@@ -507,6 +508,7 @@ impl Decoder {
         let notice = pb::Notice {
             level: pb::NoticeLevel::Info as i32,
             text: format!("Now on account {}", get_str(obj, "to")),
+            ..Default::default()
         };
         vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Notice(notice))]
     }
@@ -751,6 +753,7 @@ impl Decoder {
                     Body::Notice(pb::Notice {
                         level: pb::NoticeLevel::Error as i32,
                         text: text.to_string(),
+                        ..Default::default()
                     }),
                 )]
             }
@@ -793,6 +796,7 @@ impl Decoder {
                 input_json,
                 input_cut,
                 options: vec![pb::ApprovalOption::AllowOnce as i32, pb::ApprovalOption::Deny as i32],
+                ..Default::default()
             }),
         )];
         let item = self.tool_call_item(&tool_use_id, pb::ToolStatus::AwaitingApproval, "", false, "", false);
@@ -1070,6 +1074,7 @@ impl Decoder {
                 Body::Notice(pb::Notice {
                     level: pb::NoticeLevel::Info as i32,
                     text,
+                    ..Default::default()
                 }),
             ));
             return events;

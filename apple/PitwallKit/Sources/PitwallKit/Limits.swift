@@ -88,4 +88,43 @@ public enum Limits {
     /// A side of a forward closes after this long with no pong, in seconds
     /// (`PING_TIMEOUT` of CONTRACTS.md section 5).
     public static let pingTimeout: TimeInterval = 25
+    /// Entries of the registry of agents (`AGENTS_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let agentsMax = 32
+    /// Characters of an `agent_id`, and of the ID of a model provider
+    /// (`AGENT_ID_MAX` of CONTRACTS-5.md section 20).
+    public static let agentIdMax = 32
+    /// Characters of the name of an agent (`AGENT_NAME_MAX` of
+    /// CONTRACTS-5.md section 20).
+    public static let agentNameMax = 60
+    /// Entries of the `command` of an agent (`AGENT_ARGS_MAX` of
+    /// CONTRACTS-5.md section 20).
+    public static let agentArgsMax = 32
+    /// One entry of the `command` of an agent, in bytes (1 KiB,
+    /// `AGENT_ARG_MAX_BYTES` of CONTRACTS-5.md section 20).
+    public static let agentArgMaxBytes = 1_024
+    /// Variables of one agent entry (`AGENT_ENV_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let agentEnvMax = 32
+    /// Characters of the name of a variable of an agent entry
+    /// (`AGENT_ENV_NAME_MAX` of CONTRACTS-5.md section 20).
+    public static let agentEnvNameMax = 128
+    /// The value of a variable of an agent entry, in bytes (4 KiB,
+    /// `AGENT_ENV_VALUE_MAX_BYTES` of CONTRACTS-5.md section 20).
+    public static let agentEnvValueMaxBytes = 4_096
+    /// Models of one model provider (`AGENT_MODELS_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let agentModelsMax = 100
+    /// Choices of one approval (`APPROVAL_CHOICES_MAX` of CONTRACTS-5.md
+    /// section 20).
+    public static let approvalChoicesMax = 8
+    /// The start of one file in `read_project_config`, in bytes (8 KiB,
+    /// `PROJECT_CONFIG_SHOW_BYTES` of CONTRACTS-5.md section 20).
+    public static let projectConfigShowBytes = 8_192
+    /// The version of `codex` that the contract suite ran on
+    /// (`CODEX_TESTED_VERSION` of CONTRACTS-5.md section 20).
+    public static let codexTestedVersion = "0.153.4"
+    /// The version of `opencode` that the contract suite ran on
+    /// (`OPENCODE_TESTED_VERSION` of CONTRACTS-5.md section 20).
+    public static let opencodeTestedVersion = "1.18.28"
 }
