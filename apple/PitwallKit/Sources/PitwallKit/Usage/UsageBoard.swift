@@ -42,7 +42,9 @@ public struct UsageRowValue: Equatable, Sendable {
 
     /// The sum of the buckets that are reported. `nil` when none is.
     public var tokens: UInt64? {
-        notBuilt("A32a")
+        let reported = buckets.compactMap { $0 }
+        guard !reported.isEmpty else { return nil }
+        return reported.reduce(0, +)
     }
 }
 
@@ -239,6 +241,41 @@ public enum UsageBoard {
     /// `UsageRowValue.buckets`.
     public static let bucketNames = ["Input", "Cache read", "Cache write", "Output", "Reasoning"]
 
+    /// One account and one window, the identity of a line of the limits.
+    private struct PairKey: Hashable {
+        var account: String
+        var window: String
+    }
+
+    /// Division that rounds towards minus infinity, so a shifted time
+    /// before the epoch keeps its hour and its weekday.
+    private static func floorDiv(_ value: Int64, _ divisor: Int64) -> Int64 {
+        let quotient = value / divisor
+        let remainder = value % divisor
+        return remainder != 0 && (remainder < 0) != (divisor < 0) ? quotient - 1 : quotient
+    }
+
+    /// The oldest sample, the first in the array for equal times.
+    private static func earliest(_ points: [LimitPoint]) -> LimitPoint? {
+        points.enumerated().min { lhs, rhs in
+            lhs.1.tsMs != rhs.1.tsMs ? lhs.1.tsMs < rhs.1.tsMs : lhs.0 < rhs.0
+        }?.1
+    }
+
+    /// The newest sample, the last in the array for equal times.
+    private static func latest(_ points: [LimitPoint]) -> LimitPoint? {
+        points.enumerated().max { lhs, rhs in
+            lhs.1.tsMs != rhs.1.tsMs ? lhs.1.tsMs < rhs.1.tsMs : lhs.0 < rhs.0
+        }?.1
+    }
+
+    /// A change of a limit, rounded to a whole number, with its sign:
+    /// "+3%", "+0%", "-88%".
+    private static func signedPercent(_ value: Double) -> String {
+        let whole = Int(value.rounded())
+        return whole >= 0 ? "+\(whole)%" : "-\(abs(whole))%"
+    }
+
     /// The keys of the `usage_query` of a view (`group_by`, in order):
     /// - `.tokens`: `.day` for the grain `.day` and `.dayHour` for
     ///   `.hour`; then, for a split other than `.bucket`, the key of the
@@ -249,13 +286,31 @@ public enum UsageBoard {
     /// - `.turns`: `.turn`.
     /// - `.tools`: `.tool`, `.source`.
     public static func groupBy(view: UsageView, split: UsageSplit, grain: UsageGrain) -> [UsageKeyName] {
-        notBuilt("A32a")
+        switch view {
+        case .tokens:
+            var keys: [UsageKeyName] = [grain == .day ? .day : .dayHour]
+            if split != .bucket, let key = UsageKeyName(rawValue: split.rawValue) {
+                keys.append(key)
+            }
+            return keys
+        case .limits:
+            return []
+        case .hours:
+            return [.weekday, .hour]
+        case .turns:
+            return [.turn]
+        case .tools:
+            return [.tool, .source]
+        }
     }
 
     /// True for the views that also ask `limit_history`: `.limits`,
     /// `.hours` and `.turns`.
     public static func needsLimits(_ view: UsageView) -> Bool {
-        notBuilt("A32a")
+        switch view {
+        case .limits, .hours, .turns: return true
+        case .tokens, .tools: return false
+        }
     }
 
     /// The pieces of the bars of the view "Tokens", in the order of the
@@ -269,14 +324,41 @@ public enum UsageBoard {
     ///   organizations and workspaces). A row with no second key has the
     ///   series "unknown".
     public static func bars(rows: [UsageRowValue], split: UsageSplit, names: [String: String]) -> [UsageBar] {
-        notBuilt("A32a")
+        var result: [UsageBar] = []
+        for row in rows {
+            guard let x = row.keys.first else { continue }
+            if split == .bucket {
+                for (index, bucket) in row.buckets.enumerated() {
+                    if let value = bucket, value > 0 {
+                        result.append(UsageBar(x: x, series: bucketNames[index], value: value))
+                    }
+                }
+            } else {
+                guard let tokens = row.tokens, tokens > 0 else { continue }
+                let series: String
+                if row.keys.count >= 2 {
+                    let key = row.keys[1]
+                    series = names[key] ?? key
+                } else {
+                    series = "unknown"
+                }
+                result.append(UsageBar(x: x, series: series, value: tokens))
+            }
+        }
+        return result
     }
 
     /// The words for a standard window: "session" is "Session",
     /// "weekly_all" is "Week, all models", "weekly_<x>" is "Week, <x>",
     /// any other name is itself.
     public static func windowTitle(_ window: String) -> String {
-        notBuilt("A32a")
+        if window == "session" { return "Session" }
+        if window == "weekly_all" { return "Week, all models" }
+        if window.hasPrefix("weekly_") {
+            let family = String(window.dropFirst("weekly_".count))
+            if !family.isEmpty { return "Week, \(family)" }
+        }
+        return window
     }
 
     /// The lines of the view "Limits": one for each pair of account and
@@ -288,7 +370,28 @@ public enum UsageBoard {
     ///   inside `fromMs ..< toMs`, each value once, ascending. A sample
     ///   with no percent counts here too.
     public static func limitLines(points: [LimitPoint], fromMs: UInt64, toMs: UInt64) -> [LimitLine] {
-        notBuilt("A32a")
+        var grouped: [PairKey: [LimitPoint]] = [:]
+        for point in points {
+            grouped[PairKey(account: point.account, window: point.window), default: []].append(point)
+        }
+        return grouped.keys.sorted { lhs, rhs in
+            lhs.account != rhs.account ? lhs.account < rhs.account : lhs.window < rhs.window
+        }.map { key in
+            let samples = grouped[key] ?? []
+            var withPercent: [(Int, LimitPoint)] = []
+            for (index, sample) in samples.enumerated() where sample.usedPercent != nil {
+                withPercent.append((index, sample))
+            }
+            withPercent.sort { lhs, rhs in
+                lhs.1.tsMs != rhs.1.tsMs ? lhs.1.tsMs < rhs.1.tsMs : lhs.0 < rhs.0
+            }
+            let dots = withPercent.map { LimitLine.Dot(tsMs: $0.1.tsMs, percent: $0.1.usedPercent ?? 0) }
+            var resetSet = Set<UInt64>()
+            for sample in samples where sample.resetsAtMs > 0 && sample.resetsAtMs >= fromMs && sample.resetsAtMs < toMs {
+                resetSet.insert(sample.resetsAtMs)
+            }
+            return LimitLine(account: key.account, window: key.window, dots: dots, resets: resetSet.sorted())
+        }
     }
 
     /// The grid of tokens, from the rows of the query of `.hours`: the
@@ -296,7 +399,14 @@ public enum UsageBoard {
     /// ("00" to "23"), and its cell is its `tokens` (0 when none is
     /// reported). A row with other keys is left out. Every other cell is 0.
     public static func tokenGrid(rows: [UsageRowValue]) -> UsageGrid {
-        notBuilt("A32a")
+        var cells = Array(repeating: Array(repeating: Double(0), count: 24), count: 7)
+        for row in rows {
+            guard row.keys.count >= 2 else { continue }
+            guard let weekday = Int(row.keys[0]), (1...7).contains(weekday) else { continue }
+            guard let hour = Int(row.keys[1]), (0...23).contains(hour) else { continue }
+            cells[weekday - 1][hour] = Double(row.tokens ?? 0)
+        }
+        return UsageGrid(cells: cells)
     }
 
     /// The grid of the rise of one limit (one account, one window). The
@@ -307,7 +417,29 @@ public enum UsageBoard {
     /// hour of a sample are those of `tsMs` shifted by
     /// `utcOffsetMinutes`, in the Gregorian calendar.
     public static func riseGrid(points: [LimitPoint], account: String, window: String, utcOffsetMinutes: Int) -> UsageGrid {
-        notBuilt("A32a")
+        var cells = Array(repeating: Array(repeating: Double(0), count: 24), count: 7)
+        var ordered: [(Int, LimitPoint)] = []
+        for (index, point) in points.enumerated()
+            where point.account == account && point.window == window && point.usedPercent != nil {
+            ordered.append((index, point))
+        }
+        ordered.sort { lhs, rhs in
+            lhs.1.tsMs != rhs.1.tsMs ? lhs.1.tsMs < rhs.1.tsMs : lhs.0 < rhs.0
+        }
+        guard var previousPercent = ordered.first?.1.usedPercent else { return UsageGrid(cells: cells) }
+        for (_, point) in ordered.dropFirst() {
+            guard let percent = point.usedPercent else { continue }
+            let rise = percent - previousPercent
+            previousPercent = percent
+            guard rise > 0 else { continue }
+            let shiftedMs = Int64(point.tsMs) + Int64(utcOffsetMinutes) * 60_000
+            let minutes = floorDiv(shiftedMs, 60_000)
+            let day = floorDiv(minutes, 1_440)
+            let hour = Int(minutes - day * 1_440) / 60
+            let weekday = Int(((day + 3) % 7 + 7) % 7)
+            cells[weekday][hour] += rise
+        }
+        return UsageGrid(cells: cells)
     }
 
     /// The rows of the view "Turns", the newest turn first (by `tsMs`;
@@ -323,25 +455,71 @@ public enum UsageBoard {
     ///   number, always with its sign ("+3", "+0", "-2"). With more than
     ///   one such sample of a trigger, the first start and the last end count.
     public static func turnRows(rows: [UsageRowValue], points: [LimitPoint]) -> [UsageTurnRow] {
-        notBuilt("A32a")
+        var ordered: [(Int, UsageRowValue)] = []
+        for (index, row) in rows.enumerated() { ordered.append((index, row)) }
+        ordered.sort { lhs, rhs in
+            lhs.1.tsMs != rhs.1.tsMs ? lhs.1.tsMs > rhs.1.tsMs : lhs.0 < rhs.0
+        }
+        return ordered.map { _, row in
+            let id = row.keys.first ?? ""
+            var starts: [PairKey: [LimitPoint]] = [:]
+            var ends: [PairKey: [LimitPoint]] = [:]
+            for point in points
+                where point.chatID == row.chatID && point.turnID == row.turnID && point.usedPercent != nil {
+                let key = PairKey(account: point.account, window: point.window)
+                if point.trigger == "turn_start" {
+                    starts[key, default: []].append(point)
+                } else if point.trigger == "turn_end" {
+                    ends[key, default: []].append(point)
+                }
+            }
+            let keys = starts.keys.filter { ends[$0] != nil }.sorted { lhs, rhs in
+                lhs.account != rhs.account ? lhs.account < rhs.account : lhs.window < rhs.window
+            }
+            var changes: [String] = []
+            for key in keys {
+                guard let start = earliest(starts[key] ?? []),
+                      let end = latest(ends[key] ?? []),
+                      let startPercent = start.usedPercent,
+                      let endPercent = end.usedPercent
+                else { continue }
+                changes.append("\(windowTitle(key.window)) \(signedPercent(endPercent - startPercent))")
+            }
+            return UsageTurnRow(
+                id: id, tsMs: row.tsMs, chatID: row.chatID,
+                tokens: tokensText(row.tokens), cost: costText(row.costUsd),
+                duration: ChatRows.duration(row.durationMs), changes: changes,
+                shared: row.sharedTurns > 0)
+        }
     }
 
     /// The rows of the view "Tools", in the order of the rows of the query
     /// of `.tools` (keys: the tool, the source). A row with fewer than two
     /// keys is left out.
     public static func toolRows(rows: [UsageRowValue]) -> [UsageToolRow] {
-        notBuilt("A32a")
+        var result: [UsageToolRow] = []
+        for row in rows {
+            guard row.keys.count >= 2 else { continue }
+            result.append(
+                UsageToolRow(
+                    tool: row.keys[0], source: row.keys[1],
+                    calls: row.calls, failures: row.failures,
+                    duration: ChatRows.duration(row.durationMs),
+                    output: ByteCountFormatter.string(fromByteCount: Int64(row.outputBytes), countStyle: .file)))
+        }
+        return result
     }
 
     /// A count of tokens: `DiffCount.compact` ("812", "4.1k", "1.3M"), and
     /// "not reported" for `nil` (ARCHITECTURE.md section 21, rule 2).
     public static func tokensText(_ tokens: UInt64?) -> String {
-        notBuilt("A32a")
+        guard let tokens else { return "not reported" }
+        return DiffCount.compact(tokens)
     }
 
     /// A cost in dollars with two digits after the point: "$0.28",
     /// "$12.00", "$0.00".
     public static func costText(_ usd: Double) -> String {
-        notBuilt("A32a")
+        String(format: "$%.2f", usd)
     }
 }
