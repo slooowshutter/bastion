@@ -106,7 +106,7 @@ pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, v
 }
 
 /// How long the end of a connection waits for a peer that does not read.
-const LAST_WORDS: Duration = Duration::from_secs(2);
+pub(crate) const LAST_WORDS: Duration = Duration::from_secs(2);
 
 /// How many commands of one connection may wait for the one that runs.
 const COMMAND_QUEUE: usize = 256;

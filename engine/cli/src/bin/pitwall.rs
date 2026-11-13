@@ -69,6 +69,25 @@ enum Command {
         #[command(subcommand)]
         command: CheckpointCommand,
     },
+    /// Opens a port of a workspace of a host on 127.0.0.1 of this machine, as the app does. Prints "localhost:<port>" and stays
+    Forward {
+        /// The full ID of the workspace.
+        workspace: String,
+        /// The port on the host.
+        port: u16,
+        /// The engine of the host: <tailnet address or name>:<port>.
+        #[arg(long)]
+        host: String,
+        /// The ID of a device of that host (`pitwall token new` there).
+        #[arg(long)]
+        device: String,
+        /// A file whose first line is the token of the device. A token is never an argument.
+        #[arg(long)]
+        token_file: PathBuf,
+        /// The local port. Default: the same number, or the next free one above it.
+        #[arg(long)]
+        listen: Option<u16>,
+    },
     /// The newest sample of each limit window of each account. Needs no running engine
     Limits,
     /// The tool hub for an agent: carries JSON-RPC lines between stdin, stdout and the engine
@@ -162,6 +181,8 @@ enum WorkspaceCommand {
     Discard { id: String },
     /// Replaces the copied files of a workspace by the files of the main folder.
     CopyAgain { id: String },
+    /// Prints the ports of a workspace as the engine saw them at its last look: port, address, process ID, command.
+    Ports { id: String },
     /// Prints the branch of a workspace, and how far it is behind and ahead of origin.
     Git {
         id: String,
@@ -275,6 +296,14 @@ async fn run() -> ExitCode {
         Command::Workspace { command } => workspace(&paths, command).await,
         Command::Chat { command } => chat(&paths, command).await,
         Command::Checkpoint { command } => checkpoint(&paths, command).await,
+        Command::Forward {
+            workspace,
+            port,
+            host,
+            device,
+            token_file,
+            listen,
+        } => forward(workspace, port, host, device, &token_file, listen).await,
         Command::Limits => limits(&paths),
         Command::Mcp { chat } => mcp(&paths, &chat).await,
     };
@@ -292,6 +321,51 @@ async fn mcp(paths: &Paths, chat: &str) -> Result<(), String> {
 }
 
 /// CONTRACTS-3.md 17.4: account, agent, window, percent, reset, age.
+/// The client side of a forward (CONTRACTS-6.md 11.2, point 1): listens on
+/// `127.0.0.1`, on the same port number or the next free one above it, and
+/// carries each connection to the host. It ends only with an error.
+async fn forward(
+    workspace_id: String,
+    port: u16,
+    host: String,
+    device_id: String,
+    token_file: &std::path::Path,
+    listen: Option<u16>,
+) -> Result<(), String> {
+    let token = std::fs::read_to_string(token_file)
+        .map_err(|error| format!("the token file {}: {error}", token_file.display()))?
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    let mut listener = None;
+    for local in listen.unwrap_or(port)..=u16::MAX {
+        match tokio::net::TcpListener::bind(("127.0.0.1", local)).await {
+            Ok(bound) => {
+                listener = Some((bound, local));
+                break;
+            }
+            // A port that the owner named is taken as it is, or not at all.
+            Err(error) if listen.is_some() => return Err(format!("the local port {local}: {error}")),
+            Err(_) => {}
+        }
+    }
+    let (listener, local) = listener.ok_or(format!("no local port is free from {port} up"))?;
+    println!("localhost:{local}");
+    let to = pitwall_net::fwd::ForwardTo {
+        host,
+        workspace_id,
+        port,
+        device_id,
+        token,
+    };
+    Err(format!(
+        "the local port {local}: {}",
+        pitwall_net::fwd::serve_client(listener, to).await
+    ))
+}
+
 fn limits(paths: &Paths) -> Result<(), String> {
     let store = pitwall_store::Store::open_read_only(&paths.store()).map_err(|error| error.to_string())?;
     let now = std::time::SystemTime::now()
@@ -544,6 +618,17 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
         }
         WorkspaceCommand::CopyAgain { id } => {
             print(tool::command(&mut client, Body::CopyAgain(pb::CopyAgain { workspace_id: find(&id)? })).await?)?
+        }
+        WorkspaceCommand::Ports { id } => {
+            let id = find(&id)?;
+            for port in snapshot
+                .ports
+                .iter()
+                .filter(|list| list.workspace_id == id)
+                .flat_map(|list| &list.ports)
+            {
+                println!("{}  {}  {}  {}", port.port, port.address, port.pid, port.command);
+            }
         }
         WorkspaceCommand::Git { id, fetched } => {
             let state = tool::git_state(&mut client, &find(&id)?, fetched).await?;

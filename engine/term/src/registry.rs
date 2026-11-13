@@ -22,6 +22,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use pitwall_store::{SharedStore, TerminalRow};
 
 use crate::keeper::KeeperClient;
+use crate::procinfo;
 use crate::pty::{ExitStatus, ProcessIdentity, SpawnSpec};
 use crate::session::{SessionOptions, State as SessionState, Status, TerminalSession};
 
@@ -123,6 +124,20 @@ pub trait Upper: Send + Sync + 'static {
         _lagged: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<SessionSubscription, EngineError>> + Send>> {
         Box::pin(async move { Err(EngineError::not_found(format!("no chat {chat_id}"))) })
+    }
+    /// A forward asks for a port of a workspace (CONTRACTS-6.md 11.2, step
+    /// 3). The upper engine looks at the ports of the workspace again, now.
+    /// The answer is the loopback addresses to try, in this order, when the
+    /// workspace is `READY` and the port is one of its ports at this moment.
+    /// Everything else is `NOT_FOUND`: an unknown workspace, one in another
+    /// state, a port that is not listed. An upper engine with no workspaces
+    /// answers `NOT_FOUND`.
+    fn forward_target(
+        &self,
+        workspace_id: String,
+        port: u16,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Vec<std::net::SocketAddr>, EngineError>> + Send>> {
+        Box::pin(async move { Err(EngineError::not_found(format!("no port {port} of a workspace {workspace_id}"))) })
     }
 }
 
@@ -647,6 +662,32 @@ impl Registry {
             .filter(|terminal| terminal.workspace_id == workspace_id)
             .map(|terminal| terminal.id.clone())
             .collect()
+    }
+
+    /// The shell of each terminal that belongs to a workspace, with the ID
+    /// of the workspace: the roots of the process trees of CONTRACTS-6.md
+    /// 11.1. A shell that ended is left out, also when the system gave its
+    /// ID to another process since: the start time must still be the same.
+    pub fn workspace_processes(&self) -> Vec<(String, u32)> {
+        let shells: Vec<(String, ProcessIdentity)> = {
+            let state = self.lock_state();
+            state
+                .terminals
+                .values()
+                .filter(|terminal| !terminal.workspace_id.is_empty())
+                .map(|terminal| (terminal.workspace_id.clone(), terminal.session.process()))
+                .collect()
+        };
+        shells
+            .into_iter()
+            .filter(|(_, shell)| shell.start_time != 0 && procinfo::start_time(shell.pid).is_ok_and(|now| now == shell.start_time))
+            .map(|(workspace_id, shell)| (workspace_id, shell.pid))
+            .collect()
+    }
+
+    /// How many subscribers the `host` stream has now.
+    pub fn host_watchers(&self) -> usize {
+        self.lock_state().host_tx.receiver_count()
     }
 
     /// True while a Keeper holds the terminals of this engine.

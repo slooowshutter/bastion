@@ -21,6 +21,7 @@ use tower::ServiceExt;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
 use crate::conn::{self, Host, Via};
+use crate::fwd;
 
 /// The path of the WebSocket on a host.
 pub const SOCKET_PATH: &str = "/v1/socket";
@@ -40,14 +41,37 @@ pub trait PeerIdentity: Send + Sync + 'static {
     fn is_owner(&self, peer: SocketAddr) -> impl Future<Output = bool> + Send;
 }
 
-struct Shared<I> {
+pub(crate) struct Shared<I> {
     identity: I,
-    host: Host,
+    pub(crate) host: Host,
     /// The values of the `Host` header that name this host, in lower case,
     /// each with its port.
     names: Vec<String>,
     /// False only in tests, which have no tailnet.
     peers_must_be_tailnet: bool,
+    /// The open connections of the forwards (CONTRACTS-6.md 11.2).
+    pub(crate) forwards: Arc<fwd::Counts>,
+}
+
+impl<I: PeerIdentity> Shared<I> {
+    /// The checks of CONTRACTS.md section 11.1, numbers 2 to 5, for the
+    /// main socket and for a forward. `Err` says why the peer is refused.
+    pub(crate) async fn check_peer(&self, peer: SocketAddr, headers: &HeaderMap) -> Result<(), &'static str> {
+        if self.peers_must_be_tailnet && !is_tailnet_address(peer.ip()) {
+            return Err("the peer is not in the tailnet");
+        }
+        if headers.contains_key(header::ORIGIN) {
+            return Err("the request has an Origin header");
+        }
+        let named = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
+        if !named.is_some_and(|name| self.names.contains(&name)) {
+            return Err("the Host header does not name this host");
+        }
+        if !self.identity.is_owner(peer).await {
+            return Err("the peer is not a device of the owner");
+        }
+        Ok(())
+    }
 }
 
 /// Listens for WebSocket connections on `addresses` and serves each one with
@@ -91,6 +115,7 @@ pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<Stri
         host,
         names: lower(names),
         peers_must_be_tailnet: true,
+        forwards: Default::default(),
     });
     let mut tasks = tokio::task::JoinSet::new();
     for listener in listeners {
@@ -114,6 +139,7 @@ pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(identity: I, host: Ho
         host,
         names: vec![address.to_string()],
         peers_must_be_tailnet: false,
+        forwards: Default::default(),
     });
     tokio::spawn(async move {
         if let Err(error) = run(listener, shared).await {
@@ -126,6 +152,11 @@ pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(identity: I, host: Ho
 async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> std::io::Result<()> {
     let app = axum::Router::new()
         .route(SOCKET_PATH, axum::routing::get(upgrade::<I>))
+        // Check 1b with CONTRACTS-6.md 11.2: every other path is a 404.
+        .route(
+            &format!("{}/{{workspace_id}}/{{port}}", fwd::FORWARD_PATH),
+            axum::routing::get(fwd::upgrade::<I>),
+        )
         .with_state(shared);
     // Not `axum::serve`: it has no timeout for the request head, so a peer
     // that opens a connection and sends nothing would hold it for ever,
@@ -152,7 +183,8 @@ async fn run<I: PeerIdentity>(listener: TcpListener, shared: Arc<Shared<I>>) -> 
 }
 
 /// The checks of CONTRACTS.md section 11.1, numbers 2 to 6, then the upgrade.
-/// A path other than `/v1/socket` never comes here: the router answers 404.
+/// A path other than `/v1/socket` never comes here: a forward goes to
+/// `fwd::upgrade`, and for every other path the router answers 404.
 async fn upgrade<I: PeerIdentity>(
     State(shared): State<Arc<Shared<I>>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -163,18 +195,8 @@ async fn upgrade<I: PeerIdentity>(
         tracing::warn!(%peer, why, "WebSocket request refused");
         StatusCode::FORBIDDEN.into_response()
     };
-    if shared.peers_must_be_tailnet && !is_tailnet_address(peer.ip()) {
-        return refuse("the peer is not in the tailnet");
-    }
-    if headers.contains_key(header::ORIGIN) {
-        return refuse("the request has an Origin header");
-    }
-    let named = headers.get(header::HOST).and_then(|h| h.to_str().ok()).map(str::to_ascii_lowercase);
-    if !named.is_some_and(|name| shared.names.contains(&name)) {
-        return refuse("the Host header does not name this host");
-    }
-    if !shared.identity.is_owner(peer).await {
-        return refuse("the peer is not a device of the owner");
+    if let Err(why) = shared.check_peer(peer, &headers).await {
+        return refuse(why);
     }
     let upgrade = match upgrade {
         Ok(upgrade) => upgrade,
