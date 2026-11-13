@@ -208,6 +208,10 @@ struct State {
     turn: Option<TurnState>,
     totals: BTreeMap<String, Totals>,
     limit: Option<LimitState>,
+    /// The newest turn that ended: its ID, and whether the agent worked in
+    /// it. A `limit_wait` note after a turn that ended at no limit waits
+    /// for this one.
+    last: Option<(String, bool)>,
 }
 
 /// The block that a `stream_event` started.
@@ -251,6 +255,7 @@ impl Decoder {
                 turn: None,
                 totals: BTreeMap::new(),
                 limit: None,
+                last: None,
             },
             stream: Stream::default(),
         }
@@ -507,16 +512,18 @@ impl Decoder {
     }
 
     /// The chat waits at a limit of its account (CONTRACTS-6.md 9.2). With
-    /// no turn that ended at a limit before it, the note still gives the
-    /// state: the journal says that the chat waits.
+    /// no turn that ended at a limit before it, the chat waits for its
+    /// newest turn: the engine writes the note also after a turn on a new
+    /// account that failed with no answer.
     fn note_limit_wait(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
         let resets_at_ms = get_u64(obj, "resets_at_ms").unwrap_or(0);
         match self.state.limit.as_mut() {
             Some(limit) => limit.wait = Some(resets_at_ms),
             None => {
+                let (turn_id, worked) = self.state.last.clone().unwrap_or((String::new(), true));
                 self.state.limit = Some(LimitState {
-                    turn_id: String::new(),
-                    worked: true,
+                    turn_id,
+                    worked,
                     wait: Some(resets_at_ms),
                 })
             }
@@ -642,7 +649,8 @@ impl Decoder {
                 Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
             ));
         }
-        if self.state.turn.is_some() {
+        if let Some(turn) = &self.state.turn {
+            self.state.last = Some((turn.turn_id.clone(), turn.worked));
             events.push(make(
                 ts_ms,
                 &turn_id,
@@ -1312,10 +1320,14 @@ impl Decoder {
         let (status, category, message) = turn_status(obj, interrupted);
         let rejected = self.state.turn.as_ref().is_some_and(|turn| turn.rejected);
         let limit = is_limit(obj, rejected);
+        let worked = self.state.turn.as_ref().is_some_and(|turn| turn.worked);
+        if raw_ref.is_some() {
+            self.state.last = Some((turn_id.clone(), worked));
+        }
         if limit && raw_ref.is_some() {
             self.state.limit = Some(LimitState {
                 turn_id: turn_id.clone(),
-                worked: self.state.turn.as_ref().is_some_and(|turn| turn.worked),
+                worked,
                 wait: None,
             });
         }

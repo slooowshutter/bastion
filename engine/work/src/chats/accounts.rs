@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use pitwall_core::EngineError;
 use pitwall_core::limits::LIMIT_SAMPLE_FRESH;
 use pitwall_store::LimitSampleRow;
+use pitwall_store::usage_query::standard_window;
 
 use super::{AGENT, config_dir};
 use crate::engine::{Engine, now_ms};
@@ -72,8 +73,8 @@ fn remove(path: &Path) -> io::Result<()> {
     }
 }
 
-/// Copies a folder with what it holds. A link is made again as a link: the
-/// copy never reads what a link of the agent points at.
+/// Copies a folder with what it holds. A link in it is made again as a
+/// link: the copy never reads what a link of the agent points at.
 fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::create_dir(to)?;
     for entry in std::fs::read_dir(from)? {
@@ -109,7 +110,10 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
     let (source_dir, target_dir) = (from.join("projects").join(&encoded), to.join("projects").join(&encoded));
     let name = format!("{session}.jsonl");
     let (source, target) = (source_dir.join(&name), target_dir.join(&name));
-    if !source.is_file() {
+    // The names themselves are never followed: a transcript that the
+    // agent made a link is no transcript.
+    let is = |path: &Path, wanted: fn(&std::fs::Metadata) -> bool| path.symlink_metadata().is_ok_and(|meta| wanted(&meta));
+    if !is(&source, std::fs::Metadata::is_file) {
         return Ok(Copied::Missing);
     }
     if same_place(&source, &target) {
@@ -123,7 +127,7 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
 
     // The files of the session that the agent keeps beside the transcript.
     let (source, target) = (source_dir.join(session), target_dir.join(session));
-    if source.is_dir() {
+    if is(&source, std::fs::Metadata::is_dir) {
         let (new_folder, old_folder) = (
             target_dir.join(format!(".pitwall-copy-{session}")),
             target_dir.join(format!(".pitwall-old-{session}")),
@@ -143,30 +147,6 @@ pub(super) fn copy_transcript(from: &Path, to: &Path, folder: &Path, session: &s
         }
     }
     Ok(Copied::Done)
-}
-
-/// The standard window of a native window name (the table of CONTRACTS-6.md
-/// 10.2).
-// ponytail: `pitwall_store::usage_query::standard_window` is the one place
-// of this table, and card E47 builds it. Until that card is merged it is
-// `not_built`: this is the same table. Call that function here then, and
-// delete this one.
-fn standard_window(native: &str) -> String {
-    let weekly = |rest: &str| (!rest.is_empty()).then(|| format!("weekly_{}", rest.to_lowercase()));
-    match native {
-        "five_hour" | "Current session" => "session".to_string(),
-        "seven_day" | "Current week (all models)" => "weekly_all".to_string(),
-        _ => native
-            .strip_prefix("seven_day_")
-            .and_then(weekly)
-            .or_else(|| {
-                native
-                    .strip_prefix("Current week (")
-                    .and_then(|rest| rest.strip_suffix(')'))
-                    .and_then(weekly)
-            })
-            .unwrap_or_else(|| native.to_string()),
-    }
 }
 
 /// Of the samples of one account: for each standard window, its newest
@@ -250,6 +230,14 @@ impl Engine {
         Ok((names, automatic))
     }
 
+    /// An account can take a chat at a limit (9.2): its fresh samples
+    /// `qualify`, and it has a config folder. An account other than `a`
+    /// with no config folder never logged in on this host: the engine
+    /// never makes that folder to move a chat there.
+    pub(super) fn can_take(&self, account: &str) -> bool {
+        (account == "a" || config_folder(&self.inner.options.home, account).is_dir()) && qualifies(&self.fresh_limits(account))
+    }
+
     /// The fresh limit samples of one account of `claude`: `fresh_windows`
     /// of what the store holds. A store that does not answer gives none,
     /// with a line in the log: the account then counts as one with no sample.
@@ -304,24 +292,6 @@ mod tests {
         );
         assert_eq!(config_folder(Path::new("/home/ana"), "a"), PathBuf::from("/home/ana/.claude"));
         assert_eq!(config_folder(Path::new("/home/ana"), "b"), PathBuf::from("/home/ana/.claude-b"));
-    }
-
-    #[test]
-    fn e46_the_standard_window_is_the_table_of_the_contract() {
-        for (native, standard) in [
-            ("five_hour", "session"),
-            ("Current session", "session"),
-            ("seven_day", "weekly_all"),
-            ("Current week (all models)", "weekly_all"),
-            ("seven_day_opus", "weekly_opus"),
-            ("Current week (Fable)", "weekly_fable"),
-            ("seven_day_", "seven_day_"),
-            ("Current week", "Current week"),
-            ("opus_daily", "opus_daily"),
-            ("", ""),
-        ] {
-            assert_eq!(standard_window(native), standard, "{native:?}");
-        }
     }
 
     #[test]

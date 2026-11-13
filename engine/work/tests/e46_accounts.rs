@@ -34,7 +34,8 @@ const RESETS_AT: u64 = 1_900_000_000;
 /// The fake agent. `TOP` is the folder of the test. Files there steer it:
 /// `limit-<account>` makes that account answer a usage limit, `work-<account>`
 /// makes it print an item first, `hold` keeps a turn open, `linger` keeps
-/// the process alive after the end of its stdin (until the engine kills it).
+/// the process alive after the end of its stdin (until the engine kills it),
+/// `nologin-<account>` makes that account answer an error that is no limit.
 const AGENT: &str = r#"#!/usr/bin/env python3
 import json, os, re, sys, time, uuid
 top = "TOP"
@@ -90,6 +91,9 @@ for line in sys.stdin:
         usage = {"script": {"inputTokens": turns, "outputTokens": turns, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0, "contextWindow": 1000}}
         def said(text, model="script"):
             emit({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"id": message + text[:1], "model": model, "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 1, "output_tokens": 1}}})
+        if there("nologin-" + account):
+            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Invalid API key. Please run /login", "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
+            continue
         if there("work-" + account):
             said("half of the work")
         if there("limit-" + account):
@@ -425,6 +429,14 @@ impl World {
             .collect()
     }
 
+    /// These accounts logged in on this host: each has its config folder.
+    /// The engine moves a chat at a limit to no other account.
+    fn logged_in(&self, accounts: &[&str]) {
+        for account in accounts {
+            std::fs::create_dir_all(self.config(account)).expect("folder");
+        }
+    }
+
     fn flag(&self, name: &str) {
         write(&self.top.join(name), "");
     }
@@ -755,6 +767,7 @@ async fn e46_a_transcript_that_is_not_there_is_a_warning_in_the_chat() {
 async fn e46_at_a_limit_the_chat_goes_on_under_the_next_account_with_the_same_prompt() {
     let w = World::new().await;
     let (workspace, folder) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "").await;
     assert_eq!(w.listed(&chat).account, "a");
     w.flag("limit-a");
@@ -811,6 +824,7 @@ async fn e46_at_a_limit_the_chat_goes_on_under_the_next_account_with_the_same_pr
 async fn e46_after_work_of_the_agent_the_next_account_gets_continue() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.flag("limit-a");
     w.flag("work-a");
@@ -828,6 +842,7 @@ async fn e46_after_work_of_the_agent_the_next_account_gets_continue() {
 async fn e46_each_account_is_tried_once_around_and_then_the_chat_waits() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["b", "c", "d"], "").await;
+    w.logged_in(&["b", "c", "d"]);
     let chat = w.chat(&workspace, "c").await;
     for account in ["b", "c", "d"] {
         w.flag(&format!("limit-{account}"));
@@ -914,6 +929,7 @@ async fn e46_each_account_is_tried_once_around_and_then_the_chat_waits() {
 async fn e46_the_samples_choose_among_the_accounts() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["b", "c", "d", "e"], "").await;
+    w.logged_in(&["b", "c", "d", "e"]);
     let chat = w.chat(&workspace, "b").await;
     w.flag("limit-b");
     // A fresh sample says that c is full, by its status; d, by its percent.
@@ -968,15 +984,20 @@ async fn e46_with_manual_the_chat_waits_and_the_owner_continues_on_another_accou
 
     // "Continue on account b": `update_chat` with the account, then `retry_chat`.
     assert_eq!(w.account(&chat, "b").await.expect("the change").account, "b");
-    assert_eq!(w.listed(&chat).state(), SessionState::LimitWait, "the choice is not the start");
+    let listed = w.listed(&chat);
+    assert_eq!(listed.state(), SessionState::LimitWait, "the choice is not the start");
+    assert_eq!(listed.resets_at_ms, 0, "account b has no sample of a full window");
+    // Back to a: the reset of its full window again.
+    assert_eq!(w.account(&chat, "a").await.expect("back").resets_at_ms, RESETS_AT * 1_000);
+    assert_eq!(w.account(&chat, "b").await.expect("the change").resets_at_ms, 0);
     w.retry(&chat).await;
     let turns = w.turns(&chat, 2).await;
     assert_eq!(limits(&turns), [true, false]);
     // The agent had worked in the turn: `Continue.`.
     assert_eq!(w.prompts(), ["a: Fix the login", "b: Continue."]);
     assert_eq!(
-        w.notes_of(&chat, "account"),
-        [json!({ "pitwall": "account", "from": "a", "to": "b", "by": "user" })]
+        w.notes_of(&chat, "account").last(),
+        Some(&json!({ "pitwall": "account", "from": "a", "to": "b", "by": "user" }))
     );
     let listed = w.listed_when(&chat, "idle", |chat| chat.state() == SessionState::Idle).await;
     assert_eq!((listed.account.as_str(), listed.resets_at_ms), ("b", 0));
@@ -991,6 +1012,7 @@ async fn e46_with_manual_the_chat_waits_and_the_owner_continues_on_another_accou
 async fn e46_a_stop_of_the_owner_ends_the_automatic_change() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     w.flag("limit-a");
     // The process of account a takes its time to end: the owner stops the
@@ -1001,7 +1023,10 @@ async fn e46_a_stop_of_the_owner_ends_the_automatic_change() {
     w.stop_chat(&chat).await;
     w.unflag("linger");
     let listed = w.listed_when(&chat, "on account b", |chat| chat.account == "b").await;
-    assert_eq!(listed.state(), SessionState::Exited);
+    // The turn is not done, and the journal says so: the chat waits. b has
+    // no sample of a full window: its reset is not known.
+    assert_eq!((listed.state(), listed.resets_at_ms), (SessionState::LimitWait, 0));
+    assert!(!w.notes_of(&chat, "limit_wait").is_empty());
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(w.started_on(), ["a"], "the owner stopped the chat: no process starts");
     // What the engine would have started waits for `retry_chat`.
@@ -1015,6 +1040,7 @@ async fn e46_a_stop_of_the_owner_ends_the_automatic_change() {
 async fn e46_a_chat_that_waits_still_waits_with_no_process() {
     let w = World::new().await;
     let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
     let chat = w.chat(&workspace, "a").await;
     // With b at its limit too there is no next account: the chat waits,
     // and a stop of the chat keeps it waiting.
@@ -1106,7 +1132,7 @@ async fn e46_checker_an_account_with_no_config_folder_is_not_chosen_at_a_limit()
     assert!(!w.config("ghost").exists());
     w.flag("limit-a");
     w.send(&chat, "Fix the login").await;
-    assert_eq!(limits(&w.turns(&chat, 1).await)[0], true);
+    assert!(limits(&w.turns(&chat, 1).await)[0]);
     let listed = w
         .listed_when(&chat, "the limit is handled", |chat| {
             chat.state() == SessionState::LimitWait || chat.account != "a"
@@ -1141,4 +1167,161 @@ async fn e46_checker_continue_on_another_account_with_a_live_process() {
     assert_eq!(w.prompts(), ["a: Fix the login", "b: Fix the login", "b: Then the tests"]);
     assert_eq!(w.started_on(), ["a", "b"]);
     w.stop().await;
+}
+
+// ------------------------------------------------------------- round 2
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_restart_during_the_automatic_change_leaves_the_chat_waiting() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b"], "").await;
+    w.logged_in(&["b"]);
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    // The engine stops while it waits for the end of the process of a.
+    w.flag("linger");
+    w.send(&chat, "Fix the login").await;
+    assert_eq!(limits(&w.turns(&chat, 1).await), [true]);
+    w.restart().await;
+    w.unflag("linger");
+    let listed = w.listed(&chat);
+    assert_eq!(
+        (listed.state(), listed.account.as_str()),
+        (SessionState::LimitWait, "b"),
+        "the journal says that the turn waits"
+    );
+    assert_eq!(w.prompts(), ["a: Fix the login"]);
+    w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    assert_eq!(w.prompts(), ["a: Fix the login", "b: Fix the login"]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_journal_that_ends_at_a_limit_turn_waits_after_the_load() {
+    // The engine was killed right after the `result` of a limit: no note
+    // says that the chat waits. The load writes it.
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["a"], "manual").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    w.send(&chat, "Fix the login").await;
+    w.listed_when(&chat, "the chat waits", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    w.stop().await;
+    // The journal as a kill would have left it: cut before the `limit_wait` note.
+    let dir = w.top.join("root/state/chats").join(&chat);
+    let records: Vec<journal::Record> = journal::read(&dir, RecordRef { segment: 1, offset: 0 })
+        .expect("the journal")
+        .map(|record| record.expect("a record"))
+        .collect();
+    let cut = records
+        .iter()
+        .find(|record| {
+            record.payload.starts_with(br#"{"pitwall":"limit_wait""#) || record.payload.windows(12).any(|part| part == b"\"limit_wait\"")
+        })
+        .expect("the note")
+        .at;
+    let segment = dir.join("000001.seg");
+    let file = std::fs::OpenOptions::new().write(true).open(&segment).expect("the segment");
+    file.set_len(cut.offset).expect("cut");
+    drop(file);
+    let (engine, registry) = World::start(&w.top, &w.store).await;
+    w.engine = engine;
+    w.registry = registry;
+    let listed = w.listed(&chat);
+    assert_eq!((listed.state(), listed.resets_at_ms), (SessionState::LimitWait, 0));
+    assert_eq!(
+        w.notes_of(&chat, "limit_wait"),
+        [json!({ "pitwall": "limit_wait", "resets_at_ms": 0 })]
+    );
+    w.unflag("limit-a");
+    w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 2).await), [true, false]);
+    assert_eq!(w.prompts(), ["a: Fix the login", "a: Fix the login"]);
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_an_account_that_does_not_answer_sends_the_chat_back_to_wait() {
+    let w = World::new().await;
+    let (workspace, _) = w.workspace(&["a", "b", "c"], "").await;
+    // c never logged in here: it has no config folder, and is never chosen.
+    w.logged_in(&["b"]);
+    let chat = w.chat(&workspace, "a").await;
+    w.flag("limit-a");
+    // b has a config folder and no login: its turn ends in an error that
+    // is no limit, with no item.
+    w.flag("nologin-b");
+    w.send(&chat, "Fix the login").await;
+    let listed = w
+        .listed_when(&chat, "the chat waits", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!(
+        (listed.account.as_str(), listed.resets_at_ms),
+        ("a", RESETS_AT * 1_000),
+        "back on the account that it came from, with the reset of its limit"
+    );
+    assert_eq!(
+        w.notes_of(&chat, "account"),
+        [
+            json!({ "pitwall": "account", "from": "a", "to": "b", "by": "limit" }),
+            json!({ "pitwall": "account", "from": "b", "to": "a", "by": "limit" }),
+        ]
+    );
+    let events = w.events(&chat).await;
+    assert!(
+        notices(&events).contains(&"Account b did not answer; this chat waits on a".to_string()),
+        "{:?}",
+        notices(&events)
+    );
+    assert_eq!(w.started_on(), ["a", "b"]);
+    assert!(!w.config("c").exists(), "the engine makes no config folder");
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(w.started_on().len(), 2, "nothing more starts by itself");
+
+    // The limit of a is still there: a retry waits again, and b is not tried again.
+    w.retry(&chat).await;
+    assert_eq!(limits(&w.turns(&chat, 3).await), [true, false, true]);
+    let listed = w
+        .listed_when(&chat, "it waits again", |chat| chat.state() == SessionState::LimitWait)
+        .await;
+    assert_eq!(listed.account, "a");
+    assert_eq!(w.notes_of(&chat, "account").len(), 2);
+    // After the reset the turn runs, with the blocks of the owner's prompt.
+    w.unflag("limit-a");
+    w.retry(&chat).await;
+    w.turns(&chat, 4).await;
+    assert_eq!(
+        w.prompts(),
+        ["a: Fix the login", "b: Fix the login", "a: Fix the login", "a: Fix the login"]
+    );
+    w.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e46_a_change_that_the_engine_did_not_finish_is_said_once_at_the_load() {
+    let mut w = World::new().await;
+    let (workspace, _) = w.workspace(&["b"], "").await;
+    let chat = w.chat(&workspace, "a").await;
+    w.stop().await;
+    // The engine was killed between the note `account` and the row of the chat.
+    let dir = w.top.join("root/state/chats").join(&chat);
+    let mut log = journal::Journal::open(&dir).expect("the journal");
+    log.append(pitwall_agent::Source::Engine, 1, &pitwall_agent::notes::account("a", "b", "user"))
+        .expect("append");
+    log.sync().expect("sync");
+    drop(log);
+    for _ in 0..2 {
+        let (engine, registry) = World::start(&w.top, &w.store).await;
+        w.engine = engine;
+        w.registry = registry;
+        assert_eq!(w.listed(&chat).account, "a", "the row wins: the transcript is whole there");
+        assert_eq!(
+            notices(&w.events(&chat).await),
+            ["Now on account b", "The change to account b did not finish; this chat stays on a."],
+            "said once, also after a second start"
+        );
+        w.stop().await;
+    }
 }

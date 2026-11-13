@@ -153,6 +153,17 @@ pub(crate) struct State {
     /// queue (9.2): it is accepted and delivered at once, to the next
     /// process that is ready.
     again: Option<Again>,
+    /// The ID of that prompt from its acceptance to its `turn` note: a
+    /// delivery that failed in between leaves it at the head of the queue,
+    /// and `retry_chat` starts that head, never a second prompt.
+    again_id: Option<String>,
+    /// The account that the chat left at a limit, until the first turn
+    /// under the new account ends: when that turn fails with no item of
+    /// the agent, the chat goes back there.
+    came_from: Option<String>,
+    /// The account that did not answer: the chat goes back at the end of
+    /// its process, and waits.
+    gone_back: Option<String>,
 }
 
 /// A prompt that the engine makes: the blocks of the turn that ended at a
@@ -227,6 +238,8 @@ struct Recorded {
     turn_completed: bool,
     /// The turn ended at a usage limit (`TurnCompleted.limit`).
     limit: bool,
+    /// The turn ended in an error, by its `result` or its status.
+    failed: bool,
     /// For a `control_response` of the agent: the request and its subtype.
     response: Option<(String, String)>,
 }
@@ -240,6 +253,9 @@ struct Head {
     request: Option<HeadRequest>,
     #[serde(default)]
     response: Option<HeadResponse>,
+    /// Of a `result` frame.
+    #[serde(default)]
+    is_error: Option<bool>,
 }
 
 #[derive(serde::Deserialize)]
@@ -581,6 +597,12 @@ impl State {
         }
     }
 
+    /// The prompt of the engine after a limit is accepted and not yet
+    /// delivered: it is the head of the queue.
+    fn again_accepted(&self) -> bool {
+        self.again_id.is_some() && self.queue.first().map(|head| &head.row.prompt_id) == self.again_id.as_ref()
+    }
+
     /// `Some` while the chat waits at a limit of its account, from the
     /// note `limit_wait` to the next turn: the reset, or 0 when it is not
     /// known (CONTRACTS-6.md 9.2).
@@ -812,7 +834,7 @@ impl Engine {
         };
         let events = st.decoder.push(source, ts, payload, at);
         let was_in_turn = st.turn.is_some();
-        let (mut turn_completed, mut limit) = (false, false);
+        let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut stored = Vec::new();
         for mut event in events {
             if event.raw_ref.is_none() {
@@ -850,6 +872,7 @@ impl Engine {
                 Some(EventBody::TurnCompleted(completed)) => {
                     turn_completed = true;
                     limit = completed.limit;
+                    failed = head.is_error == Some(true) || completed.status() == pb::TurnStatus::Failed;
                     // A turn ended without a limit: every account can be
                     // tried again at the next one (CONTRACTS-6.md 9.2).
                     if !limit {
@@ -881,6 +904,7 @@ impl Engine {
             at,
             turn_completed,
             limit,
+            failed,
             response: head.response.map(|response| (response.request_id, response.subtype)),
         })
     }
@@ -1075,12 +1099,30 @@ impl Engine {
             None => {}
         }
         if recorded.turn_completed {
+            // The first turn after a change of account at a limit.
+            let came_from = st.came_from.take();
+            let worked = st.turn_events.iter().any(|event| match &event.body {
+                Some(EventBody::ItemCompleted(completed)) => {
+                    completed.item.as_ref().is_some_and(|item| item.kind() != pb::ItemKind::UserMessage)
+                }
+                _ => false,
+            });
             self.end_turn(chat, &mut st, true).await;
             // The first of the three moments at which the queue goes on
             // (7.4). Not when this `result` came while the process is being
             // stopped: the owner, or the engine, ended this process.
             if recorded.limit {
                 self.at_limit(chat, &mut st);
+            } else if let Some(old) = came_from.filter(|_| recorded.failed && !worked && st.next_account.is_none()) {
+                // The new account did not answer (no login, for one): the
+                // chat goes back to the account that it came from, where
+                // its limit is known, and waits. That account is not tried
+                // again by the engine.
+                let failed = st.row.account.clone();
+                st.limited.insert(failed.clone());
+                st.next_account = Some((old, "limit"));
+                st.gone_back = Some(failed);
+                self.begin_stop(chat, &mut st, "stopped");
             } else if st.next_account.is_some() {
                 // The change of account takes effect at the end of the turn
                 // (CONTRACTS-6.md 9.1): the end of this process makes it.
@@ -1146,9 +1188,20 @@ impl Engine {
         }
         self.end_turn(chat, &mut st, false).await;
         self.apply_account(chat, &mut st);
+        if let Some(failed) = st.gone_back.take() {
+            let text = format!("Account {failed} did not answer; this chat waits on {}", st.row.account);
+            self.notice(chat, &mut st, pb::NoticeLevel::Warning, &text);
+            self.wait_at_limit(chat, &mut st);
+        }
         chat.exited.send_replace(generation);
         if std::mem::take(&mut st.want_start) {
             self.start_head(chat, &mut st, true).await;
+        }
+        // The turn that the engine was to start again did not start (the
+        // engine stops, the new process did not start or ended before it
+        // was ready): the journal says that it waits.
+        if st.run.is_none() {
+            self.park_again(chat, &mut st);
         }
         self.publish_chat(&mut st);
     }
@@ -1297,7 +1350,7 @@ impl Engine {
         // The prompt of the engine after a limit goes first. Without it the
         // queue of a chat in `LIMIT_WAIT` waits for the owner's choice
         // (CONTRACTS-6.md 9.2).
-        if st.again.is_none() && (st.queue.is_empty() || st.limit_wait().is_some()) {
+        if st.again.is_none() && !st.again_accepted() && (st.queue.is_empty() || st.limit_wait().is_some()) {
             return;
         }
         match (&st.run, st.process.is_some()) {
@@ -1306,6 +1359,9 @@ impl Engine {
                 if let Err(error) = self.start_process(chat, st).await {
                     let text = format!("The agent did not start: {}. The prompt waits in the queue.", error.message);
                     self.notice(chat, st, pb::NoticeLevel::Error, &text);
+                    if st.run.is_none() {
+                        self.park_again(chat, st);
+                    }
                 }
             }
             // The head waits for a process with the default model.
@@ -1446,11 +1502,12 @@ impl Engine {
         // The prompt of the engine after a limit: accepted here and
         // delivered at once, so that it never waits in a queue that a
         // restart of the engine would put in another order.
-        if let Some(again) = st.again.take()
-            && let Err(error) = self.accept(chat, st, &again.prompt_id, &again.blocks, true)
-        {
-            st.again = Some(again);
-            return Err(error);
+        if let Some(again) = st.again.take() {
+            if let Err(error) = self.accept(chat, st, &again.prompt_id, &again.blocks, true) {
+                st.again = Some(again);
+                return Err(error);
+            }
+            st.again_id = Some(again.prompt_id);
         }
         let Some(head) = st.queue.first().map(|queued| queued.row.clone()) else {
             return Ok(());
@@ -1490,6 +1547,7 @@ impl Engine {
         })?;
         st.turn_no = row.turn_no;
         st.queue.remove(0);
+        st.again_id = None;
         let pictures = match st.loaded.take() {
             Some((prompt_id, pictures)) if prompt_id == head.prompt_id => pictures,
             _ => HashMap::new(),
@@ -1612,9 +1670,11 @@ impl Engine {
                 self.apply_account(&chat, &mut st);
             } else if st.next_account.is_some() && st.turn.is_none() {
                 // A process that starts for a prompt: the next one takes it.
+                // And one whose head waits for its pictures to be read.
                 let starting = st.process.is_some() && st.run.as_ref().is_some_and(|run| !run.ready);
+                let waited = starting || st.loading;
                 self.begin_stop(&chat, &mut st, "stopped");
-                st.want_start |= starting && (st.again.is_some() || !st.queue.is_empty());
+                st.want_start |= waited && (st.again.is_some() || !st.queue.is_empty());
             }
         }
         self.store(|s| s.update_chat(&st.row))?;
@@ -1755,6 +1815,7 @@ impl Engine {
             // The prompt that the engine would start after a limit waits
             // before the queue: it goes with it.
             st.again = None;
+            st.again_id = None;
         }
         let open = st.turn.as_ref().filter(|turn| !turn.interrupted).map(|turn| turn.turn_id.clone());
         if let Some(turn_id) = open
@@ -1823,6 +1884,8 @@ impl Engine {
         // after the end of this one (the change of account at a limit asks
         // for one, CONTRACTS-6.md 9.2). What waits stays for `retry_chat`.
         st.want_start = false;
+        self.park_again(&chat, &mut st);
+        self.publish_chat(&mut st);
         self.stop_process(&chat, st, "stopped").await;
         Ok(())
     }
@@ -1833,7 +1896,7 @@ impl Engine {
         // A chat in `LIMIT_WAIT`: the turn that ended at the limit starts
         // again, as the automatic change of account starts it
         // (CONTRACTS-6.md 9.2), under the account that the chat has now.
-        if st.limit_wait().is_some() && st.turn.is_none() && st.again.is_none() {
+        if st.limit_wait().is_some() && st.turn.is_none() && st.again.is_none() && !st.again_accepted() {
             st.again = Some(self.again_of(&chat, &st));
             self.probe_limits(&st.row.account, "turn_start", &chat.chat_id, "");
         }
@@ -1899,11 +1962,9 @@ impl Engine {
         let next = (automatic && st.process.is_some())
             .then(|| {
                 let chosen = st.next_account.as_ref().map(|(to, _)| to.clone());
-                chosen.filter(|to| !st.limited.contains(to)).or_else(|| {
-                    accounts::next_account(&accounts, &current, &st.limited, |account| {
-                        accounts::qualifies(&self.fresh_limits(account))
-                    })
-                })
+                chosen
+                    .filter(|to| !st.limited.contains(to))
+                    .or_else(|| accounts::next_account(&accounts, &current, &st.limited, |account| self.can_take(account)))
             })
             .flatten();
         match next {
@@ -1917,14 +1978,31 @@ impl Engine {
                 st.want_start = true;
             }
             None => {
-                let resets_at_ms = accounts::earliest_reset(&self.fresh_limits(&current));
-                if let Err(error) = self.record(chat, st, Source::Engine, &notes::limit_wait(resets_at_ms)) {
-                    tracing::error!(%error, chat = %chat.chat_id, "the note of a wait at a limit could not be written");
-                }
+                self.wait_at_limit(chat, st);
                 if st.next_account.is_some() {
                     self.begin_stop(chat, st, "stopped");
                 }
             }
+        }
+    }
+
+    /// Writes the note `limit_wait` for the account of now: the chat is in
+    /// `LIMIT_WAIT`, with the earliest reset of a full window of that
+    /// account, or 0 when its samples name none.
+    fn wait_at_limit(&self, chat: &Chat, st: &mut State) {
+        let resets_at_ms = accounts::earliest_reset(&self.fresh_limits(&st.row.account));
+        if let Err(error) = self.record(chat, st, Source::Engine, &notes::limit_wait(resets_at_ms)) {
+            tracing::error!(%error, chat = %chat.chat_id, "the note of a wait at a limit could not be written");
+        }
+    }
+
+    /// The prompt that the engine was to start again after a limit cannot
+    /// start now: the chat waits in `LIMIT_WAIT`, so that the journal, and
+    /// not only the memory, says that the turn is not done. `retry_chat`
+    /// makes the prompt again.
+    fn park_again(&self, chat: &Chat, st: &mut State) {
+        if st.again.take().is_some() && st.limit_wait().is_none() {
+            self.wait_at_limit(chat, st);
         }
     }
 
@@ -1975,8 +2053,15 @@ impl Engine {
                 self.notice(chat, st, pb::NoticeLevel::Warning, &text);
             }
         }
+        if by == "limit" && st.gone_back.is_none() {
+            st.came_from = Some(from);
+        }
         st.row.account = to;
         self.save_row(st);
+        // A chat that waits shows the reset of the account that it has now.
+        if st.limit_wait().is_some() {
+            self.wait_at_limit(chat, st);
+        }
     }
 }
 
@@ -2006,6 +2091,9 @@ impl State {
             next_account: None,
             limited: HashSet::new(),
             again: None,
+            again_id: None,
+            came_from: None,
+            gone_back: None,
         }
     }
 }
