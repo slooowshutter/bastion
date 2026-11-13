@@ -120,6 +120,9 @@ public final class ReviewController {
         /// of each save. The answer of a read that came after another step
         /// is old and changes nothing (review finding 15).
         var step = 0
+        /// A look at the revision is on its way: the next one waits for it
+        /// (review finding 13).
+        var isPolling = false
 
         init(path: String) {
             self.path = path
@@ -151,6 +154,9 @@ public final class ReviewController {
     private var filesLoading = false
 
     private(set) var peek: Peek?
+    /// The files of a peek whose revision is being read: host, workspace
+    /// and path. One read at a time for each (review finding 13).
+    private var peekPolls: Set<[String]> = []
     /// The editor of each workspace: what the owner typed stays while he
     /// looks at another workspace.
     private var editors: [Key: EditorSession] = [:]
@@ -290,7 +296,9 @@ public final class ReviewController {
         }
     }
 
-    /// The connection to a host is ready again: its streams start again.
+    /// The connection to a host is ready again: its streams start again,
+    /// and what the window shows is read once, the open file too (no poll
+    /// went out while the host was away).
     public func reconnected(_ hostID: String) {
         guard key?.hostID == hostID else { return }
         if gitEnded.isEmpty == false {
@@ -298,6 +306,7 @@ public final class ReviewController {
             watched = false
         }
         refresh()
+        pollOpenFile()
     }
 
     /// "Try again" of a `git:` stream that the host ended.
@@ -702,14 +711,15 @@ public final class ReviewController {
         changed()
     }
 
-    private func readForPeek(_ path: String) {
-        guard let key, sample == nil else { return }
+    @discardableResult
+    private func readForPeek(_ path: String) -> Task<Void, Never>? {
+        guard let key, sample == nil else { return nil }
         guard let connection = connection(key.hostID) else {
             peek?.errors[path] = "no connection to this host"
-            return
+            return nil
         }
         let mine = generation
-        Task {
+        return Task {
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
             guard mine == self.generation, self.peek?.openPaths.contains(path) == true else { return }
             switch result {
@@ -1018,21 +1028,30 @@ public final class ReviewController {
     /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). A
     /// peek shows the new text. The editor never replaces what the owner
     /// typed: it says "Changed on disk" (3.6).
+    ///
+    /// One look at a time for each file, the read of a new text included,
+    /// and none while the host is not connected: a slow or absent host
+    /// would else get a new command at each interval, kept and sent again
+    /// all at once at the reconnect. `reconnected` looks once (review
+    /// finding 13).
     public func pollOpenFile() {
-        guard let key, sample == nil, let connection = connection(key.hostID) else { return }
+        guard let key, sample == nil, isReady(key.hostID), let connection = connection(key.hostID) else { return }
         let mine = generation
-        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty {
+        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty, peekPolls.insert([key.hostID, key.workspaceID, peek.path]).inserted {
             let path = peek.path
             Task {
+                defer { self.peekPolls.remove([key.hostID, key.workspaceID, path]) }
                 guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0), mine == self.generation else { return }
-                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { self.readForPeek(path) }
+                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { await self.readForPeek(path)?.value }
             }
         }
         if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
-            session.model.conflict == nil, !session.model.deleted
+            session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
             let path = session.path
+            session.isPolling = true
             Task {
+                defer { session.isPolling = false }
                 let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0) }
                 guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
@@ -1042,7 +1061,7 @@ public final class ReviewController {
                         session.model.diskChanged = true
                         self.show(session)
                     } else {
-                        self.readForEditor(session, of: key, asked: false)
+                        await self.readForEditor(session, of: key, asked: false)?.value
                     }
                 case .failure(let failure):
                     // Deleted on disk: said, with "Save as new file" and "Close".
@@ -1441,6 +1460,9 @@ public final class ReviewController {
                 let wait = self?.filePollInterval ?? Limits.filePollInterval
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled, let self else { return }
+                // Nothing in the background while the host is not connected:
+                // `reconnected` reads what shows once it is back.
+                guard let key = self.key, self.isReady(key.hostID) else { continue }
                 self.pollOpenFile()
                 sinceLists += wait
                 if sinceLists >= self.listPollInterval {

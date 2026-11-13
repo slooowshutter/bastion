@@ -120,3 +120,58 @@ private func changedOnDisk(_ bench: A35Bench, _ disk: Shared<(text: String, revi
         #expect(!bench.review.editorIsDirty)
     }
 }
+
+// Review finding 13: a slow host gets one look at the revision of each open file at a time, not one at each interval.
+@MainActor @Test func lead_aSlowHostGetsOneLookAtTheOpenFileAtATime() async throws {
+    let disk = Shared((text: "one\n", revision: "r1"))
+    try await withA35(answer: answers(disk)) { bench in
+        bench.review.filePollInterval = 0.02
+        bench.review.openEditor("notes.txt")
+        bench.review.openPeek("src/a.swift", line: nil)
+        try await a35Until("the editor and the peek have their files") {
+            (find(bench.shell, ShellID.cover) as? EditorView)?.text == "one\n" && bench.review.peek?.loaded["src/a.swift"] != nil
+        }
+        try await a35Until("the polls run") { await revisionReads(bench).count >= 4 }
+
+        // The host stops answering the looks at the revision.
+        await bench.host.hold { if case .readFile(let read) = $0.body { read.maxBytes == 0 } else { false } }
+        let before = await revisionReads(bench).count
+        try await Task.sleep(for: .milliseconds(500))
+        let waiting = Array(await revisionReads(bench).dropFirst(before))
+        #expect(waiting.filter { $0.path == "notes.txt" }.count <= 1, "\(waiting.count) looks wait at the host for the editor")
+        #expect(waiting.filter { $0.path == "src/a.swift" }.count <= 1, "\(waiting.count) looks wait at the host for the peek")
+
+        // Once the host answers, the polls go on.
+        await bench.host.release()
+        let after = await revisionReads(bench).count
+        try await a35Until("the polls go on") { await revisionReads(bench).count > after + 2 }
+    }
+}
+
+// Review finding 13: no look at the open file while the host is away; one when it is back, with the new text.
+@MainActor @Test func lead_noLookAtTheOpenFileWhileTheHostIsAwayAndOneWhenItIsBack() async throws {
+    let disk = Shared((text: "one\n", revision: "r1"))
+    try await withA35(answer: answers(disk)) { bench in
+        bench.review.filePollInterval = 0.02
+        bench.review.openEditor("notes.txt")
+        try await a35Until("the editor has the file") { (find(bench.shell, ShellID.cover) as? EditorView)?.text == "one\n" }
+        let editor = try #require(find(bench.shell, ShellID.cover) as? EditorView)
+
+        // The connection is down: a command would wait for it and go out again at the reconnect.
+        bench.review.isReady = { _ in false }
+        try await Task.sleep(for: .milliseconds(50))
+        let away = await revisionReads(bench).count
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(await revisionReads(bench).count == away, "the app asked a host that is away")
+
+        // The file changed meanwhile. The host is back: one look, then the new text.
+        bench.review.filePollInterval = 3600
+        try await Task.sleep(for: .milliseconds(100))
+        disk.value = ("theirs\n", "r2")
+        bench.review.isReady = { _ in true }
+        let back = await revisionReads(bench).count
+        bench.review.reconnected(Fixture.workHostID)
+        try await a35Until("the editor has the new text") { editor.text == "theirs\n" }
+        #expect(await revisionReads(bench).count == back + 1)
+    }
+}
