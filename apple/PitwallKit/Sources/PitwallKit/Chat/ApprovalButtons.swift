@@ -65,7 +65,31 @@ public enum ApprovalButtons {
     /// - A request that would get no button at all gets the one button
     ///   "Deny" all the same: no card is ever without a button (decision 31).
     public static func make(_ request: PWApprovalRequested) -> [ApprovalButton] {
-        notBuilt("A38")
+        if !request.choices.isEmpty {
+            return request.choices.map { choice in
+                let allows = choice.kind == .allowOnce || choice.kind == .allowSession
+                return ApprovalButton(
+                    id: choice.id,
+                    title: choice.label.isEmpty ? choice.id : choice.label,
+                    style: allows ? .allow : .deny,
+                    answer: .choice(id: choice.id, kind: choice.kind))
+            }
+        }
+        var buttons: [ApprovalButton] = []
+        if request.options.contains(.allowOnce) {
+            buttons.append(ApprovalButton(id: "allowOnce", title: "Allow", style: .allow, answer: .decision(.allowOnce)))
+        }
+        if request.options.contains(.deny) {
+            buttons.append(ApprovalButton(id: "deny", title: "Deny", style: .deny, answer: .decision(.deny)))
+        }
+        if request.options.contains(.denyAndStop) {
+            buttons.append(ApprovalButton(id: "denyAndStop", title: "Deny and stop", style: .deny, answer: .decision(.denyAndStop)))
+        }
+        // Decision 31: a card is never without a button.
+        if buttons.isEmpty {
+            buttons.append(ApprovalButton(id: "deny", title: "Deny", style: .deny, answer: .decision(.deny)))
+        }
+        return buttons
     }
 
     /// The small line under the buttons of the card of an ACP agent: "This
@@ -73,6 +97,6 @@ public enum ApprovalButtons {
     /// The request is of an ACP agent when it has `choices`, or when its
     /// `options` is `DENY` alone (9.3: no other kind sends either). Else `nil`.
     public static func denyNote(_ request: PWApprovalRequested) -> String? {
-        notBuilt("A38")
+        request.choices.isEmpty && request.options != [.deny] ? nil : "This agent ends its turn after a deny."
     }
 }
