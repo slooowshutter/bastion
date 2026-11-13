@@ -90,6 +90,17 @@ impl Default for Waits {
     }
 }
 
+/// The role of the engine, as `pitwalld --role` says (CONTRACTS-4.md 14.5
+/// rule 1). Not a field of `EngineOptions`: four tests that exist build it
+/// with every field. `pitwalld` gives it to `Engine::start_with`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EngineRole {
+    /// The engine of a host (also every engine of a test that does not say).
+    Host,
+    /// The Local engine of the app on a Mac of the owner.
+    Local,
+}
+
 /// What the engine knows about a login beside its row: `gh` says the rest.
 #[derive(Debug, Clone, Default)]
 struct LoginState {
@@ -120,6 +131,9 @@ pub(crate) struct Inner {
     pub(crate) crash: crate::archive::CrashHook,
     /// Part 6: the scans of the ports that listen.
     pub(crate) ports: crate::ports::Scans,
+    /// Part 4: the role of the engine (14.5 rule 1).
+    #[allow(dead_code)] // The guard of card E419 reads it.
+    pub(crate) role: EngineRole,
     /// Part 4: the waits of the engine (CONTRACTS-4.md 16.1).
     #[allow(dead_code)] // Read by the cards E410, E411, E414 and E415b.
     pub(crate) waits: Waits,
@@ -301,6 +315,12 @@ pub(crate) fn organization_env(paths: &Paths, organization_id: &str, git_login_i
     env
 }
 
+/// The registry of agents for `run_agent` (CONTRACTS-4.md 13.1): id and
+/// name. Before part 5 only `claude`; part 5 gives its registry here.
+fn agents() -> Vec<(String, String)> {
+    vec![("claude".to_string(), "Claude Code".to_string())]
+}
+
 fn done(_: ()) -> Outcome {
     Outcome::Done(pb::Done {})
 }
@@ -315,17 +335,27 @@ fn upsert<T: Clone>(list: &mut Vec<T>, item: &T, same: impl Fn(&T) -> bool) {
 impl Engine {
     /// Makes the engine, does the work of a start (CONTRACTS-2.md 6.6 and
     /// 7), and sets itself above the registry.
+    /// The role is `Host`.
     pub async fn start(options: EngineOptions) -> Result<Engine, EngineError> {
-        Engine::start_with_waits(options, Waits::default()).await
+        Engine::start_with(options, Waits::default(), EngineRole::Host).await
     }
 
     /// `start` with the waits of part 4 that a test sets short
-    /// (CONTRACTS-4.md 16.1). Card E419 adds the start of part 4 (21.4).
+    /// (CONTRACTS-4.md 16.1). The role is `Host`.
     #[doc(hidden)]
     pub async fn start_with_waits(options: EngineOptions, waits: Waits) -> Result<Engine, EngineError> {
+        Engine::start_with(options, waits, EngineRole::Host).await
+    }
+
+    /// `start` with the waits and the role (CONTRACTS-4.md 14.5 rule 1, 16.1).
+    /// `pitwalld` calls it with `Waits::default()` and its `--role`; a test
+    /// with short waits and the role it checks. Card E419 adds the start of
+    /// part 4 (21.4).
+    pub async fn start_with(options: EngineOptions, waits: Waits, role: EngineRole) -> Result<Engine, EngineError> {
         let engine = Engine {
             inner: Arc::new(Inner {
                 options,
+                role,
                 tokens: Mutex::new(FolderTokens::new()),
                 running: Mutex::new(HashMap::new()),
                 lines: Mutex::new(HashMap::new()),
@@ -383,6 +413,10 @@ impl Engine {
         }
         // Part 3: every chat is read from its journal (CONTRACTS-3.md 6.5).
         engine.load_chats().await?;
+        // Part 4: a device whose token was revoked loses its row before the
+        // snapshot is made (14.2 rule 4). Card E415a writes it; until then it
+        // does nothing.
+        engine.forget_revoked_devices().await;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
@@ -427,11 +461,17 @@ impl Engine {
     }
 
     /// The memory copy of the tools (CONTRACTS-4.md 4.2 rule 8), loaded
-    /// under the store lock at its first use.
+    /// under the store lock at its first use, with the agents of the
+    /// registry. It takes the store lock: never call it inside
+    /// `self.store(|s| …)`, get it before.
     pub(crate) async fn tool_memory(&self) -> Result<&ToolMemory, EngineError> {
         self.inner
             .tool_memory
-            .get_or_try_init(|| async { self.store(ToolMemory::load) })
+            .get_or_try_init(|| async {
+                let memory = self.store(ToolMemory::load)?;
+                memory.set_agents(agents());
+                Ok(memory)
+            })
             .await
     }
 

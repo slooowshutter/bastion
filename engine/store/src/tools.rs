@@ -77,7 +77,9 @@ impl Store {
     /// Insert or replace. A new name renames the keys `server:<old>` and `hub:<old>__…` and the
     /// `hub_name` of its tools, in the same transaction. `reset_always`: every `always` row of
     /// `hub:<name>__…` becomes `on` (6.1); the answer is the organizations whose rows changed.
-    /// A name of another server is `StoreError::Exists`.
+    /// A name of another server is `StoreError::Exists`. "Starts with `hub:<name>__`" is a
+    /// compare of the prefix (`substr(key, 1, length(?1)) = ?1`), never a `LIKE`: in `LIKE`
+    /// `_` matches any character, so `hub:gh__%` would also match a key of the server `ghes`.
     pub fn upsert_mcp_server(&self, row: &McpServerRow, reset_always: bool, now_ms: u64) -> Result<Vec<String>> {
         let _ = (row, reset_always, now_ms);
         not_built("E401")
@@ -103,7 +105,9 @@ impl Store {
     }
 
     /// Replaces the tools of one server in one transaction: the old rows go, the new ones
-    /// are written in order with `position` from 0 (4.2 rule 2).
+    /// are written in order with `position` from 0 (4.2 rule 2). A hub name of the old rows
+    /// that no new row has: every `always` row of its key `hub:<hub name>` becomes `on` in
+    /// the same transaction, so an "Always" never passes to a later tool (5.1 rule 4).
     pub fn replace_mcp_tools(&self, server_id: &str, tools: &[McpToolRow]) -> Result<()> {
         let _ = (server_id, tools);
         not_built("E401")

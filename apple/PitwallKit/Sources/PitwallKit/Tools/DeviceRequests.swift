@@ -117,7 +117,8 @@ public final class DeviceRequests {
     /// in seconds, measured from `Welcome.host_time_ms` at this connect. It
     /// replaces the cards of that host (14.4 rule 3): a card whose request
     /// is not in `pending` goes (`.remove`, no answer); each request of
-    /// `pending` is then taken as `receive` takes one, in order. The
+    /// `pending` is then taken as `receive` takes one, in order (so one that
+    /// runs now gets no card). The
     /// connection of the host counts as up from here.
     public func reset(hostRecord: HostRecord, pending: [PWDeviceRunRequest], hostOffset: TimeInterval) -> [DeviceAction] {
         notBuilt("A406")
@@ -132,7 +133,9 @@ public final class DeviceRequests {
     /// 2. A request ID that this app answered already for this host (the
     ///    last `Limits.devicePendingMax × 4` of it, in memory): the same
     ///    answer again, at once (`.answer`), with no card and no run.
-    /// 3. A request whose card shows already: nothing.
+    /// 3. A request whose card shows already, or that runs now (a `.run`
+    ///    whose `ran` did not come yet): nothing; its answer goes when the
+    ///    run ends (14.4 rule 2).
     /// 4. The rules of 14.5 (2 to 4): one that breaks one is answered
     ///    `FAILED` with its fixed text of section 18 ("The command is
     ///    empty.", "The command is longer than <n> bytes.", "The command

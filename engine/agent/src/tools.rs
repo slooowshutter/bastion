@@ -149,6 +149,11 @@ pub struct HubTool {
 /// scope, `locked`, `asks`, `offered`, `why` and `next_prompt`; rows from the
 /// end left out (and `cut` true) when the encoded list would pass
 /// `CHAT_TOOLS_MAX_BYTES`; `builtin_known` false when `builtins` is None.
+/// The tools of a server that is not `READY` have `offered` false with "The
+/// server is not connected." (or "The server is off."), for the look only:
+/// the hub still offers them (10.4 rule 3). A tool left out of the hub (no
+/// hub name, 5.1 rule 4) has an empty `key`, `locked` true, `offered` false
+/// and its `why`.
 pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
     let _ = input;
     not_built("E403")
@@ -157,6 +162,11 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
 /// Every hub tool of the chat in the order of 5.2, `offered` false ones included (a call of
 /// one is refused with its `why`); a tool whose state is OFF is in the list with `offered` false
 /// and `why` "This tool is off in Pitwall.". `HUB_TOOLS_MAX` counts the offered ones.
+/// The connection of a server does not count (10.4 rule 3): a tool of a server that is
+/// `CONNECTING`, `NEEDS_LOGIN` or `FAILED` is offered, and its call gets the text of 6.5
+/// rule 2; only a server that is `OFF` (not enabled) is not offered ("The server is off.").
+/// So the hub names of the digest (10.6) change only with what the owner changed or a new
+/// tool list.
 pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
     let _ = input;
     not_built("E403")

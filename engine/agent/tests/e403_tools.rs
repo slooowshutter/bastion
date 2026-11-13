@@ -10,7 +10,7 @@ use pitwall_agent::tools::{
 };
 use pitwall_core::limits::{
     CHAT_TOOLS_MAX_BYTES, DEVICE_APPROVAL_WAIT, DEVICE_REPLY_MARGIN, DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, HUB_APPROVAL_WAIT,
-    HUB_DESCRIPTION_MAX_BYTES, HUB_NAME_MAX, HUB_TOOLS_MAX, MCP_CALL_MAX, MCP_TOOL_SCHEMA_MAX_BYTES, RUN_AGENT_MAX,
+    HUB_CALL_MAX, HUB_DESCRIPTION_MAX_BYTES, HUB_NAME_MAX, HUB_TOOLS_MAX, MCP_CALL_MAX, MCP_TOOL_SCHEMA_MAX_BYTES, RUN_AGENT_MAX,
     SUBAGENT_MODEL_MAX_BYTES, TOOL_DESCRIPTION_SHOW_BYTES, TOOL_KEY_MAX_BYTES,
 };
 use pitwall_protocol::pb;
@@ -694,11 +694,19 @@ fn e403_not_offered_reasons() {
     assert_eq!(ready.len(), 6, "{ready:#?}");
     assert_not_offered(ready[4], WHY_CLASH);
     assert_not_offered(ready[5], WHY_NO_NAME);
+    // A tool left out of the hub has no key, and is locked: no switch (finding 19 of the second check).
+    for row in &ready[4..] {
+        assert!(row.key.is_empty() && row.locked, "{row:?}");
+    }
 
     let tools = offered_hub_tools(&input);
+    // The connection does not count for the hub (10.4 rule 3): the call gets 6.5 rule 2.
+    for name in ["b-connecting__t", "c-login__t", "d-failed__t"] {
+        let tool = hub_tool(&tools, name);
+        assert!(tool.offered && tool.why.is_empty(), "{tool:?}");
+    }
     for (name, why) in [
         ("a-off__t", WHY_SERVER_OFF),
-        ("b-connecting__t", WHY_NOT_CONNECTED),
         ("e-ready__big", WHY_SCHEMA_LARGE),
         ("e-ready__array", WHY_SCHEMA_INVALID),
         ("e-ready__text", WHY_SCHEMA_INVALID),
@@ -1159,11 +1167,13 @@ fn e403_device_run_only_with_a_device() {
 
 #[test]
 fn e403_limit_sums() {
-    let hub_limit = RUN_AGENT_MAX + HUB_APPROVAL_WAIT;
+    // The limit of the hub entry is derived once, in `limits.rs` (16, 5.4).
+    let hub_limit = HUB_CALL_MAX;
+    assert_eq!(hub_limit, RUN_AGENT_MAX + HUB_APPROVAL_WAIT + DEVICE_REPLY_MARGIN);
     let outside_call = HUB_APPROVAL_WAIT + MCP_CALL_MAX;
     let device_call = DEVICE_APPROVAL_WAIT + DEVICE_RUN_MAX_TIMEOUT + DEVICE_REPLY_MARGIN;
     let nested_run = HUB_APPROVAL_WAIT + RUN_AGENT_MAX;
     assert!(hub_limit > outside_call, "{hub_limit:?} > {outside_call:?}");
     assert!(hub_limit > device_call, "{hub_limit:?} > {device_call:?}");
-    assert!(hub_limit >= nested_run, "{hub_limit:?} >= {nested_run:?}");
+    assert!(hub_limit > nested_run, "{hub_limit:?} > {nested_run:?}");
 }

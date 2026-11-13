@@ -8,7 +8,7 @@ mod support;
 
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::{HUB_APPROVAL_WAIT, RUN_AGENT_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES, SUBAGENTS_MAX};
+use pitwall_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES, SUBAGENTS_MAX};
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
@@ -340,8 +340,8 @@ async fn e413_tool_timeout_in_the_environment() {
     turns(&w, &chat.chat_id, 1).await;
     let env = std::fs::read_to_string(&env_file).expect("the environment of the process");
     let values: Vec<&str> = env.lines().filter_map(|line| line.strip_prefix("MCP_TOOL_TIMEOUT=")).collect();
-    // 5.4 and 16: derived from the two limits, in milliseconds.
-    let expected = (RUN_AGENT_MAX + HUB_APPROVAL_WAIT).as_millis().to_string();
+    // 5.4 and 16: the derived limit `HUB_CALL_MAX`, in milliseconds.
+    let expected = HUB_CALL_MAX.as_millis().to_string();
     assert_eq!(values, [expected.as_str()]);
     w.stop().await;
 }
@@ -464,6 +464,48 @@ async fn e413_hub_tool_turned_on_restarts() {
     let mut expected = first;
     expected.extend(["--resume".to_string(), session]);
     assert_eq!(argv(&starts[1]), expected);
+    w.stop().await;
+}
+
+/// Finding 7 of the second check: the connection of a server is not in
+/// the digest, so a server that becomes `READY` with the list it had needs
+/// no restart, and a process that started meanwhile had its tools.
+#[tokio::test(flavor = "multi_thread")]
+async fn e413_server_ready_later_needs_no_restart() {
+    let w = P4World::new().await;
+    let made = w.upsert_server(P4World::echo_server("echo", &[], &["--start-delay", "2"])).await;
+    w.wait_server(&made.server_id, pb::McpServerState::Ready).await;
+    let workspace = w.workspace("alpha").await;
+    let chat = w.chat(&workspace.workspace_id).await;
+    // The server connects again, slowly (as `npx` at its first start), and a prompt comes meanwhile.
+    let reconnect = Body::ReconnectMcpServer(pb::ReconnectMcpServer {
+        server_id: made.server_id.clone(),
+    });
+    match w.run(reconnect).await {
+        Ok(Outcome::McpServer(server)) => assert_eq!(server.state, pb::McpServerState::Connecting as i32),
+        other => panic!("reconnect_mcp_server: {other:?}"),
+    }
+    // The hub offers the known tools of a server that is not connected (10.4 rule 3).
+    let listed = w
+        .hub(&support::mcp(), &chat.chat_id, &support::tools_list(json!(1)))
+        .await
+        .expect("a reply");
+    let names: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .expect("a list of tools")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"echo__echo"), "{names:?}");
+    w.send(&chat.chat_id, "first").await;
+    turns(&w, &chat.chat_id, 1).await;
+    // READY with the same list: no `tools_changed`, so no restart.
+    w.wait_server(&made.server_id, pb::McpServerState::Ready).await;
+    w.send(&chat.chat_id, "second").await;
+    let events = turns(&w, &chat.chat_id, 2).await;
+    assert_eq!(w.starts().len(), 1, "the same process for both turns");
+    assert!(exits(&events).is_empty(), "{:?}", exits(&events));
+    assert!(notices(&events, pb::NoticeLevel::Info).is_empty());
     w.stop().await;
 }
 

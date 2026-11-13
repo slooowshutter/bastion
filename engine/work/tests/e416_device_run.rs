@@ -105,13 +105,26 @@ async fn noise(home: &Path) -> usize {
 async fn e416_runs_in_the_login_shell() {
     let (_dir, home) = home();
     let shell = login_shell();
-    let request = command(&format!("echo {BEGIN}; echo \"$0\"; echo \"$TERM\""), "", 10);
+    // The login shell reads the profile of `home` (never the one of the
+    // owner of this Mac): `HOME` is `home` (14.5 rule 5). A profile that
+    // prints something comes before the marker.
+    let profile = "echo 'hello from the profile'\nPITWALL_E416_PROFILE=read\nexport PITWALL_E416_PROFILE\n";
+    for name in [".zprofile", ".bash_profile", ".profile"] {
+        std::fs::write(home.join(name), profile).expect("a profile");
+    }
+    let request = command(
+        &format!("echo {BEGIN}; echo \"$0\"; echo \"$TERM\"; echo \"$HOME\"; echo \"$PITWALL_E416_PROFILE\""),
+        "",
+        10,
+    );
     let (result, _) = run_ok(&request, &home).await;
     assert_eq!(result.exit_code, Some(0), "{result:?}");
     let lines: Vec<&str> = body(&result.output).lines().collect();
-    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert_eq!(lines.len(), 4, "{lines:?}");
     assert_eq!(base_name(lines[0]), base_name(&shell), "the shell of the user database");
     assert_eq!(lines[1], "dumb");
+    assert_eq!(lines[2], home.to_str().expect("UTF-8"));
+    assert_eq!(lines[3], "read", "the profile of the home folder was not read");
     assert!(!result.timed_out);
     assert!(!result.output_cut);
     assert_eq!(result.signal, "");

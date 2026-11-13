@@ -4,15 +4,18 @@
 //! devices, the agents of the registry, and the last built-in list of each
 //! chat (10.3) with the `agent_tools` rows.
 //!
-//! It is loaded at the start of the engine. Each card that writes one of
-//! these rows writes the store first, then calls the method here for the
-//! same change. One `std::sync::RwLock` around the whole state; no lock is
-//! held across an `.await`. `input_for` never reads SQLite.
+//! It is loaded at its first use (`Engine::tool_memory`, which also gives
+//! it the agents). Each card that writes one of these rows gets
+//! `self.tool_memory().await?` first, then, inside one `self.store(|s| …)`,
+//! writes the store and calls the method here for the same change: the
+//! memory never shows a row that the store does not hold. One
+//! `std::sync::RwLock` around the whole state; no lock is held across an
+//! `.await`. `input_for` never reads SQLite.
 
 use pitwall_agent::tools::{ChatToolsInput, Family};
 use pitwall_core::not_built;
 use pitwall_protocol::pb;
-use pitwall_store::{McpServerRow, McpToolRow, Store, StoreError};
+use pitwall_store::{McpServerRow, McpToolRow, Store, StoreError, ToolStateRow};
 
 /// What `input_for` needs to know of a chat.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,7 +41,9 @@ impl ToolMemory {
         not_built("E420")
     }
 
-    /// A server was made or changed (its row, not its state).
+    /// A server was made or changed (its row, not its state). A rename also
+    /// renames the hub names of its tools and its keys: the writer then calls
+    /// `set_tools` and `set_tool_states` too, in the same store closure.
     pub fn set_server(&self, row: McpServerRow) {
         let _ = row;
         not_built("E420")
@@ -50,7 +55,7 @@ impl ToolMemory {
         not_built("E420")
     }
 
-    /// A server, its tools and its keys are gone.
+    /// A server and its tools are gone. Its keys go with `set_tool_states`.
     pub fn remove_server(&self, server_id: &str) {
         let _ = server_id;
         not_built("E420")
@@ -65,6 +70,15 @@ impl ToolMemory {
     /// One row of the tool profile. `None`: the row is gone (`INHERIT`).
     pub fn set_tool_state(&self, organization_id: &str, workspace_id: &str, key: &str, state: Option<pb::ToolState>) {
         let _ = (organization_id, workspace_id, key, state);
+        not_built("E420")
+    }
+
+    /// Every row of the tool profile, as `Store::tool_states` reads it now:
+    /// replaces all the tool states of the memory. For a change that
+    /// touches many keys: a rename or a remove of a server, a reset of its
+    /// `always` rows (6.1), tools that left the list of a server (5.1 rule 4).
+    pub fn set_tool_states(&self, rows: Vec<ToolStateRow>) {
+        let _ = rows;
         not_built("E420")
     }
 

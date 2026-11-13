@@ -100,6 +100,10 @@ public enum Limits {
     public static let mcpCommandArgMaxBytes = 4_096
     /// Environment names of a stdio server (`MCP_ENV_MAX`).
     public static let mcpEnvMax = 32
+    /// One environment name of a stdio server, in characters (`MCP_ENV_NAME_MAX`).
+    public static let mcpEnvNameMax = 64
+    /// The header name of an HTTP server with the login `HEADER`, in characters (`MCP_HEADER_NAME_MAX`).
+    public static let mcpHeaderNameMax = 64
     /// The URL of an HTTP server, in bytes (`MCP_URL_MAX_BYTES`).
     public static let mcpUrlMaxBytes = 2_048
     /// One secret, in bytes (`SECRET_MAX_BYTES`).

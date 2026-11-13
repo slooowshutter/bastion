@@ -92,14 +92,14 @@ public struct McpServerForm: Equatable, Sendable {
     ///   parts." · "A part of the command is empty or longer than
     ///   <MCP_COMMAND_ARG_MAX_BYTES> bytes." · "The command holds a NUL."
     /// - STDIO environment: "More than <MCP_ENV_MAX> environment names." ·
-    ///   "<NAME> is not an environment name." (1 to 64 of A-Z, 0-9 and _,
-    ///   the first not a digit) · "<NAME> is there two times."
+    ///   "<NAME> is not an environment name." (1 to `Limits.mcpEnvNameMax`
+    ///   of A-Z, 0-9 and _, the first not a digit) · "<NAME> is there two times."
     /// - HTTP URL: "The URL is longer than <MCP_URL_MAX_BYTES> bytes." ·
     ///   "The URL must be https, or http on 127.0.0.1, [::1] or localhost."
     ///   · "The URL must not hold a user or a password." · "The URL must
     ///   not have a fragment."
     /// - HEADER: "The header name is 1 to 64 characters of the token set of
-    ///   HTTP." · "Pitwall sets the header <name> itself." (Host,
+    ///   HTTP." (the count is `Limits.mcpHeaderNameMax`) · "Pitwall sets the header <name> itself." (Host,
     ///   Content-Type, Content-Length, Accept, Mcp-Session-Id,
     ///   MCP-Protocol-Version, with no case)
     /// - a typed secret above `SECRET_MAX_BYTES` or with a NUL: "The secret

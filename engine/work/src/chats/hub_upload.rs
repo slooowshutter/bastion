@@ -36,8 +36,9 @@ impl Engine {
         attachments::upload(&folder, &part).await
     }
 
-    /// Section 16.2 of CONTRACTS-3.md. Until card E411, the part 3 path;
-    /// E411 replaces this body with `self.hub_call_steps(call, caller).await`.
+    /// Section 16.2 of CONTRACTS-3.md. Until card E420, the part 3 path;
+    /// E420 replaces this body with `self.hub_call_steps(call, caller).await`
+    /// (CONTRACTS-4.md 21.2: the steps need E403, E404 and E420).
     pub(crate) async fn hub_call(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
         let _ = caller;
         let (_, context) = self.hub_context(&call)?;
@@ -47,7 +48,7 @@ impl Engine {
     }
 
     /// CONTRACTS-4.md 5.3. Real code of P4.0, in this order.
-    #[allow(dead_code)] // `hub_call` calls it from card E411.
+    #[allow(dead_code)] // `hub_call` calls it from card E420.
     pub(crate) async fn hub_call_steps(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
         let empty = || pb::HubReply { reply: String::new() };
         // (1) The size check and the context of part 3.
@@ -107,10 +108,10 @@ impl Engine {
         })
     }
 
-    /// The `pitwall mcp` connection of `caller` ended (5.3, rule 4 of the end).
-    /// P4.0: an empty body. E411: `self.inner.hub_calls.end_connection(caller.connection)`.
+    /// The `pitwall mcp` connection of `caller` ended (5.3, rule 4 of the
+    /// end): every call of it ends.
     pub(crate) fn hub_connection_closed(&self, caller: &Caller) {
-        let _ = caller;
+        self.inner.hub_calls.end_connection(caller.connection);
     }
 
     /// The size check of 16.2 and the `HubContext` of the chat (part 3).

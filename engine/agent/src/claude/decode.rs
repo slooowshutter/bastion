@@ -1623,6 +1623,7 @@ fn bound(event: &mut pb::AgentEvent) {
             bound_name(&mut requested.request_id);
             bound_name(&mut requested.tool_name);
             bound_title(&mut requested.title);
+            bound_name(&mut requested.server);
             shorten(&mut requested.description, EVENT_TEXT_MAX_BYTES);
         }
         Some(Body::ApprovalResolved(resolved)) => bound_name(&mut resolved.request_id),

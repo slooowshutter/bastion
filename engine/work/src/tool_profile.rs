@@ -4,7 +4,12 @@
 //! events.
 //!
 //! Every check runs before any write; a refused command changes nothing.
-//! Each change writes the store, then `ToolMemory`, then sends the event.
+//! Each change: `self.tool_memory().await?` first; then, in one
+//! `self.store(|s| …)`, the store and the same change in `ToolMemory`; then
+//! the event (a sub-agent event changes the list `subagents` of the
+//! snapshot in the same `Registry::publish`); then the hook
+//! `self.tools_changed(organization_id, workspace_id)` (CONTRACTS-4.md 4.2
+//! rule 8, 10.6 rule 2).
 
 use pitwall_core::{EngineError, not_built};
 use pitwall_protocol::pb;

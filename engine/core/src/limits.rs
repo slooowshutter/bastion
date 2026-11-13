@@ -516,6 +516,12 @@ pub const MCP_COMMAND_ARG_MAX_BYTES: usize = 4_096;
 /// Environment names of a stdio server.
 pub const MCP_ENV_MAX: usize = 32;
 
+/// One environment name of a stdio server, in characters.
+pub const MCP_ENV_NAME_MAX: usize = 64;
+
+/// The header name of an HTTP server with the login `HEADER`, in characters.
+pub const MCP_HEADER_NAME_MAX: usize = 64;
+
 /// The URL of an HTTP server.
 pub const MCP_URL_MAX_BYTES: usize = 2_048;
 
@@ -619,6 +625,13 @@ pub const DEVICE_APPROVAL_WAIT: Duration = Duration::from_secs(300);
 /// Added to the host's wait for the answer; the app runs nothing with less
 /// time left (14.4 rule 10). The answer crosses two connections.
 pub const DEVICE_REPLY_MARGIN: Duration = Duration::from_secs(15);
+
+/// The time limit of the hub entry of an agent (CONTRACTS-4.md 5.4):
+/// `MCP_TOOL_TIMEOUT` of Claude, `tool_timeout_sec` of Codex. Derived, never
+/// written a second time: `RUN_AGENT_MAX + HUB_APPROVAL_WAIT +
+/// DEVICE_REPLY_MARGIN` (2,715 seconds), above the longest call of each kind
+/// with the margin for the interrupt and the reply (engine only).
+pub const HUB_CALL_MAX: Duration = RUN_AGENT_MAX.saturating_add(HUB_APPROVAL_WAIT).saturating_add(DEVICE_REPLY_MARGIN);
 
 /// Requests of one device that wait.
 pub const DEVICE_PENDING_MAX: usize = 4;

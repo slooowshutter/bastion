@@ -14,6 +14,8 @@ Options (for the tests):
   --exit-after <n>  end after <n> answers to `tools/call`
   --stderr-bytes <n> print <n> bytes of `x` with no line end to stderr at its start
   --tools <n>       list <n> tools: `echo`, then `t1` … `t<n-1>`
+  --start-delay <s> wait <s> seconds before it reads its first line (a slow
+                    start, as `npx` at its first run)
 
 No secret is in this file.
 """
@@ -45,6 +47,7 @@ def main():
     exit_after = int(opts.get("exit-after", "0"))
     count = int(opts.get("tools", "1"))
     answered = 0
+    time.sleep(float(opts.get("start-delay", "0")))
 
     def send(message):
         sys.stdout.write(json.dumps(message) + "\n")

@@ -442,6 +442,23 @@ private func card(_ actions: [DeviceAction]) -> DeviceCard? {
     #expect(requests.answer(requestID: "r2", decision: .runOnce).isEmpty)
 }
 
+// Finding 17 of the second check: a request that the host sends again
+// while it runs (the connection dropped during the run) shows no second card.
+@MainActor @Test func a406_requestAgainDuringRunIsNotShown() throws {
+    let requests = try requests()
+    let running = request("r1")
+    _ = requests.receive(hostRecord: home, event: requestEvent(running))
+    #expect(requests.answer(requestID: "r1", decision: .runOnce) == [.remove("r1"), .run(running, .runOnce)])
+    requests.disconnected(hostRecord: home.id)
+    #expect(requests.reset(hostRecord: home, pending: [running], hostOffset: 0).isEmpty)
+    #expect(requests.receive(hostRecord: home, event: requestEvent(running)).isEmpty)
+    #expect(requests.cards(hostRecord: home.id).isEmpty)
+    // Its answer goes when the run ends.
+    var result = PWDeviceRunResult()
+    result.exitCode = 0
+    #expect(requests.ran(requestID: "r1", decision: .runOnce, result: result) == [.answer(requestID: "r1", decision: .runOnce, result: result)])
+}
+
 @MainActor @Test func a406_resetReplacesTheCards() throws {
     let requests = try requests()
     _ = requests.receive(hostRecord: home, event: requestEvent(request("r1")))

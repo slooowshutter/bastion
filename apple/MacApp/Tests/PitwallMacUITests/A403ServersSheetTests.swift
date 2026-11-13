@@ -104,8 +104,8 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     }
     #expect(env((0..<Limits.mcpEnvMax).map { "N\($0)" }).isEmpty)
     #expect(env((0...Limits.mcpEnvMax).map { "N\($0)" }) == ["More than \(Limits.mcpEnvMax) environment names."])
-    #expect(env(["A" + String(repeating: "B", count: 63)]).isEmpty)
-    let long = "A" + String(repeating: "B", count: 64)
+    #expect(env(["A" + String(repeating: "B", count: Limits.mcpEnvNameMax - 1)]).isEmpty)
+    let long = "A" + String(repeating: "B", count: Limits.mcpEnvNameMax)
     #expect(env([long]) == ["\(long) is not an environment name."])
     for bad in ["1A", "lower", "A-B", ""] { #expect(env([bad]) == ["\(bad) is not an environment name."], "\(bad)") }
     #expect(env(["TOKEN", "TOKEN"]) == ["TOKEN is there two times."])
@@ -126,8 +126,8 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
         return form.validate()
     }
     let headerRule = "The header name is 1 to 64 characters of the token set of HTTP."
-    #expect(header("X" + String(repeating: "a", count: 63)).isEmpty)
-    #expect(header("X" + String(repeating: "a", count: 64)) == [headerRule])
+    #expect(header("X" + String(repeating: "a", count: Limits.mcpHeaderNameMax - 1)).isEmpty)
+    #expect(header("X" + String(repeating: "a", count: Limits.mcpHeaderNameMax)) == [headerRule])
     for bad in ["", "X Api", "X:Api", "X\u{E9}"] { #expect(header(bad) == [headerRule], "\(bad)") }
     for own in ["Host", "content-type", "Content-Length", "ACCEPT", "mcp-session-id", "MCP-Protocol-Version"] {
         #expect(header(own) == ["Pitwall sets the header \(own) itself."], "\(own)")

@@ -21,8 +21,10 @@ use crate::engine::Engine;
 /// What the question gave.
 #[allow(dead_code)] // Made by `ask` from card E411.
 pub(crate) enum Asked {
-    /// `ALLOW_ONCE` or `ALLOW_ALWAYS` (which wrote the row `always` and sent
-    /// `tools_changed`): the call runs.
+    /// `ALLOW_ONCE` or `ALLOW_ALWAYS` (which wrote the row `always` at the
+    /// scope of the row that decided the state, the workspace row when there
+    /// is one, else the organization; then `ToolMemory`, `tools_changed` and
+    /// the hook `Engine::tools_changed`, 9 rule 3): the call runs.
     Run,
     /// `DENY`, or no answer in `HUB_APPROVAL_WAIT`: this outcome is the reply.
     Reply(CallOutcome),

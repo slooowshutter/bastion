@@ -126,6 +126,24 @@ private final class Box {
     #expect(description.maximumNumberOfLines == 1 && !description.allowsEditingTextAttributes)
     #expect(find(view, ToolsDrawerID.description("builtin:claude:Bash")) == nil)
     _ = window
+
+    // A tool left out of the hub has no key (CONTRACTS-4.md 10.4 rule 3):
+    // its row shows its `why`, and no switch and no menu.
+    var tools = try fixtureTools()
+    var nameless = PWToolEntry()
+    nameless.name = "read"
+    nameless.origin = .outside
+    nameless.server = "files"
+    nameless.state = .on
+    nameless.scope = .default
+    nameless.locked = true
+    nameless.why = "Its name clashes with another tool of this server."
+    tools.tools.append(nameless)
+    let (left, leftWindow, _) = drawer(ToolsDrawerModel(tools: tools, agentName: "Claude Code"))
+    #expect(text(left, ToolsDrawerID.why("")) == "Its name clashes with another tool of this server.")
+    #expect(find(left, ToolsDrawerID.toggle("")) == nil)
+    #expect(find(left, ToolsDrawerID.menu("")) == nil)
+    _ = leftWindow
 }
 
 @MainActor @Test func a402_alwaysMenuOnlyForAskingRows() throws {

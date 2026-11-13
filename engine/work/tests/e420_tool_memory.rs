@@ -397,6 +397,29 @@ fn e420_remove_workspace() {
     assert_eq!(input.workspace, states(&[("hub:a__z", pb::ToolState::Always)]));
 }
 
+/// Finding 6 of the second check: after a change of many keys (a rename,
+/// a remove, a reset of `always` rows), the writer gives every row again.
+#[test]
+fn e420_set_tool_states_replaces_all() {
+    let (_store, memory, org) = empty_memory();
+    memory.set_tool_state(&org, "", "hub:notion__search", Some(pb::ToolState::Always));
+    memory.set_tool_state(&org, "ws-1", "server:notion", Some(pb::ToolState::Off));
+    memory.set_tool_state(&org, "ws-2", "hub:run_agent", Some(pb::ToolState::Off));
+    // `notion` became `wiki`: the store holds the renamed rows.
+    memory.set_tool_states(vec![
+        state_row(&org, "", "hub:wiki__search", "always"),
+        state_row(&org, "ws-1", "server:wiki", "off"),
+    ]);
+    let input = memory.input_for(&chat("chat-1", &org, "ws-1", Some(Family::Claude)));
+    assert_eq!(input.organization, states(&[("hub:wiki__search", pb::ToolState::Always)]));
+    assert_eq!(input.workspace, states(&[("server:wiki", pb::ToolState::Off)]));
+    let input = memory.input_for(&chat("chat-2", &org, "ws-2", Some(Family::Claude)));
+    assert!(input.workspace.is_empty(), "{:?}", input.workspace);
+    memory.set_tool_states(Vec::new());
+    let input = memory.input_for(&chat("chat-1", &org, "ws-1", Some(Family::Claude)));
+    assert!(input.organization.is_empty() && input.workspace.is_empty());
+}
+
 #[test]
 fn e420_offered_names_sorted() {
     let (_store, memory, org) = empty_memory();
@@ -434,10 +457,9 @@ fn e420_offered_names_sorted() {
     let mut sorted = offered.clone();
     sorted.sort();
     assert_eq!(offered, sorted);
-    for name in ["workspace_info", "alpha__search", "zeta__apply", "zeta__write"] {
+    // A server that is not connected keeps its tools in the digest (10.4 rule 3, 10.6).
+    for name in ["workspace_info", "alpha__search", "zeta__apply", "zeta__write", "down__gone"] {
         assert!(offered.iter().any(|offered| offered == name), "{name} in {offered:?}");
     }
-    for name in ["alpha__off", "down__gone"] {
-        assert!(!offered.iter().any(|offered| offered == name), "{name} in {offered:?}");
-    }
+    assert!(!offered.iter().any(|offered| offered == "alpha__off"), "alpha__off in {offered:?}");
 }

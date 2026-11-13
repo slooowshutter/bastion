@@ -2,18 +2,22 @@
 //! 3, 4.2 rule 3, 7.3, 7.4, 14.5 rule 1, 21.2, 21.4). The guards are tested
 //! through real connections of `pitwall_net`: the local socket and the
 //! WebSocket of a test engine, with the device `cli`, a device of the owner
-//! and the app.
+//! and the app. The engine sits behind `Relay`, so a panic of a card that is
+//! not built yet fails the test at once.
 
 mod common;
 mod support;
 
+use std::future::Future;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use common::archive_world::{archive_keeping_all, delete, work};
 use common::engine_world::EngineWorld;
-use pitwall_core::BUILD;
+use pitwall_core::{BUILD, EngineError};
 use pitwall_net::client::{Client, Credentials, Incoming};
 use pitwall_net::conn::{self, Host, Via};
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
@@ -27,6 +31,8 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_message::Body as FromHost;
 use pitwall_protocol::pb::{ApprovalOption, ErrorCode, McpAuth, McpServerState as State, McpTransport, ResetReason, ToolState};
+use pitwall_term::registry::{Caller, DeviceSubscription, SessionSubscription, Upper};
+use pitwall_work::engine::{Engine, EngineRole};
 use prost::Message;
 use serde_json::{Value, json};
 use support::http::{HttpServer, mcp_handler};
@@ -45,6 +51,141 @@ impl PeerIdentity for Owner {
     }
 }
 
+/// The head of the error that `Relay` gives for a command whose task panicked.
+const PANICKED: &str = "the engine panicked: ";
+
+/// The upper engine of the registry of a `Net`, in front of its engine: a
+/// command (or a subscribe of `device`) runs in a task of its own, and a
+/// panic there (a body of a card that is not built yet) comes back at once
+/// as the error `PANICKED`, which `command` turns into a panic of the test.
+/// Without it the connection would wait `PATIENCE` for a result. It is set
+/// before the engine starts (only the first `set_upper` counts), and gets
+/// the engine after.
+struct Relay(Arc<OnceLock<Engine>>);
+
+type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
+
+/// The text of a panic.
+fn panic_text(error: tokio::task::JoinError) -> String {
+    match error.try_into_panic() {
+        Ok(payload) => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|text| text.to_string()))
+            .unwrap_or_default(),
+        Err(error) => error.to_string(),
+    }
+}
+
+fn caught(command_id: String, run: Boxed<pb::CommandResult>) -> Boxed<pb::CommandResult> {
+    Box::pin(async move {
+        match tokio::spawn(run).await {
+            Ok(result) => result,
+            Err(error) => pb::CommandResult {
+                command_id,
+                result: Some(Outcome::Error(pb::Error {
+                    code: ErrorCode::Internal as i32,
+                    message: format!("{PANICKED}{}", panic_text(error)),
+                })),
+            },
+        }
+    })
+}
+
+impl Relay {
+    fn engine(&self) -> Option<&Engine> {
+        self.0.get()
+    }
+}
+
+/// The answer of `Relay` before its engine is there: no connection exists yet then.
+fn not_started<T: Send + 'static>() -> Boxed<Result<T, EngineError>> {
+    Box::pin(async { Err(EngineError::not_found("the engine of the test is not started")) })
+}
+
+impl Upper for Relay {
+    fn takes(&self, command: &pb::Command, local: bool) -> bool {
+        self.engine().is_some_and(|engine| Upper::takes(engine, command, local))
+    }
+
+    fn beside(&self, command: &pb::Command) -> bool {
+        self.engine().is_some_and(|engine| Upper::beside(engine, command))
+    }
+
+    fn execute(&self, command: pb::Command, local: bool) -> Boxed<pb::CommandResult> {
+        match self.engine() {
+            Some(engine) => caught(command.command_id.clone(), Upper::execute(engine, command, local)),
+            None => caught(
+                command.command_id.clone(),
+                Box::pin(async { panic!("the engine of the test is not started") }),
+            ),
+        }
+    }
+
+    fn refresh(&self) -> Boxed<()> {
+        match self.engine() {
+            Some(engine) => Upper::refresh(engine),
+            None => Box::pin(async {}),
+        }
+    }
+
+    fn watch_git(&self, workspace_id: String) -> Boxed<Result<watch::Receiver<pb::GitState>, EngineError>> {
+        match self.engine() {
+            Some(engine) => Upper::watch_git(engine, workspace_id),
+            None => not_started(),
+        }
+    }
+
+    fn watch_session(
+        &self,
+        chat_id: String,
+        position: Option<pb::Position>,
+        lagged: bool,
+    ) -> Boxed<Result<SessionSubscription, EngineError>> {
+        match self.engine() {
+            Some(engine) => Upper::watch_session(engine, chat_id, position, lagged),
+            None => not_started(),
+        }
+    }
+
+    fn forward_target(&self, workspace_id: String, port: u16) -> Boxed<Result<Vec<SocketAddr>, EngineError>> {
+        match self.engine() {
+            Some(engine) => Upper::forward_target(engine, workspace_id, port),
+            None => not_started(),
+        }
+    }
+
+    fn execute_from(&self, command: pb::Command, caller: &Caller) -> Boxed<pb::CommandResult> {
+        match self.engine() {
+            Some(engine) => caught(command.command_id.clone(), Upper::execute_from(engine, command, caller)),
+            None => caught(
+                command.command_id.clone(),
+                Box::pin(async { panic!("the engine of the test is not started") }),
+            ),
+        }
+    }
+
+    fn watch_device(&self, caller: &Caller) -> Boxed<Result<DeviceSubscription, EngineError>> {
+        let Some(engine) = self.engine() else { return not_started() };
+        let watch = Upper::watch_device(engine, caller);
+        Box::pin(async move {
+            match tokio::spawn(watch).await {
+                Ok(subscription) => subscription,
+                Err(error) => Err(EngineError::internal(
+                    "the device stream",
+                    format!("{PANICKED}{}", panic_text(error)),
+                )),
+            }
+        })
+    }
+
+    fn connection_closed(&self, caller: &Caller) {
+        if let Some(engine) = self.engine() {
+            Upper::connection_closed(engine, caller)
+        }
+    }
+}
+
 /// A world with both listeners of `pitwall_net` in front of its engine.
 struct Net {
     w: P4World,
@@ -57,7 +198,16 @@ struct Net {
 
 impl Net {
     async fn new() -> Net {
-        Net::over(P4World::new().await).await
+        Net::of_role(EngineRole::Host).await
+    }
+
+    /// A world of this role whose engine sits behind a `Relay`.
+    async fn of_role(role: EngineRole) -> Net {
+        let slot = Arc::new(OnceLock::new());
+        let relay = Relay(slot.clone());
+        let w = P4World::build(support::short_waits(), role, move |registry| registry.set_upper(Arc::new(relay))).await;
+        let _ = slot.set(w.engine.clone());
+        Net::over(w).await
     }
 
     async fn over(w: P4World) -> Net {
@@ -122,6 +272,7 @@ async fn command(client: &mut Client, body: Body) -> Result<Outcome, pb::Error> 
         .expect("a result in time")
         .expect("the connection");
     match result.result.expect("a result") {
+        Outcome::Error(error) if error.message.starts_with(PANICKED) => panic!("{}", error.message),
         Outcome::Error(error) => Err(error),
         outcome => Ok(outcome),
     }
@@ -217,49 +368,6 @@ async fn e419_snapshot_has_part4_lists() {
     assert!(snapshot.subagents.iter().all(|s| s.prompt.is_empty()), "a prompt in the snapshot");
     let devices: Vec<&str> = snapshot.devices.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(devices, ["Alpha", "beta"]);
-    w.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn e419_chat_has_parent_chat_id() {
-    let w = P4World::new().await;
-    let workspace = w.workspace("plain").await;
-    let parent = w.chat(&workspace.workspace_id).await.chat_id;
-    let child = w.chat(&workspace.workspace_id).await.chat_id;
-    w.stored(|s| s.set_parent_chat_id(&child, &parent));
-    let snapshot = w.host().snapshot;
-    let of = |chat_id: &str| {
-        snapshot
-            .chats
-            .iter()
-            .find(|c| c.chat_id == chat_id)
-            .expect("in the snapshot")
-            .clone()
-    };
-    assert_eq!(of(&child).parent_chat_id, parent);
-    assert_eq!(of(&parent).parent_chat_id, "");
-    assert_eq!(w.read_chat(&child).await.parent_chat_id, parent);
-    // A change of the chat keeps it.
-    let mut host = w.host();
-    let rename = Body::UpdateChat(pb::UpdateChat {
-        chat_id: child.clone(),
-        title: Some("renamed".to_string()),
-        ..Default::default()
-    });
-    match w.run(rename).await {
-        Ok(Outcome::Chat(chat)) => assert_eq!(chat.parent_chat_id, parent),
-        other => panic!("update_chat: {other:?}"),
-    }
-    loop {
-        match tokio::time::timeout(PATIENCE, host.events.recv()).await {
-            Ok(Ok((_, pb::host_event::Event::ChatUpserted(chat)))) if chat.chat_id == child => {
-                assert_eq!(chat.parent_chat_id, parent);
-                break;
-            }
-            Ok(Ok(_)) => {}
-            other => panic!("no chat_upserted: {other:?}"),
-        }
-    }
     w.stop().await;
 }
 
@@ -534,7 +642,6 @@ async fn e419_device_commands_only_on_websocket() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn e419_run_device_command_only_on_local() {
-    let net = Net::new().await;
     let run = || {
         Body::RunDeviceCommand(pb::RunDeviceCommand {
             command: "echo ran-it".into(),
@@ -542,6 +649,15 @@ async fn e419_run_device_command_only_on_local() {
             timeout_s: 10,
         })
     };
+    // An engine of the role `host` refuses it, even from the app on its local socket.
+    let host = Net::new().await;
+    let mut app = host.local(&new_id()).await;
+    let error = command(&mut app, run()).await.expect_err("a host engine");
+    assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);
+    host.w.stop().await;
+    // A Local engine: only the app, only on the local socket.
+    let net = Net::of_role(EngineRole::Local).await;
+    assert_eq!(net.w.role, EngineRole::Local);
     let mut web = net.web(&new_id()).await;
     let error = command(&mut web, run()).await.expect_err("the WebSocket");
     assert_eq!(error.code, ErrorCode::FailedPrecondition as i32);

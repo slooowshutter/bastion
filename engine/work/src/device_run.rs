@@ -5,7 +5,9 @@
 //!
 //! The process is the login shell of the user (from the user database, as a
 //! terminal finds it: CONTRACTS.md 8.2) with `-l`, `-c`, `<command>`; the
-//! environment of the Local engine with `TERM=dumb`; stdin `/dev/null`;
+//! environment of the Local engine with `TERM=dumb`, `HOME` set to `home`
+//! and no `ZDOTDIR` (so the shell reads the profiles of `home`, and a test
+//! gives a temp folder); stdin `/dev/null`;
 //! stdout and stderr one pipe; the leader of its own process group. The log
 //! holds the length of the command, the exit and the time, never the
 //! command or the output.

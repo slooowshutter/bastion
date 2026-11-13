@@ -34,7 +34,9 @@ impl Engine {
     /// no case (`ALREADY_EXISTS`); at most `DEVICES_MAX` devices
     /// (`LIMIT_EXCEEDED`); the local socket and the device `cli` are
     /// `FAILED_PRECONDITION`. Safe to repeat: it updates the name. Writes the
-    /// row, then `ToolMemory`, then sends `device_upserted`.
+    /// row and `ToolMemory` in one store closure (`tool_memory()` got
+    /// before it), then sends `device_upserted` with the list of the
+    /// snapshot, then, for a new row only, `self.tools_changed("", "")`.
     pub(crate) async fn register_device(&self, caller: &Caller, register: pb::RegisterDevice) -> Result<pb::DeviceTool, EngineError> {
         let _ = (caller, register);
         not_built("E415a")
@@ -42,7 +44,8 @@ impl Engine {
 
     /// E415a. `unregister_device` (14.2 rule 4): removes the row, ends every
     /// request of the device that waits ("<name> turned the device tool
-    /// off."), ends its `device` stream, sends `device_removed`.
+    /// off."), ends its `device` stream, sends `device_removed`, then
+    /// `self.tools_changed("", "")`.
     pub(crate) async fn unregister_device(&self, caller: &Caller) -> Result<(), EngineError> {
         let _ = caller;
         not_built("E415a")
@@ -64,12 +67,15 @@ impl Engine {
         not_built("E415a")
     }
 
-    /// E415a. A device whose token was revoked loses its row (14.2 rule 4),
-    /// at the start of the engine and when the devices file is read again.
-    #[allow(dead_code)] // The start of card E419 calls it.
-    pub(crate) async fn forget_revoked_devices(&self) {
-        not_built("E415a")
-    }
+    /// E415a. A device whose token was revoked, or is not in the devices
+    /// file (`DeviceStore` of `pitwall_net`, at `paths.devices_file()`), loses
+    /// its row (14.2 rule 4). `start_with` calls it at each start, before
+    /// the snapshot (P4.0); ToolMemory is not loaded yet then. An error is
+    /// logged, and the start goes on.
+    ///
+    /// P4.0: the body does nothing, so every engine still starts before
+    /// E415a. E415a writes it.
+    pub(crate) async fn forget_revoked_devices(&self) {}
 
     /// E415b. `answer_device_run` (14.3 rule 7): only for a request that
     /// waits and that was sent to the device of `caller.device_id`. Any other

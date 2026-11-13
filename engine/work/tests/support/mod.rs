@@ -1,6 +1,7 @@
 //! Shared by the acceptance tests of part 4 in this crate (CONTRACTS-4.md
 //! 21.1, "How the tests reach the code"): a real engine on a temp root,
-//! started with `Engine::start_with_waits`, a FOLDER project with one
+//! started with `Engine::start_with` (the role `Host` unless the test asks
+//! for a Local engine), a FOLDER project with one
 //! workspace, chats on a stand-in of `claude`, and commands sent through
 //! `Upper::execute_from` with a `Caller` that the test makes.
 //!
@@ -22,7 +23,7 @@ use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_store::{SharedStore, Store};
 use pitwall_term::registry::{Caller, HostSubscription, Registry, RegistryOptions, SessionSubscription, Upper};
-use pitwall_work::engine::{Engine, EngineOptions, Waits, restart_place};
+use pitwall_work::engine::{Engine, EngineOptions, EngineRole, Waits, restart_place};
 use serde_json::{Value, json};
 
 use crate::common::{tools, write};
@@ -111,6 +112,8 @@ pub struct P4World {
     pub engine: Engine,
     pub registry: Registry,
     pub waits: Waits,
+    /// `Host` unless the test made a Local engine (`P4World::local`).
+    pub role: EngineRole,
 }
 
 impl P4World {
@@ -121,6 +124,23 @@ impl P4World {
 
     /// An engine with these waits, whose `claude` replays the fixture `text`.
     pub async fn with_waits(waits: Waits) -> P4World {
+        P4World::with_role(waits, EngineRole::Host).await
+    }
+
+    /// A Local engine (`pitwalld --role local`) with `short_waits`.
+    pub async fn local() -> P4World {
+        P4World::with_role(short_waits(), EngineRole::Local).await
+    }
+
+    /// An engine of this role with these waits, whose `claude` replays the fixture `text`.
+    pub async fn with_role(waits: Waits, role: EngineRole) -> P4World {
+        P4World::build(waits, role, |_| {}).await
+    }
+
+    /// As `with_role`; `before_start` gets the registry before the engine
+    /// starts on it (the first `set_upper` counts: a test can put its own
+    /// upper engine in front of the engine there).
+    pub async fn build(waits: Waits, role: EngineRole, before_start: impl FnOnce(&Registry)) -> P4World {
         let dir = tempfile::Builder::new().prefix("pw-p4-").tempdir_in("/tmp").expect("temp dir");
         let top = std::fs::canonicalize(dir.path())
             .expect("resolve")
@@ -135,7 +155,7 @@ impl P4World {
             &top.join("root/state/settings.json"),
             &json!({ "claude_path": top.join("claude") }).to_string(),
         );
-        let (engine, registry) = P4World::start(&top, &store, &waits).await;
+        let (engine, registry) = P4World::start(&top, &store, &waits, role, before_start).await;
         let world = P4World {
             _dir: dir,
             top,
@@ -143,12 +163,19 @@ impl P4World {
             engine,
             registry,
             waits,
+            role,
         };
         world.replay("text", "");
         world
     }
 
-    async fn start(top: &Path, store: &SharedStore, waits: &Waits) -> (Engine, Registry) {
+    async fn start(
+        top: &Path,
+        store: &SharedStore,
+        waits: &Waits,
+        role: EngineRole,
+        before_start: impl FnOnce(&Registry),
+    ) -> (Engine, Registry) {
         let paths = Paths::new(top.join("root"));
         let home = top.join("home");
         let mut options = RegistryOptions::new(paths.clone());
@@ -157,7 +184,8 @@ impl P4World {
         options.store = Some(store.clone());
         options.restart_place = Some(restart_place(store.clone(), paths.clone(), home.clone()));
         let registry = Registry::load(options).await.expect("the registry");
-        let engine = Engine::start_with_waits(
+        before_start(&registry);
+        let engine = Engine::start_with(
             EngineOptions {
                 paths,
                 store: store.clone(),
@@ -168,6 +196,7 @@ impl P4World {
                 desktop_synced: false,
             },
             waits.clone(),
+            role,
         )
         .await
         .expect("the engine");
@@ -177,7 +206,7 @@ impl P4World {
     /// The planned stop, and a second engine on the same root and store.
     pub async fn restart(&mut self) {
         self.stop().await;
-        let (engine, registry) = P4World::start(&self.top, &self.store, &self.waits).await;
+        let (engine, registry) = P4World::start(&self.top, &self.store, &self.waits, self.role, |_| {}).await;
         self.engine = engine;
         self.registry = registry;
     }

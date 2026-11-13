@@ -125,6 +125,8 @@ public enum ToolsDrawerID {
 ///   it the `description` on one line in `soft`, cut with "…"
 ///   (`ToolsDrawerID.description(key)`), left out when empty; at the right:
 ///   - `locked`: a lock mark (`ToolsDrawerID.lock(key)`) and no switch;
+///   - an empty `key` (a tool left out of the hub, CONTRACTS-4.md 10.4 rule
+///     3; it is `locked` too): no switch and no menu, only its `why`;
 ///   - else a switch (`ToolsDrawerID.toggle(key)`, an `NSSwitch`), on for
 ///     `ON` and `ALWAYS`; a click sends `.set(key, .off)` or `.set(key, .on)`;
 ///   - a row that asks (`asks`) or is `ALWAYS`: a small pop-up

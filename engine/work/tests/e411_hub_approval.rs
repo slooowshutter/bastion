@@ -354,6 +354,38 @@ async fn e411_allow_always_writes_the_profile() {
     w.stop().await;
 }
 
+/// Finding 11 of the second check: "Always" is written at the scope of the
+/// row that decided the state, so a workspace row `on` does not hide it.
+#[tokio::test(flavor = "multi_thread")]
+async fn e411_always_over_a_workspace_on_row() {
+    let h = Held::new().await;
+    let (w, chat_id) = (&h.w, h.chat_id.as_str());
+    let organization_id = w.organization();
+    let workspace_id = h.workspace.workspace_id.clone();
+    // The owner turned the tool off and on again in the panel of this
+    // workspace: a row `on` of the workspace.
+    w.set_tool(&organization_id, &workspace_id, &format!("hub:{ECHO}"), ToolState::On)
+        .await;
+    let caller = mcp();
+    let (reply, _) = tokio::join!(echo(w, &caller, chat_id, json!("a")), async {
+        let (_, asked) = question(w, chat_id).await;
+        answer(w, chat_id, &asked.request_id, ApprovalOption::AllowAlways, "").await;
+    });
+    assert_echo_ran(&reply, json!("a"));
+    let rows: Vec<(String, String, String)> = w
+        .stored(|s| s.tool_states())
+        .into_iter()
+        .filter(|row| row.key == format!("hub:{ECHO}"))
+        .map(|row| (row.organization_id, row.workspace_id, row.state))
+        .collect();
+    assert_eq!(rows, [(organization_id, workspace_id, "always".to_string())]);
+    // The next call asks nothing.
+    let reply = echo(w, &caller, chat_id, json!("b")).await;
+    assert_echo_ran(&reply, json!("b"));
+    assert_eq!(hub_questions(&w.events(chat_id).await).len(), 1);
+    w.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e411_deny_gives_the_text_and_message() {
     let h = Held::new().await;

@@ -14,7 +14,14 @@
 //!   OAuth of `pitwall_net::oauth`.
 //! - States (6.4): `OFF`, `CONNECTING`, `READY`, `NEEDS_LOGIN`, `FAILED`
 //!   with a fixed text of section 18; retry from `FAILED` with `Retry`.
-//! - Each change writes the store, then `ToolMemory`, then sends the event.
+//! - The `PATH` of the login shell (6.2 rule 8) is a lazy item of
+//!   `Servers`: computed once, at the first start of a stdio server, with
+//!   the `HOME` of `EngineOptions.home`, and kept in memory.
+//! - Each change: `self.tool_memory().await?` first; then, in one
+//!   `self.store(|s| …)`, the store and the same change in `ToolMemory`
+//!   (after a rename, a remove, a reset of `always` rows or a new tool list:
+//!   `set_tool_states(s.tool_states()?)` too); then the event; then
+//!   `self.tools_changed(..)` for a `tools_changed` event.
 //!   The log names a server by its `name`, never its URL, command or
 //!   environment.
 
@@ -127,9 +134,11 @@ impl Engine {
         not_built("E410")
     }
 
-    /// One call of an outside tool (6.5), after the question. `None`: the
-    /// call ended by one of the ways of 5.3 (`guard.ended()`); dropping the
-    /// call of `McpClient` sends `notifications/cancelled` to the server.
+    /// One call of an outside tool (6.5), after the question. A server that
+    /// is not `READY` gets no call: the text of 6.5 rule 2 (the hub offers
+    /// its tools anyway, 10.4 rule 3). `None`: the call ended by one of the
+    /// ways of 5.3 (`guard.ended()`); dropping the call of `McpClient` sends
+    /// `notifications/cancelled` to the server.
     pub(crate) async fn call_outside_tool(&self, server: &str, tool: &str, arguments: Value, guard: &CallGuard) -> Option<CallOutcome> {
         let _ = (server, tool, arguments, guard);
         not_built("E410")

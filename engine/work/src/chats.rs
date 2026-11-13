@@ -602,7 +602,7 @@ impl State {
                 pb::SessionState::LimitWait => self.limit_wait().unwrap_or(0),
                 _ => 0,
             },
-            // Filled from `Store::parent_chat_ids` by card E419 (CONTRACTS-4.md 21.4).
+            // Filled from `Store::parent_chat_ids` by card E414 (CONTRACTS-4.md 21.2).
             parent_chat_id: String::new(),
         }
     }
@@ -689,6 +689,20 @@ impl State {
 }
 
 impl Engine {
+    /// Part 4 (CONTRACTS-4.md 10.6 rule 2): what an agent may run in the
+    /// organization (empty: every organization) or the workspace (empty:
+    /// all of the organization) may have changed. Each live process whose
+    /// digest changed stops, an `IDLE` one at once, one in a turn at its
+    /// end. Called after the event, outside every store closure, by the
+    /// writers: `tools_changed` of E410 and E411, `set_tool_state` and the
+    /// sub-agent commands of E412, a new or a removed device of E415a.
+    ///
+    /// P4.0: the body does nothing. Card E413 writes it.
+    #[allow(dead_code)] // Called by the cards E410, E411, E412 and E415a.
+    pub(crate) fn tools_changed(&self, organization_id: &str, workspace_id: &str) {
+        let _ = (organization_id, workspace_id);
+    }
+
     // ------------------------------------------------------------ helpers
 
     fn chats(&self) -> &Chats {

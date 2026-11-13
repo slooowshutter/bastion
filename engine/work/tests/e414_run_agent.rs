@@ -542,3 +542,42 @@ async fn e414_lock_released_on_every_path() {
     assert_eq!(n.nested().len(), 8);
     n.w.stop().await;
 }
+
+/// Moved from E419 (CONTRACTS-4.md 21.2, after the second check): every
+/// `pb::Chat` is made in `chats.rs`, which this card changes. The parent is
+/// written behind the engine, so a restart reads it from the store.
+#[tokio::test(flavor = "multi_thread")]
+async fn e414_chat_has_parent_chat_id() {
+    let mut w = P4World::new().await;
+    let workspace = w.workspace("plain").await;
+    let parent = w.chat(&workspace.workspace_id).await.chat_id;
+    let child = w.chat(&workspace.workspace_id).await.chat_id;
+    w.stored(|s| s.set_parent_chat_id(&child, &parent));
+    w.restart().await;
+    let mut host = w.host();
+    let of = |chats: &[pb::Chat], chat_id: &str| chats.iter().find(|c| c.chat_id == chat_id).expect("in the snapshot").clone();
+    assert_eq!(of(&host.snapshot.chats, &child).parent_chat_id, parent);
+    assert_eq!(of(&host.snapshot.chats, &parent).parent_chat_id, "");
+    assert_eq!(w.read_chat(&child).await.parent_chat_id, parent);
+    // A change of the chat keeps it.
+    let rename = Body::UpdateChat(pb::UpdateChat {
+        chat_id: child.clone(),
+        title: Some("renamed".to_string()),
+        ..Default::default()
+    });
+    match w.run(rename).await {
+        Ok(Outcome::Chat(chat)) => assert_eq!(chat.parent_chat_id, parent),
+        other => panic!("update_chat: {other:?}"),
+    }
+    loop {
+        match tokio::time::timeout(PATIENCE, host.events.recv()).await {
+            Ok(Ok((_, pb::host_event::Event::ChatUpserted(chat)))) if chat.chat_id == child => {
+                assert_eq!(chat.parent_chat_id, parent);
+                break;
+            }
+            Ok(Ok(_)) => {}
+            other => panic!("no chat_upserted: {other:?}"),
+        }
+    }
+    w.stop().await;
+}

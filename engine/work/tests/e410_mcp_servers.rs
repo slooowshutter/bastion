@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use pitwall_core::limits::{
-    AGENT_STDERR_LINE_MAX, MCP_COMMAND_ARG_MAX_BYTES, MCP_COMMAND_ARGS_MAX, MCP_ENV_MAX, MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX,
-    MCP_STDERR_LOG_BYTES, MCP_URL_MAX_BYTES, SECRET_MAX_BYTES,
+    AGENT_STDERR_LINE_MAX, MCP_COMMAND_ARG_MAX_BYTES, MCP_COMMAND_ARGS_MAX, MCP_ENV_MAX, MCP_ENV_NAME_MAX, MCP_HEADER_NAME_MAX,
+    MCP_SERVER_NAME_MAX, MCP_SERVERS_MAX, MCP_STDERR_LOG_BYTES, MCP_URL_MAX_BYTES, SECRET_MAX_BYTES,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -370,7 +370,7 @@ async fn e410_upsert_checks() {
             ..stdio("a")
         },
     ));
-    for name in ["lower", "1ABC", "A-B", "", &"A".repeat(65)] {
+    for name in ["lower", "1ABC", "A-B", "", &"A".repeat(MCP_ENV_NAME_MAX + 1)] {
         bad.push((
             "env name",
             pb::McpServer {
@@ -426,7 +426,7 @@ async fn e410_upsert_checks() {
         "mcp-session-id",
         "MCP-Protocol-Version",
         "X Key",
-        &"X".repeat(65),
+        &"X".repeat(MCP_HEADER_NAME_MAX + 1),
     ] {
         bad.push(("header name", header(name)));
     }
@@ -453,6 +453,10 @@ async fn e410_upsert_checks() {
             env_names: (0..MCP_ENV_MAX).map(|n| format!("V_{n}")).collect(),
             ..stdio("env")
         },
+        pb::McpServer {
+            env_names: vec!["A".repeat(MCP_ENV_NAME_MAX)],
+            ..stdio("env-name")
+        },
         web(
             "long",
             &format!(
@@ -463,6 +467,10 @@ async fn e410_upsert_checks() {
         web("local", "http://localhost:1/mcp"),
         web("loop4", "http://127.0.0.1:1/mcp"),
         web("loop6", "http://[::1]:1/mcp"),
+        pb::McpServer {
+            name: "long-header".into(),
+            ..header(&"X".repeat(MCP_HEADER_NAME_MAX))
+        },
         header("X-Api-Key"),
     ];
     good.last_mut().expect("a server").name = "keyed".into();
@@ -1313,29 +1321,17 @@ async fn e410_environment_is_the_short_list() {
 #[tokio::test(flavor = "multi_thread")]
 async fn e410_path_of_the_login_shell() {
     let w = P4World::new().await;
-    // The login shell of the user, as the user database gives it.
-    let user = std::env::var("USER").unwrap_or_default();
-    let out = std::process::Command::new("dscl")
-        .args([".", "-read", &format!("/Users/{user}"), "UserShell"])
-        .output();
-    let shell = match out {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .split_whitespace()
-            .last()
-            .unwrap_or("/bin/sh")
-            .to_string(),
-        _ => std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".into()),
-    };
-    let expected = std::process::Command::new(&shell)
-        .args(["-l", "-c", "printf \"%s\" \"$PATH\""])
-        .stdin(std::process::Stdio::null())
-        .output()
-        .expect("the login shell");
-    let expected = String::from_utf8_lossy(&expected.stdout).to_string();
-    assert!(!expected.is_empty());
+    // The login shell reads the profile of the engine's home (a temp folder
+    // here, never the one of the owner of this Mac), and that profile
+    // prints a greeting before the `PATH` (6.2 rule 8: the marker).
+    let path = format!("/pitwall-e410/bin:{}", std::env::var("PATH").unwrap_or_default());
+    let profile = format!("echo 'hello from the profile'\nPATH='{path}'\nexport PATH\n");
+    for name in [".zprofile", ".bash_profile", ".profile"] {
+        std::fs::write(w.top.join("home").join(name), &profile).expect("a profile");
+    }
     let env = file(&w, "env.json");
     ready(&w, echo("echo", &[], &["--env", &env])).await;
-    assert_eq!(json_file(&env).await["PATH"], expected);
+    assert_eq!(json_file(&env).await["PATH"], path);
     w.stop().await;
 }
 

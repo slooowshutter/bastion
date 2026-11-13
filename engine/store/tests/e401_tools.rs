@@ -425,6 +425,50 @@ fn e401_remove_server_cascades_tools_and_keys() {
     assert!(matches!(store.remove_mcp_server(NOTION), Err(StoreError::NotFound(_))));
 }
 
+/// Finding 14 of the second check: a hub name that leaves the list of its
+/// server loses its "Always", so a later tool that takes the name does not
+/// get it (5.1 rule 4).
+#[test]
+fn e401_tool_that_leaves_loses_always() {
+    let (store, first) = store_with_organizations();
+    store.upsert_mcp_server(&stdio(NOTION, "notion"), false, 5_000).expect("notion");
+    store.upsert_mcp_server(&http(OTHER, "notionab"), false, 5_000).expect("notionab");
+    store
+        .replace_mcp_tools(
+            NOTION,
+            &[
+                tool(NOTION, 0, "x.y", Some("notion__x_y")),
+                tool(NOTION, 1, "search", Some("notion__search")),
+            ],
+        )
+        .expect("the first list");
+    let rows = [
+        state(&first, "", "hub:notion__x_y", "always"),
+        state(WORK, "ws-1", "hub:notion__x_y", "always"),
+        state(SIDE, "", "hub:notion__x_y", "off"),
+        state(&first, "", "hub:notion__search", "always"),
+        // A key of another server whose name starts with the same letters.
+        state(&first, "", "hub:notionab__x_y", "always"),
+    ];
+    for row in &rows {
+        store.set_tool_state(row).expect("a tool state");
+    }
+
+    // `x.y` leaves the list.
+    store
+        .replace_mcp_tools(NOTION, &[tool(NOTION, 0, "search", Some("notion__search"))])
+        .expect("the second list");
+    let mut expected = vec![
+        entry(&first, "", "hub:notion__x_y", "on"),
+        entry(WORK, "ws-1", "hub:notion__x_y", "on"),
+        entry(SIDE, "", "hub:notion__x_y", "off"),
+        entry(&first, "", "hub:notion__search", "always"),
+        entry(&first, "", "hub:notionab__x_y", "always"),
+    ];
+    expected.sort();
+    assert_eq!(states(&store), expected);
+}
+
 #[test]
 fn e401_oauth_client_columns() {
     let store = store();
