@@ -679,6 +679,7 @@ async fn e45_an_archive_stops_the_chats_and_the_old_commands_are_refused_until_t
             workspace_id: id.clone(),
             n: 1,
             chat_id: String::new(),
+            ..Default::default()
         }))
         .await,
     );
