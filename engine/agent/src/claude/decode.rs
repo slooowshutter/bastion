@@ -109,7 +109,9 @@ use crate::notes;
 /// column `chat_turn.decoder_version`.
 ///
 /// 2: every field of an event that a frame fills has a limit (section 5.6).
-pub const DECODER_VERSION: u32 = 2;
+/// 3: `TurnCompleted.limit`, and the notes `account` and `limit_wait`
+/// (CONTRACTS-6.md section 9).
+pub const DECODER_VERSION: u32 = 3;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DecodeError {
@@ -155,6 +157,10 @@ struct TurnState {
     approvals: BTreeMap<String, String>,
     /// message ID -> count of `assistant` frames seen for it in this turn.
     msg_counts: BTreeMap<String, u32>,
+    /// A `rate_limit_event` of this turn had the status `rejected`.
+    rejected: bool,
+    /// An `assistant` frame of this turn gave an item: the agent worked.
+    worked: bool,
 }
 
 impl TurnState {
@@ -166,8 +172,32 @@ impl TurnState {
             tool_calls: BTreeMap::new(),
             approvals: BTreeMap::new(),
             msg_counts: BTreeMap::new(),
+            rejected: false,
+            worked: false,
         }
     }
+}
+
+/// The newest turn, when it ended at a usage limit and no turn started
+/// since (CONTRACTS-6.md 9.2).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct LimitState {
+    turn_id: String,
+    worked: bool,
+    /// The `resets_at_ms` of a `limit_wait` note: the chat waits.
+    wait: Option<u64>,
+}
+
+/// What `Decoder::limit_turn` gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitTurn {
+    pub turn_id: String,
+    /// The turn made an item of the agent: its work is in the transcript,
+    /// and the agent must not get the same prompt again.
+    pub worked: bool,
+    /// The chat is in `LIMIT_WAIT`: the earliest reset of a full window of
+    /// its account, or 0 when that is not known.
+    pub wait: Option<u64>,
 }
 
 /// The state of the decoder. The only thing that `state` writes.
@@ -177,6 +207,11 @@ struct State {
     native_session_id: String,
     turn: Option<TurnState>,
     totals: BTreeMap<String, Totals>,
+    limit: Option<LimitState>,
+    /// The newest turn that ended: its ID, and whether the agent worked in
+    /// it. A `limit_wait` note after a turn that ended at no limit waits
+    /// for this one.
+    last: Option<(String, bool)>,
 }
 
 /// The block that a `stream_event` started.
@@ -219,6 +254,8 @@ impl Decoder {
                 native_session_id: String::new(),
                 turn: None,
                 totals: BTreeMap::new(),
+                limit: None,
+                last: None,
             },
             stream: Stream::default(),
         }
@@ -258,12 +295,25 @@ impl Decoder {
     /// that the engine sent in this turn, the count of `assistant` frames
     /// for each message ID of the open turn, the tool calls of the open
     /// turn that have no result yet (ID, name, title, parent, if it was
-    /// denied) and the pending approvals (request ID and item ID). No
+    /// denied) and the pending approvals (request ID and item ID), and of
+    /// a newest turn that ended at a usage limit its ID, whether the agent
+    /// worked in it, and the reset that the chat waits for. No
     /// prompt text, no answer text, no tool input and no tool output.
     /// Nothing that only a record with no place gave. What belongs to a
     /// turn is dropped when the turn closes, so the text stays small.
     pub fn state(&self) -> String {
         serde_json::to_string(&self.state).unwrap_or_default()
+    }
+
+    /// The newest turn when it ended at a usage limit, until the next turn
+    /// starts. The same live and after a reread of the journal: the session
+    /// manager starts that turn again from it (CONTRACTS-6.md 9.2).
+    pub fn limit_turn(&self) -> Option<LimitTurn> {
+        self.state.limit.as_ref().map(|limit| LimitTurn {
+            turn_id: limit.turn_id.clone(),
+            worked: limit.worked,
+            wait: limit.wait,
+        })
     }
 
     /// Takes one record and returns its events, in their order.
@@ -317,6 +367,8 @@ impl Decoder {
         let mut turn = TurnState::fresh(turn_id);
         turn.prompt_id = prompt_id.to_string();
         self.state.turn = Some(turn);
+        // A turn starts: the chat waits at no limit any more.
+        self.state.limit = None;
     }
 
     // ------------------------------------------------------------ notes
@@ -332,6 +384,8 @@ impl Decoder {
             Some("checkpoint") => self.note_checkpoint(obj, ts_ms, raw_ref),
             Some("restore") => self.note_restore(obj, ts_ms, raw_ref),
             Some("exit") => self.note_exit(obj, ts_ms, raw_ref),
+            Some("account") => self.note_account(obj, ts_ms, raw_ref),
+            Some("limit_wait") => self.note_limit_wait(obj, ts_ms, raw_ref),
             _ => vec![raw_event(ts_ms, &raw_native_type(obj), raw_ref)],
         }
     }
@@ -448,6 +502,43 @@ impl Decoder {
         vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Notice(notice))]
     }
 
+    /// The chat goes on under another account (CONTRACTS-6.md 9.1).
+    fn note_account(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+        let notice = pb::Notice {
+            level: pb::NoticeLevel::Info as i32,
+            text: format!("Now on account {}", get_str(obj, "to")),
+        };
+        vec![make(ts_ms, &self.turn_id(), "", raw_ref, Body::Notice(notice))]
+    }
+
+    /// The chat waits at a limit of its account (CONTRACTS-6.md 9.2). With
+    /// no turn that ended at a limit before it, the chat waits for its
+    /// newest turn: the engine writes the note also after a turn on a new
+    /// account that failed with no answer.
+    fn note_limit_wait(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+        let resets_at_ms = get_u64(obj, "resets_at_ms").unwrap_or(0);
+        match self.state.limit.as_mut() {
+            Some(limit) => limit.wait = Some(resets_at_ms),
+            None => {
+                let (turn_id, worked) = self.state.last.clone().unwrap_or((String::new(), true));
+                self.state.limit = Some(LimitState {
+                    turn_id,
+                    worked,
+                    wait: Some(resets_at_ms),
+                })
+            }
+        }
+        vec![make(
+            ts_ms,
+            &self.turn_id(),
+            "",
+            raw_ref,
+            Body::SessionState(pb::SessionStateChanged {
+                state: pb::SessionState::LimitWait as i32,
+            }),
+        )]
+    }
+
     fn note_approval(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
         let request_id = get_str(obj, "request_id").to_string();
         let outcome = notes::outcome_of(get_str(obj, "outcome"));
@@ -558,7 +649,8 @@ impl Decoder {
                 Body::ItemCompleted(pb::ItemCompleted { item: Some(item) }),
             ));
         }
-        if self.state.turn.is_some() {
+        if let Some(turn) = &self.state.turn {
+            self.state.last = Some((turn.turn_id.clone(), turn.worked));
             events.push(make(
                 ts_ms,
                 &turn_id,
@@ -591,7 +683,13 @@ impl Decoder {
             "",
             raw_ref,
             Body::SessionState(pb::SessionStateChanged {
-                state: pb::SessionState::Exited as i32,
+                // A chat that waits at a limit still waits with no process:
+                // the owner's choice comes after the stop of a change of
+                // account, and after an idle stop (CONTRACTS-6.md 9.2).
+                state: match self.state.limit.as_ref().and_then(|limit| limit.wait) {
+                    Some(_) => pb::SessionState::LimitWait,
+                    None => pb::SessionState::Exited,
+                } as i32,
             }),
         ));
         self.state.turn = None;
@@ -1060,6 +1158,11 @@ impl Decoder {
                 _ => continue,
             };
             let item_id = item.item_id.clone();
+            if raw_ref.is_some()
+                && let Some(turn) = self.state.turn.as_mut()
+            {
+                turn.worked = true;
+            }
             events.push(make(
                 ts_ms,
                 &turn_id,
@@ -1215,6 +1318,19 @@ impl Decoder {
             }),
         ));
         let (status, category, message) = turn_status(obj, interrupted);
+        let rejected = self.state.turn.as_ref().is_some_and(|turn| turn.rejected);
+        let limit = is_limit(obj, rejected);
+        let worked = self.state.turn.as_ref().is_some_and(|turn| turn.worked);
+        if raw_ref.is_some() {
+            self.state.last = Some((turn_id.clone(), worked));
+        }
+        if limit && raw_ref.is_some() {
+            self.state.limit = Some(LimitState {
+                turn_id: turn_id.clone(),
+                worked,
+                wait: None,
+            });
+        }
         events.push(make(
             ts_ms,
             &turn_id,
@@ -1226,8 +1342,7 @@ impl Decoder {
                 error_message: message,
                 duration_ms: get_u64(obj, "duration_ms"),
                 num_turns: get_u64(obj, "num_turns").and_then(|value| u32::try_from(value).ok()),
-                // Card E46 sets it (CONTRACTS-6.md 9.2, `DECODER_VERSION` 3).
-                limit: false,
+                limit,
             }),
         ));
         events.push(make(
@@ -1245,6 +1360,13 @@ impl Decoder {
 
     fn frame_rate_limit(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
         let info = obj.get("rate_limit_info");
+        let rejected = info.is_some_and(|info| get_str(info, "status") == "rejected");
+        if rejected
+            && raw_ref.is_some()
+            && let Some(turn) = self.state.turn.as_mut()
+        {
+            turn.rejected = true;
+        }
         let mut windows = Vec::new();
         if let Some(unified) = info.and_then(|info| info.get("unifiedWindows")).and_then(Value::as_object) {
             let mut keys: Vec<&String> = unified.keys().collect();
@@ -1792,6 +1914,21 @@ fn errors_text(obj: &Value) -> String {
         .and_then(Value::as_array)
         .map(|errors| errors.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"))
         .unwrap_or_default()
+}
+
+/// `TurnCompleted.limit` of a `result` frame (CONTRACTS-6.md 9.2): the
+/// turn ended with an error at a usage limit of the account. `rejected`: a
+/// `rate_limit_event` of the turn had the status `rejected`. The error
+/// text is the text of `result` and the texts of `errors`. A full context
+/// window is no usage limit, and a turn that ended well is never one.
+///
+/// A first guess (CONTRACTS-6.md decision 10): no recording holds a limit.
+fn is_limit(obj: &Value, rejected: bool) -> bool {
+    if obj.get("is_error").and_then(Value::as_bool) != Some(true) {
+        return false;
+    }
+    let text = format!("{}\n{}", get_str(obj, "result"), errors_text(obj)).to_lowercase();
+    !text.contains("context") && (rejected || text.contains("usage limit"))
 }
 
 fn turn_status(obj: &Value, interrupted: bool) -> (pb::TurnStatus, String, String) {

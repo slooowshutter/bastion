@@ -80,6 +80,19 @@ pub fn notice(level: pb::NoticeLevel, text: &str) -> Vec<u8> {
     bytes(json!({ "pitwall": "notice", "level": level_name(level), "text": text }))
 }
 
+/// The chat goes on under another account, before the next start of a
+/// process (CONTRACTS-6.md 9.1). `by` is `user` or `limit`.
+pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
+    bytes(json!({ "pitwall": "account", "from": from, "to": to, "by": by }))
+}
+
+/// A turn ended at a usage limit and the chat waits (CONTRACTS-6.md 9.2).
+/// `resets_at_ms`: the earliest reset of a full window of the account of
+/// the chat, or 0 when it is not known.
+pub fn limit_wait(resets_at_ms: u64) -> Vec<u8> {
+    bytes(json!({ "pitwall": "limit_wait", "resets_at_ms": resets_at_ms }))
+}
+
 /// Empty for `Unspecified`.
 pub fn level_name(level: pb::NoticeLevel) -> &'static str {
     match level {

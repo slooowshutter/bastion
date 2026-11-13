@@ -18,6 +18,9 @@ use super::read::{Origin, blocks_at, rebuild_usage};
 use super::{Queued, State, journal_error, preview_of};
 use crate::engine::{Engine, now_ms};
 
+/// How the notice of a change of account that did not finish starts.
+const UNFINISHED: &str = "The change to account";
+
 /// Numbers the stored events of one record, and keeps what the chat row and
 /// the next process need of them.
 fn count(events: Vec<pb::AgentEvent>, seq: &mut u64, row: &mut ChatRow, agent_version: &mut String) {
@@ -41,6 +44,9 @@ struct Reread {
     agent_version: String,
     /// Rows of `chat_turn` were removed: the usage rows are built again.
     rebuild: bool,
+    /// The account of an `account` note that no process and no word of
+    /// the engine followed: the engine may have been killed in that change.
+    changed_to: Option<String>,
 }
 
 /// Steps 2, 3 and 5 of section 6.5: reads the journal from the newest turn
@@ -77,6 +83,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
     // A `turn` note is written to a process that runs.
     let mut in_process = known.is_some();
     let mut agent_version = String::new();
+    let mut changed_to = None;
     for record in journal::read(dir, origin.at).map_err(journal_error)? {
         let record = record.map_err(journal_error)?;
         let note: Value = match record.source {
@@ -123,7 +130,12 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
             Some("cancel") if state_of(prompt_id)? == Some(pb::PromptState::Accepted) => {
                 store.set_chat_prompt_state(chat_id, prompt_id, pb::PromptState::Cancelled)?;
             }
-            Some("process") => in_process = true,
+            Some("account") => changed_to = note["to"].as_str().map(str::to_string),
+            Some("notice") if note["text"].as_str().is_some_and(|text| text.starts_with(UNFINISHED)) => changed_to = None,
+            Some("process") => {
+                in_process = true;
+                changed_to = None;
+            }
             Some("exit") => in_process = false,
             _ => {}
         }
@@ -138,6 +150,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         in_process,
         agent_version,
         rebuild,
+        changed_to,
     })
 }
 
@@ -175,21 +188,35 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         turn_no,
         in_process,
         mut agent_version,
+        changed_to,
         ..
     } = read;
-    // 4. The engine was killed while a process ran: the process is gone.
-    if in_process {
+    let mut own_note = |decoder: &mut Decoder, row: &mut ChatRow, seq: &mut u64, agent_version: &mut String, note: &[u8]| {
         let ts = now_ms();
-        let note = notes::exit(None, None, "crashed");
-        let at = journal.append(Source::Engine, ts, &note).map_err(journal_error)?;
+        let at = journal.append(Source::Engine, ts, note).map_err(journal_error)?;
         journal.sync().map_err(journal_error)?;
         row.active_ms = ts;
-        count(
-            decoder.push(Source::Engine, ts, &note, Some(at)),
-            &mut seq,
-            &mut row,
-            &mut agent_version,
-        );
+        count(decoder.push(Source::Engine, ts, note, Some(at)), seq, row, agent_version);
+        Ok::<(), EngineError>(())
+    };
+    // 4. The engine was killed while a process ran: the process is gone.
+    if in_process {
+        let note = notes::exit(None, None, "crashed");
+        own_note(&mut decoder, &mut row, &mut seq, &mut agent_version, &note)?;
+    }
+    // The engine was killed between the note of a change of account and
+    // the row of the chat (CONTRACTS-6.md 9.1): the copy of the transcript
+    // may not be whole, so the chat stays where the row says.
+    if let Some(to) = changed_to.filter(|to| *to != row.account) {
+        let text = format!("{UNFINISHED} {to} did not finish; this chat stays on {}.", row.account);
+        let note = notes::notice(pb::NoticeLevel::Warning, &text);
+        own_note(&mut decoder, &mut row, &mut seq, &mut agent_version, &note)?;
+    }
+    // A turn ended at a limit, and the engine stopped before it started
+    // that turn again or wrote that the chat waits (9.2): it waits, so
+    // that nothing of that turn lives in memory only.
+    if decoder.limit_turn().is_some_and(|limit| limit.wait.is_none()) {
+        own_note(&mut decoder, &mut row, &mut seq, &mut agent_version, &notes::limit_wait(0))?;
     }
     row.last_seq = seq;
     store.update_chat(&row)?;
@@ -212,6 +239,10 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     state.turn_no = turn_no;
     state.queue = queue;
     state.agent_version = agent_version;
+    // A chat that waited at a limit still waits (CONTRACTS-6.md 9.2).
+    if state.limit_wait().is_some() {
+        state.session = pb::SessionState::LimitWait;
+    }
     Ok(state)
 }
 
