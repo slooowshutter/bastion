@@ -1,5 +1,5 @@
 # S5a The app skeleton of part 5: the cards A37 to A41, their signature files, their failing tests, the fixture data
-Status: building
+Status: merged
 Part: 5   Wave: 0   Writer: lead (OpenCode, Claude Opus 5.5)   Needs: S5p
 
 Goal: five app builder cards (A37, A38, A39, A40, A41) are ready to start: each has its card text, its signature files with doc comments and stub bodies, its acceptance tests that fail now, and the fixture data and golden frames that its tests and the fixture mode need.
@@ -35,3 +35,5 @@ Traps:
 - The texts of the app are in the contract (18.1 to 18.6): copy them exactly.
 - Never an `@unchecked Sendable`, never `nonisolated(unsafe)`.
 - A Swift test that reaches `notBuilt` stops the whole run: check with `--filter` per card.
+
+Review: merged in round 2. Builder time of the first round: 19699 seconds. Writer Opus 5.5 via OpenCode. Review (Opus 5.5): 3 major (A37/A39 shared ComposerView without a declared wait; A40 limits not tested at the limit; the subject of a link or FIFO), 6 minor; all handled in round 2 by the lead's decisions (CONTRACTS-5 5.10 rule 4, 18.2, 18.6 amended). Each card's tests stop at its own notBuilt; MacApp 350 and PitwallKit 282 others pass (3 load-bound PitwallKit tests pass alone; a33a_theLastPortTaken fails while another workspace holds port 65535).
