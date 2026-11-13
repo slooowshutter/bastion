@@ -821,10 +821,46 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
         let failed = await load { _ in }
         #expect(failed.error == "the span is too long" && failed.rows.isEmpty && !failed.isLoading)
 
-        // The view of card A32b is not merged: the menu item is off and nothing opens.
-        #expect(!AppModel.usageIsBuilt && !AppModel.archiveIsBuilt)
+        // The menu item "Usage": the sheet of card A32b opens and fills from the host.
+        #expect(AppModel.usageIsBuilt && !AppModel.archiveIsBuilt, "the archive waits for card E45")
+        await bench.host.set(answer: { command in
+            switch command.body {
+            case .usageQuery:
+                var report = PWUsageReport()
+                for (day, tokens) in [("2026-11-10", UInt64(120_000)), ("2026-11-11", 340_000), ("2026-11-12", 210_000)] {
+                    var row = PWUsageRow()
+                    row.keys = [day]
+                    row.turns = 4
+                    row.inputNew.value = tokens / 4
+                    row.inputNew.reported = 1
+                    row.cacheRead.value = tokens / 2
+                    row.cacheRead.reported = 1
+                    row.output.value = tokens / 4
+                    row.output.reported = 1
+                    report.rows.append(row)
+                }
+                return .usageReport(report)
+            default: return nil
+            }
+        })
         let usage = UsageController(shell: bench.shell)
+        usage.now = { now }
+        usage.timeZone = zone
+        usage.host = { ("home", bench.connection) }
+        usage.changed = { usage.render() }
         usage.open()
+        #expect(usage.hasSheet && usage.model?.isLoading == true)
+        try await a35Until("the sheet has the rows of the host") { usage.model?.rows.count == 3 && usage.model?.isLoading == false }
+        bench.layout()
+        #expect(find(bench.shell, UsageSheetID.heading) != nil && find(bench.shell, UsageSheetID.chart) != nil)
+        try shoot(bench.shell, size: Theme.Metric.referenceSize, as: "a35-usage.png")
+        // A tab asks again, for the keys of that view.
+        let before = await queries().count
+        #expect(press(bench.shell, UsageSheetID.tab(.tools)))
+        try await a35Until("the tools are asked") { await queries().count == before + 1 }
+        #expect(await queries().last?.groupBy == [.tool, .source] && usage.model?.view == .tools)
+        // The close button takes the sheet away.
+        #expect(press(bench.shell, UsageSheetID.close))
         #expect(!usage.hasSheet && find(bench.shell, WorkShellID.sheet) == nil)
     }
 }

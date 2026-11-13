@@ -309,10 +309,10 @@ public final class AppModel {
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chip.bounds.maxY + 6), in: chip)
     }
 
-    /// The usage sheet (card A32b) and the archive of a workspace (cards
-    /// A30a and A30b) are not merged yet: their menu items are off, and
-    /// say so.
-    public static let usageIsBuilt = false
+    /// The usage sheet (card A32b) is merged and wired. The archive of a
+    /// workspace has its views (cards A30a and A30b) but not its engine
+    /// (card E45): its menu item is off, and says so.
+    public static let usageIsBuilt = true
     public static let archiveIsBuilt = false
 
     /// Gives the keyboard to what the window shows: the terminal, when it

@@ -6,10 +6,8 @@ import PitwallKit
 // model that the sheet of card A32b draws. The numbers are `UsageBoard`
 // (card A32a).
 //
-// The view of card A32b is not merged yet: `AppModel.usageIsBuilt` is
-// false, the menu item "Usage" is off, and `open` does nothing. The data
-// path below is whole and tested; when A32b merges, the flag turns and the
-// sheet shows.
+// The menu item "Usage" opens the sheet for the host whose work the window
+// shows.
 
 @MainActor
 public final class UsageController {
@@ -37,7 +35,8 @@ public final class UsageController {
 
     public var hasSheet: Bool { model != nil }
 
-    /// The menu item "Usage". Nothing while the view is not built.
+    /// The menu item "Usage": the sheet opens at once and fills when the
+    /// host answers.
     public func open() {
         guard AppModel.usageIsBuilt, model == nil else { return }
         model = UsageSheetModel()

@@ -72,8 +72,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     // Part 6 (card A35).
     @objc func nextUnread(_ sender: Any?) { model.showNextUnread() }
-    /// The usage sheet is card A32b, the archive cards A30a and A30b: not
-    /// merged yet. Their items are in the menu, off, and say why.
+    /// The archive needs card E45 of the engine, which is not merged yet:
+    /// its item is in the menu, off, and says why.
     @objc func showUsage(_ sender: Any?) { model.usage.open() }
     @objc func archiveWorkspace(_ sender: Any?) {}
 
@@ -157,7 +157,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     .separator(),
                     NextUnreadMenu.makeItem(target: self, action: #selector(nextUnread(_:))),
                     .separator(),
-                    off(item("Usage", #selector(showUsage(_:)), "u", [.command, .shift]), "The usage sheet is not in this build yet."),
+                    item("Usage", #selector(showUsage(_:)), "u", [.command, .shift]),
                     off(item("Archive Workspace…", #selector(archiveWorkspace(_:)), ""), "Archiving a workspace is not in this build yet."),
                 ]))
         main.addItem(
