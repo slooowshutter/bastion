@@ -1,13 +1,13 @@
-//! Review finding 16: `pitwall mcp`, the stdio MCP server of a chat
+//! Review findings 7 and 16: `pitwall mcp`, the stdio MCP server of a chat
 //! (CONTRACTS-3.md 16.1), as the real program against the real `pitwalld`.
-//! An agent keeps this process for its whole session, and a broken one can
-//! write a line with no end.
+//! An agent keeps this process for its whole session: it can stay silent
+//! for long, and a broken one can write a line with no end.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
-use pitwall_core::limits::HUB_MESSAGE_MAX_BYTES;
+use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PING_TIMEOUT};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStderr, ChildStdin, ChildStdout};
@@ -16,7 +16,10 @@ const ENGINE: &str = env!("CARGO_BIN_EXE_pitwalld");
 const TOOL: &str = env!("CARGO_BIN_EXE_pitwall");
 const REPLAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/claude-stream/replay_agent.py");
 
+const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.322"}}}"#;
+const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 const PING: &str = r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#;
+const WORKSPACE_INFO: &str = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workspace_info","arguments":{}}}"#;
 const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"message too large"}}"#;
 
 /// An engine with one chat, killed when this is dropped.
@@ -192,6 +195,31 @@ fn noise(length: usize) -> Vec<u8> {
             b'!' + (state % 94) as u8
         })
         .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lead_an_idle_mcp_bridge_keeps_its_engine_connection_and_its_partial_line() {
+    // Review finding 7: the engine closed the connection of a bridge that
+    // waited for its stdin longer than PING_TIMEOUT.
+    let world = world();
+    let mut bridge = Bridge::start(&world);
+    bridge.send(format!("{INITIALIZE}\n{INITIALIZED}\n").as_bytes()).await;
+    let initialized = bridge.reply().await;
+    assert_eq!(initialized["id"], 1, "{initialized}");
+
+    // The agent thinks for longer than the engine waits for a silent
+    // client, with half of its next line written: the pings of that wait
+    // must keep the connection and lose no byte of the line.
+    let (head, tail) = WORKSPACE_INFO.split_at(WORKSPACE_INFO.len() / 2);
+    bridge.send(head.as_bytes()).await;
+    tokio::time::sleep(PING_TIMEOUT + Duration::from_secs(2)).await;
+    bridge.send(format!("{tail}\n").as_bytes()).await;
+    let reply = bridge.reply().await;
+    assert_eq!(reply["id"], 4, "{reply}");
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("project: plain"), "{reply}");
+    bridge.end().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

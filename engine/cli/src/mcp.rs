@@ -10,12 +10,13 @@
 //! `tool::connect`, calls `run` with its stdin and stdout, prints an `Err`
 //! on stderr and then ends with the exit status 1.
 
-use pitwall_core::limits::HUB_MESSAGE_MAX_BYTES;
+use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PING_INTERVAL};
 use pitwall_net::client::Client;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::{Instant, MissedTickBehavior};
 
 /// The line that `run` writes for a line of its input that it does not
 /// send to the engine because it is above `HUB_MESSAGE_MAX_BYTES`.
@@ -55,6 +56,12 @@ const HELD_MAX: usize = HUB_MESSAGE_MAX_BYTES + 2;
 ///    - An error of `client.command` (the engine closed the connection):
 ///      `run` ends with `Err` of `crate::tool::text_of` of that error.
 ///
+/// While `run` waits for a line, it sends a ping each `PING_INTERVAL` and
+/// reads its pong: the engine closes a client that is silent for
+/// `PING_TIMEOUT`, and an agent can be silent much longer (CONTRACTS.md
+/// 4.3). An error of that ping, or no pong in two intervals, ends `run`
+/// with `Err` as an error of `client.command` does.
+///
 /// At the end of `input`: `Ok(())`. An error of a read of `input` or of a
 /// write to `output` ends `run` with `Err` that holds the text of that
 /// error.
@@ -69,8 +76,20 @@ where
     let mut input = input;
     let mut output = output;
     let mut line = Line::default();
+    // `command` pings on its own while it waits. This beat covers the wait
+    // for the next line, and starts again after each command.
+    let mut beat = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
     loop {
-        if !line.read(&mut input).await.map_err(|error| error.to_string())? {
+        // A tick drops the read in the middle: what it read stays in `line`.
+        let more = tokio::select! {
+            more = line.read(&mut input) => more.map_err(|error| error.to_string())?,
+            _ = beat.tick() => {
+                keep_alive(client).await?;
+                continue;
+            }
+        };
+        if !more {
             return Ok(());
         }
         let whole = std::mem::take(&mut line);
@@ -86,7 +105,9 @@ where
             chat_id: chat_id.to_string(),
             message: String::from_utf8_lossy(message).into_owned(),
         });
-        match client.command(call).await.map_err(crate::tool::text_of)?.result {
+        let result = client.command(call).await.map_err(crate::tool::text_of)?;
+        beat.reset();
+        match result.result {
             Some(Outcome::HubReply(reply)) if !reply.reply.is_empty() => {
                 write_line(&mut output, &reply.reply).await?;
             }
@@ -95,6 +116,17 @@ where
             Some(other) => return Err(format!("the engine answered {other:?}")),
             None => return Err("the engine sent a result with nothing in it".to_string()),
         }
+    }
+}
+
+/// One ping, and its pong. The engine answers at once, so a pong that has
+/// not come in two intervals means that the engine is gone (CONTRACTS.md
+/// 4.3: the client closes when two pings in a row got no pong).
+async fn keep_alive(client: &mut Client) -> Result<(), String> {
+    match tokio::time::timeout(PING_INTERVAL * 2, client.ping()).await {
+        Ok(Ok(_pong)) => Ok(()),
+        Ok(Err(error)) => Err(crate::tool::text_of(error)),
+        Err(_) => Err("the engine did not answer a ping".to_string()),
     }
 }
 
@@ -121,7 +153,9 @@ enum Message<'a> {
 
 impl Line {
     /// Reads up to the end of the line. `false` at the end of the input
-    /// with nothing read.
+    /// with nothing read. A `select!` may drop this future at its `await`,
+    /// which comes before anything is taken from `input`: nothing is lost,
+    /// and the next call goes on with the same line.
     async fn read<R: AsyncBufRead + Unpin>(&mut self, input: &mut R) -> std::io::Result<bool> {
         loop {
             let available = input.fill_buf().await?;
