@@ -3081,7 +3081,47 @@ Merge the memory folders of the Claude accounts into one folder, and point every
 3. Import the memories that exist today (each Claude account, Codex) one time? Proposed: yes, read only, each fact marked with where it came from.
 4. Should whole chats go in, or only briefs? Proposed: briefs only. Whole chats stay where they are and are found by the search of section 11.
 
-## 33. Still to do for this list
+## 33. Claude and Codex work together: one builds or reviews, the other checks it
+
+Asked by the owner on 13 Nov, in a chat, in the owner's words:
+
+> one of the things that we need to have also inside repo Claude N GPT Astra like talk to each other to brainstorm and come up with ideas, you know? They won't, I won't one to review the code and then the other one to say if the review is good or not. Or if it's too much or something. We need to make both of those agents work together
+
+Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (section 26) and the change of agent in a chat (section 20).
+
+**The idea.** Claude Code and Codex (GPT) are two different models, so they miss different things. Pitwall lets them work as a pair on one task: each one reads what the other wrote and answers it. The owner gets one result that both agreed on, plus the points where they did not agree.
+
+**Three ways to pair them.**
+
+| Mode | What happens | Ends when |
+|---|---|---|
+| **Brainstorm** | Both get the same question. Each writes its ideas without seeing the other's. Then each reads the other's list and says what is good, what is wrong and what is missing. A last step merges the two into one list | Both have answered once, or the owner stops it |
+| **Review, then a check of the review** | Agent A reviews the diff. Agent B reads the diff and A's review, and marks each comment: right, wrong, or too much (a nitpick, or a change bigger than the task). B also adds what A missed | B has marked every comment |
+| **Build, then review** | Agent A builds. Agent B reviews. A fixes, or answers why not. It loops | B passes it, or the count of rounds hits its limit |
+
+**Rules.**
+
+- **Either agent can take either seat.** Claude reviews and Codex checks, or the other way. The owner picks a default for each repository.
+- **A limit on rounds** (proposed: 3), so two agents never argue without end. What is still open after the limit goes to the owner, in "Needs you" (section 30).
+- **The owner sees the talk.** One thread with both agents, each message marked with its agent, as in a group chat. The final result sits on top.
+- **Disagreements are shown, not hidden.** When the two do not agree, the owner sees both sides in one short line each, and decides.
+- **The checker cannot change code.** It has the Reviewer's permissions (7.2). Only the builder writes.
+- **Each agent runs on its own login.** Claude on the owner's Claude subscription, Codex on the owner's ChatGPT one. Pitwall never reads or copies either login (PLAN.md section 6).
+
+**Where it shows up.**
+
+- A "Second opinion" button on any review or answer: it sends that text to the other agent to check.
+- A ready workflow, "Pair review", in the workflows of section 26.
+- The review action of part 6 (section 2, "Models and chats") gets a setting: one reviewer, or a pair.
+
+**Open questions, each with a proposal.**
+
+1. Does each agent see the other's whole chat, or only its final answer? Proposed: only the final answer and the diff, so each one stays independent and the cost stays low.
+2. Who merges the brainstorm into one list? Proposed: Chief, or the agent that did not write last.
+3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
+4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else.
+
+## 34. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
