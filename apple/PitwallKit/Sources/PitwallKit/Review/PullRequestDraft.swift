@@ -36,7 +36,37 @@ public struct PullRequestDraft: Equatable, Sendable {
     ///   the last line.
     /// - `isDraft`: false.
     public static func make(chatTitles: [String]) -> PullRequestDraft {
-        notBuilt("A28a")
+        let titles = chatTitles.filter { !$0.isEmpty }
+        let title = fitted(titles.first ?? "")
+        var lines = [credit]
+        if !titles.isEmpty {
+            lines.append("")
+            lines.append(contentsOf: titles.map { "- `\(span($0))`" })
+        }
+        return PullRequestDraft(title: title, body: lines.joined(separator: "\n"), isDraft: false)
+    }
+
+    /// A title that no longer holds a control character, with no white space
+    /// at its two ends, cut to `Limits.prTitleMax` characters.
+    private static func fitted(_ title: String) -> String {
+        var replaced = ""
+        for scalar in title.unicodeScalars {
+            if scalar.value < 0x20 || scalar.value == 0x7f {
+                replaced.unicodeScalars.append(" ")
+            } else {
+                replaced.unicodeScalars.append(scalar)
+            }
+        }
+        let trimmed = replaced.trimmingCharacters(in: .whitespacesAndNewlines)
+        return String(trimmed.prefix(Limits.prTitleMax))
+    }
+
+    /// A title inside the code span of the body: a "`" becomes "'", and a
+    /// line end becomes a space, so nothing leaves the span.
+    private static func span(_ title: String) -> String {
+        title.replacingOccurrences(of: "`", with: "'")
+            .components(separatedBy: .newlines)
+            .joined(separator: " ")
     }
 
     public enum Problem: String, Error, Equatable, Sendable {
@@ -59,13 +89,26 @@ public struct PullRequestDraft: Equatable, Sendable {
 
     /// The first problem (the title, then the body), or `nil`: "Create" is on.
     public var problem: Problem? {
-        notBuilt("A28a")
+        if title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || title.count > Limits.prTitleMax
+            || PullRequestDraft.hasControlCharacter(title)
+        {
+            return .title
+        }
+        if body.utf8.count > Limits.prBodyMaxBytes {
+            return .body
+        }
+        return nil
     }
 
     /// The draft for the host: the title with no white space at its two
     /// ends, the body as it is.
     public var cleaned: PullRequestDraft {
-        notBuilt("A28a")
+        PullRequestDraft(
+            title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+            body: body,
+            isDraft: isDraft
+        )
     }
 
     /// The line about files that are not committed (CONTRACTS-6.md 5.3:
@@ -73,6 +116,15 @@ public struct PullRequestDraft: Equatable, Sendable {
     /// line. 1: "1 file is not committed: it is not in the pull request."
     /// More: "<n> files are not committed: they are not in the pull request."
     public static func uncommittedText(_ files: Int) -> String {
-        notBuilt("A28a")
+        switch files {
+        case ..<1: ""
+        case 1: "1 file is not committed: it is not in the pull request."
+        default: "\(files) files are not committed: they are not in the pull request."
+        }
+    }
+
+    /// True for a control character, which a title refuses.
+    private static func hasControlCharacter(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.value < 0x20 || $0.value == 0x7f }
     }
 }
