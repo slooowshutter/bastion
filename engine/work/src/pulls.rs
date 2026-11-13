@@ -669,11 +669,14 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    (`char::is_control`); `body` has more than `PR_BODY_MAX_BYTES` bytes.
 ///    The message says which rule, in your words, and holds neither the
 ///    title nor the body.
-/// 2. `git rev-list --count origin/<base_branch>..HEAD` in the
-///    worktree (`run`, `TOOL_TIMEOUT`). A count of 0, a status that is not
-///    0 (no such ref) and an output that is no number: `FAILED_PRECONDITION`
-///    with `NO_COMMIT`. A run that did not start or did not end:
-///    `TOOL_FAILED` with `PUSH_FAILED`.
+/// 2. `git rev-list --count <base>..refs/heads/<branch>` in the worktree
+///    (`run`, `TOOL_TIMEOUT`), the branch that `push_branch` sends and not
+///    `HEAD` (decision 18): an agent can switch the worktree off the
+///    branch. `<base>` is `origin/<base_branch>`, and the local
+///    `<base_branch>` when origin has no such ref (the no-origin case of
+///    5.3 rule 1). A count of 0, no base ref at all, and an output that is
+///    no number: `FAILED_PRECONDITION` with `NO_COMMIT`. A run that did not
+///    start or did not end: `TOOL_FAILED` with `PUSH_FAILED`.
 /// 3. `push(place, false)`. Its error is returned as it is.
 /// 4. `open_pull_request(place)`. `Some`: that one is the answer, with
 ///    `existed` true. Its error is returned.
@@ -694,29 +697,17 @@ pub async fn push_branch(place: Place<'_>, force: bool) -> Result<Option<pb::Pul
 ///    with `run_to_file` into `tmp`. The answer is built from that one
 ///    object: `number`, `url` and the state by the rules of
 ///    `pull_requests_of`, the checks and the counts by `checks_of`.
-///    `existed` is false. An object with no `number` above 0:
-///    `TOOL_FAILED` with `GH_FAILED`. When this read fails the pull
-///    request exists all the same: the error is returned, and the next
-///    click of the owner finds it with `existed` true.
+///    `existed` is false. When this read fails after the pull request was
+///    made — a run of `gh` that fails, an output that cannot be read, or an
+///    object with no `number` above 0 — the answer is `done` with no pull
+///    request: `Ok` of an empty one (decision 19). The pull request exists
+///    on GitHub all the same, and the next round of the `git:` stream shows
+///    it; an error would make the owner make a second one.
 pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draft: bool) -> Result<pb::PullRequest, EngineError> {
     check_title(title)?;
     check_body(body)?;
 
-    let range = format!("origin/{}..HEAD", place.base_branch);
-    let count = run(
-        &place.tools.git,
-        &["rev-list", "--count", &range],
-        place.worktree,
-        place.env,
-        TOOL_TIMEOUT,
-    )
-    .await
-    .map_err(|_| failed(PUSH_FAILED))?;
-    if !count.success() {
-        return Err(refused(NO_COMMIT));
-    }
-    let commits: u64 = count.stdout.trim().parse().map_err(|_| refused(NO_COMMIT))?;
-    if commits == 0 {
+    if commit_count(place).await? == 0 {
         return Err(refused(NO_COMMIT));
     }
 
@@ -775,7 +766,7 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
         return Err(failed(GH_FAILED));
     };
     let number_text = number.to_string();
-    let json = gh_to_file(
+    let json = match gh_to_file(
         place.tools,
         &[
             "pr",
@@ -790,9 +781,50 @@ pub async fn create_pull_request(place: Place<'_>, title: &str, body: &str, draf
         place.env,
         place.tmp,
     )
-    .await?;
-    let pull_request = view_pull_request(&json)?;
-    Ok(pull_request)
+    .await
+    {
+        Ok(json) => json,
+        Err(error) => {
+            tracing::warn!(%error, "the new pull request could not be read back");
+            return Ok(pb::PullRequest::default());
+        }
+    };
+    match view_pull_request(&json) {
+        Ok(pull_request) => Ok(pull_request),
+        Err(error) => {
+            tracing::warn!(%error, "the answer of the new pull request could not be read");
+            Ok(pb::PullRequest::default())
+        }
+    }
+}
+
+/// The commits of `refs/heads/<branch>` that the base does not have (5.3
+/// rule 1, decision 18). The range is `<base>..refs/heads/<branch>`, where
+/// `<base>` is `origin/<base_branch>` and the local `<base_branch>` when
+/// origin has no such ref. A count of 0, no base at all, and an output that
+/// is no number are `FAILED_PRECONDITION` with `NO_COMMIT`; a run that did
+/// not start or did not end is `TOOL_FAILED` with `PUSH_FAILED`.
+async fn commit_count(place: Place<'_>) -> Result<u64, EngineError> {
+    let ranges = [
+        format!("origin/{}..refs/heads/{}", place.base_branch, place.branch),
+        format!("{}..refs/heads/{}", place.base_branch, place.branch),
+    ];
+    for range in &ranges {
+        let outcome = run(
+            &place.tools.git,
+            &["rev-list", "--count", range],
+            place.worktree,
+            place.env,
+            TOOL_TIMEOUT,
+        )
+        .await
+        .map_err(|_| failed(PUSH_FAILED))?;
+        if !outcome.success() {
+            continue;
+        }
+        return outcome.stdout.trim().parse().map_err(|_| refused(NO_COMMIT));
+    }
+    Err(refused(NO_COMMIT))
 }
 
 /// The title rule of 5.3: 1 to `PR_TITLE_MAX` characters, no control
