@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
-use crate::conn::{self, Host, Via};
+use crate::conn::{self, Host, PeerInfo, Via};
 use crate::fwd;
 
 /// The path of the WebSocket on a host.
@@ -39,6 +39,15 @@ pub trait PeerIdentity: Send + Sync + 'static {
     /// True when the device at `peer` belongs to the same Tailscale user as
     /// this host.
     fn is_owner(&self, peer: SocketAddr) -> impl Future<Output = bool> + Send;
+
+    /// The Tailscale name of the machine at `peer`: the first label of
+    /// `Node.Name` of `tailscale whois` (CONTRACTS-7.md 4.3 step 9). Empty
+    /// when not known. Asked after `is_owner` for each WebSocket connection,
+    /// so it must answer from what `is_owner` learned, with no new process
+    /// (card E715 does that for `TailscaleIdentity`).
+    fn machine_name(&self, _peer: SocketAddr) -> impl Future<Output = String> + Send {
+        async { String::new() }
+    }
 }
 
 pub(crate) struct Shared<I> {
@@ -110,6 +119,15 @@ pub async fn bind(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, EngineEr
 /// The second half of `listen`: serves the listeners of `bind`. It returns
 /// the error of the first listener that fails.
 pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<String>, identity: I, host: Host) -> EngineError {
+    // The addresses of a pairing and of a keyed handshake (CONTRACTS-7.md 3.1).
+    let mut bound = Vec::new();
+    for listener in &listeners {
+        match listener.local_addr() {
+            Ok(address) => bound.push(address),
+            Err(error) => return EngineError::internal("the address of a WebSocket listener", error),
+        }
+    }
+    host.devices.pair_book().set_addresses(bound);
     let shared = Arc::new(Shared {
         identity,
         host,
@@ -132,8 +150,18 @@ pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<Stri
 /// it (CONTRACTS.md section 11.1).
 #[doc(hidden)]
 pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(identity: I, host: Host) -> std::io::Result<SocketAddr> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    listen_on_loopback_port_for_tests(identity, host, 0).await
+}
+
+/// For tests only: `listen_on_loopback_for_tests` on the port `port` of
+/// `127.0.0.1` (0: the system picks), for the host of card E711
+/// (CONTRACTS-7.md 16.1). Its address is the listen address of the pairing
+/// book of `host` (CONTRACTS-7.md 3.1).
+#[doc(hidden)]
+pub async fn listen_on_loopback_port_for_tests<I: PeerIdentity>(identity: I, host: Host, port: u16) -> std::io::Result<SocketAddr> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let address = listener.local_addr()?;
+    host.devices.pair_book().set_addresses(vec![address]);
     let shared = Arc::new(Shared {
         identity,
         host,
@@ -203,12 +231,17 @@ async fn upgrade<I: PeerIdentity>(
         Err(rejection) => return rejection.into_response(),
     };
     let host = shared.host.clone();
+    let peer_info = PeerInfo {
+        name: peer.to_string(),
+        address: Some(peer.ip()),
+        machine: shared.identity.machine_name(peer).await,
+    };
     upgrade
         .max_message_size(MAX_MESSAGE_FRAME)
         .max_frame_size(MAX_MESSAGE_FRAME)
         .on_upgrade(move |socket: WebSocket| async move {
             let (sink, stream) = socket.split();
-            conn::serve(WsRx { stream }, WsTx { sink, closed: false }, peer.to_string(), Via::Tailnet, host).await;
+            conn::serve_from(WsRx { stream }, WsTx { sink, closed: false }, peer_info, Via::Tailnet, host).await;
         })
 }
 
@@ -284,6 +317,15 @@ pub struct TailnetSelf {
 }
 
 impl TailscaleIdentity {
+    /// An identity that runs `program` as its `tailscale` and takes
+    /// `user_id` as the Tailscale user of this host, with an empty cache: for
+    /// tests with a fake `tailscale` script (card E715, CONTRACTS-7.md 15.1).
+    #[doc(hidden)]
+    pub fn with_program(program: String, user_id: i64) -> TailscaleIdentity {
+        let _ = (program, user_id);
+        pitwall_core::not_built("E715")
+    }
+
     /// Asks Tailscale who this host is. An error when Tailscale does not run.
     pub async fn load() -> Result<TailnetSelf, EngineError> {
         let mut last = EngineError::not_found("the tailscale program was not found");

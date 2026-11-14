@@ -8,7 +8,7 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand, ValueEnum};
 use pitwall_cli::frames::{Direction, frame_to_json};
-use pitwall_cli::{attach, doctor, tool};
+use pitwall_cli::{attach, doctor, pair, tool};
 use pitwall_core::Paths;
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceStore};
 use pitwall_protocol::ids::new_id;
@@ -43,6 +43,11 @@ enum Command {
     Token {
         #[command(subcommand)]
         command: TokenCommand,
+    },
+    /// Adds a phone: makes a one-time code, and answers the device that asks with it.
+    Pair {
+        #[command(subcommand)]
+        command: PairCommand,
     },
     /// The terminals of the engine.
     Term {
@@ -229,6 +234,22 @@ enum TokenCommand {
     },
     /// Refuses a device from now on.
     Revoke { device: String },
+    /// Prints each device: ID, name, token or key, kind, date of pairing, revoked.
+    List,
+}
+
+#[derive(Subcommand)]
+enum PairCommand {
+    /// Makes a one-time code for a phone, in place of the one before. Prints the link and the code.
+    New,
+    /// Prints the code that lives and the device that asks with it.
+    List,
+    /// Allows the device that asks. The device ID, or its first 8 characters.
+    Allow { device: String },
+    /// Denies the device that asks. The device ID, or its first 8 characters.
+    Deny { device: String },
+    /// Ends the code that lives.
+    End,
 }
 
 #[derive(Subcommand)]
@@ -291,6 +312,7 @@ async fn run() -> ExitCode {
         Command::Doctor => return run_doctor(&paths).await,
         Command::Frames { from, files, .. } => print_frames(from, &files),
         Command::Token { command } => token(&paths, command),
+        Command::Pair { command } => pair_command(&paths, command).await,
         Command::Term { command } => term(&paths, command).await,
         Command::Project { command } => project(&paths, command).await,
         Command::Workspace { command } => workspace(&paths, command).await,
@@ -465,6 +487,28 @@ fn token(paths: &Paths, command: TokenCommand) -> Result<(), String> {
             }
             devices.revoke(&device).map_err(|e| e.message)?;
         }
+        TokenCommand::List => {
+            for line in pair::token_list(paths)? {
+                println!("{line}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `pitwall pair` (CONTRACTS-7.md 4.5), on the local socket.
+async fn pair_command(paths: &Paths, command: PairCommand) -> Result<(), String> {
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    match command {
+        PairCommand::New => {
+            for line in pair::pair_new(&mut client).await? {
+                println!("{line}");
+            }
+        }
+        PairCommand::List => println!("{}", pair::pair_list(&mut client).await?),
+        PairCommand::Allow { device } => pair::pair_allow(&mut client, &device).await?,
+        PairCommand::Deny { device } => pair::pair_deny(&mut client, &device).await?,
+        PairCommand::End => pair::pair_end(&mut client).await?,
     }
     Ok(())
 }
