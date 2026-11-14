@@ -3121,7 +3121,58 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
 4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else.
 
-## 34. Still to do for this list
+## 34. A new workspace shows each step of its setup in a terminal, not one wait
+
+Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
+
+> when we start new workspace we copy env run script pnpm install all those stuff we should show them logged in terminal so we can see what's going on rather than just single wait...
+
+**What happens today.** The engine runs the steps of ARCHITECTURE.md section 22.2: name, fetch and worktree, copy list, shared folders, `.context`, ports, setup command. Until the last step, the owner sees one amber line in the header that changes text ("Setting up: Copying files", `WorkspaceList.stepText`) and a dot that pulses in the list. He does not see which branch it came from, which files were copied, or how long a step takes. The "Setup" terminal opens only at the last step, and only when the project has a setup command. With no setup command, nothing is ever logged.
+
+**What changes.** The "Setup" terminal opens at the first step, for every new workspace, and every step writes its lines there as it runs. The setup command then runs in that same terminal, so its output (for example `pnpm install`) follows the engine's lines with no gap. One place shows the whole story, from "picking a name" to "ready".
+
+**How it looks.** The look of the screenshot: a muted prompt, a header for each group, a green tick with the time of each step, and a short summary at the end.
+
+```
+pitwall ❯ new workspace lusaka · Home Mac · from main
+
+▶ Worktree
+  ✔ git fetch origin main (1.2s)
+  ✔ branch lusaka from origin/main at cb08615 (0.3s)
+▶ Files
+  ✔ copied .env, .env.local, ios/GoogleService-Info.plist (3 files)
+  ✔ linked .turbo to the main folder
+  ✔ made .context
+  ✔ ports 41020 to 41029 (PITWALL_PORT=41020)
+▶ Setup
+  lusaka ❯ pnpm install && pnpm prisma generate
+  Packages: +1204
+  Progress: resolved 1204, reused 1198, downloaded 6, added 1204, done
+  ✔ Generated Prisma Client (v6.2.1) in 212ms
+
+ℹ ready in 41.8s
+lusaka ❯ █
+```
+
+**Rules.**
+
+- **Names, never values.** A line names a copied file, never what is inside it. The masking of section 17.6 applies to every line the engine writes here.
+- **A failure stops at its step and says why.** A red cross on that step with the error in one or two lines (for example "the branch lusaka exists on origin, took lusaka-2", or the last lines of `pnpm install`), then "Retry from this step". The header line keeps its short text and a click on it opens this tab.
+- **The chat does not wait.** The chat can start as soon as the worktree exists, as today (section 22.2, step 7). The terminal keeps logging beside it.
+- **A command that the owner did not approve** (section 22.2: it came with a clone, or a teammate changed it) is still typed and not entered. The log says it plainly above the prompt: "This setup command is new on this host. Read it, then press Return to run it."
+- **It stays.** The tab is not closed at "ready". The owner closes it, or it goes with the workspace. A workspace made while the app was closed shows its full log when he opens it.
+- **The same log everywhere these steps run:** restore (22.6), move and "take offline" (22.10), and "Copy again" of the `.env` files.
+
+**What exists already.** The engine sends the current step to the app (`WorkspaceStep`), and the app opens the "Setup" tab by itself one time (`AppModel.swift`, `setupsShown`). The terminal registry can open a named terminal for a workspace (`engine/work/src/create.rs`, step SETUP). What is new: open that terminal at step NAME, and let the engine write its own lines into it.
+
+**Open questions, each with a proposal.**
+
+1. How does the engine write its lines into the terminal? Proposed: as output of the terminal (the same stream the app already shows), not typed into the shell, so they never run as a command and they stay out of the shell history. Not checked yet if the registry of `engine/term` can do it.
+2. Does the tab open by itself even when the owner is on another workspace? Proposed: no. It opens when he opens that workspace, and the dot in the list says "setting up" until then.
+3. Does a workspace with no setup command keep the tab after "ready"? Proposed: yes, the log is short and it shows what was copied. The owner can close it.
+4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
+
+## 35. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
