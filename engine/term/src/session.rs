@@ -109,7 +109,7 @@ enum Ending {
 enum ToWriter {
     Bytes(Vec<u8>),
     /// Change the size by one row and back.
-    Redraw(u16, u16),
+    Redraw,
 }
 
 struct Inner {
@@ -260,7 +260,9 @@ impl TerminalSession {
         let (exit_tx, exit_rx) = oneshot::channel();
         let log_reader = log.reader();
 
-        tokio::spawn(write_loop(writer, writer_rx, waiting.clone()));
+        tokio::spawn(write_loop(writer, writer_rx, waiting.clone(), status_rx.clone(), || {
+            tokio::time::sleep(limits::REDRAW_PAUSE)
+        }));
         let step_wait = options.step_wait;
         tokio::spawn(async move {
             let status = tokio::select! {
@@ -669,8 +671,7 @@ impl Core {
             }
             Command::Redraw => {
                 if !exited {
-                    let (cols, rows) = self.screen.size();
-                    let _ = self.writer.send(ToWriter::Redraw(cols, rows));
+                    let _ = self.writer.send(ToWriter::Redraw);
                 }
             }
             // `run` handles it before it comes here.
@@ -750,7 +751,20 @@ fn replay(reader: &LogReader, screen: &mut Screen) {
 /// The writer task: input, answers to queries, and size changes, in order.
 /// `waiting` counts the bytes in the queue: the session refuses input and
 /// drops answers when too much waits for a program that does not read.
-async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<ToWriter>, waiting: Arc<AtomicUsize>) {
+/// `status` gives the size of now: a redraw goes back to it, not to the size
+/// of the time when it was asked, so a resize from a viewer in the pause of
+/// the redraw stays (found with the second viewer, CONTRACTS-7.md 11.5).
+/// `pause` is the wait of a redraw: `REDRAW_PAUSE`, or a gate in a test.
+async fn write_loop<P, F>(
+    mut writer: PtyWriter,
+    mut queue: mpsc::UnboundedReceiver<ToWriter>,
+    waiting: Arc<AtomicUsize>,
+    status: watch::Receiver<Status>,
+    pause: P,
+) where
+    P: Fn() -> F,
+    F: std::future::Future<Output = ()>,
+{
     while let Some(message) = queue.recv().await {
         let result = match message {
             ToWriter::Bytes(bytes) => {
@@ -758,11 +772,24 @@ async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<To
                 waiting.fetch_sub(bytes.len(), Ordering::Relaxed);
                 result
             }
-            ToWriter::Redraw(cols, rows) => {
+            ToWriter::Redraw => {
+                let size = || {
+                    let now = status.borrow();
+                    (now.cols, now.rows)
+                };
+                let (cols, rows) = size();
                 let other = if rows > limits::MIN_TERMINAL_SIZE { rows - 1 } else { rows + 1 };
                 let first = writer.resize(cols, other);
-                tokio::time::sleep(limits::REDRAW_PAUSE).await;
-                first.and(writer.resize(cols, rows))
+                pause().await;
+                let (mut cols, mut rows) = size();
+                let mut result = first.and(writer.resize(cols, rows));
+                // `Core` sets the status, then resizes: a resize between the
+                // read and the call above shows here, and goes last.
+                while size() != (cols, rows) {
+                    (cols, rows) = size();
+                    result = result.and(writer.resize(cols, rows));
+                }
+                result
             }
         };
         if let Err(error) = result {
@@ -790,4 +817,137 @@ async fn sleep_until(at: Option<Instant>) {
 
 fn unix_seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::fd::OwnedFd;
+
+    use tokio::sync::Notify;
+    use tokio::task::JoinHandle;
+
+    use super::*;
+    use crate::pty::PtyControl;
+
+    /// A writer task on a real PTY, whose redraw pause ends only when the
+    /// test says so. The test plays `Core`: it sets the status, then resizes.
+    struct Rig {
+        master: OwnedFd,
+        handle: PtyHandle,
+        control: PtyControl,
+        status: watch::Sender<Status>,
+        queue: mpsc::UnboundedSender<ToWriter>,
+        paused: mpsc::UnboundedReceiver<()>,
+        go: Arc<Notify>,
+        task: JoinHandle<()>,
+    }
+
+    impl Rig {
+        fn start() -> Rig {
+            let spec = SpawnSpec {
+                argv: vec!["/bin/sleep".into(), "30".into()],
+                cwd: std::env::temp_dir(),
+                env: Vec::new(),
+                cols: 80,
+                rows: 24,
+            };
+            let pty = Pty::spawn(&spec).expect("a PTY");
+            let master = pty.master().expect("the master");
+            let (_reader, writer, control) = pty.split();
+            let handle = control.handle().expect("a handle");
+            let (status, status_rx) = watch::channel(Status {
+                state: State::Running,
+                epoch: 1,
+                cols: 80,
+                rows: 24,
+                title: String::new(),
+                exit: None,
+            });
+            let (queue, queue_rx) = mpsc::unbounded_channel();
+            let (paused_tx, paused) = mpsc::unbounded_channel();
+            let go = Arc::new(Notify::new());
+            let gate = go.clone();
+            let pause = move || {
+                let (paused_tx, gate) = (paused_tx.clone(), gate.clone());
+                async move {
+                    let _ = paused_tx.send(());
+                    gate.notified().await;
+                }
+            };
+            let task = tokio::spawn(write_loop(writer, queue_rx, Arc::new(AtomicUsize::new(0)), status_rx, pause));
+            Rig {
+                master,
+                handle,
+                control,
+                status,
+                queue,
+                paused,
+                go,
+                task,
+            }
+        }
+
+        fn size(&self) -> (u16, u16) {
+            let size = rustix::termios::tcgetwinsize(&self.master).expect("the size");
+            (size.ws_col, size.ws_row)
+        }
+
+        /// What `Core` does for `resize_terminal`.
+        fn resize(&self, cols: u16, rows: u16) {
+            self.status.send_modify(|s| (s.cols, s.rows) = (cols, rows));
+            self.handle.resize(cols, rows).expect("resize");
+        }
+
+        /// Asks a redraw, and comes back in its pause.
+        async fn redraw(&mut self) {
+            self.queue.send(ToWriter::Redraw).expect("the writer runs");
+            self.paused.recv().await.expect("the pause starts");
+        }
+
+        /// Ends the pause and the writer, and gives the size it left.
+        async fn finish(self) -> (u16, u16) {
+            let Rig {
+                master,
+                mut control,
+                queue,
+                go,
+                task,
+                ..
+            } = self;
+            go.notify_one();
+            drop(queue);
+            task.await.expect("the writer ends");
+            let size = rustix::termios::tcgetwinsize(&master).expect("the size");
+            let _ = control.stop(Duration::from_millis(300)).await;
+            (size.ws_col, size.ws_row)
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e712_unit_a_resize_in_the_pause_of_a_redraw_stays() {
+        let mut rig = Rig::start();
+        rig.redraw().await;
+        assert_eq!(rig.size(), (80, 23), "one row less in the pause");
+        rig.resize(100, 30);
+        assert_eq!(rig.finish().await, (100, 30));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e712_unit_two_resizes_in_the_pause_the_last_stays() {
+        let mut rig = Rig::start();
+        rig.redraw().await;
+        rig.resize(100, 30);
+        rig.resize(90, 40);
+        assert_eq!(rig.finish().await, (90, 40));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e712_unit_a_redraw_starts_from_the_size_of_now() {
+        let mut rig = Rig::start();
+        rig.resize(120, 50);
+        rig.redraw().await;
+        assert_eq!(rig.size(), (120, 49));
+        rig.resize(100, 30);
+        assert_eq!(rig.finish().await, (100, 30));
+    }
 }

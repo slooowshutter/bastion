@@ -922,6 +922,14 @@ impl Engine {
             Body::UnregisterDevice(_) => self.unregister_device(caller).await.map(done),
             Body::AnswerDeviceRun(answer) => self.answer_device_run(caller, answer).await.map(done),
             Body::RunDeviceCommand(run) => device_run::run(&run, &self.inner.options.home).await.map(Outcome::DeviceRunResult),
+            // Part 7 (CONTRACTS-7.md section 8): the cards of S7b fill these.
+            Body::AnswerPair(_)
+            | Body::RegisterPush(_)
+            | Body::RemovePush(_)
+            | Body::SetPresence(_)
+            | Body::SetPushKey(_)
+            | Body::BeginPairing(_)
+            | Body::EndPairing(_) => Err(part7_later()),
             // The name only: a field of a command can hold a secret.
             other => Err(EngineError::internal(
                 "a command",
@@ -1596,7 +1604,20 @@ fn body_name(body: &Body) -> &'static str {
         Body::UnregisterDevice(_) => "unregister_device",
         Body::AnswerDeviceRun(_) => "answer_device_run",
         Body::RunDeviceCommand(_) => "run_device_command",
+        Body::AnswerPair(_) => "answer_pair",
+        Body::RegisterPush(_) => "register_push",
+        Body::RemovePush(_) => "remove_push",
+        Body::SetPresence(_) => "set_presence",
+        Body::SetPushKey(_) => "set_push_key",
+        Body::BeginPairing(_) => "begin_pairing",
+        Body::EndPairing(_) => "end_pairing",
     }
+}
+
+/// The answer to a command of part 7 until its card is built. S7b replaces
+/// each use with the call of its card.
+fn part7_later() -> EngineError {
+    EngineError::invalid("not built yet")
 }
 
 /// The copy step of a workspace, for `create.rs` and `copy_again`.
@@ -1662,5 +1683,84 @@ mod folder_access_tests {
         let error = check_folder_access(&file).await.expect_err("not a folder");
         assert_eq!(error.code, ErrorCode::FailedPrecondition);
         assert!(!error.message.contains(dir.path().to_str().expect("utf-8")));
+    }
+}
+
+#[cfg(test)]
+mod part7_tests {
+    use pitwall_net::client::{Client, Credentials};
+    use pitwall_net::conn::{self, Host, Via};
+    use pitwall_net::devices::DeviceStore;
+    use pitwall_net::local::LocalListener;
+    use pitwall_term::registry::RegistryOptions;
+
+    use super::*;
+
+    /// The seven commands of part 7 on a connection of version 2 pass the
+    /// version check and reach this engine, which answers them
+    /// `INVALID_ARGUMENT` until the cards of S7b (CONTRACTS-7.md 15.2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e702_unit_new_commands_on_version_2_are_not_built_yet() {
+        let dir = tempfile::Builder::new().prefix("pw702w").tempdir_in("/tmp").expect("temp dir");
+        let paths = Paths::new(dir.path().join("root"));
+        std::fs::create_dir_all(dir.path().join("root/state")).expect("state");
+        let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = Registry::load(options).await.expect("the registry");
+        let _engine = Engine::start(EngineOptions {
+            paths: paths.clone(),
+            store,
+            registry: registry.clone(),
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.path().join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the device store");
+        let device_id = new_id();
+        let token = devices.issue(&device_id, "test device").expect("a token");
+        let (_stopping, stopped) = watch::channel(false);
+        let host = Host {
+            name: "Test Host".into(),
+            build: pitwall_core::BUILD.into(),
+            devices,
+            registry,
+            stopping: stopped,
+        };
+        let listener = LocalListener::bind(&paths.socket()).expect("the local socket");
+        tokio::spawn(async move {
+            while let Ok((rx, tx)) = listener.accept().await {
+                tokio::spawn(conn::serve(rx, tx, "test".into(), Via::Local, host.clone()));
+            }
+        });
+        let credentials = Credentials {
+            device_id,
+            token,
+            build: pitwall_core::BUILD.into(),
+        };
+        let mut client = Client::connect_local(&paths.socket(), &credentials).await.expect("the handshake");
+        assert_eq!(client.welcome().protocol, 2);
+        for body in [
+            Body::AnswerPair(pb::AnswerPair::default()),
+            Body::RegisterPush(pb::RegisterPush::default()),
+            Body::RemovePush(pb::RemovePush {}),
+            Body::SetPresence(pb::SetPresence::default()),
+            Body::SetPushKey(pb::SetPushKey::default()),
+            Body::BeginPairing(pb::BeginPairing {}),
+            Body::EndPairing(pb::EndPairing::default()),
+        ] {
+            let name = body_name(&body);
+            match client.command(body).await.expect("a result").result {
+                Some(Outcome::Error(error)) => {
+                    assert_eq!(error.code, ErrorCode::InvalidArgument as i32, "{name}");
+                    assert_eq!(error.message, "not built yet", "{name}");
+                }
+                other => panic!("{name}: {other:?}"),
+            }
+        }
     }
 }
