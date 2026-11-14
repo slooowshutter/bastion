@@ -109,7 +109,7 @@ private actor ScriptedHost {
             }
             self.reply(to: command, on: link)
             return
-        case nil:
+        case .keyProof, .pairRequest, .pairCancel, nil:
             return
         }
         if let frame = try? FrameCodec.encode(reply) { push(link, frame) }

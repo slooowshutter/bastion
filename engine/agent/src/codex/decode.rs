@@ -1451,6 +1451,20 @@ impl NoteState for State {
         self.open_requests.clear();
     }
 
+    /// An engine question (CONTRACTS-4.md section 9) has no request of the
+    /// agent to answer: its JSON `id` is null.
+    fn add_approval(&mut self, request_id: &str, item_id: &str) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.insert(
+                request_id.to_string(),
+                ApprovalState {
+                    id: Value::Null,
+                    item_id: item_id.to_string(),
+                },
+            );
+        }
+    }
+
     fn take_approval(&mut self, request_id: &str) -> Option<String> {
         self.turn
             .as_mut()

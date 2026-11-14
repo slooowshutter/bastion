@@ -71,6 +71,14 @@ pub fn arguments(spec: &Spec) -> Vec<String> {
         args.extend(["--mcp-config".to_string(), spec.mcp_config.clone()]);
         args.extend(["--allowedTools".to_string(), spec.allowed_tools.clone()]);
     }
+    // Claude splits this list at a comma: each name is checked to hold none
+    // (CONTRACTS-4.md 10.1).
+    if !spec.disallowed_tools.is_empty() {
+        args.extend(["--disallowedTools".to_string(), spec.disallowed_tools.join(",")]);
+    }
+    if !spec.agents_json.is_empty() {
+        args.extend(["--agents".to_string(), spec.agents_json.clone()]);
+    }
     if !spec.resume.is_empty() {
         args.extend(["--resume".to_string(), spec.resume.clone()]);
     }
@@ -441,6 +449,26 @@ mod tests {
              --allowedTools mcp__pitwall__workspace_info --resume abc"
         );
         assert!(!args.contains(&"-p".to_string()) && !args.contains(&"--replay-user-messages".to_string()));
+    }
+
+    #[test]
+    fn e413_tools_off_and_subagents_come_before_resume() {
+        let mut spec = spec("");
+        spec.mcp_config = "{}".to_string();
+        spec.allowed_tools = "mcp__pitwall".to_string();
+        spec.resume = "abc".to_string();
+        spec.disallowed_tools = vec!["Bash".to_string(), "WebSearch".to_string()];
+        spec.agents_json = r#"{"a":{"description":"d","prompt":"p"}}"#.to_string();
+        assert_eq!(
+            arguments(&spec)[8..].join(" "),
+            "--append-system-prompt start --mcp-config {} --allowedTools mcp__pitwall \
+             --disallowedTools Bash,WebSearch --agents {\"a\":{\"description\":\"d\",\"prompt\":\"p\"}} --resume abc"
+        );
+        // None of them: no flag.
+        spec.disallowed_tools.clear();
+        spec.agents_json.clear();
+        let args = arguments(&spec);
+        assert!(!args.iter().any(|arg| arg == "--disallowedTools" || arg == "--agents"), "{args:?}");
     }
 
     #[tokio::test]

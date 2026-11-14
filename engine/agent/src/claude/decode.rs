@@ -93,7 +93,7 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
+use pitwall_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,7 @@ use crate::journal::{RecordRef, Source};
 #[cfg(test)]
 use crate::notes;
 pub use crate::notes_events::CUT_INPUT;
-use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, make, raw_event};
+use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, input_json_of, make, raw_event};
 
 /// Changes when the same records can give other stored events. It is the
 /// epoch of every `session:` stream (CONTRACTS-3.md section 11.2), and the
@@ -114,7 +114,8 @@ use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, ma
 /// 2: every field of an event that a frame fills has a limit (section 5.6).
 /// 3: `TurnCompleted.limit`, and the notes `account` and `limit_wait`
 /// (CONTRACTS-6.md section 9).
-pub const DECODER_VERSION: u32 = 3;
+/// 4: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9).
+pub const DECODER_VERSION: u32 = 4;
 
 type Events = Vec<pb::AgentEvent>;
 
@@ -1200,6 +1201,12 @@ impl NoteState for State {
         self.turn = None;
     }
 
+    fn add_approval(&mut self, request_id: &str, item_id: &str) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.insert(request_id.to_string(), item_id.to_string());
+        }
+    }
+
     fn take_approval(&mut self, request_id: &str) -> Option<String> {
         self.turn.as_mut().and_then(|turn| turn.approvals.remove(request_id))
     }
@@ -1345,15 +1352,6 @@ fn tool_result_output(content: Option<&Value>) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
-    }
-}
-
-fn input_json_of(input: &Value) -> (String, bool) {
-    let text = serde_json::to_string(input).unwrap_or_default();
-    if text.len() > TOOL_INPUT_EVENT_MAX_BYTES {
-        (CUT_INPUT.to_string(), true)
-    } else {
-        (text, false)
     }
 }
 

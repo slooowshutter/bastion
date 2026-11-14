@@ -7,13 +7,13 @@ use std::path::Path;
 use bytes::Bytes;
 use futures_util::{SinkExt, StreamExt};
 use pitwall_core::limits;
-use pitwall_protocol::PROTOCOL_VERSION;
 use pitwall_protocol::frame::{self, FLAG_INPUT, TerminalHeader};
 use pitwall_protocol::ids::{StreamName, new_id};
 use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
 use pitwall_protocol::pb::client_message::Body as FromClient;
 use pitwall_protocol::pb::host_message::Body as FromHost;
 use pitwall_protocol::pb::{self};
+use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -32,7 +32,9 @@ pub struct Credentials {
 pub enum ClientError {
     #[error(transparent)]
     Carrier(#[from] CarrierError),
-    /// The host answered `hello` with `reject`.
+    /// The host answered `hello` with `reject`. For `UPDATE_REQUIRED` from a
+    /// host of protocol 2 or later, `protocol_min` and `protocol_max` of the
+    /// reject are the range of the host (0 from a host of protocol 1).
     #[error("the host refused the connection: {0:?}")]
     Rejected(pb::Reject),
     #[error("the host broke the protocol: {0}")]
@@ -88,11 +90,13 @@ impl Client {
         client
             .send(FromClient::Hello(pb::Hello {
                 protocol: PROTOCOL_VERSION,
+                protocol_min: PROTOCOL_VERSION_MIN,
                 build: credentials.build.clone(),
                 device_id: credentials.device_id.clone(),
                 token: credentials.token.clone(),
                 session_id: new_id(),
                 resume: Vec::new(),
+                client_nonce: Vec::new(),
             }))
             .await?;
         let first = tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, client.read())
@@ -102,6 +106,14 @@ impl Client {
             Some(Incoming::Message(pb::HostMessage {
                 body: Some(FromHost::Welcome(welcome)),
             })) => {
+                // A version that this client does not speak is a bad
+                // handshake (CONTRACTS-7.md 2.2, the client, rule 1).
+                if !(PROTOCOL_VERSION_MIN..=PROTOCOL_VERSION).contains(&welcome.protocol) {
+                    return Err(ClientError::Protocol(format!(
+                        "the host chose protocol {}, this client speaks {PROTOCOL_VERSION_MIN} to {PROTOCOL_VERSION}",
+                        welcome.protocol
+                    )));
+                }
                 client.welcome = welcome;
                 Ok(client)
             }
@@ -113,7 +125,8 @@ impl Client {
         }
     }
 
-    /// The `welcome` of the host.
+    /// The `welcome` of the host. Its `protocol` is the version of this
+    /// connection for its whole life.
     pub fn welcome(&self) -> &pb::Welcome {
         &self.welcome
     }
@@ -320,5 +333,78 @@ impl CarrierTx for WsClientTx {
 
     async fn close(&mut self) {
         let _ = self.sink.close().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
+
+    use super::*;
+
+    /// A host of one answer: it reads the `hello`, sends `answer`, and gives
+    /// the `hello` back.
+    async fn against(answer: FromHost) -> (Result<Client, ClientError>, pb::Hello) {
+        let (ours, theirs) = tokio::net::UnixStream::pair().expect("a socket pair");
+        let (rx, tx) = local::split(ours);
+        let (mut host_rx, mut host_tx) = local::split(theirs);
+        let host = tokio::spawn(async move {
+            let first = host_rx.recv().await.expect("a frame").expect("not closed");
+            let hello = match decode_client(&first).expect("decodes") {
+                ClientFrame::Message(pb::ClientMessage {
+                    body: Some(FromClient::Hello(hello)),
+                }) => hello,
+                other => panic!("not a hello: {other:?}"),
+            };
+            let frame = encode_host(&pb::HostMessage { body: Some(answer) }).expect("encodes");
+            host_tx.send(Bytes::from(frame)).await.expect("send");
+            (hello, host_rx, host_tx)
+        });
+        let credentials = Credentials {
+            device_id: new_id(),
+            token: "t".into(),
+            build: "b".into(),
+        };
+        let client = Client::over(rx, tx, &credentials).await;
+        let (hello, _rx, _tx) = host.await.expect("the host task");
+        (client, hello)
+    }
+
+    #[tokio::test]
+    async fn e702_unit_the_client_sends_its_range_and_checks_the_welcome() {
+        for protocol in 0..=3 {
+            let welcome = pb::Welcome {
+                protocol,
+                ..Default::default()
+            };
+            let (client, hello) = against(FromHost::Welcome(welcome)).await;
+            assert_eq!((hello.protocol, hello.protocol_min), (2, 1), "the range 1 to 2");
+            assert!(hello.client_nonce.is_empty(), "no keys before their card");
+            match (protocol, client) {
+                (1 | 2, Ok(client)) => assert_eq!(client.welcome().protocol, protocol),
+                (0 | 3, Err(ClientError::Protocol(_))) => {}
+                (_, other) => panic!("welcome {protocol}: {:?}", other.map(|c| c.welcome().clone())),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn e702_unit_the_client_gives_the_range_of_a_reject() {
+        // A host of protocol 1 sends no range.
+        let old = pb::Reject {
+            code: pb::RejectCode::UpdateRequired as i32,
+            ..Default::default()
+        };
+        let new = pb::Reject {
+            protocol_min: 3,
+            protocol_max: 4,
+            ..old.clone()
+        };
+        for (reject, range) in [(old, (0, 0)), (new, (3, 4))] {
+            match against(FromHost::Reject(reject)).await.0 {
+                Err(ClientError::Rejected(reject)) => assert_eq!((reject.protocol_min, reject.protocol_max), range),
+                other => panic!("not a reject: {:?}", other.map(|c| c.welcome().clone())),
+            }
+        }
     }
 }

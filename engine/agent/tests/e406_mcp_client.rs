@@ -404,3 +404,46 @@ async fn e406_server_error_is_passed() {
     let result = call(&client, json!({"error": {"code": -32602, "message": "bad arguments"}}), WAIT).await;
     assert_eq!(result.expect("the call"), Err((-32602, "bad arguments".to_string())));
 }
+
+/// A server that, after its list, sleeps, then writes a line far above the
+/// size of a pipe before it reads its stdin again.
+const WRITES_BEFORE_IT_READS: &str = r#"
+import json, sys, time
+def send(m):
+    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for raw in sys.stdin:
+    m = json.loads(raw)
+    method, i = m.get("method"), m.get("id")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": i, "result": {"protocolVersion": "2025-06-18", "capabilities": {}, "serverInfo": {"name": "w", "version": "1"}}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": i, "result": {"tools": []}})
+        time.sleep(0.5)
+        send({"jsonrpc": "2.0", "method": "notifications/message", "params": {"data": "y" * 300000}})
+    elif method == "tools/call":
+        send({"jsonrpc": "2.0", "id": i, "result": {"content": [], "isError": False}})
+"#;
+
+/// F1E (finding 7): the client reads while a large line waits to go out. The
+/// old reader blocked in the write, the server blocked in its own write, and
+/// the call ended with `Timeout`.
+#[tokio::test]
+async fn e406_large_line_out_does_not_block_reading() {
+    let mut child = Command::new("python3")
+        .arg("-c")
+        .arg(WRITES_BEFORE_IT_READS)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("python3 starts the server");
+    let stdin = child.stdin.take().expect("stdin is piped");
+    let stdout = child.stdout.take().expect("stdout is piped");
+    let (client, _tools, _events) = timeout(STEP, McpClient::start(StdioTransport::new(stdin, stdout), "test", WAIT))
+        .await
+        .expect("start within the time limit")
+        .expect("the handshake succeeds");
+    let result = call(&client, json!({"text": "z".repeat(300_000)}), Duration::from_secs(4)).await;
+    assert!(matches!(result, Ok(Ok(_))), "{:?}", result.map(|r| r.map(|_| ())));
+}

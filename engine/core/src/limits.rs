@@ -1,6 +1,7 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
-//! CONTRACTS-5.md section 20 and of CONTRACTS-4.md section 16. Code never
+//! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16 and of
+//! CONTRACTS-7.md section 14. Code never
 //! writes one of these numbers a second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
@@ -730,3 +731,77 @@ pub const DEVICE_PENDING_MAX: usize = 4;
 
 /// The output of a device command. Goes to the agent's context.
 pub const DEVICE_OUTPUT_MAX_BYTES: usize = 65_536;
+
+// ------------------------------------------------ part 7 (CONTRACTS-7.md 14)
+// `PROTOCOL_VERSION` and `PROTOCOL_VERSION_MIN` stay in `pitwall_protocol`.
+// `DEVICE_NAME_MAX` and `PORT_STABLE` exist above. The names that are
+// "client only" are in `Limits.swift` alone.
+
+/// A nonce of the keyed handshake and of a pairing request: 256 random bits
+/// never repeat (CONTRACTS-7.md 3.1).
+pub const AUTH_NONCE_BYTES: usize = 32;
+
+/// A P-256 public key, SEC1 uncompressed: the form that `ring` and CryptoKit
+/// (`x963Representation`) both read.
+pub const P256_PUBLIC_KEY_BYTES: usize = 65;
+
+/// A P-256 signature in the fixed form `r ‖ s`.
+pub const P256_SIGNATURE_BYTES: usize = 64;
+
+/// An HMAC-SHA256 of CONTRACTS-7.md 3.3: its full output.
+pub const PAIR_PROOF_BYTES: usize = 32;
+
+/// Characters of a pairing code, 5 bits each: 60 random bits (the lead's
+/// number, CONTRACTS-7.md 4.2).
+pub const PAIR_CODE_CHARS: usize = 12;
+
+/// The life of a pairing offer; also how long a kept outcome lives after the
+/// end of its offer, and the longest time that a phone waits (the lead's
+/// number, CONTRACTS-7.md 4.2 to 4.6).
+pub const PAIR_OFFER_TTL: Duration = Duration::from_secs(600);
+
+/// Proofs that do not hold before an offer ends (the lead's number,
+/// CONTRACTS-7.md 4.3 step 8) (engine only).
+pub const PAIR_TRIES_MAX: u32 = 5;
+
+/// Failed tries of one peer address that count on one offer: a tailnet node
+/// has two addresses, so one device counts at most 4 (CONTRACTS-7.md 4.3
+/// step 8) (engine only).
+pub const PAIR_TRIES_PER_PEER_MAX: u32 = 2;
+
+/// Addresses in `pair_pending` and `key_challenge`. The count fits the one
+/// byte of CONTRACTS-7.md 3.3.
+pub const PAIR_ADDRESSES_MAX: usize = 8;
+
+/// A pair link `pitwall://pair?...`: fits a QR code of level M
+/// (CONTRACTS-7.md 5.1).
+pub const PAIR_LINK_MAX_BYTES: usize = 1_024;
+
+/// A push token of Apple in hex: 32 bytes today, and Apple says they can
+/// grow (CONTRACTS-7.md 7.3) (engine only).
+pub const PUSH_TOKEN_MAX_CHARS: usize = 200;
+
+/// `RegisterPush.topic`, in characters: a bundle ID (engine only).
+pub const PUSH_TOPIC_MAX: usize = 100;
+
+/// The title of a push, in characters: one line on a locked screen (engine
+/// only).
+pub const PUSH_TITLE_MAX: usize = 60;
+
+/// The body of a push, in characters: two lines on a locked screen (engine
+/// only).
+pub const PUSH_BODY_MAX: usize = 120;
+
+/// The body of one push: Apple's limit for an alert (engine only).
+pub const APNS_PAYLOAD_MAX_BYTES: usize = 4_096;
+
+/// The token of Apple is made again after this: Apple refuses one older
+/// than an hour, and one made again sooner than 20 minutes (engine only).
+pub const APNS_TOKEN_REFRESH: Duration = Duration::from_secs(3_000);
+
+/// One run of `curl` to Apple, as its `--max-time` (engine only).
+pub const APNS_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `apns-expiration`: Apple drops a push that it could not deliver by then
+/// (engine only).
+pub const PUSH_EXPIRY: Duration = Duration::from_secs(3_600);

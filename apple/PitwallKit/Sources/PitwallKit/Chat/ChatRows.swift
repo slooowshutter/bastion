@@ -284,14 +284,20 @@ public struct ApprovalRow: Equatable, Sendable, Identifiable {
     /// Card A38. `ApprovalButtons.denyNote` of a request of part 5. `nil`
     /// for a request of part 3.
     public var denyNote: String?
+    /// The request, when its `server` is set: a question of the engine
+    /// before an outside tool or `run_agent` (CONTRACTS-4.md 9, 11.5). Its
+    /// card shows the server and the options of the request. `nil`: a
+    /// question of the agent, with "Allow" and "Deny".
+    public var engineQuestion: PWApprovalRequested?
 
-    public init(id: String, gapAbove: ChatGap, requestID: String, itemID: String, summary: ApprovalSummary, isFirst: Bool) {
+    public init(id: String, gapAbove: ChatGap, requestID: String, itemID: String, summary: ApprovalSummary, isFirst: Bool, engineQuestion: PWApprovalRequested? = nil) {
         self.id = id
         self.gapAbove = gapAbove
         self.requestID = requestID
         self.itemID = itemID
         self.summary = summary
         self.isFirst = isFirst
+        self.engineQuestion = engineQuestion
     }
 }
 
@@ -417,12 +423,16 @@ public struct NoticeRow: Equatable, Sendable, Identifiable {
     /// Part 5. `Notice.subject`: a path relative to the folder of the
     /// workspace, for `project_config` and `nested_repo`. Else empty.
     public var subject = ""
+    /// Set for the row of a `nested_run` (CONTRACTS-4.md 11.6): the view
+    /// shows a link that opens the nested chat in place of the text.
+    public var nestedRun: NestedRunRow?
 
-    public init(id: String, gapAbove: ChatGap, level: PWNoticeLevel, text: String) {
+    public init(id: String, gapAbove: ChatGap, level: PWNoticeLevel, text: String, nestedRun: NestedRunRow? = nil) {
         self.id = id
         self.gapAbove = gapAbove
         self.level = level
         self.text = text
+        self.nestedRun = nestedRun
     }
 }
 
@@ -531,10 +541,35 @@ public enum ChatRows {
     /// `parent_item_id` of a tool call is not used: the call of a sub-agent
     /// is a line as any other.
     public static func make(_ state: ChatState, timeZone: TimeZone, locale: Locale) -> [ChatRow] {
+        make(state, nestedRuns: [], timeZone: timeZone, locale: locale)
+    }
+
+    /// The rows of `make`, with the row of each nested run (CONTRACTS-4.md
+    /// 11.6): those of `state.nestedRuns`, then those that the caller adds
+    /// (a nested chat that the host lists, whose event is older than the
+    /// events read so far).
+    ///
+    /// Each of these events whose body is `nested_run` gives one
+    /// `.notice` row: the ID `nested-<chat_id>`, the level `info`,
+    /// `NestedRuns.row(run).text` as its text, and that row as its
+    /// `nestedRun`. Only the first event of one nested chat counts. The row
+    /// comes before the first entry whose `tsMs` is above the `tsMs` of the
+    /// event; with none, after the rows of every entry and before the
+    /// approvals that no tool call holds. Its gap is the one of a notice.
+    public static func make(_ state: ChatState, nestedRuns: [PWAgentEvent], timeZone: TimeZone, locale: Locale) -> [ChatRow] {
         let formatter = dateFormatter(timeZone: timeZone, locale: locale)
         func formatTime(_ tsMs: UInt64) -> String {
             formatter.string(from: Date(timeIntervalSince1970: Double(tsMs) / 1000))
         }
+
+        var nested: [(tsMs: UInt64, row: NestedRunRow)] = []
+        var nestedChats = Set<String>()
+        for event in state.nestedRuns + nestedRuns {
+            guard case .nestedRun(let run)? = event.body, nestedChats.insert(run.chatID).inserted else { continue }
+            nested.append((event.tsMs, NestedRuns.row(run)))
+        }
+        // A stable sort: two runs of one millisecond keep their order.
+        nested = nested.enumerated().sorted { ($0.element.tsMs, $0.offset) < ($1.element.tsMs, $1.offset) }.map(\.element)
 
         let approvalsByItem = Dictionary(state.approvals.map { ($0.itemID, $0) }, uniquingKeysWith: { first, _ in first })
         let firstApprovalID = state.approvals.first?.id
@@ -559,7 +594,18 @@ public enum ChatRows {
             group = []
         }
 
+        var nextNested = 0
+        func placeNested(before tsMs: UInt64?) {
+            while nextNested < nested.count, tsMs.map({ nested[nextNested].tsMs < $0 }) ?? true {
+                flush()
+                let row = nested[nextNested].row
+                rows.append(.notice(NoticeRow(id: "nested-\(row.chatID)", gapAbove: .none, level: .info, text: row.text, nestedRun: row)))
+                nextNested += 1
+            }
+        }
+
         for entry in state.entries {
+            placeNested(before: entry.tsMs)
             switch entry.body {
             case .item(let item):
                 switch item.kind {
@@ -612,6 +658,7 @@ public enum ChatRows {
             }
         }
         flush()
+        placeNested(before: nil)
 
         let toolItemIDs = Set(state.entries.compactMap { entry -> String? in
             if case .item(let item) = entry.body, item.kind == .toolCall { return item.itemID }
@@ -863,9 +910,10 @@ public enum ChatRows {
     private static func approvalRow(_ approval: ChatApproval, isFirst: Bool) -> ApprovalRow {
         var row = ApprovalRow(
             id: "approval-\(approval.id)", gapAbove: .none, requestID: approval.id, itemID: approval.itemID, summary: approvalSummary(approval.request),
-            isFirst: isFirst)
+            isFirst: isFirst, engineQuestion: approval.request.server.isEmpty ? nil : approval.request)
         // Part 5 (card A38): only a request of part 5 gets buttons of its own.
-        if !ApprovalButtons.isPartThree(approval.request) {
+        // A question of the engine (part 4) has its own card.
+        if row.engineQuestion == nil, !ApprovalButtons.isPartThree(approval.request) {
             row.buttons = ApprovalButtons.make(approval.request)
             row.denyNote = ApprovalButtons.denyNote(approval.request)
         }

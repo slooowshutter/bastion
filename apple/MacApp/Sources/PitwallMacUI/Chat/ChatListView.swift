@@ -33,6 +33,11 @@ public enum ChatListAction: Equatable, Sendable {
     case choose(requestID: String, answer: ApprovalAnswer)
     /// Card A41. A button under a notice (the ID of the `.notice` row).
     case notice(rowID: String, NoticeButtonAction)
+    /// A button of the card of an engine question (CONTRACTS-4.md 11.5):
+    /// the option of the request that it names.
+    case decide(requestID: String, option: PWApprovalOption)
+    /// A click on the row of a nested run: the nested chat to open.
+    case openChat(String)
 }
 
 /// The identifiers of the views of the list: `view.identifier?.rawValue`.
@@ -198,7 +203,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   between two parts.
 /// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
-///   in `del`.
+///   in `del`. A notice with a `nestedRun` is a `NestedRunRowView` instead,
+///   `approvalDetailHeight` high; its click sends `.openChat(chatID)`.
 ///   **Card A41.** A notice whose `action` is not empty also has buttons:
 ///   its text is an `NSTextView` with the identifier
 ///   `ChatListID.noticeText(row.id)` (as above), then, unless
@@ -732,6 +738,7 @@ public final class ChatListView: NSView {
         case .reasoning, .tools, .approval:
             return ChatBlockViews.height(for: row, width: width, expanded: currentExpanded)
         case .turnEnd: return Theme.Chat.turnEndLineHeight
+        case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
         case .notice(let notice) where !notice.action.isEmpty: return noticeWithButtonsHeight(notice)
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
@@ -799,8 +806,15 @@ public final class ChatListView: NSView {
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
-        case .notice(let notice) where !notice.action.isEmpty: return makeNoticeWithButtons(notice)
-        case .notice(let notice): return makeNotice(notice.text, level: notice.level)
+        case .notice(let notice):
+            if let run = notice.nestedRun {
+                let view = NestedRunRowView(row: run)
+                view.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Chat.approvalDetailHeight)
+                view.onOpen = { [weak self] chatID in self?.onAction?(.openChat(chatID)) }
+                return view
+            }
+            if !notice.action.isEmpty { return makeNoticeWithButtons(notice) }
+            return makeNotice(notice.text, level: notice.level)
         case .restored(let restored): return makeNotice(restored.text, level: .info)
         case .working(let working): return makeWorking(working)
         }

@@ -11,21 +11,28 @@
 //! `tool::connect`, calls `run` with its stdin and stdout, prints an `Err`
 //! on stderr and then ends with the exit status 1.
 
-use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PING_INTERVAL};
-use pitwall_net::client::Client;
+use std::collections::HashMap;
+use std::time::Instant;
+
+use pitwall_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, HUB_MESSAGE_MAX_BYTES, PING_INTERVAL};
+use pitwall_net::client::{Client, ClientError, Incoming};
+use pitwall_protocol::ids::new_id;
+use pitwall_protocol::message::encode_client;
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::client_message::Body as FromClient;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_protocol::pb::host_message::Body as FromHost;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::time::{Instant, MissedTickBehavior};
 
 /// The line that `run` writes for a line of its input that it does not
 /// send to the engine because it is above `HUB_MESSAGE_MAX_BYTES`.
 const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"message too large"}}"#;
 
-/// The most of one line that `run` holds: a message of the limit and its
-/// line end, `\r\n`.
-const HELD_MAX: usize = HUB_MESSAGE_MAX_BYTES + 2;
+/// The bytes of one line that `run` keeps before its `\n`: one more than the
+/// limit and a `\r`, enough to tell a line above `HUB_MESSAGE_MAX_BYTES`
+/// without holding all of it.
+const LINE_KEEP: usize = HUB_MESSAGE_MAX_BYTES + 2;
 
 /// Carries the JSON-RPC messages of an agent to the hub and the replies
 /// back (CONTRACTS-4.md 5.5). `tools/call` lines go side by side; every
@@ -49,9 +56,7 @@ const HELD_MAX: usize = HUB_MESSAGE_MAX_BYTES + 2;
 ///    nothing is sent and nothing is written.
 /// 3. A line of more than `HUB_MESSAGE_MAX_BYTES` bytes (counted with no
 ///    line end) is not sent. `run` writes `TOO_LARGE` and `\n` to `output`,
-///    and goes on with the next line. Of such a line `run` holds no more
-///    than the limit and a line end in memory, also when its `\n` never
-///    comes.
+///    and goes on with the next line.
 /// 4. A line that is not UTF-8 is sent with each bad sequence replaced by
 ///    U+FFFD (`String::from_utf8_lossy`): the hub then answers it.
 /// 5. A line that parses as a JSON object with `"method":"tools/call"` and
@@ -94,154 +99,138 @@ where
 {
     let mut input = input;
     let mut output = output;
-    let mut line = Line::default();
-    // `command` pings on its own while it waits. This beat covers the wait
-    // for the next line, and starts again after each command.
-    let mut beat = tokio::time::interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
-    beat.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut raw: Vec<u8> = Vec::new();
+    // True when a byte of the line that is being read was dropped (above `LINE_KEEP`).
+    let mut cut = false;
+    // What each `command_id` that waits is: a call that goes side by side,
+    // or the one blocking line that pauses stdin. The map is the rule 2
+    // "map of the `command_id`s that wait".
+    let mut waiting: HashMap<String, Waiting> = HashMap::new();
+    let mut reading_input = true;
+    let mut end_by: Option<Instant> = None;
+    let mut last_sent = Instant::now();
+    let mut ping_nonce: u64 = 1;
     loop {
-        // A tick drops the read in the middle: what it read stays in `line`.
-        let more = tokio::select! {
-            more = line.read(&mut input) => more.map_err(|error| error.to_string())?,
-            _ = beat.tick() => {
-                keep_alive(client).await?;
-                continue;
-            }
-        };
-        if !more {
+        if end_by.is_some() && waiting.is_empty() {
             return Ok(());
         }
-        let whole = std::mem::take(&mut line);
-        let message = match whole.message() {
-            Message::Blank => continue,
-            Message::TooLarge => {
-                write_line(&mut output, TOO_LARGE).await?;
-                continue;
-            }
-            Message::Send(message) => message,
+        let ping_at = last_sent + PING_INTERVAL;
+        let wake = match end_by {
+            Some(deadline) => deadline.min(ping_at),
+            None => ping_at,
         };
-        // The part 3 loop carries one line at a time. Card E405 makes the
-        // loop above, where a call goes side by side (rule 5).
-        if goes_beside(message) {
-            pitwall_core::not_built("E405");
-        }
-        let call = Body::HubCall(pb::HubCall {
-            chat_id: chat_id.to_string(),
-            message: String::from_utf8_lossy(message).into_owned(),
-        });
-        let result = client.command(call).await.map_err(crate::tool::text_of)?;
-        beat.reset();
-        match result.result {
-            Some(Outcome::HubReply(reply)) if !reply.reply.is_empty() => {
-                write_line(&mut output, &reply.reply).await?;
+        tokio::select! {
+            read = read_line_capped(&mut input, &mut raw, &mut cut), if reading_input => {
+                let read = read.map_err(|error| error.to_string())?;
+                if read == 0 && raw.is_empty() {
+                    reading_input = false;
+                    end_by = Some(Instant::now() + AGENT_STOP_WAIT);
+                    continue;
+                }
+                let eof = read == 0;
+                let was_cut = std::mem::take(&mut cut);
+                if was_cut {
+                    raw.clear();
+                    write_line(&mut output, TOO_LARGE).await?;
+                } else if let Some(message) = line_of(&raw) {
+                    let message = message.to_vec();
+                    raw.clear();
+                    if message.len() > HUB_MESSAGE_MAX_BYTES {
+                        write_line(&mut output, TOO_LARGE).await?;
+                    } else if goes_beside(&message) {
+                        let calls = waiting.values().filter(|waited| matches!(waited, Waiting::Call)).count();
+                        if calls >= HUB_CALLS_MAX {
+                            write_line(&mut output, &too_many_line(&message)).await?;
+                        } else {
+                            let command_id = new_id();
+                            send_hub_call(client, &command_id, chat_id, &message).await?;
+                            waiting.insert(command_id, Waiting::Call);
+                            last_sent = Instant::now();
+                        }
+                    } else {
+                        let command_id = new_id();
+                        send_hub_call(client, &command_id, chat_id, &message).await?;
+                        waiting.insert(command_id, Waiting::Line);
+                        reading_input = false;
+                        last_sent = Instant::now();
+                    }
+                } else {
+                    raw.clear();
+                }
+                if eof {
+                    reading_input = false;
+                    end_by = Some(Instant::now() + AGENT_STOP_WAIT);
+                }
             }
-            Some(Outcome::HubReply(_)) => {}
-            Some(Outcome::Error(error)) => return Err(error.message),
-            Some(other) => return Err(format!("the engine answered {other:?}")),
-            None => return Err("the engine sent a result with nothing in it".to_string()),
-        }
-    }
-}
-
-/// One ping, and its pong. The engine answers at once, so a pong that has
-/// not come in two intervals means that the engine is gone (CONTRACTS.md
-/// 4.3: the client closes when two pings in a row got no pong).
-async fn keep_alive(client: &mut Client) -> Result<(), String> {
-    match tokio::time::timeout(PING_INTERVAL * 2, client.ping()).await {
-        Ok(Ok(_pong)) => Ok(()),
-        Ok(Err(error)) => Err(crate::tool::text_of(error)),
-        Err(_) => Err("the engine did not answer a ping".to_string()),
-    }
-}
-
-/// One line of the input, read in parts.
-#[derive(Default)]
-struct Line {
-    /// The line, with its `\n` once it came. Never more than `HELD_MAX`
-    /// bytes: past that, only its last byte and the `\n`.
-    bytes: Vec<u8>,
-    /// The line went past `HELD_MAX`: it is not sent.
-    over: bool,
-    /// With `over`: every byte before the one in `bytes` is a space or a tab.
-    blank: bool,
-}
-
-/// What `run` does with a whole line.
-enum Message<'a> {
-    /// Rule 2: nothing.
-    Blank,
-    /// Rule 3: `TOO_LARGE`.
-    TooLarge,
-    Send(&'a [u8]),
-}
-
-impl Line {
-    /// Reads up to the end of the line. `false` at the end of the input
-    /// with nothing read. A `select!` may drop this future at its `await`,
-    /// which comes before anything is taken from `input`: nothing is lost,
-    /// and the next call goes on with the same line.
-    async fn read<R: AsyncBufRead + Unpin>(&mut self, input: &mut R) -> std::io::Result<bool> {
-        loop {
-            let available = input.fill_buf().await?;
-            if available.is_empty() {
-                // The last line of the input can have no `\n`.
-                return Ok(!self.bytes.is_empty());
+            frame = client.next() => {
+                match frame.map_err(crate::tool::text_of)? {
+                    None => return Err(crate::tool::text_of(ClientError::Closed)),
+                    Some(Incoming::Message(message)) => match message.body {
+                        Some(FromHost::CommandResult(result)) => {
+                            let waited = waiting.remove(&result.command_id);
+                            match result.result {
+                                Some(Outcome::HubReply(reply)) if !reply.reply.is_empty() => {
+                                    write_line(&mut output, &reply.reply).await?;
+                                }
+                                Some(Outcome::HubReply(_)) => {}
+                                Some(Outcome::Error(error)) => return Err(error.message),
+                                Some(other) => return Err(format!("the engine answered {other:?}")),
+                                None => return Err("the engine sent a result with nothing in it".to_string()),
+                            }
+                            if matches!(waited, Some(Waiting::Line)) && end_by.is_none() {
+                                reading_input = true;
+                            }
+                        }
+                        Some(FromHost::Pong(_)) => {}
+                        other => return Err(format!("the engine sent {other:?}")),
+                    },
+                    Some(other) => return Err(format!("the engine sent {other:?}")),
+                }
             }
-            let (part, ended) = match available.iter().position(|byte| *byte == b'\n') {
-                Some(end) => (&available[..=end], true),
-                None => (available, false),
-            };
-            let taken = part.len();
-            self.hold(part);
-            input.consume(taken);
-            if ended {
-                return Ok(true);
+            _ = tokio::time::sleep_until(wake.into()) => {
+                if let Some(deadline) = end_by
+                    && Instant::now() >= deadline
+                {
+                    return Ok(());
+                }
+                if Instant::now() >= last_sent + PING_INTERVAL {
+                    let frame = encode_client(&pb::ClientMessage {
+                        body: Some(FromClient::Ping(pb::Ping { nonce: ping_nonce })),
+                    })
+                    .map_err(|error| error.to_string())?;
+                    ping_nonce = ping_nonce.wrapping_add(1);
+                    client.send_frame(frame).await.map_err(crate::tool::text_of)?;
+                    last_sent = Instant::now();
+                }
             }
         }
     }
+}
 
-    /// Adds a part of the line, which ends at its `\n` if it has one.
-    fn hold(&mut self, part: &[u8]) {
-        if !self.over && self.bytes.len() + part.len() <= HELD_MAX {
-            self.bytes.extend_from_slice(part);
-            return;
-        }
-        // Past the limit the line is not sent, but rule 2 still comes first:
-        // a blank line is skipped. Only what decides that stays.
-        let (body, ended) = match part.split_last() {
-            Some((b'\n', body)) => (body, true),
-            _ => (part, false),
-        };
-        if !self.over {
-            let held = std::mem::take(&mut self.bytes);
-            self.over = true;
-            self.blank = true;
-            self.pass(&held);
-        }
-        self.pass(body);
-        if ended {
-            self.bytes.push(b'\n');
-        }
-    }
+/// What one waiting `command_id` is.
+enum Waiting {
+    /// A `tools/call` side by side: its reply is written and the loop goes on
+    /// reading `input`.
+    Call,
+    /// Every other line: `input` is not read again until its answer came.
+    Line,
+}
 
-    /// Past the limit: keeps whether all the bytes but the last one are
-    /// spaces or tabs, and the last one, since a `\r` there is part of the
-    /// line end.
-    fn pass(&mut self, bytes: &[u8]) {
-        if let Some((&last, before)) = bytes.split_last() {
-            self.blank = self.blank && self.bytes.iter().chain(before).all(|byte| matches!(byte, b' ' | b'\t'));
-            self.bytes.clear();
-            self.bytes.push(last);
-        }
-    }
-
-    fn message(&self) -> Message<'_> {
-        match line_of(&self.bytes) {
-            None if !self.over || self.blank => Message::Blank,
-            Some(message) if !self.over && message.len() <= HUB_MESSAGE_MAX_BYTES => Message::Send(message),
-            _ => Message::TooLarge,
-        }
-    }
+/// Sends one line as a `hub_call` with this `command_id`, encoded here (5.5
+/// rule 2). The line is sent as it came, only lossily decoded for the text.
+async fn send_hub_call(client: &mut Client, command_id: &str, chat_id: &str, message: &[u8]) -> Result<(), String> {
+    let call = Body::HubCall(pb::HubCall {
+        chat_id: chat_id.to_string(),
+        message: String::from_utf8_lossy(message).into_owned(),
+    });
+    let frame = encode_client(&pb::ClientMessage {
+        body: Some(FromClient::Command(pb::Command {
+            command_id: command_id.to_string(),
+            body: Some(call),
+        })),
+    })
+    .map_err(|error| error.to_string())?;
+    client.send_frame(frame).await.map_err(crate::tool::text_of)
 }
 
 /// True for a line that goes side by side (rule 5): a JSON object with
@@ -252,6 +241,132 @@ fn goes_beside(message: &[u8]) -> bool {
             object.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") && object.contains_key("id")
         }
         _ => false,
+    }
+}
+
+/// The member `id` of a line that parses as a JSON object, as it came. `None`
+/// unless it is an object with one.
+fn id_of(message: &[u8]) -> Option<serde_json::Value> {
+    match serde_json::from_slice::<serde_json::Value>(message) {
+        Ok(serde_json::Value::Object(object)) => object.get("id").cloned(),
+        _ => None,
+    }
+}
+
+/// The line of rule 5 for a call above `HUB_CALLS_MAX`, with its members in
+/// the order of the contract and the `id` as its text came: a large integer
+/// stays an integer. The parse of `id_of` checks the line before its text is read.
+fn too_many_line(message: &[u8]) -> String {
+    let id = id_of(message)
+        .and_then(|_| raw_id(message))
+        .map_or(std::borrow::Cow::Borrowed("null"), String::from_utf8_lossy);
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32000,"message":"too many tool calls at once"}}}}"#)
+}
+
+/// The text of the last member `id` of a line that is a JSON object (the one
+/// that a parse keeps). `None` when it has none, or is not an object.
+fn raw_id(message: &[u8]) -> Option<&[u8]> {
+    let mut at = skip_space(message, 0);
+    if message.get(at) != Some(&b'{') {
+        return None;
+    }
+    at = skip_space(message, at + 1);
+    let mut found = None;
+    while message.get(at) == Some(&b'"') {
+        let key_end = skip_value(message, at)?;
+        let key = &message[at..key_end];
+        at = skip_space(message, key_end);
+        if message.get(at) != Some(&b':') {
+            return None;
+        }
+        let start = skip_space(message, at + 1);
+        let end = skip_value(message, start)?;
+        if key == b"\"id\"" {
+            found = Some(&message[start..end]);
+        }
+        at = skip_space(message, end);
+        match message.get(at) {
+            Some(b',') => at = skip_space(message, at + 1),
+            _ => break,
+        }
+    }
+    found
+}
+
+fn skip_space(text: &[u8], mut at: usize) -> usize {
+    while matches!(text.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        at += 1;
+    }
+    at
+}
+
+/// The end of the JSON value that starts at `at`: a string, an object or an
+/// array as a whole, or a bare word (number, `true`, `false`, `null`).
+fn skip_value(text: &[u8], at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_text = false;
+    let mut escaped = false;
+    for (index, byte) in text.iter().enumerate().skip(at) {
+        if in_text {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => {
+                    in_text = false;
+                    if depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_text = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n' if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    (depth == 0 && !in_text).then_some(text.len())
+}
+
+/// Reads up to the next `\n` as `read_until` does, and as cancel-safe (the
+/// state is `raw` and `cut`), but keeps at most `LINE_KEEP` bytes of a line
+/// before its `\n`: a line above the limit is never held whole. `cut`
+/// becomes true when a dropped byte is not a space, a tab or a `\r`, so a
+/// blank line stays blank. The answer is the count of bytes read.
+async fn read_line_capped<R: AsyncBufRead + Unpin>(input: &mut R, raw: &mut Vec<u8>, cut: &mut bool) -> std::io::Result<usize> {
+    let mut read = 0;
+    loop {
+        let buffer = input.fill_buf().await?;
+        if buffer.is_empty() {
+            return Ok(read);
+        }
+        let (part, done) = match buffer.iter().position(|byte| *byte == b'\n') {
+            Some(end) => (&buffer[..end], true),
+            None => (buffer, false),
+        };
+        let keep = LINE_KEEP.saturating_sub(raw.len()).min(part.len());
+        raw.extend_from_slice(&part[..keep]);
+        if part[keep..].iter().any(|byte| !matches!(byte, b' ' | b'\t' | b'\r')) {
+            *cut = true;
+        }
+        if done {
+            raw.push(b'\n');
+        }
+        let used = part.len() + usize::from(done);
+        input.consume(used);
+        read += used;
+        if done {
+            return Ok(read);
+        }
     }
 }
 
@@ -300,69 +415,6 @@ mod tests {
         assert_eq!(line_of(b"\t \t\r\n"), None);
     }
 
-    /// What `run` does with each line of `input`, read in parts of at most
-    /// `part` bytes: "blank", "too large", or the message.
-    async fn lines_of(input: &[u8], part: usize) -> Vec<String> {
-        let mut input = tokio::io::BufReader::with_capacity(part, input);
-        let mut seen = Vec::new();
-        let mut line = Line::default();
-        while line.read(&mut input).await.expect("a read of memory") {
-            assert!(line.bytes.len() <= HELD_MAX, "{} bytes held", line.bytes.len());
-            seen.push(match std::mem::take(&mut line).message() {
-                Message::Blank => "blank".to_string(),
-                Message::TooLarge => "too large".to_string(),
-                Message::Send(message) => String::from_utf8_lossy(message).into_owned(),
-            });
-        }
-        seen
-    }
-
-    #[tokio::test]
-    async fn lead_a_line_past_the_limit_is_not_held_and_the_next_one_is_sent() {
-        // Review finding 16.
-        let mut input = vec![b'x'; HELD_MAX * 4];
-        input.extend_from_slice(b"\n{}\n");
-        for part in [1000, HELD_MAX, input.len()] {
-            assert_eq!(lines_of(&input, part).await, ["too large", "{}"], "parts of {part}");
-        }
-        // Also when the input ends with no line end.
-        assert_eq!(lines_of(&input[..HELD_MAX * 4], 1000).await, ["too large"]);
-    }
-
-    #[tokio::test]
-    async fn lead_the_limit_counts_the_message_without_its_line_end() {
-        // Review finding 16: holding less must not move the limit.
-        let fits = "a".repeat(HUB_MESSAGE_MAX_BYTES);
-        for part in [1000, 7, HELD_MAX] {
-            let seen = lines_of(format!("{fits}\r\n{fits}\n{fits}").as_bytes(), part).await;
-            assert_eq!(seen, [fits.as_str(), fits.as_str(), fits.as_str()], "parts of {part}");
-            let seen = lines_of(format!("{fits}a\r\n{fits}\r\r\n{fits}a").as_bytes(), part).await;
-            assert_eq!(seen, ["too large", "too large", "too large"], "parts of {part}");
-        }
-    }
-
-    #[tokio::test]
-    async fn lead_a_blank_line_past_the_limit_is_still_skipped() {
-        // Review finding 16: rule 2 comes before rule 3, as with the whole
-        // line in memory.
-        let spaces = " \t".repeat(HELD_MAX);
-        for part in [1000, 7, HELD_MAX] {
-            let blank = format!("{spaces}\n{spaces}\r\n{spaces}\r");
-            assert_eq!(
-                lines_of(blank.as_bytes(), part).await,
-                ["blank", "blank", "blank"],
-                "parts of {part}"
-            );
-            // A `\r` that is not the line end, and a byte after the spaces.
-            let not_blank = format!("{spaces}\r \n{spaces}x\n");
-            assert_eq!(
-                lines_of(not_blank.as_bytes(), part).await,
-                ["too large", "too large"],
-                "parts of {part}"
-            );
-        }
-    }
-
     #[test]
     fn e40_the_too_large_line_is_a_json_rpc_error() {
         let value: serde_json::Value = serde_json::from_str(TOO_LARGE).expect("valid JSON");
@@ -370,5 +422,90 @@ mod tests {
         assert_eq!(value["id"], serde_json::Value::Null);
         assert_eq!(value["error"]["code"], -32600);
         assert_eq!(value["error"]["message"], "message too large");
+    }
+
+    #[test]
+    fn e405_a_tools_call_without_an_id_goes_beside_as_any_other_line() {
+        // A notification: method `tools/call` and no `id`. It waits for its
+        // answer like `initialize`, and it never goes side by side.
+        let notification = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"x"}}"#;
+        assert!(!goes_beside(notification), "a notification goes side by side");
+        // The same line with an `id` does go side by side.
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}"#;
+        assert!(goes_beside(request));
+    }
+
+    #[test]
+    fn e405_a_line_that_is_not_json_never_goes_beside() {
+        assert!(!goes_beside(b"hello"));
+        assert!(!goes_beside(b"[]"));
+        assert!(!goes_beside(br#"{"id":1}"#));
+        assert!(!goes_beside(br#"{"method":"tools/call"}"#));
+    }
+
+    #[test]
+    fn e405_the_id_of_a_line_comes_as_it_came() {
+        assert_eq!(id_of(br#"{"id":7,"method":"tools/call"}"#), Some(serde_json::json!(7)));
+        assert_eq!(id_of(br#"{"id":"a","method":"tools/call"}"#), Some(serde_json::json!("a")));
+        assert_eq!(id_of(br#"{"method":"tools/call"}"#), None);
+        assert_eq!(id_of(b"hello"), None);
+    }
+
+    #[test]
+    fn e405_the_raw_id_of_a_line_comes_as_it_came() {
+        assert_eq!(raw_id(br#"{"id":7,"method":"tools/call"}"#), Some(&b"7"[..]));
+        assert_eq!(raw_id(br#"{"id":"a","method":"tools/call"}"#), Some(&br#""a""#[..]));
+        assert_eq!(raw_id(br#"{"method":"tools/call"}"#), None);
+        assert_eq!(raw_id(b"hello"), None);
+    }
+
+    /// F1E (finding 18): the members in the order of the contract, and a large
+    /// integer `id` as it came. The old line sorted the members and made the
+    /// `id` a float.
+    #[test]
+    fn e405_too_many_line_keeps_the_order_and_the_id() {
+        let big = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"id":1,"s":"\"id\":2"},"id" : 18446744073709551616000 }"#;
+        assert_eq!(
+            too_many_line(big),
+            r#"{"jsonrpc":"2.0","id":18446744073709551616000,"error":{"code":-32000,"message":"too many tool calls at once"}}"#
+        );
+        let text = br#"{"id":"a\"b","method":"tools/call"}"#;
+        let line = too_many_line(text);
+        assert!(line.starts_with(r#"{"jsonrpc":"2.0","id":"a\"b","error""#), "{line}");
+        let nested = br#"{"id":{"x":[1,2]},"method":"tools/call"}"#;
+        assert!(too_many_line(nested).contains(r#""id":{"x":[1,2]},"#));
+        assert!(too_many_line(br#"{"method":"tools/call"}"#).contains(r#""id":null,"#));
+    }
+
+    /// F1E (finding 18): a line far above the limit is never held whole.
+    #[tokio::test]
+    async fn e405_a_long_line_is_not_held_whole() {
+        let mut input = vec![b'x'; HUB_MESSAGE_MAX_BYTES * 3];
+        input.extend_from_slice(b"\n{}\n");
+        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        let read = read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert_eq!(read, HUB_MESSAGE_MAX_BYTES * 3 + 1);
+        assert!(cut && raw.len() <= LINE_KEEP + 1);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert_eq!((raw.as_slice(), cut), (&b"{}\n"[..], false));
+
+        // At the limit, with `\r\n`: kept whole.
+        let mut input = vec![b'y'; HUB_MESSAGE_MAX_BYTES];
+        input.extend_from_slice(b"\r\n");
+        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert!(!cut);
+        assert_eq!(line_of(&raw).map(<[u8]>::len), Some(HUB_MESSAGE_MAX_BYTES));
+
+        // Blank above the limit stays blank.
+        let mut input = vec![b' '; HUB_MESSAGE_MAX_BYTES * 2];
+        input.push(b'\n');
+        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert!(!cut && line_of(&raw).is_none());
     }
 }

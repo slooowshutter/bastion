@@ -28,8 +28,14 @@ pub mod message;
 pub mod position;
 pub mod record;
 
-/// The protocol version that `hello` and `welcome` carry.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// The highest protocol version that this build speaks (CONTRACTS-7.md
+/// sections 2 and 14). `hello.protocol` of this build carries it.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// The lowest protocol version that this build speaks: the version before
+/// the current one (CONTRACTS-7.md 2.1 and 14). `hello.protocol_min` of this
+/// build carries it.
+pub const PROTOCOL_VERSION_MIN: u32 = 1;
 
 /// The descriptor set of the schema. Only `pitwall frames --json` reads it.
 pub const FILE_DESCRIPTOR_SET: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/pitwall.desc"));

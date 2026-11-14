@@ -237,6 +237,7 @@ impl TestHost {
             token: self.credentials.token.clone(),
             session_id: new_id(),
             resume: Vec::new(),
+            ..Default::default()
         }
     }
 }
@@ -389,7 +390,7 @@ mod cases {
         assert_eq!(welcome.host_id, host.host_id);
         assert_eq!(
             (welcome.build.as_str(), welcome.host_name.as_str(), welcome.protocol),
-            (BUILD, "Test Host", 1)
+            (BUILD, "Test Host", 2)
         );
         assert!(welcome.os == "macos" || welcome.os == "linux");
         assert!(welcome.arch == "arm64" || welcome.arch == "x86_64");
@@ -421,22 +422,28 @@ mod cases {
         }
     }
 
-    pub async fn reject_build(wire: Wire) {
-        rejected(wire, |_, c| c.build = "another-build".into(), RejectCode::UpdateRequired).await;
+    pub async fn build_differs_is_accepted(wire: Wire) {
+        // The build is information, not a check (CONTRACTS-7.md 2.1 rule 2).
+        let host = TestHost::start().await;
+        let mut credentials = host.credentials.clone();
+        credentials.build = "another-build".into();
+        let client = host.connect_as(wire, &credentials).await.expect("another build is taken");
+        assert_eq!((client.welcome().build.as_str(), client.welcome().protocol), (BUILD, 2));
     }
 
     pub async fn reject_protocol(wire: Wire) {
         let host = TestHost::start().await;
         let mut raw = host.raw(wire).await;
         raw.send_message(FromClient::Hello(pb::Hello {
-            protocol: 2,
+            protocol: 3,
+            protocol_min: 3,
             ..host.hello()
         }))
         .await;
         match raw.message(PATIENCE).await {
             Some(FromHost::Reject(reject)) => assert_eq!(
-                (reject.code, reject.host_build.as_str()),
-                (RejectCode::UpdateRequired as i32, BUILD)
+                (reject.code, reject.host_build.as_str(), reject.protocol_min, reject.protocol_max),
+                (RejectCode::UpdateRequired as i32, BUILD, 1, 2)
             ),
             other => panic!("not a reject: {other:?}"),
         }
@@ -815,6 +822,7 @@ mod cases {
             token: host.credentials.token.clone(),
             session_id: "x".repeat(100 * 1024),
             resume: Vec::new(),
+            ..Default::default()
         }))
         .await;
         match raw.message(PATIENCE).await {
@@ -948,7 +956,7 @@ on_both_carriers! {
     conf_reject_silent => reject_silent,
     conf_reject_not_hello => reject_not_hello,
     conf_reject_protocol => reject_protocol,
-    conf_reject_build => reject_build,
+    conf_build_differs_is_accepted => build_differs_is_accepted,
     conf_reject_unknown_device => reject_unknown_device,
     conf_reject_wrong_token => reject_wrong_token,
     conf_reject_revoked => reject_revoked,

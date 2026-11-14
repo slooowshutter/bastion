@@ -115,6 +115,11 @@ public enum OrganizationSettingsID {
     public static let problem = "organization.problem"
     public static let save = "organization.save"
     public static let cancel = "organization.cancel"
+    /// Card A408: the tabs "General", "Tools" and "Sub-agents", and the
+    /// body of the last two.
+    public static let tabs = "organization.tabs"
+    public static let toolsTab = "organization.toolsTab"
+    public static let subAgentsTab = "organization.subAgentsTab"
 }
 
 /// The numbers of the sheet, and its only font and color choices.
@@ -281,6 +286,29 @@ public final class OrganizationSettingsSheet: NSView {
 
     public var onAction: ((OrganizationSettingsAction) -> Void)?
 
+    // Card A408. The tabs "Tools" (CONTRACTS-4.md 11.2: the rows for the
+    // organization scope) and "Sub-agents" (11.7). They show once their
+    // owner gives a model; the views give actions, the owner sends them.
+
+    /// The rows of the "Tools" tab. `nil`: no such tab.
+    public var toolsModel: ToolsDrawerModel? {
+        didSet { refreshTabs() }
+    }
+
+    /// The "Sub-agents" tab. `nil`: no such tab.
+    public var subAgentsModel: SubAgentsModel? {
+        didSet { refreshTabs() }
+    }
+
+    public var onToolsAction: (@MainActor (ToolsDrawerAction) -> Void)?
+    public var onSubAgentsAction: (@MainActor (SubAgentsAction) -> Void)?
+
+    private let tabControl = NSSegmentedControl(labels: ["General", "Tools", "Sub-agents"], trackingMode: .selectOne, target: nil, action: nil)
+    private var toolsView: ToolsDrawerView?
+    private var subAgentsView: SubAgentsEditor?
+    /// The views of the "General" tab, hidden while another tab shows.
+    private var generalViews: [NSView] = []
+
     private let titleLabel = shellLabel("Organization settings", font: Theme.Font.ui(13, .semibold), color: Theme.Color.text)
     private let nameLabel = sheetLabel("Name")
     private let nameField = sheetField()
@@ -404,6 +432,59 @@ public final class OrganizationSettingsSheet: NSView {
         addButton.onPress = { [weak self] in self?.addPressed() }
         cancelButton.onPress = { [weak self] in self?.onAction?(.cancel) }
         saveButton.onPress = { [weak self] in self?.savePressed() }
+
+        generalViews = subviews.filter { $0 !== titleLabel && $0 !== cancelButton && $0 !== saveButton }
+        tabControl.identifier = NSUserInterfaceItemIdentifier(OrganizationSettingsID.tabs)
+        tabControl.selectedSegment = 0
+        tabControl.target = self
+        tabControl.action = #selector(tabChanged)
+        tabControl.isHidden = true
+        addSubview(tabControl)
+    }
+
+    // MARK: the tabs (card A408)
+
+    @objc private func tabChanged() {
+        refreshTabs()
+    }
+
+    private func refreshTabs() {
+        tabControl.isHidden = toolsModel == nil && subAgentsModel == nil
+        tabControl.setEnabled(toolsModel != nil, forSegment: 1)
+        tabControl.setEnabled(subAgentsModel != nil, forSegment: 2)
+        var tab = tabControl.selectedSegment
+        if (tab == 1 && toolsModel == nil) || (tab == 2 && subAgentsModel == nil) {
+            tab = 0
+            tabControl.selectedSegment = 0
+        }
+        if let model = toolsModel {
+            if let toolsView {
+                if toolsView.model != model { toolsView.model = model }
+            } else {
+                let view = ToolsDrawerView(model: model)
+                view.identifier = NSUserInterfaceItemIdentifier(OrganizationSettingsID.toolsTab)
+                view.onAction = { [weak self] action in self?.onToolsAction?(action) }
+                addSubview(view)
+                toolsView = view
+            }
+        }
+        if let model = subAgentsModel {
+            if let subAgentsView {
+                if subAgentsView.model != model { subAgentsView.model = model }
+            } else {
+                let view = SubAgentsEditor(model: model)
+                view.identifier = NSUserInterfaceItemIdentifier(OrganizationSettingsID.subAgentsTab)
+                view.onAction = { [weak self] action in self?.onSubAgentsAction?(action) }
+                addSubview(view)
+                subAgentsView = view
+            }
+        }
+        for view in generalViews { view.isHidden = tab != 0 }
+        // The problem line hides itself when the form has none.
+        if tab == 0 { problemLabel.isHidden = problemLabel.stringValue.isEmpty }
+        toolsView?.isHidden = tab != 1
+        subAgentsView?.isHidden = tab != 2
+        needsLayout = true
     }
 
     // MARK: drawing from the model
@@ -455,6 +536,8 @@ public final class OrganizationSettingsSheet: NSView {
             problemLabel.isHidden = false
             saveButton.isEnabled = false
         }
+        // Card A408: the problem of the form shows only on its own tab.
+        if tabControl.selectedSegment > 0 { problemLabel.isHidden = true }
 
         needsLayout = true
     }
@@ -557,7 +640,17 @@ public final class OrganizationSettingsSheet: NSView {
         var y: CGFloat = 16
 
         titleLabel.frame = NSRect(x: pad, y: y, width: contentWidth, height: SheetMetric.labelHeight)
+        if !tabControl.isHidden {
+            let size = tabControl.fittingSize
+            tabControl.frame = NSRect(x: bounds.width - pad - size.width, y: y + (SheetMetric.labelHeight - size.height) / 2, width: size.width, height: size.height)
+            titleLabel.frame.size.width = max(0, tabControl.frame.minX - pad - 8)
+        }
         y += SheetMetric.labelHeight + 12
+        // The body of the "Tools" and "Sub-agents" tabs: under the title, down
+        // to the row of the buttons.
+        let tabBody = NSRect(x: 0, y: y, width: bounds.width, height: max(0, bounds.height - 16 - SheetMetric.buttonHeight - 8 - y))
+        toolsView?.frame = tabBody
+        subAgentsView?.frame = tabBody
 
         nameLabel.frame = NSRect(x: pad, y: y, width: contentWidth, height: SheetMetric.labelHeight)
         y += SheetMetric.labelHeight + SheetMetric.labelGap

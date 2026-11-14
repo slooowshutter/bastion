@@ -80,8 +80,12 @@ public enum Limits {
     /// One WebSocket message of a forward, in bytes (64 KiB,
     /// `FORWARD_CHUNK_BYTES` of CONTRACTS-6.md section 14).
     public static let forwardChunkBytes = 65_536
-    /// The protocol version of `hello`.
-    public static let protocolVersion: UInt32 = 1
+    /// The highest protocol version that this client speaks: `protocol` of
+    /// `hello` (`PROTOCOL_VERSION` of CONTRACTS-7.md section 14).
+    public static let protocolVersion: UInt32 = 2
+    /// The lowest protocol version that this client speaks: `protocol_min`
+    /// of a token `hello` (`PROTOCOL_VERSION_MIN` of CONTRACTS-7.md section 14).
+    public static let protocolVersionMin: UInt32 = 1
     /// The path of the WebSocket on a host.
     public static let socketPath = "/v1/socket"
     /// The title of a pull request, in characters (`PR_TITLE_MAX` of
@@ -201,4 +205,48 @@ public enum Limits {
     /// "Run once" and "Always" are disabled this long after a card shows, in
     /// seconds (`DEVICE_CARD_ARM`).
     public static let deviceCardArm: TimeInterval = 1
+
+    // Part 7: CONTRACTS-7.md section 14, the names that a client needs.
+
+    /// A nonce of the keyed handshake and of a pairing request, in bytes
+    /// (`AUTH_NONCE_BYTES`).
+    public static let authNonceBytes = 32
+    /// A P-256 public key, SEC1 uncompressed, in bytes (`P256_PUBLIC_KEY_BYTES`).
+    public static let p256PublicKeyBytes = 65
+    /// A P-256 signature, `r ‖ s`, in bytes (`P256_SIGNATURE_BYTES`).
+    public static let p256SignatureBytes = 64
+    /// An HMAC-SHA256 of a pairing, in bytes (`PAIR_PROOF_BYTES`).
+    public static let pairProofBytes = 32
+    /// Characters of a pairing code (`PAIR_CODE_CHARS`).
+    public static let pairCodeChars = 12
+    /// The life of a pairing offer, and the longest wait of a phone, in
+    /// seconds (`PAIR_OFFER_TTL`).
+    public static let pairOfferTTL: TimeInterval = 600
+    /// Addresses in `pair_pending` and `key_challenge` (`PAIR_ADDRESSES_MAX`).
+    public static let pairAddressesMax = 8
+    /// A pair link, in bytes (`PAIR_LINK_MAX_BYTES`).
+    public static let pairLinkMaxBytes = 1_024
+    /// No input on the Mac this long: its presence is not active, in seconds
+    /// (`PRESENCE_IDLE`).
+    public static let presenceIdle: TimeInterval = 120
+    /// The connection of the phone lives on this long in the background, in
+    /// seconds (`PHONE_BACKGROUND_KEEP`).
+    public static let phoneBackgroundKeep: TimeInterval = 20
+    /// The wait for `done` after an action of a notification, in seconds
+    /// (`NOTIFY_ACTION_WAIT`).
+    public static let notifyActionWait: TimeInterval = 25
+    /// The phone watches a chat this long to learn its approval, in seconds
+    /// (`NOTIFY_APPROVAL_WAIT`).
+    public static let notifyApprovalWait: TimeInterval = 5
+    /// The body of a local notification of an approval, in characters
+    /// (`NOTIFY_APPROVAL_TEXT_MAX`).
+    public static let notifyApprovalTextMax = 160
+    /// The largest zoom of a terminal on the phone (`TERMINAL_ZOOM_MAX`).
+    public static let terminalZoomMax = 4
+    /// The font size that "Fit to this phone" sizes for, in points
+    /// (`PHONE_TERMINAL_FIT_FONT`).
+    public static let phoneTerminalFitFont = 11
+    /// The port of the stable engine, for a typed name or a link with no
+    /// port (`PORT_STABLE`).
+    public static let portStable = 7_433
 }

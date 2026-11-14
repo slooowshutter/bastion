@@ -15,6 +15,13 @@
 # case with two digits, then "_". E1 is "e01_", E10 is "e10_", E5a is
 # "e05a_", A2 is "a02_", D2a is "d02a_".
 set -uo pipefail
+# A gate started with `&` or `nohup … &` gets SIGINT ignored, and a shell that
+# starts with it ignored cannot trap it: then e03_pty and e06_session fail (14
+# Nov 2026, a night of false "load" failures). Start again with the default.
+if [ -z "${PITWALL_GATE_SIGNALS:-}" ] && perl -e 1 2>/dev/null; then
+    export PITWALL_GATE_SIGNALS=1
+    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- bash "$0" "$@"
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
@@ -89,8 +96,15 @@ step() {  # step <name> <command...>
     rm -f "$log"
 }
 
+# The schema may only add to the frozen schema of each older protocol version
+# (CONTRACTS-7.md 6.4). In every form of the gate: a Swift card can change the
+# schema too. scripts/proto-compat.py needs protoc and nothing else.
+step "e710_selftest" python3 scripts/proto-compat.py selftest
+step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    step "proto-compat tests" python3 tests/proto-compat/test_proto_compat.py
     # With `vte/std` the parser keeps an OSC sequence of any length in memory.
     # cargo tree must succeed first: an empty output from a failed run once
     # passed this check (review finding 20).

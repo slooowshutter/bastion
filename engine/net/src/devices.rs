@@ -1,15 +1,21 @@
 //! Card E8 (lead). The devices that may connect, and their tokens.
-//! CONTRACTS.md section 11.2.
+//! CONTRACTS.md section 11.2. From part 7, card E704: keyed devices in the
+//! same file (CONTRACTS-7.md 12.1). The two slots of part 7 (the host key and
+//! the pairing book, 3.1) are of the shared change S1.
 
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
-use pitwall_core::EngineError;
-use pitwall_protocol::pb::ErrorCode;
+use pitwall_core::{EngineError, not_built};
+use pitwall_protocol::pb::{self, ErrorCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+
+use crate::keys::HostKey;
+use crate::pairing::PairBook;
 
 /// The device of the tool `pitwall` (CONTRACTS.md section 9.1). It works on
 /// the local socket only.
@@ -39,20 +45,132 @@ struct Device {
     revoked: bool,
 }
 
+/// One device of `devices.json`, as `list` gives it (CONTRACTS-7.md 8.2,
+/// `pitwall token list`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceEntry {
+    pub device_id: String,
+    pub name: String,
+    /// True for a keyed device (a `public_key` in the file), false for a
+    /// token device.
+    pub keyed: bool,
+    /// `UNSPECIFIED` for a token device.
+    pub kind: pb::DeviceKind,
+    /// 0 for a token device.
+    pub paired_ms: u64,
+    /// Empty for a token device.
+    pub approved_by: String,
+    pub revoked: bool,
+}
+
+/// What the keyed handshake reads of one device (CONTRACTS-7.md 3.2 host
+/// step 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedDevice {
+    /// `P256_PUBLIC_KEY_BYTES`. Empty for a token device.
+    pub public_key: Vec<u8>,
+    pub revoked: bool,
+}
+
+/// A device that the owner allowed (CONTRACTS-7.md 4.5), as `store_paired`
+/// writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairedDevice {
+    pub device_id: String,
+    pub name: String,
+    /// `PHONE` or `MAC`.
+    pub kind: pb::DeviceKind,
+    /// `P256_PUBLIC_KEY_BYTES`, SEC1 uncompressed.
+    pub public_key: Vec<u8>,
+    pub paired_ms: u64,
+    /// The device ID of the approver (`CLI_DEVICE_ID` for the tool).
+    pub approved_by: String,
+}
+
 /// The file `state/devices.json`: for each device its ID, its name, the
 /// SHA-256 of its token and a revoked mark. The token itself is never stored.
+///
+/// It also holds what part 7 keeps in memory beside the file (CONTRACTS-7.md
+/// 3.1, 12.3): the slot of the host key and the pairing book, each in an
+/// `Arc`, so every clone of a store shares them.
 #[derive(Debug, Clone)]
 pub struct DeviceStore {
     file: PathBuf,
+    host_key: Arc<OnceLock<HostKey>>,
+    pair_book: Arc<PairBook>,
 }
 
 impl DeviceStore {
     /// Opens the store. A missing file is an empty store. A file that does
-    /// not parse is an error.
+    /// not parse is an error. Sync, with no task and no runtime: the tool
+    /// opens a store with neither (CONTRACTS-7.md 3.1).
     pub fn open(file: &Path) -> Result<DeviceStore, EngineError> {
-        let store = DeviceStore { file: file.to_path_buf() };
+        let store = DeviceStore {
+            file: file.to_path_buf(),
+            host_key: Arc::new(OnceLock::new()),
+            pair_book: Arc::new(PairBook::new()),
+        };
         store.read()?;
         Ok(store)
+    }
+
+    /// The path of `devices.json`. The host key file is in the same folder
+    /// (`keys::key_file`).
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The slot of the host key (CONTRACTS-7.md 3.1). Card E703 fills it
+    /// (`keys::load_at_start`, `keys::host_key`); nothing else touches it.
+    pub(crate) fn host_key_slot(&self) -> &OnceLock<HostKey> {
+        &self.host_key
+    }
+
+    /// The pairing book of this engine (CONTRACTS-7.md 3.1, 12.3). Public
+    /// only so that the acceptance tests outside the crate (E714, E716, E715,
+    /// E706) reach the book of the store that a host serves with.
+    #[doc(hidden)]
+    pub fn pair_book(&self) -> &PairBook {
+        &self.pair_book
+    }
+
+    /// Every device of the file, in the order of the file (for `pitwall
+    /// token list`, CONTRACTS-7.md 8.2). A file that cannot be read or does
+    /// not parse is an error.
+    pub fn list(&self) -> Result<Vec<DeviceEntry>, EngineError> {
+        not_built("E704")
+    }
+
+    /// True when `device_id` is a keyed device of the file that is not
+    /// revoked (for `register_push`, CONTRACTS-7.md 7.3). A file that cannot
+    /// be read is false, and the cause goes to the log.
+    pub fn is_keyed(&self, device_id: &str) -> bool {
+        let _ = device_id;
+        not_built("E704")
+    }
+
+    /// The entry of `device_id` for the keyed handshake (CONTRACTS-7.md 3.2
+    /// host step 6): `Some` for every device of the file, keyed or token
+    /// (a token device has an empty key), with its revoked mark; `None` when
+    /// the file has no such device. A file that cannot be read is `None`, and
+    /// the cause goes to the log. It reads the file at each call, as `check`.
+    pub fn key_of(&self, device_id: &str) -> Option<KeyedDevice> {
+        let _ = device_id;
+        not_built("E704")
+    }
+
+    /// Adds a keyed device to the file (CONTRACTS-7.md 12.1), under the
+    /// lock of `devices.lock`: `token_sha256` empty, `revoked` false, and
+    /// `kind` (`"phone"` or `"mac"`), `public_key` (`"04"` and 128 lower-case
+    /// hex characters), `paired_ms` and `approved_by`. An entry with the same
+    /// ID is replaced. A device ID that is not valid, a kind that is not
+    /// `PHONE` or `MAC`, or a key that is not 65 bytes is `INVALID_ARGUMENT`;
+    /// a write that fails is `INTERNAL` with its cause. A token device
+    /// written before keeps its four fields byte for byte, and a later
+    /// `issue` or `revoke` keeps the four keys of a keyed device.
+    pub fn store_paired(&self, device: &PairedDevice) -> Result<(), EngineError> {
+        let _ = device;
+        not_built("E704")
     }
 
     /// Adds a device, or gives a new token to a device that exists (which
@@ -144,6 +262,20 @@ impl DeviceStore {
         result
     }
 
+    /// True when the file has an entry for the device, revoked or not. A
+    /// file that cannot be read says true, so that a caller that removes
+    /// what is unknown removes nothing on a read error; the cause goes to
+    /// the log.
+    pub fn known(&self, device_id: &str) -> bool {
+        match self.read() {
+            Ok(file) => file.devices.iter().any(|d| d.device_id == device_id),
+            Err(error) => {
+                tracing::error!(%error, "the device file cannot be read");
+                true
+            }
+        }
+    }
+
     fn read(&self) -> Result<File, EngineError> {
         match std::fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| EngineError::internal("the device file does not parse", e)),
@@ -156,6 +288,9 @@ impl DeviceStore {
     }
 
     /// Writes a new file with mode 0600 beside the old one and renames it.
+    /// The temp file is `devices.json.tmp` and keeps that name: the test
+    /// `e716_allow_write_fails_is_internal` puts a folder there to make the
+    /// write fail.
     fn write(&self, file: &File) -> Result<(), EngineError> {
         let io = |error: std::io::Error| EngineError::new(ErrorCode::Internal, format!("the device file cannot be written: {error}"));
         if let Some(folder) = self.file.parent() {
@@ -237,6 +372,18 @@ mod tests {
         assert_ne!(fresh, token);
         assert_eq!(store.check(DEVICE, &fresh), DeviceCheck::Ok);
         assert_eq!(store.check(DEVICE, &token), DeviceCheck::Unknown);
+    }
+
+    #[test]
+    fn e415a_known_holds_revoked_devices_too() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = DeviceStore::open(&dir.path().join("devices.json")).expect("open");
+        assert!(!store.known(DEVICE), "an empty store knows nobody");
+        store.issue(DEVICE, "laptop").expect("issue");
+        assert!(store.known(DEVICE));
+        assert!(!store.known(OTHER));
+        store.revoke(DEVICE).expect("revoke");
+        assert!(store.known(DEVICE), "a revoked device is still in the file");
     }
 
     #[test]

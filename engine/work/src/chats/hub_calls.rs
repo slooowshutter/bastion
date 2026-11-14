@@ -111,7 +111,6 @@ impl HubCalls {
 
     /// The turn of the chat ended, it was interrupted, or its process
     /// stopped: every call of the chat ends.
-    #[allow(dead_code)] // Called from `chats.rs` by card E411.
     pub(crate) fn end_chat(&self, chat_id: &str) {
         let mut state = lock(&self.state);
         state.live.retain(|_, live| {
@@ -149,15 +148,18 @@ pub(crate) struct CallGuard {
 impl CallGuard {
     /// Returns when the call ends by one of the ways above. Cancel safe: a
     /// `select!` may drop it and call it again.
-    #[allow(dead_code)] // Awaited by the cards E410, E411, E414 and E415b.
     pub(crate) async fn ended(&self) {
         let mut ended = self.ended.clone();
         // An error: the sender is gone, which only an end does.
         let _ = ended.wait_for(|ended| *ended).await;
     }
 
+    /// True when the call ended already. A look with no wait.
+    pub(crate) fn is_ended(&self) -> bool {
+        *self.ended.borrow()
+    }
+
     /// The chat of the call.
-    #[allow(dead_code)] // Read by the cards E411, E414 and E415b.
     pub(crate) fn chat_id(&self) -> &str {
         &self.chat_id
     }

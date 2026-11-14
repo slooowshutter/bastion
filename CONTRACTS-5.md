@@ -32,12 +32,12 @@ Every command is a command of the upper engine (CONTRACTS-2.md section 5). The c
 
 | Command | Result | Stored | Beside | Errors |
 |---|---|---|---|---|
-| `upsert_agent { agent }` | `agent` | no | no | `INVALID_ARGUMENT` (3.1), `FAILED_PRECONDITION` (a built-in entry: only `name` may differ, 3.2), `LIMIT_EXCEEDED` (`AGENTS_MAX`) |
-| `remove_agent { agent_id }` | `done` | no | no | `NOT_FOUND`, `FAILED_PRECONDITION` (a built-in entry; an entry that a chat names) |
+| `upsert_agent { agent }` | `agent` | no | no | `INVALID_ARGUMENT` (3.1), `FAILED_PRECONDITION` (a built-in entry: only `name` may differ, 3.2; the device `cli`), `LIMIT_EXCEEDED` (`AGENTS_MAX`) |
+| `remove_agent { agent_id }` | `done` | no | no | `NOT_FOUND`, `FAILED_PRECONDITION` (a built-in entry; an entry that a chat names; the device `cli`) |
 | `check_agent { agent_id, account }` | `agent_status` | no | yes | `NOT_FOUND` (the agent; an account that 13.1 does not allow) |
 | `open_agent_login { agent_id, account }` | `terminal` | **yes** | no | `NOT_FOUND` |
 | `read_project_config { workspace_id, kind }` | `project_config` | no | yes | `NOT_FOUND`, `INVALID_ARGUMENT` (no kind) |
-| `allow_project_config { workspace_id, kind, digest }` | `done` | no | no | `NOT_FOUND`, `INVALID_ARGUMENT` (a digest that is not 64 hex characters), `FAILED_PRECONDITION` (the files have another digest now: the app reads them again) |
+| `allow_project_config { workspace_id, kind, digest }` | `done` | no | no | `NOT_FOUND`, `INVALID_ARGUMENT` (a digest that is not 64 hex characters), `FAILED_PRECONDITION` (the files have another digest now: the app reads them again); the device `cli`, "Use the app.": its token is readable by any process of the user, and an entry names the program that the engine starts, as an allowed config runs programs outside the sandbox (CONTRACTS-4.md section 2; lead decision at the merge of part 4, 15 Nov) |
 | `remove_nested_repo { workspace_id, path }` | `done` | no | yes | `NOT_FOUND` (the workspace; no such folder), `INVALID_ARGUMENT` (a path that leaves the workspace, or that is not a repository that 5.7 rule 8 reported), `FAILED_PRECONDITION` (a turn of a chat of that workspace runs) |
 | `list_models { chat_id }` | `models` | no | yes | `NOT_FOUND`, `FAILED_PRECONDITION` (a chat of kind `claude`; the agent gave no list: the message says why) |
 | `create_chat` | as before | | | gets `agent` (3.3) |

@@ -95,11 +95,20 @@ public struct HostState: Equatable, Sendable {
     public var seq: UInt64
     /// In the order of `createdMs`, then of `id`.
     public var terminals: [TerminalRecord]
+    /// Part 7 (CONTRACTS-7.md 4.5): the pairing offer that lives on the
+    /// host, with its asker when one proved the code. `nil`: none lives.
+    /// Only a connection of version 2 gets it.
+    public var pairOffer: PWPairOfferInfo?
+    /// Part 7: the last `pair_offer_ended` of this stream since its last
+    /// snapshot. `nil` after a snapshot.
+    public var lastPairEnd: PWPairOfferEnded?
 
     public init() {
         self.epoch = nil
         self.seq = 0
         self.terminals = []
+        self.pairOffer = nil
+        self.lastPairEnd = nil
     }
 }
 
@@ -113,7 +122,12 @@ public enum HostEffect: Equatable, Sendable {
 public enum HostStore {
     /// Applies one message of the `host` stream to `state`.
     ///
-    /// - `resume_reset` with a `HostReset`: the whole state is replaced.
+    /// - `resume_reset` with a `HostReset`: the whole state is replaced:
+    ///   the terminals, and `pairOffer` from the snapshot (`nil` when it has
+    ///   none); `lastPairEnd` becomes `nil`.
+    /// - `pair_offer_upserted`: `pairOffer` becomes that offer.
+    /// - `pair_offer_ended`: `lastPairEnd` becomes that end, and `pairOffer`
+    ///   becomes `nil` when it is the offer that ended.
     /// - `host_event`: judged with `SeqCursor`. `applied` changes the list
     ///   and keeps its order. `duplicate` changes nothing. `gap` changes
     ///   nothing and returns `.subscribeAgain`.
@@ -130,6 +144,8 @@ public enum HostStore {
             state.epoch = reset.epoch
             state.seq = host.seq
             state.terminals = terminals
+            state.pairOffer = host.snapshot.hasPairOffer ? host.snapshot.pairOffer : nil
+            state.lastPairEnd = nil
             return .none
 
         case .hostEvent(let event):
@@ -138,7 +154,7 @@ public enum HostStore {
             var cursor = SeqCursor(seq: state.seq)
             switch cursor.accept(event.seq) {
             case .applied:
-                apply(&state.terminals, event)
+                apply(&state, event)
                 state.seq = cursor.seq
                 return .none
             case .duplicate:
@@ -159,19 +175,26 @@ public enum HostStore {
         }
     }
 
-    private static func apply(_ terminals: inout [TerminalRecord], _ event: PWHostEvent) {
+    private static func apply(_ state: inout HostState, _ event: PWHostEvent) {
         switch event.event {
         case .terminalUpserted(let info):
             let record = TerminalRecord(info)
-            if let index = terminals.firstIndex(where: { $0.id == record.id }) {
-                terminals[index] = record
+            if let index = state.terminals.firstIndex(where: { $0.id == record.id }) {
+                state.terminals[index] = record
             } else {
-                terminals.append(record)
+                state.terminals.append(record)
             }
-            sort(&terminals)
+            sort(&state.terminals)
         case .terminalRemoved(let removed):
             // A removal of a terminal that is not there is no error.
-            terminals.removeAll { $0.id == removed.terminalID }
+            state.terminals.removeAll { $0.id == removed.terminalID }
+        // Part 7: the pairing offer (CONTRACTS-7.md 4.5).
+        case .pairOfferUpserted(let offer):
+            state.pairOffer = offer
+        case .pairOfferEnded(let ended):
+            state.lastPairEnd = ended
+            // An end of an older offer leaves the one that lives now.
+            if state.pairOffer?.offerID == ended.offerID { state.pairOffer = nil }
         // The events of part 2 and the chats of part 3 belong to `WorkStore`
         // (cards A10 and A17). They change no terminal.
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
@@ -186,6 +209,33 @@ public enum HostStore {
         // Part 4: the tools of a host belong to `ToolsStore` (card A401).
         case .mcpServerUpserted, .mcpServerRemoved, .subagentUpserted, .subagentRemoved, .deviceUpserted, .deviceRemoved, .toolsChanged:
             break
+        }
+    }
+}
+
+// Card A408. The part 4 lists of the `host` stream go to `ToolsStore`
+// (card A401), beside the terminals.
+extension HostStore {
+    /// `reduce`, and then the same message for `tools`: the snapshot of a
+    /// host reset replaces its lists (and counts as `.servers`: every chat
+    /// reads its tools again), and an event that `reduce` applied goes to
+    /// `ToolsStore.apply(event:)`. A duplicate, a gap and an event before
+    /// the first snapshot change no list and give no change.
+    @MainActor
+    public static func reduce(_ state: inout HostState, _ message: PWHostMessage, tools: ToolsStore) -> (effect: HostEffect, tools: ToolsChange?) {
+        let seq = state.seq
+        let effect = reduce(&state, message)
+        switch message.body {
+        case .resumeReset(let reset):
+            guard case .host(let host) = reset.state else { return (effect, nil) }
+            tools.apply(snapshot: host.snapshot)
+            return (effect, .servers)
+        case .hostEvent(let event):
+            // `reduce` moves the position only for an event that it applied.
+            guard state.seq != seq else { return (effect, nil) }
+            return (effect, tools.apply(event: event))
+        default:
+            return (effect, nil)
         }
     }
 }

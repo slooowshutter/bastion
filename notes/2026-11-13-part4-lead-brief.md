@@ -64,3 +64,39 @@ The lead reported that the OpenRouter key had reached its total limit ($253 of $
 ## 13 Nov, evening: a question of the owner
 
 > is this ready to be merged or make pr after comit?
+
+## 13 Nov, night: a question of the owner
+
+> what do i have to do ?
+
+## 13 Nov, night: a question of the owner
+
+> ETA?
+
+## 13 Nov, night: the owner on the ETA
+
+> whut? why so long what's going on? the disk is being emptied i think by another worksapce
+
+## 13 Nov, night: the owner on the ETA, again
+
+> what? why do long so much? shouldn't it be much faster?
+
+## 13 Nov, night: the owner approves the faster plan (one folder for the engine chain, a second chain for E407 and E408, screens alongside, one checker at the end)
+
+> great let's do that
+
+## 13 Nov, night: the owner goes to bed soon
+
+> let's do all wave or all stuff to do tbh im soon gonna go to bed anyway
+
+## 14 Nov, after midnight: a question of the owner
+
+> status?is it you deleting the files?
+
+## 14 Nov, night: a question of the owner
+
+> status?
+
+## 14 Nov, afternoon: the owner
+
+> added higher openrouter limits
