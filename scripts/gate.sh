@@ -89,8 +89,15 @@ step() {  # step <name> <command...>
     rm -f "$log"
 }
 
+# The schema may only add to the frozen schema of each older protocol version
+# (CONTRACTS-7.md 6.4). In every form of the gate: a Swift card can change the
+# schema too. scripts/proto-compat.py needs protoc and nothing else.
+step "e710_selftest" python3 scripts/proto-compat.py selftest
+step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    step "proto-compat tests" python3 tests/proto-compat/test_proto_compat.py
     # With `vte/std` the parser keeps an OSC sequence of any length in memory.
     # cargo tree must succeed first: an empty output from a failed run once
     # passed this check (review finding 20).
