@@ -11,10 +11,6 @@ import os
 
 private let hostID = "6f1c2d3e-4b5a-4c6d-8e7f-90a1b2c3d4e5"
 
-/// The seam of `KeyedHandshake.dialsLoopback`: the tests run on a Mac and
-/// dial their scripted host on 127.0.0.1. Only this bundle defines the class.
-@objc(PitwallKitTestsLoopbackSeam) final class A704LoopbackSeam: NSObject {}
-
 private let endpoint = URL(string: "ws://127.0.0.1:7433/v1/socket")
 
 /// The frames that the host gives back to each client message, and every
@@ -376,7 +372,7 @@ private func frame(_ build: (inout PWHostMessage) -> Void) throws -> Data {
 }
 
 @Test func a704_extraLoopbackOnlyInTheSimulatorOrThroughTheSeam() throws {
-    #expect(KeyedHandshake.dialsLoopback, "the test bundle defines the seam")
+    #expect(KeyedHandshake.dialsLoopback, "tests are a debug build")
     for text in ["ws://127.0.0.1:7433/v1/socket", "ws://[::1]:7433/v1/socket", "ws://127.255.255.254:7433/v1/socket"] {
         let url = try #require(URL(string: text))
         try KeyedHandshake.beforeDial(url, hasTailnet: { false }, dialsLoopback: true)

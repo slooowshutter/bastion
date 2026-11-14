@@ -73,7 +73,7 @@ public enum KeyedHandshake {
     ///   `noTailnet`.
     /// - A loopback address (`TailnetCheck.isLoopback`): dialed with no
     ///   check in a build for the Simulator, and in a test process through
-    ///   the seam `dialsLoopback`. In every other build it throws the row
+    ///   a debug build (`dialsLoopback`). In every other build it throws the row
     ///   `unreachable`, as a LAN or public address does.
     /// - Anything else, a name such as `localhost` included: throws the row
     ///   `unreachable`. A keyed record always holds an IP literal (5.2 step 3).
@@ -88,18 +88,16 @@ public enum KeyedHandshake {
         try beforeDial(endpoint, hasTailnet: hasTailnet, dialsLoopback: dialsLoopback)
     }
 
-    /// The name of a class that only the test bundle of PitwallKit defines.
-    static let loopbackSeamClass = "PitwallKitTestsLoopbackSeam"
-
     /// Whether this build dials a loopback endpoint: a build for the
-    /// Simulator, or a process that holds the class `loopbackSeamClass`.
-    /// The tests run on a Mac and dial their scripted host on 127.0.0.1,
-    /// so they need the seam; no app build defines that class.
+    /// Simulator, or a debug build (the tests run on a Mac in debug and dial
+    /// their scripted host on 127.0.0.1). Decided when the code is compiled,
+    /// never at run time: a release build of an app refuses loopback, and
+    /// nothing in a running process can change that.
     static let dialsLoopback: Bool = {
-        #if targetEnvironment(simulator)
+        #if targetEnvironment(simulator) || DEBUG
             return true
         #else
-            return NSClassFromString(loopbackSeamClass) != nil
+            return false
         #endif
     }()
 
