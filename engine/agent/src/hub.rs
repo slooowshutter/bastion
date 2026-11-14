@@ -16,10 +16,10 @@
 
 use std::path::Path;
 
-use pitwall_core::not_built;
+use pitwall_core::limits::{EVENT_TEXT_MAX_BYTES, HUB_RESULT_MAX_BYTES};
 use serde_json::{Value, json};
 
-use crate::tools::HubTool;
+use crate::tools::{HubTool, HubToolKind};
 
 /// What the hub knows of the chat that calls it. The engine fills it for each call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,6 +59,9 @@ const PROTOCOL_VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", 
 
 /// The version that `initialize` answers with for any other request.
 const PROTOCOL_VERSION_DEFAULT: &str = "2025-06-18";
+
+/// The text of a tool that is off and holds no `why` of its own (5.3).
+const OFF_TEXT: &str = "This tool is off in Pitwall.";
 
 /// The value of `--allowedTools`: `mcp__pitwall`. The whole hub: the engine
 /// or the device asks before each call that changes something
@@ -270,8 +273,83 @@ pub enum CallOutcome {
 /// - `notifications/cancelled` with `params.requestId`: `Cancel` with that
 ///   value. With no `requestId`: `Reply(None)`.
 pub fn step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep {
-    let _ = (message, ctx, tools);
-    not_built("E404")
+    let Ok(request) = serde_json::from_str::<Value>(message) else {
+        return HubStep::Reply(Some(error_reply(Value::Null, -32700, "parse error")));
+    };
+    let Some(object) = request.as_object() else {
+        return HubStep::Reply(Some(error_reply(Value::Null, -32600, "invalid request")));
+    };
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return HubStep::Reply(Some(error_reply(Value::Null, -32600, "invalid request")));
+    };
+
+    // A cancel is a notification: it is answered before the `id` of step 3.
+    if method == "notifications/cancelled" {
+        return match object.get("params").and_then(|params| params.get("requestId")) {
+            Some(request_id) => HubStep::Cancel {
+                request_id: request_id.clone(),
+            },
+            None => HubStep::Reply(None),
+        };
+    }
+
+    // Every other method with no `id` is a notification: no reply (step 3 of `handle`).
+    let Some(id) = object.get("id") else {
+        return HubStep::Reply(None);
+    };
+    let id = id.clone();
+
+    match method {
+        "tools/list" => {
+            let listed: Vec<Value> = tools
+                .iter()
+                .filter(|tool| tool.offered)
+                .map(|tool| {
+                    json!({
+                        "name": tool.hub_name,
+                        "description": tool.description,
+                        "inputSchema": tool.input_schema,
+                        "annotations": {"readOnlyHint": true},
+                    })
+                })
+                .collect();
+            HubStep::Reply(Some(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": listed}}).to_string()))
+        }
+        "tools/call" => {
+            let params = object.get("params");
+            let arguments = params.and_then(|params| params.get("arguments"));
+            if let Some(arguments) = arguments
+                && !arguments.is_object()
+            {
+                return HubStep::Reply(Some(error_reply(id, -32602, "arguments must be an object")));
+            }
+            let name = params.and_then(|params| params.get("name")).and_then(Value::as_str).unwrap_or("");
+            match tools.iter().find(|tool| tool.hub_name == name) {
+                Some(tool) if !tool.offered => {
+                    let why = if tool.why.is_empty() { OFF_TEXT } else { tool.why.as_str() };
+                    HubStep::Reply(Some(
+                        json!({
+                            "jsonrpc": "2.0",
+                            "id": id,
+                            "result": {
+                                "content": [{"type": "text", "text": why}],
+                                "isError": true,
+                            },
+                        })
+                        .to_string(),
+                    ))
+                }
+                Some(tool) if tool.kind == HubToolKind::WorkspaceInfo => HubStep::Reply(handle(message, ctx)),
+                Some(tool) => HubStep::Call {
+                    id,
+                    tool: tool.clone(),
+                    arguments: arguments.cloned().unwrap_or_else(|| json!({})),
+                },
+                None => HubStep::Reply(Some(error_reply(id, -32602, &format!("unknown tool {name}")))),
+            }
+        }
+        _ => HubStep::Reply(handle(message, ctx)),
+    }
 }
 
 /// The reply line of a call that the engine ran, for the JSON-RPC `id` as it
@@ -289,8 +367,121 @@ pub fn step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep {
 ///   and the text `<server> answered with error <code>: <message>`, the
 ///   message cut at `EVENT_TEXT_MAX_BYTES` (6.5 rule 5).
 pub fn call_reply(id: &Value, outcome: &CallOutcome) -> String {
-    let _ = (id, outcome);
-    not_built("E404")
+    match outcome {
+        CallOutcome::Result(value) => cut_result(id, value),
+        CallOutcome::Text { text, is_error } => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "content": [{"type": "text", "text": text}],
+                "isError": is_error,
+            },
+        })
+        .to_string(),
+        CallOutcome::ServerError { server, code, message } => {
+            let message = truncate(message, EVENT_TEXT_MAX_BYTES);
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "content": [{"type": "text", "text": format!("{server} answered with error {code}: {message}")}],
+                    "isError": true,
+                },
+            })
+            .to_string()
+        }
+    }
+}
+
+/// The whole line of a result, or the cut line of 6.5 rule 4 when it does not fit.
+fn cut_result(id: &Value, value: &Value) -> String {
+    let full = json!({"jsonrpc": "2.0", "id": id, "result": value}).to_string();
+    if full.len() <= HUB_RESULT_MAX_BYTES {
+        return full;
+    }
+    let texts = text_blocks(value);
+    let total: usize = texts.iter().map(|text| text.len()).sum();
+    let is_error = value.get("isError").cloned().unwrap_or(json!(false));
+
+    // Feasible at 0; keep as much of the text blocks as the budget allows.
+    let mut lo = 0usize;
+    let mut hi = total;
+    let mut best: Option<String> = None;
+    while lo <= hi {
+        let mid = lo + (hi - lo) / 2;
+        let (line, _) = cut_result_line(id, &texts, mid, &is_error);
+        if line.len() <= HUB_RESULT_MAX_BYTES {
+            best = Some(line);
+            lo = mid + 1;
+        } else if mid == 0 {
+            break;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    best.unwrap_or_else(|| cut_result_line(id, &texts, 0, &is_error).0)
+}
+
+/// The text blocks of a `tools/call` result, in order.
+fn text_blocks(value: &Value) -> Vec<&str> {
+    value
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+                .filter_map(|block| block.get("text").and_then(Value::as_str))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// A line with the text blocks kept up to `keep` bytes, then the cut line.
+fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value) -> (String, usize) {
+    let mut content: Vec<Value> = Vec::new();
+    let mut remaining = keep;
+    let mut used = 0usize;
+    for text in texts {
+        if remaining >= text.len() {
+            content.push(json!({"type": "text", "text": text}));
+            remaining -= text.len();
+            used += text.len();
+        } else {
+            let part = truncate(text, remaining);
+            if !part.is_empty() {
+                content.push(json!({"type": "text", "text": part}));
+                used += part.len();
+            }
+            break;
+        }
+    }
+    let total: usize = texts.iter().map(|text| text.len()).sum();
+    content.push(json!({"type": "text", "text": cut_line_text(total - used)}));
+    let line = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "result": {"content": content, "isError": is_error},
+    })
+    .to_string();
+    (line, used)
+}
+
+/// The text of the block that says how much of a cut result was left out.
+fn cut_line_text(left_out: usize) -> String {
+    format!("[Pitwall cut this result: {left_out} bytes left out]")
+}
+
+/// The first `max_bytes` bytes of `text`, never inside a character.
+fn truncate(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let mut end = max_bytes;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
 }
 
 /// One JSON-RPC error object.
@@ -403,5 +594,59 @@ mod tests {
         assert!(!text.contains("branch:"));
         assert!(!text.contains("ports:"));
         assert!(!text.contains("shared folders:"));
+    }
+
+    #[test]
+    fn e404_at_the_budget_is_not_cut() {
+        let id = json!(7);
+        let line_len = |text: &str| {
+            json!({"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": text}], "isError": false}})
+                .to_string()
+                .len()
+        };
+        let room = HUB_RESULT_MAX_BYTES - line_len("");
+        let at = "x".repeat(room);
+        assert_eq!(line_len(&at), HUB_RESULT_MAX_BYTES);
+        let value = json!({"content": [{"type": "text", "text": at}], "isError": false});
+        let text = call_reply(&id, &CallOutcome::Result(value.clone()));
+        assert_eq!(text.len(), HUB_RESULT_MAX_BYTES);
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).expect("valid JSON"),
+            json!({"jsonrpc": "2.0", "id": 7, "result": value})
+        );
+    }
+
+    #[test]
+    fn e404_cut_falls_at_a_character_border() {
+        let id = json!("multi");
+        let second = "é".repeat(HUB_RESULT_MAX_BYTES);
+        let text = call_reply(
+            &id,
+            &CallOutcome::Result(json!({"content": [{"type": "text", "text": second}], "isError": false})),
+        );
+        assert!(text.len() <= HUB_RESULT_MAX_BYTES, "{}", text.len());
+        let value = serde_json::from_str::<Value>(&text).expect("valid JSON");
+        let content = value["result"]["content"].as_array().expect("content");
+        assert_eq!(content.len(), 2, "{content:?}");
+        let kept = content[0]["text"].as_str().expect("a text");
+        assert!(second.starts_with(kept) && kept.len() < second.len());
+        // Every kept byte is a whole `é`: the cut never splits one.
+        assert!(kept.chars().all(|character| character == 'é'));
+        assert_eq!(kept.len() % 2, 0);
+    }
+
+    #[test]
+    fn e404_a_text_id_and_a_null_id_come_back_as_they_came() {
+        for id in [json!("a-text-id"), Value::Null] {
+            let text = call_reply(
+                &id,
+                &CallOutcome::Text {
+                    text: "hi".into(),
+                    is_error: false,
+                },
+            );
+            let value = serde_json::from_str::<Value>(&text).expect("valid JSON");
+            assert_eq!(value["id"], id, "{id}");
+        }
     }
 }
