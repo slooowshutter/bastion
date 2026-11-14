@@ -183,7 +183,8 @@ public actor Connection {
         /// Its place among all commands of this connection object. Commands
         /// that wait are sent again in this order (CONTRACTS.md section 8.1).
         var number: UInt64
-        var body: PWCommand.OneOf_Body
+        /// The frame of the command, made once: it is the same at each send.
+        var frame: Data
         var waiter: CheckedContinuation<PWCommandResult, any Error>
     }
 
@@ -359,13 +360,21 @@ public actor Connection {
     }
 
     /// Sends a command and waits for its result. It keeps the command ID
-    /// over a reconnect, so the host runs it one time.
+    /// over a reconnect, so the host runs it one time. A command whose frame
+    /// would pass `Limits.maxMessageFrame` throws `FrameError.tooLarge` at
+    /// once, and nothing of it is sent or kept.
     public func run(_ command: PWCommand.OneOf_Body) async throws -> PWCommandResult {
         let id = PitwallID.make()
+        var message = PWClientMessage()
+        message.command.commandID = id
+        message.command.body = command
+        // Made before the command waits: a frame that cannot leave gets no
+        // result, so a waiter for it would wait until `stop`.
+        let frame = try FrameCodec.encode(message)
         commandsMade += 1
         let number = commandsMade
         return try await withCheckedThrowingContinuation { waiter in
-            commands[id] = PendingCommand(number: number, body: command, waiter: waiter)
+            commands[id] = PendingCommand(number: number, frame: frame, waiter: waiter)
             if state == .ready { sendCommand(id) }
         }
     }
@@ -866,10 +875,7 @@ public actor Connection {
 
     private func sendCommand(_ id: String) {
         guard let pending = commands[id] else { return }
-        var message = PWClientMessage()
-        message.command.commandID = id
-        message.command.body = pending.body
-        send(message)
+        send(pending.frame)
     }
 
     private func sendPing() {

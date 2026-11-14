@@ -40,7 +40,7 @@ func fail(_ message: String) -> Never {
 /// The menu items call this object. A menu holds its target weakly, so the
 /// program keeps it.
 @MainActor
-final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let model: AppModel
 
     init(model: AppModel) {
@@ -101,6 +101,17 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// Closing the window quits the app. With text of an editor that is not
+    /// saved, the window stays while the owner is asked, as for cmd-Q:
+    /// "Keep editing" goes back to it (review finding 5).
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.review.unsavedEditors.isEmpty else {
+            Task { NSApp.terminate(nil) }
+            return false
+        }
+        return true
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
         model.probeConnections()
     }
@@ -110,8 +121,11 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     /// The Local engine stops in the planned way before the app ends, so its
-    /// terminals write their clean-stop markers.
+    /// terminals write their clean-stop markers. Text of an editor that is
+    /// not saved is asked about first. After "Save and quit" the app stays
+    /// usable while the saves go out, and quits once all were written.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.mayQuit(then: { sender.terminate(nil) }) else { return .terminateCancel }
         Task {
             await model.stop()
             sender.reply(toApplicationShouldTerminate: true)
@@ -253,6 +267,7 @@ guard arguments.contains("--fixture") else {
         NSWorkspace.shared.notificationCenter.addObserver(
             commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         let controller = FocusWindowController(shell: model.shell)
+        controller.window?.delegate = commands
         if arguments.contains("--background") {
             // For a run by a script: the window opens behind the other apps
             // and does not take the keyboard from the person.

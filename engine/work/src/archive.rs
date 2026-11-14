@@ -14,7 +14,9 @@
 //! `lost.rs` has the lost list and the choices, `moves.rs` the moves.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,7 +33,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::engine::{Engine, copy_step, failed, now_ms};
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
-use crate::tools::{run, run_to_file};
+use crate::tools::{Tools, run, run_to_file};
 use crate::{checkpoint, git, project_file, shared};
 
 /// The kinds of the intents of this file (CONTRACTS-6.md 7.1).
@@ -262,7 +264,14 @@ impl Engine {
             .and_then(|done| done.ok("git rev-parse --absolute-git-dir"))
             .map_err(&look)?;
         let git_dir = PathBuf::from(git_dir.stdout.trim());
-        if OPERATIONS.iter().any(|name| std::fs::symlink_metadata(git_dir.join(name)).is_ok()) {
+        // A conflict left in the index (a `stash pop` leaves no mark in the
+        // git folder) is an operation too: such an index has no tree, so the
+        // archive could not keep it (review finding 2).
+        let conflicts = run(&tools.git, &["ls-files", "--unmerged"], &folder, &env, TOOL_TIMEOUT)
+            .await
+            .and_then(|done| done.ok("git ls-files --unmerged"))
+            .map_err(&look)?;
+        if OPERATIONS.iter().any(|name| std::fs::symlink_metadata(git_dir.join(name)).is_ok()) || !conflicts.stdout.trim().is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "finish or abort the git operation first"));
         }
         Ok((workspace, project))
@@ -326,6 +335,7 @@ impl Engine {
             }
         }
         let (tree, status, eol) = printed?;
+        let changed = changed_by_filters(tools, &folder, &env, &tree).await?;
         // What a checkout writes into a text file: status 1 is "not set".
         let mut crlf_out = false;
         for (key, wanted) in [("core.autocrlf", "true"), ("core.eol", "crlf")] {
@@ -335,7 +345,7 @@ impl Engine {
         let (main, settings) = (PathBuf::from(&project.main_path), project.settings.clone());
         // The sizes of the folders are read from the disk.
         tokio::task::spawn_blocking(move || {
-            lost::entries(
+            let mut list = lost::entries(
                 &folder,
                 &main,
                 &settings,
@@ -346,7 +356,9 @@ impl Engine {
                     crlf_out,
                     left_out: &left_out,
                 },
-            )
+            );
+            lost::add_changed(&mut list, &folder, &changed);
+            list
         })
         .await
         .map_err(|error| EngineError::internal("the lost list", error))
@@ -524,14 +536,19 @@ impl Engine {
         if from <= 3 {
             step(3).map_err(Stop::Back)?;
             self.crash_point("archive:3").await;
-            let taken = self
-                .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
-                    Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
-                })?;
-            self.keep_index(workspace, project, taken.n).await;
+            // The owner's index is part of what the checkpoint keeps.
+            let taken = async {
+                let taken = self
+                    .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
+                    .await?;
+                self.keep_index(workspace, project, taken.n).await?;
+                Ok::<_, EngineError>(taken)
+            }
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
+                Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
+            })?;
             // The number and step 4 in one write: an archive that goes on
             // from step 4 always knows a checkpoint.
             self.store(|s| s.set_archive_checkpoint(&id, taken.n, intent, 4))
@@ -682,21 +699,17 @@ impl Engine {
 
     /// The index of the owner, kept beside checkpoint `n`
     /// (`checkpoint::keep_index`). One that cannot be kept (an index with
-    /// a conflict in it) does not stop an archive: the files of the folder
-    /// are in the checkpoint.
-    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) {
+    /// a conflict in it, a ref that cannot be written) stops the archive
+    /// before anything is removed: the bytes that only the index holds are
+    /// in no checkpoint (review finding 2).
+    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) -> Result<(), EngineError> {
         let id = &workspace.workspace_id;
-        let kept = async {
-            let folder = self.worktree_folder(id)?;
-            let (tools, env) = (self.tools()?, self.project_env(project)?);
-            // Under the line of the workspace: a checkpoint sweeps the scratch files.
-            let line = self.checkpoint_line(id);
-            let _one_at_a_time = line.lock().await;
-            checkpoint::keep_index(tools, &folder, &env, id, n).await
-        };
-        if let Err(error) = kept.await {
-            tracing::warn!(%error, workspace = %id, "the index of the owner could not be kept beside the checkpoint of an archive");
-        }
+        let folder = self.worktree_folder(id)?;
+        let (tools, env) = (self.tools()?, self.project_env(project)?);
+        // Under the line of the workspace: a checkpoint sweeps the scratch files.
+        let line = self.checkpoint_line(id);
+        let _one_at_a_time = line.lock().await;
+        checkpoint::keep_index(tools, &folder, &env, id, n).await
     }
 
     /// Step 7 of an archive. First a last look, on every way that leads
@@ -730,7 +743,7 @@ impl Engine {
                 let taken = self
                     .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
                     .await?;
-                self.keep_index(workspace, project, taken.n).await;
+                self.keep_index(workspace, project, taken.n).await?;
                 self.store(|s| s.set_archive_checkpoint(id, taken.n, intent, 7))?;
             }
             self.crash_point("archive:7:checkpoint").await;
@@ -1302,6 +1315,57 @@ impl Engine {
             Err(error) => tracing::error!(%error, workspace = %id, kind = %intent.kind, "did not go on after the start of the engine"),
         }
     }
+}
+
+/// The files of a worktree tree (`git ls-tree -r -l -z` printed `tree`)
+/// that a filter attribute applies to (`lost::FILTER_ATTRIBUTES`), and
+/// whose bytes on the disk are not their blob: a restore would write other
+/// bytes. A file of another size is one; one of the same size is compared
+/// by the hash of its bytes as they are (`git hash-object --no-filters`).
+/// Decision 37 saw a changed size only, and a filter can change letters
+/// and keep the size (review finding 3).
+async fn changed_by_filters(tools: &Tools, folder: &Path, env: &git::Env, tree: &[u8]) -> Result<Vec<Vec<u8>>, EngineError> {
+    let files = lost::tree_files(tree);
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths: Vec<u8> = files.iter().flat_map(|(path, ..)| path.iter().copied().chain([0])).collect();
+    let mut args = vec!["check-attr", "-z", "--stdin"];
+    args.extend(lost::FILTER_ATTRIBUTES);
+    let printed = checkpoint::git_fed(tools, folder, env, &args, &paths).await?;
+    let filtered = lost::attributed(&printed);
+    let (mut changed, mut same_size) = (Vec::new(), Vec::new());
+    for (path, blob, size) in files {
+        if !filtered.contains(path) {
+            continue;
+        }
+        let Ok(meta) = tokio::fs::symlink_metadata(folder.join(OsStr::from_bytes(path))).await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        // `--stdin-paths` reads lines: a name that one line cannot carry
+        // is not hashed, and its file is kept.
+        let one_line = !path.contains(&b'\n') && !path.contains(&b'\r') && path.first() != Some(&b'"');
+        if meta.len() != size || !one_line {
+            changed.push(path.to_vec());
+        } else {
+            same_size.push((path, blob));
+        }
+    }
+    if !same_size.is_empty() {
+        let lines: Vec<u8> = same_size.iter().flat_map(|(path, _)| path.iter().copied().chain(*b"\n")).collect();
+        let hashed = checkpoint::git_fed(tools, folder, env, &["hash-object", "--no-filters", "--stdin-paths"], &lines).await?;
+        let hashed = String::from_utf8_lossy(&hashed);
+        let mut hashes = hashed.lines();
+        for (path, blob) in same_size {
+            if hashes.next() != Some(blob.as_str()) {
+                changed.push(path.to_vec());
+            }
+        }
+    }
+    Ok(changed)
 }
 
 /// Removes a folder of the engine's own state with everything in it.

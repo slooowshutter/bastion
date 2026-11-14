@@ -41,7 +41,34 @@
     ;; The key of the model service: OpenCode reads it, nobody writes it.
     (literal (string-append (param "HOME") "/.local/share/opencode/auth.json")))
 
-;; ---- Reads and writes: these never. The first eight are the list of the owner (note 22).
+;; ---- Reads in the home folder: only the folder of the card and the tools of
+;; a builder. A list of what to deny is never complete: other logins keep
+;; their keys in many places (review finding 9). `stat` stays open, so a path
+;; can be resolved; the content of a file and of a folder is closed.
+(deny file-read* (subpath (param "HOME")))
+(allow file-read-metadata (subpath (param "HOME")))
+(allow file-read*
+    ;; The names in the home folder, not what is inside: a test engine's
+    ;; folder picker starts there (test a23).
+    (literal (param "HOME"))
+    (subpath (param "WORK"))
+    ;; The `swift` shim of scripts/sandboxed.sh.
+    (subpath (string-append (param "HOME") "/pitwall-build/lead-bin"))
+    ;; Rust: the toolchains and the rustup proxies. CARGO_HOME is in the card.
+    (subpath (string-append (param "HOME") "/.rustup"))
+    (subpath (string-append (param "HOME") "/.cargo/bin"))
+    ;; Git stops when it cannot read its settings; the tests make commits.
+    (literal (string-append (param "HOME") "/.gitconfig"))
+    (subpath (string-append (param "HOME") "/.config/git"))
+    ;; OpenCode: its program, settings, sessions, state and cache.
+    (subpath (string-append (param "HOME") "/.opencode"))
+    (subpath (string-append (param "HOME") "/.config/opencode"))
+    (subpath (string-append (param "HOME") "/.local/share/opencode"))
+    (subpath (string-append (param "HOME") "/.local/state/opencode"))
+    (subpath (string-append (param "HOME") "/.cache/opencode")))
+
+;; ---- Reads and writes: these never, even if a rule above opens a folder
+;; around them. The first eight are the list of the owner (note 22).
 (deny file-read* file-write*
     (subpath (string-append (param "HOME") "/.ssh"))
     (subpath (string-append (param "HOME") "/Library/Keychains"))

@@ -18,6 +18,13 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
+# PITWALL_BUILD has two meanings. For the card scripts it is the build folder
+# of a part (a path, scripts/start-card.sh). For the engine it is the build
+# string, taken at compile time (engine/core/src/lib.rs). A lead that exported
+# the first would compile a path of this Mac into every engine of the gate,
+# and into what the engine sends in `hello`.
+case "${PITWALL_BUILD:-}" in /*|"~"*) unset PITWALL_BUILD ;; esac
+
 # SwiftTerm does not build with the Xcode 27 beta. Use the release Xcode.
 if [ -d /Applications/Xcode.app ]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -82,10 +89,19 @@ step() {  # step <name> <command...>
     rm -f "$log"
 }
 
+# The schema may only add to the frozen schema of each older protocol version
+# (CONTRACTS-7.md 6.4). In every form of the gate: a Swift card can change the
+# schema too. scripts/proto-compat.py needs protoc and nothing else.
+step "e710_selftest" python3 scripts/proto-compat.py selftest
+step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
+    step "proto-compat tests" python3 tests/proto-compat/test_proto_compat.py
     # With `vte/std` the parser keeps an OSC sequence of any length in memory.
-    step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
+    # cargo tree must succeed first: an empty output from a failed run once
+    # passed this check (review finding 20).
+    step "vte has no std feature" bash -c 'cd engine && graph="$(cargo tree -p pitwall-term -e features -i vte)" || exit; if grep "vte feature \"std\"" <<< "$graph"; then echo "vte has its std feature"; exit 1; fi'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
     # The tests start the new pitwalld and pitwall: built first and run once,
@@ -132,6 +148,21 @@ if [ "$only" != "--rust" ]; then
         # The program of the bundle must be the app. (The tool `pitwall` once
         # replaced `Pitwall` there, on a disk that does not tell the two apart.)
         step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
+    fi
+    # The iPhone app (part 7). Its views build and test on macOS too, so a
+    # builder in the sandbox can run them. The Simulator build is the lead's.
+    # project.yml signs it ad hoc: no certificate and no Apple account. With
+    # no signature at all the Keychain refuses the app in the Simulator.
+    # No -sdk flag: with it xcodebuild builds the build tool of SwiftTerm for
+    # the phone too, and then does not find it.
+    if [ -f apple/PhoneApp/Package.swift ]; then
+        step "PhoneApp build"   swift build --package-path apple/PhoneApp
+        step "PhoneApp test"    swift test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
+        if [ "$in_sandbox" = 1 ]; then
+            echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
+        else
+            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
+        fi
     fi
 fi
 

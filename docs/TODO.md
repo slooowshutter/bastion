@@ -158,7 +158,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 |---|---|
 | Name and kind | "14-inch", "16-inch", "work Air", the phone |
 | Online | Yes or no, and since when |
-| Can run work | Yes for a Mac. "Screen only" for an iPhone or iPad, always. When a Mac cannot run work now, the reason: "asleep since 12:40", "lid closed", "battery 9%" |
+| Can run work | Yes for a Mac. "Screen only" for an iPhone or iPad, always. When a Mac cannot run work now, the reason: "asleep since 12:40", "lid closed", "battery 9%". Which work: open the row (3.6) |
 | Role | Server (it holds workspaces and other devices can use it) or screen only |
 | Used by | Which organization has it as its server |
 | Work on it | The count of its workspaces and of its running agents |
@@ -280,6 +280,84 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
 
+### 3.6 Open a device to see what it can do, and what it cannot
+
+Asked by the owner on 14 Nov, in a chat, in his words:
+
+> add in todo md that when people se the table of all their sync computeres they cna expand or idk what to show what can be done on it as i think cnat built ios on linux right? or somehtign idk there might be stuff. same for iphone it can't run most/any thing and can only view/use
+
+**What it is.** Each row of the devices page (3.1) opens with a click. Under the row: the jobs that the device can do, each with yes or no, and the reason for a no. The column "Can run work" says if a device runs work. The open row says which work.
+
+**The owner is right about Linux.** Xcode runs only on macOS. A Linux host cannot build an iOS or Mac app with Xcode, run the Simulator, or archive for the App Store. PLAN.md says the same for FitFight: on Linux an agent can edit the Swift code and run `web/`, not Xcode, the Simulator or `scripts/app-mirror-check.sh`. One exception, not tried here: xtool (open source, [github.com/xtool-org/xtool](https://github.com/xtool-org/xtool)) builds an iOS app from a Swift package on Linux with no Xcode, and installs it on a plugged-in iPhone. It has no Simulator and does not open an Xcode project, so it is not a path for FitFight.
+
+**The jobs, for each kind of device.**
+
+| Job | Mac | Linux host (part 8) | iPhone or iPad |
+|---|---|---|---|
+| Run agents: Claude Code, Codex, OpenCode | Yes | Yes | No |
+| Hold workspaces and terminals, run a setup command | Yes | Yes | No |
+| Build and test web, Node, Python, Rust, Go | Yes | Yes | No |
+| Build, archive and send an iOS or Mac app with Xcode | Yes, when Xcode is installed | No: Xcode runs only on macOS | No |
+| Run the iOS Simulator | Yes, with a Simulator runtime | No | No |
+| Run the app on a real iPhone | Yes, plugged in or paired in Xcode | No (xtool aside, above) | No |
+| Linux containers (Docker) | Yes, inside a VM: Docker Desktop or OrbStack | Yes, with no VM | No |
+| Android build and emulator | Yes | The build, yes. The emulator needs KVM, which rented VMs often do not have | No |
+| An agent that drives the screen (section 9) | Yes | No: a rented VM has no screen | No |
+| Look at the chats, diffs, terminals and previews of a host; send messages; approve | Yes, with the app | No: the app is for the Mac only | Yes. This is all it does |
+
+**What the open row shows.** An example. The first row has the real system, chip, memory, free disk and Xcode of the Mac where this was written, on 14 Nov:
+
+```
+▾ MacBook Pro        Online · Server · 3 workspaces, 2 agents running
+    macOS 26.6 · Apple M4 Pro · 48 GB · 368 GB free · on power
+    ✔ Agents         Claude Code, Codex, OpenCode · all logged in
+    ✔ Web            node, pnpm, bun
+    ✔ iOS and Mac    Xcode 27.0 · iOS Simulator
+    ✕ Docker         Not installed                               [Install]
+    ✕ Android        Not installed                               [Install]
+    See all tools →  (section 21)
+
+▾ cloud-1            Online · Server · Linux
+    Ubuntu 24.04 · x86_64 · 16 GB · 80 GB free
+    ✔ Agents         Claude Code · Codex not logged in            [Log in]
+    ✔ Docker         Running
+    — iOS and Mac    Xcode runs only on macOS
+    — Screen         No screen: agents cannot drive it
+
+▾ iPhone             Online · Screen only
+    Pitwall for iPhone · connected to MacBook Pro
+    Runs nothing itself. What it shows runs on a Mac.
+```
+
+**Two kinds of no.**
+
+- **The kind of device decides it:** "Xcode runs only on macOS". A grey dash, no button. Nothing on that device can change it.
+- **It is missing on this device:** "Xcode is not installed", "Codex is not logged in". A red cross with a button: "Install" (section 21) or "Log in" (3.3).
+
+**How the engine knows.** Each engine reads its own device at start, and again when the owner opens the row. Never on each heartbeat.
+
+| What | How |
+|---|---|
+| System, chip, memory, free disk, power | `sw_vers` or `/etc/os-release`, `uname -m`, `sysctl`, `df`, `pmset -g batt` |
+| Xcode and the Simulator | `xcode-select -p`, `xcodebuild -version`, `xcrun simctl list runtimes` |
+| Docker | `docker info` |
+| Android | `ANDROID_HOME`, `sdkmanager --list_installed`, and `/dev/kvm` on Linux |
+| Agents, tools and logins | The tool list of section 21 and the login list of 3.3 |
+| The phone | Only its model, its iOS version and the version of the app |
+
+Names and versions only, never a token or a path inside the home folder (the rule of section 1).
+
+**Where the same facts help (proposed).**
+
+- **The "new workspace" sheet.** A project that has an Xcode project, on a host that cannot run Xcode, gets one line before it starts: "This project builds an iOS app. cloud-1 cannot run Xcode. Pick a Mac to build it." It does not block: an agent can still edit the code there.
+- **Chief (section 5) and the habits (section 15)** pick a host with the same table, so a habit that runs the iOS tests never lands on a Linux host.
+
+**Open questions, each with a proposal.**
+
+1. A fixed list of jobs, or one row for each project ("FitFight: builds, tests pass")? Proposed: the fixed list first. One row for each project once a project can say what it needs (section 2, the settings file).
+2. Linux hosts come with part 8. Does the Linux column show before? Proposed: no. The page shows only the devices that exist. The table above is the rule that the engine follows when a Linux host arrives.
+3. xtool on a Linux host, for a simple iOS app? Proposed: no, until a project of the owner needs it.
+
 ## 4. An own model address for Codex and for Claude Code
 
 Asked by the owner on 11 Nov, in his words:
@@ -363,7 +441,7 @@ Asked by the owner on 11 Nov, notes 25 and 26 in `notes/2026-11-11-owner-notes.m
 | Main agent ("Chief", idea 7) | A Claude Code chat on your subscription, whose tools are the engine's own commands. Anything you can click, it can call. It can be swapped like any other agent |
 | Routing | It sends to a chat with "→ project / workspace / chat" and 5 seconds to undo. It asks when two chats match. Archive, merge, push and kills need your yes |
 | First screen | The Pit wall becomes the first screen of the app. Design 15 "Focus" becomes the screen for one workspace |
-| Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
+| Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). The status is the stage of the workspace and what is left before merge (section 35). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
 | Filters | Briefs, board and live page filter by project and by organization |
 | Board | Kanban: the sidebar statuses as columns (Backlog, In progress, In review, Done). One card is one workspace. A backlog card is an idea with no workspace yet. Cards move by themselves (PR opened → In review, merged → Done). You or the main agent can drag them |
 | Live page | Every running app with a live preview and its home Mac link, every simulator, every long command, CPU and memory for each workspace. Click to open |
@@ -833,7 +911,7 @@ Asked by the owner on 11 Nov (note 32), in the owner's words:
 - **"Send all open threads"** in one click, after a review with many comments.
 - **Click a line comment** to open that line in the Changes drawer.
 - **The agent can answer and resolve a thread** after it fixed it, so the feed shows the work. It writes "Fixed in `def456`", never more.
-- The **brief of the chat** (5.2) and the "needs you" list (section 30) read the same feed. A new review, a failed check or "changes requested" goes there.
+- The **brief of the chat** (5.2), the "needs you" list (section 30) and the stage of the workspace (section 35) read the same feed. The merge box is rows 5 to 11 of the "left before merge" list (35.4). A new review, a failed check or "changes requested" goes there.
 
 **How the engine gets it.**
 
@@ -1622,12 +1700,12 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 
 **The idea.** Every part of Pitwall writes what it does into one log, in one format, on the laptop and on the host. When something breaks, an agent runs one command and reads the whole story: what you clicked, what the app sent, what the engine did, which programs it started, how they ended, and how much memory each one used. The log is for finding bugs. It is not the work: terminal history, chats and the usage record stay as they are, and the cleanup never touches them.
 
-**What exists today** (read in the code on 12 Nov):
+**What exists today** (read in the code on 12 Nov, counted again on 14 Nov):
 
-- Engine: 137 log lines with `tracing`, in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
+- Engine: 137 log lines with `tracing` (about 220 on 14 Nov), in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
 - Measured on 12 Nov on the home Mac, test 13 (20 chats, 67 minutes, level info): 709 KB, 4,239 lines, about 167 bytes a line. 4,014 of the lines were one line repeated every second ("no Keeper answers"), now a debug line. Without it: 238 lines, 38 KB, so about 1 MB a day.
 - Keeper: its own file, `state/keeper.log`.
-- App: logs nothing.
+- App: about 15 error lines (`NSLog`, and one `Logger` in the port forward), only in the macOS system log, in no file (14 Nov). No click, no screen, no ref.
 - Kept already, and not part of this section: the terminal byte logs and the chat journal (ARCHITECTURE.md 4.5), and the usage record (ARCHITECTURE.md 21).
 
 ### 17.1 What the best do, and what we take
@@ -1704,7 +1782,7 @@ Logs
 - Environment: names only, never values. Arguments, URLs and error output: known secret forms are masked (`sk-…`, `ghp_…`, `Bearer …`, `password=…`, and each value of a `.env` file that the engine copied).
 - A test sends known secrets through every source and fails if one of them reaches a file.
 - The files are readable only by the owner (mode 0600, folder 0700), like `pitwalld.log` today.
-- Nothing leaves your machines. No cloud service.
+- Nothing leaves your machines. No cloud service. One exception, for other people only: the lines that they choose to send to our server (17.11).
 
 ### 17.7 How it would be built
 
@@ -1725,7 +1803,7 @@ Logs
 ### 17.9 Left out, and why
 
 - **Screen recording of the app** (like PostHog's session replay): heavy, and it records every secret on the screen. The click trace and the screenshots that the agents already take are enough.
-- **A cloud log service** (Sentry, PostHog, Datadog): your home Mac is the remote. Add one with part 8, when other people run Pitwall.
+- **A cloud log service** (Sentry, PostHog, Datadog): your home Mac is the remote. For other people, our own small server (17.11), not a paid service.
 - **Kernel tracing all the time** (`dtrace`, `fs_usage`, an Instruments recording): needs root or a change to System Integrity Protection, and costs too much to keep on. Instruments can still be run by hand on a slow path.
 - **The raw network traffic of agents**: forbidden by ARCHITECTURE.md 21 on a subscription login.
 - **Every key you type**: never, for your privacy and for the secrets that you type.
@@ -1742,6 +1820,109 @@ Nothing in this section is decided. Each "Proposed" is only a default for the la
 6. The key for a mark. Proposed: ⌥⌘L, in the Help menu as "Mark a problem", if no other shortcut of the app uses it.
 7. The resource sample. Proposed: every 10 seconds.
 8. When. Proposed: steps 1 to 3 right after part 3 and before part 6, because each later part is then debugged with them. Steps 4 and 5 with the settings window.
+
+### 17.11 A server that receives the logs of other people
+
+Asked by the owner on 14 Nov (notes 64 to 67 in `notes/2026-11-14-owner-notes.md`), in the owner's words:
+
+> we need a server that cna receive activities log from the. users so we cna go in there and see what hapened more in details
+
+**The idea.** When other people run Pitwall, their app and their engine send the lines of 17.2 to a small server of ours. When someone writes "it broke", we or an agent read their story there with the same `pitwall logs`, the same filters and the same trace IDs as our own log. For the owner nothing changes: the home Mac is the owner's server already (17.4).
+
+**When.** After steps 1 to 3 of 17.7, because the server only receives what they make. Before the first person outside runs Pitwall (part 8). Built earlier, it would receive nothing.
+
+**What the best do, and what we take**
+
+| Who | What they do | What we take |
+|---|---|---|
+| Tailscale | Each client sends its log to Tailscale's server, and the user can turn this off. `tailscale bugreport` writes a random ID into the log (BUG, the device's log key, the time, a random number). The user gives it to support, who find the exact spot | "Mark a problem" (17.2 row 8) sends at once and gives a ref to send us |
+| VS Code | One setting, `telemetry.telemetryLevel`: all, error, crash, off | One setting: Off, Errors only, Everything |
+| Zed | Two switches (diagnostics, metrics). Help, View Telemetry Log shows exactly what was sent | A "What was sent" button |
+| Sentry | Masks known secrets in the app, and again on its server (passwords, card numbers). The IP address is not sent by default | Masking twice: on the machine (17.6), again at the server. No IP address kept |
+| OpenTelemetry | The standard way to send logs over HTTP: `POST /v1/logs`, JSON or protobuf | Not now: our own JSON lines (17.4) are simpler. A converter later, if we ever want Grafana or another tool |
+
+**What is sent**
+
+| Setting | What goes to the server |
+|---|---|
+| Off | Nothing, except a "Mark a problem" that the person starts |
+| Errors only | Each error, hang and crash, with the 2 minutes of lines before it, like Sentry's breadcrumbs (17.1) |
+| Everything | Every line of 17.2 at the "Normal" detail (17.5) |
+| Mark a problem | The last 30 minutes of every line at "Full", with the person's note. A ref like `PW-7F3K9Q` goes to the clipboard, to send us by mail or chat |
+
+- The rules of 17.6 apply before anything leaves: no chat text, no terminal bytes, no file contents, no typed keys, secrets masked, environment names only.
+- The home folder becomes `~` in every path, so the user name of the machine never leaves.
+- Each machine sends the lines that it writes: the app its own, each engine its own. A broken link between laptop and host then does not hide the app's lines, and no line arrives twice.
+- The send works like the copy to the host (17.4): batches from where the last one stopped, kept while offline, sent later.
+
+**The question at the first start**
+
+```
+Help fix Pitwall
+  Pitwall can send its log to us when something goes wrong: what you
+  clicked, what failed, which program ended badly. Never your code, your
+  chats, your terminals or what you type. Names of projects and files
+  can appear.
+
+  ( ) Off     (•) Errors only     ( ) Everything
+
+  [ What exactly is sent ]                              [ Continue ]
+```
+
+In the settings page of 17.5, two more rows:
+
+```
+  Send to Pitwall   [ Errors only ▾ ]   Off · Errors only · Everything
+  [ What was sent ]   [ Delete what was sent… ]
+```
+
+- "What was sent" opens the lines of the last 7 days that left this Mac, as `pitwall logs` shows them.
+- "Delete what was sent…" asks once, then deletes every line of this install on the server. It shows the answer of the server.
+- The "Mark a problem" window (⌥⌘L, 17.10 point 6) gets one checkbox: "Send the last 30 minutes to Pitwall", shown with what goes. It is hidden on the owner's own machines.
+
+**The server**
+
+- **The program.** One small program in `engine/`, `pitwall-collect`, on the `axum` and `serde_json` that the engine has, and the line type of 17.7 step 1. No new dependency.
+- **One route to receive.** It takes a batch of lines, checks the install key and the caps, masks the secrets a second time, and adds the lines to `<install>/<day>.jsonl`. One day is one file, so the cleanup after 30 days deletes whole files, as in 17.4.
+- **One route to delete** all the lines of one install.
+- **The install key.** Each install makes a random key at its first start. It is not a login and holds no name. The server keeps no IP address. When part 8 brings accounts, the key ties to the account.
+- **Caps.** 50 MB for each install and day, and a total for the disk. Past a cap, the server takes nothing more that day and writes one line that says so. So one broken install cannot fill the disk.
+- **The machine.** One small Linux machine in the EU (Hetzner or Scaleway, about €5 a month, price to check), with Caddy in front for HTTPS and its certificate. The engine already builds for Linux (part 1).
+- **The size.** One day of one person: 1 to 5 MB at "Everything" (17 measured about 1 MB a day for the engine alone), much less at "Errors only". 100 people for 30 days: under 15 GB.
+
+**How we read it**
+
+- `pitwall logs --server` takes every filter of 17.4, plus `--install <key>` and `--ref PW-7F3K9Q`. `--ref` shows the 30 minutes around the mark, with the person's note on top.
+- A read key stays on the home Mac. Only the owner and the owner's agents read the server.
+- The habit of section 15 that reads PostHog errors can read this server the same way: each morning, new errors become draft PRs.
+
+**How it would be built**
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `pitwall-collect`: the routes, the caps, the second masking, the cleanup after 30 days. A test sends known secrets and fails if one reaches a file, as in 17.6 | Engine |
+| 2 | The machine, Caddy, the start at boot, a daily copy of the disk | New Linux machine |
+| 3 | The send in the app and in the engine: the batch code of 17.4 with a second address, only after the first-start question | App, engine |
+| 4 | The first-start question, the two settings rows, "What was sent", "Delete what was sent", the checkbox in "Mark a problem" | App |
+| 5 | `pitwall logs --server`, `--install`, `--ref`, and the read key | Engine |
+
+**Left out, and why**
+
+- **A paid service** (Sentry, PostHog, Datadog, Axiom): less code on the server, but a second format, a second way to read, a new dependency in the app, and other people's lines at one more company. Sentry for crashes only stays possible later.
+- **A web dashboard**: `pitwall logs --server` and the agents first. A page when there are enough people to need one.
+- **Screen recording**: same reason as 17.9.
+
+**To be confirmed**
+
+1. The first start asks, with "Errors only" chosen in advance. Proposed: yes. An app that sends without asking loses trust, and in the EU it needs consent.
+2. Names of projects, branches and files. Proposed: sent as they are, with the home folder as `~`, and the first-start question says so. To replace them with IDs is safer but makes a bug much harder to read.
+3. "Mark a problem" sends even when the setting is Off. Proposed: yes, because the person starts it and sees what goes.
+4. Where. Proposed: one small Linux machine in the EU.
+5. How long the server keeps lines. Proposed: 30 days.
+6. Who reads. Proposed: the owner and the agents on the home Mac, with one read key.
+7. When. Proposed: after steps 1 to 3 of 17.7, and before the first person outside runs Pitwall.
+
+Sources, read on 14 Nov: [Tailscale bug report](https://tailscale.com/kb/1227/bug-report), [VS Code telemetry](https://code.visualstudio.com/docs/configure/telemetry), [Zed telemetry](https://zed.dev/docs/telemetry), [Sentry server-side scrubbing](https://docs.sentry.io/security-legal-pii/scrubbing/server-side-scrubbing/), [OTLP logs over HTTP, as AWS documents it](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints_OTLP.html).
 
 ## 18. The UX pass, after the build (the owner's first try, 12 Nov)
 
@@ -2857,7 +3038,7 @@ The center of the owner's ask: "directly the page with the link".
 
 ### 30.8 Where it shows
 
-- **Mac:** the main column of the Pit wall, beside the board. A key opens it from anywhere.
+- **Mac:** the main column of the Pit wall, beside the board, above "Workspaces by stage" (35.5). A key opens it from anywhere.
 - **Inside a workspace:** its own items sit on top of its chat. Answering there clears them on the page.
 - **Phone:** one of the main tabs. A notification for each item that stops an agent, with the answer buttons in the notification. Test links open in Safari over Tailscale.
 - **In the morning:** after the night shift (5.2), this list is the morning summary.
@@ -3121,7 +3302,206 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
 4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else.
 
-## 34. Still to do for this list
+## 34. A new workspace shows each step of its setup in a terminal, not one wait
+
+Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
+
+> when we start new workspace we copy env run script pnpm install all those stuff we should show them logged in terminal so we can see what's going on rather than just single wait...
+
+**What happens today.** The engine runs the steps of ARCHITECTURE.md section 22.2: name, fetch and worktree, copy list, shared folders, `.context`, ports, setup command. Until the last step, the owner sees one amber line in the header that changes text ("Setting up: Copying files", `WorkspaceList.stepText`) and a dot that pulses in the list. He does not see which branch it came from, which files were copied, or how long a step takes. The "Setup" terminal opens only at the last step, and only when the project has a setup command. With no setup command, nothing is ever logged.
+
+**What changes.** The "Setup" terminal opens at the first step, for every new workspace, and every step writes its lines there as it runs. The setup command then runs in that same terminal, so its output (for example `pnpm install`) follows the engine's lines with no gap. One place shows the whole story, from "picking a name" to "ready".
+
+**How it looks.** The look of the screenshot: a muted prompt, a header for each group, a green tick with the time of each step, and a short summary at the end.
+
+```
+pitwall ❯ new workspace lusaka · Home Mac · from main
+
+▶ Worktree
+  ✔ git fetch origin main (1.2s)
+  ✔ branch lusaka from origin/main at cb08615 (0.3s)
+▶ Files
+  ✔ copied .env, .env.local, ios/GoogleService-Info.plist (3 files)
+  ✔ linked .turbo to the main folder
+  ✔ made .context
+  ✔ ports 41020 to 41029 (PITWALL_PORT=41020)
+▶ Setup
+  lusaka ❯ pnpm install && pnpm prisma generate
+  Packages: +1204
+  Progress: resolved 1204, reused 1198, downloaded 6, added 1204, done
+  ✔ Generated Prisma Client (v6.2.1) in 212ms
+
+ℹ ready in 41.8s
+lusaka ❯ █
+```
+
+**Rules.**
+
+- **Names, never values.** A line names a copied file, never what is inside it. The masking of section 17.6 applies to every line the engine writes here.
+- **A failure stops at its step and says why.** A red cross on that step with the error in one or two lines (for example "the branch lusaka exists on origin, took lusaka-2", or the last lines of `pnpm install`), then "Retry from this step". The header line keeps its short text and a click on it opens this tab.
+- **The chat does not wait.** The chat can start as soon as the worktree exists, as today (section 22.2, step 7). The terminal keeps logging beside it.
+- **A command that the owner did not approve** (section 22.2: it came with a clone, or a teammate changed it) is still typed and not entered. The log says it plainly above the prompt: "This setup command is new on this host. Read it, then press Return to run it."
+- **It stays.** The tab is not closed at "ready". The owner closes it, or it goes with the workspace. A workspace made while the app was closed shows its full log when he opens it.
+- **The same log everywhere these steps run:** restore (22.6), move and "take offline" (22.10), and "Copy again" of the `.env` files.
+
+**What exists already.** The engine sends the current step to the app (`WorkspaceStep`), and the app opens the "Setup" tab by itself one time (`AppModel.swift`, `setupsShown`). The terminal registry can open a named terminal for a workspace (`engine/work/src/create.rs`, step SETUP). What is new: open that terminal at step NAME, and let the engine write its own lines into it.
+
+**Open questions, each with a proposal.**
+
+1. How does the engine write its lines into the terminal? Proposed: as output of the terminal (the same stream the app already shows), not typed into the shell, so they never run as a command and they stay out of the shell history. Not checked yet if the registry of `engine/term` can do it.
+2. Does the tab open by itself even when the owner is on another workspace? Proposed: no. It opens when he opens that workspace, and the dot in the list says "setting up" until then.
+3. Does a workspace with no setup command keep the tab after "ready"? Proposed: yes, the log is short and it shows what was copied. The owner can close it.
+4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
+
+## 35. Where each workspace is: its stage, what is left before merge, and what waits on the owner
+
+Asked by the owner on 14 Nov, note 63 in `notes/2026-11-14-owner-notes.md`, in the owner's words:
+
+> Oh yeah, one thing also I want you to add inside the to-do. This  I never know when a workspace is ready for PR. So we should have an agent. I don't know if it's the agent of the conversation that we talked to or something else, an main agent, but there should be something that says the status of this workspace automatically for us if Vercel, I IDEating, if we are developing, if we're reviewing, if like what's preventing maybe like a PR or something like this. Because I never know. I always ask the agent and then sometimes there's this and there's that. So it would be nice if we can see the status. We can see if there's some blocking stuff on the user. What is left to be done actually before they are ready to merge the PR, which is a talk about I have no ideas or add my thoughts then take it automatically added inside the metadata of the conversation or upon the display or whatever, you know. And also in the future dashboard that the user will have in the main app. Maybe we could group that all together, you know, like the task of the user, the to-do, the status, maybe I don't know
+
+**The problem.** The owner never knows when a workspace is ready for a PR. To find out, the owner asks the agent of that chat, and the answer is often "yes, but": a test fails, a question waits, the branch is behind main, the preview deploy failed. Each answer costs a message and part of the limit, and it is stale an hour later. Across 15 workspaces, nobody can say which ones are close to a merge.
+
+**The idea.** Every workspace carries three things, kept fresh by themselves and shown wherever the workspace shows:
+
+1. **Its stage**, one word: where the work is in its life (35.2).
+2. **Who it waits on**: an agent, the owner, GitHub, or nobody (35.3).
+3. **"Left before merge"**: a short list, each row done or not, and each row that is not done names who does it, with one button (35.4).
+
+**Who says it.** The owner asked: the agent of the chat, or the main agent? Neither, for the facts. The engine computes all three from facts, with plain code, at once and with no tokens. An agent forgets, spends its limit to answer, and cannot see GitHub or Vercel live. The agent of the chat adds only what code cannot know: that its work is done, and what to test (`.context/review.json`, 30.4). Chief turns a stuck workspace into a question for the owner (35.6).
+
+**What it completes.** The brief of 5.2 has a "status" fact, and the board of 5.2 moves cards on PR events. This section is what that status is, how it is found, and what stands between a workspace and its merge. "Needs you" (30) lists the owner's own items; this section lists the state of every workspace. Both sit on one screen (35.5), the grouping the owner asked for.
+
+### 35.1 What the best do, and what we take
+
+Checked on 14 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code agent view (30.1) | Rows grouped as "Needs input", "Ready for review", "Working", "Completed" | Group by what stops the work |
+| Graphite PR inbox | Six default sections: Needs your review, Approved, Returned to you, Merging and recently merged, Drafts, Waiting for review | Sections named by who has the ball |
+| GitHub's merge box, and its GraphQL fields | `mergeStateStatus` (CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, DRAFT, HAS_HOOKS, UNKNOWN), `reviewDecision`, `statusCheckRollup`, open review threads | The rows after the PR, from the query that section 8 already plans |
+| Vercel and Netlify on GitHub | The preview deploy posts its state and its link on the commit | The deploy row, with no Vercel login of our own |
+
+**What nobody does.** Every tool above starts when a PR exists. None says "no PR yet, because 1 test fails and the owner has not tried `/signup`". Pitwall sees the chat, the worktree and the checks, so it can say what stands before the PR too.
+
+Sources:
+
+- [Graphite: PR inbox](https://graphite.com/docs/use-pr-inbox)
+- [GitHub GraphQL: enums, MergeStateStatus](https://docs.github.com/en/graphql/reference/enums#mergestatestatus). The list of values was read in a generated copy of the schema, not on this page. Check it before the build.
+
+### 35.2 The stages
+
+One at a time. Each is set by plain code from facts, never by hand.
+
+| Stage | Means | Set when |
+|---|---|---|
+| **Idea** | Talking and planning, no change yet | No commit ahead of its base and no changed file |
+| **Building** | Work is changing | A changed file or a commit, no PR, and a row before "PR open" (35.4) is not done |
+| **Ready for PR** | Nothing stands before the PR | Rows 1 to 4 of 35.4 are done, and no PR exists |
+| **In review** | The PR is open and something is left | PR open, draft or not, and a row from 6 to 11 is not done |
+| **Ready to merge** | Nothing is left | Every row of 35.4 is done |
+| **Merged** | Done | The PR is merged. Then archive, as today |
+
+A PR closed without a merge shows **Closed**, in grey. When the agent opens the PR by itself, "Ready for PR" is skipped.
+
+### 35.3 Who it waits on
+
+One mark beside the stage, as the color of the dot in the list.
+
+| Mark | Means | From |
+|---|---|---|
+| **Working** | An agent runs in a chat of this workspace | Chat events |
+| **Waits on you** (red) | An item of "Needs you" (30) stops it: a question, a permission, a test, a step | The items of 30 |
+| **Waits on GitHub** | Checks run, the deploy builds, or someone else must review | The PR query (8) |
+| **Stopped** | The usage limit (23), an error of the agent, a crash, a rate limit | Chat events, 23, 24 |
+| **Idle** (amber after 1 hour) | Nothing runs and nothing waits, and the stage is not "Ready to merge" or "Merged" | None of the above |
+
+"Idle" is the case the owner asks the agent about today: nobody has the ball. Chief looks there first (35.6).
+
+### 35.4 "Left before merge"
+
+One list for each workspace. A row that does not apply is hidden: no CI, no preview deploy, no review required. Each row is done, not done (with who does it), or unknown (with why).
+
+| # | Row | Done when | Who, and the button |
+|---|---|---|---|
+| 1 | The agent is done | Its last turn ended with no open question and no tool running, and it said done (`.context/review.json` exists, or the "next" line of the brief is empty) | The agent. "Ask it to finish" |
+| 2 | Committed | No changed file is left out of a commit | The agent. "Commit" |
+| 3 | Checks on the Mac | The project's check command passed on the last commit: tests, types, lint, or `scripts/gate.sh` in this repository. A pass on an older commit shows "passed on an older commit" | The agent. "Run checks" |
+| 4 | Open questions | No decide item of this workspace is open (30.5) | The owner. The question, right there |
+| 5 | PR open | A PR exists and is not a draft | The agent. "Create PR" (the form of 8) |
+| 6 | CI | Every required check is green on the last commit | GitHub, then the agent. "Fix with the agent", with the failing log |
+| 7 | Preview deploy | Ready, with its link. Else "building", or "failed" with the link to its log | Vercel or Netlify, then the agent |
+| 8 | Tested by you | Every test item of this workspace (30.4) has "Works" | The owner. "Open `/signup`" |
+| 9 | Reviews | Approved, or no review required. Else "changes asked" or "3 open threads" | The reviewer, then the agent. "Send all open threads" (8) |
+| 10 | Up to date | No conflict, and not behind main when the repository asks for it | The agent. "Fix with the agent", "Update branch" (8) |
+| 11 | Ship level | The ship level of the repository (7.4) allows this merge, or the owner said yes | The owner. "Merge" |
+
+- **The first row that is not done is "next".** It gives the one line shown everywhere: "Ready for PR · next: open the PR", "Building · next: the agent, 2 checks fail", "In review · next: you test `/signup`".
+- **Unknown is never a tick.** A fact that the engine cannot read (no `gh` login, no check command set by "Set up this project", 28.6) shows grey with the reason.
+- **Rows 5 to 11 are the merge box of section 8,** with the same query and the same buttons. Rows 1 to 4 are new: what stands before a PR, where the owner loses the most time today.
+
+### 35.5 Where it shows
+
+- **The workspace list:** the stage as a small chip, and the dot of who it waits on. Hover shows the "next" line.
+- **Top of the workspace, above the chat:** one line, "In review · 3 left · next: you test `/signup`". A click opens the full list. This is "the metadata of the conversation" of the ask.
+- **The brief (5.2) and `.context/brief.md`:** two more lines, `stage:` and `left:`. The agent of the chat reads the same truth, so "where are we?" in the chat gets the same answer as the page.
+- **The board (5.2):** the chip on each card. The four columns stay, and each holds stages: Backlog (Idea), In progress (Building, Ready for PR), In review (In review, Ready to merge), Done (Merged).
+- **The Pit wall, the main dashboard:** one screen, two parts.
+  1. **Needs you** (30), on top: the owner's decisions, tests and steps.
+  2. **Workspaces by stage**: Ready to merge first, then Ready for PR, In review, Building, Idea, each with a count and the "next" line of each workspace. Idle ones carry the amber mark. The same filters, and the switch that groups by project (30.3): "FitFight: 2 ready to merge, 1 waits on you, 9 building".
+- **Phone and voice** (part 7, 5.8): "what is ready to merge?" and "why is the auth workspace not ready?" answer from this list.
+- **Notifications:** one when a workspace becomes "Ready to merge". "Waits on you" already notifies (30.8). No notice for the other changes.
+
+### 35.6 Who keeps it fresh
+
+| Who | What it does | Cost |
+|---|---|---|
+| **The engine**, plain code | The stage, the mark and every row, from facts: the git status of the worktree, chat events, the last run of the check command and its commit, the PR query of section 8 (`mergeStateStatus`, `reviewDecision`, `statusCheckRollup`, review threads, deployments), and the items of 30 | At once, no tokens. GitHub at most once a minute for each project, in the batched query (ARCHITECTURE.md, Git), and at once after a push from Pitwall |
+| **The agent of the chat** | Says it is done and what to test, in `.context/review.json` (30.4) | Nothing new: 30 asks for it already, in the start instruction (28.1) |
+| **Chief** | A workspace Idle for 1 hour becomes a decide item on "Needs you": "The auth workspace stopped after the login form. Open the PR, go on, or archive?" Answers "what is ready?" | In the same pass as the brief, when a chat goes quiet (5.2) |
+
+### 35.7 How it would be built
+
+- In the host engine, one pure function: the facts of a workspace in, the stage, the mark and the rows out. One table test covers every stage.
+- Most facts are watched already: the worktree, chat events, ports. New: the last run of the project's check command, with its commit and its exit code. The reader of `.context/review.json` comes with 30, and the PR query with 8.
+- Before section 8 is built, rows 5 to 10 come from `gh pr view --json isDraft,mergeStateStatus,reviewDecision,statusCheckRollup`.
+- One event to the app when any of the three changes, like `WorkspaceStep` today. The app draws the chip, the line and the list.
+- Before Chief exists, everything but the Idle question works on the engine alone.
+
+### 35.8 Left out, and why
+
+- A stage that the owner sets by hand. A board kept by hand goes stale (5.2). A card dragged on the board shows "set by you" until the next fact moves it.
+- A time left ("ready in 20 min"). Nothing gives it reliably.
+- A health score for each workspace. The list says what is wrong; a score hides it.
+
+### 35.9 First test, before any code
+
+With the one-day test of 30.11: a plain chat with `gh` and `git` writes the list of 35.4 for every FitFight workspace, as one Markdown table, three times that day. Count how often the owner still asks an agent "is this ready?", and how many rows were wrong.
+
+### 35.10 Open questions, each with a proposal
+
+1. The names of the stages. The owner said "ideating, developing, reviewing". Proposed: Idea, Building, Ready for PR, In review, Ready to merge, Merged, plain and short in a chip.
+2. Does "Tested by you" stand before the PR, with rows 1 to 4, or after it, as row 8? Proposed: after, so CI and the preview deploy run while the owner tests, and the preview link is there to test on.
+3. Does a workspace "Ready for PR" open its PR by itself? Proposed: only when the ship level of the repository allows it (7.4).
+4. How long before "Idle" turns amber and Chief asks? Proposed: 1 hour, a number in CONTRACTS.md when built.
+5. "If Vercel" in the ask is read as the state of the preview deploy (row 7). If it meant something else, say so.
+
+### 35.11 Every point of note 63, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Never knowing when a workspace is ready for a PR | 35.2 "Ready for PR", 35.4 |
+| An agent, of the chat or the main one, that says the status by itself | "Who says it", 35.6 |
+| Vercel | 35.4, row 7 |
+| Ideating, developing, reviewing | 35.2 |
+| What prevents a PR | 35.4, rows 1 to 4 |
+| What blocks on the owner | 35.3 "Waits on you", rows 4, 8 and 11 |
+| What is left before the merge | 35.4 |
+| Added by itself to the metadata of the chat, on the display | 35.5, the top of the workspace and the list |
+| In the future dashboard of the main app | 35.5, the Pit wall |
+| The owner's tasks, the to-do and the status, grouped together | 35.5, "Needs you" and "Workspaces by stage" on one screen |
+
+## 36. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
