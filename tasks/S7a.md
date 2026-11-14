@@ -1,5 +1,5 @@
 # S7a The shared change S1, first part: the schema, the limits and the version range in the engine
-Status: open
+Status: merged
 Part: 7   Wave: 1   Writer: lead (Opus)   Needs: nothing (E701 records the old handshake in its own folder and merges first)
 
 Goal: the engine speaks protocol 2 with the version range of `CONTRACTS-7.md` section 2, every test of today passes (with the changes that the contract names), and nothing else of part 7 exists yet.
@@ -45,3 +45,5 @@ Traps:
 - Keep the diff small: no rename, no move, no clean-up of code that this card does not need.
 
 Your report: Done, Not done, Not sure, with the commands you ran and their last lines; the list of changed old tests; the list of forced files.
+
+Review: merged in round 2. Builder time of the first round: 3681 seconds. Two rounds (Opus 5.5). The schema additions of part 7, the limits, ring as a direct dependency, and the version range in the engine: a host of protocol 2 serves clients of 1 and 2, another build is accepted, the host stream of a client of version 1 is numbered for itself and holds nothing new. An Opus checker ran its own matrix on both carriers: no blocker; round 2 added the tests that it missed (each put-back fault now fails a test), a version gate before the keyed and pairing branches, and neutral goodbye texts. The writer found and fixed a fault of today on the way: a resize from a second viewer during the redraw pause was undone (engine/term/src/session.rs). Old tests changed, as CONTRACTS-7.md 2.2 orders: conf_welcome, conf_reject_protocol, conf_reject_build (now conf_build_differs_is_accepted), four literals, and the build assert of i2_host_role. Not to main alone: pitwall.pb.swift is S7c's, so S7a goes with it.
