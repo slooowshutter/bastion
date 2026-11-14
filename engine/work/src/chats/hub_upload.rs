@@ -36,19 +36,14 @@ impl Engine {
         attachments::upload(&folder, &part).await
     }
 
-    /// Section 16.2 of CONTRACTS-3.md. Until card E420, the part 3 path;
-    /// E420 replaces this body with `self.hub_call_steps(call, caller).await`
-    /// (CONTRACTS-4.md 21.2: the steps need E403, E404 and E420).
+    /// Section 16.2 of CONTRACTS-3.md. Card E420 switched this body to the
+    /// steps of part 4 (`hub_call_steps`, CONTRACTS-4.md 5.3): the list of
+    /// the chat comes from `ToolMemory`, and `hub::step` reads it.
     pub(crate) async fn hub_call(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
-        let _ = caller;
-        let (_, context) = self.hub_context(&call)?;
-        Ok(pb::HubReply {
-            reply: hub::handle(&call.message, &context).unwrap_or_default(),
-        })
+        self.hub_call_steps(call, caller).await
     }
 
     /// CONTRACTS-4.md 5.3. Real code of P4.0, in this order.
-    #[allow(dead_code)] // `hub_call` calls it from card E420.
     pub(crate) async fn hub_call_steps(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
         let empty = || pb::HubReply { reply: String::new() };
         // (1) The size check and the context of part 3.
