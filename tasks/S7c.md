@@ -1,5 +1,5 @@
 # S7c The shared change S1, third part: PitwallKit and the Mac app speak protocol 2, and the skeleton of the PitwallKit cards
-Status: open
+Status: merged
 Part: 7   Wave: 1   Writer: lead (Opus)   Needs: S7a
 
 Goal: PitwallKit sends the version range, reads the new schema, and still works exactly as today for the Mac app; every file of the PitwallKit cards A702, A720, A723, A703, A704 and A711 exists with its final signatures and failing tests.
@@ -41,3 +41,5 @@ Traps:
 - A signature that a later card must change is a failed skeleton: write the test that uses it first.
 
 Your report: Done, Not done, Not sure; each test file with its card and where it stops; every signature that you are not sure of, with the question.
+
+Review: merged in round 2. Builder time of the first round: 5944 seconds. Two rounds (Opus 5.5). PitwallKit sends the version range and keeps the version of the connection, reads the new schema (pitwall.pb.swift made again), has the arms of the pairing offer in the host store, the six new command builders, HostRecord.hostKey and the HTTP status of a refused upgrade; the Mac app gains only two state texts. The skeletons and failing acceptance tests of A702, A720, A723, A703, A704 and A711. An Opus check read it together with the engine skeleton: 1 blocker (the IPv6 link), 7 major (rules of 3.2 and rows of 4.6 with no test, a second record after a crash, two sources for the dialed address, a hole in the size rule). Round 2 handled all with the lead's decisions. Left by decision: TransportDialer.endpoint keeps its default until four test dialers of the Mac app name it. The lead adds the new arms to two switches in tests of the Mac app that the new schema broke.
