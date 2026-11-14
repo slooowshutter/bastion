@@ -77,6 +77,15 @@ impl Engine {
 
     /// The highest row of a workspace: its number and its commit. The
     /// engine trusts it, never a ref (CONTRACTS-5.md section 16 rule 5).
+    /// The turns that the chats of a workspace began so far (`Chat::begin_turn`).
+    fn turns_begun(&self, workspace_id: &str) -> u64 {
+        self.all_chats()
+            .iter()
+            .filter(|chat| chat.workspace_id == workspace_id)
+            .map(|chat| chat.turns_begun.load(Ordering::SeqCst))
+            .fold(0, u64::wrapping_add)
+    }
+
     fn last_row(&self, workspace_id: &str) -> Result<Option<(u32, String)>, EngineError> {
         let rows = self.store(|s| s.checkpoints_of(workspace_id, 1))?;
         Ok(rows.into_iter().next().map(|row| (row.n, row.commit_id)))
@@ -114,7 +123,9 @@ impl Engine {
         let id = &workspace.workspace_id;
         let line = self.checkpoint_line(id);
         let _one_at_a_time = line.lock().await;
-        let taken = self.take_in_line(workspace, project, pb::CheckpointKind::TurnEnd, turn_id).await?;
+        // The repair runs also after a checkpoint that failed: a planted ref
+        // can be the cause.
+        let taken = self.take_in_line(workspace, project, pb::CheckpointKind::TurnEnd, turn_id).await;
         let repaired = async {
             let rows: Vec<(u32, String)> = self
                 .store(|s| s.checkpoints_of(id, usize::MAX))?
@@ -134,7 +145,7 @@ impl Engine {
                 tracing::warn!(%error, chat = %chat_id, workspace = %id, "the checkpoint refs could not be read for their repair")
             }
         }
-        Ok(taken)
+        taken
     }
 
     /// The worktree tree of a workspace of a git project (CONTRACTS-6.md
@@ -249,10 +260,22 @@ impl Engine {
         checkpoint::verify(tools, &folder, &env, row.n, &row.commit_id)
             .await
             .map_err(hidden)?;
-        if check == pb::CheckpointCheck::Full {
-            checkpoint::check_objects_within(tools, &folder, &env, row.n, &row.commit_id, TOOL_TIMEOUT)
+        // The turns of the workspace before a check that runs outside the line.
+        let begun = self.turns_begun(id);
+        if check == pb::CheckpointCheck::Full
+            && let Checked::Needed { .. } = checkpoint::check_objects(tools, &folder, &env, row.n, &row.commit_id, TOOL_TIMEOUT)
                 .await
-                .map_err(hidden)?;
+                .map_err(hidden)?
+        {
+            // This cause names no path: it is the answer (section 16 rule 5).
+            return Err(failed(
+                ErrorCode::ToolFailed,
+                format!(
+                    "the check of the objects of checkpoint {} did not end in {} seconds",
+                    row.n,
+                    TOOL_TIMEOUT.as_secs()
+                ),
+            ));
         }
         let saved = {
             let line = self.checkpoint_line(id);
@@ -267,6 +290,14 @@ impl Engine {
                 return Err(failed(
                     ErrorCode::FailedPrecondition,
                     "a turn of a chat of this workspace runs: the agent writes into these files",
+                ));
+            }
+            // A turn that started and ended while `FULL` hashed could change
+            // an object that was hashed already.
+            if self.turns_begun(id) != begun {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "a turn of a chat of this workspace ran during the check: the agent could change these files. Restore again",
                 ));
             }
             // Before anything is made: a reset would move the wrong branch.

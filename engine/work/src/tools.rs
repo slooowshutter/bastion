@@ -204,11 +204,15 @@ fn sets_recurse(setting: &str) -> bool {
 
 /// The one place where the engine builds a process of a tool: the
 /// environment of the engine plus `env`, `GIT_TERMINAL_PROMPT=0` (the tool
-/// never asks a question: there is nobody to answer) and
+/// never asks a question: there is nobody to answer),
 /// `GIT_NO_REPLACE_OBJECTS=1` (a `refs/replace/…` that an agent wrote must
 /// never make git read another object under the engine's ID: CONTRACTS-5.md
-/// section 16 rule 5). `gh` gets them too: it runs `git`. For `git` the
-/// arguments go through `git_args`. No input; the caller sets the pipes.
+/// section 16 rule 5) and `core.commitGraph=false` through
+/// `GIT_CONFIG_COUNT` (a `commit-graph` file is in `objects/info`, which the
+/// agent can write: git would take the tree and the parents of a commit
+/// from it, not from the commit; review of 14 Nov). `gh` gets them too: it
+/// runs `git`. For `git` the arguments go through `git_args`. No input; the
+/// caller sets the pipes.
 pub fn command(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)]) -> tokio::process::Command {
     command_with(program, args, cwd, env, false)
 }
@@ -227,6 +231,12 @@ fn command_with(program: &Path, args: &[&str], cwd: &Path, env: &[(String, Strin
         .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // ponytail: off for every command, so history walks of a very large
+        // repository are slower; a list of the commands that read objects if
+        // that shows.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.commitGraph")
+        .env("GIT_CONFIG_VALUE_0", "false")
         .stdin(Stdio::null());
     command
 }

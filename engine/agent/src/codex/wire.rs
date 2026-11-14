@@ -126,6 +126,15 @@ pub fn server_name_ok(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
+/// True when Codex can take `path` as a key of the filesystem table: it
+/// holds none of `*`, `?`, `[`, `]`. Codex 0.153.4 reads such a key as a
+/// pattern and allows a pattern only `deny`, so one such key stops the whole
+/// config from loading (5.7, lead decision of the review of 14 Nov). The
+/// caller refuses the start instead.
+pub fn profile_path_ok(path: &str) -> bool {
+    !path.contains(['*', '?', '[', ']'])
+}
+
 /// The filesystem table of the profile, on one line (5.1, 5.7). Exactly:
 ///
 /// ```text
@@ -136,7 +145,8 @@ pub fn server_name_ok(name: &str) -> bool {
 /// Each key is the path as a JSON string (`serde_json`), then ` = `, then
 /// `"read"` or `"write"`; the entries are joined with `, `; no line end.
 /// With an empty `profile` the table ends after `":tmpdir" = "write"`
-/// (a project of kind `FOLDER`, 5.7 rule 3).
+/// (a project of kind `FOLDER`, 5.7 rule 3). Each path passes
+/// `profile_path_ok`: the caller checks it.
 pub fn filesystem_table(profile: &[ProfileEntry]) -> String {
     let mut table = String::from(r#"{":minimal" = "read", ":root" = "read", ":project_roots" = {"." = "write"}, ":tmpdir" = "write""#);
     for entry in profile {

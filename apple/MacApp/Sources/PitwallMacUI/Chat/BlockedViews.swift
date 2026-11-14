@@ -432,6 +432,17 @@ public struct CheckpointCheckModel: Equatable, Sendable {
         case .checkNeeded(let n, _), .gone(let n), .damaged(let n): n
         }
     }
+
+    /// What a press of "Restore without the check" sends; `nil`: nothing.
+    /// While the sheet confirms, only a press of one click restores: the
+    /// button moves under the pointer when the confirmation shows, so the
+    /// second click of a double click would skip the confirmation that
+    /// CONTRACTS-5.md section 16 asks for. A press by a key or by
+    /// accessibility counts as one click.
+    func noCheckAction(clickCount: Int) -> CheckpointCheckAction? {
+        guard isConfirmingNoCheck else { return .askNoCheck }
+        return clickCount > 1 ? nil : .restoreNoCheck(n: n)
+    }
 }
 
 public enum CheckpointCheckAction: Equatable, Sendable {
@@ -476,7 +487,7 @@ public enum CheckpointCheckID {
 /// | `.checkNeeded(n, ms)` | "Restore checkpoint <n>?" | `NoticeActions.checkNeededText(n:estimatedMs:)` | "Check, then restore" (`checkThenRestore`, main, `.checkThenRestore(n:)`), "Restore without the check" (`noCheck`, `.askNoCheck`), "Cancel" |
 /// | `.gone(n)` | "Checkpoint <n> is gone" | "Checkpoint <n> is gone from the repository. Choose another checkpoint." | "Choose another checkpoint" (`chooseAnother`, main, `.chooseAnother`), "Cancel" |
 /// | `.damaged(n)` | "Checkpoint <n> is damaged" | "Checkpoint <n> is damaged in the repository. Choose another checkpoint." | "Choose another checkpoint" (main), "Restore without the check" (`.askNoCheck`), "Cancel" |
-/// | any, with `isConfirmingNoCheck` | "Restore without the check?" | `NoticeActions.noCheckConfirmation` | "Restore without the check" (`noCheck`, a button that destroys, `del` behind, `.restoreNoCheck(n:)`), "Cancel" |
+/// | any, with `isConfirmingNoCheck` | "Restore without the check?" | `NoticeActions.noCheckConfirmation` | "Restore without the check" (`noCheck`, a button that destroys, `del` behind, `.restoreNoCheck(n:)` from a press of one click only: `CheckpointCheckModel.noCheckAction(clickCount:)`), "Cancel" |
 ///
 /// "Cancel" (`CheckpointCheckID.cancel`) sends `.cancel`. While
 /// `isWorking`, every button but "Cancel" is not enabled, and the main one
@@ -543,9 +554,8 @@ public final class CheckpointCheckSheet: NSView {
             self.onAction?(.checkThenRestore(n: self.storedModel.n))
         }
         noCheckButton.onPress = { [weak self] in
-            guard let self else { return }
-            let n = self.storedModel.n
-            self.onAction?(self.storedModel.isConfirmingNoCheck ? .restoreNoCheck(n: n) : .askNoCheck)
+            guard let self, let action = self.storedModel.noCheckAction(clickCount: self.noCheckButton.pressClickCount) else { return }
+            self.onAction?(action)
         }
         chooseButton.onPress = { [weak self] in self?.onAction?(.chooseAnother) }
         cancelButton.onPress = { [weak self] in self?.onAction?(.cancel) }
@@ -737,6 +747,9 @@ private final class BlockedSheetButton: NSButton {
     enum Style { case main, destructive, normal }
 
     var onPress: (@MainActor () -> Void)?
+    /// The click count of the mouse-down of the press that runs now; 1 for
+    /// a press by a key or by accessibility, which has no mouse-down.
+    private(set) var pressClickCount = 1
 
     init() {
         super.init(frame: .zero)
@@ -776,6 +789,13 @@ private final class BlockedSheetButton: NSButton {
         attributedTitle = NSAttributedString(string: title, attributes: [
             .font: Theme.Font.ui(Theme.Sheet.buttonSize, .medium), .foregroundColor: foreground,
         ])
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // The button tracks the click and sends its action in here.
+        pressClickCount = event.clickCount
+        defer { pressClickCount = 1 }
+        super.mouseDown(with: event)
     }
 
     @objc private func fire() {

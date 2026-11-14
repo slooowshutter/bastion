@@ -38,7 +38,7 @@ mod start;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -125,9 +125,21 @@ pub(crate) struct Chat {
     events: broadcast::Sender<pb::AgentEvent>,
     /// True while a turn is open. A restore reads it with no lock.
     in_turn: AtomicBool,
+    /// How many times `in_turn` became true. A check of a checkpoint that
+    /// ran outside the line compares it: a turn that started and ended
+    /// meanwhile is not seen in `in_turn` (section 16 rule 5).
+    turns_begun: AtomicU64,
     /// The number of the newest process whose `exit` note is written.
     exited: watch::Sender<u64>,
     state: AsyncMutex<State>,
+}
+
+impl Chat {
+    /// A turn is open from now: `in_turn`, and one more in `turns_begun`.
+    fn begin_turn(&self) {
+        self.turns_begun.fetch_add(1, Ordering::SeqCst);
+        self.in_turn.store(true, Ordering::SeqCst);
+    }
 }
 
 pub(crate) struct State {
@@ -780,6 +792,7 @@ impl Engine {
             dir: self.paths().chat(&state.row.chat_id),
             events: broadcast::channel(SESSION_SUBSCRIBER_QUEUE).0,
             in_turn: AtomicBool::new(false),
+            turns_begun: AtomicU64::new(0),
             exited: watch::channel(0).0,
             state: AsyncMutex::new(state),
         });
@@ -960,7 +973,7 @@ impl Engine {
                         version: st.agent_version.clone(),
                         interrupted: false,
                     });
-                    chat.in_turn.store(true, Ordering::SeqCst);
+                    chat.begin_turn();
                     self.set_slot(&chat.chat_id, None);
                 }
                 Some(EventBody::TurnCompleted(completed)) => {
@@ -1496,7 +1509,7 @@ impl Engine {
                     return;
                 }
                 // Before the checkpoint: a restore must see the turn.
-                chat.in_turn.store(true, Ordering::SeqCst);
+                chat.begin_turn();
                 if let Err(error) = self.deliver(chat, st).await {
                     tracing::error!(%error, chat = %chat.chat_id, "a prompt could not be given to the agent");
                     self.notice(

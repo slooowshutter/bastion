@@ -1554,6 +1554,16 @@ private final class NoticeButtonControl: NSControl {
 
     override var isFlipped: Bool { true }
 
+    /// The label never takes the click: the control does.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    /// The control keeps the mouse-down. The one of `NSControl` (there is
+    /// no cell) passes it on to the table, whose tracking loop then takes
+    /// the mouse-up, and `mouseUp` never comes.
+    override func mouseDown(with event: NSEvent) {}
+
     override func mouseUp(with event: NSEvent) {
         guard isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
         onClick?()

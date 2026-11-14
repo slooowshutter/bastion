@@ -397,10 +397,14 @@ pub fn config_models(options: &Value) -> pb::ModelList {
 /// object is plain. A `{` in one of the three texts is not plain: OpenCode
 /// puts the value of a variable or the bytes of a file in place of
 /// `{env:…}` and `{file:…}`, so a file of the workspace could bring a
-/// secret of the owner into the name of a model. The walk of `.opencode/`
-/// (only this file and a regular `.gitignore`) is the lead's (card E60).
+/// secret of the owner into the name of a model. And the bytes hold no `{`
+/// but the one that opens the object: OpenCode replaces those words in the
+/// raw text before it parses, so a repeated key (`serde_json` keeps the
+/// last) could hide one from the check of the values. The walk of
+/// `.opencode/` (only this file and a regular `.gitignore`) is the lead's
+/// (card E60).
 pub fn opencode_config_plain(bytes: &[u8]) -> bool {
-    if bytes.len() as u64 > PROJECT_CONFIG_FILE_MAX_BYTES {
+    if bytes.len() as u64 > PROJECT_CONFIG_FILE_MAX_BYTES || bytes.iter().filter(|byte| **byte == b'{').count() > 1 {
         return false;
     }
     let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
@@ -468,6 +472,18 @@ mod tests {
         assert!(!opencode_config_plain(br#"{"model":5}"#));
         assert!(opencode_config_plain(b"{}"));
         assert!(!opencode_config_plain(b"\xEF\xBB\xBF{}"));
+    }
+
+    #[test]
+    fn e55_a_repeated_key_cannot_hide_a_brace_from_the_check() {
+        // `serde_json` sees "b" and "}", OpenCode replaces both words first.
+        assert!(!opencode_config_plain(
+            br#"{"small_model":"x/{env:SECRET}{file:a","small_model":"b","$schema":"}"}"#
+        ));
+        assert!(!opencode_config_plain(br#"{"model":"{env:SECRET}","model":"x/y"}"#));
+        assert!(opencode_config_plain(
+            br#"{"model":"x/y","small_model":"x/z","$schema":"https://opencode.ai/config.json"}"#
+        ));
     }
 
     #[test]

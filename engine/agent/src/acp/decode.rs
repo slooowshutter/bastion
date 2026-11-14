@@ -157,10 +157,14 @@ struct CostState {
     currency: String,
 }
 
-/// A tool call of the open turn with no last status. No title, no input.
+/// A tool call of the open turn with no last status. No input. Its title
+/// is the newest one that a frame gave (4.4 rule 6): ACP sends only the
+/// fields that change, and a later item of the call needs it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ToolCall {
     name: String,
+    #[serde(default)]
+    title: String,
     kind: i32,
     started: bool,
     declined: bool,
@@ -441,11 +445,7 @@ impl Decoder {
 
     /// The item of a tool call of the open turn, from what the state keeps.
     fn tool_call_item(&self, item_id: &str, status: pb::ToolStatus, output: &str) -> pb::Item {
-        let (name, kind) = match self.state.turn.as_ref().and_then(|turn| turn.tool_calls.get(item_id)) {
-            Some(call) => (call.name.clone(), pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other)),
-            None => (String::new(), pb::ToolKind::Other),
-        };
-        tool_item(item_id, &name, kind, "", status, "", output)
+        self.state.call_item_with(item_id, status, output)
     }
 
     // ------------------------------------------------------------ notes
@@ -745,6 +745,7 @@ impl Decoder {
                 id.clone(),
                 ToolCall {
                     name: name.clone(),
+                    title: title.clone(),
                     kind: kind as i32,
                     started: false,
                     declined: false,
@@ -775,16 +776,20 @@ impl Decoder {
         if !known && !matches!(status, "completed" | "failed") {
             return Vec::new();
         }
-        let title = get_str(update, "title").to_string();
         let turn_id = self.turn_id();
-        let (name, kind, started, declined) = match self.state.turn.as_ref().and_then(|turn| turn.tool_calls.get(&id)) {
+        let (name, kept_title, kind, started, declined) = match self.state.turn.as_ref().and_then(|turn| turn.tool_calls.get(&id)) {
             Some(call) => (
                 call.name.clone(),
+                call.title.clone(),
                 pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other),
                 call.started,
                 call.declined,
             ),
-            None => (String::new(), pb::ToolKind::Other, false, false),
+            None => (String::new(), String::new(), pb::ToolKind::Other, false, false),
+        };
+        let title = match get_str(update, "title") {
+            "" => kept_title,
+            given => given.to_string(),
         };
         if let Some(turn) = self.state.turn.as_mut() {
             turn.had_tool_call = true;
@@ -796,6 +801,7 @@ impl Decoder {
                 }
                 if let Some(call) = self.state.turn.as_mut().and_then(|turn| turn.tool_calls.get_mut(&id)) {
                     call.started = true;
+                    call.title = title.clone();
                 }
                 let input = update.get("rawInput").cloned().unwrap_or(Value::Null);
                 let (input_json, input_cut) = input_json_of(&input);
@@ -1179,6 +1185,20 @@ impl Default for Decoder {
 }
 
 /// The rows of the notes (`crate::notes_events`) on the state of ACP.
+impl State {
+    /// The item of a tool call of the open turn with this status, from what
+    /// the state keeps of it: its name, its kind and its title. No input.
+    fn call_item_with(&self, item_id: &str, status: pb::ToolStatus, output: &str) -> pb::Item {
+        match self.turn.as_ref().and_then(|turn| turn.tool_calls.get(item_id)) {
+            Some(call) => {
+                let kind = pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other);
+                tool_item(item_id, &call.name, kind, &call.title, status, "", output)
+            }
+            None => tool_item(item_id, "", pb::ToolKind::Other, "", status, "", output),
+        }
+    }
+}
+
 impl NoteState for State {
     fn turn_id(&self) -> String {
         self.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default()
@@ -1239,11 +1259,7 @@ impl NoteState for State {
     }
 
     fn call_item(&self, item_id: &str, status: pb::ToolStatus) -> pb::Item {
-        let (name, kind) = match self.turn.as_ref().and_then(|turn| turn.tool_calls.get(item_id)) {
-            Some(call) => (call.name.clone(), pb::ToolKind::try_from(call.kind).unwrap_or(pb::ToolKind::Other)),
-            None => (String::new(), pb::ToolKind::Other),
-        };
-        tool_item(item_id, &name, kind, "", status, "", "")
+        self.call_item_with(item_id, status, "")
     }
 
     fn limit_wait(&mut self, _resets_at_ms: u64) {}
@@ -1345,7 +1361,11 @@ fn usage_buckets(usage: &Value) -> Buckets {
     let cache_write = get_u64(usage, "cachedWriteTokens");
     let reasoning = get_u64(usage, "thoughtTokens");
     let total = get_u64(usage, "totalTokens");
-    let present: u64 = [input, output, cache_read, cache_write, reasoning].into_iter().flatten().sum();
+    // Saturates: the numbers are the agent's, and a decoder never panics (4.4 rule 1).
+    let present = [input, output, cache_read, cache_write, reasoning]
+        .into_iter()
+        .flatten()
+        .fold(0u64, u64::saturating_add);
     if total == Some(present) {
         (
             input,
@@ -2055,5 +2075,76 @@ mod tests {
             })
             .expect("session_started");
         assert_eq!(started.commands.len(), EVENT_LIST_MAX);
+    }
+
+    // ------------------------------------------------------------ the review of 14 Nov
+
+    fn prompt_sent(decoder: &mut Decoder) {
+        push(
+            decoder,
+            Source::Sent,
+            &json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":"s","prompt":[]}})
+                .to_string()
+                .into_bytes(),
+        );
+    }
+
+    fn items(events: &Events) -> Vec<pb::Item> {
+        events
+            .iter()
+            .filter_map(|event| match event.body.as_ref() {
+                Some(Body::ItemCompleted(inner)) => inner.item.clone(),
+                Some(Body::ItemUpdated(inner)) => inner.item.clone(),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn e52_a_tool_call_keeps_its_title_for_the_items_that_follow() {
+        let mut decoder = begun();
+        prompt_sent(&mut decoder);
+        for id in ["c1", "c2"] {
+            agent(
+                &mut decoder,
+                update(
+                    json!({"sessionUpdate":"tool_call","toolCallId":id,"title":"bash","kind":"execute","status":"pending","rawInput":{}}),
+                ),
+            );
+            agent(
+                &mut decoder,
+                update(
+                    json!({"sessionUpdate":"tool_call_update","toolCallId":id,"status":"in_progress","title":"npm test","rawInput":{"command":"npm test"}}),
+                ),
+            );
+        }
+        // A last frame with no title: the title of the call stays.
+        let done = items(&agent(
+            &mut decoder,
+            update(json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","content":[]})),
+        ));
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].status(), done[0].title.as_str()), (pb::ToolStatus::Completed, "npm test"));
+        // The end of the turn cancels the other call with its title.
+        let end = items(&agent(
+            &mut decoder,
+            json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}),
+        ));
+        let cancelled = end.iter().find(|item| item.item_id == "c2").expect("the open call");
+        assert_eq!(
+            (cancelled.status(), cancelled.title.as_str()),
+            (pb::ToolStatus::Cancelled, "npm test")
+        );
+    }
+
+    #[test]
+    fn e52_token_counts_that_overflow_their_sum_do_not_panic() {
+        let mut decoder = begun();
+        prompt_sent(&mut decoder);
+        let events = agent(
+            &mut decoder,
+            json!({"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn","usage":{"inputTokens":u64::MAX,"outputTokens":1,"totalTokens":5}}}),
+        );
+        assert!(events.iter().any(|event| matches!(event.body, Some(Body::TurnCompleted(_)))));
     }
 }

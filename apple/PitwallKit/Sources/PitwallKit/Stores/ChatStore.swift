@@ -384,13 +384,19 @@ public enum ChatStore {
     ///    stored (its `item_started` was stored, as Codex does) or known
     ///    only from transient events. Any other delta of this channel
     ///    changes nothing.
-    /// 2. Its text is added at the end of the `output` of the item when
-    ///    `offset` is the count of bytes of this channel held for the row
-    ///    (`held[.output]`, 0 when none), or when the delta is `cut` and
-    ///    nothing is held yet (a late subscriber, CONTRACTS-3.md 11.2 rule
-    ///    5). Then `held[.output]` becomes `offset` + the count of UTF-8
-    ///    bytes of the text. Any other offset: the delta is dropped (a
-    ///    repeat, or a gap). An empty text changes nothing.
+    /// 2. It is taken when `offset` is the count of bytes of this channel
+    ///    held for the row (`held[.output]`, 0 when none), or when the
+    ///    delta is `cut` and nothing is held yet (a late subscriber,
+    ///    CONTRACTS-3.md 11.2 rule 5). Then `held[.output]` becomes
+    ///    `offset` + the count of UTF-8 bytes of the text, and the text is
+    ///    added at the end of the `output` of the item. The `output` holds
+    ///    at most `Limits.toolOutputEventMaxBytes` UTF-8 bytes, and its
+    ///    start is kept, as in an event: a text that does not fit is cut
+    ///    where a character starts, `outputCut` becomes true, and while it
+    ///    is true no text is added. `held[.output]` still counts every byte
+    ///    of a delta that is taken, so the next delta at its offset is not
+    ///    a gap. Any other offset: the delta is dropped (a repeat, or a
+    ///    gap). An empty text changes nothing.
     /// 3. A stored `item_started` or `item_updated` that replaces a tool
     ///    call whose new `output` is empty keeps the output and the count
     ///    that the row held: the output streams on. `item_completed`
@@ -409,11 +415,30 @@ public enum ChatStore {
         }
         let held = state.entries[index].held[.output] ?? 0
         guard !delta.text.isEmpty, delta.offset == held || (delta.cut && held == 0) else { return }
+        state.entries[index].held[.output] = delta.offset + UInt64(delta.text.utf8.count)
+        // Text after a cut would leave a hole in the output.
+        guard !item.outputCut else { return }
         // The row lets go of the item, so that the output grows in place.
         state.entries[index].body = .item(PWItem())
-        item.output += delta.text
+        let room = max(0, Limits.toolOutputEventMaxBytes - item.output.utf8.count)
+        if delta.text.utf8.count <= room {
+            item.output += delta.text
+        } else {
+            item.output += start(of: delta.text, maxBytes: room)
+            item.outputCut = true
+        }
         state.entries[index].body = .item(item)
-        state.entries[index].held[.output] = delta.offset + UInt64(delta.text.utf8.count)
+    }
+
+    /// The start of `text` in at most `maxBytes` UTF-8 bytes, cut where a
+    /// character starts, never inside one.
+    private static func start(of text: String, maxBytes: Int) -> String {
+        let bytes = text.utf8
+        var end = bytes.index(bytes.startIndex, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
+        while end != bytes.startIndex, end != bytes.endIndex, UTF8.isContinuation(bytes[end]) {
+            bytes.formIndex(before: &end)
+        }
+        return String(decoding: bytes[..<end], as: UTF8.self)
     }
 
     private static func append(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {

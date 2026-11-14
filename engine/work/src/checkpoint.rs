@@ -65,11 +65,8 @@ async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result
 pub(crate) async fn git_fed(tools: &Tools, worktree: &Path, env: &Env, args: &[&str], input: &[u8]) -> Result<Vec<u8>, EngineError> {
     use tokio::io::AsyncWriteExt;
     let what = format!("git {}", args.first().copied().unwrap_or(""));
-    let mut child = tokio::process::Command::new(&tools.git)
-        .args(args)
-        .current_dir(worktree)
-        .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
-        .env("GIT_TERMINAL_PROMPT", "0")
+    // The one builder of the engine: its environment and argument rules.
+    let mut child = crate::tools::command(&tools.git, args, worktree, env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -113,6 +110,71 @@ async fn commit_of(tools: &Tools, worktree: &Path, env: &Env, rev: &str) -> Resu
     crate::git::commit_of(tools, worktree, rev, env).await
 }
 
+/// The tree of `commit`, or `None` when the commit or its tree is gone: the
+/// agent can delete objects (5.7), and one checkpoint that lost its objects
+/// must not stop the next ones.
+async fn tree_of(tools: &Tools, worktree: &Path, env: &Env, commit: &str) -> Result<Option<String>, EngineError> {
+    let target = format!("{commit}^{{tree}}");
+    let outcome = run(
+        &tools.git,
+        &["rev-parse", "--verify", "--quiet", &target],
+        worktree,
+        env,
+        TOOL_TIMEOUT,
+    )
+    .await?;
+    if outcome.success() {
+        return Ok(Some(outcome.stdout.trim().to_string()));
+    }
+    tracing::warn!(%commit, status = ?outcome.status, "the tree of a checkpoint commit cannot be read");
+    Ok(None)
+}
+
+/// `git update-ref <name> <rest>`, and once more after the refs that stop
+/// it are deleted: a ref at a folder of `name` or below it (`…/2/x` stops
+/// `…/2`). The agent can write such a ref into `packed-refs` (5.7), so it is
+/// never the engine's, and it must not stop every later checkpoint or an
+/// archive (section 16 rule 5).
+async fn update_ref(tools: &Tools, worktree: &Path, env: &Env, name: &str, rest: &[&str]) -> Result<(), EngineError> {
+    let args: Vec<&str> = ["update-ref", name].into_iter().chain(rest.iter().copied()).collect();
+    let Err(first) = git(tools, worktree, env, &args).await else {
+        return Ok(());
+    };
+    tracing::warn!(error = %first, %name, "a checkpoint ref could not be written: the refs in its way are deleted");
+    let below = git_fed(
+        tools,
+        worktree,
+        env,
+        &["for-each-ref", "--format=%(refname)", &format!("{name}/")],
+        &[],
+    )
+    .await?;
+    let mut planted: Vec<String> = String::from_utf8_lossy(&below).lines().map(str::to_string).collect();
+    let mut folder = name;
+    while let Some((parent, _)) = folder.rsplit_once('/') {
+        if parent == "refs" {
+            break;
+        }
+        let there = run(
+            &tools.git,
+            &["show-ref", "--verify", "--quiet", parent],
+            worktree,
+            env,
+            TOOL_TIMEOUT,
+        )
+        .await?;
+        if there.success() {
+            planted.push(parent.to_string());
+        }
+        folder = parent;
+    }
+    for planted in &planted {
+        tracing::warn!(%planted, "a ref in the way of a checkpoint ref: deleted");
+        git(tools, worktree, env, &["update-ref", "-d", planted]).await?;
+    }
+    git(tools, worktree, env, &args).await.map(|_| ())
+}
+
 /// The highest checkpoint number that has a ref. 0: none. For `take` and
 /// `restore`, the functions of the old tests only: the engine never reads
 /// a number from a ref name (CONTRACTS-5.md section 16 rule 5).
@@ -127,7 +189,11 @@ async fn highest_ref(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
 }
 
 /// The files of the temp folder of one checkpoint. Removed at the drop, in
-/// every case.
+/// every case. They are in `<gitdir>/info`, which the sandbox of Codex
+/// keeps read-only (5.7 rule 1): git reads each one after the engine wrote
+/// it, and in `<gitdir>` itself a process of the agent could swap it in
+/// between (review of 14 Nov: a swapped list of pathspecs made `add -u`
+/// walk into a gitlink and run its program).
 struct Scratch {
     index: PathBuf,
     list: PathBuf,
@@ -138,10 +204,14 @@ struct Scratch {
 const SCRATCH: [&str; 3] = ["pitwall-index-", "pitwall-list-", "pitwall-keep-"];
 
 /// Removes the scratch files that an engine left in the git folder when it
-/// was killed in a checkpoint. The caller holds the line of the workspace,
-/// so none of them is in use.
+/// was killed in a checkpoint: in `<gitdir>/info`, and in `<gitdir>` where
+/// an older engine put them. The caller holds the line of the workspace, so
+/// none of them is in use.
 fn sweep(git_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(git_dir) else { return };
+    let entries = [git_dir.to_path_buf(), scratch_folder(git_dir)]
+        .into_iter()
+        .filter_map(|folder| std::fs::read_dir(folder).ok())
+        .flatten();
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
@@ -153,14 +223,22 @@ fn sweep(git_dir: &Path) {
     }
 }
 
+fn scratch_folder(git_dir: &Path) -> PathBuf {
+    git_dir.join("info")
+}
+
 impl Scratch {
-    fn new(git_dir: &Path) -> Scratch {
+    async fn new(git_dir: &Path) -> Result<Scratch, EngineError> {
+        let folder = scratch_folder(git_dir);
+        tokio::fs::create_dir_all(&folder)
+            .await
+            .map_err(|error| EngineError::internal("the folder of the scratch files of a checkpoint", error))?;
         let id = new_id();
-        Scratch {
-            index: git_dir.join(format!("pitwall-index-{id}")),
-            list: git_dir.join(format!("pitwall-list-{id}")),
-            keep: git_dir.join(format!("pitwall-keep-{id}")),
-        }
+        Ok(Scratch {
+            index: folder.join(format!("pitwall-index-{id}")),
+            list: folder.join(format!("pitwall-list-{id}")),
+            keep: folder.join(format!("pitwall-keep-{id}")),
+        })
     }
 }
 
@@ -379,7 +457,7 @@ async fn tree_now(tools: &Tools, worktree: &Path, env: &Env, whole: bool) -> Res
         .ok_or_else(|| failed(ErrorCode::FailedPrecondition, "the workspace has no commit yet"))?;
     let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
     sweep(&git_dir);
-    let scratch = Scratch::new(&git_dir);
+    let scratch = Scratch::new(&git_dir).await?;
     // Everything below works on an index of its own. It starts as the
     // owner's index, which knows the size and time of each file: `add -u`
     // then reads only the files that changed (test 17: 50,000 files, 2.3 s
@@ -589,7 +667,7 @@ pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id:
     let old = value.success().then(|| value.stdout.trim().to_string());
     let kept = commit_of(tools, worktree, env, &name).await?;
     if let Some(kept) = &kept
-        && git(tools, worktree, env, &["rev-parse", &format!("{kept}^{{tree}}")]).await? == tree
+        && tree_of(tools, worktree, env, kept).await?.as_deref() == Some(tree.as_str())
     {
         return Ok(());
     }
@@ -610,8 +688,7 @@ pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id:
     let commit = git(tools, worktree, &author, &args).await?;
     // Compare-and-swap on the value read: all zeros when there was none.
     let old = old.unwrap_or_else(|| "0".repeat(commit.len()));
-    git(tools, worktree, env, &["update-ref", &name, &commit, &old]).await?;
-    Ok(())
+    update_ref(tools, worktree, env, &name, &[&commit, &old]).await
 }
 
 /// The tree of what the owner's index holds now, written through a copy
@@ -619,7 +696,7 @@ pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id:
 /// is staged.
 async fn index_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<Option<String>, EngineError> {
     let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
-    let scratch = Scratch::new(&git_dir);
+    let scratch = Scratch::new(&git_dir).await?;
     match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
         Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -636,8 +713,8 @@ async fn index_fits(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &st
     let Some(kept) = commit_of(tools, worktree, env, &index_ref_of(workspace_id, n)).await? else {
         return Ok(true);
     };
-    let kept = git(tools, worktree, env, &["rev-parse", &format!("{kept}^{{tree}}")]).await?;
-    Ok(index_tree(tools, worktree, env).await?.is_none_or(|now| now == kept))
+    let kept = tree_of(tools, worktree, env, &kept).await?;
+    Ok(index_tree(tools, worktree, env).await?.is_none_or(|now| Some(now) == kept))
 }
 
 /// `take`, and the path of every entry that was left out, as git printed
@@ -671,8 +748,17 @@ async fn take_all(
         Some((n, commit)) => (n, Some(commit)),
         None => (0, None),
     };
+    // The commit of the newest row can be gone (the agent can delete
+    // objects, 5.7): then the new checkpoint has none before it.
+    let before_commit = match before_commit {
+        Some(commit) if commit_of(tools, worktree, env, &commit).await?.is_none() => {
+            tracing::warn!(n = before, %commit, "the commit of the newest checkpoint is gone: the next one does not name it");
+            None
+        }
+        kept => kept,
+    };
     if let Some(commit) = &before_commit {
-        let same_tree = git(tools, worktree, env, &["rev-parse", &format!("{commit}^{{tree}}")]).await? == tree;
+        let same_tree = tree_of(tools, worktree, env, commit).await?.as_deref() == Some(tree.as_str());
         let same_head = commit_of(tools, worktree, env, &format!("{commit}^1")).await?.as_deref() == Some(&head_id);
         // An archive keeps the owner's index beside its checkpoint, and a
         // kept index is never replaced: another staged version needs a
@@ -712,7 +798,7 @@ async fn take_all(
     }
     let commit_id = git(tools, worktree, &author, &args).await?;
     // With no old value: a ref at this number has no row, so it is not ours.
-    git(tools, worktree, env, &["update-ref", &ref_of(workspace_id, n), &commit_id]).await?;
+    update_ref(tools, worktree, env, &ref_of(workspace_id, n), &[&commit_id]).await?;
     let made = Taken {
         n,
         commit_id,
@@ -731,7 +817,7 @@ async fn held_by(tools: &Tools, worktree: &Path, env: &Env, commit: &str, left_o
         return Ok(None);
     }
     let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
-    let scratch = Scratch::new(&git_dir);
+    let scratch = Scratch::new(&git_dir).await?;
     run_to_file(
         &tools.git,
         &["ls-tree", "-r", "-z", "--name-only", commit],
@@ -1361,18 +1447,34 @@ pub async fn repair_refs(
     rows: &[(u32, String)],
 ) -> Result<Vec<String>, EngineError> {
     let prefix = format!("refs/pitwall/cp/{workspace_id}/");
-    let listed = git(tools, folder, env, &["for-each-ref", "--format=%(refname) %(objectname)", &prefix]).await?;
+    // Read whole: `run` keeps only the end of a long output.
+    let listed = git_fed(
+        tools,
+        folder,
+        env,
+        &["for-each-ref", "--format=%(refname) %(objectname)", &prefix],
+        &[],
+    )
+    .await?;
+    let listed = String::from_utf8_lossy(&listed);
     let mut seen: HashSet<u32> = HashSet::new();
     let mut repairs = Vec::new();
     for line in listed.lines() {
         let Some((name, value)) = line.split_once(' ') else { continue };
-        let Some(n) = name.strip_prefix(&prefix).and_then(|rest| rest.parse::<u32>().ok()) else {
+        let rest = name.strip_prefix(&prefix).unwrap_or(name);
+        // `parse` takes `+7` and `07`: only the name that the engine writes is ours.
+        let Some(n) = rest.parse::<u32>().ok().filter(|n| name == ref_of(workspace_id, *n)) else {
+            let index = rest.strip_prefix("index-").and_then(|k| k.parse::<u32>().ok());
+            if index.is_some_and(|k| name == index_ref_of(workspace_id, k)) {
+                continue;
+            }
+            // Not a name of the engine (`<n>/x` would stop checkpoint `n`).
+            let done = git(tools, folder, env, &["update-ref", "-d", name, value])
+                .await
+                .map(|_| format!("a ref that no checkpoint has, {name} at {value}: deleted"));
+            repairs.push(done.unwrap_or_else(|error| format!("the ref {name} could not be deleted: {error}")));
             continue;
         };
-        // `parse` takes `+7` and `07`: only the name that the engine writes is ours.
-        if name != ref_of(workspace_id, n) {
-            continue;
-        }
         seen.insert(n);
         let done = match rows.iter().find(|(row_n, _)| *row_n == n) {
             Some((_, commit)) if commit == value => continue,
@@ -1393,9 +1495,14 @@ pub async fn repair_refs(
             env,
             TOOL_TIMEOUT,
         )
-        .await?;
-        if !present.success() {
-            continue;
+        .await;
+        match present {
+            Ok(present) if present.success() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                repairs.push(format!("the commit of checkpoint {n} could not be looked for: {error}"));
+                continue;
+            }
         }
         let zero = "0".repeat(commit.len());
         let done = git(tools, folder, env, &["update-ref", &ref_of(workspace_id, *n), commit, &zero])

@@ -385,6 +385,12 @@ impl Decoder {
         };
         match notes_events::push(&mut self.state, obj, ts_ms, raw_ref) {
             Some(mut events) => {
+                // An allowed approval of a call that the decoder does not
+                // know gets no `item_updated` (9.2): with no name and no end,
+                // it would be a tool row that runs for ever.
+                if get_str(obj, "pitwall") == "approval" {
+                    events.retain(|event| !matches!(event.body, Some(Body::ItemUpdated(_))) || self.knows_call(&event.item_id));
+                }
                 if let Some(usage) = exit_usage {
                     match events.iter().position(|event| matches!(event.body, Some(Body::TurnCompleted(_)))) {
                         Some(at) => events.insert(at, usage),
@@ -1313,8 +1319,10 @@ impl Decoder {
         if !will_retry && let Some(turn) = self.state.turn.as_mut() {
             // A later error of the same turn with no info does not erase
             // the one that the limit rule read (12.4).
+            // Nor does a later one with another code: any error of the turn
+            // that said `usageLimitExceeded` counts.
             let info = get_str(error, "codexErrorInfo");
-            if !info.is_empty() {
+            if !info.is_empty() && turn.codex_error_info != "usageLimitExceeded" {
                 turn.codex_error_info = info.to_string();
             }
         }
@@ -1514,12 +1522,16 @@ enum ApprovalKind {
     McpTool,
 }
 
+/// 5.8: the mode `form` and `_meta.codex_approval_kind` `mcp_tool_call`.
+/// Another mode is one of "the others", even with that `_meta`.
 fn is_mcp_approval(obj: &Value) -> bool {
-    obj.get("params")
-        .and_then(|params| params.get("_meta"))
-        .and_then(|meta| meta.get("codex_approval_kind"))
-        .and_then(Value::as_str)
-        == Some("mcp_tool_call")
+    let params = obj.get("params");
+    params.and_then(|params| params.get("mode")).and_then(Value::as_str) == Some("form")
+        && params
+            .and_then(|params| params.get("_meta"))
+            .and_then(|meta| meta.get("codex_approval_kind"))
+            .and_then(Value::as_str)
+            == Some("mcp_tool_call")
 }
 
 fn window_percent(window: Option<&Value>) -> Option<f64> {
@@ -1661,7 +1673,9 @@ fn joined_text(list: Option<&Value>) -> String {
 /// the error message holds `usage limit` (no case). Never for
 /// `contextWindowExceeded`, `rateLimitExceeded` and `sessionBudgetExceeded`.
 fn is_limit(failed: bool, error_info: &str, stored_info: &str, message: &str) -> bool {
-    if !failed {
+    // The code of the turn decides when it has one, else the stored one.
+    let code = if error_info.is_empty() { stored_info } else { error_info };
+    if !failed || ["contextWindowExceeded", "rateLimitExceeded", "sessionBudgetExceeded"].contains(&code) {
         return false;
     }
     error_info == "usageLimitExceeded" || stored_info == "usageLimitExceeded" || message.to_lowercase().contains("usage limit")
@@ -2191,5 +2205,107 @@ mod tests {
             other => panic!("not a notice: {other:?}"),
         };
         assert_eq!(notice.text.len(), EVENT_TEXT_MAX_BYTES - 1);
+    }
+
+    // ------------------------------------------------------------ the review of 14 Nov
+
+    fn turn_with_native(decoder: &mut Decoder) {
+        open_turn(decoder, 1);
+        sent(decoder, json!({"id":3,"method":"turn/start","params":{"threadId":"t","input":[]}}));
+        agent(decoder, json!({"id":3,"result":{"turn":{"id":"u","status":"inProgress"}}}));
+    }
+
+    fn allowed(decoder: &mut Decoder, request_id: &str) -> Events {
+        note(
+            decoder,
+            crate::notes::approval(request_id, pb::ApprovalOutcome::AllowOnce, pb::ApprovalBy::User),
+        )
+    }
+
+    #[test]
+    fn e51_an_allowed_approval_of_a_call_that_is_not_known_gives_no_item_update() {
+        // Another thread (item_id empty), and an `itemId` with no `item/started`.
+        for (thread, item) in [("sub", "exec-sub"), ("t", "exec-unknown")] {
+            let mut decoder = with_thread();
+            turn_with_native(&mut decoder);
+            agent(
+                &mut decoder,
+                json!({"id":0,"method":"item/commandExecution/requestApproval",
+                    "params":{"threadId":thread,"itemId":item,"command":"ls","cwd":"/w"}}),
+            );
+            let events = allowed(&mut decoder, "1:0");
+            assert!(kinds(&events).contains(&"approval_resolved"), "{thread}");
+            assert!(!kinds(&events).contains(&"item_updated"), "{thread}: {events:?}");
+            assert!(kinds(&events).contains(&"session_state"), "{thread}: back to running");
+        }
+        // A call that the decoder knows still gets its `RUNNING`.
+        let mut decoder = with_thread();
+        turn_with_native(&mut decoder);
+        let item = json!({"type":"commandExecution","id":"exec-1","command":"ls","status":"inProgress","commandActions":[{"type":"unknown","command":"ls"}]});
+        agent(&mut decoder, json!({"method":"item/started","params":{"item":item}}));
+        agent(
+            &mut decoder,
+            json!({"id":0,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","itemId":"exec-1","command":"ls","cwd":"/w"}}),
+        );
+        let events = allowed(&mut decoder, "1:0");
+        let updated = events
+            .iter()
+            .find(|event| matches!(event.body, Some(Body::ItemUpdated(_))))
+            .expect("the update of a known call");
+        assert_eq!(updated.item_id, "exec-1");
+    }
+
+    fn turn_end_limit(decoder: &mut Decoder, error: Value) -> bool {
+        let events = agent(
+            decoder,
+            json!({"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","status":"failed","error":error,"durationMs":5}}}),
+        );
+        let end = events
+            .iter()
+            .find(|event| matches!(event.body, Some(Body::TurnCompleted(_))))
+            .expect("the end");
+        ended_of(end).limit
+    }
+
+    #[test]
+    fn e51_the_three_other_codes_are_never_a_usage_limit_whatever_the_message() {
+        for code in ["contextWindowExceeded", "rateLimitExceeded", "sessionBudgetExceeded"] {
+            let mut decoder = with_thread();
+            turn_with_native(&mut decoder);
+            let error = json!({"message":"over the usage limit of this session","codexErrorInfo":code});
+            assert!(!turn_end_limit(&mut decoder, error), "{code}");
+        }
+        let mut decoder = with_thread();
+        turn_with_native(&mut decoder);
+        assert!(turn_end_limit(&mut decoder, json!({"message":"You've hit your usage limit."})));
+    }
+
+    #[test]
+    fn e51_a_later_error_with_another_code_does_not_erase_the_usage_limit() {
+        let mut decoder = with_thread();
+        turn_with_native(&mut decoder);
+        for (message, code) in [("You've hit your usage limit.", "usageLimitExceeded"), ("other", "other")] {
+            agent(
+                &mut decoder,
+                json!({"method":"error","params":{"threadId":"t","turnId":"u","willRetry":false,
+                    "error":{"message":message,"codexErrorInfo":code}}}),
+            );
+        }
+        assert!(turn_end_limit(&mut decoder, json!({"message":"stopped"})));
+    }
+
+    #[test]
+    fn e51_an_elicitation_of_another_mode_is_not_an_approval() {
+        let mut decoder = with_thread();
+        turn_with_native(&mut decoder);
+        let request = |mode: &str| {
+            json!({"method":"mcpServer/elicitation/request","id":0,"params":{"threadId":"t","turnId":"u",
+                "serverName":"pitwall","mode":mode,"message":"Open this?","_meta":{"codex_approval_kind":"mcp_tool_call"}}})
+        };
+        let events = agent(&mut decoder, request("url"));
+        assert_eq!(raw_of(&events[0]), "mcpServer/elicitation/request");
+        assert!(!events.iter().any(|event| matches!(event.body, Some(Body::ApprovalRequested(_)))));
+        let events = agent(&mut decoder, request("form"));
+        assert!(events.iter().any(|event| matches!(event.body, Some(Body::ApprovalRequested(_)))));
     }
 }

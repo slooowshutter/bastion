@@ -677,6 +677,18 @@ fn entries_of(listed: &[u8], tree: bool) -> BTreeMap<&[u8], (&[u8], &[u8])> {
     out
 }
 
+/// The paths of `git ls-files -s -z` records of a stage other than 0.
+fn conflicted_paths(listed: &[u8]) -> std::collections::BTreeSet<&[u8]> {
+    listed
+        .split(|&byte| byte == 0)
+        .filter_map(|record| {
+            let tab = record.iter().position(|&byte| byte == b'\t')?;
+            let fields: Vec<&[u8]> = record[..tab].split(|&byte| byte == b' ').collect();
+            (fields.len() == 3 && fields[2] != b"0").then(|| &record[tab + 1..])
+        })
+        .collect()
+}
+
 /// The states of the gitlinks: the index (`first`, the `git ls-files -s`
 /// list) against the tree of `HEAD` (`head`, see `staged_gitlinks`). A path
 /// that is a gitlink on one side only, or on both with another commit, is
@@ -701,7 +713,13 @@ fn parse_staged_gitlinks(first: &[u8], head: Option<&[u8]>, map: &mut BTreeMap<V
         };
         set_state(map, path, git_state(state), false);
     }
-    for (path, _) in head.iter().filter(|(_, (mode, _))| *mode == LINK) {
+    // A path in conflict has only stages 1 to 3: it keeps the state that
+    // `git status` gave it, never `DELETED`.
+    let in_conflict = conflicted_paths(first);
+    for (path, _) in head
+        .iter()
+        .filter(|(path, (mode, _))| *mode == LINK && !in_conflict.contains(*path))
+    {
         let state = match index.get(path) {
             None => "D.",
             Some((now, _)) if *now == LINK => continue,
@@ -1635,6 +1653,28 @@ fn list_failed(cause: impl std::fmt::Display) -> EngineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e62_a_gitlink_in_conflict_keeps_the_state_of_git_status() {
+        let id = "1111111111111111111111111111111111111111";
+        let first: Vec<u8> = [1, 2, 3]
+            .iter()
+            .flat_map(|stage| format!("160000 {id} {stage}\tsub\0").into_bytes())
+            .collect();
+        let head = format!("160000 commit {id}\tsub\0").into_bytes();
+        let mut map = BTreeMap::new();
+        map.insert(
+            b"sub".to_vec(),
+            Item {
+                path: b"sub".to_vec(),
+                kind: Some(pb::FileKind::File),
+                git: pb::FileGitState::Conflict,
+                bytes: None,
+            },
+        );
+        parse_staged_gitlinks(&first, Some(&head), &mut map);
+        assert_eq!(map[b"sub".as_slice()].git, pb::FileGitState::Conflict);
+    }
 
     fn temp() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")

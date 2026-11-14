@@ -64,3 +64,13 @@ Answer: the shared change went to main alone first (PR #2: Opus and Sonnet on `:
 > done go on
 
 Answer: the lead resumes the cards that the limit cut (S5c, E62, F1) and the reviews (S5a, E62), then the builder cards.
+
+## Note p5-3: the review of the part 5 branch, then its fixes (14 Nov)
+
+> Please review the changes in this workspace .context/attachments/qCMktP/Review request.md
+
+Answer: seven reviewers, one for each part of the branch, read it against CONTRACTS-5.md, and the lead checked each finding again (three by running git 2.54, OpenCode 1.18.28 and Codex 0.153.4). 23 were kept and posted as comments on the diff; the others were rejected, or are what a card asks for.
+
+> let's fix it all then?
+
+Answer: all 23 are fixed, each with a test that fails on the old code. The lead decisions are in CONTRACTS-5.md (5.7 rule 2, 5.10 rule 2, section 16 rules 3 and 5).

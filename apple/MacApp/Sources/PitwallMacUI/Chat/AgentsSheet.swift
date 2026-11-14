@@ -650,8 +650,12 @@ public final class AgentEditSheet: NSView, NSTextFieldDelegate, NSTextViewDelega
         }
         views.append(problemField)
         if views.map(ObjectIdentifier.init) != documentViews.map(ObjectIdentifier.init) {
-            for view in documentViews { view.removeFromSuperview() }
-            for view in views { document.addSubview(view) }
+            // Only the parts that leave or come move: a field that is taken
+            // out of the view ends its editing, and the typing that follows
+            // is lost.
+            let kept = Set(views.map(ObjectIdentifier.init))
+            for view in documentViews where !kept.contains(ObjectIdentifier(view)) { view.removeFromSuperview() }
+            for view in views where view.superview !== document { document.addSubview(view) }
             documentViews = views
         }
 
