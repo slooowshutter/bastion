@@ -1,5 +1,5 @@
 # S7b The shared change S1, second part: the skeleton of the engine cards of keys and pairing, with their failing tests
-Status: open
+Status: merged
 Part: 7   Wave: 1   Writer: lead (Opus)   Needs: S7a
 
 Goal: every file of the engine cards E703, E704, E714, E716, E705, E715 and E706 exists with its final signatures and doc comments, the engine routes to them, each card has acceptance tests that fail only at its own `not_built`, and everything of today still passes.
@@ -41,3 +41,5 @@ Traps:
 - No `unwrap()` or `expect()` on what a client sends, also in the code that you write in full.
 
 Your report: Done, Not done, Not sure; the list of every test with its card and where it stops; every signature that you are not sure of, with the question.
+
+Review: merged in round 2. Builder time of the first round: 6132 seconds. Two rounds (Opus 5.5). The skeleton of the engine cards of keys and pairing: keys.rs, pairing.rs, pair_answer.rs, keyed.rs, pair_wire.rs, the methods of devices.rs, the tool entries, the routing in conn.rs and ws.rs, the test vectors (made with openssl and Python) and a shared file of names, and the failing acceptance tests of E703, E704, E705, E706, E714, E715 and E716. An Opus check read it together with the Swift skeleton: 3 blockers (a revoked or keyed device counted as an approver; three e702 tests that would break when the cards are built; a link with an IPv6 address in brackets that the phone reads wrongly), 7 major. Round 2 handled all, with the lead's decisions in CONTRACTS-7.md (the name rule as a written list, a bare address in the link). Run by the lead in the sandbox: fmt, clippy, and the tests of pitwall-net and pitwall-cli without the seven cards. Known: E715 needs E714 merged first, and E716 needs E705; two tests wait on the real timers of a connection (10 s and 25 s).
