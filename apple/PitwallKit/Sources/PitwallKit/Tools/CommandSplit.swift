@@ -35,6 +35,62 @@ public enum CommandSplit {
     /// A quote that is not closed, or a `\` at the very end, throws
     /// `CommandSplitError`.
     public static func split(_ line: String) throws -> [String] {
-        notBuilt("A403")
+        let quoteOpen = CommandSplitError(message: "A quote is not closed.")
+        var parts: [String] = []
+        var current = String.UnicodeScalarView()
+        // `""` makes an empty text, so "a text is open" is not "current is not empty".
+        var open = false
+        var scalars = line.unicodeScalars.makeIterator()
+
+        while let scalar = scalars.next() {
+            switch scalar {
+            case " ", "\t":
+                if open {
+                    parts.append(String(current))
+                    current = String.UnicodeScalarView()
+                    open = false
+                }
+            case "\\":
+                guard let next = scalars.next() else {
+                    throw CommandSplitError(message: "The line ends with a backslash.")
+                }
+                current.append(next)
+                open = true
+            case "'":
+                open = true
+                var closed = false
+                while let inner = scalars.next() {
+                    if inner == "'" {
+                        closed = true
+                        break
+                    }
+                    current.append(inner)
+                }
+                if !closed { throw quoteOpen }
+            case "\"":
+                open = true
+                var closed = false
+                while let inner = scalars.next() {
+                    if inner == "\"" {
+                        closed = true
+                        break
+                    }
+                    if inner == "\\" {
+                        guard let next = scalars.next() else { throw quoteOpen }
+                        // Only `\"` and `\\` are escapes; any other backslash stays.
+                        if next != "\"" && next != "\\" { current.append(inner) }
+                        current.append(next)
+                        continue
+                    }
+                    current.append(inner)
+                }
+                if !closed { throw quoteOpen }
+            default:
+                current.append(scalar)
+                open = true
+            }
+        }
+        if open { parts.append(String(current)) }
+        return parts
     }
 }
