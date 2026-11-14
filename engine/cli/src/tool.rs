@@ -215,6 +215,10 @@ async fn run(client: &mut Client, body: Body) -> Result<Outcome, String> {
 /// The text of a client error, for one line on stderr.
 pub fn text_of(error: ClientError) -> String {
     match error {
+        // A host of protocol 1 sends no range (CONTRACTS-7.md 2.1 rule 3).
+        ClientError::Rejected(reject) if reject.code == pb::RejectCode::UpdateRequired as i32 && reject.protocol_max == 0 => {
+            "Update the host: it runs an older Pitwall.".to_string()
+        }
         ClientError::Rejected(reject) => format!("the engine refused the connection: {}", reject.message),
         ClientError::Carrier(CarrierError::Io(error)) => error.to_string(),
         other => other.to_string(),
@@ -617,6 +621,20 @@ pub async fn upload(client: &mut Client, workspace_id: &str, file: &std::path::P
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e702_unit_a_host_with_no_range_must_be_updated() {
+        let reject = |protocol_max| {
+            ClientError::Rejected(pb::Reject {
+                code: pb::RejectCode::UpdateRequired as i32,
+                message: "the text of the host".to_string(),
+                protocol_max,
+                ..Default::default()
+            })
+        };
+        assert_eq!(text_of(reject(0)), "Update the host: it runs an older Pitwall.");
+        assert_eq!(text_of(reject(2)), "the engine refused the connection: the text of the host");
+    }
 
     #[tokio::test]
     async fn e12_the_tool_waits_for_the_token_of_an_engine_that_starts() {
