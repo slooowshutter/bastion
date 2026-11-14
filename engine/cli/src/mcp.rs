@@ -11,11 +11,18 @@
 //! `tool::connect`, calls `run` with its stdin and stdout, prints an `Err`
 //! on stderr and then ends with the exit status 1.
 
-use pitwall_core::limits::HUB_MESSAGE_MAX_BYTES;
-use pitwall_net::client::Client;
+use std::collections::HashMap;
+use std::time::Instant;
+
+use pitwall_core::limits::{AGENT_STOP_WAIT, HUB_CALLS_MAX, HUB_MESSAGE_MAX_BYTES, PING_INTERVAL};
+use pitwall_net::client::{Client, ClientError, Incoming};
+use pitwall_protocol::ids::new_id;
+use pitwall_protocol::message::encode_client;
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::client_message::Body as FromClient;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_protocol::pb::host_message::Body as FromHost;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 /// The line that `run` writes for a line of its input that it does not
@@ -88,38 +95,138 @@ where
     let mut input = input;
     let mut output = output;
     let mut raw: Vec<u8> = Vec::new();
+    // What each `command_id` that waits is: a call that goes side by side,
+    // or the one blocking line that pauses stdin. The map is the rule 2
+    // "map of the `command_id`s that wait".
+    let mut waiting: HashMap<String, Waiting> = HashMap::new();
+    let mut reading_input = true;
+    let mut end_by: Option<Instant> = None;
+    let mut last_sent = Instant::now();
+    let mut ping_nonce: u64 = 1;
     loop {
-        raw.clear();
-        let read = input.read_until(b'\n', &mut raw).await.map_err(|error| error.to_string())?;
-        if read == 0 {
+        if end_by.is_some() && waiting.is_empty() {
             return Ok(());
         }
-        let Some(message) = line_of(&raw) else {
-            continue;
+        let ping_at = last_sent + PING_INTERVAL;
+        let wake = match end_by {
+            Some(deadline) => deadline.min(ping_at),
+            None => ping_at,
         };
-        if message.len() > HUB_MESSAGE_MAX_BYTES {
-            write_line(&mut output, TOO_LARGE).await?;
-            continue;
-        }
-        // The part 3 loop carries one line at a time. Card E405 makes the
-        // loop above, where a call goes side by side (rule 5).
-        if goes_beside(message) {
-            pitwall_core::not_built("E405");
-        }
-        let call = Body::HubCall(pb::HubCall {
-            chat_id: chat_id.to_string(),
-            message: String::from_utf8_lossy(message).into_owned(),
-        });
-        match client.command(call).await.map_err(crate::tool::text_of)?.result {
-            Some(Outcome::HubReply(reply)) if !reply.reply.is_empty() => {
-                write_line(&mut output, &reply.reply).await?;
+        tokio::select! {
+            read = input.read_until(b'\n', &mut raw), if reading_input => {
+                let read = read.map_err(|error| error.to_string())?;
+                if read == 0 && raw.is_empty() {
+                    reading_input = false;
+                    end_by = Some(Instant::now() + AGENT_STOP_WAIT);
+                    continue;
+                }
+                let eof = read == 0;
+                if let Some(message) = line_of(&raw) {
+                    let message = message.to_vec();
+                    raw.clear();
+                    if message.len() > HUB_MESSAGE_MAX_BYTES {
+                        write_line(&mut output, TOO_LARGE).await?;
+                    } else if goes_beside(&message) {
+                        let calls = waiting.values().filter(|waited| matches!(waited, Waiting::Call)).count();
+                        if calls >= HUB_CALLS_MAX {
+                            let id = id_of(&message).unwrap_or(serde_json::Value::Null);
+                            let line = serde_json::json!({
+                                "jsonrpc": "2.0",
+                                "id": id,
+                                "error": {"code": -32000, "message": "too many tool calls at once"},
+                            })
+                            .to_string();
+                            write_line(&mut output, &line).await?;
+                        } else {
+                            let command_id = new_id();
+                            send_hub_call(client, &command_id, chat_id, &message).await?;
+                            waiting.insert(command_id, Waiting::Call);
+                            last_sent = Instant::now();
+                        }
+                    } else {
+                        let command_id = new_id();
+                        send_hub_call(client, &command_id, chat_id, &message).await?;
+                        waiting.insert(command_id, Waiting::Line);
+                        reading_input = false;
+                        last_sent = Instant::now();
+                    }
+                } else {
+                    raw.clear();
+                }
+                if eof {
+                    reading_input = false;
+                    end_by = Some(Instant::now() + AGENT_STOP_WAIT);
+                }
             }
-            Some(Outcome::HubReply(_)) => {}
-            Some(Outcome::Error(error)) => return Err(error.message),
-            Some(other) => return Err(format!("the engine answered {other:?}")),
-            None => return Err("the engine sent a result with nothing in it".to_string()),
+            frame = client.next() => {
+                match frame.map_err(crate::tool::text_of)? {
+                    None => return Err(crate::tool::text_of(ClientError::Closed)),
+                    Some(Incoming::Message(message)) => match message.body {
+                        Some(FromHost::CommandResult(result)) => {
+                            let waited = waiting.remove(&result.command_id);
+                            match result.result {
+                                Some(Outcome::HubReply(reply)) if !reply.reply.is_empty() => {
+                                    write_line(&mut output, &reply.reply).await?;
+                                }
+                                Some(Outcome::HubReply(_)) => {}
+                                Some(Outcome::Error(error)) => return Err(error.message),
+                                Some(other) => return Err(format!("the engine answered {other:?}")),
+                                None => return Err("the engine sent a result with nothing in it".to_string()),
+                            }
+                            if matches!(waited, Some(Waiting::Line)) && end_by.is_none() {
+                                reading_input = true;
+                            }
+                        }
+                        Some(FromHost::Pong(_)) => {}
+                        other => return Err(format!("the engine sent {other:?}")),
+                    },
+                    Some(other) => return Err(format!("the engine sent {other:?}")),
+                }
+            }
+            _ = tokio::time::sleep_until(wake.into()) => {
+                if let Some(deadline) = end_by
+                    && Instant::now() >= deadline
+                {
+                    return Ok(());
+                }
+                if Instant::now() >= last_sent + PING_INTERVAL {
+                    let frame = encode_client(&pb::ClientMessage {
+                        body: Some(FromClient::Ping(pb::Ping { nonce: ping_nonce })),
+                    })
+                    .map_err(|error| error.to_string())?;
+                    ping_nonce = ping_nonce.wrapping_add(1);
+                    client.send_frame(frame).await.map_err(crate::tool::text_of)?;
+                    last_sent = Instant::now();
+                }
+            }
         }
     }
+}
+
+/// What one waiting `command_id` is.
+enum Waiting {
+    /// A `tools/call` side by side: its reply is written and the loop goes on
+    /// reading `input`.
+    Call,
+    /// Every other line: `input` is not read again until its answer came.
+    Line,
+}
+
+/// Sends one line as a `hub_call` with this `command_id`, encoded here (5.5
+/// rule 2). The line is sent as it came, only lossily decoded for the text.
+async fn send_hub_call(client: &mut Client, command_id: &str, chat_id: &str, message: &[u8]) -> Result<(), String> {
+    let call = Body::HubCall(pb::HubCall {
+        chat_id: chat_id.to_string(),
+        message: String::from_utf8_lossy(message).into_owned(),
+    });
+    let frame = encode_client(&pb::ClientMessage {
+        body: Some(FromClient::Command(pb::Command {
+            command_id: command_id.to_string(),
+            body: Some(call),
+        })),
+    })
+    .map_err(|error| error.to_string())?;
+    client.send_frame(frame).await.map_err(crate::tool::text_of)
 }
 
 /// True for a line that goes side by side (rule 5): a JSON object with
@@ -130,6 +237,15 @@ fn goes_beside(message: &[u8]) -> bool {
             object.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") && object.contains_key("id")
         }
         _ => false,
+    }
+}
+
+/// The member `id` of a line that parses as a JSON object, as it came. `None`
+/// unless it is an object with one. Used only for the line above the limit.
+fn id_of(message: &[u8]) -> Option<serde_json::Value> {
+    match serde_json::from_slice::<serde_json::Value>(message) {
+        Ok(serde_json::Value::Object(object)) => object.get("id").cloned(),
+        _ => None,
     }
 }
 
@@ -185,5 +301,32 @@ mod tests {
         assert_eq!(value["id"], serde_json::Value::Null);
         assert_eq!(value["error"]["code"], -32600);
         assert_eq!(value["error"]["message"], "message too large");
+    }
+
+    #[test]
+    fn e405_a_tools_call_without_an_id_goes_beside_as_any_other_line() {
+        // A notification: method `tools/call` and no `id`. It waits for its
+        // answer like `initialize`, and it never goes side by side.
+        let notification = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"x"}}"#;
+        assert!(!goes_beside(notification), "a notification goes side by side");
+        // The same line with an `id` does go side by side.
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}"#;
+        assert!(goes_beside(request));
+    }
+
+    #[test]
+    fn e405_a_line_that_is_not_json_never_goes_beside() {
+        assert!(!goes_beside(b"hello"));
+        assert!(!goes_beside(b"[]"));
+        assert!(!goes_beside(br#"{"id":1}"#));
+        assert!(!goes_beside(br#"{"method":"tools/call"}"#));
+    }
+
+    #[test]
+    fn e405_the_id_of_a_line_comes_as_it_came() {
+        assert_eq!(id_of(br#"{"id":7,"method":"tools/call"}"#), Some(serde_json::json!(7)));
+        assert_eq!(id_of(br#"{"id":"a","method":"tools/call"}"#), Some(serde_json::json!("a")));
+        assert_eq!(id_of(br#"{"method":"tools/call"}"#), None);
+        assert_eq!(id_of(b"hello"), None);
     }
 }
