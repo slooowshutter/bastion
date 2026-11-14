@@ -14,9 +14,10 @@
 //! Pure: no I/O, no clock, no log. Nothing here panics, for any value and
 //! any bytes.
 
-use pitwall_protocol::not_built;
+use crate::rpc::{self, Dialect};
+use pitwall_core::limits::{ACP_PROTOCOL_VERSION, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
 use pitwall_protocol::pb;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// The variable that carries the settings of a chat to OpenCode (7.1).
 pub const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
@@ -88,83 +89,96 @@ pub struct PermissionRule {
 /// `{"jsonrpc":"2.0","id":<id>,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"pitwall","title":"Pitwall","version":<version>}}}`
 /// (7.2 step 1). `protocolVersion` is `ACP_PROTOCOL_VERSION`.
 pub fn initialize(id: u64, version: &str) -> Vec<u8> {
-    let _ = (id, version);
-    not_built("E55")
+    let params = json!({
+        "protocolVersion": ACP_PROTOCOL_VERSION,
+        "clientCapabilities": {
+            "fs": {"readTextFile": false, "writeTextFile": false},
+            "terminal": false,
+        },
+        "clientInfo": {"name": "pitwall", "title": "Pitwall", "version": version},
+    });
+    rpc::request(Dialect::V2, id, "initialize", Some(params))
 }
 
 /// The stdio entry of the hub (section 14):
 /// `{"name":"pitwall","command":<tool>,"args":["--root",<root>,"mcp","--chat",<chat_id>],"env":[]}`.
 pub fn hub_server(tool: &str, root: &str, chat_id: &str) -> Value {
-    let _ = (tool, root, chat_id);
-    not_built("E55")
+    json!({
+        "name": "pitwall",
+        "command": tool,
+        "args": ["--root", root, "mcp", "--chat", chat_id],
+        "env": [],
+    })
 }
 
 /// `session/new` with `params` = `cwd`, `mcpServers` (the list as given:
 /// the engine gives `[hub_server(…)]`) (7.2 step 2).
 pub fn session_new(id: u64, cwd: &str, mcp_servers: &[Value]) -> Vec<u8> {
-    let _ = (id, cwd, mcp_servers);
-    not_built("E55")
+    let params = json!({"cwd": cwd, "mcpServers": mcp_servers});
+    rpc::request(Dialect::V2, id, "session/new", Some(params))
 }
 
 /// `session/resume` with `params` = `sessionId`, `cwd`, `mcpServers` (7.5).
 pub fn session_resume(id: u64, session_id: &str, cwd: &str, mcp_servers: &[Value]) -> Vec<u8> {
-    let _ = (id, session_id, cwd, mcp_servers);
-    not_built("E55")
+    let params = json!({"sessionId": session_id, "cwd": cwd, "mcpServers": mcp_servers});
+    rpc::request(Dialect::V2, id, "session/resume", Some(params))
 }
 
 /// `session/load` with `params` = `sessionId`, `cwd`, `mcpServers` (7.5).
 pub fn session_load(id: u64, session_id: &str, cwd: &str, mcp_servers: &[Value]) -> Vec<u8> {
-    let _ = (id, session_id, cwd, mcp_servers);
-    not_built("E55")
+    let params = json!({"sessionId": session_id, "cwd": cwd, "mcpServers": mcp_servers});
+    rpc::request(Dialect::V2, id, "session/load", Some(params))
 }
 
 /// `session/set_config_option` with `params` = `sessionId`, `configId`,
 /// `value` (7.2 step 3, 11.3).
 pub fn set_config_option(id: u64, session_id: &str, config_id: &str, value: &str) -> Vec<u8> {
-    let _ = (id, session_id, config_id, value);
-    not_built("E55")
+    let params = json!({"sessionId": session_id, "configId": config_id, "value": value});
+    rpc::request(Dialect::V2, id, "session/set_config_option", Some(params))
 }
 
 /// `session/prompt` with `params` = `sessionId`, `prompt` (the blocks in
 /// their order) (7.3).
 pub fn session_prompt(id: u64, session_id: &str, blocks: &[Block<'_>]) -> Vec<u8> {
-    let _ = (id, session_id, blocks);
-    not_built("E55")
+    let prompt: Vec<Value> = blocks
+        .iter()
+        .map(|block| match block {
+            Block::Text(text) => json!({"type": "text", "text": text}),
+            Block::Image { mime_type, data } => json!({"type": "image", "mimeType": mime_type, "data": data}),
+        })
+        .collect();
+    let params = json!({"sessionId": session_id, "prompt": prompt});
+    rpc::request(Dialect::V2, id, "session/prompt", Some(params))
 }
 
 /// The first text block of the first `session/prompt` of a new native
 /// session of a plain ACP agent (15.3): `<pitwall>\n<instruction>\n</pitwall>`.
 pub fn instruction_text(instruction: &str) -> String {
-    let _ = instruction;
-    not_built("E55")
+    format!("<pitwall>\n{instruction}\n</pitwall>")
 }
 
 /// The notification `{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":…}}` (7.4).
 pub fn session_cancel(session_id: &str) -> Vec<u8> {
-    let _ = session_id;
-    not_built("E55")
+    rpc::notification(Dialect::V2, "session/cancel", Some(json!({"sessionId": session_id})))
 }
 
 /// The answer to `session/request_permission` with a choice (9.3):
 /// `{"jsonrpc":"2.0","id":<id>,"result":{"outcome":{"outcome":"selected","optionId":<option_id>}}}`.
 pub fn permission_selected(id: &Value, option_id: &str) -> Vec<u8> {
-    let _ = (id, option_id);
-    not_built("E55")
+    rpc::result(Dialect::V2, id, json!({"outcome": {"outcome": "selected", "optionId": option_id}}))
 }
 
 /// The answer `{"jsonrpc":"2.0","id":<id>,"result":{"outcome":{"outcome":"cancelled"}}}`:
 /// at an interrupt (7.4), and the "Deny" of a request with no usable
 /// choice (9.3).
 pub fn permission_cancelled(id: &Value) -> Vec<u8> {
-    let _ = id;
-    not_built("E55")
+    rpc::result(Dialect::V2, id, json!({"outcome": {"outcome": "cancelled"}}))
 }
 
 /// The answer to an agent request that the engine does not support (7.6):
 /// `{"jsonrpc":"2.0","id":<id>,"error":{"code":-32601,"message":"not supported by this host"}}`.
 pub fn not_supported(id: &Value) -> Vec<u8> {
-    let _ = id;
-    not_built("E55")
+    rpc::error(Dialect::V2, id, -32601, "not supported by this host")
 }
 
 /// The value of `OPENCODE_CONFIG_CONTENT` (7.1), compact JSON on one line:
@@ -179,8 +193,25 @@ pub fn not_supported(id: &Value) -> Vec<u8> {
 /// JSON key. The keys of every object in `serde_json`'s order (sorted):
 /// `bash` before `edit` in each `permission`, which is the order of 7.1.
 pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
-    let _ = config;
-    not_built("E55")
+    let permission = json!({"bash": "ask", "edit": "ask"});
+    let mut agent = serde_json::Map::new();
+    let names = config.agents.iter().map(String::as_str).chain(BUILT_IN_AGENTS.iter().copied());
+    for name in names {
+        agent
+            .entry(name.to_string())
+            .or_insert_with(|| json!({"permission": permission.clone()}));
+    }
+    let mut mcp = serde_json::Map::new();
+    for name in config.servers {
+        mcp.insert(name.clone(), json!({"enabled": false}));
+    }
+    let value = json!({
+        "permission": permission,
+        "agent": Value::Object(agent),
+        "instructions": [config.instruction_file],
+        "mcp": Value::Object(mcp),
+    });
+    value.to_string()
 }
 
 /// What the engine reads of the output of `opencode debug config` (7.1):
@@ -192,24 +223,90 @@ pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
 /// `top_wildcard` = the top-level `permission` or `tools` is an object
 /// with such a key.
 pub fn parse_config_names(output: &[u8]) -> Option<ConfigNames> {
-    let _ = output;
-    not_built("E55")
+    let value: Value = serde_json::from_slice(output).ok()?;
+    let object = value.as_object()?;
+    let servers = keys_of(object.get("mcp"));
+    let agents = keys_of(object.get("agent"));
+    let agent_object = object.get("agent").and_then(Value::as_object);
+    let mut wildcard_agents = Vec::new();
+    for name in &agents {
+        let permission = agent_object
+            .and_then(|agents| agents.get(name))
+            .and_then(|agent| agent.get("permission"));
+        if has_wildcard_key(permission) {
+            wildcard_agents.push(name.clone());
+        }
+    }
+    let top_wildcard = has_wildcard_key(object.get("permission")) || has_wildcard_key(object.get("tools"));
+    Some(ConfigNames {
+        servers,
+        agents,
+        wildcard_agents,
+        top_wildcard,
+    })
+}
+
+/// The keys of a JSON object, in their order; empty for another value.
+fn keys_of(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_object)
+        .map(|object| object.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// True when the value is an object with a key that holds `*` or `?`.
+fn has_wildcard_key(value: Option<&Value>) -> bool {
+    value
+        .and_then(Value::as_object)
+        .map(|object| object.keys().any(|key| key.contains('*') || key.contains('?')))
+        .unwrap_or(false)
 }
 
 /// The agents that need `opencode debug agent <name>` before a start
 /// (7.1): with `top_wildcard`, every name of `agents` and of
 /// `BUILT_IN_AGENTS`, each once, in that order; else `wildcard_agents`.
 pub fn agents_to_check(names: &ConfigNames) -> Vec<String> {
-    let _ = names;
-    not_built("E55")
+    if !names.top_wildcard {
+        return names.wildcard_agents.clone();
+    }
+    let mut out = Vec::new();
+    let all = names.agents.iter().map(String::as_str).chain(BUILT_IN_AGENTS.iter().copied());
+    for name in all {
+        if !out.iter().any(|seen: &String| seen.as_str() == name) {
+            out.push(name.to_string());
+        }
+    }
+    out
 }
 
 /// True when a permission pattern matches a name: `*` matches any run of
 /// characters (also none), `?` matches one character, every other
 /// character matches itself (with its case).
 pub fn pattern_matches(pattern: &str, name: &str) -> bool {
-    let _ = (pattern, name);
-    not_built("E55")
+    let pattern: Vec<char> = pattern.chars().collect();
+    let name: Vec<char> = name.chars().collect();
+    let (mut p, mut n) = (0usize, 0usize);
+    let (mut star, mut star_name) = (None, 0usize);
+    while n < name.len() {
+        if p < pattern.len() && (pattern[p] == '?' || pattern[p] == name[n]) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern[p] == '*' {
+            star = Some(p);
+            star_name = n;
+            p += 1;
+        } else if let Some(star) = star {
+            p = star + 1;
+            star_name += 1;
+            n = star_name;
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern[p] == '*' {
+        p += 1;
+    }
+    p == pattern.len()
 }
 
 /// The rule of 7.1 on the rules of one agent, in their order: the last
@@ -219,16 +316,42 @@ pub fn pattern_matches(pattern: &str, name: &str) -> bool {
 /// recording**: reading these rules out of it is not in this card (the
 /// lead adds the recording and that parse, card E60).
 pub fn last_rules_ask(rules: &[PermissionRule]) -> bool {
-    let _ = rules;
-    not_built("E55")
+    let mut bash = None;
+    let mut edit = None;
+    for rule in rules {
+        if pattern_matches(&rule.permission, "bash") {
+            bash = Some(rule.action.as_str());
+        }
+        if pattern_matches(&rule.permission, "edit") {
+            edit = Some(rule.action.as_str());
+        }
+    }
+    bash == Some("ask") && edit == Some("ask")
 }
 
 /// The option of a category (`model`, `thought_level`, `mode`) in a
 /// `configOptions` list (7.2, 11.2): the first entry whose `category` is
 /// that text. `None` when there is none or `options` is not a list.
 pub fn config_option(options: &Value, category: &str) -> Option<ConfigOption> {
-    let _ = (options, category);
-    not_built("E55")
+    let entries = options.as_array()?;
+    for entry in entries {
+        if entry.get("category").and_then(Value::as_str) != Some(category) {
+            continue;
+        }
+        let id = entry.get("id").and_then(Value::as_str).unwrap_or_default().to_string();
+        let current = entry.get("currentValue").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut values = Vec::new();
+        if let Some(list) = entry.get("options").and_then(Value::as_array) {
+            for option in list {
+                if let Some(value) = option.get("value").and_then(Value::as_str) {
+                    let name = option.get("name").and_then(Value::as_str).unwrap_or(value).to_string();
+                    values.push((value.to_string(), name));
+                }
+            }
+        }
+        return Some(ConfigOption { id, current, values });
+    }
+    None
 }
 
 /// The `models` answer of `list_models` for an ACP chat (11.2), from the
@@ -238,8 +361,31 @@ pub fn config_option(options: &Value, category: &str) -> Option<ConfigOption> {
 /// (then `cut`); `efforts` the values of the option of the category
 /// `thought_level`, or none.
 pub fn config_models(options: &Value) -> pb::ModelList {
-    let _ = options;
-    not_built("E55")
+    let mut list = pb::ModelList::default();
+    if let Some(model) = config_option(options, "model") {
+        let mut used = 0usize;
+        for (id, name) in &model.values {
+            if list.models.len() >= MODEL_LIST_MAX {
+                break;
+            }
+            let choice = pb::ModelChoice {
+                id: id.clone(),
+                name: name.clone(),
+                is_default: false,
+            };
+            let bytes = prost::Message::encoded_len(&choice);
+            if used + bytes > MODEL_LIST_BYTES {
+                break;
+            }
+            used += bytes;
+            list.models.push(choice);
+        }
+        list.cut = list.models.len() < model.values.len();
+    }
+    if let Some(effort) = config_option(options, "thought_level") {
+        list.efforts = effort.values.into_iter().map(|(value, _)| value).collect();
+    }
+    list
 }
 
 /// True when the bytes of one of `opencode.json`, `opencode.jsonc`,
@@ -247,10 +393,88 @@ pub fn config_models(options: &Value) -> pb::ModelList {
 /// rule 2): at most `PROJECT_CONFIG_FILE_MAX_BYTES` bytes, read by
 /// `serde_json` as one JSON object (so a comment, a trailing comma, a BOM
 /// are not plain), whose keys are only `$schema`, `model` and
-/// `small_model`, each with a text value. An empty object is plain. The
-/// walk of `.opencode/` (only this file and a regular `.gitignore`) is the
-/// lead's (card E60).
+/// `small_model`, each with a text value that holds no `{`. An empty
+/// object is plain. A `{` in one of the three texts is not plain: OpenCode
+/// puts the value of a variable or the bytes of a file in place of
+/// `{env:…}` and `{file:…}`, so a file of the workspace could bring a
+/// secret of the owner into the name of a model. The walk of `.opencode/`
+/// (only this file and a regular `.gitignore`) is the lead's (card E60).
 pub fn opencode_config_plain(bytes: &[u8]) -> bool {
-    let _ = bytes;
-    not_built("E55")
+    if bytes.len() as u64 > PROJECT_CONFIG_FILE_MAX_BYTES {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    object.iter().all(|(key, value)| {
+        matches!(key.as_str(), "$schema" | "model" | "small_model") && value.as_str().is_some_and(|text| !text.contains('{'))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn e55_opencode_config_lists_a_built_in_agent_once() {
+        let agents = vec!["build".to_string()];
+        let value = opencode_config(&OpencodeConfig {
+            servers: &[],
+            agents: &agents,
+            instruction_file: "/i.md",
+        });
+        let parsed: Value = serde_json::from_str(&value).expect("JSON");
+        let listed = parsed["agent"].as_object().expect("agent");
+        assert_eq!(listed.len(), BUILT_IN_AGENTS.len());
+        assert_eq!(listed["build"], json!({"permission": {"bash": "ask", "edit": "ask"}}));
+    }
+
+    #[test]
+    fn e55_a_server_name_with_a_quote_and_a_dot_is_a_json_key() {
+        let servers = vec!["a\"b.c".to_string()];
+        let value = opencode_config(&OpencodeConfig {
+            servers: &servers,
+            agents: &[],
+            instruction_file: "/i.md",
+        });
+        let parsed: Value = serde_json::from_str(&value).expect("JSON");
+        assert_eq!(parsed["mcp"]["a\"b.c"], json!({"enabled": false}));
+    }
+
+    #[test]
+    fn e55_pattern_matches_stars_and_questions() {
+        assert!(pattern_matches("*", ""));
+        assert!(pattern_matches("*", "anything"));
+        assert!(pattern_matches("b?sh", "bash"));
+        assert!(pattern_matches("ba*h*", "bash"));
+        assert!(!pattern_matches("b?sh", "bsh"));
+        assert!(!pattern_matches("ba*h*", "bas"));
+    }
+
+    #[test]
+    fn e55_parse_config_names_reads_one_object_only() {
+        let padded = b"  \n\t{\"agent\":{\"a\":{}}}\r\n";
+        let names = parse_config_names(padded).expect("one object");
+        assert_eq!(names.agents, ["a"]);
+        assert_eq!(parse_config_names(b"{\"a\":1} {\"b\":2}"), None);
+    }
+
+    #[test]
+    fn e55_opencode_config_plain_rejects_a_non_text_and_a_bom() {
+        assert!(!opencode_config_plain(br#"{"model":5}"#));
+        assert!(opencode_config_plain(b"{}"));
+        assert!(!opencode_config_plain(b"\xEF\xBB\xBF{}"));
+    }
+
+    #[test]
+    fn e55_opencode_config_plain_rejects_a_brace_in_a_text() {
+        assert!(!opencode_config_plain(br#"{"model":"{env:HOME}"}"#));
+        assert!(!opencode_config_plain(br#"{"small_model":"{file:./a}"}"#));
+        assert!(!opencode_config_plain(br#"{"$schema":"x{"}"#));
+        assert!(opencode_config_plain(br#"{"model":"anthropic/claude-sonnet-5.5"}"#));
+    }
 }
