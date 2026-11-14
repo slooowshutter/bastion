@@ -260,6 +260,24 @@ pub(crate) fn clean_host_name(name: &str) -> String {
     if clean.is_empty() { "host".into() } else { clean }
 }
 
+/// The check of a device name by the name rule (section 1, "Name rule"; 4.3
+/// step 3), in the order of the rule: empty ("The name is empty."), then the
+/// first forbidden scalar ("The name can't hold U+XXXX.", 4 to 6 upper-case
+/// hex digits), then longer than `DEVICE_NAME_MAX` characters ("The name is
+/// longer than <DEVICE_NAME_MAX> characters."). `Ok` when the name passes.
+pub(crate) fn check_device_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("The name is empty.".into());
+    }
+    if let Some(bad) = name.chars().find(|&c| forbidden(c)) {
+        return Err(format!("The name can't hold U+{:04X}.", u32::from(bad)));
+    }
+    if name.chars().count() > DEVICE_NAME_MAX {
+        return Err(format!("The name is longer than {DEVICE_NAME_MAX} characters."));
+    }
+    Ok(())
+}
+
 const REDACTED: &str = "<redacted>";
 
 /// The fields of a `pair_pending` that hold no secret: no `host_nonce`, no
