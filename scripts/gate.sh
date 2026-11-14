@@ -15,6 +15,13 @@
 # case with two digits, then "_". E1 is "e01_", E10 is "e10_", E5a is
 # "e05a_", A2 is "a02_", D2a is "d02a_".
 set -uo pipefail
+# A gate started with `&` or `nohup … &` gets SIGINT ignored, and a shell that
+# starts with it ignored cannot trap it: then e03_pty and e06_session fail (14
+# Nov 2026, a night of false "load" failures). Start again with the default.
+if [ -z "${PITWALL_GATE_SIGNALS:-}" ] && perl -e 1 2>/dev/null; then
+    export PITWALL_GATE_SIGNALS=1
+    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- bash "$0" "$@"
+fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
