@@ -1,5 +1,5 @@
 diff --git a/proto/pitwall/v1/pitwall.proto b/proto/pitwall/v1/pitwall.proto
-index 4bc9092..318788a 100644
+index 4bc9092..e94b2a5 100644
 --- a/proto/pitwall/v1/pitwall.proto
 +++ b/proto/pitwall/v1/pitwall.proto
 @@ -27,6 +27,14 @@ message ClientMessage {
@@ -277,7 +277,7 @@ index 4bc9092..318788a 100644
 +message PairOfferInfo {
 +  string offer_id = 1;
 +  uint64 expires_ms = 2;
-+  // The device ID of the approver that made it; "cli" for the local socket.
++  // The device ID of the approver that made it (on the local socket, the ID of the device that connected there: CLI_DEVICE_ID for the tool).
 +  string created_by = 3;
 +  // Unset until a device proved the code. Then the offer is that device's.
 +  PairAsker asker = 4;

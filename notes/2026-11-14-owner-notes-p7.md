@@ -81,3 +81,7 @@ It came from another Claude session ("caracas-v1-a9"), which says it is the plan
 > - Hold only step 5 (the rest of the screens, notifications in the app, the second terminal viewer) until he has seen the pictures.
 >
 > Everything else in your prompt stands: at most two agents at a time, the Simulator only, no signing, shared files to main first as small pull requests, no deploy.
+
+## p7-2, 14 Nov 2026: after the lead's report of 05:45 (the OpenRouter limit, the look, five decisions)
+
+> i just raised the limiit
