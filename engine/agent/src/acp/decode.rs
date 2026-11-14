@@ -893,6 +893,8 @@ impl Decoder {
                 input_cut,
                 options,
                 choices,
+                // The agent asks (CONTRACTS-4.md section 9): no server.
+                server: String::new(),
             }),
         )];
         if known {
