@@ -245,6 +245,65 @@ pub fn entries(worktree: &Path, main: &Path, settings: &pb::ProjectSettings, pri
     LostList { entries, tree_tops }
 }
 
+/// The attributes with which git can change the bytes of a file on their
+/// way into the repository, other than its line ends (decision 37).
+pub(crate) const FILTER_ATTRIBUTES: [&str; 3] = ["filter", "ident", "working-tree-encoding"];
+
+/// The files of `git ls-tree -r -l -z`, those of a mode `100…`: the path,
+/// the blob and its size.
+pub(crate) fn tree_files(tree: &[u8]) -> Vec<(&[u8], String, u64)> {
+    let mut files = Vec::new();
+    for record in tree.split(|byte| *byte == 0) {
+        let Some(tab) = record.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let about = String::from_utf8_lossy(&record[..tab]);
+        let mut about = about.split_whitespace();
+        let (mode, blob, size) = (about.next().unwrap_or(""), about.nth(1).unwrap_or(""), about.next().unwrap_or(""));
+        if let (true, Ok(size)) = (mode.starts_with("100"), size.parse::<u64>()) {
+            files.push((&record[tab + 1..], blob.to_string(), size));
+        }
+    }
+    files
+}
+
+/// The paths that `git check-attr -z` printed with an attribute that is
+/// set (`<path> NUL <attribute> NUL <value> NUL`, a value other than
+/// `unspecified` and `unset`).
+pub(crate) fn attributed(printed: &[u8]) -> BTreeSet<&[u8]> {
+    let fields: Vec<&[u8]> = printed.split(|byte| *byte == 0).collect();
+    fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|[_, _, value]| *value != b"unspecified" && *value != b"unset")
+        .map(|[path, _, _]| *path)
+        .collect()
+}
+
+/// Adds a `CHANGED_BYTES` entry for each path of `changed` that the list
+/// does not name yet: a file whose bytes on the disk are not the bytes of
+/// its blob, though its size can be the same (a filter changed it). The
+/// list stays sorted.
+pub(crate) fn add_changed(list: &mut LostList, worktree: &Path, changed: &[Vec<u8>]) {
+    let named: BTreeSet<Vec<u8>> = list.entries.iter().map(|entry| entry.raw.clone()).collect();
+    for raw in changed {
+        if named.contains(raw) {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(raw))) else {
+            continue;
+        };
+        list.entries.push(Lost {
+            path: String::from_utf8_lossy(raw).into_owned(),
+            raw: raw.clone(),
+            bytes: meta.len(),
+            why: LostWhy::ChangedBytes,
+        });
+    }
+    list.entries.sort_by(|a, b| a.path.cmp(&b.path));
+}
+
 /// How many entries of the sorted list a client gets before the entry `…`:
 /// at most `LOST_LIST_MAX`, and at most `LOST_LIST_BYTES` when encoded.
 pub fn shown(entries: &[Lost]) -> usize {

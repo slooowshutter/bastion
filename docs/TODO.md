@@ -158,7 +158,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 |---|---|
 | Name and kind | "14-inch", "16-inch", "work Air", the phone |
 | Online | Yes or no, and since when |
-| Can run work | Yes for a Mac. "Screen only" for an iPhone or iPad, always. When a Mac cannot run work now, the reason: "asleep since 12:40", "lid closed", "battery 9%" |
+| Can run work | Yes for a Mac. "Screen only" for an iPhone or iPad, always. When a Mac cannot run work now, the reason: "asleep since 12:40", "lid closed", "battery 9%". Which work: open the row (3.6) |
 | Role | Server (it holds workspaces and other devices can use it) or screen only |
 | Used by | Which organization has it as its server |
 | Work on it | The count of its workspaces and of its running agents |
@@ -279,6 +279,84 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | A list of every computer that is connected, the iPhone too | 3.1, "Every device, the phone too" |
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
+
+### 3.6 Open a device to see what it can do, and what it cannot
+
+Asked by the owner on 14 Nov, in a chat, in his words:
+
+> add in todo md that when people se the table of all their sync computeres they cna expand or idk what to show what can be done on it as i think cnat built ios on linux right? or somehtign idk there might be stuff. same for iphone it can't run most/any thing and can only view/use
+
+**What it is.** Each row of the devices page (3.1) opens with a click. Under the row: the jobs that the device can do, each with yes or no, and the reason for a no. The column "Can run work" says if a device runs work. The open row says which work.
+
+**The owner is right about Linux.** Xcode runs only on macOS. A Linux host cannot build an iOS or Mac app with Xcode, run the Simulator, or archive for the App Store. PLAN.md says the same for FitFight: on Linux an agent can edit the Swift code and run `web/`, not Xcode, the Simulator or `scripts/app-mirror-check.sh`. One exception, not tried here: xtool (open source, [github.com/xtool-org/xtool](https://github.com/xtool-org/xtool)) builds an iOS app from a Swift package on Linux with no Xcode, and installs it on a plugged-in iPhone. It has no Simulator and does not open an Xcode project, so it is not a path for FitFight.
+
+**The jobs, for each kind of device.**
+
+| Job | Mac | Linux host (part 8) | iPhone or iPad |
+|---|---|---|---|
+| Run agents: Claude Code, Codex, OpenCode | Yes | Yes | No |
+| Hold workspaces and terminals, run a setup command | Yes | Yes | No |
+| Build and test web, Node, Python, Rust, Go | Yes | Yes | No |
+| Build, archive and send an iOS or Mac app with Xcode | Yes, when Xcode is installed | No: Xcode runs only on macOS | No |
+| Run the iOS Simulator | Yes, with a Simulator runtime | No | No |
+| Run the app on a real iPhone | Yes, plugged in or paired in Xcode | No (xtool aside, above) | No |
+| Linux containers (Docker) | Yes, inside a VM: Docker Desktop or OrbStack | Yes, with no VM | No |
+| Android build and emulator | Yes | The build, yes. The emulator needs KVM, which rented VMs often do not have | No |
+| An agent that drives the screen (section 9) | Yes | No: a rented VM has no screen | No |
+| Look at the chats, diffs, terminals and previews of a host; send messages; approve | Yes, with the app | No: the app is for the Mac only | Yes. This is all it does |
+
+**What the open row shows.** An example. The first row has the real system, chip, memory, free disk and Xcode of the Mac where this was written, on 14 Nov:
+
+```
+▾ MacBook Pro        Online · Server · 3 workspaces, 2 agents running
+    macOS 26.6 · Apple M4 Pro · 48 GB · 368 GB free · on power
+    ✔ Agents         Claude Code, Codex, OpenCode · all logged in
+    ✔ Web            node, pnpm, bun
+    ✔ iOS and Mac    Xcode 27.0 · iOS Simulator
+    ✕ Docker         Not installed                               [Install]
+    ✕ Android        Not installed                               [Install]
+    See all tools →  (section 21)
+
+▾ cloud-1            Online · Server · Linux
+    Ubuntu 24.04 · x86_64 · 16 GB · 80 GB free
+    ✔ Agents         Claude Code · Codex not logged in            [Log in]
+    ✔ Docker         Running
+    — iOS and Mac    Xcode runs only on macOS
+    — Screen         No screen: agents cannot drive it
+
+▾ iPhone             Online · Screen only
+    Pitwall for iPhone · connected to MacBook Pro
+    Runs nothing itself. What it shows runs on a Mac.
+```
+
+**Two kinds of no.**
+
+- **The kind of device decides it:** "Xcode runs only on macOS". A grey dash, no button. Nothing on that device can change it.
+- **It is missing on this device:** "Xcode is not installed", "Codex is not logged in". A red cross with a button: "Install" (section 21) or "Log in" (3.3).
+
+**How the engine knows.** Each engine reads its own device at start, and again when the owner opens the row. Never on each heartbeat.
+
+| What | How |
+|---|---|
+| System, chip, memory, free disk, power | `sw_vers` or `/etc/os-release`, `uname -m`, `sysctl`, `df`, `pmset -g batt` |
+| Xcode and the Simulator | `xcode-select -p`, `xcodebuild -version`, `xcrun simctl list runtimes` |
+| Docker | `docker info` |
+| Android | `ANDROID_HOME`, `sdkmanager --list_installed`, and `/dev/kvm` on Linux |
+| Agents, tools and logins | The tool list of section 21 and the login list of 3.3 |
+| The phone | Only its model, its iOS version and the version of the app |
+
+Names and versions only, never a token or a path inside the home folder (the rule of section 1).
+
+**Where the same facts help (proposed).**
+
+- **The "new workspace" sheet.** A project that has an Xcode project, on a host that cannot run Xcode, gets one line before it starts: "This project builds an iOS app. cloud-1 cannot run Xcode. Pick a Mac to build it." It does not block: an agent can still edit the code there.
+- **Chief (section 5) and the habits (section 15)** pick a host with the same table, so a habit that runs the iOS tests never lands on a Linux host.
+
+**Open questions, each with a proposal.**
+
+1. A fixed list of jobs, or one row for each project ("FitFight: builds, tests pass")? Proposed: the fixed list first. One row for each project once a project can say what it needs (section 2, the settings file).
+2. Linux hosts come with part 8. Does the Linux column show before? Proposed: no. The page shows only the devices that exist. The table above is the rule that the engine follows when a Linux host arrives.
+3. xtool on a Linux host, for a simple iOS app? Proposed: no, until a project of the owner needs it.
 
 ## 4. An own model address for Codex and for Claude Code
 
@@ -3121,7 +3199,58 @@ Idea only, no build. Builds on roles (7.2, the Reviewer), workflows of agents (s
 3. How does Codex take part: `codex exec` for one turn, or `codex app-server` for a full session? Not checked yet.
 4. Is a pair worth its cost on every review? Proposed: no. On by default only for "PR, AI review" repositories (7.4), and on demand everywhere else.
 
-## 34. Still to do for this list
+## 34. A new workspace shows each step of its setup in a terminal, not one wait
+
+Asked by the owner on 14 Nov, in a chat, with a screenshot of the terminal of Graphite Dock (`testing-ui`, design v11), in the owner's words:
+
+> when we start new workspace we copy env run script pnpm install all those stuff we should show them logged in terminal so we can see what's going on rather than just single wait...
+
+**What happens today.** The engine runs the steps of ARCHITECTURE.md section 22.2: name, fetch and worktree, copy list, shared folders, `.context`, ports, setup command. Until the last step, the owner sees one amber line in the header that changes text ("Setting up: Copying files", `WorkspaceList.stepText`) and a dot that pulses in the list. He does not see which branch it came from, which files were copied, or how long a step takes. The "Setup" terminal opens only at the last step, and only when the project has a setup command. With no setup command, nothing is ever logged.
+
+**What changes.** The "Setup" terminal opens at the first step, for every new workspace, and every step writes its lines there as it runs. The setup command then runs in that same terminal, so its output (for example `pnpm install`) follows the engine's lines with no gap. One place shows the whole story, from "picking a name" to "ready".
+
+**How it looks.** The look of the screenshot: a muted prompt, a header for each group, a green tick with the time of each step, and a short summary at the end.
+
+```
+pitwall ❯ new workspace lusaka · Home Mac · from main
+
+▶ Worktree
+  ✔ git fetch origin main (1.2s)
+  ✔ branch lusaka from origin/main at cb08615 (0.3s)
+▶ Files
+  ✔ copied .env, .env.local, ios/GoogleService-Info.plist (3 files)
+  ✔ linked .turbo to the main folder
+  ✔ made .context
+  ✔ ports 41020 to 41029 (PITWALL_PORT=41020)
+▶ Setup
+  lusaka ❯ pnpm install && pnpm prisma generate
+  Packages: +1204
+  Progress: resolved 1204, reused 1198, downloaded 6, added 1204, done
+  ✔ Generated Prisma Client (v6.2.1) in 212ms
+
+ℹ ready in 41.8s
+lusaka ❯ █
+```
+
+**Rules.**
+
+- **Names, never values.** A line names a copied file, never what is inside it. The masking of section 17.6 applies to every line the engine writes here.
+- **A failure stops at its step and says why.** A red cross on that step with the error in one or two lines (for example "the branch lusaka exists on origin, took lusaka-2", or the last lines of `pnpm install`), then "Retry from this step". The header line keeps its short text and a click on it opens this tab.
+- **The chat does not wait.** The chat can start as soon as the worktree exists, as today (section 22.2, step 7). The terminal keeps logging beside it.
+- **A command that the owner did not approve** (section 22.2: it came with a clone, or a teammate changed it) is still typed and not entered. The log says it plainly above the prompt: "This setup command is new on this host. Read it, then press Return to run it."
+- **It stays.** The tab is not closed at "ready". The owner closes it, or it goes with the workspace. A workspace made while the app was closed shows its full log when he opens it.
+- **The same log everywhere these steps run:** restore (22.6), move and "take offline" (22.10), and "Copy again" of the `.env` files.
+
+**What exists already.** The engine sends the current step to the app (`WorkspaceStep`), and the app opens the "Setup" tab by itself one time (`AppModel.swift`, `setupsShown`). The terminal registry can open a named terminal for a workspace (`engine/work/src/create.rs`, step SETUP). What is new: open that terminal at step NAME, and let the engine write its own lines into it.
+
+**Open questions, each with a proposal.**
+
+1. How does the engine write its lines into the terminal? Proposed: as output of the terminal (the same stream the app already shows), not typed into the shell, so they never run as a command and they stay out of the shell history. Not checked yet if the registry of `engine/term` can do it.
+2. Does the tab open by itself even when the owner is on another workspace? Proposed: no. It opens when he opens that workspace, and the dot in the list says "setting up" until then.
+3. Does a workspace with no setup command keep the tab after "ready"? Proposed: yes, the log is short and it shows what was copied. The owner can close it.
+4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
+
+## 35. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.

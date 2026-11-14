@@ -116,6 +116,15 @@ public final class ReviewController {
         /// The text of the view is not the text that was read or saved.
         var isDirty: Bool { view.isDirty }
         let view: EditorView
+        /// Grows at each read of the file, and at the start and the answer
+        /// of each save. The answer of a read that came after another step
+        /// is old and changes nothing (review finding 15).
+        var step = 0
+        /// The save on its way, until its answer is used.
+        var saving: Task<Void, Never>?
+        /// A look at the revision is on its way: the next one waits for it
+        /// (review finding 13).
+        var isPolling = false
 
         init(path: String) {
             self.path = path
@@ -147,6 +156,9 @@ public final class ReviewController {
     private var filesLoading = false
 
     private(set) var peek: Peek?
+    /// The files of a peek whose revision is being read: host, workspace
+    /// and path. One read at a time for each (review finding 13).
+    private var peekPolls: Set<[String]> = []
     /// The editor of each workspace: what the owner typed stays while he
     /// looks at another workspace.
     private var editors: [Key: EditorSession] = [:]
@@ -286,7 +298,9 @@ public final class ReviewController {
         }
     }
 
-    /// The connection to a host is ready again: its streams start again.
+    /// The connection to a host is ready again: its streams start again,
+    /// and what the window shows is read once, the open file too (no poll
+    /// went out while the host was away).
     public func reconnected(_ hostID: String) {
         guard key?.hostID == hostID else { return }
         if gitEnded.isEmpty == false {
@@ -294,6 +308,7 @@ public final class ReviewController {
             watched = false
         }
         refresh()
+        pollOpenFile()
     }
 
     /// "Try again" of a `git:` stream that the host ended.
@@ -699,14 +714,15 @@ public final class ReviewController {
         changed()
     }
 
-    private func readForPeek(_ path: String) {
-        guard let key, sample == nil else { return }
+    @discardableResult
+    private func readForPeek(_ path: String) -> Task<Void, Never>? {
+        guard let key, sample == nil else { return nil }
         guard let connection = connection(key.hostID) else {
             peek?.errors[path] = "no connection to this host"
-            return
+            return nil
         }
         let mine = generation
-        Task {
+        return Task {
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
             guard mine == self.generation, self.peek?.openPaths.contains(path) == true else { return }
             switch result {
@@ -859,24 +875,31 @@ public final class ReviewController {
     }
 
     /// Reads the file of the editor again. `asked`: the owner asked for it
-    /// (the first read, "Reload", "Try again", "Take theirs"), and what he
-    /// typed is replaced. Else it is the reload after a poll: when the
-    /// owner typed while the read was on its way, his text stays and the
-    /// editor says "Changed on disk" (CONTRACTS-6.md 3.6).
-    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) {
+    /// (the first read, "Reload", "Try again", "Take theirs"), and the text
+    /// that he had then is replaced. Else it is the reload after a poll,
+    /// and a text that is not saved stays. Either way, when the owner typed
+    /// while the read was on its way, his text stays and the editor says
+    /// "Changed on disk" (CONTRACTS-6.md 3.6). An answer that another read
+    /// or a save overtook changes nothing: it may be older than the file.
+    @discardableResult
+    private func readForEditor(_ session: EditorSession, of key: Key, asked: Bool) -> Task<Void, Never>? {
         guard let connection = connection(key.hostID) else {
             session.model.error = "The file was not read: no connection to this host"
             show(session)
-            return
+            return nil
         }
         let path = session.path
-        Task {
+        session.step += 1
+        let mine = session.step
+        // A click on "Reload" agrees to lose this text, not what comes after it (review finding 15).
+        let typed = session.view.text
+        return Task {
             let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
-            guard self.editors[key] === session else { return }
+            guard self.editors[key] === session, session.step == mine else { return }
             switch result {
             case .success(let content):
-                if !asked, session.isDirty {
-                    session.model.diskChanged = true
+                if session.view.text != typed || (!asked && session.isDirty) {
+                    if content.revision != session.model.document?.revision { session.model.diskChanged = true }
                 } else {
                     session.model.document = Self.document(path, content)
                     session.model.diskChanged = false
@@ -921,9 +944,10 @@ public final class ReviewController {
         }
         session.model.isSaving = true
         session.model.error = ""
+        session.step += 1
         show(session)
         let path = session.path
-        Task {
+        session.saving = Task {
             let result = await Self.attempt {
                 let answer = try await connection.writeFile(
                     workspaceID: key.workspaceID, path: path, baseRevision: create ? "" : baseRevision, data: data, create: create)
@@ -933,6 +957,8 @@ public final class ReviewController {
             }
             guard self.editors[key] === session else { return }
             session.model.isSaving = false
+            // A read sent before this answer may hold the file before the save.
+            session.step += 1
             switch result {
             case .success(let (answer, theirs)):
                 if answer.written {
@@ -1002,24 +1028,68 @@ public final class ReviewController {
         shell.setCover(shownEditor?.view)
     }
 
+    // MARK: - Quit (review finding 5)
+
+    /// The editors whose text is not saved, in every workspace, also those
+    /// that are not on the screen: the one on the screen first, then in the
+    /// order of their workspaces.
+    public var unsavedEditors: [(key: Key, path: String)] {
+        editors.filter { $0.value.isDirty }
+            .sorted { ($0.key == key ? 0 : 1, $0.key.hostID, $0.key.workspaceID) < ($1.key == key ? 0 : 1, $1.key.hostID, $1.key.workspaceID) }
+            .map { ($0.key, $0.value.path) }
+    }
+
+    /// Saves every editor whose text is not saved, as its "Save" does, and
+    /// waits for the answers: the app quits after them. Returns the first
+    /// editor whose text is not on disk now (a conflict, an error, text
+    /// typed during the save), or `nil` when every one was written. A host
+    /// that is not connected is not asked: the save would wait for it, and
+    /// the app with it.
+    func saveUnsavedEditors() async -> (key: Key, path: String)? {
+        // A save on its way first: its answer tells what is on disk.
+        for session in editors.values { await session.saving?.value }
+        let unsaved = unsavedEditors.compactMap { item in editors[item.key].map { (key: item.key, session: $0) } }
+        for (key, session) in unsaved {
+            guard isReady(key.hostID) else {
+                session.model.error = "Not saved: no connection to this host"
+                show(session)
+                continue
+            }
+            send(.save(session.view.text), in: session, of: key)
+        }
+        for (_, session) in unsaved { await session.saving?.value }
+        return unsaved.first { key, session in
+            editors[key] === session && (session.isDirty || session.model.conflict != nil || !session.model.error.isEmpty)
+        }.map { ($0.key, $0.session.path) }
+    }
+
     /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). A
     /// peek shows the new text. The editor never replaces what the owner
     /// typed: it says "Changed on disk" (3.6).
+    ///
+    /// One look at a time for each file, the read of a new text included,
+    /// and none while the host is not connected: a slow or absent host
+    /// would else get a new command at each interval, kept and sent again
+    /// all at once at the reconnect. `reconnected` looks once (review
+    /// finding 13).
     public func pollOpenFile() {
-        guard let key, sample == nil, let connection = connection(key.hostID) else { return }
+        guard let key, sample == nil, isReady(key.hostID), let connection = connection(key.hostID) else { return }
         let mine = generation
-        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty {
+        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty, peekPolls.insert([key.hostID, key.workspaceID, peek.path]).inserted {
             let path = peek.path
             Task {
+                defer { self.peekPolls.remove([key.hostID, key.workspaceID, path]) }
                 guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0), mine == self.generation else { return }
-                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { self.readForPeek(path) }
+                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { await self.readForPeek(path)?.value }
             }
         }
         if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
-            session.model.conflict == nil, !session.model.deleted
+            session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
             let path = session.path
+            session.isPolling = true
             Task {
+                defer { session.isPolling = false }
                 let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0) }
                 guard self.editors[key] === session, session.model.document?.revision == document.revision, !session.model.isSaving else { return }
                 switch result {
@@ -1029,7 +1099,7 @@ public final class ReviewController {
                         session.model.diskChanged = true
                         self.show(session)
                     } else {
-                        self.readForEditor(session, of: key, asked: false)
+                        await self.readForEditor(session, of: key, asked: false)?.value
                     }
                 case .failure(let failure):
                     // Deleted on disk: said, with "Save as new file" and "Close".
@@ -1372,6 +1442,10 @@ public final class ReviewController {
             forwards[key, default: [:]][port] = Forward(localPort: info.localPort)
             changed()
             if let url = PortLink(port: port, localPort: info.localPort).url { openURL(url) }
+        } catch is CancellationError {
+            // The owner closed the link while it opened: nothing to say.
+            forwards[key]?[port] = nil
+            changed()
         } catch {
             let text: String =
                 switch error as? ForwardError {
@@ -1428,6 +1502,9 @@ public final class ReviewController {
                 let wait = self?.filePollInterval ?? Limits.filePollInterval
                 try? await Task.sleep(for: .seconds(wait))
                 guard !Task.isCancelled, let self else { return }
+                // Nothing in the background while the host is not connected:
+                // `reconnected` reads what shows once it is back.
+                guard let key = self.key, self.isReady(key.hostID) else { continue }
                 self.pollOpenFile()
                 sinceLists += wait
                 if sinceLists >= self.listPollInterval {

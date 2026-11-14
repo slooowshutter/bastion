@@ -85,7 +85,9 @@ step() {  # step <name> <command...>
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
     # With `vte/std` the parser keeps an OSC sequence of any length in memory.
-    step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
+    # cargo tree must succeed first: an empty output from a failed run once
+    # passed this check (review finding 20).
+    step "vte has no std feature" bash -c 'cd engine && graph="$(cargo tree -p pitwall-term -e features -i vte)" || exit; if grep "vte feature \"std\"" <<< "$graph"; then echo "vte has its std feature"; exit 1; fi'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
     # The tests start the new pitwalld and pitwall: built first and run once,
@@ -132,6 +134,20 @@ if [ "$only" != "--rust" ]; then
         # The program of the bundle must be the app. (The tool `pitwall` once
         # replaced `Pitwall` there, on a disk that does not tell the two apart.)
         step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
+    fi
+    # The iPhone app (part 7). Its views build and test on macOS too, so a
+    # builder in the sandbox can run them. The Simulator build is the lead's:
+    # it is not signed (CODE_SIGNING_ALLOWED=NO).
+    # No -sdk flag: with it xcodebuild builds the build tool of SwiftTerm for
+    # the phone too, and then does not find it.
+    if [ -f apple/PhoneApp/Package.swift ]; then
+        step "PhoneApp build"   swift build --package-path apple/PhoneApp
+        step "PhoneApp test"    swift test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
+        if [ "$in_sandbox" = 1 ]; then
+            echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
+        else
+            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet'
+        fi
     fi
 fi
 

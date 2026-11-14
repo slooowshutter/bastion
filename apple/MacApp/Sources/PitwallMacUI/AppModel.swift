@@ -394,8 +394,10 @@ public final class AppModel {
     }
 
     /// Ends every connection, then the Local engine. The terminals of the
-    /// other hosts live on.
+    /// other hosts live on. The drafts of the chats are written first: the
+    /// app may end before their timer fires (review finding 19).
     public func stop() async {
+        chat.saveDrafts()
         stopping = true
         for id in order {
             guard let host = hosts[id] else { continue }
@@ -408,6 +410,83 @@ public final class AppModel {
         // Every forward ends when the app quits (CONTRACTS-6.md 11.2 rule 5).
         await review.stop()
         await engine.stop()
+    }
+
+    // MARK: - Quit (review finding 5)
+
+    /// What the owner chose for the text of the editors that is not saved,
+    /// when the app quits.
+    public enum QuitChoice: Sendable {
+        case keepEditing
+        case save
+        case discard
+    }
+
+    /// Asks the owner about the files whose text is not saved, when the app
+    /// quits: each with the name of its workspace. A test sets its own.
+    public var confirmQuit: @MainActor (_ files: [(path: String, workspace: String)]) -> QuitChoice = { files in
+        let names = files.map { ($0.path as NSString).lastPathComponent }
+        let alert = NSAlert()
+        if files.count == 1 {
+            alert.messageText = "Quit without saving \(names[0])?"
+            alert.informativeText = "Your changes to this file in \(files[0].workspace) are not saved."
+        } else {
+            alert.messageText = "Quit without saving \(files.count) files?"
+            alert.informativeText =
+                "Your changes to these files are not saved:\n" + zip(names, files).map { "\($0) in \($1.workspace)" }.joined(separator: "\n")
+        }
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Save and quit")
+        alert.addButton(withTitle: "Quit without saving")
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: return .save
+        case .alertThirdButtonReturn: return .discard
+        default: return .keepEditing
+        }
+    }
+
+    /// The saves of "Save and quit", until their answers came.
+    private var quitSaves: Task<Void, Never>?
+
+    /// The app is asked to quit: cmd-Q, or its window was closed. True:
+    /// nothing is lost, and the app may `stop` and end.
+    ///
+    /// Text of an editor that is not saved, in any workspace, also one that
+    /// is not on the screen, is asked about first. "Keep editing": false,
+    /// and nothing changes. "Quit without saving": true. "Save and quit":
+    /// false for now. Every such editor saves as its "Save" does, and once
+    /// every one was written, `quitAgain` runs: the app quits then, with
+    /// the connections still up until the last answer. A save that is not
+    /// written keeps the app and the text: the workspace of that editor
+    /// shows, with the reason in the editor.
+    public func mayQuit(then quitAgain: @escaping @MainActor () -> Void) -> Bool {
+        let unsaved = review.unsavedEditors
+        guard !unsaved.isEmpty else { return true }
+        let workspaces = work.hosts().flatMap { host in host.work.workspaces.map { (host.chip.id, $0) } }
+        let files = unsaved.map { item in
+            let workspace = workspaces.first { $0.0 == item.key.hostID && $0.1.workspaceID == item.key.workspaceID }?.1
+            return (path: item.path, workspace: workspace.map(WorkspaceHeader.title) ?? "another workspace")
+        }
+        switch confirmQuit(files) {
+        case .keepEditing:
+            return false
+        case .discard:
+            return true
+        case .save:
+            // The saves of an earlier question quit the app when they are done.
+            guard quitSaves == nil else { return false }
+            quitSaves = Task {
+                let failed = await review.saveUnsavedEditors()
+                quitSaves = nil
+                guard let failed else {
+                    quitAgain()
+                    return
+                }
+                notice("Pitwall did not quit: \((failed.path as NSString).lastPathComponent) was not saved")
+                work.show(workspaceID: failed.key.workspaceID, onHost: failed.key.hostID)
+            }
+            return false
+        }
     }
 
     /// Stops the Local engine and starts it again. Its terminals get a new

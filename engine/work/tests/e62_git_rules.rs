@@ -807,6 +807,40 @@ async fn e62_the_index_ref_of_an_archive_is_always_written() {
     assert_eq!(git(&w.tree, &["show", &format!("{name}:src/a.txt")]), "staged\n");
 }
 
+/// An index ref that holds another index (kept before, or planted) is
+/// written over with the engine's commit, and the commit it held stays
+/// reachable as the second parent: no staged version is lost, and a
+/// planted ref does not stop the archive (lead decision at the merge of
+/// main, 14 Nov: CONTRACTS-5.md 16 rule 5 with review finding 1 of 13 Nov).
+#[tokio::test(flavor = "multi_thread")]
+async fn e62_an_index_ref_over_another_index_keeps_it_as_a_parent() {
+    let w = World::new();
+    write(&w.tree.join("src/a.txt"), "first staged\n");
+    git(&w.tree, &["add", "src/a.txt"]);
+    checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, 1)
+        .await
+        .expect("the first index");
+    let name = format!("refs/pitwall/cp/{WS}/index-1");
+    let first = git(&w.tree, &["rev-parse", &name]);
+    // The same index again: nothing is written.
+    checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, 1)
+        .await
+        .expect("the same index");
+    assert_eq!(git(&w.tree, &["rev-parse", &name]), first);
+    write(&w.tree.join("src/a.txt"), "second staged\n");
+    git(&w.tree, &["add", "src/a.txt"]);
+    checkpoint::keep_index(&w.tools, &w.tree, &git_env(), WS, 1)
+        .await
+        .expect("another index");
+    assert_eq!(git(&w.tree, &["show", &format!("{name}:src/a.txt")]), "second staged\n");
+    assert_eq!(
+        git(&w.tree, &["rev-parse", &format!("{name}^2")]),
+        first,
+        "the first index hangs on the new commit"
+    );
+    assert_eq!(git(&w.tree, &["show", &format!("{name}^2:src/a.txt")]), "first staged\n");
+}
+
 /// A `git` that never ends in the check: over its limit the answer comes,
 /// and the processes of the check are killed. `check_objects_within`, the
 /// form of the archive and of the check `FULL`, ends with the cause.

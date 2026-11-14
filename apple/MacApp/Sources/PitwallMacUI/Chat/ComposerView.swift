@@ -377,7 +377,9 @@ public enum ComposerID {
 /// with the text without the white space and the line ends at its two
 /// ends, then the box is made empty and `.draftChanged("")` is sent. With
 /// text in the box while a turn runs, the button sends: the host puts the
-/// prompt in the queue.
+/// prompt in the queue. A text of more than `Limits.promptTextMaxBytes`
+/// UTF-8 bytes stays in the box after `.send`: the host refuses it, so the
+/// owner of the view does not send it and says why.
 ///
 /// **The text of the owner.** Every change of the text by the owner (a
 /// key, a paste of text, a cut, dictation) sends `.draftChanged` with the
@@ -638,6 +640,9 @@ public final class ComposerView: NSView {
     private func sendCurrentText() {
         let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         onAction?(.send(text))
+        // A large paste above the prompt limit of the host is not sent: the
+        // text stays where the owner can shorten it (review finding 6).
+        guard text.utf8.count <= Limits.promptTextMaxBytes else { return }
         setText("")
         onAction?(.draftChanged(""))
     }
