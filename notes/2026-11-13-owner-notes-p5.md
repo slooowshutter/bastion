@@ -74,3 +74,9 @@ Answer: seven reviewers, one for each part of the branch, read it against CONTRA
 > let's fix it all then?
 
 Answer: all 23 are fixed, each with a test that fails on the old code. The lead decisions are in CONTRACTS-5.md (5.7 rule 2, 5.10 rule 2, section 16 rules 3 and 5).
+
+## Note p5-4: main into the branch, and the push (14 Nov)
+
+> Merge the remote branch (main) into your branch and resolve conflicts. Then, commit and push your changes.
+
+Answer: main merged (part 7 steps 1 and 2, E701, #22 to #25); the one conflict was the Progress table, where both sides added rows (all kept, in the order of their times). The full gate ran on the merge before the push.
