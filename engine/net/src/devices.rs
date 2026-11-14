@@ -220,6 +220,35 @@ impl DeviceStore {
             .is_some_and(|f| !f.device.revoked && !f.broken && !f.device.public_key.is_empty())
     }
 
+    /// True when `device_id` is a token device that may approve a pairing
+    /// (CONTRACTS-7.md 4.4, 4.5; `pair_answer` uses it, the local socket is
+    /// the other approver): the file knows it, and every entry of the ID is
+    /// not revoked, has no key, and has a token hash of the right form (64
+    /// lower-case hex characters, as `issue` writes it). A keyed device
+    /// (with a broken key too), a revoked device, an unknown device, an entry
+    /// with an empty or broken token hash, and a file that cannot be read
+    /// (logged) are false: the check fails closed.
+    pub fn is_approver(&self, device_id: &str) -> bool {
+        let file = match self.read() {
+            Ok(file) => file,
+            Err(error) => {
+                tracing::error!(%error, "the device file cannot be read, no device approves");
+                return false;
+            }
+        };
+        let token_form = |hash: &str| hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+        // Look at every device, as `check` does, so the time does not show which ID exists.
+        let mut matched = false;
+        let mut fails = false;
+        for device in &file.devices {
+            let same = bool::from(device.device_id.as_bytes().ct_eq(device_id.as_bytes()));
+            let good = !device.revoked && device.public_key.is_none() && token_form(&device.token_sha256);
+            matched |= same;
+            fails |= same & !good;
+        }
+        matched & !fails
+    }
+
     /// The entry of `device_id` for the keyed handshake (CONTRACTS-7.md 3.2
     /// host step 6): `Some` for every device of the file, keyed or token
     /// (a token device has an empty key), with its revoked mark; `None` when
@@ -857,5 +886,97 @@ mod tests {
         let text = std::fs::read_to_string(&file).expect("read");
         std::fs::write(&file, text.replace("\"phone\"", "\"watch\"")).expect("write");
         assert_eq!(store.list().expect("list")[0].kind, pb::DeviceKind::Unspecified);
+    }
+
+    /// A store whose file holds `entries` as they are.
+    fn store_with(entries: serde_json::Value) -> (tempfile::TempDir, DeviceStore) {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("devices.json");
+        let json = serde_json::json!({ "version": 1, "devices": entries });
+        std::fs::write(&file, json.to_string()).expect("write");
+        let store = DeviceStore::open(&file).expect("open");
+        (dir, store)
+    }
+
+    fn token_entry(device_id: &str, hash: &str) -> serde_json::Value {
+        serde_json::json!({ "device_id": device_id, "name": "laptop", "token_sha256": hash, "revoked": false })
+    }
+
+    const HASH: &str = "d2156048f56bec5e2f950d1aacf670965a44b9151e2958f330351c4c5c5de606";
+
+    #[test]
+    fn e716_token_device_is_an_approver() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = DeviceStore::open(&dir.path().join("devices.json")).expect("open");
+        store.issue(DEVICE, "laptop").expect("issue");
+        assert!(store.is_approver(DEVICE));
+        assert!(!store.is_approver(OTHER), "unknown");
+        assert!(!store.is_approver(""), "empty ID");
+        store.revoke(DEVICE).expect("revoke");
+        assert!(!store.is_approver(DEVICE), "revoked");
+    }
+
+    #[test]
+    fn e716_keyed_device_is_no_approver() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("devices.json");
+        let store = DeviceStore::open(&file).expect("open");
+        store.store_paired(&paired(DEVICE)).expect("stored");
+        assert!(!store.is_approver(DEVICE), "keyed");
+        // A keyed entry with a token hash and a broken key.
+        let mut json = file_json(&file);
+        json["devices"][0]["token_sha256"] = HASH.into();
+        json["devices"][0]["public_key"] = "04zz".into();
+        std::fs::write(&file, json.to_string()).expect("write");
+        assert!(!store.is_approver(DEVICE), "broken key");
+        json["devices"][0]["public_key"] = "".into();
+        std::fs::write(&file, json.to_string()).expect("write");
+        assert!(!store.is_approver(DEVICE), "empty key");
+    }
+
+    #[test]
+    fn e716_token_hash_form_at_its_limit_and_one_past() {
+        let short = &HASH[..63];
+        let long = format!("{HASH}0");
+        let upper = HASH.to_uppercase();
+        let not_hex = format!("{}g", &HASH[..63]);
+        assert!(store_with(serde_json::json!([token_entry(DEVICE, HASH)])).1.is_approver(DEVICE));
+        for (hash, what) in [
+            ("", "empty"),
+            (short, "63"),
+            (long.as_str(), "65"),
+            (upper.as_str(), "upper case"),
+            (not_hex.as_str(), "not hex"),
+        ] {
+            let (_dir, store) = store_with(serde_json::json!([token_entry(DEVICE, hash)]));
+            assert!(!store.is_approver(DEVICE), "{what}");
+        }
+    }
+
+    #[test]
+    fn e716_any_failing_entry_of_the_id_is_no_approver() {
+        let mut revoked = token_entry(DEVICE, HASH);
+        revoked["revoked"] = true.into();
+        let mut keyed = token_entry(DEVICE, HASH);
+        keyed["public_key"] = hex::encode(key()).into();
+        for (bad, what) in [(revoked, "revoked"), (keyed, "keyed"), (token_entry(DEVICE, ""), "empty hash")] {
+            for entries in [
+                serde_json::json!([token_entry(DEVICE, HASH), bad.clone()]),
+                serde_json::json!([bad.clone(), token_entry(DEVICE, HASH)]),
+            ] {
+                let (_dir, store) = store_with(entries);
+                assert!(!store.is_approver(DEVICE), "{what}");
+            }
+        }
+        // A failing entry of another ID does not matter.
+        let (_dir, store) = store_with(serde_json::json!([token_entry(OTHER, ""), token_entry(DEVICE, HASH)]));
+        assert!(store.is_approver(DEVICE));
+    }
+
+    #[test]
+    fn e716_unreadable_file_has_no_approver() {
+        let (dir, store) = store_with(serde_json::json!([token_entry(DEVICE, HASH)]));
+        std::fs::write(dir.path().join("devices.json"), b"{ not json").expect("write");
+        assert!(!store.is_approver(DEVICE));
     }
 }

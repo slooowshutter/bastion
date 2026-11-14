@@ -253,8 +253,9 @@ fn forbidden(c: char) -> bool {
 
 /// The host name of `pair_pending` (section 1, "Name rule"; 4.3 step 9): the
 /// forbidden scalars taken out, cut to `DEVICE_NAME_MAX` characters, and
-/// `host` when nothing is left.
-fn clean_host_name(name: &str) -> String {
+/// `host` when nothing is left. `pair_answer` uses it for the host name of
+/// the pair link (5.1), so the rule is written once.
+pub(crate) fn clean_host_name(name: &str) -> String {
     let clean: String = name.chars().filter(|&c| !forbidden(c)).take(DEVICE_NAME_MAX).collect();
     if clean.is_empty() { "host".into() } else { clean }
 }
