@@ -13,12 +13,35 @@
 //! token are `Secret`s.
 
 use std::future::Future;
+use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::Request;
+use hyper::body::Incoming;
+use hyper::header::{ACCEPT, CONTENT_TYPE, HOST};
+use hyper_util::rt::TokioIo;
 use pitwall_agent::mcp_client::{McpClientError, McpTransport};
-use pitwall_core::{Secret, not_built};
+use pitwall_core::Secret;
+use pitwall_core::limits::MCP_MESSAGE_MAX_BYTES;
+use rustls::pki_types::ServerName;
+use rustls::{ClientConfig, RootCertStore};
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::TcpStream;
+use tokio::sync::mpsc;
+use tokio_rustls::TlsConnector;
+
+/// The session header of a streamable HTTP server (6.3 rule 3).
+const SESSION_HEADER: &str = "mcp-session-id";
+/// The protocol version header (6.3 rule 1).
+const PROTOCOL_HEADER: &str = "mcp-protocol-version";
+/// The `Accept` of every message (6.3 rule 1).
+const ACCEPT_VALUE: &str = "application/json, text/event-stream";
 
 /// Gives the access token of an OAuth login (card E408 implements it).
 pub trait TokenSource: Send + Sync + 'static {
@@ -80,6 +103,8 @@ pub enum HttpError {
 /// request of the server inside a stream with a `POST`, and sends `DELETE`
 /// with the session at its end.
 pub struct HttpTransport {
+    shared: Arc<Shared>,
+    incoming: mpsc::UnboundedReceiver<Result<String, McpClientError>>,
     _private: (),
 }
 
@@ -87,23 +112,144 @@ impl HttpTransport {
     /// Checks the URL (6.1: `https`, or `http` on loopback; no user part, no
     /// fragment) and loads the roots of the system. Makes no request.
     pub fn new(url: &str, login: LoginHeader, version: &str, waits: HttpWaits) -> Result<HttpTransport, HttpError> {
-        let _ = (url, login, version, waits);
-        not_built("E407")
+        let info = UrlInfo::parse(url, true)?;
+        let tls = if info.https { Some(tls_config(&info.at)?) } else { None };
+        let (outgoing, incoming) = mpsc::unbounded_channel();
+        Ok(HttpTransport {
+            shared: Arc::new(Shared {
+                info,
+                login,
+                version: version.to_string(),
+                waits,
+                tls,
+                session: Mutex::new(None),
+                init_message: Mutex::new(None),
+                outgoing,
+                handle: tokio::runtime::Handle::try_current().ok(),
+            }),
+            incoming,
+            _private: (),
+        })
     }
 }
 
 impl McpTransport for HttpTransport {
     #[allow(clippy::manual_async_fn)]
     fn send(&mut self, message: String) -> impl Future<Output = Result<(), McpClientError>> + Send {
+        let shared = self.shared.clone();
         async move {
-            let _ = message;
-            not_built("E407")
+            tokio::spawn(async move {
+                perform(shared, message).await;
+            });
+            Ok(())
         }
     }
 
     #[allow(clippy::manual_async_fn)]
     fn recv(&mut self) -> impl Future<Output = Result<Option<String>, McpClientError>> + Send {
-        async move { not_built("E407") }
+        async move {
+            match self.incoming.recv().await {
+                Some(Ok(text)) => Ok(Some(text)),
+                Some(Err(error)) => Err(error),
+                None => Ok(None),
+            }
+        }
+    }
+}
+
+impl Drop for HttpTransport {
+    fn drop(&mut self) {
+        let Some(handle) = self.shared.handle.clone() else { return };
+        if self.shared.session.lock().map(|session| session.is_none()).unwrap_or(true) {
+            return;
+        }
+        let shared = self.shared.clone();
+        handle.spawn(async move {
+            delete(&shared).await;
+        });
+    }
+}
+
+/// The state that `send` and `recv` share.
+struct Shared {
+    info: UrlInfo,
+    login: LoginHeader,
+    version: String,
+    waits: HttpWaits,
+    tls: Option<Arc<ClientConfig>>,
+    session: Mutex<Option<String>>,
+    /// The last `initialize` that `send` saw, repeated after a `404` (6.3 rule 3).
+    init_message: Mutex<Option<String>>,
+    outgoing: mpsc::UnboundedSender<Result<String, McpClientError>>,
+    handle: Option<tokio::runtime::Handle>,
+}
+
+/// A checked URL (6.1) and the parts that a connection needs.
+struct UrlInfo {
+    /// The host with no brackets, for DNS and TLS.
+    host: String,
+    port: u16,
+    /// `host[:port]`, the `Host` header.
+    authority: String,
+    /// The path and the query, the request target.
+    path_query: String,
+    https: bool,
+    /// The origin and the path only, never the query (6.3 rule 9).
+    at: String,
+}
+
+impl UrlInfo {
+    fn parse(url: &str, allow_loopback_http: bool) -> Result<UrlInfo, HttpError> {
+        let bad = || HttpError::Unreachable {
+            at: sanitize(url),
+            cause: "the URL is not valid".to_string(),
+        };
+        if url.contains('#') {
+            return Err(bad());
+        }
+        let uri: hyper::Uri = url.parse().map_err(|_| bad())?;
+        let scheme = uri.scheme_str().ok_or_else(bad)?;
+        let authority = uri.authority().ok_or_else(bad)?;
+        if authority.as_str().contains('@') {
+            return Err(bad());
+        }
+        let host = authority.host().trim_matches(['[', ']']).to_string();
+        let https = match scheme {
+            "https" => true,
+            "http" if allow_loopback_http && is_loopback(&host) => false,
+            _ => return Err(bad()),
+        };
+        let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
+        let path_query = uri
+            .path_and_query()
+            .map(|part| part.as_str().to_string())
+            .unwrap_or_else(|| "/".to_string());
+        let at = format!("{scheme}://{authority}{}", uri.path());
+        Ok(UrlInfo {
+            host,
+            port,
+            authority: authority.as_str().to_string(),
+            path_query,
+            https,
+            at,
+        })
+    }
+}
+
+fn is_loopback(host: &str) -> bool {
+    host == "127.0.0.1" || host == "::1" || host == "localhost"
+}
+
+/// The origin and the path of a URL that may not parse, never its query.
+fn sanitize(url: &str) -> String {
+    let no_fragment = url.split('#').next().unwrap_or("");
+    let no_query = no_fragment.split('?').next().unwrap_or("");
+    match no_query.split_once("://") {
+        Some((scheme, rest)) => {
+            let rest = rest.split_once('@').map(|(_, tail)| tail).unwrap_or(rest);
+            format!("{scheme}://{rest}")
+        }
+        None => no_query.to_string(),
     }
 }
 
@@ -127,8 +273,33 @@ pub async fn request(
     waits: HttpWaits,
     allow_loopback_http: bool,
 ) -> Result<HttpAnswer, HttpError> {
-    let _ = (method, url, headers, body, max_bytes, waits, allow_loopback_http);
-    not_built("E407")
+    let info = UrlInfo::parse(url, allow_loopback_http)?;
+    let at = info.at.clone();
+    let tls = if info.https { Some(tls_config(&at)?) } else { None };
+    let mut builder = Request::builder()
+        .method(method)
+        .uri(info.path_query.clone())
+        .header(HOST, info.authority.clone());
+    for (name, value) in headers {
+        builder = builder.header(*name, *value);
+    }
+    let full = Full::new(Bytes::from(body.unwrap_or_default()));
+    let request = builder.body(full).map_err(|error| HttpError::Unreachable {
+        at: at.clone(),
+        cause: error.to_string(),
+    })?;
+    let response = round_trip(&info, tls.as_ref(), waits, request).await?;
+    let status = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| (name.as_str().to_string(), value.to_str().unwrap_or("").to_string()))
+        .collect();
+    let body = match tokio::time::timeout(waits.answer, read_limited(response.into_body(), max_bytes, &at)).await {
+        Err(_) => return Err(HttpError::Timeout { at }),
+        Ok(result) => result?,
+    };
+    Ok(HttpAnswer { status, headers, body })
 }
 
 /// Reads a `text/event-stream` body in pieces (6.3 rule 2): an event is its
@@ -136,23 +307,653 @@ pub async fn request(
 /// `message` is skipped; `id:`, `retry:` and comment lines (`:`) are not used.
 /// A line ends at `\n` or `\r\n`.
 pub struct SseReader {
+    /// The bytes of the line that is not yet complete.
+    buffer: Vec<u8>,
+    /// The `data:` lines of the event that is being read.
+    data: Vec<String>,
+    /// The `event:` name of the event that is being read.
+    event: Option<String>,
     _private: (),
 }
 
 impl SseReader {
     pub fn new() -> SseReader {
-        not_built("E407")
+        SseReader {
+            buffer: Vec::new(),
+            data: Vec::new(),
+            event: None,
+            _private: (),
+        }
     }
 
     /// The data of each event that these bytes complete.
     pub fn push(&mut self, bytes: &[u8]) -> Vec<String> {
-        let _ = bytes;
-        not_built("E407")
+        self.buffer.extend_from_slice(bytes);
+        let mut out = Vec::new();
+        while let Some(index) = self.buffer.iter().position(|&byte| byte == b'\n') {
+            let mut line: Vec<u8> = self.buffer.drain(..=index).collect();
+            line.pop();
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            let line = String::from_utf8_lossy(&line).into_owned();
+            self.line(&line, &mut out);
+        }
+        out
+    }
+
+    /// One line of the stream: an empty line ends the event, every other line
+    /// is a field (6.3 rule 2).
+    fn line(&mut self, line: &str, out: &mut Vec<String>) {
+        if line.is_empty() {
+            if !self.data.is_empty() && self.event.as_deref().is_none_or(|name| name == "message") {
+                out.push(self.data.join("\n"));
+            }
+            self.data.clear();
+            self.event = None;
+            return;
+        }
+        if line.starts_with(':') {
+            return;
+        }
+        let (field, value) = match line.split_once(':') {
+            Some((field, value)) => (field, value.strip_prefix(' ').unwrap_or(value)),
+            None => (line, ""),
+        };
+        match field {
+            "data" => self.data.push(value.to_string()),
+            "event" => self.event = Some(value.to_string()),
+            _ => {}
+        }
     }
 }
 
 impl Default for SseReader {
     fn default() -> SseReader {
         SseReader::new()
+    }
+}
+
+/// A connection to one HTTP or HTTPS server.
+#[allow(clippy::large_enum_variant)]
+enum Io {
+    Plain(TcpStream),
+    Tls(tokio_rustls::client::TlsStream<TcpStream>),
+}
+
+impl AsyncRead for Io {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buffer: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(stream) => Pin::new(stream).poll_read(cx, buffer),
+            Io::Tls(stream) => Pin::new(stream).poll_read(cx, buffer),
+        }
+    }
+}
+
+impl AsyncWrite for Io {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buffer: &[u8]) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Io::Plain(stream) => Pin::new(stream).poll_write(cx, buffer),
+            Io::Tls(stream) => Pin::new(stream).poll_write(cx, buffer),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(stream) => Pin::new(stream).poll_flush(cx),
+            Io::Tls(stream) => Pin::new(stream).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Io::Plain(stream) => Pin::new(stream).poll_shutdown(cx),
+            Io::Tls(stream) => Pin::new(stream).poll_shutdown(cx),
+        }
+    }
+}
+
+/// The roots of the system, parsed once for one URL (6.3 rule 6).
+fn tls_config(at: &str) -> Result<Arc<ClientConfig>, HttpError> {
+    let native = rustls_native_certs::load_native_certs();
+    for error in &native.errors {
+        tracing::warn!(%error, "a root of the system is not read and is skipped");
+    }
+    let mut roots = RootCertStore::empty();
+    for certificate in native.certs {
+        if let Err(error) = roots.add(certificate) {
+            tracing::warn!(%error, "a root of the system does not parse and is skipped");
+        }
+    }
+    if roots.is_empty() {
+        return Err(HttpError::Certificate {
+            at: at.to_string(),
+            cause: "the system holds no trusted root".to_string(),
+        });
+    }
+    let config = ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|error| HttpError::Certificate {
+            at: at.to_string(),
+            cause: error.to_string(),
+        })?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// A certificate that the roots of the system do not trust is its own error
+/// (section 18); every other TLS fault is a server that could not be reached.
+fn tls_error(error: &io::Error, at: &str) -> HttpError {
+    if let Some(rustls_error) = error.get_ref().and_then(|cause| cause.downcast_ref::<rustls::Error>())
+        && matches!(rustls_error, rustls::Error::InvalidCertificate(_))
+    {
+        return HttpError::Certificate {
+            at: at.to_string(),
+            cause: rustls_error.to_string(),
+        };
+    }
+    let mut source: Option<&(dyn std::error::Error + 'static)> = Some(error);
+    while let Some(cause) = source {
+        if let Some(rustls_error) = cause.downcast_ref::<rustls::Error>()
+            && matches!(rustls_error, rustls::Error::InvalidCertificate(_))
+        {
+            return HttpError::Certificate {
+                at: at.to_string(),
+                cause: rustls_error.to_string(),
+            };
+        }
+        source = cause.source();
+    }
+    HttpError::Unreachable {
+        at: at.to_string(),
+        cause: error.to_string(),
+    }
+}
+
+/// TCP and TLS within the connect wait (6.3 rule 8).
+async fn open(info: &UrlInfo, tls: Option<&Arc<ClientConfig>>, waits: HttpWaits) -> Result<Io, HttpError> {
+    let at = info.at.clone();
+    let host = info.host.clone();
+    let port = info.port;
+    let https = info.https;
+    let config = tls.cloned();
+    let connecting = async move {
+        let tcp = TcpStream::connect((host.as_str(), port))
+            .await
+            .map_err(|error| HttpError::Unreachable {
+                at: at.clone(),
+                cause: error.to_string(),
+            })?;
+        if https {
+            let config = config.ok_or_else(|| HttpError::Unreachable {
+                at: at.clone(),
+                cause: "the TLS setup is missing".to_string(),
+            })?;
+            let connector = TlsConnector::from(config);
+            let name = ServerName::try_from(host.clone()).map_err(|_| HttpError::Unreachable {
+                at: at.clone(),
+                cause: "the host cannot be used for TLS".to_string(),
+            })?;
+            let stream = connector.connect(name, tcp).await.map_err(|error| tls_error(&error, &at))?;
+            Ok(Io::Tls(stream))
+        } else {
+            Ok(Io::Plain(tcp))
+        }
+    };
+    match tokio::time::timeout(waits.connect, connecting).await {
+        Err(_) => Err(HttpError::Timeout { at: info.at.clone() }),
+        Ok(result) => result,
+    }
+}
+
+/// Opens one connection and starts one request; the answer head within the
+/// answer wait (6.3 rule 8). The body is read by the caller.
+async fn round_trip(
+    info: &UrlInfo,
+    tls: Option<&Arc<ClientConfig>>,
+    waits: HttpWaits,
+    request: Request<Full<Bytes>>,
+) -> Result<hyper::Response<Incoming>, HttpError> {
+    let at = info.at.clone();
+    let io = open(info, tls, waits).await?;
+    let (mut sender, connection) =
+        hyper::client::conn::http1::handshake(TokioIo::new(io))
+            .await
+            .map_err(|error| HttpError::Unreachable {
+                at: at.clone(),
+                cause: error.to_string(),
+            })?;
+    tokio::spawn(async move {
+        if let Err(error) = connection.await {
+            tracing::debug!(%error, "an HTTP connection ended with an error");
+        }
+    });
+    match tokio::time::timeout(waits.answer, sender.send_request(request)).await {
+        Err(_) => Err(HttpError::Timeout { at }),
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(HttpError::Unreachable {
+            at,
+            cause: error.to_string(),
+        }),
+    }
+}
+
+/// The whole body, at most `max_bytes` (above: `TooLarge`).
+async fn read_limited(mut body: Incoming, max_bytes: usize, at: &str) -> Result<Vec<u8>, HttpError> {
+    let mut out = Vec::new();
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|error| HttpError::Unreachable {
+            at: at.to_string(),
+            cause: error.to_string(),
+        })?;
+        if let Some(data) = frame.data_ref() {
+            if out.len() + data.len() > max_bytes {
+                return Err(HttpError::TooLarge { at: at.to_string() });
+            }
+            out.extend_from_slice(data);
+        }
+    }
+    Ok(out)
+}
+
+/// One step of the `send` of a message.
+enum Step {
+    /// The answer, when there is one.
+    Done(Option<String>),
+    /// `401` and the login is `OAUTH`: refresh once and try again.
+    Unauthorized,
+    /// `404` and a session is set: `initialize` again once and try again.
+    SessionLost,
+    /// `401` and the login is not `OAUTH`.
+    Refused,
+}
+
+/// Reads the events of an SSE answer until the event with `want` (6.3 rule 2).
+/// A request of the server is answered with its own `POST`; a notification and
+/// every other answer go to `recv` as they come.
+async fn read_sse(shared: &Arc<Shared>, mut body: Incoming, want: Option<Value>) -> Result<Step, HttpError> {
+    let at = shared.info.at.clone();
+    let mut reader = SseReader::new();
+    loop {
+        let frame = match tokio::time::timeout(shared.waits.answer, body.frame()).await {
+            Err(_) => return Err(HttpError::Timeout { at }),
+            Ok(None) => return Ok(Step::Done(None)),
+            Ok(Some(Err(error))) => {
+                return Err(HttpError::Unreachable {
+                    at,
+                    cause: error.to_string(),
+                });
+            }
+            Ok(Some(Ok(frame))) => frame,
+        };
+        let Some(data) = frame.data_ref() else { continue };
+        for event in reader.push(data) {
+            if event.len() > MCP_MESSAGE_MAX_BYTES {
+                return Err(HttpError::TooLarge { at });
+            }
+            let value: Value = serde_json::from_str(&event).map_err(|_| HttpError::NotMcp {
+                at: at.clone(),
+                cause: "an event is not JSON".to_string(),
+            })?;
+            if is_server_request(&value) {
+                let shared = shared.clone();
+                let reply = server_reply(&value);
+                tokio::spawn(async move {
+                    post_message(&shared, &reply).await;
+                });
+                continue;
+            }
+            let ours = want
+                .as_ref()
+                .is_some_and(|id| value.get("method").is_none() && value.get("id") == Some(id));
+            if ours {
+                return Ok(Step::Done(Some(event)));
+            }
+            if shared.outgoing.send(Ok(event)).is_err() {
+                return Ok(Step::Done(None));
+            }
+        }
+    }
+}
+
+/// One `POST` of `message`, with the headers of 6.3 rule 1.
+async fn one_post(shared: &Arc<Shared>, message: &str, is_initialize: bool, token: &mut Option<Secret>) -> Result<Step, HttpError> {
+    let info = &shared.info;
+    let at = info.at.clone();
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(info.path_query.clone())
+        .header(HOST, info.authority.clone())
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, ACCEPT_VALUE);
+    if !is_initialize {
+        if let Some(session) = shared.session.lock().ok().and_then(|session| session.clone()) {
+            builder = builder.header(SESSION_HEADER, session);
+        }
+        builder = builder.header(PROTOCOL_HEADER, shared.version.clone());
+    }
+    match &shared.login {
+        LoginHeader::None => {}
+        LoginHeader::Header { name, value } => {
+            builder = builder.header(name, value.expose());
+        }
+        LoginHeader::Bearer(source) => {
+            if token.is_none() {
+                *token = Some(source.token().await?);
+            }
+            if let Some(token) = token {
+                builder = builder.header("authorization", format!("Bearer {}", token.expose()));
+            }
+        }
+    }
+    let request = builder
+        .body(Full::new(Bytes::copy_from_slice(message.as_bytes())))
+        .map_err(|error| HttpError::Unreachable {
+            at: at.clone(),
+            cause: error.to_string(),
+        })?;
+    let response = round_trip(info, shared.tls.as_ref(), shared.waits, request).await?;
+    let status = response.status().as_u16();
+    if let Some(session) = response.headers().get(SESSION_HEADER).and_then(|value| value.to_str().ok())
+        && let Ok(mut current) = shared.session.lock()
+    {
+        *current = Some(session.to_string());
+    }
+    match status {
+        200 => {
+            let content_type = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let want = serde_json::from_str::<Value>(message)
+                .ok()
+                .and_then(|value| value.get("id").cloned());
+            if content_type.starts_with("application/json") {
+                let body =
+                    match tokio::time::timeout(shared.waits.answer, read_limited(response.into_body(), MCP_MESSAGE_MAX_BYTES, &at)).await {
+                        Err(_) => return Err(HttpError::Timeout { at }),
+                        Ok(result) => result?,
+                    };
+                let text = String::from_utf8_lossy(&body).into_owned();
+                let value: Value = serde_json::from_str(&text).map_err(|_| HttpError::NotMcp {
+                    at: at.clone(),
+                    cause: "the answer is not JSON".to_string(),
+                })?;
+                if is_server_request(&value) {
+                    let shared = shared.clone();
+                    let reply = server_reply(&value);
+                    tokio::spawn(async move {
+                        post_message(&shared, &reply).await;
+                    });
+                    Ok(Step::Done(None))
+                } else {
+                    Ok(Step::Done(Some(text)))
+                }
+            } else if content_type.starts_with("text/event-stream") {
+                read_sse(shared, response.into_body(), want).await
+            } else {
+                Err(HttpError::NotMcp {
+                    at,
+                    cause: format!("the body has the type {content_type}"),
+                })
+            }
+        }
+        202 => Ok(Step::Done(None)),
+        401 if matches!(shared.login, LoginHeader::Bearer(_)) => Ok(Step::Unauthorized),
+        401 => Ok(Step::Refused),
+        404 => {
+            let has_session = shared.session.lock().map(|session| session.is_some()).unwrap_or(false);
+            if !is_initialize && has_session {
+                Ok(Step::SessionLost)
+            } else {
+                Err(HttpError::NotMcp {
+                    at,
+                    cause: "the server answered 404".to_string(),
+                })
+            }
+        }
+        status if (300..400).contains(&status) => Err(HttpError::Redirect { at }),
+        status => Err(HttpError::NotMcp {
+            at,
+            cause: format!("the server answered {status}"),
+        }),
+    }
+}
+
+/// Runs one message: the `401` refresh and the `404` `initialize` of 6.3 rules
+/// 3 and 4, one time each.
+async fn run(shared: &Arc<Shared>, message: &str) -> Result<Option<String>, HttpError> {
+    let is_initialize = message_method(message).as_deref() == Some("initialize");
+    if is_initialize && let Ok(mut init) = shared.init_message.lock() {
+        *init = Some(message.to_string());
+    }
+    let at = shared.info.at.clone();
+    let mut token: Option<Secret> = None;
+    let mut refreshed = false;
+    let mut reinited = false;
+    loop {
+        match one_post(shared, message, is_initialize, &mut token).await? {
+            Step::Done(text) => return Ok(text),
+            Step::Refused => return Err(HttpError::Refused { at }),
+            Step::Unauthorized => {
+                if refreshed {
+                    return Err(HttpError::NeedsLogin);
+                }
+                refreshed = true;
+                let LoginHeader::Bearer(source) = &shared.login else {
+                    return Err(HttpError::NeedsLogin);
+                };
+                let source = source.clone();
+                let used = token.clone().ok_or(HttpError::NeedsLogin)?;
+                let fresh = source.refused(&used).await.map_err(|_| HttpError::NeedsLogin)?;
+                token = Some(fresh);
+            }
+            Step::SessionLost => {
+                if reinited || is_initialize {
+                    return Err(HttpError::NotMcp {
+                        at,
+                        cause: "the session was lost".to_string(),
+                    });
+                }
+                reinited = true;
+                if let Ok(mut session) = shared.session.lock() {
+                    *session = None;
+                }
+                let init = shared
+                    .init_message
+                    .lock()
+                    .ok()
+                    .and_then(|init| init.clone())
+                    .ok_or_else(|| HttpError::NotMcp {
+                        at: at.clone(),
+                        cause: "there is no initialize to repeat".to_string(),
+                    })?;
+                let mut no_token = None;
+                match one_post(shared, &init, true, &mut no_token).await? {
+                    Step::Done(_) => {}
+                    _ => {
+                        return Err(HttpError::NotMcp {
+                            at,
+                            cause: "the initialize again failed".to_string(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Runs one message and hands its answer or its error to `recv`.
+async fn perform(shared: Arc<Shared>, message: String) {
+    match run(&shared, &message).await {
+        Ok(Some(text)) => {
+            let _ = shared.outgoing.send(Ok(text));
+        }
+        Ok(None) => {}
+        Err(error) => {
+            let _ = shared.outgoing.send(Err(client_error(&error)));
+        }
+    }
+}
+
+/// The answer to a request of the server (6.3 rule 2).
+fn server_reply(request: &Value) -> String {
+    if request.get("method").and_then(Value::as_str) == Some("ping") {
+        serde_json::json!({"jsonrpc": "2.0", "id": request.get("id"), "result": {}}).to_string()
+    } else {
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": request.get("id"),
+            "error": {"code": -32601, "message": "Method not found"},
+        })
+        .to_string()
+    }
+}
+
+/// One plain `POST`, its body read to its end and dropped. It answers a request
+/// of the server and never reads a stream, so it holds no recursion.
+async fn post_message(shared: &Arc<Shared>, message: &str) {
+    let info = &shared.info;
+    let at = info.at.clone();
+    let mut builder = Request::builder()
+        .method("POST")
+        .uri(info.path_query.clone())
+        .header(HOST, info.authority.clone())
+        .header(CONTENT_TYPE, "application/json")
+        .header(ACCEPT, ACCEPT_VALUE);
+    if let Some(session) = shared.session.lock().ok().and_then(|session| session.clone()) {
+        builder = builder.header(SESSION_HEADER, session);
+    }
+    builder = builder.header(PROTOCOL_HEADER, shared.version.clone());
+    match &shared.login {
+        LoginHeader::None => {}
+        LoginHeader::Header { name, value } => {
+            builder = builder.header(name, value.expose());
+        }
+        LoginHeader::Bearer(source) => {
+            if let Ok(token) = source.token().await {
+                builder = builder.header("authorization", format!("Bearer {}", token.expose()));
+            }
+        }
+    }
+    let request = match builder.body(Full::new(Bytes::copy_from_slice(message.as_bytes()))) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::debug!(%error, "a POST to the server is not built");
+            return;
+        }
+    };
+    match round_trip(info, shared.tls.as_ref(), shared.waits, request).await {
+        Ok(response) => {
+            let _ = tokio::time::timeout(shared.waits.answer, read_limited(response.into_body(), MCP_MESSAGE_MAX_BYTES, &at)).await;
+        }
+        Err(error) => tracing::debug!(%error, "a POST to the server failed"),
+    }
+}
+
+/// The `DELETE` at the stop (6.3 rule 3), within the connect wait; an error is
+/// only logged.
+async fn delete(shared: &Arc<Shared>) {
+    let info = &shared.info;
+    let at = info.at.clone();
+    let mut builder = Request::builder()
+        .method("DELETE")
+        .uri(info.path_query.clone())
+        .header(HOST, info.authority.clone());
+    if let Some(session) = shared.session.lock().ok().and_then(|session| session.clone()) {
+        builder = builder.header(SESSION_HEADER, session);
+    }
+    match &shared.login {
+        LoginHeader::None => {}
+        LoginHeader::Header { name, value } => {
+            builder = builder.header(name, value.expose());
+        }
+        LoginHeader::Bearer(source) => {
+            if let Ok(token) = source.token().await {
+                builder = builder.header("authorization", format!("Bearer {}", token.expose()));
+            }
+        }
+    }
+    let request = match builder.body(Full::new(Bytes::new())) {
+        Ok(request) => request,
+        Err(error) => {
+            tracing::debug!(%error, "the DELETE at the stop is not built");
+            return;
+        }
+    };
+    match round_trip(info, shared.tls.as_ref(), shared.waits, request).await {
+        Ok(response) => {
+            let _ = tokio::time::timeout(shared.waits.answer, read_limited(response.into_body(), MCP_MESSAGE_MAX_BYTES, &at)).await;
+        }
+        Err(error) => tracing::debug!(%error, "the DELETE at the stop failed"),
+    }
+}
+
+/// A message that carries a `method` and an `id` is a request of the server.
+fn is_server_request(value: &Value) -> bool {
+    value.get("method").is_some() && value.get("id").is_some_and(|id| !id.is_null())
+}
+
+/// The `method` of a message, when it has one.
+fn message_method(message: &str) -> Option<String> {
+    serde_json::from_str::<Value>(message)
+        .ok()
+        .and_then(|value| value.get("method").and_then(Value::as_str).map(str::to_string))
+}
+
+/// The fixed text of an `HttpError` becomes the error of the transport; the two
+/// kinds that the client knows are kept as themselves.
+fn client_error(error: &HttpError) -> McpClientError {
+    match error {
+        HttpError::TooLarge { .. } => McpClientError::TooLarge,
+        HttpError::Timeout { .. } => McpClientError::Timeout,
+        other => McpClientError::Transport(other.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SseReader;
+
+    #[test]
+    fn e407_sse_event_split_over_three_pushes() {
+        let mut reader = SseReader::new();
+        assert!(reader.push(b"data: {\"a\"").is_empty());
+        assert!(reader.push(b":1}").is_empty());
+        let events = reader.push(b"\n\n");
+        assert_eq!(events, vec!["{\"a\":1}".to_string()]);
+    }
+
+    #[test]
+    fn e407_sse_data_with_and_without_a_space() {
+        let mut reader = SseReader::new();
+        let events = reader.push(b"data:with-space\ndata: no-space\n\n");
+        assert_eq!(events, vec!["with-space\nno-space".to_string()]);
+        let events = reader.push(b"data:\n\n");
+        assert_eq!(events, vec![String::new()]);
+    }
+
+    #[test]
+    fn e407_sse_comment_line_is_ignored() {
+        let mut reader = SseReader::new();
+        let events = reader.push(b": keep-alive\ndata: one\n\n");
+        assert_eq!(events, vec!["one".to_string()]);
+    }
+
+    #[test]
+    fn e407_sse_line_end_of_crlf() {
+        let mut reader = SseReader::new();
+        let events = reader.push(b"event: message\r\ndata: two\r\n\r\n");
+        assert_eq!(events, vec!["two".to_string()]);
+    }
+
+    #[test]
+    fn e407_sse_other_event_is_skipped() {
+        let mut reader = SseReader::new();
+        let events = reader.push(b"event: endpoint\ndata: gone\n\ndata: kept\n\n");
+        assert_eq!(events, vec!["kept".to_string()]);
     }
 }
