@@ -99,8 +99,13 @@ extension Fixture {
     /// chat in the middle, and the two terminals of the design in the
     /// Terminal drawer. Card A23. `defaults`: where the window keeps the
     /// selected chat, the seen positions and the drafts. `nil`: in memory.
+    /// `nested` (card F2A, the flag `--nested` of the program): the chat
+    /// on the screen also has an engine question and the row of a nested
+    /// run, and its nested chat has a tab (`addNestedSample`).
     @MainActor
-    public static func chatWindow(drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil) throws -> FixtureWindow {
+    public static func chatWindow(
+        drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil, nested: Bool = false
+    ) throws -> FixtureWindow {
         var model = try shellModel()
         model.tabs = [
             TerminalTab(id: "t-tests", title: "tests", hostID: "home", status: .live),
@@ -108,7 +113,10 @@ extension Fixture {
         ]
         model.selectedTabID = "t-tests"
         model.drawer = drawer
-        let window = FixtureWindow(model: model, state: chatWorkState(), chats: chatStates(), defaults: defaults)
+        var work = chatWorkState()
+        var chats = chatStates()
+        if nested { addNestedSample(&work, &chats) }
+        let window = FixtureWindow(model: model, state: work, chats: chats, defaults: defaults)
         window.work.railClick(chatWorkspaceID)
         if let panel {
             window.open(panel)
@@ -528,6 +536,65 @@ extension Fixture {
         failed.entries = [ChatEntry(id: "turn-t1", turnID: "t1", tsMs: 1, body: .turn(turn))]
         states["chat-ws-scaleway"] = failed
         return states
+    }
+
+    /// The nested chat of `addNestedSample`.
+    public static let nestedChatID = "chat-nested"
+    /// The engine question of `addNestedSample`.
+    public static let engineRequestID = "hub-notion-1"
+
+    /// Card F2A (CONTRACTS-4.md 11.5, 11.6): in turn `t2` of "Tie-break
+    /// rule", the agent called `run_agent`, which made the nested chat
+    /// "Check the tie-break tests" (its `nested_run` event), and then waits
+    /// on an engine question for the tool `search` of the server `notion`.
+    /// Both come after the last row of the chat, so the window shows them
+    /// with the end of the chat. The nested chat is a chat of the
+    /// workspace: its tab sits right after its parent.
+    static func addNestedSample(_ work: inout WorkState, _ chats: inout [String: ChatState]) {
+        guard var parent = chats[chatIDs[0]], let index = work.chats.firstIndex(where: { $0.chatID == chatIDs[0] }) else { return }
+        let last = parent.entries.map(\.tsMs).max() ?? parent.chat.activeMs
+        var seq = parent.lastSeq
+        func stored(_ body: PWAgentEvent.OneOf_Body, after ms: UInt64) {
+            seq += 1
+            var event = PWAgentEvent()
+            event.seq = seq
+            event.tsMs = last + ms
+            event.turnID = "t2"
+            event.body = body
+            ChatStore.apply(&parent, event)
+        }
+
+        var child = chat(nestedChatID, workspace: chatWorkspaceID, title: "Check the tie-break tests", created: last + 2_000, agent: .idle)
+        child.parentChatID = chatIDs[0]
+        child.model = "sonnet"
+        work.chats.append(child)
+        var childState = ChatState()
+        childState.chat = child
+        chats[nestedChatID] = childState
+
+        var run = PWNestedRun()
+        run.chatID = child.chatID
+        run.agent = child.agent
+        run.model = child.model
+        run.title = child.title
+        stored(.nestedRun(run), after: 2_000)
+
+        var question = PWApprovalRequested()
+        question.requestID = engineRequestID
+        question.toolName = "mcp__pitwall__notion__search"
+        question.title = "notion: search"
+        question.description_p = "Search the pages and databases of the workspace."
+        question.inputJson = #"{"query":"tie-break rule"}"#
+        question.options = [.allowOnce, .allowAlways, .deny]
+        question.server = "notion"
+        stored(.approvalRequested(question), after: 4_000)
+        chats[chatIDs[0]] = parent
+
+        // The question is the newest event of the parent: it stays the
+        // chat that the window shows first.
+        work.chats[index].activeMs = last + 4_000
+        work.chats[index].lastSeq = parent.lastSeq
+        work.chats[index].pendingApprovals = UInt32(parent.approvals.count)
     }
 
     /// "Review before merge": the agent reads the change of the branch.

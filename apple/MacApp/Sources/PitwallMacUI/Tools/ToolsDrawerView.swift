@@ -155,7 +155,7 @@ public enum ToolsDrawerID {
 /// - **A tool row** (`ToolsDrawerID.row(key)`): the `name` in `body`; under
 ///   it the `description` on one line in `soft`, cut with "…"
 ///   (`ToolsDrawerID.description(key)`), left out when empty; at the right:
-///   - `locked`: a lock mark (`ToolsDrawerID.lock(key)`) and no switch;
+///   - `locked`: a lock mark (`ToolsDrawerID.lock(key)`), no switch and no menu;
 ///   - an empty `key` (a tool left out of the hub, CONTRACTS-4.md 10.4 rule
 ///     3; it is `locked` too): no switch and no menu, only its `why`;
 ///   - else a switch (`ToolsDrawerID.toggle(key)`, an `NSSwitch`), on for
@@ -493,7 +493,8 @@ private final class ToolsControls: NSObject {
             control.setAccessibilityLabel(entry.name)
             toggle = control
         }
-        if hasKey {
+        // A locked row cannot be changed: no menu either.
+        if hasKey, !entry.locked {
             let chooses = entry.asks || entry.state == .always
             let inherits = entry.scope == .workspace
             if chooses || inherits {

@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb::ErrorCode;
@@ -34,9 +35,11 @@ pub struct SecretStore {
     folder: PathBuf,
     corrupt: bool,
     /// Keyed `<server_id>/<slot>`, as in the file.
-    memory: std::sync::Mutex<BTreeMap<String, Secret>>,
-    /// One write at a time: each write starts from the memory that the last one left.
-    write: tokio::sync::Mutex<()>,
+    memory: Arc<std::sync::Mutex<BTreeMap<String, Secret>>>,
+    /// One write at a time: each write starts from the memory that the last one
+    /// left. Held by the blocking work itself, so a `put` whose future is dropped
+    /// still keeps the next write out until its own write is done.
+    write: Arc<std::sync::Mutex<()>>,
 }
 
 /// The form of the file (7.1).
@@ -80,16 +83,17 @@ impl SecretStore {
         Ok(SecretStore {
             folder,
             corrupt,
-            memory: std::sync::Mutex::new(secrets),
-            write: tokio::sync::Mutex::new(()),
+            memory: Arc::new(std::sync::Mutex::new(secrets)),
+            write: Arc::new(std::sync::Mutex::new(())),
         })
     }
 
     /// Writes one slot of a server (the whole file, as the table above says).
     pub async fn put(&self, server_id: &str, slot: &str, value: &Secret) -> Result<(), SecretError> {
         let key = key(server_id, slot);
-        self.change(|secrets| {
-            secrets.insert(key, value.clone());
+        let value = value.clone();
+        self.change(move |secrets| {
+            secrets.insert(key, value);
         })
         .await
     }
@@ -102,7 +106,7 @@ impl SecretStore {
     /// Removes one slot. No value: Ok.
     pub async fn remove(&self, server_id: &str, slot: &str) -> Result<(), SecretError> {
         let key = key(server_id, slot);
-        self.change(|secrets| {
+        self.change(move |secrets| {
             secrets.remove(&key);
         })
         .await
@@ -111,7 +115,7 @@ impl SecretStore {
     /// Every slot of the server.
     pub async fn remove_server(&self, server_id: &str) -> Result<(), SecretError> {
         let prefix = key(server_id, "");
-        self.change(|secrets| secrets.retain(|key, _| !key.starts_with(&prefix))).await
+        self.change(move |secrets| secrets.retain(|key, _| !key.starts_with(&prefix))).await
     }
 
     /// The slots of the server that hold a value, from memory: `McpServer.secrets_set`.
@@ -130,24 +134,26 @@ impl SecretStore {
     }
 
     fn memory(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Secret>> {
-        // A panic while the lock was held cannot leave the map half changed:
-        // it is only replaced whole.
-        self.memory.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        lock(&self.memory)
     }
 
-    /// Applies `edit` to a copy of the memory, writes the whole file, and
-    /// keeps the copy once the file was renamed.
-    async fn change(&self, edit: impl FnOnce(&mut BTreeMap<String, Secret>)) -> Result<(), SecretError> {
+    /// In one blocking task, under the write lock: applies `edit` to a copy of
+    /// the memory, writes the whole file, and keeps the copy once the file was
+    /// renamed. Dropping the future cannot split this work.
+    async fn change(&self, edit: impl FnOnce(&mut BTreeMap<String, Secret>) + Send + 'static) -> Result<(), SecretError> {
         if self.corrupt {
             return Err(SecretError::Corrupt);
         }
-        let _one_write = self.write.lock().await;
-        let mut secrets = self.memory().clone();
-        edit(&mut secrets);
-        let bytes = encode(&secrets)?;
-        let folder = self.folder.clone();
-        let synced = blocking(move || write_file(&folder, &bytes)).await?;
-        *self.memory() = secrets;
+        let (write, memory, folder) = (self.write.clone(), self.memory.clone(), self.folder.clone());
+        let synced = blocking(move || {
+            let _one_write = lock(&write);
+            let mut secrets = lock(&memory).clone();
+            edit(&mut secrets);
+            let synced = write_file(&folder, &encode(&secrets)?)?;
+            *lock(&memory) = secrets;
+            Ok(synced)
+        })
+        .await?;
         if let Err(error) = &synced {
             tracing::error!(%error, "the secrets folder was not synced after a write");
         }
@@ -173,6 +179,12 @@ impl From<SecretError> for EngineError {
         };
         EngineError::new(code, error.to_string())
     }
+}
+
+/// A panic while a lock was held cannot leave its value half changed: the map
+/// is only replaced whole, and `()` holds nothing.
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn key(server_id: &str, slot: &str) -> String {
@@ -202,16 +214,23 @@ fn parse(bytes: &[u8]) -> Option<BTreeMap<String, Secret>> {
     }
 }
 
-fn encode(secrets: &BTreeMap<String, Secret>) -> Result<Vec<u8>, SecretError> {
+fn encode(secrets: &BTreeMap<String, Secret>) -> std::io::Result<Vec<u8>> {
     let secrets: BTreeMap<&str, &str> = secrets.iter().map(|(key, value)| (key.as_str(), value.expose())).collect();
     serde_json::to_vec(&serde_json::json!({ "version": VERSION, "secrets": secrets }))
-        .map_err(|error| SecretError::Io(std::io::Error::other(format!("encode: {:?}", error.classify()))))
+        .map_err(|error| std::io::Error::other(format!("encode: {:?}", error.classify())))
 }
 
-/// Makes the folder with mode 0700, or sets it to 0700.
+/// Makes the folder with mode 0700, or sets it to 0700. A symbolic link is
+/// refused, as `pitwall doctor` refuses it: its target may be anywhere.
 fn make_folder(folder: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().recursive(true).mode(FOLDER_MODE).create(folder)?;
-    let meta = std::fs::metadata(folder)?;
+    let meta = std::fs::symlink_metadata(folder)?;
+    if meta.file_type().is_symlink() {
+        return Err(std::io::Error::other(format!(
+            "{} is a symbolic link, not a folder",
+            folder.display()
+        )));
+    }
     if !meta.is_dir() {
         return Err(std::io::Error::other(format!("{} is not a folder", folder.display())));
     }
@@ -324,6 +343,58 @@ mod tests {
         let file = paths.state().join("secrets").join(FILE_NAME);
         assert_eq!(std::fs::metadata(&file).expect("meta").permissions().mode() & 0o777, 0o600);
         assert!(!new.exists());
+    }
+
+    /// F1E (finding 5): a `put` whose future is dropped mid-write does not
+    /// let the next write run beside it. The old lock dropped with the
+    /// future, the two writes shared `secrets.json.new`, and the second
+    /// `put` failed with `NotFound` in most rounds.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn e409_dropped_put_does_not_split_the_next_write() {
+        let (_dir, paths) = root();
+        let store = std::sync::Arc::new(SecretStore::open(&paths).await.expect("open"));
+        let big = Secret::new("v".repeat(16 * 1024));
+        for slot in 0..120 {
+            store.put("srv-1", &format!("env:S{slot}"), &big).await.expect("fill");
+        }
+        // The time of one whole write: each abort lands at another point of it.
+        let started = std::time::Instant::now();
+        store.put("srv-1", "env:S0", &big).await.expect("time one write");
+        let whole = started.elapsed();
+        for round in 0..60u32 {
+            let first = store.clone();
+            let value = big.clone();
+            let cancelled = tokio::spawn(async move { first.put("srv-1", "env:CUT", &value).await });
+            tokio::time::sleep(whole * (round % 20) / 20).await;
+            cancelled.abort();
+            store
+                .put("srv-1", &format!("env:N{round}"), &Secret::new("n".into()))
+                .await
+                .unwrap_or_else(|error| panic!("round {round}: {error}"));
+        }
+        let again = SecretStore::open(&paths).await.expect("open again");
+        assert!(!again.is_corrupt());
+        for round in 0..60 {
+            assert!(again.get("srv-1", &format!("env:N{round}")).await.expect("get").is_some());
+        }
+    }
+
+    /// F1E (finding 16): the store refuses a symbolic link, as the doctor
+    /// does. The old store followed it and set the target to 0700.
+    #[tokio::test]
+    async fn e409_symlink_folder_is_refused() {
+        let (dir, paths) = root();
+        let target = dir.path().join("elsewhere");
+        std::fs::create_dir(&target).expect("target");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        std::os::unix::fs::symlink(&target, paths.state().join("secrets")).expect("link");
+        let opened = SecretStore::open(&paths).await;
+        assert!(matches!(opened, Err(SecretError::Io(_))), "{:?}", opened.err());
+        assert_eq!(
+            std::fs::metadata(&target).expect("meta").permissions().mode() & 0o777,
+            0o755,
+            "the target is not touched"
+        );
     }
 
     #[test]

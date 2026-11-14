@@ -42,9 +42,13 @@ pub trait McpTransport: Send + 'static {
 
 /// The stdio transport (6.2 rule 5): one message for each line, both ways. A
 /// line above `MCP_MESSAGE_MAX_BYTES` is read to its end and dropped, and is
-/// `McpClientError::TooLarge`.
+/// `McpClientError::TooLarge`. A private writer task owns stdin, so `send`
+/// only hands the line over and reading never waits for a write: a server
+/// that writes a large line before it reads its stdin cannot block the client.
 pub struct StdioTransport {
-    stdin: tokio::process::ChildStdin,
+    /// Until the first `send`, which starts the writer task with it.
+    stdin: Option<tokio::process::ChildStdin>,
+    writer: Option<mpsc::Sender<Vec<u8>>>,
     reader: BufReader<tokio::process::ChildStdout>,
     /// The bytes of the line that is being read, kept in `self` so a cancelled
     /// `recv` loses nothing.
@@ -58,7 +62,8 @@ impl StdioTransport {
     /// Over the pipes of a server process that the engine started.
     pub fn new(stdin: tokio::process::ChildStdin, stdout: tokio::process::ChildStdout) -> StdioTransport {
         StdioTransport {
-            stdin,
+            stdin: Some(stdin),
+            writer: None,
             reader: BufReader::new(stdout),
             line: Vec::new(),
             over: false,
@@ -75,15 +80,16 @@ impl McpTransport for StdioTransport {
             if !bytes.ends_with(b"\n") {
                 bytes.push(b'\n');
             }
-            self.stdin
-                .write_all(&bytes)
+            if let Some(stdin) = self.stdin.take() {
+                let (writer, lines) = mpsc::channel(OUTGOING_CAP);
+                tokio::spawn(write_lines(stdin, lines));
+                self.writer = Some(writer);
+            }
+            let writer = self.writer.as_ref().ok_or(McpClientError::Closed)?;
+            writer
+                .send(bytes)
                 .await
-                .map_err(|error| McpClientError::Transport(error.to_string()))?;
-            self.stdin
-                .flush()
-                .await
-                .map_err(|error| McpClientError::Transport(error.to_string()))?;
-            Ok(())
+                .map_err(|_| McpClientError::Transport("the stdin of the server is closed".into()))
         }
     }
 
@@ -139,6 +145,21 @@ impl McpTransport for StdioTransport {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The writer task of a `StdioTransport`. It ends, and closes stdin, when the
+/// transport is dropped or a write fails.
+async fn write_lines(mut stdin: tokio::process::ChildStdin, mut lines: mpsc::Receiver<Vec<u8>>) {
+    while let Some(line) = lines.recv().await {
+        let written = match stdin.write_all(&line).await {
+            Ok(()) => stdin.flush().await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(%error, "a line to the stdin of a server was not written");
+            return;
         }
     }
 }
@@ -401,10 +422,25 @@ impl McpClient {
             id,
             armed: true,
         };
-        if self.inner.outgoing.send(Outgoing::Message(message)).await.is_err() {
-            return Err(McpClientError::Closed);
-        }
-        match tokio::time::timeout(wait, receiver).await {
+        // 6.5 rule 3: `wait` holds for the hand-over and the answer both, so a
+        // full queue cannot hold a call past its limit.
+        let mut sent = false;
+        let exchange = async {
+            if self.inner.outgoing.send(Outgoing::Message(message)).await.is_err() {
+                return None;
+            }
+            sent = true;
+            Some(receiver.await)
+        };
+        let outcome = tokio::time::timeout(wait, exchange).await;
+        // A request that never went out needs no `notifications/cancelled`.
+        guard.armed = sent;
+        let outcome = match outcome {
+            Ok(Some(answer)) => Ok(answer),
+            Ok(None) => return Err(McpClientError::Closed),
+            Err(elapsed) => Err(elapsed),
+        };
+        match outcome {
             Ok(Ok(Answer::Result(result))) => {
                 guard.armed = false;
                 Ok(Ok(result))
@@ -635,6 +671,71 @@ mod tests {
             serde_json::from_str::<Value>(&sent[0]).unwrap(),
             json!({"jsonrpc": JSONRPC, "id": "s-1", "result": {}})
         );
+    }
+
+    /// A transport that answers the handshake, then never finishes the send of
+    /// a `tools/call`, like a server that stops reading its stdin.
+    struct StuckTransport {
+        replies: mpsc::UnboundedSender<String>,
+        incoming: mpsc::UnboundedReceiver<String>,
+    }
+
+    impl McpTransport for StuckTransport {
+        #[allow(clippy::manual_async_fn)]
+        fn send(&mut self, message: String) -> impl Future<Output = Result<(), McpClientError>> + Send {
+            async move {
+                let value: Value = serde_json::from_str(&message).unwrap();
+                let id = value["id"].clone();
+                match value["method"].as_str() {
+                    Some("initialize") => {
+                        let _ = self.replies.send(json!({"jsonrpc": JSONRPC, "id": id, "result": {}}).to_string());
+                    }
+                    Some("tools/list") => {
+                        let _ = self
+                            .replies
+                            .send(json!({"jsonrpc": JSONRPC, "id": id, "result": {"tools": []}}).to_string());
+                    }
+                    Some("tools/call") => std::future::pending::<()>().await,
+                    _ => {}
+                }
+                Ok(())
+            }
+        }
+
+        #[allow(clippy::manual_async_fn)]
+        fn recv(&mut self) -> impl Future<Output = Result<Option<String>, McpClientError>> + Send {
+            async move { Ok(self.incoming.recv().await) }
+        }
+    }
+
+    /// F1E (finding 7): with a send that never ends, every call still ends at
+    /// its limit. The old code put no limit on the hand-over, so once the
+    /// queue was full a call waited for ever.
+    #[tokio::test]
+    async fn e406_call_with_a_stuck_send_ends_at_its_limit() {
+        let (replies, incoming) = mpsc::unbounded_channel();
+        let transport = StuckTransport { replies, incoming };
+        let (client, _tools, _events) = McpClient::start(transport, "test", Duration::from_secs(5))
+            .await
+            .expect("the handshake");
+        let wait = Duration::from_millis(50);
+        let calls: Vec<_> = (0..OUTGOING_CAP * 2)
+            .map(|_| {
+                let client = client.clone();
+                tokio::spawn(async move { client.call("t", json!({}), wait).await })
+            })
+            .collect();
+        let all = async {
+            let mut results = Vec::new();
+            for call in calls {
+                results.push(call.await.expect("the call task"));
+            }
+            results
+        };
+        let results = tokio::time::timeout(Duration::from_secs(3), all)
+            .await
+            .expect("every call ends at its limit");
+        assert!(results.iter().all(|result| matches!(result, Err(McpClientError::Timeout))));
     }
 
     /// A transport that records what the client sends.

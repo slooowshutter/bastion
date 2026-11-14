@@ -94,6 +94,8 @@ public final class ChatController {
     public private(set) var lastError: String?
     /// The rows of the list are older than the state.
     private var rowsAreStale = true
+    /// The nested runs from the records that the rows of the list were made with.
+    private var shownNested: [PWAgentEvent] = []
     /// `watchChat` and `unwatchChat` go to the connection in their order.
     private var watching: Task<Void, Never>?
     /// The chat on the screen is a new one: its composer gets the keyboard.
@@ -135,6 +137,7 @@ public final class ChatController {
         }
         pane.list.onAction = { [weak self] action in self?.send(action) }
         pane.onLimitAction = { [weak self] action in self?.send(action) }
+        pane.onOpenParent = { [weak self] chatID in self?.open(chatID) }
     }
 
     // MARK: - Which chat shows
@@ -363,7 +366,8 @@ public final class ChatController {
         if chats.isEmpty && selection.workspace.state != .ready {
             shell.setHeaderCenter(nil)
         } else {
-            let tabs = chats.map { ChatTab(id: $0.chatID, title: $0.title, dot: dot(of: $0)) }
+            // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
+            let tabs = NestedRuns.ordered(chats).map { ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat), depth: $0.depth, orphan: $0.orphan) }
             if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
             if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
             shell.setHeaderCenter(header, width: header.fittingSize.width)
@@ -400,10 +404,13 @@ public final class ChatController {
         if list.emptyText != empty { list.emptyText = empty }
         let open = expanded[shown.chatID] ?? []
         if list.expanded != open { list.expanded = open }
-        if rowsAreStale {
+        let nested = nestedRuns(of: shown, state: state)
+        if rowsAreStale || nested != shownNested {
             rowsAreStale = false
-            list.setRows(ChatRows.make(state, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && model != nil)
+            shownNested = nested
+            list.setRows(ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && model != nil)
         }
+        pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
         // screen (a screenshot, a test) there is no frame.
         pane.applyOffScreen()
@@ -434,6 +441,40 @@ public final class ChatController {
         }
         pane.notice = lastError
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
+    }
+
+    /// The nested runs of a chat that its state does not hold: for each
+    /// chat of the workspace whose parent it is and that no `nested_run`
+    /// event of `state` named (an event older than the rows read so far), a
+    /// run made from the record of that chat at its `created_ms`.
+    private func nestedRuns(of chat: ShownChat, state: ChatState) -> [PWAgentEvent] {
+        var events: [PWAgentEvent] = []
+        var named = Set(state.nestedRuns.compactMap { event -> String? in
+            if case .nestedRun(let run)? = event.body { return run.chatID }
+            return nil
+        })
+        for child in chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID)
+        where child.parentChatID == chat.chatID && named.insert(child.chatID).inserted {
+            var run = PWNestedRun()
+            run.chatID = child.chatID
+            run.agent = child.agent
+            run.model = child.model
+            run.title = child.title
+            var event = PWAgentEvent()
+            event.tsMs = child.createdMs
+            event.body = .nestedRun(run)
+            events.append(event)
+        }
+        return events
+    }
+
+    /// The head of a nested chat: its parent, with the title when the
+    /// parent is a chat of the workspace. `nil` for a chat of the owner.
+    private func parentLink(of record: PWChat, in chat: ShownChat) -> ParentLink? {
+        let parentID = record.parentChatID
+        guard !parentID.isEmpty, parentID != record.chatID else { return nil }
+        let parent = chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID).first { $0.chatID == parentID }
+        return ParentLink(title: parent?.title, chatID: parentID)
     }
 
     /// The names of the accounts that a chat can run under. Empty for an
@@ -678,15 +719,34 @@ public final class ChatController {
             renderSheet()
         case .answer(let requestID, let allow):
             answer(requestID, allow: allow)
+        case .decide(let requestID, let option):
+            answer(requestID, decision: option)
+        case .openChat(let chatID):
+            open(chatID)
         }
     }
 
     /// "Allow" or "Deny" of an approval of the chat on the screen.
     public func answer(_ requestID: String, allow: Bool) {
+        answer(requestID, decision: allow ? .allowOnce : .deny)
+    }
+
+    /// An option of an approval of the chat on the screen: "Allow once",
+    /// "Always" or "Deny" of an engine question (CONTRACTS-4.md 9 rule 3).
+    public func answer(_ requestID: String, decision: PWApprovalOption) {
         guard let shown else { return }
         command("The answer was not sent", onHost: shown.hostID) {
-            try await $0.answerApproval(requestID, in: shown.chatID, decision: allow ? .allowOnce : .deny)
+            try await $0.answerApproval(requestID, in: shown.chatID, decision: decision)
         }
+    }
+
+    /// Shows another chat of the workspace on the screen: the nested chat
+    /// of a `nested_run` row, or the parent of a nested chat.
+    func open(_ chatID: String) {
+        guard let shown else { return }
+        select(chatID, inWorkspace: shown.workspaceID)
+        changed()
+        focusComposer()
     }
 
     /// A key of the window. While the first approval waits and the composer

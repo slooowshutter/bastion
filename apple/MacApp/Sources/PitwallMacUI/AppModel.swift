@@ -266,7 +266,7 @@ public final class AppModel {
         review.tools = { [weak self] in self?.toolsDrawerModel() }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
         review.toolsOpened = { [weak self] in
-            self?.toolsChangedKeys = []
+            self?.toolsChanged = ChangedToolKeys()
             self?.readChatTools()
         }
         // The usage of the host whose work the window shows.
@@ -484,7 +484,7 @@ public final class AppModel {
         if !record.isLocal {
             let switches = deviceSwitches(of: record)
             await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: record.firstHostID ?? "")
-            if let devices { perform(devices.setSwitches(switches, hostRecord: id)) }
+            if let devices { perform(devices.setSwitches(switches, hostRecord: id), host: id) }
             host.deviceListener = Task { [weak self] in
                 for await event in connection.deviceEvents {
                     self?.handle(event, from: id)
@@ -1056,8 +1056,12 @@ public final class AppModel {
     /// The chats whose list is being read, and those to read once more.
     private var toolsReading: Set<String> = []
     private var toolsReadAgain: Set<String> = []
-    /// The rows that the owner changed since the Tools drawer opened.
-    private var toolsChangedKeys: Set<String> = []
+    /// The rows that the owner changed since the Tools drawer opened, and
+    /// the chat they were changed in: another chat never shows them.
+    private var toolsChanged = ChangedToolKeys()
+    /// The organizations ("<host>/<organization>") whose "Tools" tab asked
+    /// for the list of one of their chats since the settings opened.
+    private var organizationToolsAsked: Set<String> = []
     /// The last list read for each organization ("<host>/<organization>"),
     /// for the "Tools" tab of its settings (11.2).
     private var organizationTools: [String: (chatID: String, tools: PWChatTools)] = [:]
@@ -1073,10 +1077,9 @@ public final class AppModel {
     private var subAgents: SubAgentsModel?
     /// The device requests of every host. `nil` when the allow list was not read.
     private var devices: DeviceRequests?
-    /// The card of each request that shows.
+    /// The card of each request that shows. `DeviceRequests` refuses a
+    /// request ID that shows or runs for another host, so the ID is a key.
     private var devicePanels: [String: DeviceCardPanel] = [:]
-    /// The host record of each request that came, by request ID.
-    private var deviceHosts: [String: String] = [:]
 
     private func notice(_ text: String) {
         lastNotice = text
@@ -1198,7 +1201,7 @@ extension AppModel {
         guard let shown = chat.shown, let listed = chatTools, listed.chatID == shown.chatID, let host = hosts[shown.hostID] else { return nil }
         let agent = host.work.chats.first { $0.chatID == shown.chatID }?.agent ?? ""
         var model = ToolsDrawerModel(tools: listed.tools, agentName: Self.agentName(agent), servers: host.tools.servers)
-        model.changedKeys = toolsChangedKeys
+        model.changedKeys = toolsChanged.keys(of: shown.chatID)
         return model
     }
 
@@ -1248,18 +1251,29 @@ extension AppModel {
         guard case .set(let key, let state) = action, let shown = chat.shown,
             let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: shown.hostID)
         else { return }
-        toolsChangedKeys.insert(key)
-        setToolState(organizationID: organizationID, workspaceID: shown.workspaceID, key: key, state: state, onHost: shown.hostID)
+        let chatID = shown.chatID
+        toolsChanged.changed(key, in: chatID)
+        setToolState(organizationID: organizationID, workspaceID: shown.workspaceID, key: key, state: state, onHost: shown.hostID) { [weak self] in
+            self?.toolsChanged.failed(key, in: chatID)
+            self?.render()
+        }
         render()
     }
 
-    private func setToolState(organizationID: String, workspaceID: String, key: String, state: PWToolState, onHost hostID: String) {
-        guard let connection = hosts[hostID]?.connection else { return }
+    private func setToolState(
+        organizationID: String, workspaceID: String, key: String, state: PWToolState, onHost hostID: String, failed: (@MainActor () -> Void)? = nil
+    ) {
+        guard let connection = hosts[hostID]?.connection else {
+            notice("The tool \(key) was not changed: the host is not connected.")
+            failed?()
+            return
+        }
         Task { [weak self] in
             do {
                 try await connection.setToolState(organizationID: organizationID, workspaceID: workspaceID, key: key, state: state)
             } catch {
                 self?.notice("The tool \(key) was not changed: \(AppModel.text(of: error))")
+                failed?()
             }
         }
     }
@@ -1473,6 +1487,7 @@ extension AppModel {
     private func renderOrganizationTabs() {
         guard let sheet = organizationSheet() else {
             subAgents = nil
+            organizationToolsAsked = []
             return
         }
         let organizationID = sheet.form.organization.organizationID
@@ -1482,14 +1497,52 @@ extension AppModel {
         model.subagents = match.value.tools.subagents
         subAgents = model
         if sheet.subAgentsModel != model { sheet.subAgentsModel = model }
-        let listed = organizationTools["\(hostID)/\(organizationID)"]?.tools ?? PWChatTools()
-        let tools = ToolsDrawerModel(tools: listed, agentName: "", servers: match.value.tools.servers)
+        let key = "\(hostID)/\(organizationID)"
+        let listed = organizationTools[key]?.tools
+        if listed == nil, organizationToolsAsked.insert(key).inserted,
+            let chat = match.value.work.chats.first(where: { self.organizationID(ofWorkspace: $0.workspaceID, onHost: hostID) == organizationID })
+        {
+            readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
+        }
+        let tools = Self.organizationToolsModel(listed: listed, servers: match.value.tools.servers)
         if sheet.toolsModel != tools { sheet.toolsModel = tools }
         sheet.onToolsAction = { [weak self] action in
             guard case .set(let key, let state) = action else { return }
             self?.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state, onHost: hostID)
         }
         sheet.onSubAgentsAction = { [weak self] action in self?.subAgentsAction(action, onHost: hostID) }
+    }
+
+    /// The "Tools" tab of an organization (11.2): the keys of the last chat
+    /// read for it, at the scope of the organization. A row whose state
+    /// came from the workspace of that chat does not show that state: the
+    /// app does not know the row of the organization, so it shows the
+    /// default (`ON`, scope `DEFAULT`), with no "Use the setting of the
+    /// organization". Every known server has its `server:<name>` row, also
+    /// when no chat was read, so a new organization can turn a server off (6.1).
+    static func organizationToolsModel(listed: PWChatTools?, servers: [PWMcpServer]) -> ToolsDrawerModel {
+        var tools = listed ?? PWChatTools()
+        tools.chatID = ""
+        for index in tools.tools.indices where tools.tools[index].scope == .workspace {
+            let entry = tools.tools[index]
+            tools.tools[index].state = .on
+            tools.tools[index].scope = .default
+            // In state ON, a hub tool of a server and `run_agent` ask (10.4).
+            tools.tools[index].asks = (entry.origin == .outside && entry.key.hasPrefix("hub:")) || entry.key == "hub:run_agent"
+        }
+        for server in servers where !tools.tools.contains(where: { $0.key == "server:\(server.name)" }) {
+            var entry = PWToolEntry()
+            entry.key = "server:\(server.name)"
+            entry.name = server.name
+            entry.origin = .outside
+            entry.server = server.name
+            entry.state = .on
+            entry.scope = .default
+            entry.offered = true
+            tools.tools.append(entry)
+        }
+        if listed == nil { tools.builtinKnown = true }
+        return ToolsDrawerModel(tools: tools, agentName: "", servers: servers)
     }
 
     private func setSubAgents(_ change: (inout SubAgentsModel) -> Void) {
@@ -1568,7 +1621,7 @@ extension AppModel {
         let file = config.hostsFile.deletingLastPathComponent().appendingPathComponent("device-allow.json")
         do {
             let requests = DeviceRequests(wait: Limits.deviceApprovalWait, allowList: try DeviceAllowList(file: file), clock: { Date() })
-            requests.onTimeout = { [weak self] actions in self?.perform(actions) }
+            requests.onTimeout = { [weak self] actions in self?.performTimeout(actions) }
             devices = requests
         } catch {
             notice("The allow list of the device tool was not read (\(file.path)): \(error). The device tool is off.")
@@ -1624,7 +1677,7 @@ extension AppModel {
         let connection = host.connection
         let expected = host.record.firstHostID ?? ""
         Task { await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: expected) }
-        perform(devices.setSwitches(switches, hostRecord: hostID))
+        perform(devices.setSwitches(switches, hostRecord: hostID), host: hostID)
     }
 
     /// What the `device` stream of a host told.
@@ -1632,11 +1685,9 @@ extension AppModel {
         guard let devices, let record = hosts[hostID]?.record else { return }
         switch event {
         case .reset(let pending, let hostOffset):
-            for request in pending { deviceHosts[request.requestID] = hostID }
-            perform(devices.reset(hostRecord: record, pending: pending, hostOffset: hostOffset))
+            perform(devices.reset(hostRecord: record, pending: pending, hostOffset: hostOffset), host: hostID)
         case .event(let event):
-            if case .request(let request)? = event.event { deviceHosts[request.requestID] = hostID }
-            perform(devices.receive(hostRecord: record, event: event))
+            perform(devices.receive(hostRecord: record, event: event), host: hostID)
         case .disconnected:
             devices.disconnected(hostRecord: hostID)
         case .otherHost(let other):
@@ -1647,7 +1698,23 @@ extension AppModel {
         }
     }
 
-    private func perform(_ actions: [DeviceAction]) {
+    /// The actions of a wait that passed: they are of the host of the card.
+    private func performTimeout(_ actions: [DeviceAction]) {
+        for action in actions {
+            guard case .remove(let requestID) = action else { continue }
+            guard let hostID = devicePanels[requestID]?.card.hostRecord else {
+                notice("A device card that timed out has no panel: request \(requestID)")
+                return
+            }
+            perform(actions, host: hostID)
+            return
+        }
+    }
+
+    /// Does the actions of one host: every action of one call of
+    /// `DeviceRequests` is of the host that the call was about, and the
+    /// answers go to that host only (14.4 rule 11, section 15).
+    private func perform(_ actions: [DeviceAction], host hostID: String) {
         for action in actions {
             switch action {
             case .show(let card):
@@ -1655,9 +1722,9 @@ extension AppModel {
             case .remove(let requestID):
                 devicePanels.removeValue(forKey: requestID)?.close()
             case .run(let request, let decision):
-                runOnThisMac(request, decision)
+                runOnThisMac(request, decision, host: hostID)
             case .answer(let requestID, let decision, let result):
-                answerDevice(requestID, decision, result)
+                answerDevice(requestID, decision, result, host: hostID)
             case .notify(let text):
                 postDeviceNotice(text)
             }
@@ -1672,9 +1739,10 @@ extension AppModel {
         let isNew = devicePanels[requestID] == nil
         devicePanels.removeValue(forKey: requestID)?.close()
         let panel = DeviceCardPanel(card: card)
+        let hostID = card.hostRecord
         panel.onDecision = { [weak self] decision in
             guard let self, let devices = self.devices else { return }
-            self.perform(devices.answer(requestID: requestID, decision: decision))
+            self.perform(devices.answer(requestID: requestID, decision: decision), host: hostID)
         }
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let frame = screen.visibleFrame
@@ -1688,7 +1756,7 @@ extension AppModel {
     }
 
     /// `run_device_command` on the Local engine of this Mac (14.4 rule 11).
-    private func runOnThisMac(_ request: PWDeviceRunRequest, _ decision: PWDeviceDecision) {
+    private func runOnThisMac(_ request: PWDeviceRunRequest, _ decision: PWDeviceDecision, host hostID: String) {
         let local = hosts.values.first { $0.record.isLocal }?.connection
         Task { [weak self] in
             var result: PWDeviceRunResult?
@@ -1703,13 +1771,13 @@ extension AppModel {
                 NSLog("Pitwall: no Local engine to run a device command")
             }
             guard let self, let devices = self.devices else { return }
-            self.perform(devices.ran(requestID: request.requestID, decision: decision, result: result))
+            self.perform(devices.ran(requestID: request.requestID, decision: decision, result: result), host: hostID)
         }
     }
 
     /// `answer_device_run` to the host that sent the request.
-    private func answerDevice(_ requestID: String, _ decision: PWDeviceDecision, _ result: PWDeviceRunResult?) {
-        guard let hostID = deviceHosts.removeValue(forKey: requestID), let host = hosts[hostID] else {
+    private func answerDevice(_ requestID: String, _ decision: PWDeviceDecision, _ result: PWDeviceRunResult?, host hostID: String) {
+        guard let host = hosts[hostID] else {
             notice("An answer of the device tool has no host: request \(requestID)")
             return
         }
@@ -1743,5 +1811,31 @@ extension AppModel {
                 if let error { NSLog("Pitwall notifications: post error %@", "\(error)") }
             }
         }
+    }
+}
+
+/// The rows that the owner changed in the Tools drawer since it opened, for
+/// one chat: "Counts from the next prompt." (11.1) shows only in the chat
+/// where the change was made, and only for a change that the host took.
+struct ChangedToolKeys: Equatable {
+    private var chatID = ""
+    private var keys: Set<String> = []
+
+    /// A change of `key` was sent in `chatID`. A change in another chat
+    /// starts the set again.
+    mutating func changed(_ key: String, in chatID: String) {
+        if self.chatID != chatID { self = ChangedToolKeys(chatID: chatID, keys: []) }
+        keys.insert(key)
+    }
+
+    /// The change of `key` in `chatID` failed.
+    mutating func failed(_ key: String, in chatID: String) {
+        guard self.chatID == chatID else { return }
+        keys.remove(key)
+    }
+
+    /// The changed keys to show in the drawer of `chatID`.
+    func keys(of chatID: String) -> Set<String> {
+        self.chatID == chatID ? keys : []
     }
 }

@@ -14,11 +14,19 @@ public struct ChatTab: Equatable, Sendable, Identifiable {
     public var title: String
     /// From `AgentDot.of(chat:seenSeq:lastTurnFailed:)`.
     public var dot: AgentDot
+    /// How deep a nested chat sits under its parent, from
+    /// `NestedRuns.ordered` (CONTRACTS-4.md 11.6). 0: a chat of the owner.
+    public var depth: Int
+    /// A nested chat whose parent is not in the list: its tooltip says
+    /// "Started by another chat".
+    public var orphan: Bool
 
-    public init(id: String, title: String, dot: AgentDot) {
+    public init(id: String, title: String, dot: AgentDot, depth: Int = 0, orphan: Bool = false) {
         self.id = id
         self.title = title
         self.dot = dot
+        self.depth = depth
+        self.orphan = orphan
     }
 }
 
@@ -40,6 +48,8 @@ public enum ChatTabsID {
     public static func title(_ id: String) -> String { "chatTabs.title.\(id)" }
     /// The state dot of a tab.
     public static func dot(_ id: String) -> String { "chatTabs.dot.\(id)" }
+    /// The mark of a nested chat before its title.
+    public static func nested(_ id: String) -> String { "chatTabs.nested.\(id)" }
     /// "+": an `NSControl`.
     public static let add = "chatTabs.new"
 }
@@ -65,6 +75,8 @@ private final class ChatTabButton: ShellButton {
 
     private let titleField = NSTextField(labelWithString: "")
     private let dotView = NSView()
+    private let nestedMark = NSImageView()
+    private var depth = 0
     private var tracking: NSTrackingArea?
     private var isSelected = false
     private var pointerInside = false
@@ -80,6 +92,10 @@ private final class ChatTabButton: ShellButton {
         titleField.lineBreakMode = .byTruncatingTail
         titleField.identifier = NSUserInterfaceItemIdentifier(ChatTabsID.title(chatID))
         addSubview(titleField)
+        nestedMark.identifier = NSUserInterfaceItemIdentifier(ChatTabsID.nested(chatID))
+        nestedMark.image = NSImage(systemSymbolName: "arrow.turn.down.right", accessibilityDescription: "Nested chat")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Chat.tabTitleSize, weight: .regular))
+        nestedMark.contentTintColor = Theme.Color.mute
     }
 
     @available(*, unavailable)
@@ -87,8 +103,15 @@ private final class ChatTabButton: ShellButton {
         fatalError("ChatTabButton is made in code")
     }
 
-    func configure(title: String, dot: AgentDot, selected: Bool) {
+    func configure(title: String, dot: AgentDot, selected: Bool, depth: Int, orphan: Bool) {
         titleField.stringValue = title.isEmpty ? "New chat" : title
+        self.depth = depth
+        if depth > 0 {
+            if nestedMark.superview == nil { addSubview(nestedMark) }
+        } else {
+            nestedMark.removeFromSuperview()
+        }
+        toolTip = orphan ? "Started by another chat" : nil
         isSelected = selected
         applyTitleColor()
         layer?.backgroundColor = selected ? Theme.Color.raised.cgColor : nil
@@ -113,9 +136,20 @@ private final class ChatTabButton: ShellButton {
 
     /// The width of the tab: the sum of its padding and its parts.
     func measuredWidth() -> CGFloat {
-        var width = Theme.Chat.tabPaddingX + titleWidth() + Theme.Chat.tabPaddingX
+        var width = Theme.Chat.tabPaddingX + indent() + titleWidth() + Theme.Chat.tabPaddingX
         if dotView.superview != nil { width += Theme.Chat.tabInnerGap + Theme.Chat.tabDot }
         return width
+    }
+
+    /// The space before the title of a nested chat: one `tabInnerGap` for
+    /// each level above the first, then the mark and a `tabInnerGap`.
+    private func indent() -> CGFloat {
+        guard depth > 0 else { return 0 }
+        return CGFloat(depth - 1) * Theme.Chat.tabInnerGap + markWidth() + Theme.Chat.tabInnerGap
+    }
+
+    private func markWidth() -> CGFloat {
+        ceil(nestedMark.image?.size.width ?? Theme.Chat.tabTitleSize)
     }
 
     private func titleWidth() -> CGFloat {
@@ -168,9 +202,15 @@ private final class ChatTabButton: ShellButton {
         super.layout()
         let height = bounds.height
         let titleSize = fittedSize(titleField)
-        titleField.frame = NSRect(x: Theme.Chat.tabPaddingX, y: (height - titleSize.height) / 2, width: titleWidth(), height: titleSize.height)
+        let titleX = Theme.Chat.tabPaddingX + indent()
+        if depth > 0 {
+            let markSize = nestedMark.image?.size ?? NSSize(width: Theme.Chat.tabTitleSize, height: Theme.Chat.tabTitleSize)
+            nestedMark.frame = NSRect(
+                x: titleX - Theme.Chat.tabInnerGap - markWidth(), y: (height - markSize.height) / 2, width: markWidth(), height: markSize.height)
+        }
+        titleField.frame = NSRect(x: titleX, y: (height - titleSize.height) / 2, width: titleWidth(), height: titleSize.height)
         guard dotView.superview != nil else { return }
-        let dotX = Theme.Chat.tabPaddingX + titleWidth() + Theme.Chat.tabInnerGap
+        let dotX = titleX + titleWidth() + Theme.Chat.tabInnerGap
         dotView.frame = NSRect(x: dotX, y: (height - Theme.Chat.tabDot) / 2, width: Theme.Chat.tabDot, height: Theme.Chat.tabDot)
     }
 }
@@ -243,6 +283,13 @@ private final class ChatAddButton: ShellButton {
 /// layer from 1 to 0.35 in 0.8 seconds, with `autoreverses` and no end,
 /// under the key "pulse". The tooltip of the dot is `dot.label`. An `.idle`
 /// tab has no dot view.
+///
+/// **A nested chat** (`depth` above 0, CONTRACTS-4.md 11.6) comes right
+/// after its parent (its owner orders the tabs with `NestedRuns.ordered`).
+/// Before its title: `tabInnerGap` for each level above the first, the SF
+/// Symbol `arrow.turn.down.right` of `tabTitleSize` in `mute` with the
+/// identifier `ChatTabsID.nested(id)`, and `tabInnerGap`. An `orphan` tab
+/// has the tooltip "Started by another chat".
 ///
 /// The selected tab has `raised` behind it and its title in `text`. Every
 /// other tab has nothing behind it and its title in `mute`, and in `text`
@@ -337,7 +384,7 @@ public final class ChatTabsView: NSView {
     private func applySelection() {
         for (index, button) in tabButtons.enumerated() {
             let tab = storedTabs[index]
-            button.configure(title: tab.title, dot: tab.dot, selected: tab.id == storedSelectedID)
+            button.configure(title: tab.title, dot: tab.dot, selected: tab.id == storedSelectedID, depth: tab.depth, orphan: tab.orphan)
         }
     }
 

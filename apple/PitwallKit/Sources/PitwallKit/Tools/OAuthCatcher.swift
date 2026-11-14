@@ -60,8 +60,8 @@ public final class OAuthCatcher: Sendable {
     /// Throws `.listen` when the listener does not start.
     public func start() async throws -> UInt16 {
         let parameters = NWParameters.tcp
+        // No address reuse: no other process may bind the same port beside us.
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-        parameters.allowLocalEndpointReuse = true
         let listener: NWListener
         do {
             listener = try NWListener(using: parameters)
@@ -75,8 +75,10 @@ public final class OAuthCatcher: Sendable {
 
     /// Waits for the redirect of the flow with this `state` (read by the app
     /// from the query of `authorize_url`). A redirect that came before the
-    /// call is not lost. Throws `.expired` after the wait, `.stopped` after
-    /// `stop` or with no `start`.
+    /// call is not lost: it gets no answer until this call, then `200` when
+    /// its `state` is this one and `400` when not. Throws `.expired` after
+    /// the wait, `.stopped` after `stop`, with no `start`, or while another
+    /// `redirect` waits.
     public func redirect(forState state: String) async throws -> OAuthRedirect {
         try await self.state.waitForRedirect(state: state)
     }
@@ -141,6 +143,9 @@ private final class CatcherState: @unchecked Sendable {
     private var expired = false
     private var stopped = false
     private var buffered: OAuthRedirect?
+    /// Callbacks that came before `redirect` gave the state. They wait for
+    /// their answer until the state is known (8.5 rule 3).
+    private var early: [(OAuthRedirect, NWConnection)] = []
     private var startContinuation: CheckedContinuation<UInt16, Error>?
     private var redirectContinuation: CheckedContinuation<OAuthRedirect, Error>?
 
@@ -166,18 +171,8 @@ private final class CatcherState: @unchecked Sendable {
     func waitForRedirect(state expected: String) async throws -> OAuthRedirect {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
-            if let result = buffered {
-                buffered = nil
-                lock.unlock()
-                continuation.resume(returning: result)
-                return
-            }
-            if !started {
-                lock.unlock()
-                continuation.resume(throwing: OAuthCatcherError.stopped)
-                return
-            }
-            if stopped || closed {
+            // A second wait would leave the first one hanging.
+            if !started || stopped || closed || expectedState != nil || redirectContinuation != nil {
                 lock.unlock()
                 continuation.resume(throwing: OAuthCatcherError.stopped)
                 return
@@ -189,7 +184,12 @@ private final class CatcherState: @unchecked Sendable {
             }
             expectedState = expected
             redirectContinuation = continuation
+            let waiting = early
+            early.removeAll()
             lock.unlock()
+            for (redirect, connection) in waiting {
+                answer(redirect, on: connection)
+            }
         }
     }
 
@@ -220,6 +220,7 @@ private final class CatcherState: @unchecked Sendable {
         self.listener = nil
         let connections = Array(self.connections.values)
         self.connections.removeAll()
+        early.removeAll()
         let start = startContinuation
         startContinuation = nil
         let redirect = redirectContinuation
@@ -323,6 +324,19 @@ private final class CatcherState: @unchecked Sendable {
             state: values["state"] ?? "",
             error: values["error"] ?? ""
         )
+        lock.lock()
+        let stateKnown = expectedState != nil
+        if !stateKnown {
+            early.append((redirect, connection))
+        }
+        lock.unlock()
+        if stateKnown {
+            answer(redirect, on: connection)
+        }
+    }
+
+    /// Answers one callback once the state of the flow is known.
+    private func answer(_ redirect: OAuthRedirect, on connection: NWConnection) {
         if accept(redirect) {
             send(status: 200, body: Self.page, on: connection) { [weak self] in
                 self?.finish()
@@ -339,10 +353,8 @@ private final class CatcherState: @unchecked Sendable {
     private func accept(_ redirect: OAuthRedirect) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !stopped, !expired, !closed else { return false }
-        if let expected = expectedState, redirect.state != expected {
-            return false
-        }
+        guard !stopped, !expired, !closed, buffered == nil else { return false }
+        guard let expected = expectedState, redirect.state == expected else { return false }
         buffered = redirect
         return true
     }
@@ -358,6 +370,7 @@ private final class CatcherState: @unchecked Sendable {
         closed = true
         let (listener, connections, _, redirect) = closeLocked()
         let result = buffered
+        buffered = nil
         lock.unlock()
 
         listener?.cancel()
