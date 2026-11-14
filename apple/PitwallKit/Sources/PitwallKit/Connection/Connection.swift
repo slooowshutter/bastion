@@ -252,6 +252,20 @@ public actor Connection {
     private var hostSeq: SeqCursor?
     private var commands: [String: PendingCommand] = [:]
     private var commandsMade: UInt64 = 0
+
+    /// What `setDeviceTool` asked. `nil`: never called, and the connection
+    /// sends nothing of the device tool.
+    private var deviceConfig: DeviceConfig?
+    /// What this connection did for the device tool so far. `nil` at each
+    /// new connection.
+    private var deviceHave: DeviceWant?
+    /// True while `syncDevice` works through a command.
+    private var deviceSyncing = false
+    private var deviceHandle: UInt16?
+    /// `Welcome.host_id` and the clock of the host minus the clock of this
+    /// Mac, both from the `welcome` of this connection.
+    private var welcomeHostID = ""
+    private var hostOffset: TimeInterval = 0
     private var unansweredPings = 0
     private var pongCount = 0
     /// The pauses of the read loop that the last ping tick knew of.
@@ -327,7 +341,8 @@ public actor Connection {
     /// while the tool is off is dropped. The end of a connection that had
     /// the stream gives `.disconnected`.
     public func setDeviceTool(_ switches: DeviceToolSwitches, name: String, expectedHostID: String) {
-        notBuilt("A406")
+        deviceConfig = DeviceConfig(enabled: switches.enabled, name: name, expectedHostID: expectedHostID)
+        syncDevice()
     }
 
     /// The wake probe of CONTRACTS.md section 4.3: one ping now. With no pong
@@ -572,6 +587,12 @@ public actor Connection {
             }
         }
 
+        // Measured once for each connect (CONTRACTS-4.md 14.4 rule 10). A
+        // host that sends no time gives no offset.
+        welcomeHostID = welcome.hostID
+        hostOffset = welcome.hostTimeMs == 0 ? 0 : Double(welcome.hostTimeMs) / 1000 - Date().timeIntervalSince1970
+        deviceHave = nil
+
         set(.ready)
         emit.yield(.welcome(welcome))
         subscribeHost()
@@ -579,6 +600,7 @@ public actor Connection {
         for chatID in chats.keys.sorted() { subscribeChat(chatID) }
         for workspaceID in gits.keys.sorted() { subscribeGit(workspaceID) }
         for (id, _) in commands.sorted(by: { $0.value.number < $1.value.number }) { sendCommand(id) }
+        syncDevice()
     }
 
     /// The end of a connection, in one step with no wait in it, so that
@@ -605,6 +627,9 @@ public actor Connection {
         chatHandles.removeAll()
         for workspaceID in gitHandles.values { gits[workspaceID] = .some(nil) }
         gitHandles.removeAll()
+        if deviceHandle != nil { emitDevice.yield(.disconnected) }
+        deviceHandle = nil
+        deviceHave = nil
         let ended = transport
         transport = nil
         return ended
@@ -749,6 +774,94 @@ public actor Connection {
         message.subscribe.handle = UInt32(handle)
         message.subscribe.stream = "git:\(workspaceID)"
         send(message)
+    }
+
+    // MARK: - The device tool (card A406)
+
+    private struct DeviceConfig {
+        var enabled: Bool
+        var name: String
+        var expectedHostID: String
+    }
+
+    /// What the device tool needs on this connection.
+    private enum DeviceWant: Equatable {
+        /// Registered with this name, and the `device` stream subscribed.
+        case on(String)
+        /// Unregistered, and no stream.
+        case off
+        /// The host says another ID: nothing is sent (14.2 rule 6).
+        case otherHost
+    }
+
+    private static let deviceLog = Logger(subsystem: "pitwall", category: "device")
+
+    private var deviceWant: DeviceWant? {
+        guard let config = deviceConfig else { return nil }
+        if !config.expectedHostID.isEmpty, config.expectedHostID != welcomeHostID { return .otherHost }
+        return config.enabled ? .on(config.name) : .off
+    }
+
+    /// Brings the connection to what `deviceWant` says, one command after
+    /// the other. Only one runs at a time; it looks again after each step.
+    private func syncDevice() {
+        guard !deviceSyncing, state == .ready, deviceConfig != nil else { return }
+        deviceSyncing = true
+        Task { await self.syncDeviceSteps() }
+    }
+
+    private func syncDeviceSteps() async {
+        defer { deviceSyncing = false }
+        while state == .ready, let want = deviceWant, want != deviceHave {
+            let current = generation
+            switch want {
+            case .otherHost:
+                dropDeviceStream()
+                deviceHave = .otherHost
+                Self.deviceLog.error(
+                    "the host says it is \(self.welcomeHostID, privacy: .public), not the host of this record: the device tool is off for it")
+                emitDevice.yield(.otherHost(hostID: welcomeHostID))
+            case .off:
+                dropDeviceStream()
+                do {
+                    try await unregisterDevice()
+                } catch {
+                    Self.deviceLog.error("unregister_device failed: \(String(describing: error), privacy: .public)")
+                }
+                if current == generation { deviceHave = .off }
+            case .on(let name):
+                do {
+                    _ = try await registerDevice(name: name)
+                    // A new connection in between registers again on its own.
+                    guard current == generation else { continue }
+                    deviceHave = want
+                    // No `device` subscribe without a register that answered.
+                    if deviceHandle == nil, deviceWant == want { subscribeDevice() }
+                } catch {
+                    Self.deviceLog.error("register_device failed: \(String(describing: error), privacy: .public)")
+                    if let refused = error as? CommandError {
+                        emitDevice.yield(.ended(code: refused.code, message: refused.message))
+                    }
+                    // Not again on this connection: a new name or the next connection tries again.
+                    if current == generation { deviceHave = want }
+                }
+            }
+        }
+    }
+
+    private func subscribeDevice() {
+        guard let handle = takeHandle() else { return }
+        deviceHandle = handle
+        var message = PWClientMessage()
+        message.subscribe.handle = UInt32(handle)
+        message.subscribe.stream = StreamName.device.name
+        send(message)
+    }
+
+    private func dropDeviceStream() {
+        guard let handle = deviceHandle else { return }
+        deviceHandle = nil
+        sendUnsubscribe(handle)
     }
 
     private func sendCommand(_ id: String) {
@@ -899,8 +1012,10 @@ public actor Connection {
             case .git(let git)?:
                 guard let workspaceID = UInt16(exactly: reset.handle).flatMap({ gitHandles[$0] }) else { return }
                 emitGit.yield(.state(workspaceID: workspaceID, git.state))
-            // Part 4: the `device` stream is card A406's.
-            case .device, nil:
+            case .device(let device)?:
+                guard let handle = deviceHandle, UInt32(handle) == reset.handle else { return }
+                emitDevice.yield(.reset(pending: device.pending, hostOffset: hostOffset))
+            case nil:
                 break
             }
         case .hostEvent(let event):
@@ -939,7 +1054,18 @@ public actor Connection {
             // that the next one does not say again.
             guard let workspaceID = UInt16(exactly: event.handle).flatMap({ gitHandles[$0] }) else { return }
             emitGit.yield(.state(workspaceID: workspaceID, event.state))
+        case .deviceEvent(let event):
+            // A handle that is not the current one is a stream that the tool turned off.
+            guard let handle = deviceHandle, UInt32(handle) == event.handle else { return }
+            emitDevice.yield(.event(event))
         case .streamError(let error):
+            if let handle = deviceHandle, UInt32(handle) == error.handle {
+                guard error.ended else { return }
+                deviceHandle = nil
+                Self.deviceLog.error("the host ended the device stream: \(error.error.message, privacy: .public)")
+                emitDevice.yield(.ended(code: error.error.code, message: error.error.message))
+                return
+            }
             if let handle = UInt16(exactly: error.handle), let workspaceID = gitHandles[handle] {
                 guard error.ended else { return }
                 gitHandles[handle] = nil
@@ -966,8 +1092,7 @@ public actor Connection {
             }
         case .goodbye:
             closeTransport()
-        // Part 4: the `device` stream is card A406's.
-        case .welcome, .reject, .deviceEvent, nil:
+        case .welcome, .reject, nil:
             break
         }
     }
