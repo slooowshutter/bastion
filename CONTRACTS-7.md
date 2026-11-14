@@ -249,6 +249,9 @@ The account is the host record ID, or `<record id>.new` during "Pair again" (3.1
 
 The stored form (one kind byte, then the data) is written and read by two internal functions, `KeychainDeviceKeys.encode` and `decode`, which `a702_storedFormRoundTrip` tests on macOS. The Keychain itself is tested in the Simulator only: `a718_simShowsWorkspaces` connects with a Keychain key, and `a718_simKeyKeptAcrossLaunch` ends the app and starts it again, and it connects with no new pairing (16.1). No macOS test writes to the owner's login Keychain (decision D54).
 
+
+**Decided after the check of A702 (the lead, 14 Nov).** A stored key that is there but cannot be used (a stored form that the code does not know, a cut or damaged value, a Secure Enclave blob that the Secure Enclave refuses) answers as no key: `DeviceKeysError.noKey`, so the owner gets the row with "Pair again" and never a row that only says "Try again". A status of the Keychain itself (a locked phone, a missing entitlement) stays a `KeychainError` with that status: a lock is never "no key". `promoteKey(from:to:expecting:)` moves the key of `from` only when its public key equals `expecting`; else it changes nothing and throws `noKey(account: from)`. `promoteKey` with the same account twice changes nothing when the key is there. The fall back to a software key is logged at `notice`. Every Keychain query carries `kSecUseDataProtectionKeychain`. Known and accepted: CryptoKit traps on some damaged Secure Enclave blobs (not a throw); only damage to the stored item on the phone gets there, a peer cannot write it.
+
 ## 4. Pairing by approval
 
 The owner chooses "Add a phone" on a Mac. The Mac shows a one-time code. The phone proves that it has the code; the host proves that it has it too; the owner clicks "Allow" on the Mac.
