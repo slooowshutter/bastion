@@ -80,3 +80,9 @@ Answer: all 23 are fixed, each with a test that fails on the old code. The lead 
 > Merge the remote branch (main) into your branch and resolve conflicts. Then, commit and push your changes.
 
 Answer: main merged (part 7 steps 1 and 2, E701, #22 to #25); the one conflict was the Progress table, where both sides added rows (all kept, in the order of their times). The full gate ran on the merge before the push.
+
+## Note p5-5: main into the branch again (15 Nov)
+
+> Merge the remote branch (main) into your branch and resolve conflicts. Then, commit and push your changes.
+
+Answer: main merged (part 4 to main but E417; part 7 S1 to S7c, E709, E710; the gate's SIGINT fix). Eight files conflicted; part 5's code and part 4's were kept side by side. Two fixes that the merge needed: the Codex and ACP decoders implement part 4's `add_approval`, and the guard of the device `cli` also refuses `upsert_agent`, `remove_agent` and `allow_project_config` (lead decision). The full gate ran on the merge before the push.
