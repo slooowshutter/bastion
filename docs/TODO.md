@@ -1700,12 +1700,12 @@ Asked by the owner on 12 Nov (note 42 in `notes/2026-11-12-owner-notes.md`), in 
 
 **The idea.** Every part of Pitwall writes what it does into one log, in one format, on the laptop and on the host. When something breaks, an agent runs one command and reads the whole story: what you clicked, what the app sent, what the engine did, which programs it started, how they ended, and how much memory each one used. The log is for finding bugs. It is not the work: terminal history, chats and the usage record stay as they are, and the cleanup never touches them.
 
-**What exists today** (read in the code on 12 Nov):
+**What exists today** (read in the code on 12 Nov, counted again on 14 Nov):
 
-- Engine: 137 log lines with `tracing`, in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
+- Engine: 137 log lines with `tracing` (about 220 on 14 Nov), in plain text, in `state/pitwalld.log`. At a start, a file larger than `ENGINE_LOG_BYTES` (512 MiB since note 43, was 16 MiB) is renamed to `.log.1` and the older one is lost. No line carries an ID that ties it to a click.
 - Measured on 12 Nov on the home Mac, test 13 (20 chats, 67 minutes, level info): 709 KB, 4,239 lines, about 167 bytes a line. 4,014 of the lines were one line repeated every second ("no Keeper answers"), now a debug line. Without it: 238 lines, 38 KB, so about 1 MB a day.
 - Keeper: its own file, `state/keeper.log`.
-- App: logs nothing.
+- App: about 15 error lines (`NSLog`, and one `Logger` in the port forward), only in the macOS system log, in no file (14 Nov). No click, no screen, no ref.
 - Kept already, and not part of this section: the terminal byte logs and the chat journal (ARCHITECTURE.md 4.5), and the usage record (ARCHITECTURE.md 21).
 
 ### 17.1 What the best do, and what we take
@@ -1782,7 +1782,7 @@ Logs
 - Environment: names only, never values. Arguments, URLs and error output: known secret forms are masked (`sk-…`, `ghp_…`, `Bearer …`, `password=…`, and each value of a `.env` file that the engine copied).
 - A test sends known secrets through every source and fails if one of them reaches a file.
 - The files are readable only by the owner (mode 0600, folder 0700), like `pitwalld.log` today.
-- Nothing leaves your machines. No cloud service.
+- Nothing leaves your machines. No cloud service. One exception, for other people only: the lines that they choose to send to our server (17.11).
 
 ### 17.7 How it would be built
 
@@ -1803,7 +1803,7 @@ Logs
 ### 17.9 Left out, and why
 
 - **Screen recording of the app** (like PostHog's session replay): heavy, and it records every secret on the screen. The click trace and the screenshots that the agents already take are enough.
-- **A cloud log service** (Sentry, PostHog, Datadog): your home Mac is the remote. Add one with part 8, when other people run Pitwall.
+- **A cloud log service** (Sentry, PostHog, Datadog): your home Mac is the remote. For other people, our own small server (17.11), not a paid service.
 - **Kernel tracing all the time** (`dtrace`, `fs_usage`, an Instruments recording): needs root or a change to System Integrity Protection, and costs too much to keep on. Instruments can still be run by hand on a slow path.
 - **The raw network traffic of agents**: forbidden by ARCHITECTURE.md 21 on a subscription login.
 - **Every key you type**: never, for your privacy and for the secrets that you type.
@@ -1820,6 +1820,109 @@ Nothing in this section is decided. Each "Proposed" is only a default for the la
 6. The key for a mark. Proposed: ⌥⌘L, in the Help menu as "Mark a problem", if no other shortcut of the app uses it.
 7. The resource sample. Proposed: every 10 seconds.
 8. When. Proposed: steps 1 to 3 right after part 3 and before part 6, because each later part is then debugged with them. Steps 4 and 5 with the settings window.
+
+### 17.11 A server that receives the logs of other people
+
+Asked by the owner on 14 Nov (notes 64 to 67 in `notes/2026-11-14-owner-notes.md`), in the owner's words:
+
+> we need a server that cna receive activities log from the. users so we cna go in there and see what hapened more in details
+
+**The idea.** When other people run Pitwall, their app and their engine send the lines of 17.2 to a small server of ours. When someone writes "it broke", we or an agent read their story there with the same `pitwall logs`, the same filters and the same trace IDs as our own log. For the owner nothing changes: the home Mac is the owner's server already (17.4).
+
+**When.** After steps 1 to 3 of 17.7, because the server only receives what they make. Before the first person outside runs Pitwall (part 8). Built earlier, it would receive nothing.
+
+**What the best do, and what we take**
+
+| Who | What they do | What we take |
+|---|---|---|
+| Tailscale | Each client sends its log to Tailscale's server, and the user can turn this off. `tailscale bugreport` writes a random ID into the log (BUG, the device's log key, the time, a random number). The user gives it to support, who find the exact spot | "Mark a problem" (17.2 row 8) sends at once and gives a ref to send us |
+| VS Code | One setting, `telemetry.telemetryLevel`: all, error, crash, off | One setting: Off, Errors only, Everything |
+| Zed | Two switches (diagnostics, metrics). Help, View Telemetry Log shows exactly what was sent | A "What was sent" button |
+| Sentry | Masks known secrets in the app, and again on its server (passwords, card numbers). The IP address is not sent by default | Masking twice: on the machine (17.6), again at the server. No IP address kept |
+| OpenTelemetry | The standard way to send logs over HTTP: `POST /v1/logs`, JSON or protobuf | Not now: our own JSON lines (17.4) are simpler. A converter later, if we ever want Grafana or another tool |
+
+**What is sent**
+
+| Setting | What goes to the server |
+|---|---|
+| Off | Nothing, except a "Mark a problem" that the person starts |
+| Errors only | Each error, hang and crash, with the 2 minutes of lines before it, like Sentry's breadcrumbs (17.1) |
+| Everything | Every line of 17.2 at the "Normal" detail (17.5) |
+| Mark a problem | The last 30 minutes of every line at "Full", with the person's note. A ref like `PW-7F3K9Q` goes to the clipboard, to send us by mail or chat |
+
+- The rules of 17.6 apply before anything leaves: no chat text, no terminal bytes, no file contents, no typed keys, secrets masked, environment names only.
+- The home folder becomes `~` in every path, so the user name of the machine never leaves.
+- Each machine sends the lines that it writes: the app its own, each engine its own. A broken link between laptop and host then does not hide the app's lines, and no line arrives twice.
+- The send works like the copy to the host (17.4): batches from where the last one stopped, kept while offline, sent later.
+
+**The question at the first start**
+
+```
+Help fix Pitwall
+  Pitwall can send its log to us when something goes wrong: what you
+  clicked, what failed, which program ended badly. Never your code, your
+  chats, your terminals or what you type. Names of projects and files
+  can appear.
+
+  ( ) Off     (•) Errors only     ( ) Everything
+
+  [ What exactly is sent ]                              [ Continue ]
+```
+
+In the settings page of 17.5, two more rows:
+
+```
+  Send to Pitwall   [ Errors only ▾ ]   Off · Errors only · Everything
+  [ What was sent ]   [ Delete what was sent… ]
+```
+
+- "What was sent" opens the lines of the last 7 days that left this Mac, as `pitwall logs` shows them.
+- "Delete what was sent…" asks once, then deletes every line of this install on the server. It shows the answer of the server.
+- The "Mark a problem" window (⌥⌘L, 17.10 point 6) gets one checkbox: "Send the last 30 minutes to Pitwall", shown with what goes. It is hidden on the owner's own machines.
+
+**The server**
+
+- **The program.** One small program in `engine/`, `pitwall-collect`, on the `axum` and `serde_json` that the engine has, and the line type of 17.7 step 1. No new dependency.
+- **One route to receive.** It takes a batch of lines, checks the install key and the caps, masks the secrets a second time, and adds the lines to `<install>/<day>.jsonl`. One day is one file, so the cleanup after 30 days deletes whole files, as in 17.4.
+- **One route to delete** all the lines of one install.
+- **The install key.** Each install makes a random key at its first start. It is not a login and holds no name. The server keeps no IP address. When part 8 brings accounts, the key ties to the account.
+- **Caps.** 50 MB for each install and day, and a total for the disk. Past a cap, the server takes nothing more that day and writes one line that says so. So one broken install cannot fill the disk.
+- **The machine.** One small Linux machine in the EU (Hetzner or Scaleway, about €5 a month, price to check), with Caddy in front for HTTPS and its certificate. The engine already builds for Linux (part 1).
+- **The size.** One day of one person: 1 to 5 MB at "Everything" (17 measured about 1 MB a day for the engine alone), much less at "Errors only". 100 people for 30 days: under 15 GB.
+
+**How we read it**
+
+- `pitwall logs --server` takes every filter of 17.4, plus `--install <key>` and `--ref PW-7F3K9Q`. `--ref` shows the 30 minutes around the mark, with the person's note on top.
+- A read key stays on the home Mac. Only the owner and the owner's agents read the server.
+- The habit of section 15 that reads PostHog errors can read this server the same way: each morning, new errors become draft PRs.
+
+**How it would be built**
+
+| Step | What | Where |
+|---|---|---|
+| 1 | `pitwall-collect`: the routes, the caps, the second masking, the cleanup after 30 days. A test sends known secrets and fails if one reaches a file, as in 17.6 | Engine |
+| 2 | The machine, Caddy, the start at boot, a daily copy of the disk | New Linux machine |
+| 3 | The send in the app and in the engine: the batch code of 17.4 with a second address, only after the first-start question | App, engine |
+| 4 | The first-start question, the two settings rows, "What was sent", "Delete what was sent", the checkbox in "Mark a problem" | App |
+| 5 | `pitwall logs --server`, `--install`, `--ref`, and the read key | Engine |
+
+**Left out, and why**
+
+- **A paid service** (Sentry, PostHog, Datadog, Axiom): less code on the server, but a second format, a second way to read, a new dependency in the app, and other people's lines at one more company. Sentry for crashes only stays possible later.
+- **A web dashboard**: `pitwall logs --server` and the agents first. A page when there are enough people to need one.
+- **Screen recording**: same reason as 17.9.
+
+**To be confirmed**
+
+1. The first start asks, with "Errors only" chosen in advance. Proposed: yes. An app that sends without asking loses trust, and in the EU it needs consent.
+2. Names of projects, branches and files. Proposed: sent as they are, with the home folder as `~`, and the first-start question says so. To replace them with IDs is safer but makes a bug much harder to read.
+3. "Mark a problem" sends even when the setting is Off. Proposed: yes, because the person starts it and sees what goes.
+4. Where. Proposed: one small Linux machine in the EU.
+5. How long the server keeps lines. Proposed: 30 days.
+6. Who reads. Proposed: the owner and the agents on the home Mac, with one read key.
+7. When. Proposed: after steps 1 to 3 of 17.7, and before the first person outside runs Pitwall.
+
+Sources, read on 14 Nov: [Tailscale bug report](https://tailscale.com/kb/1227/bug-report), [VS Code telemetry](https://code.visualstudio.com/docs/configure/telemetry), [Zed telemetry](https://zed.dev/docs/telemetry), [Sentry server-side scrubbing](https://docs.sentry.io/security-legal-pii/scrubbing/server-side-scrubbing/), [OTLP logs over HTTP, as AWS documents it](https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/CWL_HTTP_Endpoints_OTLP.html).
 
 ## 18. The UX pass, after the build (the owner's first try, 12 Nov)
 
