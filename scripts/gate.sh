@@ -135,6 +135,18 @@ if [ "$only" != "--rust" ]; then
         # replaced `Pitwall` there, on a disk that does not tell the two apart.)
         step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
     fi
+    # The iPhone app (part 7). Its views build and test on macOS too, so a
+    # builder in the sandbox can run them. The Simulator build is the lead's:
+    # it is not signed (CODE_SIGNING_ALLOWED=NO).
+    if [ -f apple/PhoneApp/Package.swift ]; then
+        step "PhoneApp build"   swift build --package-path apple/PhoneApp
+        step "PhoneApp test"    swift test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
+        if [ "$in_sandbox" = 1 ]; then
+            echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
+        else
+            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet'
+        fi
+    fi
 fi
 
 if [ "$report_xfail" = 1 ]; then
