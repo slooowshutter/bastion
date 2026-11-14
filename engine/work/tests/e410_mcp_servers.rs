@@ -1421,3 +1421,411 @@ async fn e410_call_time_limit() {
     assert_eq!(cancel["params"]["requestId"], call_id);
     w.stop().await;
 }
+
+/// A stdio server that answers `initialize` with an error that holds the
+/// value of its `TOKEN`.
+const TELLS_TOKEN: &str = r#"import json, os, sys
+for line in sys.stdin:
+    r = json.loads(line)
+    if "id" in r:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": r["id"], "error": {"code": -32000, "message": "bad credentials for token " + os.environ.get("TOKEN", "")}}) + "\n")
+        sys.stdout.flush()
+"#;
+
+/// Code check 2, finding 3: the text of a server's error never reaches the
+/// engine log, so a secret in it stays out. The old code logged the error
+/// of the handshake with that text.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_server_error_text_is_not_logged() {
+    support::log_capture();
+    let w = P4World::new().await;
+    let server = pb::McpServer {
+        env_names: vec!["TOKEN".to_string()],
+        ..program("teller", &["python3", "-c", TELLS_TOKEN])
+    };
+    let made = w.upsert_server(server).await;
+    w.wait_server(&made.server_id, State::Failed).await;
+    let marker = format!("m{}", new_id().replace('-', ""));
+    assert!(matches!(
+        secret(&w, &made.server_id, "env:TOKEN", &marker).await,
+        Ok(Outcome::Done(_))
+    ));
+    until("the handshake failed", || {
+        support::log_text().contains("the handshake of a server failed")
+    })
+    .await;
+    let server = w.wait_server(&made.server_id, State::Failed).await;
+    assert_eq!(server.error, "The server did not speak MCP.");
+    assert!(!support::log_text().contains(&marker), "the secret is in the engine log");
+    w.stop().await;
+}
+
+/// Code check 2, finding 19: the URL of a server never reaches the engine
+/// log, also when the login data is not found. The old code logged the
+/// `Debug` of the error, with its `at`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_login_error_logs_no_url() {
+    support::log_capture();
+    let w = P4World::new().await;
+    // Login data that names another resource: the error holds the URL of the server.
+    let site = HttpServer::start(|request: &Request| {
+        if request.path().starts_with("/.well-known/oauth-protected-resource") {
+            Reply::json(&json!({ "resource": "http://127.0.0.1:1/other", "authorization_servers": ["http://127.0.0.1:1"] }))
+        } else {
+            Reply::status(404)
+        }
+    })
+    .await;
+    let marker = format!("k{}", new_id().replace('-', ""));
+    let made = w
+        .upsert_server(http("nologin", &site.url(&format!("/{marker}/mcp")), McpAuth::Oauth, ""))
+        .await;
+    w.wait_server(&made.server_id, State::NeedsLogin).await;
+    let error = begin(&w, &made.server_id, 4567).await.expect_err("no login data");
+    assert_eq!(error.code, ErrorCode::ToolFailed as i32);
+    // `pitwall_net::oauth::discover` logs its own line; the line of the engine is checked.
+    let log = support::log_text();
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("the login data of a server was not found"))
+        .collect();
+    assert!(!lines.is_empty(), "no line of the engine");
+    assert!(
+        lines.iter().all(|line| !line.contains(&marker)),
+        "the URL is in the engine log: {lines:?}"
+    );
+    w.stop().await;
+}
+
+/// Code check 2, finding 4: a login that began before the URL of the server
+/// changed does not finish: no token request, no token, and the new site
+/// never gets the token of the old one. The old code exchanged the code at
+/// the old site and sent its token to the new URL.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_finish_after_a_new_url_is_refused() {
+    let w = P4World::new().await;
+    let old_token = new_id();
+    let old_site = HttpServer::start(oauth_site(&old_token)).await;
+    let new_site = HttpServer::start(oauth_site(&new_id())).await;
+    let server = http("notion", &old_site.url("/mcp"), McpAuth::Oauth, "");
+    let made = w.upsert_server(server.clone()).await;
+    w.wait_server(&made.server_id, State::NeedsLogin).await;
+    let login = begin(&w, &made.server_id, 4567).await.expect("a login");
+    let state = member(&query(&login.authorize_url), "state").to_string();
+    upsert(
+        &w,
+        &pb::McpServer {
+            url: new_site.url("/mcp"),
+            ..server
+        },
+    )
+    .await
+    .expect("the new URL");
+    w.wait_server(&made.server_id, State::NeedsLogin).await;
+    let error = finish(&w, &made.server_id, &login.flow_id, "code-1", &state)
+        .await
+        .expect_err("a login of the old URL");
+    assert_eq!(error.code, ErrorCode::NotFound as i32);
+    assert!(
+        old_site.requests().iter().all(|r| r.path() != "/token"),
+        "the old site got a token request"
+    );
+    let now = w.wait_server(&made.server_id, State::NeedsLogin).await;
+    assert!(!now.secrets_set.contains(&"oauth".to_string()), "{:?}", now.secrets_set);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let bearer = format!("Bearer {old_token}");
+    assert!(
+        new_site
+            .requests()
+            .iter()
+            .all(|r| r.header("authorization") != Some(bearer.as_str())),
+        "the new site got the token of the old one"
+    );
+    w.stop().await;
+}
+
+/// A stdio server that lists one tool, then says that its tools changed,
+/// and then answers each `tools/list` with no tool and a `nextCursor`.
+const ENDLESS_LIST: &str = r#"import json, sys
+lists = 0
+def send(m):
+    sys.stdout.write(json.dumps(m) + "\n"); sys.stdout.flush()
+for line in sys.stdin:
+    r = json.loads(line)
+    if "id" not in r:
+        continue
+    if r["method"] == "initialize":
+        send({"jsonrpc": "2.0", "id": r["id"], "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {"listChanged": True}}, "serverInfo": {"name": "endless", "version": "1"}}})
+    elif r["method"] == "tools/list":
+        lists += 1
+        if lists == 1:
+            send({"jsonrpc": "2.0", "id": r["id"], "result": {"tools": [{"name": "a", "inputSchema": {"type": "object"}}]}})
+            send({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+        else:
+            send({"jsonrpc": "2.0", "id": r["id"], "result": {"tools": [], "nextCursor": "x"}})
+    else:
+        send({"jsonrpc": "2.0", "id": r["id"], "result": {}})
+"#;
+
+/// Code check 2, finding 5: a server whose new tool list never ends does
+/// not keep `remove_mcp_server` from its answer. The old runner read the
+/// list without looking at its stop, so the remove never answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_remove_ends_an_endless_list() {
+    let w = P4World::new().await;
+    let made = ready(&w, program("endless", &["python3", "-c", ENDLESS_LIST])).await;
+    // The new list is being read, page after page.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let body = Body::RemoveMcpServer(pb::RemoveMcpServer {
+        server_id: made.server_id.clone(),
+    });
+    match tokio::time::timeout(PATIENCE, w.run(body)).await {
+        Ok(Ok(Outcome::Done(_))) => {}
+        other => panic!("remove_mcp_server: {other:?}"),
+    }
+    w.stop().await;
+}
+
+/// An OAuth site that the test changes as it goes.
+struct Moving {
+    /// The access token that the MCP endpoint takes, and that a code gives.
+    token: std::sync::Mutex<String>,
+    /// Another login server that the resource metadata names, when set.
+    issuer: std::sync::Mutex<Option<String>>,
+    /// The `expires_in` of a token answer.
+    expires_in: u64,
+    /// The token endpoint that the login data names, when it is not this site's.
+    token_endpoint: std::sync::Mutex<Option<String>>,
+}
+
+impl Moving {
+    fn new(token: &str, expires_in: u64) -> std::sync::Arc<Moving> {
+        std::sync::Arc::new(Moving {
+            token: std::sync::Mutex::new(token.to_string()),
+            issuer: std::sync::Mutex::new(None),
+            expires_in,
+            token_endpoint: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+fn moving_site(m: std::sync::Arc<Moving>) -> impl Fn(&Request) -> Reply + Send + Sync + 'static {
+    move |request: &Request| {
+        let origin = format!("http://{}", request.header("host").unwrap_or_default());
+        let token = m.token.lock().expect("lock").clone();
+        match (request.method.as_str(), request.path()) {
+            ("POST", "/mcp") => {
+                let reply = mcp_handler("authorization", token, true)(request);
+                if reply.status != 401 {
+                    return reply;
+                }
+                let meta = format!(
+                    "Bearer realm=\"OAuth\", resource_metadata=\"{origin}/.well-known/oauth-protected-resource/mcp\", scope=\"default\""
+                );
+                reply.header("WWW-Authenticate", &meta)
+            }
+            ("GET", "/.well-known/oauth-protected-resource/mcp") => {
+                let issuer = m.issuer.lock().expect("lock").clone().unwrap_or_else(|| origin.clone());
+                Reply::json(&json!({ "resource": format!("{origin}/mcp"), "authorization_servers": [issuer] }))
+            }
+            ("GET", "/.well-known/oauth-authorization-server") => {
+                let token_endpoint = m
+                    .token_endpoint
+                    .lock()
+                    .expect("lock")
+                    .clone()
+                    .unwrap_or_else(|| format!("{origin}/token"));
+                Reply::json(&json!({
+                    "issuer": origin,
+                    "authorization_endpoint": format!("{origin}/authorize"),
+                    "token_endpoint": token_endpoint,
+                    "registration_endpoint": format!("{origin}/register"),
+                    "code_challenge_methods_supported": ["S256"],
+                }))
+            }
+            ("POST", "/token") if request.text().contains("grant_type=refresh_token") => {
+                Reply::json(&json!({ "access_token": token, "token_type": "bearer", "expires_in": m.expires_in }))
+            }
+            ("POST", "/token") => Reply::json(&json!({
+                "access_token": token,
+                "token_type": "bearer",
+                "expires_in": m.expires_in,
+                "refresh_token": "refresh-1",
+            })),
+            _ => oauth_site("")(request),
+        }
+    }
+}
+
+/// Begins and finishes a login of `server_id`.
+async fn log_in(w: &P4World, server_id: &str) {
+    let login = begin(w, server_id, 4567).await.expect("a login");
+    let state = member(&query(&login.authorize_url), "state").to_string();
+    match finish(w, server_id, &login.flow_id, "code", &state).await {
+        Ok(Outcome::McpServer(_)) => {}
+        other => panic!("finish_mcp_login: {other:?}"),
+    }
+}
+
+/// Code check 2, finding 17: a refresh goes only to the login server of the
+/// login. When the server names another one, it needs a new login, and the
+/// other one gets no refresh token. The old code posted it there.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_refresh_keeps_to_the_login_server() {
+    let w = P4World::new().await;
+    // A token that ends at once, so the first connection refreshes it.
+    let m = Moving::new(&new_id(), 1);
+    let site = HttpServer::start(moving_site(m.clone())).await;
+    let other = HttpServer::start(oauth_site(&new_id())).await;
+    let made = w.upsert_server(http("notion", &site.url("/mcp"), McpAuth::Oauth, "")).await;
+    w.wait_server(&made.server_id, State::NeedsLogin).await;
+    let login = begin(&w, &made.server_id, 4567).await.expect("a login");
+    *m.issuer.lock().expect("lock") = Some(other.origin());
+    let state = member(&query(&login.authorize_url), "state").to_string();
+    assert!(matches!(
+        finish(&w, &made.server_id, &login.flow_id, "code", &state).await,
+        Ok(Outcome::McpServer(_))
+    ));
+    let server = w.wait_server(&made.server_id, State::NeedsLogin).await;
+    assert_eq!(server.error, "The login expired. Log in again.");
+    assert!(
+        other.requests().iter().all(|r| r.path() != "/token"),
+        "the refresh token went to another login server"
+    );
+    w.stop().await;
+}
+
+/// A token endpoint: a code gets `token` at once; a refresh waits until
+/// `release`, then is refused with `400`. Its address, and how many
+/// refreshes came.
+async fn holding_token_endpoint(
+    token: std::sync::Arc<std::sync::Mutex<String>>,
+    release: std::sync::Arc<tokio::sync::Notify>,
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a port");
+    let url = format!("http://{}/token", listener.local_addr().expect("address"));
+    let refreshes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = refreshes.clone();
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let (token, release, counted) = (token.clone(), release.clone(), counted.clone());
+            tokio::spawn(async move {
+                let mut bytes = Vec::new();
+                let mut chunk = [0u8; 8192];
+                loop {
+                    let Ok(n) = stream.read(&mut chunk).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&bytes).to_string();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .map(|v| v.trim().to_string())
+                        })
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if body.len() < length {
+                        continue;
+                    }
+                    let (status, answer) = if body.contains("grant_type=refresh_token") {
+                        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        release.notified().await;
+                        (400, json!({ "error": "invalid_grant" }))
+                    } else {
+                        let token = token.lock().expect("lock").clone();
+                        (
+                            200,
+                            json!({ "access_token": token, "token_type": "bearer", "expires_in": 3600, "refresh_token": "refresh-1" }),
+                        )
+                    };
+                    let body = answer.to_string();
+                    let reply = format!(
+                        "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(reply.as_bytes()).await;
+                    return;
+                }
+            });
+        }
+    });
+    (url, refreshes)
+}
+
+/// Code check 2, finding 18: a refresh that is refused after a new login
+/// wrote its token leaves that token. The old code removed it.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_a_refused_refresh_keeps_a_newer_login() {
+    let w = P4World::new().await;
+    let first = new_id();
+    let m = Moving::new(&first, 3600);
+    let site = HttpServer::start(moving_site(m.clone())).await;
+    let token = std::sync::Arc::new(std::sync::Mutex::new(first.clone()));
+    let release = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (token_url, refreshes) = holding_token_endpoint(token.clone(), release.clone()).await;
+    *m.token_endpoint.lock().expect("lock") = Some(token_url);
+    let made = w.upsert_server(http("notion", &site.url("/mcp"), McpAuth::Oauth, "")).await;
+    w.wait_server(&made.server_id, State::NeedsLogin).await;
+    log_in(&w, &made.server_id).await;
+    w.wait_server(&made.server_id, State::Ready).await;
+    let chat_id = chat_for(&w, "notion__echo").await;
+    // The site now refuses the first token: a call refreshes it, and the
+    // refresh waits at the token endpoint.
+    let second = new_id();
+    *m.token.lock().expect("lock") = second.clone();
+    *token.lock().expect("lock") = second;
+    let ((_, _), ()) = tokio::join!(call(&w, &chat_id, "notion__echo", json!({})), async {
+        until("a refresh waits", || refreshes.load(std::sync::atomic::Ordering::SeqCst) == 1).await;
+        // A new login finishes while the refresh waits; then the refresh is refused.
+        log_in(&w, &made.server_id).await;
+        release.notify_one();
+    });
+    w.wait_server(&made.server_id, State::Ready).await;
+    tokio::time::sleep(Duration::from_millis(1_000)).await;
+    assert!(
+        secrets_file(&w).contains(&format!("\"{}/oauth\"", made.server_id)),
+        "the token of the new login was removed"
+    );
+    w.stop().await;
+}
+
+/// Code check 2, finding 20: a secret that starts at the real end of a line
+/// that was cut, and ends at the start of the next line, is replaced. The
+/// old code took the tail from the kept bytes, so the second half was
+/// written in clear.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_stderr_split_secret_after_a_cut_line() {
+    let w = P4World::new().await;
+    let script = format!(
+        "import os, sys, time\nt = os.environ['TOKEN']\nsys.stderr.write('x' * {} + t[:16] + '\\n' + t[16:] + ' tail\\n')\nsys.stderr.flush()\ntime.sleep(60)\n",
+        AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES
+    );
+    let server = pb::McpServer {
+        env_names: vec!["TOKEN".to_string()],
+        ..program("split", &["python3", "-c", &script])
+    };
+    let made = w.upsert_server(server).await;
+    w.wait_server(&made.server_id, State::Failed).await;
+    let marker = format!("m{}", new_id().replace('-', ""));
+    assert!(matches!(
+        secret(&w, &made.server_id, "env:TOKEN", &marker).await,
+        Ok(Outcome::Done(_))
+    ));
+    let log = folder(&w, &made.server_id).join("stderr.log");
+    until("the second line", || {
+        std::fs::read_to_string(&log).unwrap_or_default().contains(" tail")
+    })
+    .await;
+    let text = std::fs::read_to_string(&log).expect("stderr.log");
+    assert!(text.contains("<secret> tail"), "{:?}", text.lines().last());
+    assert!(!text.contains(&marker[16..]), "the end of the secret is in stderr.log");
+    w.stop().await;
+}
