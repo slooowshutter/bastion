@@ -36,6 +36,7 @@ public enum OAuthCatcherError: Error, Equatable, Sendable {
 /// One catcher for one login. One at a time in the app (8.5 rule 4).
 public final class OAuthCatcher: Sendable {
     private let wait: TimeInterval
+    private let state = CatcherState()
 
     /// `wait`: the catcher closes by itself this long after `start`. The app
     /// passes `Limits.oauthLoginWait`; a test a short one (16.1).
@@ -58,7 +59,18 @@ public final class OAuthCatcher: Sendable {
     ///
     /// Throws `.listen` when the listener does not start.
     public func start() async throws -> UInt16 {
-        notBuilt("A404")
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        parameters.allowLocalEndpointReuse = true
+        let listener: NWListener
+        do {
+            listener = try NWListener(using: parameters)
+        } catch {
+            throw OAuthCatcherError.listen(String(describing: error))
+        }
+        return try await withCheckedThrowingContinuation { continuation in
+            state.begin(listener: listener, wait: wait, continuation: continuation)
+        }
     }
 
     /// Waits for the redirect of the flow with this `state` (read by the app
@@ -66,13 +78,13 @@ public final class OAuthCatcher: Sendable {
     /// call is not lost. Throws `.expired` after the wait, `.stopped` after
     /// `stop` or with no `start`.
     public func redirect(forState state: String) async throws -> OAuthRedirect {
-        notBuilt("A404")
+        try await self.state.waitForRedirect(state: state)
     }
 
     /// Closes the listener and its connections. A `redirect` that waits
     /// throws `.stopped`. A second call does nothing.
     public func stop() {
-        notBuilt("A404")
+        state.stop()
     }
 
     /// Whether the app may open `url` in the browser for a login of the
@@ -82,6 +94,329 @@ public final class OAuthCatcher: Sendable {
     /// (`file`, `javascript`, a custom one), a URL with a user or password
     /// part, and a URL with no host: false.
     public static func mayOpen(_ url: URL, serverURL: URL) -> Bool {
-        notBuilt("A404")
+        guard let scheme = url.scheme?.lowercased(), let host = url.host, !host.isEmpty else {
+            return false
+        }
+        // A user or password part can hide the real destination of a page.
+        guard url.user == nil, url.password == nil else { return false }
+        switch scheme {
+        case "https":
+            return true
+        case "http":
+            guard isLoopbackHost(host) else { return false }
+            return isLoopbackServer(serverURL)
+        default:
+            return false
+        }
     }
+
+    private static func isLoopbackHost(_ host: String) -> Bool {
+        var name = host.lowercased()
+        if name.hasPrefix("["), name.hasSuffix("]") {
+            name = String(name.dropFirst().dropLast())
+        }
+        return name == "127.0.0.1" || name == "::1" || name == "localhost"
+    }
+
+    private static func isLoopbackServer(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "http", let host = url.host, !host.isEmpty else {
+            return false
+        }
+        guard url.user == nil, url.password == nil else { return false }
+        return isLoopbackHost(host)
+    }
+}
+
+/// The mutable state of one catcher. Every field is read and written under
+/// `lock`; the Network callbacks run on `queue`.
+private final class CatcherState: @unchecked Sendable {
+    private let lock = NSLock()
+    private let queue = DispatchQueue(label: "pitwall.oauth.catcher")
+
+    private var listener: NWListener?
+    private var connections: [ObjectIdentifier: NWConnection] = [:]
+    private var expectedState: String?
+    private var started = false
+    private var closed = false
+    private var expired = false
+    private var stopped = false
+    private var buffered: OAuthRedirect?
+    private var startContinuation: CheckedContinuation<UInt16, Error>?
+    private var redirectContinuation: CheckedContinuation<OAuthRedirect, Error>?
+
+    func begin(listener: NWListener, wait: TimeInterval, continuation: CheckedContinuation<UInt16, Error>) {
+        lock.lock()
+        self.listener = listener
+        startContinuation = continuation
+        started = true
+        lock.unlock()
+
+        listener.stateUpdateHandler = { [weak self] newState in
+            self?.listenerChanged(newState)
+        }
+        listener.newConnectionHandler = { [weak self] connection in
+            self?.acceptConnection(connection)
+        }
+        listener.start(queue: queue)
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+            self?.expire()
+        }
+    }
+
+    func waitForRedirect(state expected: String) async throws -> OAuthRedirect {
+        try await withCheckedThrowingContinuation { continuation in
+            lock.lock()
+            if let result = buffered {
+                buffered = nil
+                lock.unlock()
+                continuation.resume(returning: result)
+                return
+            }
+            if !started {
+                lock.unlock()
+                continuation.resume(throwing: OAuthCatcherError.stopped)
+                return
+            }
+            if stopped || closed {
+                lock.unlock()
+                continuation.resume(throwing: OAuthCatcherError.stopped)
+                return
+            }
+            if expired {
+                lock.unlock()
+                continuation.resume(throwing: OAuthCatcherError.expired)
+                return
+            }
+            expectedState = expected
+            redirectContinuation = continuation
+            lock.unlock()
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            return
+        }
+        stopped = true
+        let (listener, connections, start, redirect) = closeLocked()
+        lock.unlock()
+
+        listener?.cancel()
+        for connection in connections { connection.cancel() }
+        start?.resume(throwing: OAuthCatcherError.stopped)
+        redirect?.resume(throwing: OAuthCatcherError.stopped)
+    }
+
+    /// The caller holds the lock. Takes the listener and the connections away.
+    private func closeLocked() -> (
+        NWListener?,
+        [NWConnection],
+        CheckedContinuation<UInt16, Error>?,
+        CheckedContinuation<OAuthRedirect, Error>?
+    ) {
+        let listener = self.listener
+        self.listener = nil
+        let connections = Array(self.connections.values)
+        self.connections.removeAll()
+        let start = startContinuation
+        startContinuation = nil
+        let redirect = redirectContinuation
+        redirectContinuation = nil
+        return (listener, connections, start, redirect)
+    }
+
+    private func listenerChanged(_ newState: NWListener.State) {
+        switch newState {
+        case .ready:
+            lock.lock()
+            let continuation = startContinuation
+            startContinuation = nil
+            let port = listener?.port?.rawValue ?? 0
+            lock.unlock()
+            continuation?.resume(returning: port)
+        case .failed(let error):
+            lock.lock()
+            let continuation = startContinuation
+            startContinuation = nil
+            lock.unlock()
+            continuation?.resume(throwing: OAuthCatcherError.listen(String(describing: error)))
+        default:
+            break
+        }
+    }
+
+    private func acceptConnection(_ connection: NWConnection) {
+        lock.lock()
+        let unusable = stopped || expired || closed
+        if !unusable {
+            connections[ObjectIdentifier(connection)] = connection
+        }
+        lock.unlock()
+        guard !unusable else {
+            connection.cancel()
+            return
+        }
+        connection.stateUpdateHandler = { [weak self] newState in
+            switch newState {
+            case .ready:
+                self?.receive(on: connection, buffer: Data())
+            case .failed, .cancelled:
+                self?.forget(connection)
+            default:
+                break
+            }
+        }
+        connection.start(queue: queue)
+    }
+
+    private func forget(_ connection: NWConnection) {
+        lock.lock()
+        connections[ObjectIdentifier(connection)] = nil
+        lock.unlock()
+    }
+
+    private func receive(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, complete, error in
+            guard let self else { return }
+            var buffer = buffer
+            if let data { buffer.append(data) }
+            if buffer.count > Limits.oauthCatcherRequestMaxBytes {
+                connection.cancel()
+                self.forget(connection)
+                return
+            }
+            if let headEnd = buffer.range(of: Data("\r\n\r\n".utf8)) {
+                self.answer(head: buffer.subdata(in: buffer.startIndex..<headEnd.lowerBound), on: connection)
+                return
+            }
+            if complete || error != nil {
+                connection.cancel()
+                self.forget(connection)
+                return
+            }
+            self.receive(on: connection, buffer: buffer)
+        }
+    }
+
+    private func answer(head: Data, on connection: NWConnection) {
+        let text = String(decoding: head, as: UTF8.self)
+        var firstLine = text.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
+        if firstLine.hasSuffix("\r") { firstLine.removeLast() }
+        let parts = firstLine.split(separator: " ", omittingEmptySubsequences: true)
+        guard parts.count >= 2 else {
+            send(status: 404, body: "", on: connection)
+            return
+        }
+        let method = String(parts[0])
+        let target = String(parts[1])
+        let path = target.firstIndex(of: "?").map { String(target[target.startIndex..<$0]) } ?? target
+        guard method == "GET", path == "/callback" else {
+            send(status: 404, body: "", on: connection)
+            return
+        }
+        let query = target.firstIndex(of: "?").map { String(target[target.index(after: $0)...]) } ?? ""
+        let values = Self.queryValues(query)
+        let redirect = OAuthRedirect(
+            code: values["code"] ?? "",
+            state: values["state"] ?? "",
+            error: values["error"] ?? ""
+        )
+        if accept(redirect) {
+            send(status: 200, body: Self.page, on: connection) { [weak self] in
+                self?.finish()
+            }
+        } else {
+            send(status: 400, body: "", on: connection) { [weak self] in
+                self?.forget(connection)
+            }
+        }
+    }
+
+    /// The caller holds no lock. True when this redirect is the one of the
+    /// flow; then it is kept for `redirect`.
+    private func accept(_ redirect: OAuthRedirect) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped, !expired, !closed else { return false }
+        if let expected = expectedState, redirect.state != expected {
+            return false
+        }
+        buffered = redirect
+        return true
+    }
+
+    /// The callback of the accepted redirect: close the listener and every
+    /// connection, and answer the `redirect` that waits.
+    private func finish() {
+        lock.lock()
+        if closed {
+            lock.unlock()
+            return
+        }
+        closed = true
+        let (listener, connections, _, redirect) = closeLocked()
+        let result = buffered
+        lock.unlock()
+
+        listener?.cancel()
+        for connection in connections { connection.cancel() }
+        if let redirect, let result {
+            redirect.resume(returning: result)
+        }
+    }
+
+    private func expire() {
+        lock.lock()
+        if stopped || expired || closed {
+            lock.unlock()
+            return
+        }
+        expired = true
+        let (listener, connections, start, redirect) = closeLocked()
+        lock.unlock()
+
+        listener?.cancel()
+        for connection in connections { connection.cancel() }
+        redirect?.resume(throwing: OAuthCatcherError.expired)
+        start?.resume(throwing: OAuthCatcherError.expired)
+    }
+
+    private func send(status: Int, body: String, on connection: NWConnection, done: (() -> Void)? = nil) {
+        let reason = status == 200 ? "OK" : status == 400 ? "Bad Request" : "Not Found"
+        let bodyData = Data(body.utf8)
+        var response = "HTTP/1.1 \(status) \(reason)\r\n"
+        response += "Content-Type: text/html; charset=utf-8\r\n"
+        response += "Content-Length: \(bodyData.count)\r\n"
+        response += "Connection: close\r\n\r\n"
+        var data = Data(response.utf8)
+        data.append(bodyData)
+        connection.send(content: data, completion: .contentProcessed { _ in
+            connection.cancel()
+            done?()
+        })
+    }
+
+    /// The query values, percent-decoded once. A repeated name keeps its last
+    /// value; a name with no value is empty.
+    private static func queryValues(_ query: String) -> [String: String] {
+        var values: [String: String] = [:]
+        for pair in query.split(separator: "&", omittingEmptySubsequences: true) {
+            let parts = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            let name = decode(String(parts[0]))
+            let value = parts.count > 1 ? decode(String(parts[1])) : ""
+            values[name] = value
+        }
+        return values
+    }
+
+    private static func decode(_ text: String) -> String {
+        text.removingPercentEncoding ?? text
+    }
+
+    private static let page = """
+    <!doctype html><html><head><meta charset="utf-8"><title>Pitwall</title></head>\
+    <body><p>You can close this tab and go back to Pitwall.</p></body></html>
+    """
 }
