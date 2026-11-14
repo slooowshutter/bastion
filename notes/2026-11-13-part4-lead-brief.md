@@ -88,3 +88,15 @@ The lead reported that the OpenRouter key had reached its total limit ($253 of $
 ## 13 Nov, night: the owner goes to bed soon
 
 > let's do all wave or all stuff to do tbh im soon gonna go to bed anyway
+
+## 14 Nov, after midnight: a question of the owner
+
+> status?is it you deleting the files?
+
+## 14 Nov, night: a question of the owner
+
+> status?
+
+## 14 Nov, afternoon: the owner
+
+> added higher openrouter limits
