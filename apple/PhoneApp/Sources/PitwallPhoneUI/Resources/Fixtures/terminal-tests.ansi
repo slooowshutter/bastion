@@ -1,0 +1,18 @@
+[34mweb[0m [1;32m❯[0m npm test -- lib/scoring
+[90m> fitfight-web@0.1.0 test[0m
+[90m> tsx --test lib/scoring/*.test.ts[0m
+
+[1m▶ competitionRank[0m
+  [32m✔[0m tied members share a rank [90m(0.41ms)[0m
+  [32m✔[0m next rank skips tied places [90m(0.12ms)[0m
+[1m▶ scoreFight[0m
+  [32m✔[0m ties sort by user id [90m(0.88ms)[0m
+  [32m✔[0m goal is hit at exactly the goal [90m(0.10ms)[0m
+  [32m✔[0m synced today uses the member time zone [90m(1.92ms)[0m
+
+[34mℹ[0m tests 14
+[34mℹ[0m pass [32m14[0m
+[34mℹ[0m fail 0
+[34mℹ[0m [90mduration_ms 412[0m
+
+[2 q[34mweb[0m [1;32m❯[0m 

@@ -52,7 +52,7 @@ make_folder() {
     git -C "$tree" remote remove origin
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
     # Build caches inside the folder of the card, cloned in an instant on APFS.
-    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build tests/chatlist/.build; do
+    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build apple/PhoneApp/.build tests/chatlist/.build; do
         [ -d "$root/$cache" ] && cp -cR "$root/$cache" "$tree/$cache" 2>/dev/null || true
     done
     # The module caches of Swift hold paths of the repository of the lead,
