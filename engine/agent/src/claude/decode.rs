@@ -114,7 +114,7 @@ use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, ma
 /// 2: every field of an event that a frame fills has a limit (section 5.6).
 /// 3: `TurnCompleted.limit`, and the notes `account` and `limit_wait`
 /// (CONTRACTS-6.md section 9).
-pub const DECODER_VERSION: u32 = 3;
+pub const DECODER_VERSION: u32 = 4;
 
 type Events = Vec<pb::AgentEvent>;
 

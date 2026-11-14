@@ -1294,7 +1294,8 @@ async fn e410_environment_is_the_short_list() {
     let got = json_file(&env).await;
     let names: Vec<&str> = got.as_object().expect("an object").keys().map(String::as_str).collect();
     // What the system or Python adds by itself to the environment of every process.
-    let system = ["__CF_USER_TEXT_ENCODING", "LC_CTYPE"];
+    // The `/usr/bin/python3` shim of macOS adds CPATH, LIBRARY_PATH, MANPATH and SDKROOT to every Python it starts.
+    let system = ["__CF_USER_TEXT_ENCODING", "LC_CTYPE", "CPATH", "LIBRARY_PATH", "MANPATH", "SDKROOT"];
     let allowed = ["HOME", "USER", "LOGNAME", "SHELL", "LANG", "TMPDIR", "PATH", "TOKEN"];
     for name in &names {
         assert!(allowed.contains(name) || system.contains(name), "{name} reached the server");

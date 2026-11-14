@@ -41,12 +41,13 @@ use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
 use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
+use pitwall_agent::tools::is_model_name;
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX,
-    ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX,
+    ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, HUB_CALL_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX,
     PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
@@ -159,6 +160,9 @@ pub(crate) struct State {
     open: Vec<OpenItem>,
     /// What the `host` stream holds of this chat.
     published: Option<pb::Chat>,
+    /// The chat whose `run_agent` made this one; empty for a chat of the
+    /// owner (CONTRACTS-4.md 4.2 rule 7). It never changes.
+    parent_chat_id: String,
     /// A task reads the pictures of the head of the queue, beside the lock.
     loading: bool,
     /// The pictures of one prompt, read and encoded: its ID, and the base64
@@ -233,6 +237,11 @@ struct Run {
     /// yet (CONTRACTS-3.md 6.2, the start).
     last_line: Instant,
     hooks: HashSet<String>,
+    /// The digest of what the tools put on its command line and in its
+    /// environment, and of its offered hub names (CONTRACTS-4.md 10.6).
+    digest: u64,
+    /// The digest of now differs: it stops when no turn runs.
+    stale: bool,
 }
 
 struct Turn {
@@ -267,6 +276,8 @@ struct Recorded {
     failed: bool,
     /// For a `control_response` of the agent: the request and its subtype.
     response: Option<(String, String)>,
+    /// The built-in tools of a `session_started` (CONTRACTS-4.md 10.3).
+    builtins: Option<Vec<String>>,
 }
 
 /// What the manager reads of a frame of the agent itself.
@@ -555,6 +566,24 @@ fn check_argument(what: &str, value: &str) -> Result<(), EngineError> {
     Ok(())
 }
 
+/// The model of `create_chat` and `update_chat`: empty, or a model name
+/// (CONTRACTS-4.md 13.2 rule 3, 22.5 row 11.1).
+fn check_model(model: &str) -> Result<(), EngineError> {
+    if is_model_name(model) {
+        return Ok(());
+    }
+    Err(EngineError::invalid(not_a_model(model)))
+}
+
+/// "Not a model name: <model>.", the model cut at 64 bytes (13.2 rule 3).
+fn not_a_model(model: &str) -> String {
+    let mut end = model.len().min(64);
+    while !model.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("Not a model name: {}.", &model[..end])
+}
+
 fn check_title(title: &str) -> Result<(), EngineError> {
     if title.chars().count() > CHAT_TITLE_MAX || title.chars().any(char::is_control) {
         return Err(EngineError::invalid(format!(
@@ -640,8 +669,7 @@ impl State {
                 _ => 0,
             },
             capabilities: self.capabilities.clone(),
-            // Filled from `Store::parent_chat_ids` by card E414 (CONTRACTS-4.md 21.2).
-            parent_chat_id: String::new(),
+            parent_chat_id: self.parent_chat_id.clone(),
         }
     }
 
@@ -742,9 +770,10 @@ impl Engine {
     /// sub-agent commands of E412, a new or a removed device of E415a.
     ///
     /// P4.0: the body does nothing. Card E413 writes it.
-    #[allow(dead_code)] // Called by the cards E410, E411, E412 and E415a.
     pub(crate) fn tools_changed(&self, organization_id: &str, workspace_id: &str) {
-        let _ = (organization_id, workspace_id);
+        // Sync, and called beside the store: the work is a task of its own.
+        let (engine, organization_id, workspace_id) = (self.clone(), organization_id.to_string(), workspace_id.to_string());
+        tokio::spawn(async move { engine.restart_for_tools(&organization_id, &workspace_id).await });
     }
 
     // ------------------------------------------------------------ helpers
@@ -921,6 +950,7 @@ impl Engine {
         let events = st.decoder.push(source, ts, payload, at);
         let was_in_turn = st.turn.is_some();
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
+        let mut builtins = None;
         let mut stored = Vec::new();
         for mut event in events {
             if event.raw_ref.is_none() {
@@ -938,6 +968,7 @@ impl Engine {
                         st.row.native_session_id = started.native_session_id.clone();
                     }
                     st.agent_version = started.agent_version.clone();
+                    builtins = Some(start::builtins_of(&started.tools));
                 }
                 Some(EventBody::ApprovalRequested(requested)) => st.pending.push(Pending {
                     request_id: requested.request_id.clone(),
@@ -995,6 +1026,7 @@ impl Engine {
             limit,
             failed,
             response: head.response.map(|response| (response.request_id, response.subtype)),
+            builtins,
         })
     }
 
@@ -1020,17 +1052,19 @@ impl Engine {
 
     // -------------------------------------------------------- the process
 
-    fn agent_spec(&self, st: &State) -> Result<Spec, EngineError> {
+    fn agent_spec(&self, st: &State, tools: &start::ToolStart) -> Result<Spec, EngineError> {
         let workspace = self.workspace(&st.row.workspace_id)?;
         // No process starts in a workspace that is archived, or on its way
         // there or back (CONTRACTS-6.md section 2): it has no folder.
         self.not_archived(&workspace)?;
         let project = self.project(&workspace.project_id)?;
         let login = self.login_of(&project.organization_id)?;
+        let mut env = workspace_env(self.paths(), &project, &workspace, &login);
+        env.push(("MCP_TOOL_TIMEOUT".to_string(), HUB_CALL_MAX.as_millis().to_string()));
         Ok(Spec {
             program: vec![claude_program(self.paths())?],
             cwd: workspace_folder(self.paths(), &project, &workspace),
-            env: workspace_env(self.paths(), &project, &workspace, &login),
+            env,
             config_dir: config_dir(&self.inner.options.home, &st.row.account),
             model: st.row.model.clone(),
             effort: st.row.effort.clone(),
@@ -1038,9 +1072,8 @@ impl Engine {
             mcp_config: hub::mcp_config(&hub_tool(), self.paths().root(), &st.row.chat_id),
             allowed_tools: hub::allowed_tools(),
             resume: st.row.native_session_id.clone(),
-            // Card E413 fills these (CONTRACTS-4.md 10.5, 12.3).
-            disallowed_tools: Vec::new(),
-            agents_json: String::new(),
+            disallowed_tools: tools.disallowed.clone(),
+            agents_json: tools.agents_json.clone(),
         })
     }
 
@@ -1102,7 +1135,8 @@ impl Engine {
         if kind_of_agent(&st.row.agent).is_none() {
             return Err(failed(ErrorCode::FailedPrecondition, NO_AGENT));
         }
-        let spec = self.agent_spec(st)?;
+        let tools = self.tool_start(&st.row).await?;
+        let spec = self.agent_spec(st, &tools)?;
         self.take_slot(&chat.chat_id)?;
         let (process, output) = match AgentProcess::start(&spec, &chat.chat_id) {
             Ok(started) => started,
@@ -1134,11 +1168,16 @@ impl Engine {
             reason: None,
             last_line: Instant::now(),
             hooks: HashSet::new(),
+            digest: tools.digest(),
+            stale: false,
         });
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
         tokio::spawn(self.clone().init_timer(chat.clone(), generation));
         tokio::spawn(self.clone().idle_watcher(chat.clone(), generation));
         self.record(chat, st, Source::Engine, &note)?;
+        if tools.too_large {
+            self.notice(chat, st, pb::NoticeLevel::Warning, start::AGENTS_TOO_LARGE);
+        }
         let line = json!({ "type": "control_request", "request_id": init_id, "request": { "subtype": "initialize" } });
         self.send_line(chat, st, line.to_string().as_bytes(), None).await
     }
@@ -1182,6 +1221,9 @@ impl Engine {
                 return;
             }
         };
+        if let Some(builtins) = recorded.builtins.clone() {
+            self.keep_builtins(&st.row, builtins).await;
+        }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
             run.last_line = Instant::now();
             note_hook(&mut run.hooks, line);
@@ -1239,7 +1281,7 @@ impl Engine {
                     self.begin_stop(chat, &mut st, "stopped");
                     st.want_start = !st.queue.is_empty();
                 }
-            } else if self.wants_default_model(&st) || self.wants_new_session(&st) {
+            } else if self.wants_default_model(&st) || self.wants_new_session(&st) || self.wants_new_tools(&st) {
                 self.begin_stop(chat, &mut st, "stopped");
                 st.want_start = !st.queue.is_empty();
             } else {
@@ -1328,6 +1370,13 @@ impl Engine {
     /// turn runs, and the next one starts with no `--resume` (5.5).
     fn wants_new_session(&self, st: &State) -> bool {
         st.process.is_some() && st.holds_old_session()
+    }
+
+    /// True when the tools of the live process changed (CONTRACTS-4.md
+    /// 10.6): it is stopped when no turn runs, and the next one starts with
+    /// the new command line.
+    fn wants_new_tools(&self, st: &State) -> bool {
+        st.process.is_some() && st.run.as_ref().is_some_and(|run| run.stale)
     }
 
     /// Takes the process of a chat out and stops it in a task of its own:
@@ -1482,7 +1531,7 @@ impl Engine {
             }
             // The head waits for a process with the default model, or with
             // no session of before.
-            (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st)) => {
+            (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st)) => {
                 self.begin_stop(chat, st, "stopped");
                 st.want_start = true;
             }
@@ -1701,11 +1750,17 @@ impl Engine {
     // ----------------------------------------------------------- commands
 
     pub(crate) async fn create_chat(&self, create: pb::CreateChat) -> Result<pb::Chat, EngineError> {
+        self.create_chat_in(create, "", String::new()).await
+    }
+
+    /// `create_chat`, with the parent of a nested chat (`run_agent`, empty
+    /// for a chat of the owner) and its first title.
+    async fn create_chat_in(&self, create: pb::CreateChat, parent_chat_id: &str, title: String) -> Result<pb::Chat, EngineError> {
         let workspace = self.workspace(&create.workspace_id)?;
         if workspace.state != pb::WorkspaceState::Ready as i32 {
             return Err(failed(ErrorCode::FailedPrecondition, "this workspace is not ready"));
         }
-        check_argument("the model", &create.model)?;
+        check_model(&create.model)?;
         check_argument("the effort", &create.effort)?;
         let (accounts, _) = self.claude_accounts(&workspace.workspace_id)?;
         // Section 3.2. The alias of an account is its name.
@@ -1727,7 +1782,7 @@ impl Engine {
             workspace_id: workspace.workspace_id,
             agent: AGENT.to_string(),
             account,
-            title: String::new(),
+            title,
             model: create.model,
             effort: create.effort,
             native_session_id: String::new(),
@@ -1742,10 +1797,14 @@ impl Engine {
         let capabilities: Vec<String> = CLAUDE_CAPABILITIES.map(String::from).to_vec();
         self.store(|s| {
             s.insert_chat(&row)?;
+            if !parent_chat_id.is_empty() {
+                s.set_parent_chat_id(&row.chat_id, parent_chat_id)?;
+            }
             s.set_chat_capabilities(&row.chat_id, &capabilities)
         })?;
         let mut state = State::new(row, journal);
         state.capabilities = capabilities;
+        state.parent_chat_id = parent_chat_id.to_string();
         let chat = self.add_chat(state)?;
         let mut st = chat.state.lock().await;
         self.publish_chat(&mut st);
@@ -1777,7 +1836,7 @@ impl Engine {
             check_title(title)?;
         }
         if let Some(model) = &update.model {
-            check_argument("the model", model)?;
+            check_model(model)?;
         }
         if let Some(effort) = &update.effort {
             check_argument("the effort", effort)?;
@@ -2325,6 +2384,7 @@ impl State {
             agent_version: String::new(),
             open: Vec::new(),
             published: None,
+            parent_chat_id: String::new(),
             loading: false,
             loaded: None,
             want_start: false,

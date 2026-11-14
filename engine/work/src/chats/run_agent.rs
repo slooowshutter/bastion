@@ -8,20 +8,317 @@
 //! `RUN_AGENT_MAX` (from `Waits`) for the end of the first turn of the
 //! nested chat, counted from the answer of the question.
 
-use pitwall_agent::hub::CallOutcome;
-use pitwall_core::not_built;
-use pitwall_protocol::pb;
-use serde_json::Value;
+use std::sync::Arc;
 
+use pitwall_agent::Source;
+use pitwall_agent::hub::CallOutcome;
+use pitwall_agent::notes;
+use pitwall_core::EngineError;
+use pitwall_core::limits::{PROMPT_TEXT_MAX_BYTES, RUN_AGENT_RESULT_MAX_BYTES};
+use pitwall_protocol::ids::new_id;
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
+use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_protocol::pb::prompt_block::Block;
+use serde_json::Value;
+use tokio::sync::broadcast;
+
+use super::read::{Origin, read_stored};
+use super::{Chat, not_a_model, title_of};
 use crate::chats::hub_calls::CallGuard;
 use crate::engine::Engine;
+use crate::tool_memory::ChatFacts;
+
+/// The lock of one workspace for a nested run (13.2 rule 4). Dropping it
+/// gives the workspace back, also when the task panics.
+struct RunLock<'a> {
+    engine: &'a Engine,
+    workspace_id: String,
+}
+
+impl<'a> RunLock<'a> {
+    /// `None`: another run holds the workspace.
+    fn take(engine: &'a Engine, workspace_id: &str) -> Option<RunLock<'a>> {
+        let mut locks = engine.inner.run_locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.insert(workspace_id.to_string()).then(|| RunLock {
+            engine,
+            workspace_id: workspace_id.to_string(),
+        })
+    }
+}
+
+impl Drop for RunLock<'_> {
+    fn drop(&mut self) {
+        let mut locks = self
+            .engine
+            .inner
+            .run_locks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        locks.remove(&self.workspace_id);
+    }
+}
+
+/// How the first turn of a nested chat ended.
+enum FirstTurn {
+    Completed {
+        text: String,
+        cut: bool,
+    },
+    /// The status name and the error or notice text.
+    Other {
+        status: String,
+        detail: String,
+    },
+}
+
+fn error(text: impl Into<String>) -> Option<CallOutcome> {
+    Some(CallOutcome::Text {
+        text: text.into(),
+        is_error: true,
+    })
+}
+
+/// `TURN_STATUS_FAILED` → `failed`.
+fn status_name(status: pb::TurnStatus) -> String {
+    status.as_str_name().trim_start_matches("TURN_STATUS_").to_lowercase()
+}
+
+/// The result of a completed turn (13.2 rule 9).
+fn completed_text(text: &str, cut: bool, title: &str) -> String {
+    let mut end = text.len().min(RUN_AGENT_RESULT_MAX_BYTES);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut out = text[..end].to_string();
+    if cut || end < text.len() {
+        out.push_str("\n[cut by Pitwall]");
+    }
+    out.push_str(&format!("\n(chat: {title})"));
+    out
+}
+
+/// The first turn of the stored events of a journal, once it ended.
+fn first_turn_of(dir: &std::path::Path, origin: Origin, last: u64) -> Result<Option<FirstTurn>, EngineError> {
+    let (mut text, mut cut, mut notice, mut ended) = (String::new(), false, String::new(), None);
+    read_stored(dir, origin, last, |event| {
+        match event.body {
+            Some(EventBody::ItemCompleted(done)) => {
+                if let Some(item) = done.item.filter(|item| item.kind() == pb::ItemKind::AssistantText) {
+                    text = item.text;
+                    cut = item.text_cut;
+                }
+            }
+            Some(EventBody::Notice(found)) if found.level() != pb::NoticeLevel::Info => notice = found.text,
+            Some(EventBody::TurnCompleted(done)) => {
+                ended = Some(done);
+                return false;
+            }
+            _ => {}
+        }
+        true
+    })?;
+    Ok(ended.map(|done| match done.status() {
+        pb::TurnStatus::Completed => FirstTurn::Completed { text, cut },
+        status => FirstTurn::Other {
+            status: status_name(status),
+            detail: if done.error_message.is_empty() {
+                notice
+            } else {
+                done.error_message
+            },
+        },
+    }))
+}
 
 impl Engine {
     /// Runs one call of `run_agent` of `chat` (13.2 rules 2 to 10). `None`:
     /// the call ended by one of the ways of 5.3 (the nested chat is
     /// interrupted, and no reply is written).
     pub(crate) async fn run_agent(&self, chat: &pb::Chat, arguments: Value, guard: &CallGuard) -> Option<CallOutcome> {
-        let _ = (chat, arguments, guard);
-        not_built("E414")
+        // 2. One level.
+        if !chat.parent_chat_id.is_empty() {
+            return error("A nested chat cannot start another agent.");
+        }
+        // 3. The agent, the task and the model.
+        let text = |key: &str| arguments.get(key).and_then(Value::as_str).unwrap_or_default();
+        let (agent, task, model) = (text("agent"), text("task"), text("model"));
+        let agents = self.registry_agents(chat).await;
+        if !agents.iter().any(|id| id == agent) {
+            return error(format!("No agent {agent}. Agents: {}.", agents.join(", ")));
+        }
+        if task.is_empty() || task.len() > PROMPT_TEXT_MAX_BYTES {
+            return error(format!("The task must be 1 to {PROMPT_TEXT_MAX_BYTES} bytes."));
+        }
+        if !pitwall_agent::tools::is_model_name(model) {
+            return error(not_a_model(model));
+        }
+        // 4. One run at a time for a workspace.
+        let Some(_lock) = RunLock::take(self, &chat.workspace_id) else {
+            return error("Another agent runs in this workspace now. Try again when it ends.");
+        };
+        // 5. The nested chat.
+        let blocks = vec![pb::PromptBlock {
+            block: Some(Block::Text(task.to_string())),
+        }];
+        let title = title_of(&blocks);
+        let create = pb::CreateChat {
+            workspace_id: chat.workspace_id.clone(),
+            account: String::new(),
+            model: model.to_string(),
+            effort: String::new(),
+            agent: agent.to_string(),
+        };
+        let nested = match self.create_chat_in(create, &chat.chat_id, title.clone()).await {
+            Ok(nested) => nested,
+            Err(failed) if failed.code == ErrorCode::LimitExceeded => return error("This workspace has too many chats."),
+            Err(failed) => {
+                tracing::error!(error = %failed, chat = %chat.chat_id, "run_agent: the nested chat was not made");
+                return error(format!("The agent's turn ended: failed. {}", failed.message));
+            }
+        };
+        let nested_chat = match self.chat(&nested.chat_id) {
+            Ok(nested_chat) => nested_chat,
+            Err(failed) => return error(format!("The agent's turn ended: failed. {}", failed.message)),
+        };
+        // 6. The note in the calling chat, then the prompt.
+        if let Err(failed) = self.note_nested_run(&chat.chat_id, &nested.chat_id, agent, model, &title).await {
+            tracing::error!(error = %failed, chat = %chat.chat_id, "run_agent: the note nested_run was not written");
+        }
+        let mut events = nested_chat.events.subscribe();
+        let send = pb::SendPrompt {
+            chat_id: nested.chat_id.clone(),
+            prompt_id: new_id(),
+            blocks,
+        };
+        if let Err(failed) = self.send_prompt(send).await {
+            return error(format!("The agent's turn ended: failed. {}", failed.message));
+        }
+        // 7 and 8. The wait for the first turn, or its end.
+        let wait = self.inner.waits.run_agent;
+        let ended = tokio::select! {
+            ended = self.first_turn(&nested_chat, &mut events) => ended,
+            () = tokio::time::sleep(wait) => {
+                self.interrupt_nested(&nested.chat_id).await;
+                return error(format!(
+                    "The agent did not end in {} minutes. It was stopped. Its chat stays.",
+                    wait.as_secs().div_ceil(60)
+                ));
+            }
+            () = guard.ended() => {
+                self.interrupt_nested(&nested.chat_id).await;
+                return None;
+            }
+        };
+        // 9. The result.
+        match ended {
+            Ok(FirstTurn::Completed { text, cut }) => Some(CallOutcome::Text {
+                text: completed_text(&text, cut, &title),
+                is_error: false,
+            }),
+            Ok(FirstTurn::Other { status, detail }) => error(format!("The agent's turn ended: {status}. {detail}")),
+            Err(failed) => {
+                tracing::error!(error = %failed, chat = %nested.chat_id, "run_agent: the first turn could not be read");
+                error(format!("The agent's turn ended: failed. {}", failed.message))
+            }
+        }
+    }
+
+    /// The IDs of the agents of the registry (CONTRACTS-5.md section 3).
+    async fn registry_agents(&self, chat: &pb::Chat) -> Vec<String> {
+        let facts = ChatFacts {
+            chat_id: chat.chat_id.clone(),
+            organization_id: String::new(),
+            workspace_id: chat.workspace_id.clone(),
+            family: None,
+            nested: false,
+        };
+        match self.tool_memory().await {
+            Ok(memory) => memory.input_for(&facts).agents.into_iter().map(|(id, _)| id).collect(),
+            Err(failed) => {
+                tracing::error!(error = %failed, "run_agent: the agents are not known");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The note `nested_run` in the journal of the calling chat (13.2 rule 6).
+    async fn note_nested_run(&self, parent: &str, nested: &str, agent: &str, model: &str, title: &str) -> Result<(), EngineError> {
+        let chat = self.chat(parent)?;
+        let mut st = chat.state.lock().await;
+        self.record(&chat, &mut st, Source::Engine, &notes::nested_run(nested, agent, model, title))?;
+        self.publish_chat(&mut st);
+        Ok(())
+    }
+
+    /// The nested chat is interrupted, with its queue (13.2 rule 8).
+    async fn interrupt_nested(&self, chat_id: &str) {
+        let interrupt = pb::InterruptChat {
+            chat_id: chat_id.to_string(),
+            cancel_queued: true,
+        };
+        if let Err(failed) = self.interrupt_chat(interrupt).await {
+            tracing::error!(error = %failed, chat = %chat_id, "run_agent: the nested chat could not be interrupted");
+        }
+    }
+
+    /// Waits for the end of the first turn of a nested chat. The stream is
+    /// only the signal: the turn is read from the stored events, so an
+    /// event lost by a slow reader changes nothing. An error notice before
+    /// any turn is a start that failed.
+    async fn first_turn(&self, chat: &Arc<Chat>, events: &mut broadcast::Receiver<pb::AgentEvent>) -> Result<FirstTurn, EngineError> {
+        let mut started = false;
+        loop {
+            match events.recv().await {
+                Ok(event) => match event.body {
+                    Some(EventBody::TurnStarted(_)) => started = true,
+                    Some(EventBody::Notice(notice)) if !started && notice.level() == pb::NoticeLevel::Error => {
+                        return Ok(FirstTurn::Other {
+                            status: "failed".to_string(),
+                            detail: notice.text,
+                        });
+                    }
+                    Some(EventBody::TurnCompleted(_)) => {}
+                    _ => continue,
+                },
+                Err(broadcast::error::RecvError::Lagged(_)) => {}
+                Err(broadcast::error::RecvError::Closed) => {
+                    return Err(EngineError::internal("the nested chat", "its events ended"));
+                }
+            }
+            if let Some(ended) = self.read_first_turn(chat).await? {
+                return Ok(ended);
+            }
+        }
+    }
+
+    async fn read_first_turn(&self, chat: &Arc<Chat>) -> Result<Option<FirstTurn>, EngineError> {
+        let (kind, last) = {
+            let st = chat.state.lock().await;
+            (st.decoder.kind(), st.row.last_seq)
+        };
+        let dir = chat.dir.clone();
+        tokio::task::spawn_blocking(move || {
+            // The journal is read from its start: the first turn is near it.
+            first_turn_of(&dir, Origin::start(kind), last)
+        })
+        .await
+        .map_err(|failed| EngineError::internal("reading a nested chat", failed))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn e414_the_result_is_cut_at_a_character_border() {
+        let text = "é".repeat(RUN_AGENT_RESULT_MAX_BYTES);
+        let out = completed_text(&text, false, "t");
+        let kept = out.strip_suffix("\n[cut by Pitwall]\n(chat: t)").expect("the cut line");
+        assert!(kept.len() <= RUN_AGENT_RESULT_MAX_BYTES && kept.chars().all(|c| c == 'é'));
+        // A text that the decoder cut is said to be cut too.
+        assert_eq!(completed_text("short", true, "t"), "short\n[cut by Pitwall]\n(chat: t)");
+        assert_eq!(status_name(pb::TurnStatus::Interrupted), "interrupted");
     }
 }

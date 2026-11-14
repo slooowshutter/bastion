@@ -11,14 +11,19 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use pitwall_agent::hub::CallOutcome;
-use pitwall_core::limits::{DEVICE_NAME_MAX, DEVICE_PENDING_MAX, DEVICES_MAX};
-use pitwall_core::{EngineError, not_built};
+use pitwall_core::EngineError;
+use pitwall_core::limits::{
+    DEVICE_COMMAND_MAX_BYTES, DEVICE_CWD_MAX_BYTES, DEVICE_NAME_MAX, DEVICE_OUTPUT_MAX_BYTES, DEVICE_PENDING_MAX,
+    DEVICE_RUN_DEFAULT_TIMEOUT, DEVICE_RUN_MAX_TIMEOUT, DEVICES_MAX,
+};
 use pitwall_net::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
+use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::host_event::Event;
+use pitwall_protocol::pb::{DeviceDecision, ErrorCode};
 use pitwall_store::{DeviceToolRow, Store, StoreError};
 use pitwall_term::registry::{Caller, DeviceSubscription};
 use serde_json::Value;
@@ -26,7 +31,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::chats::hub_calls::CallGuard;
 use crate::engine::{Engine, now_ms};
-use crate::tool_memory::ToolMemory;
+use crate::tool_memory::{ChatFacts, ToolMemory};
 
 /// At most `DEVICE_PENDING_MAX` requests of a device wait, and each gives at
 /// most two events (the request and its `cancelled`).
@@ -35,11 +40,27 @@ const DEVICE_EVENTS_QUEUE: usize = DEVICE_PENDING_MAX * 2;
 /// One live subscription of a `device` stream.
 struct Subscriber {
     id: u64,
-    #[allow(dead_code)] // Card E415b sends the requests on it.
     events: mpsc::Sender<pb::device_event::Event>,
     /// Dropped by `unregister_device`: the watcher then drops its sender too,
     /// so the receiver gets `None`.
     _stop: oneshot::Sender<()>,
+}
+
+/// How a request that waits ends, for its `device_run`.
+enum Answer {
+    /// The device answered (14.7).
+    Decided(DeviceDecision, Option<pb::DeviceRunResult>),
+    /// The device turned the tool off (14.2 rule 4).
+    Off,
+}
+
+/// One request that waits for its device.
+struct Waiting {
+    device_id: String,
+    request: pb::DeviceRunRequest,
+    /// Who takes the entry out of the map decides: the answer, the
+    /// unregister, the time limit or the end of the call.
+    answer: oneshot::Sender<Answer>,
 }
 
 /// The devices that hold a `device` stream, and the requests that wait.
@@ -47,6 +68,8 @@ pub(crate) struct DeviceTools {
     /// The subscriptions of each device ID. A device with one or more is `connected`.
     streams: Mutex<HashMap<String, Vec<Subscriber>>>,
     next_id: AtomicU64,
+    /// The requests that wait, by request ID. Locked after `streams` when both are.
+    requests: Mutex<HashMap<String, Waiting>>,
 }
 
 impl DeviceTools {
@@ -54,7 +77,50 @@ impl DeviceTools {
         DeviceTools {
             streams: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
+            requests: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn requests(&self) -> std::sync::MutexGuard<'_, HashMap<String, Waiting>> {
+        // A poisoned lock only means that a thread panicked while it held
+        // it; the map is still whole.
+        self.requests.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The requests of a device that wait, oldest first.
+    fn pending(&self, device_id: &str) -> Vec<pb::DeviceRunRequest> {
+        let mut pending: Vec<pb::DeviceRunRequest> = self
+            .requests()
+            .values()
+            .filter(|waiting| waiting.device_id == device_id)
+            .map(|waiting| waiting.request.clone())
+            .collect();
+        pending.sort_by_key(|request| request.expires_ms.saturating_sub(u64::from(request.timeout_s) * 1000));
+        pending
+    }
+
+    /// Sends one event to every subscription of a device. A full or closed
+    /// queue is logged: the reset of the next subscribe says the truth.
+    fn send(&self, device_id: &str, event: pb::device_event::Event) {
+        let streams = match self.streams.lock() {
+            Ok(streams) => streams,
+            Err(_) => return tracing::error!(device = %device_id, "a device event was not sent: the lock of the streams is poisoned"),
+        };
+        for sub in streams.get(device_id).into_iter().flatten() {
+            if let Err(error) = sub.events.try_send(event.clone()) {
+                tracing::warn!(%error, device = %device_id, "a device event was not sent");
+            }
+        }
+    }
+
+    /// The host stops waiting for a request: it goes, and the device gets `cancelled`.
+    /// False: something else took it first.
+    fn cancel(&self, request_id: &str) -> bool {
+        let Some(waiting) = self.requests().remove(request_id) else {
+            return false;
+        };
+        self.send(&waiting.device_id, pb::device_event::Event::Cancelled(request_id.to_string()));
+        true
     }
 
     fn streams(&self) -> Result<std::sync::MutexGuard<'_, HashMap<String, Vec<Subscriber>>>, StoreError> {
@@ -181,6 +247,19 @@ impl Engine {
             let list = devices_now(s, &streams, Some(memory))?;
             Ok(removed.then_some(list))
         })?;
+        // Every request of the device that waits ends (14.2 rule 4).
+        let ended: Vec<Waiting> = {
+            let mut requests = self.inner.devices.requests();
+            let ids: Vec<String> = requests
+                .iter()
+                .filter(|(_, waiting)| waiting.device_id == device_id)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.iter().filter_map(|id| requests.remove(id)).collect()
+        };
+        for waiting in ended {
+            let _ = waiting.answer.send(Answer::Off);
+        }
         // Safe to repeat: no row, nothing to tell.
         let Some(list) = removed else { return Ok(()) };
         let id = device_id.to_string();
@@ -217,9 +296,11 @@ impl Engine {
                 _stop: stop,
             });
             let list = devices_now(s, &streams, Some(memory))?;
-            Ok(Some(list))
+            // Under the lock of the streams: a request made now is either
+            // in the reset or sent on this subscription.
+            Ok(Some((list, self.inner.devices.pending(device_id))))
         })?;
-        let Some(list) = found else {
+        let Some((list, pending)) = found else {
             return Err(EngineError::new(
                 ErrorCode::FailedPrecondition,
                 "this device did not turn the device tool on",
@@ -228,7 +309,7 @@ impl Engine {
         self.publish_device(device_id, list);
         tokio::spawn(watch_end(Arc::downgrade(&self.inner), device_id.to_string(), id, watcher, stopped));
         Ok(DeviceSubscription {
-            reset: pb::DeviceReset::default(),
+            reset: pb::DeviceReset { pending },
             events: receiver,
         })
     }
@@ -305,8 +386,26 @@ impl Engine {
     /// `ALLOWED_BY_LIST`; a result above `DEVICE_OUTPUT_MAX_BYTES`:
     /// `INVALID_ARGUMENT`.
     pub(crate) async fn answer_device_run(&self, caller: &Caller, answer: pb::AnswerDeviceRun) -> Result<(), EngineError> {
-        let _ = (caller, answer);
-        not_built("E415b")
+        if caller.local {
+            return Err(EngineError::new(
+                ErrorCode::FailedPrecondition,
+                "the device tool is only for a device over the tailnet",
+            ));
+        }
+        let decision = check_answer(&answer)?;
+        let waiting = {
+            let mut requests = self.inner.devices.requests();
+            // Nothing of the answer names the device: the connection does.
+            match requests.get(&answer.request_id) {
+                Some(waiting) if waiting.device_id == caller.device_id => requests.remove(&answer.request_id),
+                _ => None,
+            }
+        };
+        if let Some(waiting) = waiting {
+            // The call may have ended in between: then nobody reads it.
+            let _ = waiting.answer.send(Answer::Decided(decision, answer.result));
+        }
+        Ok(())
     }
 
     /// E415b. One call of `device_run` of `chat` (14.3), with the result
@@ -314,8 +413,242 @@ impl Engine {
     /// device gets the event `cancelled`, and no reply is written). The log
     /// holds the length of the command, never the command or the output.
     pub(crate) async fn device_run(&self, chat: &pb::Chat, arguments: Value, guard: &CallGuard) -> Option<CallOutcome> {
-        let _ = (chat, arguments, guard);
-        not_built("E415b")
+        let refused = |text: String| Some(CallOutcome::Text { text, is_error: true });
+        let asked = match Asked::of(&arguments) {
+            Ok(asked) => asked,
+            Err(text) => return refused(text),
+        };
+        let devices = match self.store(|s| s.device_tools()) {
+            Ok(devices) => devices,
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "device_run: the devices cannot be read");
+                return refused("Pitwall could not read its devices. The command did not run.".to_string());
+            }
+        };
+        let wanted = asked.device.to_lowercase();
+        let Some(row) = devices.iter().find(|row| row.name.to_lowercase() == wanted) else {
+            let names: Vec<&str> = devices.iter().map(|row| row.name.as_str()).collect();
+            return refused(format!("No device named {}. Devices: {}.", asked.device, names.join(", ")));
+        };
+        let name = row.name.clone();
+        let workspace_name = self.workspace(&chat.workspace_id).map(|w| w.name).unwrap_or_default();
+        let agent_name = self.agent_name(chat).await;
+        let waits = &self.inner.waits;
+        let timeout = Duration::from_secs(u64::from(asked.timeout_s));
+        let wait = waits.device_approval + timeout + waits.device_reply_margin;
+        let request = pb::DeviceRunRequest {
+            request_id: new_id(),
+            command: asked.command,
+            cwd: asked.cwd,
+            timeout_s: asked.timeout_s,
+            chat_title: chat.title.clone(),
+            workspace_name,
+            agent_name,
+            expires_ms: now_ms() + wait.as_millis() as u64,
+        };
+        let request_id = request.request_id.clone();
+        let command_bytes = request.command.len();
+        let (answer, answered) = oneshot::channel();
+        // The streams are locked over the insert and the send: a subscribe
+        // gets the request in its reset or as an event, never both or none.
+        {
+            let Ok(streams) = self.inner.devices.streams.lock() else {
+                tracing::error!(chat = %chat.chat_id, "device_run: the lock of the device streams is poisoned");
+                return refused("Pitwall could not reach its devices. The command did not run.".to_string());
+            };
+            if !DeviceTools::is_connected(&streams, &row.device_id) {
+                return refused(format!("{name} is not connected now. It must be awake, with Pitwall open."));
+            }
+            let mut requests = self.inner.devices.requests();
+            if requests.values().filter(|waiting| waiting.device_id == row.device_id).count() >= DEVICE_PENDING_MAX {
+                return refused(format!("{name} has too many commands that wait."));
+            }
+            requests.insert(
+                request_id.clone(),
+                Waiting {
+                    device_id: row.device_id.clone(),
+                    request: request.clone(),
+                    answer,
+                },
+            );
+            drop(requests);
+            for sub in streams.get(&row.device_id).into_iter().flatten() {
+                if let Err(error) = sub.events.try_send(pb::device_event::Event::Request(request.clone())) {
+                    tracing::warn!(%error, device = %name, "device_run: a request was not sent");
+                }
+            }
+        }
+        let started = Instant::now();
+        tracing::info!(device = %name, chat = %chat.chat_id, command_bytes, "device_run: a request waits for the device");
+        let outcome = tokio::select! {
+            answer = answered => answer.ok(),
+            () = tokio::time::sleep(wait) => {
+                // An answer that came at the same moment wins.
+                if !self.inner.devices.cancel(&request_id) {
+                    return None;
+                }
+                tracing::info!(device = %name, chat = %chat.chat_id, "device_run: the device did not answer");
+                return refused(format!("{name} did not answer."));
+            }
+            () = guard.ended() => {
+                self.inner.devices.cancel(&request_id);
+                tracing::info!(device = %name, chat = %chat.chat_id, "device_run: the call ended before an answer");
+                return None;
+            }
+        };
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        match outcome {
+            Some(Answer::Decided(decision, result)) => {
+                let exit_code = result.as_ref().and_then(|result| result.exit_code);
+                tracing::info!(device = %name, chat = %chat.chat_id, ?decision, ?exit_code, elapsed_ms, "device_run: the device answered");
+                Some(result_text(
+                    &name,
+                    decision,
+                    result.as_ref(),
+                    asked.timeout_s,
+                    waits.device_approval,
+                ))
+            }
+            Some(Answer::Off) => refused(format!("{name} turned the device tool off.")),
+            // The sender went with no answer: only an end of the engine does that.
+            None => None,
+        }
+    }
+
+    /// The name of the agent entry of a chat, for the card.
+    async fn agent_name(&self, chat: &pb::Chat) -> String {
+        let facts = ChatFacts {
+            chat_id: chat.chat_id.clone(),
+            organization_id: String::new(),
+            workspace_id: chat.workspace_id.clone(),
+            family: None,
+            nested: false,
+        };
+        let agents = match self.tool_memory().await {
+            Ok(memory) => memory.input_for(&facts).agents,
+            Err(error) => {
+                tracing::warn!(%error, "device_run: the agents are not known");
+                Vec::new()
+            }
+        };
+        agents
+            .into_iter()
+            .find(|(id, _)| *id == chat.agent)
+            .map_or_else(|| chat.agent.clone(), |(_, name)| name)
+    }
+}
+
+/// The arguments of a call of `device_run` that the host checks (14.3 rule 1).
+struct Asked {
+    device: String,
+    command: String,
+    cwd: String,
+    timeout_s: u32,
+}
+
+impl Asked {
+    /// The text of the rule that failed, for the agent. The command and
+    /// the folder go as they are: only the device can judge them.
+    fn of(arguments: &Value) -> Result<Asked, String> {
+        let text = |key: &str| arguments.get(key).and_then(Value::as_str);
+        let (Some(device), Some(command)) = (text("device"), text("command")) else {
+            return Err("device_run needs a device and a command, as text.".to_string());
+        };
+        if command.is_empty() || command.len() > DEVICE_COMMAND_MAX_BYTES {
+            return Err(format!("The command must be 1 to {DEVICE_COMMAND_MAX_BYTES} bytes."));
+        }
+        if command.contains('\0') {
+            return Err("The command holds a NUL.".to_string());
+        }
+        let cwd = match arguments.get("cwd") {
+            None | Some(Value::Null) => "",
+            Some(Value::String(cwd)) => cwd.as_str(),
+            Some(_) => return Err("The folder must be text.".to_string()),
+        };
+        if cwd.len() > DEVICE_CWD_MAX_BYTES {
+            return Err(format!("The folder is longer than {DEVICE_CWD_MAX_BYTES} bytes."));
+        }
+        if cwd.contains('\0') {
+            return Err("The folder holds a NUL.".to_string());
+        }
+        let max = DEVICE_RUN_MAX_TIMEOUT.as_secs();
+        let timeout_s = match arguments.get("timeout") {
+            None | Some(Value::Null) => DEVICE_RUN_DEFAULT_TIMEOUT.as_secs(),
+            Some(value) => match value.as_u64() {
+                Some(seconds) if (1..=max).contains(&seconds) => seconds,
+                _ => return Err(format!("The time limit must be 1 to {max} seconds.")),
+            },
+        };
+        Ok(Asked {
+            device: device.to_string(),
+            command: command.to_string(),
+            cwd: cwd.to_string(),
+            timeout_s: u32::try_from(timeout_s).map_err(|_| format!("The time limit must be 1 to {max} seconds."))?,
+        })
+    }
+}
+
+/// The checks of an answer (section 2, the row `answer_device_run`).
+fn check_answer(answer: &pb::AnswerDeviceRun) -> Result<DeviceDecision, EngineError> {
+    let decision = DeviceDecision::try_from(answer.decision).unwrap_or(DeviceDecision::Unspecified);
+    let result = answer.result.as_ref();
+    match decision {
+        DeviceDecision::Unspecified => return Err(EngineError::invalid("a device decision is needed")),
+        DeviceDecision::Failed if result.is_none_or(|result| result.error.is_empty()) => {
+            return Err(EngineError::invalid("FAILED needs result.error"));
+        }
+        DeviceDecision::RunOnce | DeviceDecision::Always | DeviceDecision::AllowedByList if result.is_none() => {
+            return Err(EngineError::invalid("a command that ran needs its result"));
+        }
+        _ => {}
+    }
+    if result.is_some_and(|result| result.output.len() > DEVICE_OUTPUT_MAX_BYTES) {
+        return Err(EngineError::invalid(format!(
+            "the output of a device command is at most {DEVICE_OUTPUT_MAX_BYTES} bytes"
+        )));
+    }
+    Ok(decision)
+}
+
+/// What the agent gets for an answer of the device (14.7).
+fn result_text(
+    name: &str,
+    decision: DeviceDecision,
+    result: Option<&pb::DeviceRunResult>,
+    timeout_s: u32,
+    approval: Duration,
+) -> CallOutcome {
+    let error = |text: String| CallOutcome::Text { text, is_error: true };
+    match (decision, result) {
+        (DeviceDecision::RunOnce | DeviceDecision::Always | DeviceDecision::AllowedByList, Some(result)) => {
+            let mut text = if result.timed_out {
+                format!("stopped after the time limit of {timeout_s} seconds")
+            } else if let Some(code) = result.exit_code {
+                format!("exit code {code}")
+            } else {
+                format!("stopped by {}", result.signal)
+            };
+            text.push('\n');
+            text.push_str(&result.output);
+            if result.output_cut {
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                text.push_str(&format!("[output cut at {DEVICE_OUTPUT_MAX_BYTES} bytes]"));
+            }
+            CallOutcome::Text { text, is_error: false }
+        }
+        (DeviceDecision::Deny, _) => error(format!("The owner denied this command on {name}.")),
+        (DeviceDecision::NoAnswer, _) => error(format!(
+            "Nobody answered on {name} in {} minutes. The command did not run.",
+            approval.as_secs().div_ceil(60)
+        )),
+        (DeviceDecision::Failed, result) => error(format!(
+            "{name} could not run the command: {}",
+            result.map(|result| result.error.as_str()).unwrap_or_default()
+        )),
+        // `check_answer` let no other pair through.
+        _ => error(format!("{name} gave an answer that Pitwall does not know.")),
     }
 }
 
@@ -381,6 +714,35 @@ mod tests {
             let error = check_caller(&refused).expect_err("refused");
             assert_eq!(error.code, ErrorCode::FailedPrecondition, "{refused:?}");
         }
+    }
+
+    #[test]
+    fn e415b_a_timeout_that_is_no_whole_number_is_refused() {
+        for timeout in [serde_json::json!(1.5), serde_json::json!("7"), serde_json::json!(-1)] {
+            let arguments = serde_json::json!({ "device": "a", "command": "date", "timeout": timeout });
+            assert!(Asked::of(&arguments).is_err(), "{timeout}");
+        }
+        let asked = Asked::of(&serde_json::json!({ "device": "a", "command": " date ", "cwd": null })).expect("asked");
+        assert_eq!((asked.command.as_str(), asked.cwd.as_str()), (" date ", ""));
+    }
+
+    #[test]
+    fn e415b_output_cut_starts_a_line_of_its_own() {
+        let result = pb::DeviceRunResult {
+            exit_code: Some(0),
+            output: "no end".to_string(),
+            output_cut: true,
+            ..Default::default()
+        };
+        let CallOutcome::Text { text, is_error } = result_text("a", DeviceDecision::RunOnce, Some(&result), 60, Duration::from_secs(300))
+        else {
+            panic!("not a text");
+        };
+        assert!(!is_error);
+        assert_eq!(
+            text,
+            format!("exit code 0\nno end\n[output cut at {DEVICE_OUTPUT_MAX_BYTES} bytes]")
+        );
     }
 
     #[test]

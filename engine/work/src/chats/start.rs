@@ -1,22 +1,95 @@
 //! Card E37. What the engine does for each chat at its start
 //! (CONTRACTS-3.md section 6.5), and the read-only look at a journal for
-//! `pitwall doctor`.
+//! `pitwall doctor`. Card E413: what the tools put on the command line of
+//! a Claude process, and its stop when that changes (CONTRACTS-4.md 10.6).
 
 use std::path::Path;
+use std::sync::Arc;
 
 use pitwall_agent::decode::{AnyDecoder, decoder_version};
 use pitwall_agent::journal::{self, Journal};
+use pitwall_agent::tools::Family;
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::limits::JOURNAL_RECORD_HEAD;
+use pitwall_core::limits::SUBAGENTS_ARG_MAX_BYTES;
 use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
-use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store};
+use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, SharedStore, Store, SubAgentRow};
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
 
 use super::read::{Origin, blocks_at, rebuild_usage};
-use super::{NEW_SESSION, Queued, State, journal_error, preview_of, read_kind};
+use super::{Chat, NEW_SESSION, Queued, State, journal_error, kind_of_agent, preview_of, read_kind};
 use crate::engine::{Engine, now_ms};
+use crate::tool_memory::ChatFacts;
+
+/// The notice of a stop after a change of the tools (CONTRACTS-4.md 10.6).
+const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
+
+/// The notice of 12.3.
+pub(super) const AGENTS_TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
+
+/// What the tools give one start of a Claude process (10.5, 12.3), and the
+/// offered hub names of the chat (5.2).
+#[derive(Hash)]
+pub(super) struct ToolStart {
+    /// The names of the built-in tools that are off, sorted.
+    pub(super) disallowed: Vec<String>,
+    /// The JSON of `--agents`. Empty: no flag.
+    pub(super) agents_json: String,
+    /// The sub-agents passed `SUBAGENTS_ARG_MAX_BYTES`: the flag is left out.
+    pub(super) too_large: bool,
+    offered: Vec<String>,
+}
+
+impl ToolStart {
+    /// The digest of 10.6. Not the prompt, the model or the connection of a
+    /// server: these are not in `ToolStart`.
+    pub(super) fn digest(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.hash(&mut hasher);
+        hasher.finish()
+    }
+}
+
+/// The built-in list of a `session_started`, without the hub (10.3).
+pub(super) fn builtins_of(tools: &[String]) -> Vec<String> {
+    tools.iter().filter(|name| !name.starts_with("mcp__pitwall__")).cloned().collect()
+}
+
+/// The JSON of `--agents` (12.3): `model` and `tools` are left out when empty.
+fn agents_json(rows: &[SubAgentRow]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut agents = serde_json::Map::new();
+    for row in rows {
+        let mut agent = serde_json::Map::new();
+        agent.insert("description".to_string(), Value::from(row.description.clone()));
+        agent.insert("prompt".to_string(), Value::from(row.prompt.clone()));
+        if !row.model.is_empty() {
+            agent.insert("model".to_string(), Value::from(row.model.clone()));
+        }
+        if !row.tools.is_empty() {
+            agent.insert("tools".to_string(), Value::from(row.tools.clone()));
+        }
+        agents.insert(row.name.clone(), Value::Object(agent));
+    }
+    Value::Object(agents).to_string()
+}
+
+/// The names of the `builtin:claude:` keys whose state for the chat is
+/// `OFF` (10.2 rule 1, 10.5), sorted.
+fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap<String, pb::ToolState>) -> Vec<String> {
+    let keys: BTreeSet<&String> = organization.keys().chain(workspace.keys()).collect();
+    keys.into_iter()
+        .filter(|key| workspace.get(*key).or_else(|| organization.get(*key)) == Some(&pb::ToolState::Off))
+        .filter_map(|key| key.strip_prefix("builtin:claude:"))
+        .map(str::to_string)
+        .collect()
+}
 
 /// How the notice of a change of account that did not finish starts.
 const UNFINISHED: &str = "The change to account";
@@ -301,17 +374,127 @@ fn check_journal_with(dir: &Path, between: impl FnOnce()) -> Result<(u64, u64), 
 }
 
 impl Engine {
+    /// What `ToolMemory` needs to know of the chat of a row.
+    fn facts_of(&self, row: &ChatRow) -> Result<ChatFacts, EngineError> {
+        let workspace = self.workspace(&row.workspace_id)?;
+        let project = self.project(&workspace.project_id)?;
+        let parent = self.store(|s| s.parent_chat_id(&row.chat_id))?;
+        Ok(ChatFacts {
+            chat_id: row.chat_id.clone(),
+            organization_id: project.organization_id,
+            workspace_id: row.workspace_id.clone(),
+            family: Family::of(&row.agent, ""),
+            nested: !parent.is_empty(),
+        })
+    }
+
+    /// What the tools give the next start of the process of a chat.
+    pub(super) async fn tool_start(&self, row: &ChatRow) -> Result<ToolStart, EngineError> {
+        let facts = self.facts_of(row)?;
+        self.tool_start_of(&facts).await
+    }
+
+    async fn tool_start_of(&self, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
+        let memory = self.tool_memory().await?;
+        let input = memory.input_for(facts);
+        let subagents = self.store(|s| s.subagents_of(&facts.organization_id, Family::Claude.name()))?;
+        let mut agents_json = agents_json(&subagents);
+        let too_large = agents_json.len() > SUBAGENTS_ARG_MAX_BYTES;
+        if too_large {
+            agents_json.clear();
+        }
+        Ok(ToolStart {
+            disallowed: disallowed(&input.organization, &input.workspace),
+            agents_json,
+            too_large,
+            offered: memory.offered_names(facts),
+        })
+    }
+
+    /// The body of the hook `tools_changed` (10.6 rule 2): each live
+    /// process of the organization (empty: every one) or the workspace
+    /// (empty: all of the organization) whose digest changed stops, an idle
+    /// one now, one in a turn or one that starts when no turn runs.
+    pub(super) async fn restart_for_tools(&self, organization_id: &str, workspace_id: &str) {
+        let chats: Vec<Arc<Chat>> = match self.chats().all.lock() {
+            Ok(all) => all.values().cloned().collect(),
+            Err(_) => return tracing::error!("the tools changed, and the list of chats could not be read: its lock is poisoned"),
+        };
+        for chat in chats {
+            if !workspace_id.is_empty() && chat.workspace_id != workspace_id {
+                continue;
+            }
+            let row = {
+                let st = chat.state.lock().await;
+                if st.process.is_none() || kind_of_agent(&st.row.agent).is_none() {
+                    continue;
+                }
+                st.row.clone()
+            };
+            let tools = match self.facts_of(&row) {
+                Ok(facts) if !organization_id.is_empty() && facts.organization_id != organization_id => continue,
+                Ok(facts) => self.tool_start_of(&facts).await,
+                Err(error) => Err(error),
+            };
+            let digest = match tools {
+                Ok(tools) => tools.digest(),
+                Err(error) => {
+                    tracing::error!(%error, chat = %chat.chat_id, "the tools changed, and the digest of a chat could not be made");
+                    continue;
+                }
+            };
+            let mut st = chat.state.lock().await;
+            if st.process.is_none() {
+                continue;
+            }
+            let Some(run) = st.run.as_mut() else { continue };
+            let was = std::mem::replace(&mut run.stale, run.digest != digest);
+            let (stale, ready) = (run.stale, run.ready);
+            if stale && !was {
+                self.notice(&chat, &mut st, pb::NoticeLevel::Info, TOOLS_CHANGED);
+            }
+            if stale && ready && st.turn.is_none() {
+                self.begin_stop(&chat, &mut st, "stopped");
+            }
+            self.publish_chat(&mut st);
+        }
+    }
+
+    /// A `session_started` of a Claude chat brought its built-in list
+    /// (10.3): it is kept in memory, and the `agent_tools` row of `claude`
+    /// is written when it differs (4.2 rule 4). A failure is logged.
+    pub(super) async fn keep_builtins(&self, row: &ChatRow, tools: Vec<String>) {
+        if Family::of(&row.agent, "") != Some(Family::Claude) {
+            return;
+        }
+        let kept = async {
+            let memory = self.tool_memory().await?;
+            self.store(|s| {
+                if s.agent_tools(Family::Claude.name())?.as_ref() != Some(&tools) {
+                    s.set_agent_tools(Family::Claude.name(), &tools, now_ms())?;
+                }
+                memory.set_chat_builtins(&row.chat_id, Family::Claude, tools.clone());
+                Ok(())
+            })
+        };
+        if let Err(error) = kept.await {
+            tracing::error!(%error, chat = %row.chat_id, "the built-in tools of a chat could not be kept");
+        }
+    }
+
     /// Reads every chat of the store at the start of the engine. A chat
     /// whose journal does not open stays out, and the log says why: its
     /// commands then answer with an error.
     pub(crate) async fn load_chats(&self) -> Result<(), EngineError> {
+        let mut parents = self.store(|s| s.parent_chat_ids())?;
         for row in self.store(|s| s.chats())? {
             let (store, paths, chat_id) = (self.inner.options.store.clone(), self.paths().clone(), row.chat_id.clone());
             let loaded = tokio::task::spawn_blocking(move || load(&store, &paths, row))
                 .await
                 .map_err(|error| EngineError::internal("reading a chat", error))?;
             match loaded {
-                Ok(state) => {
+                Ok(mut state) => {
+                    state.parent_chat_id = parents.remove(&chat_id).unwrap_or_default();
                     self.add_chat(state)?;
                 }
                 Err(error) => tracing::error!(%error, chat = %chat_id, "a chat could not be read at the start of the engine"),
@@ -355,6 +538,37 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e413_a_workspace_row_wins_and_only_claude_builtins_are_off() {
+        let organization = HashMap::from([
+            ("builtin:claude:Bash".to_string(), pb::ToolState::Off),
+            ("builtin:claude:Read".to_string(), pb::ToolState::Off),
+            ("builtin:opencode:bash".to_string(), pb::ToolState::Off),
+            ("hub:run_agent".to_string(), pb::ToolState::Off),
+        ]);
+        let workspace = HashMap::from([
+            ("builtin:claude:Read".to_string(), pb::ToolState::On),
+            ("builtin:claude:WebSearch".to_string(), pb::ToolState::Off),
+        ]);
+        assert_eq!(disallowed(&organization, &workspace), ["Bash", "WebSearch"]);
+    }
+
+    #[test]
+    fn e413_the_digest_follows_the_offered_names() {
+        let start = |offered: &[&str]| ToolStart {
+            disallowed: Vec::new(),
+            agents_json: String::new(),
+            too_large: false,
+            offered: offered.iter().map(|name| name.to_string()).collect(),
+        };
+        assert_eq!(start(&["workspace_info"]).digest(), start(&["workspace_info"]).digest());
+        assert_ne!(
+            start(&["workspace_info"]).digest(),
+            start(&["run_agent", "workspace_info"]).digest()
+        );
+        assert_eq!(builtins_of(&["Bash".to_string(), "mcp__pitwall__run_agent".to_string()]), ["Bash"]);
+    }
 
     #[test]
     fn e37_the_check_of_a_journal_does_not_fail_for_a_record_that_comes_while_it_reads() {
