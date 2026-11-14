@@ -368,7 +368,10 @@ private final class ToolRowView: ToolsItem {
 
     init(entry: PWToolEntry, changed: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
         let nameColor = entry.offered ? Theme.Color.body : Theme.Color.mute
-        nameLabel = shellLabel(entry.name, font: Theme.Font.mono(Theme.Chat.toolNameSize), color: nameColor)
+        nameLabel = shellLabel(Self.shortName(entry), font: Theme.Font.mono(Theme.Chat.toolNameSize), color: nameColor)
+        // The group head already says the server: the full name is kept for the tooltip and VoiceOver.
+        nameLabel.toolTip = entry.name
+        nameLabel.setAccessibilityLabel(entry.name)
         let small = Theme.Font.ui(Theme.Sheet.metaSize)
 
         // Host text: one line of plain text. A label shows no link.
@@ -403,6 +406,24 @@ private final class ToolRowView: ToolsItem {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("made in code") }
+
+    /// The name under its group head: an outside tool `mcp__pitwall__<server>__<tool>`
+    /// shows `<tool>`, an engine tool `mcp__pitwall__<tool>` shows `<tool>`, an agent
+    /// MCP tool `mcp__<server>__<tool>` shows `<tool>`. A built-in tool, or a name that
+    /// does not have the expected form, keeps its full name.
+    private static func shortName(_ entry: PWToolEntry) -> String {
+        var prefixes: [String]
+        switch entry.origin {
+        case .engine: prefixes = ["mcp__pitwall__"]
+        case .outside: prefixes = ["mcp__pitwall__\(entry.server)__"]
+        case .agentMcp: prefixes = ["mcp__\(entry.server)__"]
+        default: prefixes = []
+        }
+        for prefix in prefixes where entry.name.hasPrefix(prefix) && entry.name.count > prefix.count {
+            return String(entry.name.dropFirst(prefix.count))
+        }
+        return entry.name
+    }
 
     private var lines: [NSTextField] { [descriptionLabel, whyLabel, nextPromptLabel].compactMap { $0 } }
 
@@ -492,7 +513,8 @@ private final class ToolsControls: NSObject {
         menu.removeAllItems()
         if !chooses {
             // A pull-down menu takes its first item as the button itself.
-            let head = NSMenuItem()
+            // An empty title: `NSMenuItem()` would give the button the text "NSMenuItem".
+            let head = NSMenuItem(title: "", action: nil, keyEquivalent: "")
             head.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
             menu.addItem(head)
         }

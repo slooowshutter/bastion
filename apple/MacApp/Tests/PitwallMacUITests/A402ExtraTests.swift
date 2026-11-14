@@ -118,3 +118,40 @@ private func drawer(_ tools: [PWToolEntry], size: NSSize = NSSize(width: 360, he
     #expect(cutLabels(view).isEmpty)
     _ = window
 }
+
+@MainActor @Test func a402f_shortNameUnderItsGroup() throws {
+    let names = [
+        ("builtin:claude:Bash", "Bash", PWToolOrigin.builtIn, ""),
+        ("builtin:claude:mcp__github__create_issue", "mcp__github__create_issue", .agentMcp, "github"),
+        ("hub:workspace_info", "mcp__pitwall__workspace_info", .engine, ""),
+        ("hub:run_agent", "mcp__pitwall__run_agent", .engine, ""),
+        ("server:notion", "notion", .outside, "notion"),
+        ("hub:notion__search", "mcp__pitwall__notion__search", .outside, "notion"),
+    ]
+    let (view, window) = drawer(names.map { tool($0.0, name: $0.1, origin: $0.2, server: $0.3) })
+    let expected = ["Bash", "create_issue", "workspace_info", "run_agent", "search"]
+    let shown = labels(view)
+    for short in expected { #expect(shown.contains(short), "\(short)") }
+    #expect(!shown.contains { $0.hasPrefix("mcp__") })
+    // The full name stays as the tooltip and the accessibility label of the name label.
+    let row = try #require(find(view, ToolsDrawerID.row("hub:notion__search")))
+    let label = try #require(textFields(row).first { $0.stringValue == "search" })
+    #expect(label.toolTip == "mcp__pitwall__notion__search")
+    #expect(label.accessibilityLabel() == "mcp__pitwall__notion__search")
+    #expect(row.identifier?.rawValue == "tools.row.hub:notion__search")
+    _ = window
+}
+
+@MainActor @Test func a402f_pullDownShowsNoText() throws {
+    let (view, window) = drawer([tool("builtin:claude:WebSearch", name: "WebSearch", origin: .builtIn, state: .off, scope: .workspace)])
+    let button = try #require(find(view, ToolsDrawerID.menu("builtin:claude:WebSearch")) as? NSPopUpButton)
+    #expect(button.pullsDown)
+    let head = try #require(button.menu?.items.first)
+    #expect(head.title.isEmpty && head.image != nil)
+    #expect(button.title.isEmpty)
+    _ = window
+}
+
+@MainActor private func textFields(_ root: NSView) -> [NSTextField] {
+    (root as? NSTextField).map { [$0] } ?? [] + root.subviews.flatMap(textFields)
+}
