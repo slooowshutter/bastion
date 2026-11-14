@@ -1,0 +1,48 @@
+# XcodeGen file of the iPhone app (part 7). The code is in the Swift package
+# beside it. This file only wraps `App/` in an app bundle for iOS.
+#   xcodegen generate && xcodebuild -scheme PitwallPhone -sdk iphonesimulator build
+# Not signed: the build runs in the Simulator only (owner, note p7-1).
+name: PitwallPhone
+options:
+  bundleIdPrefix: dev.pitwall
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  PhoneApp:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+targets:
+  PitwallPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: PhoneApp
+        product: PitwallPhoneUI
+    info:
+      path: Info.plist
+      properties:
+        CFBundleName: Pitwall
+        CFBundleDisplayName: Pitwall
+        UILaunchScreen:
+          UIColorName: ""
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone
+        PRODUCT_NAME: Pitwall
+        TARGETED_DEVICE_FAMILY: "1"
+schemes:
+  PitwallPhone:
+    build:
+      targets:
+        PitwallPhone: all
