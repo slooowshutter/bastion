@@ -19,6 +19,20 @@ public protocol Transport: Sendable {
 /// Opens a transport to one host. Each new connection attempt calls it.
 public protocol TransportDialer: Sendable {
     func dial() async throws -> any Transport
+
+    /// The URL that `dial` opens, or `nil` when it has none (the local
+    /// socket, a fake of a test). A keyed connection needs it: it checks the
+    /// tailnet before each dial, and the dialed address must be one that the
+    /// host signed (CONTRACTS-7.md 3.2). A dialer that a keyed connection
+    /// uses must give it (the fixture dialer of A715 too): with `nil`, every
+    /// try of a keyed connection fails with the row `unreachable`.
+    var endpoint: URL? { get }
+}
+
+extension TransportDialer {
+    // To go once the four dialers of the tests of apple/MacApp write their
+    // own `nil`: then the compiler asks every dialer for its endpoint.
+    public var endpoint: URL? { nil }
 }
 
 public enum TransportError: Error, Equatable {
@@ -26,6 +40,10 @@ public enum TransportError: Error, Equatable {
     case notConnected(String)
     /// The host sent something that is not a frame of CONTRACTS.md section 2.
     case badFrame(String)
+    /// The host answered the upgrade of a WebSocket with this HTTP status in
+    /// place of 101, for example 403 when it refused the peer before any
+    /// frame (CONTRACTS.md 11.1, CONTRACTS-7.md 5.3 row 3).
+    case httpStatus(Int)
 }
 
 // Card A4 (lead). The local socket: frames as records (CONTRACTS.md section 2.3).
@@ -152,6 +170,8 @@ public struct WebSocketDialer: TransportDialer {
         self.url = url
     }
 
+    public var endpoint: URL? { url }
+
     /// Returns at once, before the socket is open. A send or a receive on
     /// the transport waits for the open, so the handshake time of the
     /// connection covers it.
@@ -211,15 +231,33 @@ private struct WebSocketTransport: Transport {
     }
 
     func send(_ frame: Data) async throws {
-        try await task.send(.data(frame))
+        do {
+            try await task.send(.data(frame))
+        } catch {
+            throw upgradeRefusal() ?? error
+        }
     }
 
     func receive() async throws -> Data? {
-        switch try await task.receive() {
+        let message: URLSessionWebSocketTask.Message
+        do {
+            message = try await task.receive()
+        } catch {
+            throw upgradeRefusal() ?? error
+        }
+        switch message {
         case .data(let frame): return frame
         case .string: throw TransportError.badFrame("a WebSocket text message")
         @unknown default: throw TransportError.badFrame("an unknown kind of WebSocket message")
         }
+    }
+
+    /// The host answered the upgrade with an HTTP status that is not 101:
+    /// the error of the system then only says "bad server response", and the
+    /// status is the cause that the app shows.
+    private func upgradeRefusal() -> TransportError? {
+        guard let response = task.response as? HTTPURLResponse, response.statusCode != 101 else { return nil }
+        return .httpStatus(response.statusCode)
     }
 
     func close() async {

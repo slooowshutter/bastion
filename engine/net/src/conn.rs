@@ -3,17 +3,20 @@
 //! CONTRACTS.md section 4.
 
 use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
+use futures_util::FutureExt;
 use pitwall_core::{EngineError, limits};
+use pitwall_protocol::frame;
 use pitwall_protocol::ids::StreamName;
 use pitwall_protocol::message::{ClientFrame, decode_client, encode_host};
 use pitwall_protocol::pb::client_message::Body as FromClient;
+use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::host_message::Body as FromHost;
 use pitwall_protocol::pb::{self, ErrorCode};
-use pitwall_protocol::{PROTOCOL_VERSION, frame};
 use pitwall_term::registry::{Caller, Registry};
 use pitwall_term::resume;
 use pitwall_term::session::TerminalSession;
@@ -22,13 +25,17 @@ use tokio::task::JoinHandle;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
 use crate::devices::{CLI_DEVICE_ID, DeviceCheck, DeviceStore};
+use crate::keyed::{self, KeyedEnd};
+use crate::version::{self, Choice, HostNumbers};
+use crate::{pair_answer, pair_wire};
 
 /// What every connection of one engine shares.
 #[derive(Clone)]
 pub struct Host {
     /// Name of the host for people.
     pub name: String,
-    /// The build string that `hello.build` must equal.
+    /// The build string of this engine. A client of another build is taken,
+    /// with a line in the log (CONTRACTS-7.md 2.1 rule 2).
     pub build: String,
     pub devices: DeviceStore,
     pub registry: Registry,
@@ -60,7 +67,22 @@ struct Subscriptions {
 
 /// Frames that wait for the carrier. A sender that waits here slows only its
 /// own connection.
-type Outbox = mpsc::Sender<Bytes>;
+pub(crate) type Outbox = mpsc::Sender<Bytes>;
+
+/// Who is at the other end of a connection, as the carrier knows it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PeerInfo {
+    /// Names the peer in the log.
+    pub name: String,
+    /// The IP address of the peer on the WebSocket. `None` on the local
+    /// socket. The tries of a pairing count for each address (CONTRACTS-7.md
+    /// 4.3 step 8).
+    pub address: Option<IpAddr>,
+    /// The Tailscale name of the machine of the peer
+    /// (`PeerIdentity::machine_name`); empty when not known (CONTRACTS-7.md
+    /// 4.3 step 9).
+    pub machine: String,
+}
 
 struct Subscription {
     task: JoinHandle<()>,
@@ -70,19 +92,40 @@ struct Subscription {
 
 /// Serves one connection until it ends: waits for `hello`, answers `welcome`
 /// or `reject`, then handles pings, subscribes, commands and input frames.
-/// `peer` names the other side in the log.
-pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, via: Via, host: Host) {
+/// `peer` names the other side in the log. It is `serve_from` with no address
+/// and an empty machine name.
+pub async fn serve<R: CarrierRx, T: CarrierTx>(rx: R, tx: T, peer: String, via: Via, host: Host) {
+    let peer = PeerInfo {
+        name: peer,
+        address: None,
+        machine: String::new(),
+    };
+    serve_from(rx, tx, peer, via, host).await
+}
+
+/// `serve`, with what the carrier knows of the peer: its address and its
+/// machine name (CONTRACTS-7.md 15.2). A first frame `pair_request` goes to
+/// `pair_wire.rs`, a keyed `hello` to `keyed.rs` (CONTRACTS-7.md 4.3, 3.2).
+pub async fn serve_from<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer_info: PeerInfo, via: Via, host: Host) {
+    let opened = tokio::time::Instant::now();
+    let peer = peer_info.name.clone();
     let (outbox, queue) = mpsc::channel::<Bytes>(64);
     let mut writer = tokio::spawn(write_loop(tx, queue));
     let mut subscriptions = Subscriptions::default();
     // Commands run one at a time, in the order of their arrival, in a task of
     // their own: a slow command holds up neither the pings nor the order.
     let (commands, waiting) = mpsc::channel::<pb::Command>(COMMAND_QUEUE);
-    // The caller is known after a good `hello`; no command comes before it.
-    let (caller_tx, caller_rx) = oneshot::channel::<Caller>();
-    tokio::spawn(command_loop(host.registry.clone(), caller_rx, waiting, outbox.clone()));
+    // The caller and the version of the connection are known after a good
+    // `hello`; no command comes before it.
+    let (caller_tx, caller_rx) = oneshot::channel::<(Caller, u32)>();
+    tokio::spawn(command_loop(host.clone(), caller_rx, waiting, outbox.clone()));
 
-    let end = run(&mut rx, &outbox, &commands, &peer, via, host, &mut subscriptions, caller_tx).await;
+    let start = Start {
+        opened,
+        peer: &peer_info,
+        via,
+    };
+    let end = run(&mut rx, &outbox, &commands, start, host, &mut subscriptions, caller_tx).await;
     for (_, subscription) in subscriptions.live.drain() {
         subscription.task.abort();
     }
@@ -114,6 +157,14 @@ pub(crate) const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How many commands of one connection may wait for the one that runs.
 const COMMAND_QUEUE: usize = 256;
 
+/// How a connection began: when, from whom, on which carrier.
+struct Start<'a> {
+    /// The open of the carrier: `HANDSHAKE_TIMEOUT` counts from here.
+    opened: tokio::time::Instant,
+    peer: &'a PeerInfo,
+    via: Via,
+}
+
 /// The number of the next connection after a good `hello` (`Caller.connection`).
 static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
 
@@ -132,11 +183,39 @@ async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
 
 /// Runs the commands of one connection in the order of their arrival. At
 /// the end, the upper engine learns that the connection is gone.
-async fn command_loop(registry: Registry, caller: oneshot::Receiver<Caller>, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
+async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
     // No good `hello`: the connection never took a command.
-    let Ok(caller) = caller.await else { return };
+    let Ok((caller, version)) = caller.await else { return };
     let local = caller.local;
     while let Some(command) = waiting.recv().await {
+        if let Err(error) = version::check_command(version, &command) {
+            let refused = pb::CommandResult {
+                command_id: command.command_id,
+                result: Some(pb::command_result::Result::Error(error.to_pb())),
+            };
+            send_result(&outbox, refused).await;
+            continue;
+        }
+        // The commands of an approver run here, before the upper engine
+        // (CONTRACTS-7.md 8.1).
+        if matches!(
+            command.body,
+            Some(Body::BeginPairing(_) | Body::EndPairing(_) | Body::AnswerPair(_))
+        ) {
+            let command_id = command.command_id.clone();
+            let result = match guarded(pair_answer::execute(command, &caller, &host.name, &host.devices, &host.registry)).await {
+                Ok(result) => result,
+                Err(cause) => pb::CommandResult {
+                    command_id,
+                    result: Some(pb::command_result::Result::Error(
+                        EngineError::internal("this command failed", cause).to_pb(),
+                    )),
+                },
+            };
+            send_result(&outbox, result).await;
+            continue;
+        }
+        let registry = &host.registry;
         // The commands of part 2 belong to the engine above the registry
         // (CONTRACTS-2.md section 5). One that may take long (a clone of
         // half an hour) runs beside the later commands of this connection.
@@ -154,7 +233,7 @@ async fn command_loop(registry: Registry, caller: oneshot::Receiver<Caller>, mut
         };
         send_result(&outbox, result).await;
     }
-    if let Some(upper) = registry.upper() {
+    if let Some(upper) = host.registry.upper() {
         upper.connection_closed(&caller);
     }
 }
@@ -181,21 +260,18 @@ async fn send_result(outbox: &Outbox, result: pb::CommandResult) {
 
 /// `Ok` with a reason for the log: the connection ends with no goodbye.
 /// `Err`: the host ends it, and says why in a `goodbye`.
-// The handshake hands the caller to the command loop: one argument more
-// than the lint allows, and no struct would be clearer.
-#[allow(clippy::too_many_arguments)]
 async fn run<R: CarrierRx>(
     rx: &mut R,
     outbox: &Outbox,
     commands: &mpsc::Sender<pb::Command>,
-    peer: &str,
-    via: Via,
+    start: Start<'_>,
     mut host: Host,
     subscriptions: &mut Subscriptions,
-    caller_tx: oneshot::Sender<Caller>,
+    caller_tx: oneshot::Sender<(Caller, u32)>,
 ) -> Result<&'static str, EngineError> {
+    let (peer, via) = (start.peer.name.as_str(), start.via);
     // The handshake (CONTRACTS.md sections 4.1 and 4.2).
-    let first = match tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, rx.recv()).await {
+    let first = match tokio::time::timeout_at(start.opened + limits::HANDSHAKE_TIMEOUT, rx.recv()).await {
         Err(_) => return Ok("no hello in time"),
         Ok(Ok(None)) => return Ok("closed before hello"),
         Ok(Ok(Some(frame))) => frame,
@@ -206,61 +282,149 @@ async fn run<R: CarrierRx>(
     if first.len() > limits::MAX_HELLO_BYTES {
         return Err(bad_frame("the first frame is too large for a hello"));
     }
-    let hello = match decode_client(&first) {
+    // The first frame is `hello` or, from part 7, `pair_request`
+    // (CONTRACTS-7.md 4.3). Both carry the version range of the client.
+    let (hello, pairing) = match decode_client(&first) {
         Ok(ClientFrame::Message(pb::ClientMessage {
             body: Some(FromClient::Hello(hello)),
-        })) => hello,
+        })) => (hello, None),
+        Ok(ClientFrame::Message(pb::ClientMessage {
+            body: Some(FromClient::PairRequest(request)),
+        })) => (pb::Hello::default(), Some(request)),
         Ok(_) => return Err(bad_frame("the first frame must be hello")),
         Err(error) => return Err(bad_frame(error)),
     };
-    let reject = |code: pb::RejectCode, message: &str, host_build: &str| {
+    let (protocol, protocol_min) = match &pairing {
+        Some(request) => (request.protocol, request.protocol_min),
+        None => (hello.protocol, hello.protocol_min),
+    };
+    // The version comes before any check of the device (CONTRACTS-7.md 2.2).
+    let version = match version::choose(protocol, protocol_min) {
+        Choice::Speak(version) => version,
+        Choice::BadRange => return Err(bad_frame("the version range of the client is not valid")),
+        Choice::NoCommon => {
+            let reject = version::reject(protocol, protocol_min, &host.build);
+            let _ = send(outbox, FromHost::Reject(reject)).await;
+            return Ok("rejected: no protocol version in common");
+        }
+    };
+    // Pairing and a keyed `hello` exist from version 2 on (CONTRACTS-7.md 3.2
+    // and 4.3, step 1): below it, nothing new may go out.
+    if (pairing.is_some() || !hello.client_nonce.is_empty()) && version < 2 {
+        let reject = version::reject(protocol, protocol_min, &host.build);
+        let _ = send(outbox, FromHost::Reject(reject)).await;
+        return Ok("rejected: pairing and keys need protocol 2");
+    }
+    if let Some(request) = pairing {
+        return guarded(pair_wire::serve(rx, outbox, request, start.peer, via, &host))
+            .await
+            .unwrap_or(Ok(PANICKED));
+    }
+    // A keyed `hello` proves its device in `keyed.rs`; a token `hello` is
+    // checked here.
+    let (device_id, resume) = if !hello.client_nonce.is_empty() {
+        let deadline = start.opened + limits::HANDSHAKE_TIMEOUT;
+        let keyed = guarded(keyed::handshake(rx, outbox, hello.clone(), via, &host, deadline)).await;
+        match keyed.unwrap_or(Ok(KeyedEnd::Closed(PANICKED)))? {
+            KeyedEnd::Proven { device_id, resume } => (device_id, resume),
+            KeyedEnd::Closed(reason) => return Ok(reason),
+        }
+    } else {
+        match token_check(&hello, via, &host, outbox).await {
+            Some(reason) => return Ok(reason),
+            None => (hello.device_id.clone(), hello.resume.clone()),
+        }
+    };
+    if hello.build != host.build {
+        // The build is information, not a check (CONTRACTS-7.md 2.1 rule 2).
+        tracing::info!(
+            peer,
+            client_build = hello.build,
+            host_build = host.build,
+            "the client has another build"
+        );
+    }
+    tracing::info!(peer, device = device_id, session = hello.session_id, version, "connection ready");
+    let caller = Caller {
+        device_id,
+        local: via == Via::Local,
+        connection: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
+    };
+    // The command loop ends at once when it is gone, and then nothing waits.
+    let _ = caller_tx.send((caller.clone(), version));
+    send(outbox, FromHost::Welcome(welcome(&host, version))).await?;
+    for subscribe in resume {
+        subscribe_to(subscribe, &host, &caller, version, outbox, subscriptions).await?;
+    }
+    serve_ready(rx, outbox, commands, peer, &mut host, &caller, version, subscriptions).await
+}
+
+/// The log reason of a pairing or a keyed `hello` whose part of the engine
+/// panicked. The socket closes with no message: a phone that pairs keeps its
+/// request (row 1 of 4.6, as 15.2 says for a part not built yet), and a keyed
+/// device dials again. A `goodbye` would make the phone forget the request.
+const PANICKED: &str = "a part of the connection panicked";
+
+/// Runs a part of a connection that a card of part 7 fills. A panic there
+/// (a body that is not built yet, or a fault) ends this one connection or
+/// this one command, never the host: the panic message is in the log with
+/// its cause, and the caller answers with an error.
+async fn guarded<F: Future>(part: F) -> Result<F::Output, String> {
+    std::panic::AssertUnwindSafe(part).catch_unwind().await.map_err(|panic| {
+        let cause = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+            .unwrap_or_else(|| "a panic".to_string());
+        tracing::error!(cause, "a part of a connection panicked");
+        cause
+    })
+}
+
+/// The token check of a `hello` (CONTRACTS.md 4.1 step 3). `None`: the
+/// device may connect. `Some`: a `reject` was sent, with the reason for the
+/// log.
+async fn token_check(hello: &pb::Hello, via: Via, host: &Host, outbox: &Outbox) -> Option<&'static str> {
+    let reject = |code: pb::RejectCode, message: &str| {
         FromHost::Reject(pb::Reject {
             code: code as i32,
             message: message.to_string(),
-            host_build: host_build.to_string(),
+            ..Default::default()
         })
     };
-    if hello.protocol != PROTOCOL_VERSION || hello.build != host.build {
-        let _ = send(
-            outbox,
-            reject(
-                pb::RejectCode::UpdateRequired,
-                "the client and the host are not the same build",
-                &host.build,
-            ),
-        )
-        .await;
-        return Ok("rejected: update required");
-    }
     let check = if via == Via::Tailnet && hello.device_id == CLI_DEVICE_ID {
         DeviceCheck::Unknown
     } else {
         host.devices.check(&hello.device_id, &hello.token)
     };
     match check {
-        DeviceCheck::Ok => {}
+        DeviceCheck::Ok => None,
         DeviceCheck::Unknown => {
-            let _ = send(outbox, reject(pb::RejectCode::UnknownDevice, "unknown device or wrong token", "")).await;
-            return Ok("rejected: unknown device");
+            let _ = send(outbox, reject(pb::RejectCode::UnknownDevice, "unknown device or wrong token")).await;
+            Some("rejected: unknown device")
         }
         DeviceCheck::Revoked => {
-            let _ = send(outbox, reject(pb::RejectCode::Revoked, "this device was revoked", "")).await;
-            return Ok("rejected: revoked");
+            let _ = send(outbox, reject(pb::RejectCode::Revoked, "this device was revoked")).await;
+            Some("rejected: revoked")
         }
     }
-    tracing::info!(peer, device = hello.device_id, session = hello.session_id, "connection ready");
-    let caller = Caller {
-        device_id: hello.device_id.clone(),
-        local: via == Via::Local,
-        connection: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
-    };
-    // The command loop ends at once when it is gone, and then nothing waits.
-    let _ = caller_tx.send(caller.clone());
-    send(outbox, FromHost::Welcome(welcome(&host))).await?;
-    for subscribe in hello.resume {
-        subscribe_to(subscribe, &host, &caller, outbox, subscriptions).await?;
-    }
+}
 
+/// The connection after `welcome`: pings, subscribes, commands and input
+/// frames, until it ends.
+// The loop needs the whole state of the connection: one argument more than
+// the lint allows, and no struct would be clearer.
+#[allow(clippy::too_many_arguments)]
+async fn serve_ready<R: CarrierRx>(
+    rx: &mut R,
+    outbox: &Outbox,
+    commands: &mpsc::Sender<pb::Command>,
+    peer: &str,
+    host: &mut Host,
+    caller: &Caller,
+    version: u32,
+    subscriptions: &mut Subscriptions,
+) -> Result<&'static str, EngineError> {
     loop {
         let frame = tokio::select! {
             received = tokio::time::timeout(limits::PING_TIMEOUT, rx.recv()) => match received {
@@ -312,7 +476,7 @@ async fn run<R: CarrierRx>(
                     )
                     .await?
                 }
-                Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, &host, &caller, outbox, subscriptions).await?,
+                Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, host, caller, version, outbox, subscriptions).await?,
                 Some(FromClient::Unsubscribe(unsubscribe)) => {
                     if let Some(subscription) = u16::try_from(unsubscribe.handle).ok().and_then(|h| subscriptions.live.remove(&h)) {
                         subscription.task.abort();
@@ -324,6 +488,11 @@ async fn run<R: CarrierRx>(
                     }
                 }
                 Some(FromClient::Hello(_)) => return Err(bad_frame("a second hello")),
+                // Frames of a handshake of part 7: never after `welcome`
+                // (CONTRACTS-7.md 15.2).
+                Some(FromClient::PairRequest(_) | FromClient::KeyProof(_) | FromClient::PairCancel(_)) => {
+                    return Err(bad_frame("a frame of a handshake after welcome"));
+                }
                 None => return Err(bad_frame("a message with no body")),
             },
         }
@@ -335,6 +504,7 @@ async fn subscribe_to(
     subscribe: pb::Subscribe,
     host: &Host,
     caller: &Caller,
+    version: u32,
     outbox: &Outbox,
     subscriptions: &mut Subscriptions,
 ) -> Result<(), EngineError> {
@@ -367,7 +537,7 @@ async fn subscribe_to(
     };
     let subscription = match stream {
         StreamName::Host => Subscription {
-            task: tokio::spawn(host_stream(host.registry.clone(), handle, outbox.clone())),
+            task: tokio::spawn(host_stream(host.registry.clone(), handle, version, outbox.clone())),
             session: None,
         },
         StreamName::Device => Subscription {
@@ -423,8 +593,9 @@ async fn subscribe_to(
     Ok(())
 }
 
-/// The `host` stream of one subscriber: a full snapshot, then each event.
-async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
+/// The `host` stream of one subscriber: a full snapshot, then each event,
+/// numbered for the version of the connection (`HostNumbers`).
+async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outbox) {
     let handle = u32::from(handle);
     // Part 2: a project file that changed on disk counts from now on
     // (CONTRACTS-2.md section 4). The refresh runs `git status` for each
@@ -435,13 +606,15 @@ async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
     }
     loop {
         let mut subscription = registry.subscribe_host();
+        let mut snapshot = subscription.snapshot;
+        let mut numbers = HostNumbers::start(version, subscription.seq, &mut snapshot);
         let reset = pb::ResumeReset {
             handle,
             epoch: subscription.epoch,
             reason: pb::ResetReason::SnapshotOnly as i32,
             state: Some(pb::resume_reset::State::Host(pb::HostReset {
                 seq: subscription.seq,
-                snapshot: Some(subscription.snapshot),
+                snapshot: Some(snapshot),
             })),
         };
         if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
@@ -452,6 +625,9 @@ async fn host_stream(registry: Registry, handle: u16, outbox: Outbox) {
                 // An event that the snapshot already holds.
                 Ok((seq, _)) if seq <= subscription.seq => {}
                 Ok((seq, event)) => {
+                    let Some(seq) = numbers.number(seq, &event) else {
+                        continue;
+                    };
                     if send(
                         &outbox,
                         FromHost::HostEvent(pb::HostEvent {
@@ -657,7 +833,7 @@ async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut po
     }
 }
 
-fn welcome(host: &Host) -> pb::Welcome {
+fn welcome(host: &Host, version: u32) -> pb::Welcome {
     pb::Welcome {
         host_id: host.registry.host_id(),
         build: host.build.clone(),
@@ -681,11 +857,12 @@ fn welcome(host: &Host) -> pb::Welcome {
         }),
         host_name: host.name.clone(),
         host_time_ms: now_ms(),
-        protocol: PROTOCOL_VERSION,
+        protocol: version,
     }
 }
 
-async fn send(outbox: &Outbox, body: FromHost) -> Result<(), EngineError> {
+/// Sends one message of the host on a connection.
+pub(crate) async fn send(outbox: &Outbox, body: FromHost) -> Result<(), EngineError> {
     let frame = encode_host(&pb::HostMessage { body: Some(body) }).map_err(|e| EngineError::internal("encoding a message", e))?;
     outbox.send(Bytes::from(frame)).await.map_err(|_| closed())
 }
@@ -695,7 +872,7 @@ fn closed() -> EngineError {
     EngineError::new(ErrorCode::Internal, "the connection is closed")
 }
 
-fn bad_frame(cause: impl std::fmt::Display) -> EngineError {
+pub(crate) fn bad_frame(cause: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::BadFrame, cause.to_string())
 }
 

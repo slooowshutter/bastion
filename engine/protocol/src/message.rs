@@ -154,6 +154,7 @@ mod tests {
                 token: "t".repeat(MAX_MESSAGE_FRAME),
                 session_id: String::new(),
                 resume: Vec::new(),
+                ..Default::default()
             })),
         };
         assert!(matches!(encode_client(&big), Err(FrameError::TooLarge { .. })));

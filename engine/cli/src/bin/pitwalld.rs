@@ -126,6 +126,13 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
 
     let devices = DeviceStore::open(&paths.devices_file()).map_err(|e| e.message)?;
     make_cli_token(&paths, &devices)?;
+    // The host key: loaded or made now, so a key file that does not parse
+    // stops the engine at its start (CONTRACTS-7.md 3.1).
+    let keyed = devices.clone();
+    tokio::task::spawn_blocking(move || pitwall_net::keys::load_at_start(&keyed))
+        .await
+        .map_err(|error| format!("loading the host key: {error}"))?
+        .map_err(|e| e.message)?;
     // The store of part 2 (CONTRACTS-2.md section 2). The terminals of this
     // engine are in it, and the Keeper of this root holds their PTYs.
     let now_ms = std::time::SystemTime::now()

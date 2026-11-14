@@ -204,9 +204,10 @@ async fn i2_a_host_on_another_machine_serves_a_terminal() {
         build: "not-the-build".into(),
         ..credentials.clone()
     };
+    // Another build is taken, with the version that both speak (CONTRACTS-7.md 2.1 rule 2).
     assert!(matches!(
         Client::connect_ws(&url, &other_build).await,
-        Err(ClientError::Rejected(reject)) if reject.code == RejectCode::UpdateRequired as i32
+        Ok(client) if client.welcome().protocol == 2
     ));
 
     let dial = Instant::now();

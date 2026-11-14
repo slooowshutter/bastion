@@ -18,6 +18,42 @@ public struct Credentials: Equatable, Sendable {
     }
 }
 
+/// What a keyed `hello` needs (CONTRACTS-7.md 9.2): a device that paired by
+/// approval proves itself with its device key at every connection (3.2).
+public struct KeyedCredentials: Sendable {
+    /// The device ID of this phone at this host (a lower-case UUID v4).
+    public var deviceID: String
+    public var build: String
+    /// The ID of the host record, for the log.
+    public var hostRecordID: String
+    /// The account of the device key in `keys`: the record ID, or
+    /// "<record id>.new" for the keyed `hello` of `finishing` in "Pair again".
+    public var account: String
+    /// The `host_id` that the host must say: the `firstHostID` of the record.
+    public var hostID: String
+    /// The pinned host key, 65 bytes (SEC1 uncompressed).
+    public var hostKey: Data
+    public var keys: any DeviceKeys
+    /// Whether an interface of this device holds a tailnet address (5.2
+    /// step 0), asked by `KeyedHandshake.beforeDial` before each dial to a
+    /// tailnet address. The app keeps the default; tests give their answer.
+    public var hasTailnet: @Sendable () -> Bool
+
+    public init(
+        deviceID: String, build: String, hostRecordID: String, account: String, hostID: String, hostKey: Data, keys: any DeviceKeys,
+        hasTailnet: @escaping @Sendable () -> Bool = TailnetCheck.hasTailnetAddress
+    ) {
+        self.deviceID = deviceID
+        self.build = build
+        self.hostRecordID = hostRecordID
+        self.account = account
+        self.hostID = hostID
+        self.hostKey = hostKey
+        self.keys = keys
+        self.hasTailnet = hasTailnet
+    }
+}
+
 /// The states of CONTRACTS.md section 4.4.
 public enum ConnectionState: Equatable, Sendable {
     case disconnected
@@ -26,6 +62,13 @@ public enum ConnectionState: Equatable, Sendable {
     case ready
     /// The host refused. No retry until the owner acts.
     case rejected(PWRejectCode)
+    /// Part 7, a keyed connection only: the host failed a check of
+    /// CONTRACTS-7.md 3.2 (device rule 2 or 4). The connection keeps dialing
+    /// with the waits of CONTRACTS.md 4.4. A token connection never gets here.
+    case unverified
+    /// Part 7, a keyed connection only: the device key is gone (3.2 device
+    /// rule 3). No retry until the owner acts. A token connection never gets here.
+    case keyMissing
 }
 
 /// What a connection tells the app.
@@ -188,8 +231,15 @@ public actor Connection {
         var waiter: CheckedContinuation<PWCommandResult, any Error>
     }
 
+    /// How this connection proves itself: a token (the Mac, the tool) or a
+    /// device key (the phone, CONTRACTS-7.md section 3).
+    private enum Proof {
+        case token(Credentials)
+        case keyed(KeyedCredentials)
+    }
+
     private let dialer: any TransportDialer
-    private let credentials: Credentials
+    private let proof: Proof
     private let timing: ConnectionTiming
     /// Random for each start of the app, for the host log.
     private let sessionID = PitwallID.make()
@@ -224,6 +274,19 @@ public actor Connection {
     /// ready, and before any failure. Found on 12 Nov: the app showed a grey
     /// menu item and no reason when the 14 did not answer.
     public private(set) var lastFailure: String?
+    /// The last `reject` of the host (CONTRACTS-7.md 2.2), set before the
+    /// state turns `rejected`. With `UPDATE_REQUIRED` its range says which
+    /// side is too old. `nil` again at the next `welcome`.
+    public private(set) var lastReject: PWReject?
+    /// The protocol version of the connection that is ready: its
+    /// `welcome.protocol`, 1 or 2 (CONTRACTS-7.md section 2). `nil` while
+    /// not ready. On 1, the caller sends nothing that is new in 2 (2.4).
+    public private(set) var connectionVersion: UInt32?
+    /// A keyed connection only: the row of CONTRACTS-7.md 5.3 that the last
+    /// failure shows (2, 3, 5, 13, 15, 19 to 24). It stays across the dials
+    /// that follow, and is `nil` again at `welcome`. Always `nil` for a token
+    /// connection.
+    public private(set) var hostRow: HostRow?
     private var runner: Task<Void, Never>?
     /// Grows at each `start` and each `stop`. A run loop holds the number of
     /// its start. With an older number it touches nothing that is shared:
@@ -273,8 +336,20 @@ public actor Connection {
     private var readPausesAtLastTick = 0
 
     public init(dialer: any TransportDialer, credentials: Credentials, timing: ConnectionTiming = .standard) {
+        self.init(dialer: dialer, proof: .token(credentials), timing: timing)
+    }
+
+    /// A keyed connection (CONTRACTS-7.md 9.2): before each dial it calls
+    /// `KeyedHandshake.beforeDial` with the endpoint of the dialer, and its
+    /// handshake is the one of 3.2. Everything after `welcome` is as for a
+    /// token connection.
+    public init(dialer: any TransportDialer, keyed: KeyedCredentials, timing: ConnectionTiming = .standard) {
+        self.init(dialer: dialer, proof: .keyed(keyed), timing: timing)
+    }
+
+    private init(dialer: any TransportDialer, proof: Proof, timing: ConnectionTiming) {
         self.dialer = dialer
-        self.credentials = credentials
+        self.proof = proof
         self.timing = timing
         let (queued, emit) = AsyncStream<ConnectionEvent>.makeStream()
         self.emit = emit
@@ -450,13 +525,25 @@ public actor Connection {
             var dialed: (any Transport)?
             var readySince: ContinuousClock.Instant?
             var refusal: PWRejectCode?
+            /// A keyed failure that stops the loop until the owner acts, with
+            /// the state to show: `keyMissing`, or `disconnected` for rows 2 and 13.
+            var stopIn: ConnectionState?
+            var unverified = false
             do {
+                if case .keyed(let keyed) = proof { try KeyedHandshake.beforeDial(try keyedEndpoint(), hasTailnet: keyed.hasTailnet) }
                 let transport = try await dialer.dial()
                 dialed = transport
                 guard mine == runNumber else { throw ConnectionError.stopped }
                 self.transport = transport
                 set(.handshaking)
-                let welcome = try await handshake(on: transport)
+                let welcome: PWWelcome
+                switch proof {
+                case .token: welcome = try await handshake(on: transport)
+                case .keyed(let keyed):
+                    welcome = try await KeyedHandshake.run(
+                        on: transport, credentials: keyed, endpoint: try keyedEndpoint(), sessionID: sessionID, timeout: timing.handshakeTimeout)
+                }
+                try checkVersion(welcome)
                 guard mine == runNumber else { throw ConnectionError.stopped }
                 becomeReady(on: transport, welcome: welcome)
                 readySince = .now
@@ -467,13 +554,27 @@ public actor Connection {
                     handle(frame)
                 }
             } catch let refused as Refused {
-                refusal = refused.code
+                if mine == runNumber { lastReject = refused.reject }
+                refusal = refused.reject.code
+            } catch let failure as KeyedHandshakeFailure {
+                if mine == runNumber {
+                    note(failure.cause)
+                    hostRow = failure.row
+                    switch failure.row {
+                    case .unverified: unverified = true
+                    case .keyMissing: stopIn = .keyMissing
+                    case .noTailnet, .secureStorage: stopIn = .disconnected
+                    case .updateThisApp, .updateHost, .refusedUnknownCode, .unknownDevice, .revoked:
+                        lastReject = failure.reject
+                        refusal = failure.reject?.code ?? Self.code(of: failure.row)
+                    case .forbidden, .unreachable: break
+                    }
+                }
             } catch {
                 // A dead socket, a bad frame, a timeout, a stop: all end here.
                 if mine == runNumber, !(error is CancellationError) {
-                    let text = Self.describe(error)
-                    if text != lastFailure { NSLog("Pitwall: a connection failed: %@", text) }
-                    lastFailure = text
+                    note(Self.describe(error))
+                    if case .keyed = proof { hostRow = error as? TransportError == .httpStatus(403) ? .forbidden : .unreachable }
                 }
             }
             guard mine == runNumber else {
@@ -482,15 +583,15 @@ public actor Connection {
                 return
             }
             endConnection()
-            if let refusal {
-                set(.rejected(refusal))
+            if let stop = refusal.map(ConnectionState.rejected) ?? stopIn {
+                set(stop)
                 failCommands()
                 // From here a `start` makes a new run loop. This one only closes its transport.
                 runner = nil
                 await dialed?.close()
                 return
             }
-            set(.disconnected)
+            set(unverified ? .unverified : .disconnected)
             // Only a connection that held starts the waits again.
             if let readySince, ContinuousClock.now - readySince >= .seconds(timing.stableAfter) { attempt = 0 }
             await dialed?.close()
@@ -498,7 +599,52 @@ public actor Connection {
     }
 
     private struct Refused: Error {
-        var code: PWRejectCode
+        var reject: PWReject
+    }
+
+    /// Keeps the cause of a failed try for people, and logs it once.
+    private func note(_ text: String) {
+        if text != lastFailure { NSLog("Pitwall: a connection failed: %@", text) }
+        lastFailure = text
+    }
+
+    /// The URL that a keyed connection dials. A dialer with none cannot pass
+    /// the address rule of CONTRACTS-7.md 3.2, so the try fails and is retried.
+    private func keyedEndpoint() throws -> URL {
+        guard let endpoint = dialer.endpoint else {
+            throw KeyedHandshakeFailure(row: .unreachable, reject: nil, cause: "a keyed connection needs a dialer with an address")
+        }
+        return endpoint
+    }
+
+    /// The code of `rejected` for a keyed row that came with no reject.
+    private static func code(of row: HostRow) -> PWRejectCode {
+        switch row {
+        case .unknownDevice: return .unknownDevice
+        case .revoked: return .revoked
+        case .updateThisApp, .updateHost: return .updateRequired
+        default: return .unspecified
+        }
+    }
+
+    /// A `welcome` whose version is outside the range that this client sent
+    /// is a bad handshake (CONTRACTS-7.md 2.2, client rule 1).
+    private func checkVersion(_ welcome: PWWelcome) throws {
+        let lowest: UInt32
+        switch proof {
+        case .token: lowest = Limits.protocolVersionMin
+        case .keyed: lowest = KeyedHandshake.protocolMin
+        }
+        guard (lowest...Limits.protocolVersion).contains(welcome.protocol) else {
+            throw OutsideRange(chosen: welcome.protocol, lowest: lowest)
+        }
+    }
+
+    /// A bad handshake whose cause people can read in `lastFailure`.
+    private struct OutsideRange: Error, CustomStringConvertible {
+        var chosen: UInt32
+        var lowest: UInt32
+        var description: String { "a bad handshake: the host chose protocol \(chosen), outside the range \(lowest) to \(Limits.protocolVersion) of this client" }
     }
 
     /// Output for the app. It is counted until the reader of `events` took it.
@@ -510,8 +656,10 @@ public actor Connection {
     /// Sends `hello` and waits for the answer. `handshakeTimeout` covers both
     /// steps: on a WebSocket that is not open yet, the send itself waits.
     private func handshake(on transport: any Transport) async throws -> PWWelcome {
+        guard case .token(let credentials) = proof else { throw ConnectionError.badHandshake }
         var message = PWClientMessage()
         message.hello.protocol = Limits.protocolVersion
+        message.hello.protocolMin = Limits.protocolVersionMin
         message.hello.build = credentials.build
         message.hello.deviceID = credentials.deviceID
         message.hello.token = credentials.token
@@ -551,7 +699,7 @@ public actor Connection {
         guard let frame = try first.get(), case .message(let answer) = try FrameCodec.decodeFromHost(frame) else { throw ConnectionError.badHandshake }
         switch answer.body {
         case .welcome(let welcome): return welcome
-        case .reject(let reject): throw Refused(code: reject.code)
+        case .reject(let reject): throw Refused(reject: reject)
         default: throw ConnectionError.badHandshake
         }
     }
@@ -559,6 +707,8 @@ public actor Connection {
     /// An error as a person can read it, with the domain and code of a
     /// system error (for example `NSURLErrorDomain -1004`).
     static func describe(_ error: Error) -> String {
+        // The status of a refused upgrade reads better than the name of the case.
+        if case TransportError.httpStatus(let code) = error { return "the host answered HTTP \(code)" }
         let system = error as NSError
         guard system.domain == NSURLErrorDomain || system.domain == NSPOSIXErrorDomain || system.domain == "kNWErrorDomainPOSIX" else {
             return "\(error)"
@@ -572,6 +722,9 @@ public actor Connection {
 
     private func becomeReady(on transport: any Transport, welcome: PWWelcome) {
         lastFailure = nil
+        lastReject = nil
+        hostRow = nil
+        connectionVersion = welcome.protocol
         generation += 1
         let current = generation
         nextHandle = 1
@@ -626,6 +779,7 @@ public actor Connection {
         writer = nil
         hostHandle = nil
         hostSeq = nil
+        connectionVersion = nil
         for terminalID in watches.keys.sorted() {
             streamEnded(terminalID)
             watches[terminalID]?.subscribedAfterFailure = false
@@ -1099,6 +1253,10 @@ public actor Connection {
         case .goodbye:
             closeTransport()
         case .welcome, .reject, nil:
+            break
+        // Part 7: frames of the handshake and of a pairing. After `welcome`
+        // they mean nothing, on a token or a keyed connection (CONTRACTS-7.md 2.5).
+        case .keyChallenge, .pairPending, .pairResult:
             break
         }
     }

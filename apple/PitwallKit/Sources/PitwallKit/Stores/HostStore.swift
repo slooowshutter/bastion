@@ -95,11 +95,20 @@ public struct HostState: Equatable, Sendable {
     public var seq: UInt64
     /// In the order of `createdMs`, then of `id`.
     public var terminals: [TerminalRecord]
+    /// Part 7 (CONTRACTS-7.md 4.5): the pairing offer that lives on the
+    /// host, with its asker when one proved the code. `nil`: none lives.
+    /// Only a connection of version 2 gets it.
+    public var pairOffer: PWPairOfferInfo?
+    /// Part 7: the last `pair_offer_ended` of this stream since its last
+    /// snapshot. `nil` after a snapshot.
+    public var lastPairEnd: PWPairOfferEnded?
 
     public init() {
         self.epoch = nil
         self.seq = 0
         self.terminals = []
+        self.pairOffer = nil
+        self.lastPairEnd = nil
     }
 }
 
@@ -113,7 +122,12 @@ public enum HostEffect: Equatable, Sendable {
 public enum HostStore {
     /// Applies one message of the `host` stream to `state`.
     ///
-    /// - `resume_reset` with a `HostReset`: the whole state is replaced.
+    /// - `resume_reset` with a `HostReset`: the whole state is replaced:
+    ///   the terminals, and `pairOffer` from the snapshot (`nil` when it has
+    ///   none); `lastPairEnd` becomes `nil`.
+    /// - `pair_offer_upserted`: `pairOffer` becomes that offer.
+    /// - `pair_offer_ended`: `lastPairEnd` becomes that end, and `pairOffer`
+    ///   becomes `nil` when it is the offer that ended.
     /// - `host_event`: judged with `SeqCursor`. `applied` changes the list
     ///   and keeps its order. `duplicate` changes nothing. `gap` changes
     ///   nothing and returns `.subscribeAgain`.
@@ -130,6 +144,8 @@ public enum HostStore {
             state.epoch = reset.epoch
             state.seq = host.seq
             state.terminals = terminals
+            state.pairOffer = host.snapshot.hasPairOffer ? host.snapshot.pairOffer : nil
+            state.lastPairEnd = nil
             return .none
 
         case .hostEvent(let event):
@@ -138,7 +154,7 @@ public enum HostStore {
             var cursor = SeqCursor(seq: state.seq)
             switch cursor.accept(event.seq) {
             case .applied:
-                apply(&state.terminals, event)
+                apply(&state, event)
                 state.seq = cursor.seq
                 return .none
             case .duplicate:
@@ -159,19 +175,26 @@ public enum HostStore {
         }
     }
 
-    private static func apply(_ terminals: inout [TerminalRecord], _ event: PWHostEvent) {
+    private static func apply(_ state: inout HostState, _ event: PWHostEvent) {
         switch event.event {
         case .terminalUpserted(let info):
             let record = TerminalRecord(info)
-            if let index = terminals.firstIndex(where: { $0.id == record.id }) {
-                terminals[index] = record
+            if let index = state.terminals.firstIndex(where: { $0.id == record.id }) {
+                state.terminals[index] = record
             } else {
-                terminals.append(record)
+                state.terminals.append(record)
             }
-            sort(&terminals)
+            sort(&state.terminals)
         case .terminalRemoved(let removed):
             // A removal of a terminal that is not there is no error.
-            terminals.removeAll { $0.id == removed.terminalID }
+            state.terminals.removeAll { $0.id == removed.terminalID }
+        // Part 7: the pairing offer (CONTRACTS-7.md 4.5).
+        case .pairOfferUpserted(let offer):
+            state.pairOffer = offer
+        case .pairOfferEnded(let ended):
+            state.lastPairEnd = ended
+            // An end of an older offer leaves the one that lives now.
+            if state.pairOffer?.offerID == ended.offerID { state.pairOffer = nil }
         // The events of part 2 and the chats of part 3 belong to `WorkStore`
         // (cards A10 and A17). They change no terminal.
         case .organizationUpserted, .gitLoginUpserted, .projectUpserted, .projectRemoved, .workspaceUpserted, .workspaceRemoved,
