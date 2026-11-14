@@ -402,6 +402,7 @@ fn cut_result(id: &Value, value: &Value) -> String {
     let texts = text_blocks(value);
     let total: usize = texts.iter().map(|text| text.len()).sum();
     let is_error = value.get("isError").cloned().unwrap_or(json!(false));
+    let dropped = dropped_bytes(value);
 
     // Feasible at 0; keep as much of the text blocks as the budget allows.
     let mut lo = 0usize;
@@ -409,7 +410,7 @@ fn cut_result(id: &Value, value: &Value) -> String {
     let mut best: Option<String> = None;
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
-        let (line, _) = cut_result_line(id, &texts, mid, &is_error);
+        let (line, _) = cut_result_line(id, &texts, mid, &is_error, dropped);
         if line.len() <= HUB_RESULT_MAX_BYTES {
             best = Some(line);
             lo = mid + 1;
@@ -419,7 +420,26 @@ fn cut_result(id: &Value, value: &Value) -> String {
             hi = mid - 1;
         }
     }
-    best.unwrap_or_else(|| cut_result_line(id, &texts, 0, &is_error).0)
+    best.unwrap_or_else(|| cut_result_line(id, &texts, 0, &is_error, dropped).0)
+}
+
+/// The JSON bytes of what a cut always drops: every block of `content` that
+/// is not a text block, and `structuredContent` (6.5 rule 4).
+fn dropped_bytes(value: &Value) -> usize {
+    let blocks: usize = value
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|blocks| {
+            blocks
+                .iter()
+                .filter(|block| {
+                    block.get("type").and_then(Value::as_str) != Some("text") || !block.get("text").is_some_and(Value::is_string)
+                })
+                .map(|block| block.to_string().len())
+                .sum()
+        })
+        .unwrap_or(0);
+    blocks + value.get("structuredContent").map_or(0, |structured| structured.to_string().len())
 }
 
 /// The text blocks of a `tools/call` result, in order.
@@ -438,7 +458,8 @@ fn text_blocks(value: &Value) -> Vec<&str> {
 }
 
 /// A line with the text blocks kept up to `keep` bytes, then the cut line.
-fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value) -> (String, usize) {
+/// `dropped`: the bytes of the blocks that are not text, always left out.
+fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value, dropped: usize) -> (String, usize) {
     let mut content: Vec<Value> = Vec::new();
     let mut remaining = keep;
     let mut used = 0usize;
@@ -457,7 +478,7 @@ fn cut_result_line(id: &Value, texts: &[&str], keep: usize, is_error: &Value) ->
         }
     }
     let total: usize = texts.iter().map(|text| text.len()).sum();
-    content.push(json!({"type": "text", "text": cut_line_text(total - used)}));
+    content.push(json!({"type": "text", "text": cut_line_text(total - used + dropped)}));
     let line = json!({
         "jsonrpc": "2.0",
         "id": id,
@@ -614,6 +635,25 @@ mod tests {
             serde_json::from_str::<Value>(&text).expect("valid JSON"),
             json!({"jsonrpc": "2.0", "id": 7, "result": value})
         );
+    }
+
+    /// F1E (finding 18): a dropped image and `structuredContent` count in
+    /// the bytes left out. The old count held text only and said 0.
+    #[test]
+    fn e404_cut_counts_the_blocks_that_are_not_text() {
+        let image = json!({"type": "image", "data": "A".repeat(300_000), "mimeType": "image/png"});
+        let structured = json!({"rows": "r".repeat(1_000)});
+        let value = json!({
+            "content": [{"type": "text", "text": "short"}, image.clone()],
+            "structuredContent": structured.clone(),
+            "isError": false,
+        });
+        let text = call_reply(&json!(1), &CallOutcome::Result(value));
+        let line = serde_json::from_str::<Value>(&text).expect("valid JSON");
+        let content = line["result"]["content"].as_array().expect("content");
+        assert_eq!(content[0]["text"], "short");
+        let expected = image.to_string().len() + structured.to_string().len();
+        assert_eq!(content[1]["text"], format!("[Pitwall cut this result: {expected} bytes left out]"));
     }
 
     #[test]

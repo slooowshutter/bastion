@@ -370,3 +370,27 @@ async fn e405_pings_while_calls_wait() {
     assert!(quiet <= PING_INTERVAL + ms(2000), "the first ping after {quiet:?} of quiet");
     assert_eq!(pings.len(), 1, "one ping in {wait:?}: {pings:?}");
 }
+
+/// F1E (finding 18): the line of a call above the limit has the members in
+/// the order of 5.5 rule 3, and a large integer `id` as it came. The old line
+/// sorted the members and made the `id` a float.
+#[tokio::test(flavor = "multi_thread")]
+async fn e405_too_many_line_is_written_as_the_contract_says() {
+    let mut answers = Answers::new();
+    let mut input = Vec::new();
+    for id in 1..=HUB_CALLS_MAX as u64 {
+        answers = answers.on("tools/call", json!(id), ms(300), &tool_result(id, "slow"));
+        input.push((ms(0), tool_call(id)));
+    }
+    let big = "18446744073709551616000";
+    input.push((
+        ms(0),
+        format!(r#"{{"jsonrpc":"2.0","id":{big},"method":"tools/call","params":{{"name":"workspace_info","arguments":{{}}}}}}"#),
+    ));
+    let ran = carry(answers, input, 1 << 20).await;
+    assert_eq!(ran.result, Ok(()));
+    assert_eq!(
+        ran.texts()[0],
+        format!(r#"{{"jsonrpc":"2.0","id":{big},"error":{{"code":-32000,"message":"too many tool calls at once"}}}}"#)
+    );
+}

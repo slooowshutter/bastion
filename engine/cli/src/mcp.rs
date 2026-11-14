@@ -29,6 +29,11 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 /// send to the engine because it is above `HUB_MESSAGE_MAX_BYTES`.
 const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"message too large"}}"#;
 
+/// The bytes of one line that `run` keeps before its `\n`: one more than the
+/// limit and a `\r`, enough to tell a line above `HUB_MESSAGE_MAX_BYTES`
+/// without holding all of it.
+const LINE_KEEP: usize = HUB_MESSAGE_MAX_BYTES + 2;
+
 /// Carries the JSON-RPC messages of an agent to the hub and the replies
 /// back (CONTRACTS-4.md 5.5). `tools/call` lines go side by side; every
 /// other line waits for its answer.
@@ -95,6 +100,8 @@ where
     let mut input = input;
     let mut output = output;
     let mut raw: Vec<u8> = Vec::new();
+    // True when a byte of the line that is being read was dropped (above `LINE_KEEP`).
+    let mut cut = false;
     // What each `command_id` that waits is: a call that goes side by side,
     // or the one blocking line that pauses stdin. The map is the rule 2
     // "map of the `command_id`s that wait".
@@ -113,7 +120,7 @@ where
             None => ping_at,
         };
         tokio::select! {
-            read = input.read_until(b'\n', &mut raw), if reading_input => {
+            read = read_line_capped(&mut input, &mut raw, &mut cut), if reading_input => {
                 let read = read.map_err(|error| error.to_string())?;
                 if read == 0 && raw.is_empty() {
                     reading_input = false;
@@ -121,7 +128,11 @@ where
                     continue;
                 }
                 let eof = read == 0;
-                if let Some(message) = line_of(&raw) {
+                let was_cut = std::mem::take(&mut cut);
+                if was_cut {
+                    raw.clear();
+                    write_line(&mut output, TOO_LARGE).await?;
+                } else if let Some(message) = line_of(&raw) {
                     let message = message.to_vec();
                     raw.clear();
                     if message.len() > HUB_MESSAGE_MAX_BYTES {
@@ -129,14 +140,7 @@ where
                     } else if goes_beside(&message) {
                         let calls = waiting.values().filter(|waited| matches!(waited, Waiting::Call)).count();
                         if calls >= HUB_CALLS_MAX {
-                            let id = id_of(&message).unwrap_or(serde_json::Value::Null);
-                            let line = serde_json::json!({
-                                "jsonrpc": "2.0",
-                                "id": id,
-                                "error": {"code": -32000, "message": "too many tool calls at once"},
-                            })
-                            .to_string();
-                            write_line(&mut output, &line).await?;
+                            write_line(&mut output, &too_many_line(&message)).await?;
                         } else {
                             let command_id = new_id();
                             send_hub_call(client, &command_id, chat_id, &message).await?;
@@ -241,11 +245,128 @@ fn goes_beside(message: &[u8]) -> bool {
 }
 
 /// The member `id` of a line that parses as a JSON object, as it came. `None`
-/// unless it is an object with one. Used only for the line above the limit.
+/// unless it is an object with one.
 fn id_of(message: &[u8]) -> Option<serde_json::Value> {
     match serde_json::from_slice::<serde_json::Value>(message) {
         Ok(serde_json::Value::Object(object)) => object.get("id").cloned(),
         _ => None,
+    }
+}
+
+/// The line of rule 5 for a call above `HUB_CALLS_MAX`, with its members in
+/// the order of the contract and the `id` as its text came: a large integer
+/// stays an integer. The parse of `id_of` checks the line before its text is read.
+fn too_many_line(message: &[u8]) -> String {
+    let id = id_of(message)
+        .and_then(|_| raw_id(message))
+        .map_or(std::borrow::Cow::Borrowed("null"), String::from_utf8_lossy);
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{{"code":-32000,"message":"too many tool calls at once"}}}}"#)
+}
+
+/// The text of the last member `id` of a line that is a JSON object (the one
+/// that a parse keeps). `None` when it has none, or is not an object.
+fn raw_id(message: &[u8]) -> Option<&[u8]> {
+    let mut at = skip_space(message, 0);
+    if message.get(at) != Some(&b'{') {
+        return None;
+    }
+    at = skip_space(message, at + 1);
+    let mut found = None;
+    while message.get(at) == Some(&b'"') {
+        let key_end = skip_value(message, at)?;
+        let key = &message[at..key_end];
+        at = skip_space(message, key_end);
+        if message.get(at) != Some(&b':') {
+            return None;
+        }
+        let start = skip_space(message, at + 1);
+        let end = skip_value(message, start)?;
+        if key == b"\"id\"" {
+            found = Some(&message[start..end]);
+        }
+        at = skip_space(message, end);
+        match message.get(at) {
+            Some(b',') => at = skip_space(message, at + 1),
+            _ => break,
+        }
+    }
+    found
+}
+
+fn skip_space(text: &[u8], mut at: usize) -> usize {
+    while matches!(text.get(at), Some(b' ' | b'\t' | b'\r' | b'\n')) {
+        at += 1;
+    }
+    at
+}
+
+/// The end of the JSON value that starts at `at`: a string, an object or an
+/// array as a whole, or a bare word (number, `true`, `false`, `null`).
+fn skip_value(text: &[u8], at: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_text = false;
+    let mut escaped = false;
+    for (index, byte) in text.iter().enumerate().skip(at) {
+        if in_text {
+            match (escaped, byte) {
+                (true, _) => escaped = false,
+                (false, b'\\') => escaped = true,
+                (false, b'"') => {
+                    in_text = false;
+                    if depth == 0 {
+                        return Some(index + 1);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_text = true,
+            b'{' | b'[' => depth += 1,
+            b'}' | b']' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index + 1);
+                }
+            }
+            b',' | b'}' | b']' | b' ' | b'\t' | b'\r' | b'\n' if depth == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    (depth == 0 && !in_text).then_some(text.len())
+}
+
+/// Reads up to the next `\n` as `read_until` does, and as cancel-safe (the
+/// state is `raw` and `cut`), but keeps at most `LINE_KEEP` bytes of a line
+/// before its `\n`: a line above the limit is never held whole. `cut`
+/// becomes true when a dropped byte is not a space, a tab or a `\r`, so a
+/// blank line stays blank. The answer is the count of bytes read.
+async fn read_line_capped<R: AsyncBufRead + Unpin>(input: &mut R, raw: &mut Vec<u8>, cut: &mut bool) -> std::io::Result<usize> {
+    let mut read = 0;
+    loop {
+        let buffer = input.fill_buf().await?;
+        if buffer.is_empty() {
+            return Ok(read);
+        }
+        let (part, done) = match buffer.iter().position(|byte| *byte == b'\n') {
+            Some(end) => (&buffer[..end], true),
+            None => (buffer, false),
+        };
+        let keep = LINE_KEEP.saturating_sub(raw.len()).min(part.len());
+        raw.extend_from_slice(&part[..keep]);
+        if part[keep..].iter().any(|byte| !matches!(byte, b' ' | b'\t' | b'\r')) {
+            *cut = true;
+        }
+        if done {
+            raw.push(b'\n');
+        }
+        let used = part.len() + usize::from(done);
+        input.consume(used);
+        read += used;
+        if done {
+            return Ok(read);
+        }
     }
 }
 
@@ -328,5 +449,63 @@ mod tests {
         assert_eq!(id_of(br#"{"id":"a","method":"tools/call"}"#), Some(serde_json::json!("a")));
         assert_eq!(id_of(br#"{"method":"tools/call"}"#), None);
         assert_eq!(id_of(b"hello"), None);
+    }
+
+    #[test]
+    fn e405_the_raw_id_of_a_line_comes_as_it_came() {
+        assert_eq!(raw_id(br#"{"id":7,"method":"tools/call"}"#), Some(&b"7"[..]));
+        assert_eq!(raw_id(br#"{"id":"a","method":"tools/call"}"#), Some(&br#""a""#[..]));
+        assert_eq!(raw_id(br#"{"method":"tools/call"}"#), None);
+        assert_eq!(raw_id(b"hello"), None);
+    }
+
+    /// F1E (finding 18): the members in the order of the contract, and a large
+    /// integer `id` as it came. The old line sorted the members and made the
+    /// `id` a float.
+    #[test]
+    fn e405_too_many_line_keeps_the_order_and_the_id() {
+        let big = br#"{"jsonrpc":"2.0","method":"tools/call","params":{"id":1,"s":"\"id\":2"},"id" : 18446744073709551616000 }"#;
+        assert_eq!(
+            too_many_line(big),
+            r#"{"jsonrpc":"2.0","id":18446744073709551616000,"error":{"code":-32000,"message":"too many tool calls at once"}}"#
+        );
+        let text = br#"{"id":"a\"b","method":"tools/call"}"#;
+        let line = too_many_line(text);
+        assert!(line.starts_with(r#"{"jsonrpc":"2.0","id":"a\"b","error""#), "{line}");
+        let nested = br#"{"id":{"x":[1,2]},"method":"tools/call"}"#;
+        assert!(too_many_line(nested).contains(r#""id":{"x":[1,2]},"#));
+        assert!(too_many_line(br#"{"method":"tools/call"}"#).contains(r#""id":null,"#));
+    }
+
+    /// F1E (finding 18): a line far above the limit is never held whole.
+    #[tokio::test]
+    async fn e405_a_long_line_is_not_held_whole() {
+        let mut input = vec![b'x'; HUB_MESSAGE_MAX_BYTES * 3];
+        input.extend_from_slice(b"\n{}\n");
+        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        let read = read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert_eq!(read, HUB_MESSAGE_MAX_BYTES * 3 + 1);
+        assert!(cut && raw.len() <= LINE_KEEP + 1);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert_eq!((raw.as_slice(), cut), (&b"{}\n"[..], false));
+
+        // At the limit, with `\r\n`: kept whole.
+        let mut input = vec![b'y'; HUB_MESSAGE_MAX_BYTES];
+        input.extend_from_slice(b"\r\n");
+        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert!(!cut);
+        assert_eq!(line_of(&raw).map(<[u8]>::len), Some(HUB_MESSAGE_MAX_BYTES));
+
+        // Blank above the limit stays blank.
+        let mut input = vec![b' '; HUB_MESSAGE_MAX_BYTES * 2];
+        input.push(b'\n');
+        let mut reader = tokio::io::BufReader::new(&input[..]);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
+        assert!(!cut && line_of(&raw).is_none());
     }
 }

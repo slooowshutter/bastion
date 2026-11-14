@@ -165,7 +165,7 @@ impl Store {
     /// compare of the prefix (`substr(key, 1, length(?1)) = ?1`), never a `LIKE`: in `LIKE`
     /// `_` matches any character, so `hub:gh__%` would also match a key of the server `ghes`.
     pub fn upsert_mcp_server(&self, row: &McpServerRow, reset_always: bool, now_ms: u64) -> Result<Vec<String>> {
-        let _ = now_ms;
+        let now = time_column(now_ms, "now_ms")?;
         let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
         let old_name: Option<String> = tx
             .query_row("SELECT name FROM mcp_server WHERE server_id = ?1", params![row.server_id], |row| {
@@ -210,11 +210,17 @@ impl Store {
         {
             let old_server = format!("server:{old_name}");
             let new_server = format!("server:{}", row.name);
-            tx.execute("UPDATE tool_state SET key = ?1 WHERE key = ?2", params![new_server, old_server])?;
+            // A row may already hold a new key: it was written for a name that no
+            // server had (the insert above proved the name free). The row of the
+            // server that is renamed wins over it (`OR REPLACE`).
+            tx.execute(
+                "UPDATE OR REPLACE tool_state SET key = ?1 WHERE key = ?2",
+                params![new_server, old_server],
+            )?;
             let old_hub = format!("hub:{old_name}__");
             let new_hub = format!("hub:{}__", row.name);
             tx.execute(
-                "UPDATE tool_state SET key = ?1 || substr(key, length(?2) + 1) \
+                "UPDATE OR REPLACE tool_state SET key = ?1 || substr(key, length(?2) + 1) \
                  WHERE substr(key, 1, length(?2)) = ?2",
                 params![new_hub, old_hub],
             )?;
@@ -243,8 +249,9 @@ impl Store {
                 organizations
             };
             tx.execute(
-                "UPDATE tool_state SET state = 'on' WHERE state = 'always' AND substr(key, 1, length(?1)) = ?1",
-                params![prefix],
+                "UPDATE tool_state SET state = 'on', changed_ms = ?2 \
+                 WHERE state = 'always' AND substr(key, 1, length(?1)) = ?1",
+                params![prefix, now],
             )?;
             organizations
         } else {
@@ -305,18 +312,19 @@ impl Store {
 
     /// Replaces the tools of one server in one transaction: the old rows go, the new ones
     /// are written in order with `position` from 0 (4.2 rule 2). A hub name of the old rows
-    /// that no new row has: every `always` row of its key `hub:<hub name>` becomes `on` in
-    /// the same transaction, so an "Always" never passes to a later tool (5.1 rule 4).
+    /// that no new row gives to the same tool (it left the list, or another tool whose name
+    /// cleans to the same took it): every `always` row of its key `hub:<hub name>` becomes
+    /// `on` in the same transaction, so an "Always" never passes to a later tool (5.1 rule 4).
     pub fn replace_mcp_tools(&self, server_id: &str, tools: &[McpToolRow]) -> Result<()> {
         let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
-        let old_hub_names = {
-            let mut stmt = tx.prepare("SELECT DISTINCT hub_name FROM mcp_tool WHERE server_id = ?1 AND hub_name IS NOT NULL")?;
-            let rows = stmt.query_map(params![server_id], |row| row.get::<_, String>(0))?;
-            let mut names = Vec::new();
-            for name in rows {
-                names.push(name?);
+        let old_pairs = {
+            let mut stmt = tx.prepare("SELECT tool, hub_name FROM mcp_tool WHERE server_id = ?1 AND hub_name IS NOT NULL")?;
+            let rows = stmt.query_map(params![server_id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
+            let mut pairs = Vec::new();
+            for pair in rows {
+                pairs.push(pair?);
             }
-            names
+            pairs
         };
         tx.execute("DELETE FROM mcp_tool WHERE server_id = ?1", params![server_id])?;
         for (position, tool) in tools.iter().enumerate() {
@@ -336,9 +344,12 @@ impl Store {
                 ],
             )?;
         }
-        let new_hub_names: HashSet<&str> = tools.iter().filter_map(|tool| tool.hub_name.as_deref()).collect();
-        for old in old_hub_names {
-            if !new_hub_names.contains(old.as_str()) {
+        let new_pairs: HashSet<(&str, &str)> = tools
+            .iter()
+            .filter_map(|tool| tool.hub_name.as_deref().map(|hub_name| (tool.tool.as_str(), hub_name)))
+            .collect();
+        for (tool, old) in old_pairs {
+            if !new_pairs.contains(&(tool.as_str(), old.as_str())) {
                 tx.execute(
                     "UPDATE tool_state SET state = 'on' WHERE key = ?1 AND state = 'always'",
                     params![format!("hub:{old}")],
@@ -514,6 +525,91 @@ mod tests {
             tools,
             [tool(notion, "notion__c"), tool(other, "other__b")],
             "the rows of other are untouched"
+        );
+    }
+
+    fn always_row(organization: &str, key: &str) -> ToolStateRow {
+        ToolStateRow {
+            organization_id: organization.into(),
+            workspace_id: String::new(),
+            key: key.into(),
+            state: "always".into(),
+            changed_ms: 1,
+        }
+    }
+
+    /// F1E (finding 17): the old tool `x.y` leaves and the new tool `x_y` gets
+    /// its hub name. The old code kept the "Always", as the name stayed.
+    #[test]
+    fn e401_always_does_not_pass_to_another_tool_of_the_same_hub_name() {
+        let store = store();
+        let notion = "aaaaaaaa-0000-4000-8000-000000000001";
+        store.upsert_mcp_server(&server(notion, "notion"), false, 5_000).expect("notion");
+        let organization = store.first_organization_id().expect("an organization");
+        let old = McpToolRow {
+            tool: "x.y".into(),
+            ..tool(notion, "notion__x_y")
+        };
+        let kept = tool(notion, "notion__k");
+        store.replace_mcp_tools(notion, &[old, kept.clone()]).expect("the first list");
+        store.set_tool_state(&always_row(&organization, "hub:notion__x_y")).expect("always");
+        store.set_tool_state(&always_row(&organization, "hub:notion__k")).expect("always");
+
+        let new = McpToolRow {
+            tool: "x_y".into(),
+            ..tool(notion, "notion__x_y")
+        };
+        store.replace_mcp_tools(notion, &[new, kept]).expect("the next list");
+        assert_eq!(
+            states(&store),
+            vec![
+                entry(&organization, "", "hub:notion__k", "always"),
+                entry(&organization, "", "hub:notion__x_y", "on"),
+            ]
+        );
+    }
+
+    /// F1E (finding 18): a reset row gets the time of the reset. The old code
+    /// dropped `now_ms`.
+    #[test]
+    fn e401_reset_always_sets_changed_ms() {
+        let store = store();
+        let notion = "aaaaaaaa-0000-4000-8000-000000000001";
+        store.upsert_mcp_server(&server(notion, "notion"), false, 5_000).expect("notion");
+        let organization = store.first_organization_id().expect("an organization");
+        store.set_tool_state(&always_row(&organization, "hub:notion__a")).expect("always");
+        store.upsert_mcp_server(&server(notion, "notion"), true, 9_000).expect("a reset");
+        let rows = store.tool_states().expect("the states");
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].state.as_str(), rows[0].changed_ms), ("on", 9_000));
+    }
+
+    /// F1E (finding 18): a rename onto a key that a row already holds (written
+    /// for a name that no server had) keeps the row of the renamed server. The
+    /// old code failed with a raw SQL error.
+    #[test]
+    fn e401_rename_onto_a_key_that_exists() {
+        let store = store();
+        let notion = "aaaaaaaa-0000-4000-8000-000000000001";
+        store.upsert_mcp_server(&server(notion, "notion"), false, 5_000).expect("notion");
+        let organization = store.first_organization_id().expect("an organization");
+        let mut stale = always_row(&organization, "server:docs");
+        stale.state = "off".into();
+        store.set_tool_state(&stale).expect("a stale row");
+        stale.key = "hub:docs__a".into();
+        store.set_tool_state(&stale).expect("a stale row");
+        let mut on = always_row(&organization, "server:notion");
+        on.state = "on".into();
+        store.set_tool_state(&on).expect("on");
+        store.set_tool_state(&always_row(&organization, "hub:notion__a")).expect("always");
+
+        store.upsert_mcp_server(&server(notion, "docs"), false, 9_000).expect("the rename");
+        assert_eq!(
+            states(&store),
+            vec![
+                entry(&organization, "", "hub:docs__a", "always"),
+                entry(&organization, "", "server:docs", "on"),
+            ]
         );
     }
 

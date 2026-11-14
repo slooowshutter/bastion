@@ -309,18 +309,20 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
             }
         }
 
-        // 10.3: the names of OFF rows that are not in the list are added at the end.
+        // 10.3: for Claude only, the names of OFF rows that are not in the list
+        // are added at the end (the lists of Codex and OpenCode are fixed).
         let known: HashSet<&str> = list.iter().map(String::as_str).collect();
         let mut extra_plain: BTreeSet<String> = BTreeSet::new();
         let mut extra_mcp: BTreeSet<(String, String)> = BTreeSet::new();
-        for (key, state) in input.organization.iter().chain(input.workspace.iter()) {
+        let off_rows = input.organization.iter().chain(input.workspace.iter());
+        for (key, state) in off_rows.filter(|_| family == Family::Claude) {
             if *state != pb::ToolState::Off {
                 continue;
             }
             let Some(ToolKey::Builtin { family: key_family, name }) = parse_key(key) else {
                 continue;
             };
-            if key_family != family || known.contains(name.as_str()) {
+            if key_family != family || known.contains(name.as_str()) || name.starts_with("mcp__pitwall__") {
                 continue;
             }
             if name.starts_with("mcp__") {
@@ -340,15 +342,12 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
         }
     }
 
-    // Rule 1, part 2: the engine tools, then the outside tools.
-    let mut offered_count = 0usize;
+    // Rule 1, part 2: the engine tools, then the outside tools. `offered` and
+    // `why` come from the hub tools, so the two lists count the same budget
+    // (10.4 rule 3); the panel lays the connection of a server over them.
+    let hub = HubVerdicts::of(input);
 
-    let (state, _) = state_of(input, "hub:workspace_info");
-    let (offered, why) = if state == pb::ToolState::Off {
-        (false, String::new())
-    } else {
-        apply_budget(true, String::new(), &mut offered_count)
-    };
+    let (offered, why) = hub.verdict("workspace_info");
     rows.push(engine_entry(
         input,
         input.family,
@@ -361,20 +360,7 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
     ));
 
     let (state, _) = state_of(input, "hub:run_agent");
-    let (mut offered, mut why) = if state == pb::ToolState::Off {
-        (false, String::new())
-    } else {
-        (true, String::new())
-    };
-    if offered && input.nested {
-        offered = false;
-        why = WHY_NESTED.to_string();
-    }
-    if offered && !input.outside {
-        offered = false;
-        why = WHY_NOT_YET.to_string();
-    }
-    let (offered, why) = apply_budget(offered, why, &mut offered_count);
+    let (offered, why) = hub.verdict("run_agent");
     rows.push(engine_entry(
         input,
         input.family,
@@ -387,12 +373,7 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
     ));
 
     if !input.devices.is_empty() {
-        let (state, _) = state_of(input, "hub:device_run");
-        let (offered, why) = if state == pb::ToolState::Off {
-            (false, String::new())
-        } else {
-            apply_budget(true, String::new(), &mut offered_count)
-        };
+        let (offered, why) = hub.verdict("device_run");
         rows.push(engine_entry(
             input,
             input.family,
@@ -413,7 +394,7 @@ pub fn chat_tools(input: &ChatToolsInput) -> pb::ChatTools {
             rows.push(server_entry(input, server));
         }
         for tool_row in &server.tools {
-            rows.push(outside_entry(input, server, tool_row, &mut offered_count));
+            rows.push(outside_entry(input, server, tool_row, &hub));
         }
     }
 
@@ -539,6 +520,29 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
 }
 
 // ------------------------------------------------------------------ helpers
+
+/// `offered` and `why` of each hub tool of the chat, by hub name, as
+/// `offered_hub_tools` gives them.
+struct HubVerdicts(HashMap<String, (bool, String)>);
+
+impl HubVerdicts {
+    fn of(input: &ChatToolsInput) -> HubVerdicts {
+        let verdicts = offered_hub_tools(input)
+            .into_iter()
+            .map(|tool| (tool.hub_name, (tool.offered, tool.why)))
+            .collect();
+        HubVerdicts(verdicts)
+    }
+
+    /// The verdict of the panel: a tool turned off shows its state, not a `why`.
+    fn verdict(&self, hub: &str) -> (bool, String) {
+        match self.0.get(hub) {
+            Some((_, why)) if why == WHY_TOOL_OFF => (false, String::new()),
+            Some((offered, why)) => (*offered, why.clone()),
+            None => (false, String::new()),
+        }
+    }
+}
 
 /// The first `HASH_HEX` hex characters (lower case) of the SHA-256 of `tool`.
 fn hash8(tool: &str) -> String {
@@ -787,7 +791,7 @@ fn server_entry(input: &ChatToolsInput, server: &ServerFacts) -> pb::ToolEntry {
 }
 
 /// One row of an outside tool (`mcp_tool`), in the panel.
-fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToolRow, offered_count: &mut usize) -> pb::ToolEntry {
+fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToolRow, hub_verdicts: &HubVerdicts) -> pb::ToolEntry {
     let Some(hub) = &tool_row.hub_name else {
         // 5.1 rule 4: left out of the hub. No key, locked, with its why.
         return pb::ToolEntry {
@@ -808,16 +812,11 @@ fn outside_entry(input: &ChatToolsInput, server: &ServerFacts, tool_row: &McpToo
 
     let key = format!("hub:{hub}");
     let (state, scope) = outside_state(input, &server.name, hub);
-    let (schema_ok, schema_large, _) = schema_parts(&tool_row.input_schema);
+    // The only difference with the hub: the connection of the server (10.4 rule 3).
     let (offered, why) = match server_reason(server.state) {
         Some(reason) => (false, reason.to_string()),
-        None if state == pb::ToolState::Off => (false, String::new()),
-        None if !input.outside => (false, WHY_NOT_YET.to_string()),
-        None if schema_large => (false, WHY_SCHEMA_LARGE.to_string()),
-        None if !schema_ok => (false, WHY_SCHEMA_INVALID.to_string()),
-        None => (true, String::new()),
+        None => hub_verdicts.verdict(hub),
     };
-    let (offered, why) = apply_budget(offered, why, offered_count);
     pb::ToolEntry {
         key,
         name: tool_name(input.family, hub),
@@ -920,6 +919,81 @@ mod tests {
                 .iter()
                 .all(|row| row.origin() != pb::ToolOrigin::BuiltIn && row.origin() != pb::ToolOrigin::AgentMcp)
         );
+    }
+
+    fn server_in(name: &str, state: pb::McpServerState, tools: &[String]) -> ServerFacts {
+        let rows = tools.iter().map(|tool| row(tool, Some(&format!("{name}__{tool}")))).collect();
+        ServerFacts {
+            name: name.into(),
+            state,
+            tools: rows,
+        }
+    }
+
+    /// F1E (finding 8A): a server that is not `READY` uses the budget in the
+    /// hub, so it uses it in the panel too. The old panel showed the last
+    /// three tools of `b` as offered, and the hub refused them.
+    #[test]
+    fn e403_panel_and_hub_count_one_budget() {
+        let half = HUB_TOOLS_MAX / 2;
+        let a: Vec<String> = (0..half).map(|n| format!("t{n:03}")).collect();
+        let b: Vec<String> = (0..=half).map(|n| format!("t{n:03}")).collect();
+        let mut input = ChatToolsInput {
+            chat_id: "chat-1".into(),
+            family: Some(Family::Claude),
+            builtins: Some(Vec::new()),
+            outside: true,
+            ..ChatToolsInput::default()
+        };
+        input.servers = vec![
+            server_in("a", pb::McpServerState::Connecting, &a),
+            server_in("b", pb::McpServerState::Ready, &b),
+        ];
+        let hub = offered_hub_tools(&input);
+        let list = chat_tools(&input);
+        for tool in hub.iter().filter(|tool| tool.hub_name.starts_with("b__")) {
+            let row = list
+                .tools
+                .iter()
+                .find(|row| row.key == format!("hub:{}", tool.hub_name))
+                .expect("the row");
+            assert_eq!(
+                (row.offered, row.why.as_str()),
+                (tool.offered, tool.why.as_str()),
+                "{}",
+                tool.hub_name
+            );
+        }
+        assert!(hub.iter().any(|tool| tool.why == WHY_TOO_MANY), "the case passes the budget");
+        let row = list.tools.iter().find(|row| row.key == "hub:a__t000").expect("a row of a");
+        assert_eq!((row.offered, row.why.as_str()), (false, WHY_NOT_CONNECTED));
+    }
+
+    /// F1E (finding 18): OFF rows of a fixed list are not added (10.3 adds
+    /// them for Claude only), and a hub tool of Claude is never a built-in row.
+    #[test]
+    fn e403_off_rows_are_added_for_claude_only() {
+        let mut input = ChatToolsInput {
+            chat_id: "chat-1".into(),
+            family: Some(Family::Codex),
+            builtins: Some(CODEX_BUILTINS.iter().map(|name| name.to_string()).collect()),
+            outside: true,
+            ..ChatToolsInput::default()
+        };
+        input.organization.insert("builtin:codex:gone".into(), pb::ToolState::Off);
+        let list = chat_tools(&input);
+        assert!(list.tools.iter().all(|row| row.key != "builtin:codex:gone"));
+
+        input.family = Some(Family::Claude);
+        input.builtins = Some(vec!["Bash".into()]);
+        input.organization.insert("builtin:claude:Gone".into(), pb::ToolState::Off);
+        input
+            .organization
+            .insert("builtin:claude:mcp__pitwall__notion__search".into(), pb::ToolState::Off);
+        let list = chat_tools(&input);
+        let keys: Vec<&str> = list.tools.iter().map(|row| row.key.as_str()).collect();
+        assert!(keys.contains(&"builtin:claude:Gone"));
+        assert!(!keys.contains(&"builtin:claude:mcp__pitwall__notion__search"));
     }
 
     #[test]
