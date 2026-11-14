@@ -304,7 +304,15 @@ pub struct TailscaleIdentity {
     /// The Tailscale user of this host.
     user_id: i64,
     /// What `whois` said about a peer address, and when.
-    answers: std::sync::Mutex<HashMap<IpAddr, (Instant, bool)>>,
+    answers: std::sync::Mutex<HashMap<IpAddr, Whois>>,
+}
+
+/// One answer of `tailscale whois` for a peer address.
+struct Whois {
+    at: Instant,
+    owner: bool,
+    /// The first label of `Node.Name`; empty when not known.
+    machine: String,
 }
 
 /// What `tailscale status` says about this host.
@@ -322,8 +330,11 @@ impl TailscaleIdentity {
     /// tests with a fake `tailscale` script (card E715, CONTRACTS-7.md 15.1).
     #[doc(hidden)]
     pub fn with_program(program: String, user_id: i64) -> TailscaleIdentity {
-        let _ = (program, user_id);
-        pitwall_core::not_built("E715")
+        TailscaleIdentity {
+            program,
+            user_id,
+            answers: Default::default(),
+        }
     }
 
     /// Asks Tailscale who this host is. An error when Tailscale does not run.
@@ -382,31 +393,63 @@ impl PeerIdentity for TailscaleIdentity {
         let known = self
             .lock()
             .get(&peer.ip())
-            .filter(|(at, _)| at.elapsed() < WHOIS_KEPT)
-            .map(|(_, owner)| *owner);
+            .filter(|whois| whois.at.elapsed() < WHOIS_KEPT)
+            .map(|whois| whois.owner);
         if let Some(owner) = known {
             return owner;
         }
-        let owner = match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
+        let (owner, machine) = match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
             // A device with a tag belongs to no user, so it is never the owner.
             Ok(whois) => {
-                whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
-                    && whois["Node"]["Tags"].as_array().is_none_or(|tags| tags.is_empty())
+                let owner = whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
+                    && whois["Node"]["Tags"].as_array().is_none_or(|tags| tags.is_empty());
+                let machine = whois["Node"]["Name"]
+                    .as_str()
+                    .and_then(|name| name.split('.').next())
+                    .unwrap_or_default();
+                (owner, machine.to_string())
             }
             Err(error) => {
                 tracing::warn!(%peer, %error, "tailscale whois failed, the peer is refused");
-                false
+                (false, String::new())
             }
         };
         let mut answers = self.lock();
-        answers.retain(|_, (at, _)| at.elapsed() < WHOIS_KEPT);
-        answers.insert(peer.ip(), (Instant::now(), owner));
+        answers.retain(|_, whois| whois.at.elapsed() < WHOIS_KEPT);
+        answers.insert(
+            peer.ip(),
+            Whois {
+                at: Instant::now(),
+                owner,
+                machine,
+            },
+        );
         owner
+    }
+
+    /// From the cache of `is_owner` only: no new run of `tailscale`. The
+    /// owner sees it, so it follows the name rule (section 1): the scalars
+    /// that the rule forbids are taken out, and it is cut to
+    /// `DEVICE_NAME_MAX` characters.
+    async fn machine_name(&self, peer: SocketAddr) -> String {
+        let machine = self
+            .lock()
+            .get(&peer.ip())
+            .filter(|whois| whois.at.elapsed() < WHOIS_KEPT)
+            .map(|whois| whois.machine.clone())
+            .unwrap_or_default();
+        // One scalar alone is never empty nor too long, so the check of the
+        // rule refuses it only when it is forbidden.
+        machine
+            .chars()
+            .filter(|&c| crate::pairing::check_device_name(c.encode_utf8(&mut [0u8; 4])).is_ok())
+            .take(limits::DEVICE_NAME_MAX)
+            .collect()
     }
 }
 
 impl TailscaleIdentity {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, (Instant, bool)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, Whois>> {
         self.answers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
@@ -507,5 +550,49 @@ mod tests {
         ] {
             assert!(!is_tailnet_address(outside.parse().expect("an address")), "{outside}");
         }
+    }
+}
+
+/// Card E715: `machine_name` reads only a fresh entry of the cache, and
+/// gives it by the name rule.
+#[cfg(test)]
+mod e715_tests {
+    use super::*;
+
+    fn with_entry(at: Instant, machine: &str) -> (TailscaleIdentity, SocketAddr) {
+        let identity = TailscaleIdentity::with_program("/nonexistent/tailscale".into(), 42);
+        let peer: SocketAddr = "100.64.0.9:51000".parse().expect("an address");
+        identity.lock().insert(
+            peer.ip(),
+            Whois {
+                at,
+                owner: true,
+                machine: machine.into(),
+            },
+        );
+        (identity, peer)
+    }
+
+    #[tokio::test]
+    async fn e715_machine_name_of_an_old_entry_is_empty() {
+        let fresh = Instant::now().checked_sub(WHOIS_KEPT - Duration::from_secs(1)).expect("an instant");
+        let (identity, peer) = with_entry(fresh, "marcs-iphone");
+        assert_eq!(identity.machine_name(peer).await, "marcs-iphone");
+        let old = Instant::now().checked_sub(WHOIS_KEPT + Duration::from_secs(1)).expect("an instant");
+        let (identity, peer) = with_entry(old, "marcs-iphone");
+        assert_eq!(identity.machine_name(peer).await, "");
+    }
+
+    #[tokio::test]
+    async fn e715_machine_name_follows_the_name_rule() {
+        let limit = pitwall_core::limits::DEVICE_NAME_MAX;
+        let (identity, peer) = with_entry(Instant::now(), "a\u{202E}b\u{0}c\u{200D}d");
+        assert_eq!(identity.machine_name(peer).await, "abc\u{200D}d");
+        let (identity, peer) = with_entry(Instant::now(), &"\u{1F600}".repeat(limit + 1));
+        assert_eq!(identity.machine_name(peer).await, "\u{1F600}".repeat(limit));
+        let (identity, peer) = with_entry(Instant::now(), &"x".repeat(limit));
+        assert_eq!(identity.machine_name(peer).await, "x".repeat(limit));
+        let (identity, peer) = with_entry(Instant::now(), "\u{2066}\u{FEFF}");
+        assert_eq!(identity.machine_name(peer).await, "", "nothing left is empty, not `host`");
     }
 }
