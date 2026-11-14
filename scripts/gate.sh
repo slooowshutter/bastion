@@ -18,6 +18,13 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
+# PITWALL_BUILD has two meanings. For the card scripts it is the build folder
+# of a part (a path, scripts/start-card.sh). For the engine it is the build
+# string, taken at compile time (engine/core/src/lib.rs). A lead that exported
+# the first would compile a path of this Mac into every engine of the gate,
+# and into what the engine sends in `hello`.
+case "${PITWALL_BUILD:-}" in /*|"~"*) unset PITWALL_BUILD ;; esac
+
 # SwiftTerm does not build with the Xcode 27 beta. Use the release Xcode.
 if [ -d /Applications/Xcode.app ]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
