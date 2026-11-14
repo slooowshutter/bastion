@@ -85,7 +85,9 @@ step() {  # step <name> <command...>
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
     # With `vte/std` the parser keeps an OSC sequence of any length in memory.
-    step "vte has no std feature" bash -c 'cd engine && ! cargo tree -p pitwall-term -e features -i vte 2>/dev/null | grep -q "vte feature \"std\""'
+    # cargo tree must succeed first: an empty output from a failed run once
+    # passed this check (review finding 20).
+    step "vte has no std feature" bash -c 'cd engine && graph="$(cargo tree -p pitwall-term -e features -i vte)" || exit; if grep "vte feature \"std\"" <<< "$graph"; then echo "vte has its std feature"; exit 1; fi'
     step "cargo fmt"    bash -c 'cd engine && cargo fmt --all --check'
     step "cargo clippy" bash -c 'cd engine && cargo clippy --workspace --all-targets -- -D warnings'
     # The tests start the new pitwalld and pitwall: built first and run once,

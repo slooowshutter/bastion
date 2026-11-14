@@ -112,7 +112,19 @@ public actor PortForwarder {
         var connections: [UUID: Connection] = [:]
     }
 
+    /// An `open` on its way, from before its first wait to its answer. It
+    /// counts under `Limits.forwardsMax` as an open forward does.
+    private struct Opening {
+        let key: Key
+        let target: ForwardTarget
+        let task: Task<ForwardInfo, any Error>
+        /// `close` came for this forward while it opened: its listener
+        /// closes as soon as it is there.
+        var closed = false
+    }
+
     private var openForwards: [Key: Forward] = [:]
+    private var openings: [UUID: Opening] = [:]
 
     /// One session for every forward WebSocket, with no proxy of this Mac
     /// and nothing on disk: the header holds the token (as `WebSocketDialer`).
@@ -153,30 +165,55 @@ public actor PortForwarder {
     }
 
     /// Opens the forward of a target and answers when it listens. A
-    /// forward of the same workspace and port that is open already is the
-    /// answer, with nothing new opened. Throws `ForwardError.badHost`
-    /// (when `url(for:)` is `nil`), `.tooManyForwards` and `.noFreePort`.
+    /// forward of the same workspace and port that is open already, or on
+    /// its way, is the answer, with nothing new opened. Throws
+    /// `ForwardError.badHost` (when `url(for:)` is `nil`), `.tooManyForwards`
+    /// and `.noFreePort`, and `CancellationError` when `close` came for the
+    /// forward before it listened.
     public func open(_ target: ForwardTarget) async throws -> ForwardInfo {
         let key = Key(workspaceID: target.workspaceID, port: target.port)
         if let open = openForwards[key] { return open.info }
-        guard openForwards.count < Limits.forwardsMax else { throw ForwardError.tooManyForwards }
+        if let same = openings.values.first(where: { $0.key == key && !$0.closed }) { return try await same.task.value }
+        // The forwards on their way count too, and the place is taken with
+        // no wait after this check: opens at the same time cannot pass the
+        // limit together.
+        guard openForwards.count + openings.count < Limits.forwardsMax else { throw ForwardError.tooManyForwards }
         guard Self.url(for: target) != nil else { throw ForwardError.badHost }
+        let id = UUID()
+        let task = Task { try await self.startListening(target, key: key, id: id) }
+        openings[id] = Opening(key: key, target: target, task: task)
+        return try await task.value
+    }
 
+    /// The work of one `open`: a listener on the wanted port, or on the
+    /// next free one. The forward is kept only when no `close` came for it
+    /// in the meantime; else its listener closes, and this throws
+    /// `CancellationError`.
+    private func startListening(_ target: ForwardTarget, key: Key, id: UUID) async throws -> ForwardInfo {
+        // The place under the limit is free again at the answer, whatever it is.
+        defer { openings[id] = nil }
         // A taken port does not throw at the `NWListener`: it fails in its
         // state handler. Try the wanted port, then the next one, up to 65535.
         var candidate = target.port
         while true {
+            let listener: NWListener
             do {
-                let listener = try await Self.listen(port: candidate) { [weak self] peer in
+                listener = try await Self.listen(port: candidate) { [weak self] peer in
                     Task { await self?.accept(peer, key: key) }
                 }
-                let info = ForwardInfo(workspaceID: target.workspaceID, port: target.port, localPort: candidate)
-                openForwards[key] = Forward(target: target, info: info, listener: listener)
-                return info
             } catch {
+                guard openings[id]?.closed == false else { throw CancellationError() }
                 guard candidate < UInt16.max else { throw ForwardError.noFreePort }
                 candidate += 1
+                continue
             }
+            guard openings[id]?.closed == false else {
+                listener.cancel()
+                throw CancellationError()
+            }
+            let info = ForwardInfo(workspaceID: target.workspaceID, port: target.port, localPort: candidate)
+            openForwards[key] = Forward(target: target, info: info, listener: listener)
+            return info
         }
     }
 
@@ -192,25 +229,30 @@ public actor PortForwarder {
 
     /// Closes one forward: its listener, and every connection of it (both
     /// sides, as rule 4). It answers when the listener is gone. A forward
-    /// that is not open: nothing.
+    /// that is not open: nothing. A forward on its way does not open: its
+    /// `open` throws `CancellationError`, and this answers after it.
     public func close(workspaceID: String, port: UInt16) async {
         let key = Key(workspaceID: workspaceID, port: port)
-        guard let forward = openForwards.removeValue(forKey: key) else { return }
-        forward.listener.cancel()
-        for connection in forward.connections.values { close(connection) }
+        var onTheirWay: [Task<ForwardInfo, any Error>] = []
+        for (id, opening) in openings where opening.key == key {
+            openings[id]?.closed = true
+            onTheirWay.append(opening.task)
+        }
+        if let forward = openForwards.removeValue(forKey: key) {
+            forward.listener.cancel()
+            for connection in forward.connections.values { close(connection) }
+        }
+        // Its listener is gone once its `open` answered.
+        for task in onTheirWay { _ = try? await task.value }
     }
 
-    /// Closes every forward. The owner calls it when the app quits, and
-    /// with `socketURL` set when the connection to that host is lost for
-    /// good: then only the forwards to that host close.
+    /// Closes every forward, those on their way too. The owner calls it
+    /// when the app quits, and with `socketURL` set when the connection to
+    /// that host is lost for good: then only the forwards to that host close.
     public func closeAll(socketURL: URL? = nil) async {
-        let keys: [Key]
-        if let socketURL {
-            keys = openForwards.filter { $0.value.target.socketURL == socketURL }.map(\.key)
-        } else {
-            keys = Array(openForwards.keys)
-        }
-        for key in keys {
+        let open = openForwards.filter { socketURL == nil || $0.value.target.socketURL == socketURL }.map(\.key)
+        let onTheirWay = openings.values.filter { socketURL == nil || $0.target.socketURL == socketURL }.map(\.key)
+        for key in Set(open + onTheirWay) {
             await close(workspaceID: key.workspaceID, port: key.port)
         }
     }

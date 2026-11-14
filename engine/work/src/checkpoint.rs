@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
 use pitwall_core::EngineError;
 use pitwall_core::limits::{CHECKPOINT_FILE_MAX_BYTES, CHECKPOINT_SKIPPED_MAX, TOOL_TIMEOUT};
@@ -16,7 +17,7 @@ use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 
 use crate::git::Env;
-use crate::tools::{Tools, run, run_to_file};
+use crate::tools::{ToolRun, Tools, run, run_to_file};
 
 /// What `take` made or found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +42,10 @@ fn ref_of(workspace_id: &str, n: u32) -> String {
     format!("refs/pitwall/cp/{workspace_id}/{n}")
 }
 
+fn index_ref_of(workspace_id: &str, n: u32) -> String {
+    format!("refs/pitwall/cp/{workspace_id}/index-{n}")
+}
+
 /// One git command in the worktree. Status not 0 is `TOOL_FAILED`.
 async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result<String, EngineError> {
     let what = format!("git {}", args.first().copied().unwrap_or(""));
@@ -50,6 +55,57 @@ async fn git(tools: &Tools, worktree: &Path, env: &Env, args: &[&str]) -> Result
         .stdout
         .trim()
         .to_string())
+}
+
+/// One git command in the worktree that reads `input` on its standard
+/// input, and the bytes that it printed on stdout. For a list of paths: a
+/// name that is not UTF-8 cannot be an argument of `run`, and on a pipe its
+/// bytes stay as they are. The environment, the time limit and the errors
+/// are those of `run`; the command starts no other program.
+pub(crate) async fn git_fed(tools: &Tools, worktree: &Path, env: &Env, args: &[&str], input: &[u8]) -> Result<Vec<u8>, EngineError> {
+    use tokio::io::AsyncWriteExt;
+    let what = format!("git {}", args.first().copied().unwrap_or(""));
+    let mut child = tokio::process::Command::new(&tools.git)
+        .args(args)
+        .current_dir(worktree)
+        .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| failed(ErrorCode::ToolFailed, format!("{what} did not start: {error}")))?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| EngineError::internal(&what, "no pipe for the input"))?;
+    // Written while the output is read: a full pipe would stop git.
+    let feed = async move {
+        let written = stdin.write_all(input).await;
+        drop(stdin);
+        written
+    };
+    // At the time limit the future goes, and with it the process.
+    let (written, output) = tokio::time::timeout(TOOL_TIMEOUT, async { tokio::join!(feed, child.wait_with_output()) })
+        .await
+        .map_err(|_| {
+            failed(
+                ErrorCode::ToolFailed,
+                format!("{what} did not end in {} seconds", TOOL_TIMEOUT.as_secs()),
+            )
+        })?;
+    let output = output.map_err(|error| failed(ErrorCode::ToolFailed, format!("{what}: {error}")))?;
+    ToolRun {
+        status: output.status.code(),
+        stdout: String::new(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    }
+    .ok(&what)?;
+    // Git reads its input to the end: one that it did not get whole was
+    // not done whole.
+    written.map_err(|error| failed(ErrorCode::ToolFailed, format!("{what}: the input: {error}")))?;
+    Ok(output.stdout)
 }
 
 /// The commit of a revision, or `None`.
@@ -125,7 +181,9 @@ impl Drop for Scratch {
 /// are never inside.
 ///
 /// When the tree and `HEAD` equal those of the highest checkpoint, none is
-/// made, and the answer is that one with `made` false.
+/// made, and the answer is that one with `made` false. For `BEFORE_ARCHIVE`
+/// also the owner's index must equal the one kept beside it, if one is
+/// (`keep_index`).
 ///
 /// A folder that is a git repository of its own with no commit yet cannot
 /// be a link entry: it is in `skipped`, with the size 0.
@@ -364,26 +422,21 @@ async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path) -> Resul
         .map(|record| &record[2..])
         .filter(|path| std::fs::symlink_metadata(worktree.join(OsStr::from_bytes(path))).is_ok())
         .collect();
-    // A few at a time: a command line has a limit.
-    for some in marked.chunks(100) {
-        let mut args: Vec<&OsStr> = [
-            "--literal-pathspecs",
-            "update-index",
-            "--no-skip-worktree",
-            "--no-assume-unchanged",
-            "--",
-        ]
-        .iter()
-        .map(OsStr::new)
-        .collect();
-        args.extend(some.iter().map(|path| OsStr::from_bytes(path)));
-        // A name that is not UTF-8 cannot be an argument of `run`: it is
-        // left marked, as before.
-        let Some(args) = args.iter().map(|arg| arg.to_str()).collect::<Option<Vec<&str>>>() else {
-            tracing::warn!("a marked file has a name that is not UTF-8: its mark stays");
-            continue;
-        };
-        git(tools, worktree, own, &args).await?;
+    clear_marks(tools, worktree, own, &marked).await
+}
+
+/// Clears both marks of `paths` in the index that `own` names. The names
+/// go to git as bytes, each ended by a NUL, on its input: a name that is
+/// not UTF-8 is cleared with the others, and never holds back the marks of
+/// its neighbours (review finding 4). One command for each mark:
+/// `update-index` applies only the first of two marks that it is given.
+async fn clear_marks(tools: &Tools, worktree: &Path, own: &Env, paths: &[&[u8]]) -> Result<(), EngineError> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let input: Vec<u8> = paths.iter().flat_map(|path| path.iter().copied().chain([0])).collect();
+    for mark in ["--no-skip-worktree", "--no-assume-unchanged"] {
+        git_fed(tools, worktree, own, &["update-index", mark, "-z", "--stdin"], &input).await?;
     }
     Ok(())
 }
@@ -395,40 +448,73 @@ async fn unmark(tools: &Tools, worktree: &Path, own: &Env, list: &Path) -> Resul
 /// (a staged version that was edited again, a staged file that was removed
 /// from the folder) stay in the repository until the workspace is deleted.
 /// The owner's index is read through a copy, and never written. A ref that
-/// is there stays.
+/// is there stays, and is never replaced: when it holds another index than
+/// the one of now, that is an error, and nothing is kept (`take` gives an
+/// archive a new number in that case).
+///
+/// An error of any step is returned: the caller removes nothing then. An
+/// index with a conflict in it has no tree, so it is such an error.
 pub async fn keep_index(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<(), EngineError> {
-    let name = format!("refs/pitwall/cp/{workspace_id}/index-{n}");
-    if commit_of(tools, worktree, env, &name).await?.is_some() {
+    // No index: nothing is staged.
+    let Some(tree) = index_tree(tools, worktree, env).await? else {
         return Ok(());
+    };
+    let name = index_ref_of(workspace_id, n);
+    if let Some(kept) = commit_of(tools, worktree, env, &name).await? {
+        if git(tools, worktree, env, &["rev-parse", &format!("{kept}^{{tree}}")]).await? == tree {
+            return Ok(());
+        }
+        return Err(EngineError::internal(
+            "the index of the owner",
+            format!("it changed since it was kept beside checkpoint {n}"),
+        ));
     }
-    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
-    let scratch = Scratch::new(&git_dir);
-    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
-        Ok(_) => {}
-        // No index: nothing is staged.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(EngineError::internal("the copy of an index", error)),
-    }
-    let mut own: Vec<(String, String)> = env.to_vec();
-    own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
-    let tree = git(tools, worktree, &own, &["write-tree"]).await?;
     let head = git(tools, worktree, env, &["rev-parse", "HEAD"]).await?;
+    let mut author: Vec<(String, String)> = env.to_vec();
     for key in ["GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME"] {
-        own.push((key.to_string(), "Pitwall".to_string()));
+        author.push((key.to_string(), "Pitwall".to_string()));
     }
     for key in ["GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"] {
-        own.push((key.to_string(), "pitwall@localhost".to_string()));
+        author.push((key.to_string(), "pitwall@localhost".to_string()));
     }
     let message = format!("pitwall index of checkpoint {n}");
     let commit = git(
         tools,
         worktree,
-        &own,
+        &author,
         &["-c", "commit.gpgsign=false", "commit-tree", &tree, "-p", &head, "-m", &message],
     )
     .await?;
-    git(tools, worktree, env, &["update-ref", &name, &commit]).await?;
+    // The old value of all zeros: the ref must be new.
+    let zero = "0".repeat(commit.len());
+    git(tools, worktree, env, &["update-ref", &name, &commit, &zero]).await?;
     Ok(())
+}
+
+/// The tree of what the owner's index holds now, written through a copy
+/// of it: the owner's index is never written. `None`: no index, so nothing
+/// is staged.
+async fn index_tree(tools: &Tools, worktree: &Path, env: &Env) -> Result<Option<String>, EngineError> {
+    let git_dir = PathBuf::from(git(tools, worktree, env, &["rev-parse", "--absolute-git-dir"]).await?);
+    let scratch = Scratch::new(&git_dir);
+    match tokio::fs::copy(git_dir.join("index"), &scratch.index).await {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(EngineError::internal("the copy of an index", error)),
+    }
+    let mut own: Vec<(String, String)> = env.to_vec();
+    own.push(("GIT_INDEX_FILE".to_string(), scratch.index.to_string_lossy().into_owned()));
+    Ok(Some(git(tools, worktree, &own, &["write-tree"]).await?))
+}
+
+/// True when checkpoint `n` can stand for the owner's index of now too:
+/// no index is kept beside it yet, or the one kept is the same.
+async fn index_fits(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &str, n: u32) -> Result<bool, EngineError> {
+    let Some(kept) = commit_of(tools, worktree, env, &index_ref_of(workspace_id, n)).await? else {
+        return Ok(true);
+    };
+    let kept = git(tools, worktree, env, &["rev-parse", &format!("{kept}^{{tree}}")]).await?;
+    Ok(index_tree(tools, worktree, env).await?.is_none_or(|now| now == kept))
 }
 
 /// `take`, and the path of every entry that was left out, as git printed
@@ -462,7 +548,11 @@ async fn take_all(
     if let Some(commit) = &before_commit {
         let same_tree = git(tools, worktree, env, &["rev-parse", &format!("{commit}^{{tree}}")]).await? == tree;
         let same_head = commit_of(tools, worktree, env, &format!("{commit}^1")).await?.as_deref() == Some(&head_id);
-        if same_tree && same_head {
+        // An archive keeps the owner's index beside its checkpoint, and a
+        // kept index is never replaced: another staged version needs a
+        // number of its own, or no ref would hold it (review finding 1).
+        let archive = kind == pb::CheckpointKind::BeforeArchive;
+        if same_tree && same_head && (!archive || index_fits(tools, worktree, env, workspace_id, before).await?) {
             let found = Taken {
                 n: before,
                 commit_id: commit.clone(),
@@ -603,4 +693,72 @@ pub async fn restore(tools: &Tools, worktree: &Path, env: &Env, workspace_id: &s
         return Err(first);
     }
     Ok(saved)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Command;
+
+    use super::*;
+
+    fn git_program() -> PathBuf {
+        ["/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git"]
+            .iter()
+            .map(PathBuf::from)
+            .find(|path| path.is_file())
+            .expect("git is installed")
+    }
+
+    fn env() -> Vec<(String, String)> {
+        [("GIT_CONFIG_GLOBAL", "/dev/null"), ("GIT_CONFIG_NOSYSTEM", "1")]
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    fn git_bytes(folder: &Path, args: &[&OsStr]) -> Vec<u8> {
+        let output = Command::new(git_program())
+            .args(args)
+            .current_dir(folder)
+            .envs(env())
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    }
+
+    // Review finding 4. A Mac takes no name that is not UTF-8 on its disk,
+    // but an index takes one: the marks of such a name and of its
+    // neighbour are both cleared, the name passed to git as its bytes.
+    #[tokio::test]
+    async fn lead_a_marked_name_that_is_not_utf8_is_cleared_with_its_neighbour() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = dir.path();
+        git_bytes(folder, &[OsStr::new("init"), OsStr::new("-q")]);
+        std::fs::write(folder.join("plain.txt"), "x\n").expect("write");
+        let blob = git_bytes(folder, &[OsStr::new("hash-object"), OsStr::new("-w"), OsStr::new("plain.txt")]);
+        let blob = String::from_utf8(blob).expect("hex");
+        let odd = OsStr::from_bytes(b"caf\xe9.txt");
+        for name in [odd, OsStr::new("plain.txt")] {
+            let add = ["update-index", "--add", "--cacheinfo", "100644", blob.trim()].map(OsStr::new);
+            git_bytes(folder, &[&add[..], &[name]].concat());
+        }
+        for mark in ["--skip-worktree", "--assume-unchanged"] {
+            git_bytes(
+                folder,
+                &[OsStr::new("update-index"), OsStr::new(mark), odd, OsStr::new("plain.txt")],
+            );
+        }
+        let listed = || git_bytes(folder, &[OsStr::new("ls-files"), OsStr::new("-v"), OsStr::new("-z")]);
+        assert_eq!(listed(), b"s caf\xe9.txt\0s plain.txt\0", "both marks on both");
+
+        let tools = Tools {
+            git: git_program(),
+            gh: PathBuf::from("/no/such/gh"),
+        };
+        clear_marks(&tools, folder, &env(), &[b"caf\xe9.txt", b"plain.txt"])
+            .await
+            .expect("the marks are cleared");
+        assert_eq!(listed(), b"H caf\xe9.txt\0H plain.txt\0");
+    }
 }

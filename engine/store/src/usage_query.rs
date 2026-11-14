@@ -279,6 +279,13 @@ struct TurnAgg {
     shared: bool,
 }
 
+impl TurnAgg {
+    /// The first moment of the turn: `end - duration`, and 0 below 0.
+    fn start(&self) -> u64 {
+        self.end.saturating_sub(self.duration.unwrap_or(0))
+    }
+}
+
 /// One group of a query of turns.
 struct TurnGroup {
     keys: Vec<String>,
@@ -379,25 +386,76 @@ struct Span {
     end: u64,
 }
 
-/// The rows of `usage_turn` of the whole table, by account and agent.
-type SharedIndex = HashMap<(String, String), Vec<Span>>;
+/// The rows of one account and agent, sorted by start, so that one turn is
+/// answered with one binary search and not with a look at every row: turns
+/// one after the other on one account would else cost the square of their
+/// number, under the lock of the store.
+struct Spans {
+    spans: Vec<Span>,
+    /// For each `i`, what the spans `0..=i` reach.
+    reach: Vec<Reach>,
+}
+
+/// What some first spans reach. The highest end of the spans of every chat
+/// but one is `top`'s end when that chat is another one, and `other` when
+/// it is the chat of `top`.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// The span with the highest end.
+    top: usize,
+    /// The highest end of a span whose chat is not the chat of `top`.
+    other: Option<u64>,
+}
+
+impl Spans {
+    fn new(mut spans: Vec<Span>) -> Spans {
+        spans.sort_unstable_by_key(|span| span.start);
+        let mut reach: Vec<Reach> = Vec::with_capacity(spans.len());
+        let mut at = Reach { top: 0, other: None };
+        for (i, span) in spans.iter().enumerate() {
+            let top = &spans[at.top];
+            if span.chat_id == top.chat_id {
+                if span.end > top.end {
+                    at.top = i;
+                }
+            } else if span.end > top.end {
+                at = Reach {
+                    top: i,
+                    other: Some(top.end),
+                };
+            } else {
+                at.other = Some(at.other.map_or(span.end, |other| other.max(span.end)));
+            }
+            reach.push(at);
+        }
+        Spans { spans, reach }
+    }
+
+    /// Whether a span of a chat other than `chat_id` has a moment in common
+    /// with `start..=end`: `span.start <= end` and `start <= span.end`.
+    fn meets_other_chat(&self, chat_id: &str, start: u64, end: u64) -> bool {
+        let before = self.spans.partition_point(|span| span.start <= end);
+        let Some(at) = before.checked_sub(1).map(|i| self.reach[i]) else {
+            return false;
+        };
+        let top = &self.spans[at.top];
+        let highest = if top.chat_id != chat_id { Some(top.end) } else { at.other };
+        highest.is_some_and(|highest| start <= highest)
+    }
+}
+
+/// The rows of `usage_turn` that a query can meet, by account and agent.
+type SharedIndex = HashMap<(String, String), Spans>;
 
 /// Whether a turn of a group is shared: a row of another chat on the same
 /// account and agent has a moment in common with `[end - duration, end]`
 /// (10.1). The row is looked for in the whole table.
 fn turn_is_shared(index: &SharedIndex, turn: &TurnAgg) -> bool {
-    let start = turn.end.saturating_sub(turn.duration.unwrap_or(0));
-    let end = turn.end;
-    for pair in &turn.pairs {
-        if let Some(spans) = index.get(pair) {
-            for span in spans {
-                if span.chat_id != turn.chat_id && span.start <= end && start <= span.end {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    turn.pairs.iter().any(|pair| {
+        index
+            .get(pair)
+            .is_some_and(|spans| spans.meets_other_chat(&turn.chat_id, turn.start(), turn.end))
+    })
 }
 
 // ---------------------------------------------------------- tools family
@@ -595,14 +653,16 @@ fn cut_rows(rows: Vec<pb::UsageRow>) -> pb::UsageReport {
 }
 
 impl Store {
-    /// The rows of `usage_turn` of the whole table, grouped by account and
-    /// agent, for `shared_turns`. One statement, whatever the number of
-    /// turns of the answer.
-    fn shared_spans(&self) -> Result<SharedIndex> {
-        let sql = "SELECT chat_id, ts_ms, account, agent, duration_ms FROM usage_turn WHERE ts_ms >= 0";
+    /// The rows of `usage_turn` of the whole table that end at or after
+    /// `from`, grouped by account and agent, for `shared_turns`. One
+    /// statement, whatever the number of turns of the answer. A row that
+    /// ends before the start of every turn meets none of them, so `from`
+    /// (the earliest start) leaves out only rows that cannot count.
+    fn shared_spans(&self, from: u64) -> Result<SharedIndex> {
+        let sql = "SELECT chat_id, ts_ms, account, agent, duration_ms FROM usage_turn WHERE ts_ms >= ?1";
         let mut statement = self.conn().prepare(sql)?;
-        let mut rows = statement.query([])?;
-        let mut index: SharedIndex = HashMap::new();
+        let mut rows = statement.query(params![clamp_i64(from)])?;
+        let mut index: HashMap<(String, String), Vec<Span>> = HashMap::new();
         while let Some(row) = rows.next()? {
             let ts_ms: i64 = row.get("ts_ms")?;
             let duration_ms: Option<i64> = row.get("duration_ms")?;
@@ -617,7 +677,7 @@ impl Store {
                 end: ts_ms,
             });
         }
-        Ok(index)
+        Ok(index.into_iter().map(|(pair, spans)| (pair, Spans::new(spans))).collect())
     }
 
     /// A query of the family turns.
@@ -653,8 +713,9 @@ impl Store {
             groups.entry(keys.clone()).or_insert_with(|| TurnGroup::new(keys)).add(row);
         }
 
-        if !groups.is_empty() {
-            let index = self.shared_spans()?;
+        let earliest = groups.values().flat_map(|group| group.turns.values()).map(TurnAgg::start).min();
+        if let Some(earliest) = earliest {
+            let index = self.shared_spans(earliest)?;
             for group in groups.values_mut() {
                 for turn in group.turns.values_mut() {
                     if !turn.shared {
@@ -1187,5 +1248,164 @@ mod tests {
         assert_eq!(samples.samples.len(), 1);
         assert_eq!(samples.samples[0].ts_ms, T + MINUTE);
         assert_eq!(samples.samples[0].used_percent, Some(20.0));
+    }
+
+    /// The reading of `shared_turns` in 10.1, with a look at every row of
+    /// the table for each turn: the reference for the index. Its keys are
+    /// `TURN`, `CHAT`, `MODEL`, `ACCOUNT` and `AGENT`, and its one filter is
+    /// on `MODEL`. Gives `(keys, turns, shared_turns)` in the order of keys.
+    fn plain_shared_turns(table: &[UsageTurnRow], query: &pb::UsageQuery) -> Vec<(Vec<String>, u64, u64)> {
+        type Turn = (u64, Option<u64>, Vec<(String, String)>);
+        let value = |row: &UsageTurnRow, key: i32| match pb::UsageKey::try_from(key) {
+            Ok(pb::UsageKey::Turn) => format!("{}/{}", row.chat_id, row.turn_id),
+            Ok(pb::UsageKey::Chat) => row.chat_id.clone(),
+            Ok(pb::UsageKey::Model) => row.model.clone(),
+            Ok(pb::UsageKey::Account) => row.account.clone(),
+            Ok(pb::UsageKey::Agent) => row.agent.clone(),
+            other => panic!("not a key of the reference: {other:?}"),
+        };
+        let mut groups: BTreeMap<Vec<String>, HashMap<(String, String), Turn>> = BTreeMap::new();
+        for row in table {
+            let in_range = query.from_ms <= row.ts_ms && row.ts_ms < query.to_ms;
+            let passes = query.filter.iter().all(|filter| filter.values.contains(&value(row, filter.key)));
+            if !in_range || !passes {
+                continue;
+            }
+            let keys = query.group_by.iter().map(|key| value(row, *key)).collect();
+            let turn = groups
+                .entry(keys)
+                .or_default()
+                .entry((row.chat_id.clone(), row.turn_id.clone()))
+                .or_insert((row.ts_ms, None, Vec::new()));
+            turn.0 = turn.0.max(row.ts_ms);
+            turn.1 = turn.1.max(row.duration_ms);
+            turn.2.push((row.account.clone(), row.agent.clone()));
+        }
+        groups
+            .into_iter()
+            .map(|(keys, turns)| {
+                let shared = turns.iter().filter(|((chat_id, _), (end, duration, pairs))| {
+                    let start = end.saturating_sub(duration.unwrap_or(0));
+                    table.iter().any(|other| {
+                        let other_start = other.ts_ms.saturating_sub(other.duration_ms.unwrap_or(0));
+                        other.chat_id != *chat_id
+                            && pairs.contains(&(other.account.clone(), other.agent.clone()))
+                            && other_start <= *end
+                            && start <= other.ts_ms
+                    })
+                });
+                (keys, turns.len() as u64, shared.count() as u64)
+            })
+            .collect()
+    }
+
+    /// A small xorshift: the same cases on every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn below(&mut self, n: u64) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0 % n
+        }
+    }
+
+    // Review finding 11: the index of `shared_turns` answers as a look at
+    // every row does, at the borders of the turns and of the range too.
+    #[test]
+    fn lead_shared_turns_match_a_look_at_every_row() {
+        use pb::UsageKey::{Account, Agent, Chat, Model, Turn};
+        let store = Store::open_in_memory(1_000).expect("open");
+        let mut dice = Dice(0x5eed_1234_abcd_0001);
+        let shapes: [&[pb::UsageKey]; 7] = [&[], &[Turn], &[Model], &[Account, Turn], &[Chat], &[Agent, Model], &[Model, Turn]];
+        let (mut shared, mut alone) = (0u64, 0u64);
+        for _ in 0..400 {
+            // Few chats, accounts and moments, so that turns touch and
+            // overlap often, and a duration often reaches back past 0.
+            let mut table: Vec<UsageTurnRow> = Vec::new();
+            for _ in 0..1 + dice.below(40) {
+                let mut row = turn_row(
+                    &format!("chat-{}", dice.below(4)),
+                    &format!("turn-{}", dice.below(3)),
+                    dice.below(60),
+                );
+                row.model = format!("m{}", dice.below(2));
+                row.account = format!("a{}", dice.below(2));
+                row.agent = format!("g{}", dice.below(2));
+                row.duration_ms = (dice.below(4) != 0).then(|| dice.below(25));
+                let taken = table
+                    .iter()
+                    .any(|other| (&other.chat_id, &other.turn_id, &other.model) == (&row.chat_id, &row.turn_id, &row.model));
+                if !taken {
+                    table.push(row);
+                }
+            }
+            store.conn().execute("DELETE FROM usage_turn", []).expect("an empty table");
+            store
+                .insert_usage(&UsageRows {
+                    turns: table.clone(),
+                    ..Default::default()
+                })
+                .expect("insert");
+
+            for _ in 0..4 {
+                let mut query = ask(shapes[dice.below(shapes.len() as u64) as usize]);
+                query.from_ms = if dice.below(3) == 0 { 0 } else { dice.below(60) };
+                if dice.below(3) != 0 {
+                    query.to_ms = query.from_ms + 1 + dice.below(60);
+                }
+                if dice.below(3) == 0 {
+                    query.filter = vec![only(Model, &["m0"])];
+                }
+                let report = store.usage_query(&query).expect("a report");
+                assert!(!report.cut);
+                let found: Vec<(Vec<String>, u64, u64)> = report
+                    .rows
+                    .iter()
+                    .map(|row| (row.keys.clone(), row.turns, row.shared_turns))
+                    .collect();
+                let expected = plain_shared_turns(&table, &query);
+                assert_eq!(found, expected, "query {query:?} over {} rows", table.len());
+                for (_, turns, shared_turns) in &expected {
+                    shared += shared_turns;
+                    alone += turns - shared_turns;
+                }
+            }
+        }
+        // Both answers came up many times, so the comparison means something.
+        assert!(shared > 1_000 && alone > 1_000, "{shared} shared, {alone} not shared");
+    }
+
+    // Review finding 11: turns one after the other on one account and agent,
+    // each in its own chat. A look at every row for each turn makes 10^10
+    // checks here, minutes; the index needs well under a second.
+    #[test]
+    fn lead_disjoint_turns_of_one_account_are_not_quadratic() {
+        const TURNS: u64 = 100_000;
+        let store = Store::open_in_memory(1_000).expect("open");
+        store
+            .conn()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i + 1 < ?1) \
+                 INSERT INTO usage_turn (chat_id, turn_id, model, ts_ms, organization_id, workspace_id, agent, \
+                 agent_version, account, duration_ms, status, segment, \"offset\") \
+                 SELECT printf('chat-%06d', i), 'turn-1', 'fable', 1000 + 10 * i, 'org-1', 'ws-1', 'claude', '1', \
+                 'a', 5, 'completed', 1, i FROM n",
+                params![TURNS as i64],
+            )
+            .expect("the turns");
+        // On a thread, so that the old way fails at the bound and does not
+        // hold the test for its minutes.
+        let (done, answer) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(store.usage_query(&ask(&[])));
+        });
+        let report = answer
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("an answer within 60 seconds")
+            .expect("a report");
+        assert_eq!(report.rows.len(), 1);
+        assert_eq!((report.rows[0].turns, report.rows[0].shared_turns), (TURNS, 0));
     }
 }

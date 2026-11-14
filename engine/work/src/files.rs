@@ -1216,8 +1216,9 @@ fn read_bounded(file: &mut std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
 ///      part.
 ///    - `symlink_metadata` of the target finds anything, also a folder,
 ///      also a link, also a link to nothing: `ALREADY_EXISTS`. A file
-///      that appears there after this look is replaced by the rename of
-///      step 5: that is the window of rule 5 of 3.4.
+///      that appears there after this look is never replaced: the rename
+///      of step 5 does not replace for a new file (`create_atomic`), and
+///      the answer is `ALREADY_EXISTS` too.
 ///    - The folders of the parent that are missing are made, each with
 ///      the mode `NEW_FOLDER_MODE` (set it after the folder is made: the
 ///      umask of the engine must not change it). A part of the parent that
@@ -1233,7 +1234,8 @@ fn read_bounded(file: &mut std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
 ///    bits, from the open file of step 2), or `NEW_FILE_MODE` for a new
 ///    one. It gets `write.data`, then `sync_all` (the `fsync`), then
 ///    `std::fs::rename` of that temporary name over the target, both in
-///    that one real folder. A rename never follows a link at the target:
+///    that one real folder; for a new file a rename that never replaces
+///    (`publish_new`). A rename never follows a link at the target:
 ///    a link that took its place is replaced, not written through. On any
 ///    failure the temporary file is removed, and the error is `TOOL_FAILED`
 ///    with `WRITE_FAILED`, the cause in the log. The rename replaces the
@@ -1267,7 +1269,7 @@ fn write_blocking(workspace: &Path, project: &ProjectRow, write: &pb::WriteFile)
     if write.create {
         let (folder, target) = create_place(workspace, project, &write.path)?;
         remove_leftovers(&folder);
-        write_atomic(&folder, &target, NEW_FILE_MODE, &write.data)?;
+        create_atomic(&folder, &target, &write.data)?;
         return Ok(write_answer(write, NEW_FILE_MODE));
     }
     if write.base_revision.is_empty() {
@@ -1433,23 +1435,67 @@ fn remove_leftovers(folder: &Path) {
 /// `target`, both in `folder`. On any failure the temporary file is
 /// removed.
 fn write_atomic(folder: &Path, target: &Path, mode: u32, data: &[u8]) -> Result<(), EngineError> {
+    let temp = write_temp(folder, mode, data)?;
+    if let Err(error) = std::fs::rename(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(write_failed(error));
+    }
+    Ok(())
+}
+
+/// As `write_atomic` for a new file (3.4 rule 2): the temporary file
+/// takes the name `target` only while nothing is there, in one step, so a
+/// file that another writer made after the look of `create_place` is never
+/// replaced: `ALREADY_EXISTS` (review finding 10).
+fn create_atomic(folder: &Path, target: &Path, data: &[u8]) -> Result<(), EngineError> {
+    let temp = write_temp(folder, NEW_FILE_MODE, data)?;
+    if let Err(error) = publish_new(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(EngineError::new(ErrorCode::AlreadyExists, "something is already at the path"));
+        }
+        return Err(write_failed(error));
+    }
+    Ok(())
+}
+
+/// Gives the file `temp` the name `target` when nothing is at `target`:
+/// a rename that never replaces (`renameat2` with `RENAME_NOREPLACE`,
+/// `renameatx_np` with `RENAME_EXCL` on a Mac). A disk with no such rename
+/// gets a hard link, which never replaces either, and then the temporary
+/// name goes. Anything at `target`, also a link: `AlreadyExists`.
+fn publish_new(temp: &Path, target: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    match renameat_with(CWD, temp, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            std::fs::hard_link(temp, target)?;
+            // A leftover is ignored by git, and a later write removes it.
+            if let Err(error) = std::fs::remove_file(temp) {
+                warn!(%error, "the temporary name of a new file could not be removed");
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A new temporary file in `folder` with `data`, synced to the disk. On a
+/// failure it is removed.
+fn write_temp(folder: &Path, mode: u32, data: &[u8]) -> Result<PathBuf, EngineError> {
     let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
     let mut file = create_exclusive(&temp, mode)?;
     let written = (|| -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()
     })();
-    if let Err(error) = written {
-        drop(file);
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_failed(error));
-    }
     drop(file);
-    if let Err(error) = std::fs::rename(&temp, target) {
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(write_failed(error));
     }
-    Ok(())
+    Ok(temp)
 }
 
 /// The answer of a write that was made: the revision of `write.data`.
@@ -1601,6 +1647,38 @@ mod tests {
         std::fs::create_dir_all(&target).expect("target folder");
         let error = write_atomic(&folder, &target, 0o644, b"data").expect_err("the rename fails");
         assert_eq!(error.code, ErrorCode::ToolFailed);
+        let left: Vec<String> = std::fs::read_dir(&folder)
+            .expect("read")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(WRITE_PREFIX))
+            .collect();
+        assert!(left.is_empty(), "a temporary file stayed: {left:?}");
+    }
+
+    // Review finding 10.
+    #[test]
+    fn lead_create_never_replaces_a_file_that_appeared_after_the_look() {
+        let dir = temp();
+        let folder = dir.path().join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        // Another writer made the file after `create_place` found nothing there.
+        let target = folder.join("new.txt");
+        write(&target, b"theirs");
+        let error = create_atomic(&folder, &target, b"mine").expect_err("the file is there");
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read(&target).expect("read"), b"theirs");
+        // A link to nothing is something too, and nothing goes through it.
+        let link = folder.join("link.txt");
+        std::os::unix::fs::symlink(folder.join("nowhere"), &link).expect("link");
+        let error = create_atomic(&folder, &link, b"mine").expect_err("a link is there");
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert!(!folder.join("nowhere").exists());
+        // With nothing there the file is made, with the mode of a new file.
+        let fresh = folder.join("fresh.txt");
+        create_atomic(&folder, &fresh, b"mine").expect("made");
+        assert_eq!(std::fs::read(&fresh).expect("read"), b"mine");
+        let mode = std::fs::metadata(&fresh).expect("meta").permissions().mode() & 0o7777;
+        assert_eq!(mode, NEW_FILE_MODE);
         let left: Vec<String> = std::fs::read_dir(&folder)
             .expect("read")
             .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())

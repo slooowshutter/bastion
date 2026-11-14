@@ -148,21 +148,28 @@ impl TerminalSession {
         options: SessionOptions,
     ) -> Result<TerminalSession, EngineError> {
         let log_error = |error: LogError| EngineError::internal("the terminal log", error);
-        let opened = ByteLog::open(log_dir, options.log).map_err(log_error)?;
-        let mut log = opened.log;
-        let mut screen = Screen::new(spec.cols, spec.rows);
-        if !opened.created {
-            if opened.clean {
-                // A start after a crash made a new epoch already.
-                log.begin_epoch().map_err(log_error)?;
+        let dir = log_dir.to_path_buf();
+        let line = format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell"));
+        let (cols, rows, limits) = (spec.cols, spec.rows, options.log);
+        let (log, screen) = on_disk(move || {
+            let opened = ByteLog::open(&dir, limits)?;
+            let mut log = opened.log;
+            let mut screen = Screen::new(cols, rows);
+            if !opened.created {
+                if opened.clean {
+                    // A start after a crash made a new epoch already.
+                    log.begin_epoch()?;
+                }
+                replay(&log.reader(), &mut screen);
+                let mut bytes = screen.restart_reset();
+                screen.process(line.as_bytes());
+                bytes.extend_from_slice(line.as_bytes());
+                log.append(&bytes, unix_seconds())?;
             }
-            replay(&log.reader(), &mut screen);
-            let mut bytes = screen.restart_reset();
-            let line = format!("\r\n\x1b[2m[{}]\x1b[0m\r\n", notice.unwrap_or("new shell"));
-            screen.process(line.as_bytes());
-            bytes.extend_from_slice(line.as_bytes());
-            log.append(&bytes, unix_seconds()).map_err(log_error)?;
-        }
+            Ok((log, screen))
+        })
+        .await
+        .map_err(log_error)?;
 
         let pty = Pty::spawn(&spec)
             .map_err(|e| EngineError::new(ErrorCode::SpawnFailed, format!("{} did not start: {e}", spec.argv.join(" "))))?;
@@ -195,18 +202,25 @@ impl TerminalSession {
     ) -> Result<TerminalSession, EngineError> {
         let log_error = |error: LogError| EngineError::internal("the terminal log", error);
         let pty = Pty::adopt(master, process).map_err(|error| EngineError::internal("the adopted terminal", error))?;
-        let opened = ByteLog::open(log_dir, options.log).map_err(log_error)?;
-        let mut log = opened.log;
-        let mut screen = Screen::new(cols, rows);
-        let crashed = !opened.created && !opened.clean;
-        if !opened.created {
-            replay(&log.reader(), &mut screen);
-        }
-        if crashed {
-            let line = "\r\n\x1b[2m[engine restarted: output may be missing here]\x1b[0m\r\n";
-            screen.process(line.as_bytes());
-            log.append(line.as_bytes(), unix_seconds()).map_err(log_error)?;
-        }
+        let dir = log_dir.to_path_buf();
+        let limits = options.log;
+        let (log, screen, crashed) = on_disk(move || {
+            let opened = ByteLog::open(&dir, limits)?;
+            let mut log = opened.log;
+            let mut screen = Screen::new(cols, rows);
+            let crashed = !opened.created && !opened.clean;
+            if !opened.created {
+                replay(&log.reader(), &mut screen);
+            }
+            if crashed {
+                let line = "\r\n\x1b[2m[engine restarted: output may be missing here]\x1b[0m\r\n";
+                screen.process(line.as_bytes());
+                log.append(line.as_bytes(), unix_seconds())?;
+            }
+            Ok((log, screen, crashed))
+        })
+        .await
+        .map_err(log_error)?;
         let session = TerminalSession::launch(pty, log, screen, cols, rows, options)?;
         if crashed {
             session.redraw().await;
@@ -454,7 +468,7 @@ impl Core {
                 _ = std::future::ready(()), if !self.backlog.is_empty() => {
                     let rest = self.backlog.split_off(self.backlog.len().min(limits::OUTPUT_SLICE_BYTES));
                     let piece = std::mem::replace(&mut self.backlog, rest);
-                    self.output(&piece);
+                    self.output(&piece).await;
                 }
                 read = reader.read(&mut buf), if reading && self.backlog.is_empty() => match read {
                     Ok(0) => reading = false,
@@ -466,7 +480,7 @@ impl Core {
                 },
                 status = &mut exit, if !exited => {
                     exited = true;
-                    self.flush_all();
+                    self.flush_all().await;
                     let status = status.unwrap_or(ExitStatus::Unknown);
                     self.status.send_modify(|s| {
                         s.state = State::Exited;
@@ -479,8 +493,8 @@ impl Core {
                         // Nothing more is read from here on. What the PTY
                         // still holds waits there for the next engine.
                         let rest = std::mem::take(&mut self.backlog);
-                        self.output(&rest);
-                        self.flush_all();
+                        self.output(&rest).await;
+                        self.flush_all().await;
                         if let Some(log) = self.log.take() {
                             match tokio::task::spawn_blocking(move || log.close_clean()).await {
                                 Ok(Ok(())) => {}
@@ -494,7 +508,7 @@ impl Core {
                         let _ = reply.send(());
                         return;
                     }
-                    Some(command) => self.command(command),
+                    Some(command) => self.command(command).await,
                     // Every handle is gone: stop the process and end.
                     None => {
                         self.stop.take();
@@ -524,7 +538,7 @@ impl Core {
                         }
                     }
                     if !self.pending.is_empty() && now >= self.last_flush + self.options.output_window {
-                        self.flush();
+                        self.flush().await;
                     }
                 }
             }
@@ -533,7 +547,7 @@ impl Core {
 
     /// Output of the PTY: answers go back at once, bytes for the log wait
     /// for the window, and the first bytes after an idle time go out at once.
-    fn output(&mut self, raw: &[u8]) {
+    async fn output(&mut self, raw: &[u8]) {
         let processed = self.screen.process(raw);
         if !processed.replies.is_empty() {
             // A program that asks and never reads gets no more answers.
@@ -544,7 +558,7 @@ impl Core {
         self.last_output = Instant::now();
         self.pending.extend_from_slice(&processed.log);
         if self.last_flush.elapsed() >= self.options.output_window {
-            self.flush();
+            self.flush().await;
         }
         if self.screen.title() != self.status.borrow().title {
             let title = self.screen.title().to_string();
@@ -560,40 +574,41 @@ impl Core {
         }
     }
 
-    /// Appends the waiting bytes to the log, then tells the senders.
-    // ponytail: the append is a short write to the page cache, done on the
-    // async thread. Move it to a blocking thread if a slow disk shows up in
-    // the latency of other terminals.
-    fn flush(&mut self) {
+    /// Appends the waiting bytes to the log, then tells the senders. The
+    /// append runs on a blocking thread, so a slow disk holds up only this
+    /// terminal. The core waits for it: one append at a time keeps the
+    /// order, and the end moves only after the bytes are in the log.
+    async fn flush(&mut self) {
         self.last_flush = Instant::now();
         if self.pending.is_empty() {
             return;
         }
-        let Some(log) = self.log.as_mut() else {
+        let Some(mut log) = self.log.take() else {
             self.pending.clear();
             return;
         };
-        match log.append(&self.pending, unix_seconds()) {
-            Ok(_) => {
+        let bytes = std::mem::take(&mut self.pending);
+        let now = unix_seconds();
+        match on_disk(move || log.append(&bytes, now).map(|_| log)).await {
+            Ok(log) => {
                 self.end.send_replace(log.end());
+                self.log = Some(log);
             }
             Err(error) => {
                 // A half-written append would shift every later offset. So the log ends here.
                 tracing::error!(%error, "the terminal log cannot be written. Output of this terminal is lost from here");
-                self.log = None;
             }
         }
-        self.pending.clear();
     }
 
     /// Everything to the log, held bytes included.
-    fn flush_all(&mut self) {
+    async fn flush_all(&mut self) {
         let held = self.screen.release_held();
         self.pending.extend_from_slice(&held);
-        self.flush();
+        self.flush().await;
     }
 
-    fn command(&mut self, command: Command) {
+    async fn command(&mut self, command: Command) {
         let exited = self.status.borrow().state == State::Exited;
         let ended = || EngineError::new(ErrorCode::TerminalExited, "the process of this terminal ended");
         match command {
@@ -641,7 +656,7 @@ impl Core {
             Command::Snapshot { reply } => {
                 // The log must hold everything that the screen saw, except
                 // the head of an unfinished sequence that is still held.
-                self.flush();
+                self.flush().await;
                 let snapshot = self.screen.snapshot();
                 let status = self.status.borrow();
                 let _ = reply.send(Ok(SnapshotAt {
@@ -681,8 +696,8 @@ impl Core {
     async fn close(&mut self) {
         // Output that was read and did not have its turn yet.
         let rest = std::mem::take(&mut self.backlog);
-        self.output(&rest);
-        self.flush_all();
+        self.output(&rest).await;
+        self.flush_all().await;
         if let Some(log) = self.log.take() {
             match tokio::task::spawn_blocking(move || log.close_clean()).await {
                 Ok(Ok(())) => {}
@@ -755,6 +770,15 @@ async fn write_loop(mut writer: PtyWriter, mut queue: mpsc::UnboundedReceiver<To
             tracing::debug!(%error, "writing to a terminal failed");
         }
     }
+}
+
+/// Runs work on the files of a log on a blocking thread: a slow disk, or
+/// the replay of a long history, must not hold up the async workers that
+/// serve the other terminals and connections.
+async fn on_disk<T: Send + 'static>(work: impl FnOnce() -> Result<T, LogError> + Send + 'static) -> Result<T, LogError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .unwrap_or_else(|error| Err(LogError::Io(std::io::Error::other(error))))
 }
 
 async fn sleep_until(at: Option<Instant>) {
