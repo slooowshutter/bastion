@@ -9,7 +9,8 @@
 //!
 //! Pure: no I/O, no clock, no log.
 
-use pitwall_protocol::not_built;
+use pitwall_core::limits::{PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_TOTAL_MAX_BYTES};
+use sha2::{Digest, Sha256};
 
 /// The kind of one entry of a place, as the digest names it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,8 +38,13 @@ pub struct ConfigEntry {
 }
 
 /// The digest of 5.10 rule 6, as 64 lower-case hex characters, or `None`
-/// when the places are too large to allow.
+/// when the places are too large to allow or a relative path holds a
+/// control character.
 ///
+/// 0. `None` when the relative path of any entry holds a control character
+///    (`char::is_control`): a tab or a line end in a name would let two
+///    different sets of files give one digest. Every entry that comes in is
+///    checked, the ones left out below too.
 /// 1. Two kinds of entries are left out first: an entry of the kind
 ///    `File` (a regular file) whose path starts with `.claude/` and ends
 ///    with `.lock` ("a file of `.claude/` whose name ends with `.lock`",
@@ -59,6 +65,130 @@ pub struct ConfigEntry {
 ///    bytes. The sort is stable: two entries with the same path both
 ///    count, in the order that they came.
 pub fn project_config_digest(entries: &[ConfigEntry]) -> Option<String> {
-    let _ = entries;
-    not_built("E54")
+    if entries.iter().any(|entry| entry.path.chars().any(char::is_control)) {
+        return None;
+    }
+
+    let mut kept: Vec<&ConfigEntry> = entries.iter().filter(|entry| !left_out(entry)).collect();
+
+    if kept.len() > PROJECT_CONFIG_FILES_MAX {
+        return None;
+    }
+    let total: u64 = kept.iter().map(|entry| entry.content.len() as u64).sum();
+    if total > PROJECT_CONFIG_TOTAL_MAX_BYTES {
+        return None;
+    }
+
+    // Sorted by the bytes of the path; the sort is stable.
+    kept.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let mut lines = String::new();
+    for entry in kept {
+        let hash = match entry.kind {
+            EntryKind::File | EntryKind::Link => Sha256::digest(&entry.content),
+            EntryKind::Dir | EntryKind::Other => Sha256::digest(b""),
+        };
+        lines.push_str(&entry.path);
+        lines.push('\t');
+        lines.push_str(kind_name(entry.kind));
+        lines.push('\t');
+        for byte in hash {
+            lines.push_str(&format!("{byte:02x}"));
+        }
+        lines.push('\n');
+    }
+
+    Some(hex(&Sha256::digest(lines.as_bytes())))
+}
+
+/// The two kinds of entries that the digest leaves out (5.10 rule 6): a
+/// regular file of `.claude/` whose name ends with `.lock`, and
+/// `.opencode/node_modules` with everything below it.
+fn left_out(entry: &ConfigEntry) -> bool {
+    let path = entry.path.as_str();
+    if entry.kind == EntryKind::File && path.starts_with(".claude/") && path.ends_with(".lock") {
+        return true;
+    }
+    path == ".opencode/node_modules" || path.starts_with(".opencode/node_modules/")
+}
+
+fn kind_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Dir => "dir",
+        EntryKind::Link => "link",
+        EntryKind::Other => "other",
+    }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(path: &str, kind: EntryKind, content: &[u8]) -> ConfigEntry {
+        ConfigEntry {
+            path: path.to_string(),
+            kind,
+            content: content.to_vec(),
+        }
+    }
+
+    #[test]
+    fn e54_a_lock_file_is_left_out_but_a_locked_name_is_not() {
+        let base = vec![entry(".claude/settings.json", EntryKind::File, b"{}")];
+        let digest = project_config_digest(&base);
+        let mut with_lock = base.clone();
+        with_lock.push(entry(".claude/x.lock", EntryKind::File, b"pid"));
+        assert_eq!(project_config_digest(&with_lock), digest);
+        let mut with_locked = base.clone();
+        with_locked.push(entry(".claude/x.locked", EntryKind::File, b"pid"));
+        assert_ne!(project_config_digest(&with_locked), digest);
+    }
+
+    #[test]
+    fn e54_node_modules2_is_not_left_out() {
+        let base = vec![entry(".claude/settings.json", EntryKind::File, b"{}")];
+        let digest = project_config_digest(&base);
+        let mut kept = base.clone();
+        kept.push(entry(".opencode/node_modules2", EntryKind::File, b"code"));
+        assert_ne!(project_config_digest(&kept), digest);
+    }
+
+    #[test]
+    fn e54_two_lists_in_another_order_give_the_same_digest() {
+        let first = [
+            entry(".codex/config.toml", EntryKind::File, b"model = \"a\"\n"),
+            entry(".claude/settings.json", EntryKind::File, b"{}"),
+        ];
+        let second = [
+            entry(".claude/settings.json", EntryKind::File, b"{}"),
+            entry(".codex/config.toml", EntryKind::File, b"model = \"a\"\n"),
+        ];
+        assert_eq!(project_config_digest(&first), project_config_digest(&second));
+    }
+
+    #[test]
+    fn e54_a_link_and_a_file_with_the_same_bytes_differ() {
+        let as_file = [entry(".mcp.json", EntryKind::File, b"{}")];
+        let as_link = [entry(".mcp.json", EntryKind::Link, b"{}")];
+        assert_ne!(project_config_digest(&as_file), project_config_digest(&as_link));
+    }
+
+    #[test]
+    fn e54_a_control_character_in_a_path_gives_no_digest() {
+        for path in [".claude/a\tb", ".claude/a\nb"] {
+            let entries = [entry(path, EntryKind::File, b"x")];
+            assert_eq!(project_config_digest(&entries), None, "{path:?}");
+        }
+        // An entry that would be left out is still checked.
+        let left_out = [entry(".claude/x\t.lock", EntryKind::File, b"pid")];
+        assert_eq!(project_config_digest(&left_out), None);
+        // A plain path gives a digest.
+        let plain = [entry(".claude/a.b", EntryKind::File, b"x")];
+        assert!(project_config_digest(&plain).is_some());
+    }
 }
