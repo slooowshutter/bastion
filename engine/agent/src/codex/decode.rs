@@ -914,6 +914,8 @@ impl Decoder {
                     pb::ApprovalOption::DenyAndStop as i32,
                 ],
                 choices: Vec::new(),
+                // The agent asks (CONTRACTS-4.md section 9): no server.
+                server: String::new(),
             }),
         )];
         if known {
