@@ -112,7 +112,8 @@ public final class DeviceRequests {
     private var switches: [String: DeviceToolSwitches] = [:]
     private var hosts: [String: Host] = [:]
     /// The requests that run now (a `.run` whose `ran` did not come), and
-    /// the host record of each.
+    /// the host record of each. A request ID that shows or runs belongs to
+    /// one host only (rule 3 of `receive`), so the ID alone is a key.
     private var running: [String: String] = [:]
     /// The wait of each card that shows, by request ID.
     private var timers: [String: DispatchWorkItem] = [:]
@@ -196,7 +197,8 @@ public final class DeviceRequests {
     ///    answer again, at once (`.answer`), with no card and no run.
     /// 3. A request whose card shows already, or that runs now (a `.run`
     ///    whose `ran` did not come yet): nothing; its answer goes when the
-    ///    run ends (14.4 rule 2).
+    ///    run ends (14.4 rule 2). When that card or run is of another host:
+    ///    `FAILED` with "The request ID is in use.", no card.
     /// 4. The rules of 14.5 (2 to 4): one that breaks one is answered
     ///    `FAILED` with its fixed text of section 18 ("The command is
     ///    empty.", "The command is longer than <n> bytes.", "The command
@@ -226,8 +228,13 @@ public final class DeviceRequests {
             if let old = hosts[id]?.answers.last(where: { $0.requestID == requestID }) {
                 return [.answer(requestID: requestID, decision: old.decision, result: old.result)]
             }
-            if running[requestID] != nil || hosts[id]?.cards.contains(where: { $0.request.requestID == requestID }) == true {
+            if running[requestID] == id || hosts[id]?.cards.contains(where: { $0.request.requestID == requestID }) == true {
                 return []
+            }
+            // A live request ID belongs to one host only: the maps of this
+            // type, the panels and the answers are keyed by it.
+            if running[requestID] != nil || findCard(requestID) != nil {
+                return [keep(requestID, hostRecord: id, decision: .failed, result: Self.failure("The request ID is in use."))]
             }
             if let broken = Self.broken(request) {
                 return [keep(requestID, hostRecord: id, decision: .failed, result: Self.failure(broken))]
