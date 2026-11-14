@@ -487,9 +487,26 @@ async fn e702_v1_gets_nothing_new() {
     }
 }
 
-/// Until S7b, a host answers the first frames of part 7 that it cannot
-/// handle yet with a bad frame, after the version check; after `welcome`
-/// they are bad frames for good (CONTRACTS-7.md 15.2).
+/// The answer to a first frame of part 7 that reaches a card (E705 or E715):
+/// `want` once the card is built; until then the card's `not_built` ends the
+/// connection with no message (CONTRACTS-7.md 15.2, row 1 of 4.6). Changed by
+/// S7b (second round) so that the test stays true when the cards are built.
+fn built_or_closed(got: Option<FromHost>, want: impl Fn(&FromHost) -> bool, case: &str) {
+    match got {
+        None => {}
+        Some(message) => assert!(want(&message), "{case}: {message:?}"),
+    }
+}
+
+fn is_reject(message: &FromHost, code: RejectCode, text: &str) -> bool {
+    matches!(message, FromHost::Reject(r)
+        if r.code == code as i32 && r.message == text && r.signature.is_empty())
+}
+
+/// On the local socket a `pair_request` gets `PAIR_REFUSED` and a keyed
+/// `hello` `UNKNOWN_DEVICE`, after the version check (CONTRACTS-7.md 3.2
+/// step 3, 4.3 step 2); after `welcome` the frames of part 7 are bad frames
+/// for good (15.2).
 #[tokio::test(flavor = "multi_thread")]
 async fn e702_new_frames_are_bad_frames() {
     let host = TestHost::start().await;
@@ -506,12 +523,22 @@ async fn e702_new_frames_are_bad_frames() {
         client_nonce: vec![7; 32],
         ..Default::default()
     };
-    for first in [FromClient::PairRequest(request.clone()), FromClient::Hello(keyed)] {
-        let mut raw = host.raw().await;
-        raw.send(first).await;
-        assert_eq!(goodbye_code(raw.message().await), ErrorCode::BadFrame as i32);
-        assert!(raw.message().await.is_none(), "the host closes");
-    }
+    let mut raw = host.raw().await;
+    raw.send(FromClient::PairRequest(request.clone())).await;
+    built_or_closed(
+        raw.message().await,
+        |m| is_reject(m, RejectCode::PairRefused, "Pair on the tailnet."),
+        "a pair_request on the local socket",
+    );
+    assert!(raw.message().await.is_none(), "the host closes");
+    let mut raw = host.raw().await;
+    raw.send(FromClient::Hello(keyed)).await;
+    built_or_closed(
+        raw.message().await,
+        |m| is_reject(m, RejectCode::UnknownDevice, "A keyed device connects on the tailnet only."),
+        "a keyed hello on the local socket",
+    );
+    assert!(raw.message().await.is_none(), "the host closes");
     // The version comes first, for `pair_request` too.
     let mut raw = host.raw().await;
     raw.send(FromClient::PairRequest(pb::PairRequest {
@@ -554,13 +581,6 @@ async fn e702_new_frames_are_bad_frames() {
                 other => panic!("no goodbye: {other:?}"),
             }
         }
-    }
-}
-
-fn goodbye_of(body: Option<FromHost>) -> pb::Error {
-    match body {
-        Some(FromHost::Goodbye(goodbye)) => goodbye.error.expect("an error"),
-        other => panic!("not a goodbye: {other:?}"),
     }
 }
 
@@ -647,7 +667,8 @@ async fn e702_range_matrix_on_both_carriers() {
 
 /// Pairing and a keyed `hello` exist from version 2 on: below it, the
 /// host answers `reject` `UPDATE_REQUIRED` (CONTRACTS-7.md 3.2 and 4.3,
-/// step 1), and from 2 on, until S7b, the `goodbye` of a host of today.
+/// step 1); from 2 on the cards answer (E715: the local socket, then the
+/// kind; E705: step 2, a keyed `hello` with a device ID is a bad frame).
 #[tokio::test(flavor = "multi_thread")]
 async fn e702_pairing_and_keys_need_version_2() {
     let host = TestHost::start().await;
@@ -685,16 +706,27 @@ async fn e702_pairing_and_keys_need_version_2() {
             }
             assert!(raw.message().await.is_none(), "the host closes");
         }
-        for first in [request(2), keyed(2)] {
-            let mut raw = host.raw_on(wire).await;
-            raw.send(first).await;
-            let error = goodbye_of(raw.message().await);
-            assert_eq!(
-                (error.code, error.message.as_str()),
-                (ErrorCode::BadFrame as i32, "the first frame must be hello")
-            );
-            assert!(raw.message().await.is_none(), "the host closes");
-        }
+        let refused = match wire {
+            Wire::Local => "Pair on the tailnet.",
+            Wire::Ws => "The kind is not known.",
+        };
+        let mut raw = host.raw_on(wire).await;
+        raw.send(request(2)).await;
+        built_or_closed(
+            raw.message().await,
+            |m| is_reject(m, RejectCode::PairRefused, refused),
+            &format!("{wire:?} pair_request of version 2"),
+        );
+        assert!(raw.message().await.is_none(), "the host closes");
+        // Step 2 comes before step 3; the message belongs to E705.
+        let mut raw = host.raw_on(wire).await;
+        raw.send(keyed(2)).await;
+        built_or_closed(
+            raw.message().await,
+            |m| matches!(m, FromHost::Goodbye(g) if g.error.as_ref().map(|e| e.code) == Some(ErrorCode::BadFrame as i32)),
+            &format!("{wire:?} keyed hello of version 2"),
+        );
+        assert!(raw.message().await.is_none(), "the host closes");
     }
 }
 
@@ -756,7 +788,12 @@ async fn e702_garbage_first_frames() {
                 Some(FromHost::Goodbye(goodbye)) => {
                     assert_eq!(goodbye.error.expect("an error").code, ErrorCode::BadFrame as i32)
                 }
-                Some(FromHost::Reject(reject)) => assert_eq!(reject.code, RejectCode::UpdateRequired as i32),
+                Some(FromHost::Reject(reject)) => assert!(
+                    [RejectCode::UpdateRequired as i32, RejectCode::PairRefused as i32].contains(&reject.code),
+                    "{wire:?}: {reject:?}"
+                ),
+                // A frame that reaches a card not built yet (15.2).
+                None => {}
                 other => panic!("{wire:?}: {other:?}"),
             }
             assert!(raw.message().await.is_none(), "the host closes");

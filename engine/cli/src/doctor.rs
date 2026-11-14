@@ -49,6 +49,19 @@ pub fn check_secrets(paths: &Paths) -> Check {
     pitwall_core::not_built("E409")
 }
 
+/// The check `host-key` (CONTRACTS-7.md 3.1, 8.2): it passes when
+/// `state/host_key.p8` (`pitwall_net::keys::key_file`) is missing (the next
+/// start of the engine makes it), or has mode 0600 and parses as a host key
+/// (`HostKey::from_pkcs8`); the detail then holds the fingerprint of its
+/// public key (64 lower-case hex characters). It fails, with what is wrong,
+/// for another mode or a file that does not parse, and changes nothing. It
+/// prints nothing of the private key. Card E706 adds it to the list of
+/// checks.
+pub fn check_host_key(paths: &Paths) -> Check {
+    let _ = paths;
+    pitwall_core::not_built("E706")
+}
+
 /// The agent is found, and `claude --version` prints its version. That
 /// asks the vendor nothing: it uses no usage of an account.
 // ponytail: the PATH of this command, as for `tools`.
