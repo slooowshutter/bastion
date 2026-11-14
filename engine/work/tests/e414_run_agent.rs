@@ -583,3 +583,59 @@ async fn e414_chat_has_parent_chat_id() {
     }
     w.stop().await;
 }
+
+/// Code check 2, finding 7: a nested chat whose agent does not start keeps
+/// no prompt in its queue once `run_agent` answered and gave the workspace
+/// back. The old code left the prompt there, to run later with no caller.
+#[tokio::test(flavor = "multi_thread")]
+async fn e414_a_failed_start_leaves_no_prompt() {
+    let n = Nest::new(true).await;
+    // The parent runs already; the next process does not start.
+    std::fs::remove_file(n.w.top.join("claude")).expect("remove claude");
+    let (text, is_error) = reply_text(run_agent(&n.w, &mcp(), &n.parent, json!(1), task("claude", "answer:x")).await);
+    assert!(is_error);
+    assert!(text.starts_with("The agent's turn ended: failed. "), "{text:?}");
+    let nested = n.nested();
+    assert_eq!(nested.len(), 1, "the chat stays");
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let snapshot = n.w.registry.subscribe_host().snapshot;
+        let chat = snapshot.chats.iter().find(|c| c.chat_id == nested[0]).expect("in the snapshot");
+        if chat.queued == 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the prompt still waits in the queue");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    n.w.stop().await;
+}
+
+/// Code check 2, finding 23: the warning that a start writes before the turn
+/// (12.3) is not the detail of a turn that failed. The old code took the
+/// last notice of the journal, also one from before the turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn e414_a_notice_before_the_turn_is_no_detail() {
+    use pitwall_core::limits::{SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
+    let n = Nest::new(true).await;
+    let organization = n.w.organization();
+    // Sub-agents too large for one command line: each start warns.
+    for k in 0..SUBAGENTS_MAX {
+        let subagent = pb::SubAgent {
+            subagent_id: pitwall_protocol::ids::new_id(),
+            organization_id: organization.clone(),
+            name: format!("agent{k}"),
+            family: "claude".to_string(),
+            description: "d".to_string(),
+            prompt: "\"".repeat(SUBAGENT_PROMPT_MAX_BYTES),
+            ..Default::default()
+        };
+        let body = Body::UpsertSubagent(pb::UpsertSubAgent { subagent: Some(subagent) });
+        assert!(matches!(n.w.run(body).await, Ok(Outcome::Subagent(_))));
+    }
+    // A failed turn with no error text of its own.
+    let (text, is_error) = reply_text(run_agent(&n.w, &mcp(), &n.parent, json!(1), task("claude", "fail:")).await);
+    assert!(is_error);
+    assert!(text.starts_with("The agent's turn ended: "), "{text:?}");
+    assert!(!text.contains("too large"), "{text:?}");
+    n.w.stop().await;
+}
