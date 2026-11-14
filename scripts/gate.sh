@@ -138,13 +138,15 @@ if [ "$only" != "--rust" ]; then
     # The iPhone app (part 7). Its views build and test on macOS too, so a
     # builder in the sandbox can run them. The Simulator build is the lead's:
     # it is not signed (CODE_SIGNING_ALLOWED=NO).
+    # No -sdk flag: with it xcodebuild builds the build tool of SwiftTerm for
+    # the phone too, and then does not find it.
     if [ -f apple/PhoneApp/Package.swift ]; then
         step "PhoneApp build"   swift build --package-path apple/PhoneApp
         step "PhoneApp test"    swift test --package-path apple/PhoneApp ${swift_skip[@]+"${swift_skip[@]}"}
         if [ "$in_sandbox" = 1 ]; then
             echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
         else
-            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -sdk iphonesimulator -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet'
+            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet'
         fi
     fi
 fi
