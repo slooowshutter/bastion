@@ -1180,7 +1180,13 @@ impl Engine {
         self.crash_point("delete:kept").await;
         remove_tree(self.kept_folder(id)?).await?;
         self.crash_point("delete:rows").await;
-        self.store(|s| s.delete_workspace_rows(id, intent, now_ms()))?;
+        // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
+        let memory = self.tool_memory().await?;
+        self.store(|s| {
+            s.delete_workspace_rows(id, intent, now_ms())?;
+            memory.remove_workspace(id);
+            Ok(())
+        })?;
         self.registry().publish(|snapshot| {
             snapshot.chats.retain(|chat| chat.workspace_id != *id);
             None

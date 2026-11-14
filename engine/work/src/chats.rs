@@ -1475,6 +1475,8 @@ impl Engine {
     /// latest: a chat that is busy for longer must not hold the engine.
     pub async fn stop_agents(&self) {
         self.chats().stopping.store(true, Ordering::SeqCst);
+        // The outside servers stop before the agents (CONTRACTS-4.md 21.4).
+        self.stop_mcp_servers().await;
         let deadline = tokio::time::Instant::now() + AGENTS_STOP_MAX;
         let stops: Vec<_> = self
             .all_chats()

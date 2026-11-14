@@ -12,6 +12,7 @@ use pitwall_core::limits::FOLDER_ACCESS_WAIT;
 use std::sync::{Arc, Mutex};
 
 use pitwall_core::{EngineError, Paths, limits};
+use pitwall_net::devices::CLI_DEVICE_ID;
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
@@ -132,7 +133,6 @@ pub(crate) struct Inner {
     /// Part 6: the scans of the ports that listen.
     pub(crate) ports: crate::ports::Scans,
     /// Part 4: the role of the engine (14.5 rule 1).
-    #[allow(dead_code)] // The guard of card E419 reads it.
     pub(crate) role: EngineRole,
     /// Part 4: the waits of the engine (CONTRACTS-4.md 16.1).
     #[allow(dead_code)] // Read by the cards E410, E411, E414 and E415b.
@@ -420,6 +420,28 @@ impl Engine {
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
+        // Part 4 (21.4), beside the rest: a slow server never holds the start.
+        let starting = engine.clone();
+        tokio::spawn(async move {
+            match starting.secrets().await {
+                // A `Corrupt` file was logged by `open`; the store holds no secret then (7.3).
+                Ok(secrets) => {
+                    // The snapshot was made before the store was open: its slots now.
+                    starting.registry().publish(|snapshot| {
+                        for server in &mut snapshot.mcp_servers {
+                            server.secrets_set = secrets
+                                .slots(&server.server_id)
+                                .into_iter()
+                                .filter(|slot| slot != "oauth-client")
+                                .collect();
+                        }
+                        None
+                    });
+                }
+                Err(error) => tracing::error!(%error, "the protected store was not opened"),
+            }
+            starting.start_mcp_servers();
+        });
         for intent in unfinished {
             tokio::spawn(engine.clone().go_on(intent));
         }
@@ -452,7 +474,6 @@ impl Engine {
 
     /// The protected store of part 4 (CONTRACTS-4.md section 7), opened at
     /// its first use, so no engine of an older test reaches it.
-    #[allow(dead_code)] // Called by the cards E410 and E419.
     pub(crate) async fn secrets(&self) -> Result<&SecretStore, EngineError> {
         self.inner
             .secrets
@@ -701,7 +722,14 @@ impl Engine {
         }
         let workspaces = self.store(|s| s.workspaces())?;
         let chats = self.chats_for_snapshot().await?;
+        // Part 4 (section 2): each list in its order.
+        let mcp_servers = self.mcp_server_snapshot();
+        let subagents = self.subagent_snapshot().await?;
+        let devices = self.device_snapshot().await?;
         self.registry().publish(|snapshot| {
+            snapshot.mcp_servers = mcp_servers;
+            snapshot.subagents = subagents;
+            snapshot.devices = devices;
             snapshot.chats = chats;
             snapshot.organizations = organizations;
             snapshot.git_logins = logins;
@@ -775,6 +803,41 @@ impl Engine {
     }
 
     // ---------------------------------------------------------- commands
+
+    /// The guards of part 4 (CONTRACTS-4.md section 2, "Where" and "Only the
+    /// app changes the tools"; 14.5 rule 1). `execute_command` runs them
+    /// before `run`, so before the arm of the command.
+    /// The texts are fixed: no field of the command goes into them.
+    fn guard(&self, body: &Body, caller: &Caller) -> Result<(), EngineError> {
+        let cli = caller.device_id == CLI_DEVICE_ID;
+        let refused = |text: &str| Err(EngineError::new(ErrorCode::FailedPrecondition, text));
+        match body {
+            // `pitwall chat allow` speaks as the device `cli`, and an agent on the host can run it.
+            Body::UpsertMcpServer(_)
+            | Body::RemoveMcpServer(_)
+            | Body::SetMcpSecret(_)
+            | Body::BeginMcpLogin(_)
+            | Body::FinishMcpLogin(_)
+            | Body::ReconnectMcpServer(_)
+            | Body::SetToolState(_)
+            | Body::UpsertSubagent(_)
+            | Body::RemoveSubagent(_)
+                if cli =>
+            {
+                refused("Use the app.")
+            }
+            Body::AnswerApproval(answer) if cli && answer.request_id.starts_with("hub-") => refused("Use the app."),
+            // A device is a Mac in front of the owner that reaches the host over the tailnet.
+            Body::RegisterDevice(_) | Body::UnregisterDevice(_) | Body::AnswerDeviceRun(_) if caller.local || cli => {
+                refused("the device tool is only for a device over the tailnet")
+            }
+            // Only the app shows the card, and it speaks to its Local engine on the local socket.
+            Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
+                refused("only the app runs a device command, on the local socket of its Local engine")
+            }
+            _ => Ok(()),
+        }
+    }
 
     async fn run(&self, body: Body, caller: &Caller) -> Result<Outcome, EngineError> {
         let local = caller.local;
@@ -905,8 +968,7 @@ impl Engine {
             Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
             Body::RestoreWorkspace(ask) => self.restore_workspace(ask).await.map(Outcome::Workspace),
             Body::DeleteWorkspace(ask) => self.delete_workspace(ask).await.map(done),
-            // Part 4 (CONTRACTS-4.md section 2). The guards of the device
-            // `cli`, the role and the carrier come before these arms (card E419).
+            // Part 4 (CONTRACTS-4.md section 2). `guard` ran before these arms.
             Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
             Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
             Body::SetMcpSecret(set) => self.set_mcp_secret(set).await.map(done),
@@ -1342,6 +1404,10 @@ impl Engine {
         let Some(body) = command.body else {
             return answer(Err(EngineError::invalid("the command has no body")));
         };
+        // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
+        if let Err(error) = self.guard(&body, caller) {
+            return answer(Err(error));
+        }
         let stored = Engine::is_stored(&body);
         let ttl = limits::COMMAND_RESULT_TTL.as_millis() as u64;
         let stored_result = || {
