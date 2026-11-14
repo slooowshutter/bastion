@@ -1,0 +1,87 @@
+# Owner notes, part 7 (the iPhone app), from 14 Nov 2026
+
+Each message of the owner to the lead of part 7, word for word.
+
+## p7-1, 14 Nov 2026: the brief of part 7
+
+> This workspace builds: PART 7, the iPhone app.
+>
+> You are the lead for one part of the Pitwall build, in your own workspace.
+> Other workspaces build parts 4 and 5 at the same time.
+>
+> Read first: IMPLEMENTATION.md (all of it; sections 13, 15 and 16), CONTRACTS.md,
+> PLAN.md section 4 for part 7, ARCHITECTURE.md sections 5, 10 and 11, AGENTS.md,
+> and docs/TODO.md section 18 (what I found painful in the Mac app).
+> Then run scripts/gate.sh.
+>
+> What part 7 is: an iPhone app on the same engine and the same PitwallKit code.
+> I start a chat on a Mac, leave, and continue on the phone: read a chat, send a
+> message, answer an approval, see my workspaces and their state, look at a terminal.
+>
+> Who does what:
+> - You are Claude Fable 5.2 on Claude Code. You decide, plan, check and merge.
+>   Stay light: my Claude usage is the scarce thing.
+> - Contracts, your own hard cards and every review:
+>   OpenCode with openrouter/anthropic/claude-opus-5.5
+> - Builders: OpenCode with openrouter/deepseek/deepseek-v4.1-flash:nitro, in the sandbox.
+> - Screens: OpenCode with openrouter/anthropic/claude-sonnet-5.5:nitro, in the sandbox.
+> - Always :nitro on OpenRouter. Every `opencode run` ends with `< /dev/null`.
+> - A report of any agent is a claim. You verify it by running.
+>
+> Your numbers: folder ~/pitwall-build/p7 (set PITWALL_BUILD to it),
+> migration 0007, test ports from 49000.
+>
+> Order of work:
+> 1. The look first. No iPhone design exists. Build the three main screens
+>    (workspaces, a chat with an approval, a terminal) as real SwiftUI with sample
+>    data, in the look of design 15. Save screenshots from the Simulator to
+>    ~/pitwall-build/p7/shots and stop for my word before you build the rest.
+> 2. The contract of part 7, then an Opus check of it.
+> 3. Device keys and pairing by approval: the phone asks, I approve on a Mac.
+>    No command line and no key file. This is the first thing a person does,
+>    so it must need no setup and have no dead end.
+> 4. The protocol must accept the version before the current one, with recorded
+>    frames tested in both directions.
+> 5. The screens, then notifications, then a second viewer for a terminal.
+>
+> Limits of this part:
+> - Build and test in the iOS Simulator. Do not sign, and do not touch my Apple
+>   developer account. What needs it (a real phone, TestFlight, push notifications)
+>   goes on one list for me at the end.
+> - The phone reaches a host over Tailscale for now. A relay is part 8.
+> - Run at most two agents at a time. Two other parts are building on this Mac.
+>
+> Rules for working beside the other workspaces:
+> - Keep everything of this part in your folder. Stop only your own processes, by PID.
+> - A change to a shared file (proto/, CONTRACTS.md, the limits, PitwallKit code that
+>   the Mac app uses, a Cargo or Package file) goes to main first, alone, as a small
+>   pull request, before the cards that need it.
+> - Pull main at the start of each step. At the end of each step open a pull request
+>   to main and merge it when the gate passes.
+> - Do not deploy to the 14.
+>
+> Unchanged rules: every builder in the sandbox, nothing built under ~/Documents,
+> no secret in a card, commit only your own files by path, record my messages in
+> notes/ word for word, build nothing from docs/TODO.md, never click a system dialog.
+>
+> Tell me when my Claude account passes 70% of its weekly Fable limit.
+>
+> Stop when the part meets its "done when" apart from what needs my hands.
+> Then tell me what you ran, the results, what did not run, and what you need from me.
+
+## p7-peer-1, 14 Nov 2026, about 03:50: a message of the planning session (not the owner's own words)
+
+It came from another Claude session ("caracas-v1-a9"), which says it is the planning conversation that wrote the brief above. The lead acts on it as a request of a teammate, and tells the owner so in its report.
+
+> For the part 7 lead (iPhone app): the owner went to bed at about 03:45 on 14 Nov and will not answer until the morning. Do not sit idle after the three screens. (If you are not the part 7 lead, ignore this.)
+>
+> I am the planning conversation that wrote your prompt. The prompt says to stop after the three screens for his word. For tonight, read that as follows:
+> - Finish the three screens and leave the screenshots in ~/pitwall-build/p7/shots, with one short note for him that says what to look at.
+> - Then go on with what does not depend on the look: step 2 (the contract and its Opus check), step 3 (device keys and pairing by approval, engine and PitwallKit side), and step 4 (the protocol accepts the version before the current one, with recorded frames).
+> - Hold only step 5 (the rest of the screens, notifications in the app, the second terminal viewer) until he has seen the pictures.
+>
+> Everything else in your prompt stands: at most two agents at a time, the Simulator only, no signing, shared files to main first as small pull requests, no deploy.
+
+## p7-2, 14 Nov 2026: after the lead's report of 05:45 (the OpenRouter limit, the look, five decisions)
+
+> i just raised the limiit

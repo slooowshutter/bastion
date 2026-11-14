@@ -18,6 +18,13 @@ set -uo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
+# PITWALL_BUILD has two meanings. For the card scripts it is the build folder
+# of a part (a path, scripts/start-card.sh). For the engine it is the build
+# string, taken at compile time (engine/core/src/lib.rs). A lead that exported
+# the first would compile a path of this Mac into every engine of the gate,
+# and into what the engine sends in `hello`.
+case "${PITWALL_BUILD:-}" in /*|"~"*) unset PITWALL_BUILD ;; esac
+
 # SwiftTerm does not build with the Xcode 27 beta. Use the release Xcode.
 if [ -d /Applications/Xcode.app ]; then
     export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
@@ -136,8 +143,9 @@ if [ "$only" != "--rust" ]; then
         step "the app of the bundle draws its window" bash -c 'app=apple/MacApp/.build/xcode/Build/Products/Debug/Pitwall.app; shot="$(mktemp -d)/window.png"; "$app/Contents/MacOS/Pitwall" --fixture --screenshot "$shot" && [ -s "$shot" ] && [ ! -e "$app/Contents/MacOS/pitwalld" ]'
     fi
     # The iPhone app (part 7). Its views build and test on macOS too, so a
-    # builder in the sandbox can run them. The Simulator build is the lead's:
-    # it is not signed (CODE_SIGNING_ALLOWED=NO).
+    # builder in the sandbox can run them. The Simulator build is the lead's.
+    # project.yml signs it ad hoc: no certificate and no Apple account. With
+    # no signature at all the Keychain refuses the app in the Simulator.
     # No -sdk flag: with it xcodebuild builds the build tool of SwiftTerm for
     # the phone too, and then does not find it.
     if [ -f apple/PhoneApp/Package.swift ]; then
@@ -146,7 +154,7 @@ if [ "$only" != "--rust" ]; then
         if [ "$in_sandbox" = 1 ]; then
             echo "skip  iPhone app (xcodebuild): not inside the sandbox of a builder"
         else
-            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation CODE_SIGNING_ALLOWED=NO build -quiet'
+            step "iPhone app (xcodebuild, Simulator)" bash -c 'cd apple/PhoneApp && xcodegen generate --quiet && xcodebuild -project PitwallPhone.xcodeproj -scheme PitwallPhone -configuration Debug -destination "generic/platform=iOS Simulator" -derivedDataPath .build/xcode -skipPackagePluginValidation -skipMacroValidation build -quiet'
         fi
     fi
 fi
