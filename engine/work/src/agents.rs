@@ -9,10 +9,9 @@
 //! (section 2): both are short calls of the store.
 
 use pitwall_core::EngineError;
-use pitwall_protocol::not_built;
 use pitwall_protocol::pb;
 
-use crate::engine::Engine;
+use crate::engine::{Engine, now_ms};
 
 impl Engine {
     /// `upsert_agent { agent }` (section 2). `INVALID_ARGUMENT` with no
@@ -22,8 +21,16 @@ impl Engine {
     /// `agent_upserted`, and is the result. An error of the store is the
     /// error of the command, with nothing published.
     pub(crate) async fn upsert_agent(&self, upsert: pb::UpsertAgent) -> Result<pb::Agent, EngineError> {
-        let _ = upsert;
-        not_built("E56")
+        let agent = upsert.agent.ok_or_else(|| EngineError::invalid("upsert_agent needs an agent"))?;
+        let stored = self.store(|s| s.upsert_agent(&agent, now_ms()))?;
+        self.registry().publish(|snapshot| {
+            match snapshot.agents.iter_mut().find(|old| old.agent_id == stored.agent_id) {
+                Some(old) => *old = stored.clone(),
+                None => snapshot.agents.push(stored.clone()),
+            }
+            Some(pb::host_event::Event::AgentUpserted(stored.clone()))
+        });
+        Ok(stored)
     }
 
     /// `remove_agent { agent_id }` (section 2). `Store::remove_agent`, then
@@ -31,18 +38,27 @@ impl Engine {
     /// (`Removed.id` = the `agent_id`). An error of the store is the error
     /// of the command, with nothing published.
     pub(crate) async fn remove_agent(&self, remove: pb::RemoveAgent) -> Result<(), EngineError> {
-        let _ = remove;
-        not_built("E56")
+        self.store(|s| s.remove_agent(&remove.agent_id))?;
+        self.registry().publish(|snapshot| {
+            snapshot.agents.retain(|old| old.agent_id != remove.agent_id);
+            Some(pb::host_event::Event::AgentRemoved(pb::Removed {
+                id: remove.agent_id.clone(),
+            }))
+        });
+        Ok(())
     }
 
     /// At each start of the engine (3.2): `Store::add_built_in_agents`,
     /// then every entry (`Store::agents`) into `HostSnapshot.agents`, with
     /// no event (the snapshot of a start). An error of the store fails the
     /// start of the engine, as every other read of the store at a start.
-    /// The lead does not call it yet: the card adds the one call (see its
-    /// text).
-    #[allow(dead_code)] // The card adds its call, and takes this line out.
     pub(crate) fn publish_agents(&self) -> Result<(), EngineError> {
-        not_built("E56")
+        self.store(|s| s.add_built_in_agents(now_ms()))?;
+        let agents = self.store(|s| s.agents())?;
+        self.registry().publish(|snapshot| {
+            snapshot.agents = agents;
+            None
+        });
+        Ok(())
     }
 }

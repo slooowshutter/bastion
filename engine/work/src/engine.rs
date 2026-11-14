@@ -422,6 +422,7 @@ impl Engine {
         engine.forget_revoked_devices().await;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
+        engine.publish_agents()?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
         for intent in unfinished {
             tokio::spawn(engine.clone().go_on(intent));
