@@ -1,5 +1,5 @@
 # F2A The engine question card and the nested chats in the window (finding 1 of the first code check)
-Status: building
+Status: merged
 Part: 4   Writer: the lead's fixer (Opus 5.5)
 
 Fix finding 1 (the blocker) of `review/p4-code-check-1.md`: card A408 did not wire in what CONTRACTS-4.md 11.5 and 11.6 ask. Read those sections, card A407 (`tasks/A407.md`, the views it made: `EngineQuestionButtons`, `NestedRunRowView`, `NestedRuns.ordered`) and the finding.
@@ -17,3 +17,5 @@ You may change: `apple/PitwallKit/Sources/PitwallKit/Chat/ChatRows.swift`, `appl
 Tests (`f2a_` prefix): the engine question shows three buttons and sends `ALLOW_ALWAYS` on Always; an agent approval still shows its two buttons; a `nested_run` event gives a row that opens its chat; nested chats are ordered and indented; the head of a nested chat names its parent. Each fails on the old code.
 
 Done when: `swift test --package-path apple/PitwallKit --filter "a40|f2a"` and `swift test --package-path apple/MacApp --filter "a2|a40|f2a"` pass, and `swift run --package-path apple/MacApp PitwallApp --fixture --screenshot /tmp/f2a.png` (with your flag if you added one) shows the engine question card and the nested run row: say which command makes that picture. Do not run the full gate; the lead runs it. Do not start sub-agents. Report: Done, Not done, Not sure.
+
+Review: merged in round 2. Builder time of the first round: 1142 seconds. Two rounds (Opus). Round 1 drew an empty chat in the fixture picture; round 2 fixed the fixture, keeps nested_run events in ChatStore, reads --nested in main.swift, shows the tool title once. The lead's picture (--fixture --nested): the nested run row, the engine question card with Allow once, Always, Deny and the server name, the nested chat's tab after its parent. Fixer's runs: PitwallKit a40|a17|f2a 104 pass, MacApp a2|a40|f2a 184 pass.
