@@ -333,10 +333,16 @@ impl Decoder {
         }
         let mut events = match source {
             // The rows of the notes are the same for every kind.
-            Source::Engine => match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
-                Some(events) => return events,
-                None => vec![raw_event(ts_ms, &raw_native_type(&parsed), raw_ref)],
-            },
+            Source::Engine => {
+                if let Some(mut events) = self.part4_note(&parsed, ts_ms, raw_ref) {
+                    events.iter_mut().for_each(bound);
+                    return events;
+                }
+                match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
+                    Some(events) => return events,
+                    None => vec![raw_event(ts_ms, &raw_native_type(&parsed), raw_ref)],
+                }
+            }
             Source::Sent => self.push_sent(&parsed, ts_ms, raw_ref),
             Source::Agent => self.push_frame(&parsed, ts_ms, raw_ref),
         };
@@ -435,6 +441,66 @@ impl Decoder {
         match subtype {
             Some("can_use_tool") => self.frame_can_use_tool(obj, ts_ms, raw_ref),
             _ => vec![raw_event(ts_ms, &raw_native_type(obj), raw_ref)],
+        }
+    }
+
+    /// The two notes of part 4 (CONTRACTS-4.md 9 rule 2, 13.2 rule 6).
+    /// `None` for every other object.
+    fn part4_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Option<Events> {
+        let turn_id = self.turn_id();
+        match obj.get("pitwall").and_then(Value::as_str)? {
+            // An engine question: no item, and the chat waits for the owner.
+            "hub_approval" => {
+                let request_id = get_str(obj, "request_id").to_string();
+                let (input_json, input_cut) = input_json_of(obj.get("input").unwrap_or(&Value::Null));
+                let asked = make(
+                    ts_ms,
+                    &turn_id,
+                    "",
+                    raw_ref,
+                    Body::ApprovalRequested(pb::ApprovalRequested {
+                        request_id: request_id.clone(),
+                        tool_name: get_str(obj, "tool_name").to_string(),
+                        title: get_str(obj, "title").to_string(),
+                        description: get_str(obj, "description").to_string(),
+                        input_json,
+                        input_cut,
+                        options: vec![
+                            pb::ApprovalOption::AllowOnce as i32,
+                            pb::ApprovalOption::AllowAlways as i32,
+                            pb::ApprovalOption::Deny as i32,
+                        ],
+                        server: get_str(obj, "server").to_string(),
+                        ..Default::default()
+                    }),
+                );
+                if let Some(turn) = self.state.turn.as_mut() {
+                    turn.approvals.insert(request_id, String::new());
+                }
+                let waits = make(
+                    ts_ms,
+                    &turn_id,
+                    "",
+                    raw_ref,
+                    Body::SessionState(pb::SessionStateChanged {
+                        state: pb::SessionState::RequiresAction as i32,
+                    }),
+                );
+                Some(vec![asked, waits])
+            }
+            "nested_run" => Some(vec![make(
+                ts_ms,
+                &turn_id,
+                "",
+                raw_ref,
+                Body::NestedRun(pb::NestedRun {
+                    chat_id: get_str(obj, "chat_id").to_string(),
+                    agent: get_str(obj, "agent").to_string(),
+                    model: get_str(obj, "model").to_string(),
+                    title: get_str(obj, "title").to_string(),
+                }),
+            )]),
+            _ => None,
         }
     }
 

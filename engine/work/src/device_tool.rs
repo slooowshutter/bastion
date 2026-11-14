@@ -259,10 +259,11 @@ impl Engine {
         let revoked = tokio::task::spawn_blocking(move || {
             let devices = DeviceStore::open(&file)?;
             // `DeviceStore` shows a revoked mark whatever the token; an
-            // empty token never passes, so the ID is not checked here.
+            // empty token never passes, so the ID is not checked here. A
+            // device that is not in the file at all goes too (14.2 rule 4).
             Ok::<_, EngineError>(
                 ids.into_iter()
-                    .filter(|id| devices.check(id, "") == DeviceCheck::Revoked)
+                    .filter(|id| devices.check(id, "") == DeviceCheck::Revoked || !devices.known(id))
                     .collect::<Vec<_>>(),
             )
         })
@@ -280,8 +281,8 @@ impl Engine {
         };
         for device_id in revoked {
             match self.store(|s| s.remove_device_tool(&device_id)) {
-                Ok(_) => tracing::info!(device = %device_id, "a revoked device lost its device tool"),
-                Err(error) => tracing::error!(%error, device = %device_id, "the row of a revoked device cannot be removed"),
+                Ok(_) => tracing::info!(device = %device_id, "a revoked or unknown device lost its device tool"),
+                Err(error) => tracing::error!(%error, device = %device_id, "the row of a revoked or unknown device cannot be removed"),
             }
         }
     }

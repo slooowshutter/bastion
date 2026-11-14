@@ -105,6 +105,9 @@ pub enum HttpError {
 pub struct HttpTransport {
     shared: Arc<Shared>,
     incoming: mpsc::UnboundedReceiver<Result<String, McpClientError>>,
+    /// The `POST` of the last notification. The next message waits for it, so
+    /// `notifications/initialized` reaches the server before `tools/list`.
+    notice: Option<tokio::task::JoinHandle<()>>,
     _private: (),
 }
 
@@ -128,6 +131,7 @@ impl HttpTransport {
                 handle: tokio::runtime::Handle::try_current().ok(),
             }),
             incoming,
+            notice: None,
             _private: (),
         })
     }
@@ -137,12 +141,20 @@ impl McpTransport for HttpTransport {
     #[allow(clippy::manual_async_fn)]
     fn send(&mut self, message: String) -> impl Future<Output = Result<(), McpClientError>> + Send {
         let shared = self.shared.clone();
-        async move {
-            tokio::spawn(async move {
-                perform(shared, message).await;
-            });
-            Ok(())
+        let before = self.notice.take();
+        let is_notice = serde_json::from_str::<Value>(&message).is_ok_and(|value| value.get("id").is_none());
+        let posted = tokio::spawn(async move {
+            if let Some(before) = before
+                && let Err(error) = before.await
+            {
+                tracing::debug!(%error, "the POST of a notification ended badly");
+            }
+            perform(shared, message).await;
+        });
+        if is_notice {
+            self.notice = Some(posted);
         }
+        async move { Ok(()) }
     }
 
     #[allow(clippy::manual_async_fn)]

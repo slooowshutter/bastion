@@ -1676,6 +1676,10 @@ impl Engine {
     /// A turn ended: by the `result` of the agent, or by the end of its
     /// process (section 6.4, step 5). Does nothing when none was open.
     async fn end_turn(&self, chat: &Arc<Chat>, st: &mut State, by_result: bool) {
+        // The end of a turn and the end of a process end every call of the
+        // chat that waits (CONTRACTS-4.md 5.3); the decoder already ended
+        // its questions, so the calls write no second note.
+        self.inner.hub_calls.end_chat(&chat.chat_id);
         if st.turn.is_some() && by_result {
             let turn_id = st.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default();
             self.checkpoint_note(chat, st, pb::CheckpointKind::TurnEnd, &turn_id).await;
@@ -1976,6 +1980,8 @@ impl Engine {
             }
             tokio::spawn(self.clone().interrupt_timer(chat.clone(), turn_id));
         }
+        // Every call of the chat that waits ends (CONTRACTS-4.md 5.3).
+        self.inner.hub_calls.end_chat(&chat.chat_id);
         self.publish_chat(&mut st);
         Ok(())
     }
@@ -1992,6 +1998,11 @@ impl Engine {
     }
 
     pub(crate) async fn answer_approval(&self, answer: pb::AnswerApproval) -> Result<(), EngineError> {
+        // A question of the engine writes no line to the agent: it is told
+        // apart before anything is written (CONTRACTS-4.md 9 rule 3).
+        if answer.request_id.starts_with("hub-") {
+            return hub_approval::answer_engine_question(self, &answer).await;
+        }
         let chat = self.chat(&answer.chat_id)?;
         let outcome = match pb::ApprovalOption::try_from(answer.decision) {
             Ok(pb::ApprovalOption::AllowOnce) => pb::ApprovalOutcome::AllowOnce,

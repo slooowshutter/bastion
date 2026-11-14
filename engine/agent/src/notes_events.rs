@@ -232,10 +232,11 @@ fn note_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: O
         }),
     )];
     if let Some(item_id) = state.take_approval(&request_id) {
-        if matches!(outcome, pb::ApprovalOutcome::Deny) {
+        // An engine question (CONTRACTS-4.md section 9) has no item.
+        if matches!(outcome, pb::ApprovalOutcome::Deny) && !item_id.is_empty() {
             state.deny_call(&item_id);
         }
-        if matches!(outcome, pb::ApprovalOutcome::AllowOnce | pb::ApprovalOutcome::AllowSession) {
+        if matches!(outcome, pb::ApprovalOutcome::AllowOnce | pb::ApprovalOutcome::AllowSession) && !item_id.is_empty() {
             let item = state.call_item(&item_id, pb::ToolStatus::Running);
             events.push(make(
                 ts_ms,
