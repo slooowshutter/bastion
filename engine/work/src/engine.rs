@@ -135,7 +135,6 @@ pub(crate) struct Inner {
     /// Part 4: the role of the engine (14.5 rule 1).
     pub(crate) role: EngineRole,
     /// Part 4: the waits of the engine (CONTRACTS-4.md 16.1).
-    #[allow(dead_code)] // Read by the cards E410, E411, E414 and E415b.
     pub(crate) waits: Waits,
     /// Part 4: the protected store, opened at its first use (`secrets`).
     pub(crate) secrets: tokio::sync::OnceCell<SecretStore>,
@@ -143,14 +142,13 @@ pub(crate) struct Inner {
     pub(crate) tool_memory: tokio::sync::OnceCell<ToolMemory>,
     /// Part 4: the calls of the hub that wait (5.3).
     pub(crate) hub_calls: HubCalls,
+    /// Part 4: the engine questions that wait for the owner (section 9).
+    pub(crate) questions: crate::chats::hub_approval::Questions,
     /// Part 4: the outside MCP servers (section 6).
-    #[allow(dead_code)] // Card E410 keeps its servers here.
     pub(crate) servers: Servers,
     /// Part 4: the devices of the device tool (section 14).
-    #[allow(dead_code)] // The cards E415a and E415b keep their state here.
     pub(crate) devices: DeviceTools,
     /// Part 4: the workspaces where a nested run runs now (13.2 rule 4).
-    #[allow(dead_code)] // Card E414 takes and gives back these locks.
     pub(crate) run_locks: Mutex<HashSet<String>>,
 }
 
@@ -370,6 +368,7 @@ impl Engine {
                 secrets: tokio::sync::OnceCell::new(),
                 tool_memory: tokio::sync::OnceCell::new(),
                 hub_calls: HubCalls::new(),
+                questions: Default::default(),
                 servers: Servers::new(),
                 devices: DeviceTools::new(),
                 run_locks: Mutex::new(HashSet::new()),

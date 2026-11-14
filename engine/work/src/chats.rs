@@ -1797,13 +1797,7 @@ impl Engine {
         let journal = tokio::task::block_in_place(|| Journal::open(&dir)).map_err(journal_error)?;
         // The column "from the start" of CONTRACTS-5.md 3.6, for `claude`.
         let capabilities: Vec<String> = CLAUDE_CAPABILITIES.map(String::from).to_vec();
-        self.store(|s| {
-            s.insert_chat(&row)?;
-            if !parent_chat_id.is_empty() {
-                s.set_parent_chat_id(&row.chat_id, parent_chat_id)?;
-            }
-            s.set_chat_capabilities(&row.chat_id, &capabilities)
-        })?;
+        self.store(|s| s.insert_chat_with(&row, parent_chat_id, &capabilities))?;
         let mut state = State::new(row, journal);
         state.capabilities = capabilities;
         state.parent_chat_id = parent_chat_id.to_string();

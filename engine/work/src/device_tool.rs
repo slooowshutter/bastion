@@ -349,7 +349,6 @@ impl Engine {
     }
 
     /// E415a. The devices for `HostSnapshot.devices`, by name with no case.
-    #[allow(dead_code)] // The snapshot of card E419 reads it.
     pub(crate) async fn device_snapshot(&self) -> Result<Vec<pb::DeviceTool>, EngineError> {
         self.store(|s| devices_now(s, &*self.inner.devices.streams()?, None))
     }

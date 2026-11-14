@@ -200,7 +200,6 @@ impl Engine {
 
     /// The sub-agents for `HostSnapshot.subagents`, each with an empty
     /// prompt, by organization, family, then name.
-    #[allow(dead_code)] // The snapshot of card E419 reads it.
     pub(crate) async fn subagent_snapshot(&self) -> Result<Vec<pb::SubAgent>, EngineError> {
         Ok(self.store(|s| s.subagents())?.iter().map(subagent_pb).collect())
     }

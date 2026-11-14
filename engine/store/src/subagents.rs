@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use rusqlite::{OptionalExtension, params};
 
-use crate::{Result, Store, StoreError};
+use crate::{ChatRow, Result, Store, StoreError};
 
 /// One row of `subagent` (12.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -300,6 +300,22 @@ impl Store {
         )?;
         Ok(())
     }
+
+    /// `insert_chat`, then `set_parent_chat_id` when `parent_chat_id` is not
+    /// empty, then `set_chat_capabilities`, in one transaction: a failed
+    /// write leaves no chat. Reason: a nested chat left with no parent would
+    /// be an owner's chat after a restart, and be offered `run_agent` (4.2
+    /// rule 7).
+    pub fn insert_chat_with(&self, chat: &ChatRow, parent_chat_id: &str, capabilities: &[String]) -> Result<()> {
+        let tx = self.conn().unchecked_transaction()?;
+        self.insert_chat(chat)?;
+        if !parent_chat_id.is_empty() {
+            self.set_parent_chat_id(&chat.chat_id, parent_chat_id)?;
+        }
+        self.set_chat_capabilities(&chat.chat_id, capabilities)?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -378,5 +394,42 @@ mod tests {
         }
         let names: Vec<String> = store.device_tools().expect("the list").into_iter().map(|row| row.name).collect();
         assert_eq!(names, ["Alpha", "BRAVO", "mike", "zulu"]);
+    }
+
+    /// Finding 23 of the second code check: a failed write of the
+    /// capabilities leaves no chat, so no nested chat is left with no parent.
+    #[test]
+    fn e414_insert_chat_with_is_one_transaction() {
+        let store = store();
+        // No project and workspace are needed for this check.
+        store.conn().execute_batch("PRAGMA foreign_keys = OFF;").expect("pragma");
+        let chat = |chat_id: &str| ChatRow {
+            chat_id: chat_id.into(),
+            workspace_id: "ws-1".into(),
+            agent: "claude".into(),
+            account: "a".into(),
+            title: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: 3,
+            active_ms: 3,
+        };
+        let capabilities = vec!["images".to_string()];
+        store.insert_chat_with(&chat("parent"), "", &capabilities).expect("the parent");
+        store.insert_chat_with(&chat("child"), "parent", &capabilities).expect("the child");
+        assert_eq!(store.parent_chat_id("child").expect("read"), "parent");
+        store
+            .conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_capabilities BEFORE UPDATE OF capabilities ON chat \
+                 BEGIN SELECT RAISE(FAIL, 'the disk failed'); END;",
+            )
+            .expect("trigger");
+        assert!(store.insert_chat_with(&chat("lost"), "parent", &capabilities).is_err());
+        assert!(store.chat("lost").expect("read").is_none(), "a chat was left after a failed write");
+        assert!(matches!(store.parent_chat_id("lost"), Err(StoreError::NotFound(_))));
     }
 }

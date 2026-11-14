@@ -1829,3 +1829,32 @@ async fn e410_stderr_split_secret_after_a_cut_line() {
     assert!(!text.contains(&marker[16..]), "the end of the secret is in stderr.log");
     w.stop().await;
 }
+
+/// E419's open point: the start task of the servers starts nothing after
+/// `stop_agents`, even when the stop comes right after the start. The old
+/// code launched the servers after the stop had halted them.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_no_server_starts_after_the_stop() {
+    let mut w = P4World::new().await;
+    let log = w.top.join("echo.log");
+    let server = P4World::echo_server("echo", &[], &["--log", log.to_str().expect("a UTF-8 path")]);
+    let server = w.upsert_server(server).await;
+    w.wait_server(&server.server_id, State::Ready).await;
+    w.restart().await;
+    // The stop at once, while the start task may still be opening the store.
+    w.engine.stop_agents().await;
+    let size = || std::fs::metadata(&log).map(|meta| meta.len()).unwrap_or(0);
+    let after_stop = size();
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(size(), after_stop, "a server got a message after the stop");
+    let host = w.host();
+    let state = host
+        .snapshot
+        .mcp_servers
+        .iter()
+        .find(|s| s.server_id == server.server_id)
+        .map(|s| s.state);
+    // The snapshot of the start still says CONNECTING: nothing connects after the stop.
+    assert_ne!(state, Some(State::Ready as i32));
+    w.registry.shutdown().await;
+}

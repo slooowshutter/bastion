@@ -1,7 +1,8 @@
 //! The lead's. What every decoder does the same way (CONTRACTS-5.md 3.7):
 //! the events of the notes of the engine (CONTRACTS-3.md 5.3: `prompt`,
 //! `turn`, `cancel`, `process`, `notice`, `approval`, `exit`, `checkpoint`,
-//! `restore`; CONTRACTS-6.md 9: `account`, `limit_wait`), and the limits of
+//! `restore`; CONTRACTS-6.md 9: `account`, `limit_wait`; CONTRACTS-4.md 9
+//! rule 9: `hub_approval`, `nested_run`), and the limits of
 //! CONTRACTS-3.md 5.6 that every event gets as the last step.
 //!
 //! This code was the note part of the Claude decoder (card E34). It moved
@@ -36,6 +37,10 @@ pub trait NoteState {
     /// A `process` note: no turn is open, and what a decoder counts for
     /// one process starts again.
     fn process_started(&mut self);
+    /// A request of the open turn waits for the owner. `item_id` is the item
+    /// of its tool call, empty for an engine question. With no open turn,
+    /// nothing changes.
+    fn add_approval(&mut self, request_id: &str, item_id: &str);
     /// Takes a pending approval of the open turn out. The answer is the
     /// item ID of its tool call; `None` when it was not pending.
     fn take_approval(&mut self, request_id: &str) -> Option<String>;
@@ -75,6 +80,8 @@ pub fn push(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option
         "exit" => note_exit(state, obj, ts_ms, raw_ref),
         "account" => note_account(state, obj, ts_ms, raw_ref),
         "limit_wait" => note_limit_wait(state, obj, ts_ms, raw_ref),
+        "hub_approval" => note_hub_approval(state, obj, ts_ms, raw_ref),
+        "nested_run" => note_nested_run(state, obj, ts_ms, raw_ref),
         other => vec![raw_event(ts_ms, &format!("pitwall/{other}"), raw_ref)],
     };
     events.iter_mut().for_each(bound);
@@ -211,6 +218,66 @@ fn note_limit_wait(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref:
         raw_ref,
         Body::SessionState(pb::SessionStateChanged {
             state: pb::SessionState::LimitWait as i32,
+        }),
+    )]
+}
+
+/// An engine question (CONTRACTS-4.md 9 rule 2): no item, and the chat
+/// waits for the owner. The engine asks only in an open turn; a note with no
+/// open turn changes no session state, so an idle chat never shows as
+/// waiting.
+fn note_hub_approval(state: &mut impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+    let turn_id = state.turn_id();
+    let request_id = get_str(obj, "request_id").to_string();
+    let (input_json, input_cut) = input_json_of(obj.get("input").unwrap_or(&Value::Null));
+    let mut events = vec![make(
+        ts_ms,
+        &turn_id,
+        "",
+        raw_ref,
+        Body::ApprovalRequested(pb::ApprovalRequested {
+            request_id: request_id.clone(),
+            tool_name: get_str(obj, "tool_name").to_string(),
+            title: get_str(obj, "title").to_string(),
+            description: get_str(obj, "description").to_string(),
+            input_json,
+            input_cut,
+            options: vec![
+                pb::ApprovalOption::AllowOnce as i32,
+                pb::ApprovalOption::AllowAlways as i32,
+                pb::ApprovalOption::Deny as i32,
+            ],
+            server: get_str(obj, "server").to_string(),
+            ..Default::default()
+        }),
+    )];
+    if state.turn_open() {
+        state.add_approval(&request_id, "");
+        events.push(make(
+            ts_ms,
+            &turn_id,
+            "",
+            raw_ref,
+            Body::SessionState(pb::SessionStateChanged {
+                state: pb::SessionState::RequiresAction as i32,
+            }),
+        ));
+    }
+    events
+}
+
+/// A nested run started (CONTRACTS-4.md 13.2 rule 6).
+fn note_nested_run(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Events {
+    vec![make(
+        ts_ms,
+        &state.turn_id(),
+        "",
+        raw_ref,
+        Body::NestedRun(pb::NestedRun {
+            chat_id: get_str(obj, "chat_id").to_string(),
+            agent: get_str(obj, "agent").to_string(),
+            model: get_str(obj, "model").to_string(),
+            title: get_str(obj, "title").to_string(),
         }),
     )]
 }
@@ -392,6 +459,17 @@ fn count_u32(value: &Value, key: &str) -> u32 {
         .and_then(Value::as_u64)
         .and_then(|number| u32::try_from(number).ok())
         .unwrap_or(0)
+}
+
+/// The input of a tool call as JSON, or `CUT_INPUT` when it is longer than
+/// `TOOL_INPUT_EVENT_MAX_BYTES`. True when it was cut.
+pub(crate) fn input_json_of(input: &Value) -> (String, bool) {
+    let text = serde_json::to_string(input).unwrap_or_default();
+    if text.len() > TOOL_INPUT_EVENT_MAX_BYTES {
+        (CUT_INPUT.to_string(), true)
+    } else {
+        (text, false)
+    }
 }
 
 /// A cut text ends at a character border at or below `max` bytes.

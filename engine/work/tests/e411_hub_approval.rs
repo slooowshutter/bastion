@@ -845,3 +845,52 @@ async fn e411_restart_expires_the_question() {
     assert!(echo_calls(w).is_empty(), "the tool ran");
     w.stop().await;
 }
+
+/// Finding 1 of the second code check: a call that reaches the question
+/// after its turn ended asks nothing and runs nothing (5.3). The old code
+/// wrote the question on the idle chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn e411_no_open_turn_asks_nothing() {
+    let h = Held::new().await;
+    let (w, chat_id) = (&h.w, h.chat_id.as_str());
+    common::write(&w.top.join("release"), "");
+    assert_eq!(turn_end(w, chat_id).await.status, pb::TurnStatus::Completed as i32);
+    let caller = mcp();
+    let reply = echo(w, &caller, chat_id, json!(1)).await;
+    assert_eq!(reply, None, "a call with no open turn got a reply");
+    assert!(hub_questions(&w.events(chat_id).await).is_empty(), "a question on an idle chat");
+    let chat = w.read_chat(chat_id).await;
+    assert_eq!(chat.pending_approvals, 0);
+    assert_ne!(chat.state, SessionState::RequiresAction as i32);
+    assert!(echo_calls(w).is_empty(), "the tool ran");
+    w.stop().await;
+}
+
+/// Finding 8 of the second code check: a question whose call is dropped
+/// (its task aborted) is closed, and a late answer runs nothing. The old
+/// code kept its waiter in a static map, and the late answer wrote a note
+/// for a call that no longer existed.
+#[tokio::test(flavor = "multi_thread")]
+async fn e411_dropped_call_closes_its_question() {
+    let h = Held::new().await;
+    let (w, chat_id) = (&h.w, h.chat_id.as_str());
+    let caller = mcp();
+    let mut call = Box::pin(echo_once(w, &caller, chat_id, json!(1)));
+    let asked = tokio::select! {
+        reply = &mut call => panic!("the call ended before its question: {reply:?}"),
+        (_, asked) = question(w, chat_id) => asked,
+    };
+    drop(call);
+    let resolved = resolution(w, chat_id, &asked.request_id).await;
+    assert_eq!(resolved.outcome, ApprovalOutcome::Cancelled as i32);
+    assert_eq!(resolved.by, ApprovalBy::Agent as i32);
+    assert_eq!(w.read_chat(chat_id).await.pending_approvals, 0);
+    let before = w.events(chat_id).await.len();
+    answer(w, chat_id, &asked.request_id, ApprovalOption::AllowAlways, "").await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(w.events(chat_id).await.len(), before, "a late answer wrote an event");
+    let rows = w.stored(|s| s.tool_states());
+    assert!(rows.iter().all(|row| row.key != format!("hub:{ECHO}")), "{rows:?}");
+    assert!(echo_calls(w).is_empty(), "the tool ran");
+    w.stop().await;
+}
