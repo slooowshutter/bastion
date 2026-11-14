@@ -74,6 +74,8 @@ impl Engine {
         // (6) The engine question (section 9).
         if tool.asks {
             match hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await {
+                // An end that came while the answer was handed over wins: the tool does not run.
+                Asked::Run if guard.is_ended() => return Ok(empty()),
                 Asked::Run => {}
                 Asked::Reply(outcome) => {
                     return Ok(pb::HubReply {

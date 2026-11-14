@@ -755,8 +755,8 @@ impl Engine {
         self.publish_server(&row.server_id, true).await
     }
 
-    /// Connects each enabled server, beside the rest (6.4 rule 6).
-    #[allow(dead_code)] // The start of card E419 calls it.
+    /// Connects each enabled server, beside the rest (6.4 rule 6). After
+    /// `stop_agents` it starts nothing (`launch` checks).
     pub(crate) fn start_mcp_servers(&self) {
         let engine = self.clone();
         tokio::spawn(async move {
@@ -777,7 +777,6 @@ impl Engine {
     }
 
     /// Stops every server (6.2 rule 7, 6.3 rule 3), before the agents stop.
-    #[allow(dead_code)] // The stop of card E419 calls it.
     pub(crate) async fn stop_mcp_servers(&self) {
         let names: Vec<(String, String)> = self
             .inner
@@ -853,7 +852,6 @@ impl Engine {
     }
 
     /// The servers for `HostSnapshot.mcp_servers`, by name.
-    #[allow(dead_code)] // The snapshot of card E419 reads it.
     pub(crate) fn mcp_server_snapshot(&self) -> Vec<pb::McpServer> {
         self.server_list(self.inner.secrets.get()).unwrap_or_else(|error| {
             tracing::error!(%error, "the servers of the snapshot were not read");
@@ -1091,6 +1089,13 @@ impl Engine {
         let generation = self.inner.servers.next_generation();
         let (stop_tx, stop_rx) = watch::channel(false);
         let mut entries = self.inner.servers.entries();
+        // A stop of the engine set its flag before it halts the servers under
+        // this lock: a launch that comes after it (the start task, an upsert)
+        // starts nothing, and one that came before is halted by it.
+        if self.chats_stopping() {
+            tracing::info!(server = %entries.get(server_id).map_or("", |entry| entry.name.as_str()), "the engine stops: the server is not started");
+            return;
+        }
         let Some(entry) = entries.get_mut(server_id) else { return };
         entry.generation = generation;
         entry.state = State::Connecting;

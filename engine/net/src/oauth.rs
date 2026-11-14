@@ -429,7 +429,7 @@ fn auth_param(header: &str, name: &str) -> Option<String> {
 pub async fn discover(server_url: &str, waits: HttpWaits) -> Result<Discovery, OAuthError> {
     let result = discover_steps(server_url, waits).await;
     if let Err(error) = &result {
-        tracing::warn!(?error, "the discovery of an OAuth login failed");
+        tracing::warn!(%error, "the discovery of an OAuth login failed");
     }
     result
 }
@@ -566,7 +566,7 @@ async fn probe(url: &str, loopback: bool, waits: HttpWaits) -> Result<(Option<St
             Some(fault) => return Err(fault),
             // An answer that cannot be read names nothing: the well-known paths follow.
             None => {
-                tracing::debug!(?error, "the first answer of an OAuth discovery is not read");
+                tracing::debug!(%error, "the first answer of an OAuth discovery is not read");
                 return Ok((None, None));
             }
         },
@@ -606,7 +606,7 @@ async fn fetch_json(url: &str, loopback: bool, waits: HttpWaits) -> Result<Optio
         .await
         .map_err(|error| {
             network(&error).unwrap_or_else(|| {
-                tracing::warn!(?error, "a document of an OAuth discovery is not read");
+                tracing::warn!(%error, "a document of an OAuth discovery is not read");
                 OAuthError::NoLoginData { at: at_of(url) }
             })
         })?;
@@ -623,7 +623,7 @@ async fn fetch_json(url: &str, loopback: bool, waits: HttpWaits) -> Result<Optio
 pub async fn register(discovery: &Discovery, redirect_uri: &str, waits: HttpWaits) -> Result<OAuthClient, OAuthError> {
     let result = register_client(discovery, redirect_uri, waits).await;
     if let Err(error) = &result {
-        tracing::warn!(?error, "the registration of an OAuth client failed");
+        tracing::warn!(%error, "the registration of an OAuth client failed");
     }
     result
 }
@@ -633,7 +633,7 @@ async fn register_client(discovery: &Discovery, redirect_uri: &str, waits: HttpW
     let loopback = loopback_server(&discovery.resource);
     let failed = |cause: String| OAuthError::RegistrationFailed { cause };
     if !allowed(endpoint, loopback) {
-        return Err(failed(format!("{} is not https", at_of(endpoint))));
+        return Err(failed("the registration endpoint is not https".to_string()));
     }
     let body = json!({
         "client_name": "Pitwall",
@@ -653,7 +653,7 @@ async fn register_client(discovery: &Discovery, redirect_uri: &str, waits: HttpW
         loopback,
     )
     .await
-    .map_err(|error| network(&error).unwrap_or_else(|| failed(format!("{error:?}"))))?;
+    .map_err(|error| network(&error).unwrap_or_else(|| failed(error.to_string())))?;
     if !matches!(answer.status, 200 | 201) {
         return Err(failed(format!("the answer was {}", answer.status)));
     }
@@ -684,7 +684,7 @@ pub async fn exchange(flow: &Flow, code: &str, now_ms: u64, waits: HttpWaits) ->
         Err(error) => Err(error),
     };
     if let Err(error) = &result {
-        tracing::warn!(?error, "the token request of an OAuth login failed");
+        tracing::warn!(%error, "the token request of an OAuth login failed");
     }
     result
 }
@@ -748,7 +748,7 @@ pub async fn refresh(
             });
         }
         Ok(_) => {}
-        Err(error) => tracing::warn!(?error, "the refresh of an OAuth token failed"),
+        Err(error) => tracing::warn!(%error, "the refresh of an OAuth token failed"),
     }
     result
 }
@@ -776,7 +776,7 @@ async fn post_form(discovery: &Discovery, members: &[(&str, &str)], waits: HttpW
     let loopback = loopback_server(&discovery.resource);
     if !allowed(endpoint, loopback) {
         return Err(OAuthError::TokenFailed {
-            cause: format!("{} is not https", at_of(endpoint)),
+            cause: "the token endpoint is not https".to_string(),
         });
     }
     let headers = [("content-type", FORM), ("accept", "application/json")];
@@ -784,9 +784,8 @@ async fn post_form(discovery: &Discovery, members: &[(&str, &str)], waits: HttpW
     request("POST", endpoint, &headers, Some(body), OAUTH_BODY_MAX_BYTES, waits, loopback)
         .await
         .map_err(|error| {
-            network(&error).unwrap_or_else(|| OAuthError::TokenFailed {
-                cause: format!("{error:?}"),
-            })
+            // The fixed text only: the Debug of the error holds the endpoint.
+            network(&error).unwrap_or_else(|| OAuthError::TokenFailed { cause: error.to_string() })
         })
 }
 
@@ -922,5 +921,29 @@ mod tests {
         assert_eq!(id.len(), 36);
         assert_eq!(&id[14..15], "4");
         assert!(matches!(&id[19..20], "8" | "9" | "a" | "b"));
+    }
+
+    /// The causes of a refused token or registration request hold no URL,
+    /// so no log of their error names the site (CONTRACTS-4.md 6.3 rule 9).
+    #[tokio::test]
+    async fn e408_refused_endpoints_name_no_url_in_the_cause() {
+        let discovery = Discovery {
+            issuer: "https://login.example.com".to_string(),
+            authorization_endpoint: "https://login.example.com/authorize".to_string(),
+            token_endpoint: "http://login.example.com/token-path".to_string(),
+            registration_endpoint: Some("http://login.example.com/register-path".to_string()),
+            scope: None,
+            resource: "https://mcp.example.com/mcp".to_string(),
+        };
+        let waits = HttpWaits {
+            connect: std::time::Duration::from_secs(1),
+            answer: std::time::Duration::from_secs(1),
+        };
+        let token = post_form(&discovery, &[("grant_type", "x")], waits).await;
+        let registration = register_client(&discovery, "http://127.0.0.1:1/callback", waits).await;
+        for error in [token.map(|_| ()), registration.map(|_| ())] {
+            let text = format!("{:?}", error.expect_err("a refused endpoint"));
+            assert!(!text.contains("example.com") && !text.contains("-path"), "{text}");
+        }
     }
 }

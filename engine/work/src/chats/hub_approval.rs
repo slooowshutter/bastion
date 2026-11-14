@@ -9,14 +9,14 @@
 //! `ALLOW_ALWAYS` and `DENY`. The answer writes the note `approval` and no
 //! line to the agent.
 //!
-//! A question that waits has a waiter here, by its `request_id`. Whoever
-//! takes the waiter first decides: the answer of the owner, the time limit,
-//! or an end of the call (5.3). The one that takes it writes the note
+//! A question that waits has a waiter in `Inner::questions`, by its
+//! `request_id`. Whoever takes the waiter first decides: the answer of the
+//! owner, the time limit, or an end of the call (5.3). The one that takes it writes the note
 //! `approval`, and only while the chat still holds the question as pending
 //! (the decoder already ended it at a turn end or a process end).
 
 use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use pitwall_agent::hub::CallOutcome;
 use pitwall_agent::journal::Source;
@@ -36,6 +36,9 @@ use crate::engine::{Engine, now_ms};
 /// The text of a denied call (9 rule 3).
 const DENIED: &str = "The owner denied this tool call.";
 
+/// The text of a question that could not be asked or answered.
+const NOT_ASKED: &str = "Pitwall could not ask the owner. The tool did not run.";
+
 /// What a question gave.
 pub(crate) enum Asked {
     /// `ALLOW_ONCE` or `ALLOW_ALWAYS` (which wrote the row `always` at the
@@ -43,10 +46,12 @@ pub(crate) enum Asked {
     /// is one, else the organization; then `ToolMemory`, `tools_changed` and
     /// the hook `Engine::tools_changed`, 9 rule 3): the call runs.
     Run,
-    /// `DENY`, or no answer in `HUB_APPROVAL_WAIT`: this outcome is the reply.
+    /// `DENY`, no answer in `HUB_APPROVAL_WAIT`, or a question that could not
+    /// be asked or answered: this outcome is the reply.
     Reply(CallOutcome),
     /// The call ended by one of the ways of 5.3 (the note `approval` with
-    /// `CANCELLED` by `AGENT`): no reply is written.
+    /// `CANCELLED` by `AGENT`), or no turn was open to ask in: no reply is
+    /// written.
     Ended,
 }
 
@@ -63,11 +68,64 @@ struct Waiter {
     answer: oneshot::Sender<Answered>,
 }
 
-/// The questions that wait, of every engine of the process, by `request_id`
-/// (a random UUID, so two engines never share a key).
-fn waiting() -> MutexGuard<'static, HashMap<String, Waiter>> {
-    static WAITING: OnceLock<Mutex<HashMap<String, Waiter>>> = OnceLock::new();
-    WAITING.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner)
+/// The questions of the engine that wait, by `request_id`. A field of the
+/// engine, so they end with it.
+#[derive(Default)]
+pub(crate) struct Questions {
+    waiting: Mutex<HashMap<String, Waiter>>,
+}
+
+impl Questions {
+    /// A poisoned lock only means that another thread panicked while it
+    /// held it; the map is still whole.
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, Waiter>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes the waiter of a question: true for the one that decides.
+    fn take(&self, request_id: &str) -> bool {
+        self.lock().remove(request_id).is_some()
+    }
+}
+
+/// Removes the waiter of a question when `ask` ends in any way. When its
+/// task is dropped (an engine stop, the end of its connection task) while
+/// the question still waits, nobody decided: the question is closed as
+/// ended by the agent, so a late answer finds nothing.
+struct Asking {
+    engine: Engine,
+    chat_id: String,
+    request_id: String,
+}
+
+impl Drop for Asking {
+    fn drop(&mut self) {
+        if !self.engine.inner.questions.take(&self.request_id) {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            tracing::warn!(chat = %self.chat_id, "an engine question was dropped with no runtime to close it");
+            return;
+        };
+        let (engine, chat_id, request_id) = (self.engine.clone(), self.chat_id.clone(), self.request_id.clone());
+        runtime.spawn(async move {
+            close(
+                &engine,
+                &chat_id,
+                &request_id,
+                pb::ApprovalOutcome::Cancelled,
+                pb::ApprovalBy::Agent,
+            )
+            .await;
+        });
+    }
+}
+
+fn not_asked() -> Asked {
+    Asked::Reply(CallOutcome::Text {
+        text: NOT_ASKED.to_string(),
+        is_error: true,
+    })
 }
 
 /// Asks the question of `tool` with `arguments` in the chat, and waits for
@@ -75,7 +133,9 @@ fn waiting() -> MutexGuard<'static, HashMap<String, Waiter>> {
 /// `guard.ended()`. No answer in time: the note `approval` with `EXPIRED` by
 /// `TIME_LIMIT`, and the reply "Nobody answered in <n> minutes. The tool did
 /// not run.". `DENY`: "The owner denied this tool call." and, when the
-/// message is not empty, a line end and the message.
+/// message is not empty, a line end and the message. No open turn (it
+/// ended, or the owner stopped it, before the call came here): nothing is
+/// asked, and the call ends.
 pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, arguments: &Value, guard: &CallGuard) -> Asked {
     let request_id = format!("hub-{}", new_id());
     let (title, server) = match &tool.kind {
@@ -83,14 +143,17 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
         _ => ("Run another agent".to_string(), "pitwall".to_string()),
     };
     let (sender, mut answer) = oneshot::channel();
-    waiting().insert(
-        request_id.clone(),
-        Waiter {
-            chat_id: chat_id.to_string(),
-            hub_name: tool.hub_name.clone(),
-            answer: sender,
-        },
-    );
+    let questions = &engine.inner.questions;
+    let _asking = Asking {
+        engine: engine.clone(),
+        chat_id: chat_id.to_string(),
+        request_id: request_id.clone(),
+    };
+    let waiter = Waiter {
+        chat_id: chat_id.to_string(),
+        hub_name: tool.hub_name.clone(),
+        answer: sender,
+    };
     let note = notes::hub_approval(
         &request_id,
         &format!("mcp__pitwall__{}", tool.hub_name),
@@ -99,19 +162,30 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
         arguments,
         &server,
     );
-    if let Err(error) = write_note(engine, chat_id, &note).await {
-        waiting().remove(&request_id);
-        tracing::error!(%error, chat = chat_id, tool = %tool.hub_name, "an engine question could not be asked");
-        return Asked::Reply(CallOutcome::Text {
-            text: "Pitwall could not ask the owner. The tool did not run.".to_string(),
-            is_error: true,
-        });
+    match write_question(engine, chat_id, &request_id, waiter, &note).await {
+        Ok(true) => {}
+        Ok(false) => {
+            tracing::info!(chat = chat_id, tool = %tool.hub_name, "an engine question came with no open turn: the call ends");
+            return Asked::Ended;
+        }
+        Err(error) => {
+            tracing::error!(%error, chat = chat_id, tool = %tool.hub_name, "an engine question could not be asked");
+            return not_asked();
+        }
     }
     let wait = engine.inner.waits.hub_approval;
+    // The end of the call is looked at first, so that nothing runs after it.
     tokio::select! {
-        answered = &mut answer => return outcome_of(answered.ok()),
+        biased;
+        _ = guard.ended() => {
+            if questions.take(&request_id) {
+                close(engine, chat_id, &request_id, pb::ApprovalOutcome::Cancelled, pb::ApprovalBy::Agent).await;
+                return Asked::Ended;
+            }
+        }
+        answered = &mut answer => return answered_or_closed(engine, chat_id, &request_id, answered.ok()).await,
         _ = tokio::time::sleep(wait) => {
-            if waiting().remove(&request_id).is_some() {
+            if questions.take(&request_id) {
                 close(engine, chat_id, &request_id, pb::ApprovalOutcome::Expired, pb::ApprovalBy::TimeLimit).await;
                 tracing::info!(chat = chat_id, tool = %tool.hub_name, "an engine question expired");
                 return Asked::Reply(CallOutcome::Text {
@@ -120,18 +194,15 @@ pub(crate) async fn ask(engine: &Engine, chat_id: &str, tool: &HubTool, argument
                 });
             }
         }
-        _ = guard.ended() => {
-            if waiting().remove(&request_id).is_some() {
-                close(engine, chat_id, &request_id, pb::ApprovalOutcome::Cancelled, pb::ApprovalBy::Agent).await;
-                return Asked::Ended;
-            }
-        }
     }
     // The owner's answer took the waiter first: it counts.
-    outcome_of(answer.await.ok())
+    answered_or_closed(engine, chat_id, &request_id, answer.await.ok()).await
 }
 
-fn outcome_of(answered: Option<Answered>) -> Asked {
+/// What an answer gives. `None`: the answer took the waiter but could not
+/// be written; the question is closed when it is still pending, and the
+/// agent is told that the tool did not run.
+async fn answered_or_closed(engine: &Engine, chat_id: &str, request_id: &str, answered: Option<Answered>) -> Asked {
     match answered {
         Some(Answered {
             outcome: pb::ApprovalOutcome::AllowOnce | pb::ApprovalOutcome::AllowAlways,
@@ -145,18 +216,28 @@ fn outcome_of(answered: Option<Answered>) -> Asked {
             },
             is_error: true,
         }),
-        // The answer failed before it was handed over: the call does not run.
-        None => Asked::Ended,
+        None => {
+            close(engine, chat_id, request_id, pb::ApprovalOutcome::Cancelled, pb::ApprovalBy::Agent).await;
+            not_asked()
+        }
     }
 }
 
-/// One note in the journal of the chat, its events, and the chat published.
-async fn write_note(engine: &Engine, chat_id: &str, note: &[u8]) -> Result<(), EngineError> {
+/// Under the lock of the chat: with a turn open and not stopped by the
+/// owner, the waiter goes in, then the note `hub_approval`, its events, and
+/// the chat published. False, with nothing written, when no such turn is
+/// open. The check and the note are under one lock, so a turn end cannot
+/// come between them.
+async fn write_question(engine: &Engine, chat_id: &str, request_id: &str, waiter: Waiter, note: &[u8]) -> Result<bool, EngineError> {
     let chat = engine.chat(chat_id)?;
     let mut st = chat.state.lock().await;
+    if !st.turn.as_ref().is_some_and(|turn| !turn.interrupted) {
+        return Ok(false);
+    }
+    engine.inner.questions.lock().insert(request_id.to_string(), waiter);
     engine.record(&chat, &mut st, Source::Engine, note)?;
     engine.publish_chat(&mut st);
-    Ok(())
+    Ok(true)
 }
 
 /// The note `approval` of a question that the time limit or an end took,
@@ -179,6 +260,13 @@ async fn close(engine: &Engine, chat_id: &str, request_id: &str, outcome: pb::Ap
 /// `answer_approval` of a request whose ID starts with `hub-` (9 rule 3).
 /// A request that does not wait: `done`, nothing changes. `ALLOW_SESSION`, or
 /// a `choice_id`: `INVALID_ARGUMENT`.
+///
+/// Under the lock of the chat, the answer first checks that the question is
+/// still pending and takes its waiter; only then it writes "Always", the
+/// note `approval`, and hands the answer over. An answer that comes after
+/// the time limit or an end changes nothing (9 rule 5). When a write fails,
+/// the waiter is dropped: the call then tells the agent that the tool did
+/// not run.
 pub(crate) async fn answer_engine_question(engine: &Engine, answer: &pb::AnswerApproval) -> Result<(), EngineError> {
     let outcome = match pb::ApprovalOption::try_from(answer.decision) {
         Ok(pb::ApprovalOption::AllowOnce) => pb::ApprovalOutcome::AllowOnce,
@@ -194,24 +282,24 @@ pub(crate) async fn answer_engine_question(engine: &Engine, answer: &pb::AnswerA
         return Err(EngineError::invalid("an engine question has no choice"));
     }
     let chat = engine.chat(&answer.chat_id)?;
-    let hub_name = {
-        let waiting = waiting();
-        match waiting.get(&answer.request_id) {
-            Some(waiter) if waiter.chat_id == answer.chat_id => waiter.hub_name.clone(),
-            // Another device was first, or the question is over.
-            _ => return Ok(()),
-        }
-    };
-    if outcome == pb::ApprovalOutcome::AllowAlways {
-        write_always(engine, &chat.workspace_id, &hub_name).await?;
-    }
     let mut st = chat.state.lock().await;
     if !st.pending.iter().any(|pending| pending.request_id == answer.request_id) {
         return Ok(());
     }
-    let Some(waiter) = waiting().remove(&answer.request_id) else {
+    let waiter = {
+        let mut waiting = engine.inner.questions.lock();
+        match waiting.get(&answer.request_id) {
+            Some(waiter) if waiter.chat_id == answer.chat_id => waiting.remove(&answer.request_id),
+            // Another device was first, or the question is over.
+            _ => None,
+        }
+    };
+    let Some(waiter) = waiter else {
         return Ok(());
     };
+    if outcome == pb::ApprovalOutcome::AllowAlways {
+        write_always(engine, &chat.workspace_id, &waiter.hub_name).await?;
+    }
     engine.record(
         &chat,
         &mut st,

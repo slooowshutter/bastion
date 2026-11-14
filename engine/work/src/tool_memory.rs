@@ -131,7 +131,9 @@ impl ToolMemory {
         }
     }
 
-    /// A server and its tools are gone. Its keys go with `set_tool_states`.
+    /// A server and its tools are gone, and with them its rows of the tool
+    /// profile: the key `server:<name>` and every key `hub:<name>__…`, at
+    /// every scope.
     pub fn remove_server(&self, server_id: &str) {
         let mut memory = write(&self.memory);
         let Some(place) = memory.servers.iter().position(|server| server.row.server_id == server_id) else {

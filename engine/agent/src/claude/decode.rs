@@ -93,7 +93,7 @@
 
 use std::collections::BTreeMap;
 
-use pitwall_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_INPUT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
+use pitwall_core::limits::{ITEM_TEXT_EVENT_MAX_BYTES, TOOL_OUTPUT_EVENT_MAX_BYTES, TOOL_TITLE_MAX};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body;
 use serde::{Deserialize, Serialize};
@@ -105,7 +105,7 @@ use crate::journal::{RecordRef, Source};
 #[cfg(test)]
 use crate::notes;
 pub use crate::notes_events::CUT_INPUT;
-use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, make, raw_event};
+use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, input_json_of, make, raw_event};
 
 /// Changes when the same records can give other stored events. It is the
 /// epoch of every `session:` stream (CONTRACTS-3.md section 11.2), and the
@@ -114,6 +114,7 @@ use crate::notes_events::{self, NoteState, bound, cut_text, get_str, get_u64, ma
 /// 2: every field of an event that a frame fills has a limit (section 5.6).
 /// 3: `TurnCompleted.limit`, and the notes `account` and `limit_wait`
 /// (CONTRACTS-6.md section 9).
+/// 4: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9).
 pub const DECODER_VERSION: u32 = 4;
 
 type Events = Vec<pb::AgentEvent>;
@@ -333,16 +334,10 @@ impl Decoder {
         }
         let mut events = match source {
             // The rows of the notes are the same for every kind.
-            Source::Engine => {
-                if let Some(mut events) = self.part4_note(&parsed, ts_ms, raw_ref) {
-                    events.iter_mut().for_each(bound);
-                    return events;
-                }
-                match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
-                    Some(events) => return events,
-                    None => vec![raw_event(ts_ms, &raw_native_type(&parsed), raw_ref)],
-                }
-            }
+            Source::Engine => match notes_events::push(&mut self.state, &parsed, ts_ms, raw_ref) {
+                Some(events) => return events,
+                None => vec![raw_event(ts_ms, &raw_native_type(&parsed), raw_ref)],
+            },
             Source::Sent => self.push_sent(&parsed, ts_ms, raw_ref),
             Source::Agent => self.push_frame(&parsed, ts_ms, raw_ref),
         };
@@ -441,66 +436,6 @@ impl Decoder {
         match subtype {
             Some("can_use_tool") => self.frame_can_use_tool(obj, ts_ms, raw_ref),
             _ => vec![raw_event(ts_ms, &raw_native_type(obj), raw_ref)],
-        }
-    }
-
-    /// The two notes of part 4 (CONTRACTS-4.md 9 rule 2, 13.2 rule 6).
-    /// `None` for every other object.
-    fn part4_note(&mut self, obj: &Value, ts_ms: u64, raw_ref: Option<pb::RecordRef>) -> Option<Events> {
-        let turn_id = self.turn_id();
-        match obj.get("pitwall").and_then(Value::as_str)? {
-            // An engine question: no item, and the chat waits for the owner.
-            "hub_approval" => {
-                let request_id = get_str(obj, "request_id").to_string();
-                let (input_json, input_cut) = input_json_of(obj.get("input").unwrap_or(&Value::Null));
-                let asked = make(
-                    ts_ms,
-                    &turn_id,
-                    "",
-                    raw_ref,
-                    Body::ApprovalRequested(pb::ApprovalRequested {
-                        request_id: request_id.clone(),
-                        tool_name: get_str(obj, "tool_name").to_string(),
-                        title: get_str(obj, "title").to_string(),
-                        description: get_str(obj, "description").to_string(),
-                        input_json,
-                        input_cut,
-                        options: vec![
-                            pb::ApprovalOption::AllowOnce as i32,
-                            pb::ApprovalOption::AllowAlways as i32,
-                            pb::ApprovalOption::Deny as i32,
-                        ],
-                        server: get_str(obj, "server").to_string(),
-                        ..Default::default()
-                    }),
-                );
-                if let Some(turn) = self.state.turn.as_mut() {
-                    turn.approvals.insert(request_id, String::new());
-                }
-                let waits = make(
-                    ts_ms,
-                    &turn_id,
-                    "",
-                    raw_ref,
-                    Body::SessionState(pb::SessionStateChanged {
-                        state: pb::SessionState::RequiresAction as i32,
-                    }),
-                );
-                Some(vec![asked, waits])
-            }
-            "nested_run" => Some(vec![make(
-                ts_ms,
-                &turn_id,
-                "",
-                raw_ref,
-                Body::NestedRun(pb::NestedRun {
-                    chat_id: get_str(obj, "chat_id").to_string(),
-                    agent: get_str(obj, "agent").to_string(),
-                    model: get_str(obj, "model").to_string(),
-                    title: get_str(obj, "title").to_string(),
-                }),
-            )]),
-            _ => None,
         }
     }
 
@@ -1266,6 +1201,12 @@ impl NoteState for State {
         self.turn = None;
     }
 
+    fn add_approval(&mut self, request_id: &str, item_id: &str) {
+        if let Some(turn) = self.turn.as_mut() {
+            turn.approvals.insert(request_id.to_string(), item_id.to_string());
+        }
+    }
+
     fn take_approval(&mut self, request_id: &str) -> Option<String> {
         self.turn.as_mut().and_then(|turn| turn.approvals.remove(request_id))
     }
@@ -1411,15 +1352,6 @@ fn tool_result_output(content: Option<&Value>) -> String {
             .collect::<Vec<_>>()
             .join("\n"),
         _ => String::new(),
-    }
-}
-
-fn input_json_of(input: &Value) -> (String, bool) {
-    let text = serde_json::to_string(input).unwrap_or_default();
-    if text.len() > TOOL_INPUT_EVENT_MAX_BYTES {
-        (CUT_INPUT.to_string(), true)
-    } else {
-        (text, false)
     }
 }
 

@@ -56,7 +56,9 @@ impl SecretStore {
     /// keeps the file as it is, holds no secret (each server that needs one
     /// is `FAILED` with "A secret is missing: <slot>."), and refuses every
     /// later `put`, `remove` and `remove_server` with `SecretError::Corrupt`,
-    /// so a write never replaces a file that held secrets. Only an error of
+    /// so a write never replaces a file that held secrets. A write also
+    /// reads the file first, and refuses the same way when it no longer
+    /// parses (it changed after `open`). Only an error of
     /// the folder itself (it cannot be made or set to 0700) is an `Err`.
     pub async fn open(paths: &Paths) -> Result<SecretStore, SecretError> {
         let folder = paths.state().join("secrets");
@@ -147,13 +149,24 @@ impl SecretStore {
         let (write, memory, folder) = (self.write.clone(), self.memory.clone(), self.folder.clone());
         let synced = blocking(move || {
             let _one_write = lock(&write);
+            // The store opens at the start of the engine (21.4): a file that was
+            // made unreadable since then is kept as it is too.
+            match std::fs::read(folder.join(FILE_NAME)) {
+                Ok(bytes) if parse(&bytes).is_none() => return Ok(None),
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
             let mut secrets = lock(&memory).clone();
             edit(&mut secrets);
             let synced = write_file(&folder, &encode(&secrets)?)?;
             *lock(&memory) = secrets;
-            Ok(synced)
+            Ok(Some(synced))
         })
         .await?;
+        let Some(synced) = synced else {
+            return Err(SecretError::Corrupt);
+        };
         if let Err(error) = &synced {
             tracing::error!(%error, "the secrets folder was not synced after a write");
         }
