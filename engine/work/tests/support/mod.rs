@@ -165,7 +165,7 @@ impl P4World {
             waits,
             role,
         };
-        world.replay("text", "");
+        world.replay("text", "--loop");
         world
     }
 

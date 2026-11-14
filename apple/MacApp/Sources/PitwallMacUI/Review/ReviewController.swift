@@ -340,6 +340,11 @@ public final class ReviewController {
     /// The model of the shell with the small text of the open drawer.
     public func decorate(_ model: ShellModel) -> ShellModel {
         var model = model
+        // The Tools drawer belongs to the chat, not to the review of the workspace.
+        if model.drawer == .tools {
+            if let meta = tools()?.meta, !meta.isEmpty { model.drawerMeta = meta }
+            return model
+        }
         guard let selection = ready else { return model }
         switch model.drawer {
         case .files:
@@ -470,8 +475,11 @@ public final class ReviewController {
         let drawer = shell.model.drawer
         let opened = drawer != shownDrawer
         shownDrawer = drawer
-        // The Tools drawer is not a drawer of the review: card A408 fills it.
-        guard let drawer, drawer != .terminal, drawer != .tools else {
+        if drawer == .tools {
+            renderTools(opened: opened)
+            return
+        }
+        guard let drawer, drawer != .terminal else {
             shell.setDrawerBody(nil)
             return
         }
@@ -581,6 +589,35 @@ public final class ReviewController {
 
     /// Asks the owner to open a drawer. The owner of this controller sets it.
     var openDrawer: @MainActor (DrawerKind) -> Void = { _ in }
+
+    // MARK: - The Tools drawer (card A408)
+
+    /// What the Tools drawer shows: the tools of the chat on the screen
+    /// (CONTRACTS-4.md 11.1). `nil`: no chat is open, or its list is not
+    /// read yet; the drawer says "Open a chat to see its tools.".
+    var tools: @MainActor () -> ToolsDrawerModel? = { nil }
+    /// A switch or a menu of the Tools drawer. The owner sends `set_tool_state`.
+    var toolsAction: @MainActor (ToolsDrawerAction) -> Void = { _ in }
+    /// The Tools drawer opened: the owner reads the list again (11.3).
+    var toolsOpened: @MainActor () -> Void = {}
+    private var toolsView: ToolsDrawerView?
+
+    private func renderTools(opened: Bool) {
+        if opened { toolsOpened() }
+        guard let model = tools() else {
+            shell.setDrawerBody(nil)
+            return
+        }
+        if let toolsView {
+            if toolsView.model != model { toolsView.model = model }
+        } else {
+            let view = ToolsDrawerView(model: model)
+            view.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerBody)
+            view.onAction = { [weak self] action in self?.toolsAction(action) }
+            toolsView = view
+        }
+        shell.setDrawerBody(toolsView)
+    }
 
     private func hint(_ text: String, button: String?, action: (@MainActor () -> Void)?) {
         let view = hintView ?? DrawerHintView()

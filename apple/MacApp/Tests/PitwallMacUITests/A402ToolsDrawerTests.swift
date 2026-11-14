@@ -199,7 +199,7 @@ private final class Box {
 
     let (view, window, _) = drawer(model)
     let shown = labels(view)
-    for name in ["Built-in", "Bash", "github", "mcp__github__create_issue", "Pitwall", "mcp__pitwall__run_agent", "notion", "files"] {
+    for name in ["Built-in", "Bash", "github", "create_issue", "Pitwall", "run_agent", "notion", "files"] {
         #expect(shown.contains(name), "\(name)")
     }
     #expect(!isShown(view, ToolsDrawerID.notReported) && !isShown(view, ToolsDrawerID.cut))

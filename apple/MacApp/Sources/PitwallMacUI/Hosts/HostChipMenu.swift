@@ -33,7 +33,54 @@ extension HostChipMenu {
     public static func addDeviceItems(
         to menu: NSMenu?, hostName: String, switches: DeviceToolSwitches, change: @escaping @MainActor (DeviceToolSwitches) -> Void
     ) -> NSMenu {
-        notBuilt("A408")
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let device = MenuAction { change(DeviceToolSwitches(enabled: !switches.enabled, allowAlways: switches.allowAlways)) }
+        menu.addItem(
+            item(
+                "Let agents on \(hostName) run commands on this Mac", id: HostChipMenuID.deviceTool, on: switches.enabled, enabled: true,
+                action: device))
+        let always = MenuAction { change(DeviceToolSwitches(enabled: switches.enabled, allowAlways: !switches.allowAlways)) }
+        menu.addItem(
+            item("Allow 'Always' for \(hostName)", id: HostChipMenuID.allowAlways, on: switches.allowAlways, enabled: switches.enabled, action: always))
+        return menu
+    }
+
+    /// The item "MCP servers…" that opens the servers sheet of the host.
+    static func addServersItem(to menu: NSMenu?, open: @escaping @MainActor () -> Void) -> NSMenu {
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(item("MCP servers…", id: HostChipMenuID.mcpServers, on: false, enabled: true, action: MenuAction(open)))
+        return menu
+    }
+
+    private static func item(_ title: String, id: String, on: Bool, enabled: Bool, action: MenuAction) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(MenuAction.pick(_:)), keyEquivalent: "")
+        item.identifier = NSUserInterfaceItemIdentifier(id)
+        item.state = on ? .on : .off
+        item.isEnabled = enabled
+        item.target = action
+        // The target of an item is weak: the item keeps it alive.
+        item.representedObject = action
+        return item
+    }
+}
+
+/// The receiver of one menu item of part 4.
+@MainActor
+private final class MenuAction: NSObject {
+    private let run: @MainActor () -> Void
+
+    init(_ run: @escaping @MainActor () -> Void) {
+        self.run = run
+    }
+
+    @objc func pick(_ sender: NSMenuItem) {
+        run()
     }
 }
 

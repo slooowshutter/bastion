@@ -21,7 +21,12 @@ public enum ToolsDot: Equatable, Sendable {
     /// The dot of a server state. `UNSPECIFIED` and a state that this build
     /// does not know: `faint`.
     public static func of(_ state: PWMcpServerState) -> ToolsDot {
-        notBuilt("A402")
+        switch state {
+        case .ready: .ok
+        case .connecting, .needsLogin: .warn
+        case .failed: .del
+        default: .faint
+        }
     }
 }
 
@@ -71,7 +76,33 @@ public struct ToolsDrawerModel: Equatable, Sendable {
     ///    `.group(<server>, dot, entry: its "server:<name>" entry)`, then
     ///    its `OUTSIDE` entries whose key starts with `hub:`.
     public var rows: [ToolsDrawerRow] {
-        notBuilt("A402")
+        let all = tools.tools
+        var out: [ToolsDrawerRow] = [.group(title: "Built-in", dot: nil, entry: nil)]
+        out += all.filter { $0.origin == .builtIn }.map(ToolsDrawerRow.tool)
+        var agentServers: [String] = []
+        for entry in all where entry.origin == .agentMcp && !agentServers.contains(entry.server) {
+            agentServers.append(entry.server)
+        }
+        for server in agentServers {
+            out.append(.subHead(server))
+            out += all.filter { $0.origin == .agentMcp && $0.server == server }.map(ToolsDrawerRow.tool)
+        }
+        out.append(.group(title: "Pitwall", dot: nil, entry: nil))
+        out += all.filter { $0.origin == .engine }.map(ToolsDrawerRow.tool)
+        var outside: [String] = []
+        for entry in all where entry.origin == .outside && !outside.contains(entry.server) {
+            outside.append(entry.server)
+        }
+        for server in outside {
+            let dot = servers.first { $0.name == server }.map { ToolsDot.of($0.state) } ?? .faint
+            let head = all.first { $0.origin == .outside && $0.server == server && $0.key == "server:\(server)" }
+            out.append(.group(title: server, dot: dot, entry: head))
+            // A tool left out of the hub has an empty key (10.4 rule 2): it
+            // is still a row, with its `why`.
+            out += all.filter { $0.origin == .outside && $0.server == server && ($0.key.hasPrefix("hub:") || $0.key.isEmpty) }
+                .map(ToolsDrawerRow.tool)
+        }
+        return out
     }
 }
 
@@ -124,7 +155,7 @@ public enum ToolsDrawerID {
 /// - **A tool row** (`ToolsDrawerID.row(key)`): the `name` in `body`; under
 ///   it the `description` on one line in `soft`, cut with "…"
 ///   (`ToolsDrawerID.description(key)`), left out when empty; at the right:
-///   - `locked`: a lock mark (`ToolsDrawerID.lock(key)`) and no switch;
+///   - `locked`: a lock mark (`ToolsDrawerID.lock(key)`), no switch and no menu;
 ///   - an empty `key` (a tool left out of the hub, CONTRACTS-4.md 10.4 rule
 ///     3; it is `locked` too): no switch and no menu, only its `why`;
 ///   - else a switch (`ToolsDrawerID.toggle(key)`, an `NSSwitch`), on for
@@ -146,22 +177,404 @@ public enum ToolsDrawerID {
 /// - With `builtin_known` false, under "Built-in":
 ///   `ToolsDrawerID.notReported`. With `cut` true, at the end:
 ///   `ToolsDrawerID.cut`.
+@MainActor
 public final class ToolsDrawerView: NSView {
+    private var storedModel: ToolsDrawerModel
+    private let scroll = NSScrollView()
+    private let content = FlippedView()
+    private var items: [ToolsItem] = []
+
     /// What the view shows. A new value never sends an action, and keeps
     /// the scroll place.
     public var model: ToolsDrawerModel {
-        get { notBuilt("A402") }
-        set { notBuilt("A402") }
+        get { storedModel }
+        set {
+            guard newValue != storedModel else { return }
+            storedModel = newValue
+            let top = scroll.contentView.bounds.origin.y
+            rebuild()
+            layoutSubtreeIfNeeded()
+            let most = max(0, content.frame.height - scroll.contentView.bounds.height)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: min(top, most)))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 
     public var onAction: (@MainActor (ToolsDrawerAction) -> Void)?
 
     public init(model: ToolsDrawerModel) {
-        notBuilt("A402")
+        storedModel = model
+        super.init(frame: .zero)
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .overlay
+        scroll.documentView = content
+        addSubview(scroll)
+        rebuild()
     }
 
     @available(*, unavailable)
     public required init?(coder: NSCoder) {
         fatalError("ToolsDrawerView is made in code")
+    }
+
+    public override var isFlipped: Bool { true }
+
+    public override func layout() {
+        super.layout()
+        scroll.frame = bounds
+        let width = bounds.width
+        var y: CGFloat = 0
+        for item in items {
+            let height = item.rowHeight
+            item.frame = NSRect(x: 0, y: y, width: width, height: height)
+            item.needsLayout = true
+            y += height
+        }
+        y += Theme.Review.bodyPaddingBottom
+        content.frame = NSRect(x: 0, y: 0, width: width, height: max(y, bounds.height))
+    }
+
+    private func rebuild() {
+        for item in items { item.removeFromSuperview() }
+        let send: @MainActor (ToolsDrawerAction) -> Void = { [weak self] action in self?.onAction?(action) }
+        var built: [ToolsItem] = []
+        for row in storedModel.rows {
+            switch row {
+            case .group(let title, let dot, let entry):
+                built.append(ToolsGroupView(title: title, dot: dot, entry: entry, first: built.isEmpty, send: send))
+                if title == "Built-in", !storedModel.tools.builtinKnown {
+                    built.append(ToolsLabelView(text: "The agent did not report its tools yet.", id: ToolsDrawerID.notReported))
+                }
+            case .subHead(let server):
+                built.append(ToolsLabelView(text: server, id: ToolsDrawerID.subHead(server)))
+            case .tool(let entry):
+                built.append(ToolRowView(entry: entry, changed: storedModel.changedKeys.contains(entry.key), send: send))
+            }
+        }
+        if storedModel.tools.cut {
+            built.append(ToolsLabelView(text: "Some tools are not shown: the list is too long.", id: ToolsDrawerID.cut))
+        }
+        items = built
+        for item in built { content.addSubview(item) }
+        needsLayout = true
+    }
+}
+
+// MARK: - Items
+
+/// One view of the list, laid out by the drawer: it knows its own height.
+@MainActor
+private class ToolsItem: FlippedView {
+    var rowHeight: CGFloat { Theme.Review.treeRowHeight }
+}
+
+/// The left and the right padding of every row: the left of a drawer title.
+private let toolsInset = Theme.Metric.drawerTitleLeft
+
+/// A line of small text: a sub-head or a note.
+@MainActor
+private final class ToolsLabelView: ToolsItem {
+    private let label: NSTextField
+
+    init(text: String, id: String) {
+        label = shellLabel(text, font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.mute)
+        super.init(frame: .zero)
+        label.identifier = NSUserInterfaceItemIdentifier(id)
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    override var rowHeight: CGFloat { Theme.Review.noteHeight }
+
+    override func layout() {
+        super.layout()
+        let size = fittedSize(label)
+        label.frame = NSRect(x: toolsInset, y: (bounds.height - size.height) / 2, width: max(0, bounds.width - 2 * toolsInset), height: size.height)
+    }
+}
+
+/// The head of a group.
+@MainActor
+private final class ToolsGroupView: ToolsItem {
+    private let titleLabel: NSTextField
+    private let dotView: NSView?
+    private let controls: ToolsControls?
+    private let topGap: CGFloat
+
+    init(title: String, dot: ToolsDot?, entry: PWToolEntry?, first: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+        titleLabel = shellLabel(title, font: Theme.Font.ui(Theme.Metric.headerMetaSize, .semibold), color: Theme.Color.soft)
+        topGap = first ? 0 : Theme.Review.treeGap
+        if let dot {
+            let view = FlippedView()
+            view.wantsLayer = true
+            view.layer?.backgroundColor = Self.color(dot).cgColor
+            view.layer?.cornerRadius = Theme.Metric.tabDot / 2
+            view.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.dot(title))
+            dotView = view
+        } else {
+            dotView = nil
+        }
+        controls = entry.map { ToolsControls(entry: $0, send: send) }
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.group(title))
+        addSubview(titleLabel)
+        if let dotView { addSubview(dotView) }
+        for view in controls?.views ?? [] { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    private static func color(_ dot: ToolsDot) -> NSColor {
+        switch dot {
+        case .ok: Theme.Color.add
+        case .warn: Theme.Color.amber
+        case .del: Theme.Color.del
+        case .faint: Theme.Color.faint
+        }
+    }
+
+    override var rowHeight: CGFloat { topGap + Theme.Review.noteHeight }
+
+    override func layout() {
+        super.layout()
+        let midY = topGap + Theme.Review.noteHeight / 2
+        var left = toolsInset
+        if let dotView {
+            let size = Theme.Metric.tabDot
+            dotView.frame = NSRect(x: left, y: midY - size / 2, width: size, height: size)
+            left += size + Theme.Review.treeGap
+        }
+        let right = controls?.place(rightEdge: bounds.width - toolsInset, midY: midY) ?? bounds.width - toolsInset
+        let size = fittedSize(titleLabel)
+        titleLabel.frame = NSRect(x: left, y: midY - size.height / 2, width: max(0, right - Theme.Review.treeGap - left), height: size.height)
+    }
+}
+
+/// The row of one tool.
+@MainActor
+private final class ToolRowView: ToolsItem {
+    private let nameLabel: NSTextField
+    private let descriptionLabel: NSTextField?
+    private let whyLabel: NSTextField?
+    private let nextPromptLabel: NSTextField?
+    private let controls: ToolsControls
+
+    init(entry: PWToolEntry, changed: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+        let nameColor = entry.offered ? Theme.Color.body : Theme.Color.mute
+        nameLabel = shellLabel(Self.shortName(entry), font: Theme.Font.mono(Theme.Chat.toolNameSize), color: nameColor)
+        // The group head already says the server: the full name is kept for the tooltip and VoiceOver.
+        nameLabel.toolTip = entry.name
+        nameLabel.setAccessibilityLabel(entry.name)
+        let small = Theme.Font.ui(Theme.Sheet.metaSize)
+
+        // Host text: one line of plain text. A label shows no link.
+        let oneLine = entry.description_p.split(whereSeparator: \.isNewline).joined(separator: " ")
+        if oneLine.isEmpty {
+            descriptionLabel = nil
+        } else {
+            descriptionLabel = shellLabel(oneLine, font: small, color: entry.offered ? Theme.Color.soft : Theme.Color.mute)
+        }
+        if !entry.offered, !entry.why.isEmpty {
+            whyLabel = shellLabel(entry.why, font: small, color: Theme.Color.mute)
+        } else {
+            whyLabel = nil
+        }
+        if changed, entry.nextPrompt {
+            nextPromptLabel = shellLabel("Counts from the next prompt.", font: small, color: Theme.Color.soft)
+        } else {
+            nextPromptLabel = nil
+        }
+        controls = ToolsControls(entry: entry, send: send)
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.row(entry.key))
+        descriptionLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.description(entry.key))
+        whyLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.why(entry.key))
+        nextPromptLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.nextPrompt(entry.key))
+        addSubview(nameLabel)
+        for label in [descriptionLabel, whyLabel, nextPromptLabel] {
+            if let label { addSubview(label) }
+        }
+        for view in controls.views { addSubview(view) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("made in code") }
+
+    /// The name under its group head: an outside tool `mcp__pitwall__<server>__<tool>`
+    /// shows `<tool>`, an engine tool `mcp__pitwall__<tool>` shows `<tool>`, an agent
+    /// MCP tool `mcp__<server>__<tool>` shows `<tool>`. A built-in tool, or a name that
+    /// does not have the expected form, keeps its full name.
+    private static func shortName(_ entry: PWToolEntry) -> String {
+        var prefixes: [String]
+        switch entry.origin {
+        case .engine: prefixes = ["mcp__pitwall__"]
+        case .outside: prefixes = ["mcp__pitwall__\(entry.server)__"]
+        case .agentMcp: prefixes = ["mcp__\(entry.server)__"]
+        default: prefixes = []
+        }
+        for prefix in prefixes where entry.name.hasPrefix(prefix) && entry.name.count > prefix.count {
+            return String(entry.name.dropFirst(prefix.count))
+        }
+        return entry.name
+    }
+
+    private var lines: [NSTextField] { [descriptionLabel, whyLabel, nextPromptLabel].compactMap { $0 } }
+
+    private var verticalPadding: CGFloat { (Theme.Review.treeRowHeight - fittedSize(nameLabel).height) / 2 }
+
+    override var rowHeight: CGFloat {
+        let extra = lines.reduce(CGFloat(0)) { $0 + Theme.Sheet.rowLineGap + fittedSize($1).height }
+        return max(Theme.Review.treeRowHeight, 2 * verticalPadding + fittedSize(nameLabel).height + extra)
+    }
+
+    override func layout() {
+        super.layout()
+        let pad = verticalPadding
+        let nameSize = fittedSize(nameLabel)
+        let controlsLeft = controls.place(rightEdge: bounds.width - toolsInset, midY: pad + nameSize.height / 2)
+        let width = max(0, controlsLeft - Theme.Review.treeGap - toolsInset)
+        nameLabel.frame = NSRect(x: toolsInset, y: pad, width: width, height: nameSize.height)
+        var y = pad + nameSize.height
+        for label in lines {
+            y += Theme.Sheet.rowLineGap
+            let size = fittedSize(label)
+            label.frame = NSRect(x: toolsInset, y: y, width: width, height: size.height)
+            y += size.height
+        }
+    }
+}
+
+// MARK: - Controls
+
+/// The switch, the lock mark and the menu of one entry, and what they do.
+/// An entry with no key gets none of the switch and the menu: nothing can
+/// be set for it, and its identifiers would clash.
+@MainActor
+private final class ToolsControls: NSObject {
+    private let entry: PWToolEntry
+    private let send: @MainActor (ToolsDrawerAction) -> Void
+    private var toggle: NSSwitch?
+    private var popup: NSPopUpButton?
+    private var lock: NSImageView?
+
+    var views: [NSView] { [toggle, lock, popup].compactMap { $0 } }
+
+    private var isOn: Bool { entry.state == .on || entry.state == .always }
+
+    init(entry: PWToolEntry, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+        self.entry = entry
+        self.send = send
+        super.init()
+        let hasKey = !entry.key.isEmpty
+        if entry.locked {
+            let image = NSImage(systemSymbolName: "lock.fill", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Review.filterIcon, weight: .regular))
+            image?.isTemplate = true
+            let view = NSImageView()
+            view.image = image
+            view.contentTintColor = Theme.Color.mute
+            view.imageScaling = .scaleProportionallyDown
+            view.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.lock(entry.key))
+            lock = view
+        } else if hasKey {
+            let control = NSSwitch()
+            control.controlSize = .small
+            control.state = isOn ? .on : .off
+            control.target = self
+            control.action = #selector(toggled(_:))
+            control.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.toggle(entry.key))
+            control.setAccessibilityLabel(entry.name)
+            toggle = control
+        }
+        // A locked row cannot be changed: no menu either.
+        if hasKey, !entry.locked {
+            let chooses = entry.asks || entry.state == .always
+            let inherits = entry.scope == .workspace
+            if chooses || inherits {
+                popup = makeMenu(chooses: chooses, inherits: inherits)
+            }
+        }
+    }
+
+    private func makeMenu(chooses: Bool, inherits: Bool) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: !chooses)
+        button.isBordered = false
+        button.controlSize = .small
+        button.font = Theme.Font.ui(Theme.Sheet.metaSize)
+        button.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.menu(entry.key))
+        button.setAccessibilityLabel(entry.name)
+        let menu = button.menu ?? NSMenu()
+        menu.removeAllItems()
+        if !chooses {
+            // A pull-down menu takes its first item as the button itself.
+            // An empty title: `NSMenuItem()` would give the button the text "NSMenuItem".
+            let head = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+            head.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+            menu.addItem(head)
+        }
+        func add(_ title: String, _ id: String) {
+            let item = NSMenuItem(title: title, action: #selector(picked(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = id
+            item.attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.Font.ui(Theme.Sheet.metaSize), .foregroundColor: Theme.Color.soft])
+            menu.addItem(item)
+        }
+        if chooses {
+            add("Ask each time", ToolsDrawerID.askEachTime)
+            add("Always", ToolsDrawerID.always)
+        }
+        if inherits {
+            if chooses { menu.addItem(.separator()) }
+            add("Use the setting of the organization", ToolsDrawerID.inherit)
+        }
+        button.menu = menu
+        syncMenu(button)
+        return button
+    }
+
+    private func syncMenu(_ button: NSPopUpButton) {
+        guard !button.pullsDown else { return }
+        let id = entry.state == .always ? ToolsDrawerID.always : ToolsDrawerID.askEachTime
+        if let index = button.menu?.items.firstIndex(where: { $0.representedObject as? String == id }) {
+            button.selectItem(at: index)
+        }
+    }
+
+    @objc private func toggled(_ sender: NSSwitch) {
+        send(.set(key: entry.key, state: isOn ? .off : .on))
+        // The view is dumb: the switch shows the model until the owner changes it.
+        sender.state = isOn ? .on : .off
+    }
+
+    @objc private func picked(_ item: NSMenuItem) {
+        let state: PWToolState
+        switch item.representedObject as? String {
+        case ToolsDrawerID.askEachTime: state = .on
+        case ToolsDrawerID.always: state = .always
+        case ToolsDrawerID.inherit: state = .inherit
+        default: return
+        }
+        send(.set(key: entry.key, state: state))
+        if let popup { syncMenu(popup) }
+    }
+
+    /// Puts the controls at the right, ending at `rightEdge`, centered on
+    /// `midY`. Returns the left edge of the first of them.
+    func place(rightEdge: CGFloat, midY: CGFloat) -> CGFloat {
+        var right = rightEdge
+        for view in [toggle, lock, popup].compactMap({ $0 }) {
+            var size = view.fittingSize
+            if view === lock { size = NSSize(width: Theme.Review.filterIcon, height: Theme.Review.filterIcon) }
+            view.frame = NSRect(x: right - size.width, y: midY - size.height / 2, width: size.width, height: size.height)
+            right -= size.width + Theme.Review.treeGap
+        }
+        return views.isEmpty ? rightEdge : right + Theme.Review.treeGap
     }
 }

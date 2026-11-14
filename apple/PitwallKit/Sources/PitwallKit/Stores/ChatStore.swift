@@ -124,6 +124,10 @@ public struct ChatState: Equatable, Sendable {
     public var usage = ChatUsage()
     /// The newest value of each limit window, in the order of the IDs.
     public var limitWindows: [PWLimitWindow] = []
+    /// The stored `nested_run` events (CONTRACTS-4.md 11.6), in the order
+    /// of the stream: the first one of each nested chat only.
+    /// `ChatRows.make` gives each its row.
+    public var nestedRuns: [PWAgentEvent] = []
     /// The last stored event that was applied.
     public var lastSeq: UInt64 = 0
     /// The oldest stored event that `entries` holds: `before_seq` of the
@@ -168,6 +172,8 @@ public enum ChatStore {
     ///   `CANCELLED` take it out.
     /// - `approval_requested` adds a waiting approval. `approval_resolved`
     ///   removes it, whatever the outcome. `session_exited` removes all.
+    /// - `nested_run` is kept in `nestedRuns`, unless one of the same nested
+    ///   chat is held already.
     /// - `raw`, `session_started` and `turn_started` add nothing. A transient
     ///   event that is not `item_started` or `item_delta` changes nothing.
     ///
@@ -182,6 +188,7 @@ public enum ChatStore {
     }
 
     /// One answer of `read_events`: older events, put before what is held.
+    /// Their `nested_run` events come before the held ones.
     /// The state is then the one that `apply` gives for all these events
     /// and the held ones in one row. The queue and the approvals do not
     /// change: the reset already said what waits.
@@ -209,6 +216,8 @@ public enum ChatStore {
             }
         }
         state.entries = entries
+        for event in state.nestedRuns { keepNestedRun(&older, event) }
+        state.nestedRuns = older.nestedRuns
         // Of the values that only the newest event counts for, the held one wins.
         if state.usage.contextUsed == nil {
             state.usage.contextUsed = older.usage.contextUsed
@@ -312,9 +321,18 @@ public enum ChatStore {
             // The agent can leave a block that it started (CONTRACTS-3.md 5.5).
             state.entries.removeAll { $0.isStreaming }
             turn(&state, event) { $0.completed = completed }
+        case .nestedRun? where stored:
+            keepNestedRun(&state, event)
         default:
             break
         }
+    }
+
+    /// Keeps a `nested_run` event, unless one of the same nested chat is held.
+    private static func keepNestedRun(_ state: inout ChatState, _ event: PWAgentEvent) {
+        guard case .nestedRun(let run)? = event.body else { return }
+        let held = state.nestedRuns.contains { if case .nestedRun(let other)? = $0.body { other.chatID == run.chatID } else { false } }
+        if !held { state.nestedRuns.append(event) }
     }
 
     /// The place of a row. The rows that change are the newest ones.
