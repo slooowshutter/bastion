@@ -501,6 +501,8 @@ impl Store {
         // with its workspace (ON DELETE CASCADE).
         tx.execute("DELETE FROM chat WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
+        // The tool profile of the workspace (CONTRACTS-4.md 4.2 rule 3).
+        tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute(
             "UPDATE intent SET done_ms = COALESCE(done_ms, ?1) WHERE intent_id = ?2",
             params![i64_of(now_ms, "done_ms")?, intent_id],

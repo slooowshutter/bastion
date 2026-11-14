@@ -378,15 +378,19 @@ async fn e415b_answer_of_another_device_changes_nothing() {
     let caller = mcp();
     let (reply, ()) = tokio::join!(run(w, &caller, chat_id, json!({ "device": "studio", "command": "date" })), async {
         let id = request(stream).await.request_id;
-        // Another device, a local caller and the device `cli` name the request.
-        for caller in [
-            other.clone(),
-            Caller {
-                local: false,
-                ..support::cli()
-            },
-        ] {
-            answer(w, &caller, &id, DeviceDecision::RunOnce, Some(exited(0, "forged\n"))).await;
+        // Another device names the request: `done`, and nothing changes.
+        answer(w, &other, &id, DeviceDecision::RunOnce, Some(exited(0, "forged\n"))).await;
+        // The device `cli`, even over the tailnet, is refused (CONTRACTS-4.md section 2).
+        let cli = Caller {
+            local: false,
+            ..support::cli()
+        };
+        match w
+            .exec(&cli, answer_body(&id, DeviceDecision::RunOnce, Some(exited(0, "forged\n"))))
+            .await
+        {
+            Err(error) => assert_eq!(error.code, ErrorCode::FailedPrecondition as i32),
+            other => panic!("answer_device_run of the device cli: {other:?}"),
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         // The request still waits for its own device.
