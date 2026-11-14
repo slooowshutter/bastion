@@ -305,6 +305,9 @@ public final class FixtureWindow {
             self?.refresh()
         }
         review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
+        // Card A408: the Tools drawer of the sample chat, from the files of part 4.
+        review.tools = { [weak self] in self?.chat.showsChat == true ? self?.toolsModel : nil }
+        review.toolsAction = { [weak self] action in self?.changeTool(action) }
         // Only the window of design 15 has the sample of its review.
         if chats[Fixture.chatIDs[0]] != nil { review.sample = Fixture.reviewSample() }
         // The times of the reference picture, on every Mac.
@@ -345,6 +348,28 @@ public final class FixtureWindow {
 
     private var gitReader: Task<Void, Never>?
     private var chatReader: Task<Void, Never>?
+
+    /// The Tools drawer of the sample chat. `nil` when a file of part 4 is
+    /// not read (the log says why).
+    private lazy var toolsModel: ToolsDrawerModel? = {
+        do {
+            return ToolsDrawerModel(tools: try Fixture.chatTools(), agentName: "Claude Code", servers: try Fixture.mcpServers())
+        } catch {
+            NSLog("Pitwall: the sample tools were not read: %@", "\(error)")
+            return nil
+        }
+    }()
+
+    /// A change in the sample Tools drawer: no host, so the row changes here.
+    private func changeTool(_ action: ToolsDrawerAction) {
+        guard case .set(let key, let state) = action, var model = toolsModel,
+            let index = model.tools.tools.firstIndex(where: { $0.key == key })
+        else { return }
+        model.tools.tools[index].state = state == .inherit ? .on : state
+        model.changedKeys.insert(key)
+        toolsModel = model
+        refresh()
+    }
 
     /// Opens the list, or the list with one sheet over it: a sheet is
     /// always opened from the list.
@@ -782,21 +807,21 @@ extension Fixture {
     /// The tools of the sample chat: a Claude chat with every kind of row
     /// of CONTRACTS-4.md 10.4.
     public static func chatTools() throws -> PWChatTools {
-        notBuilt("A408")
+        try PWChatTools(jsonUTF8Data: Data(contentsOf: resource("chat-tools", "json")))
     }
 
     /// The outside servers of the host "home": one in each state.
     public static func mcpServers() throws -> [PWMcpServer] {
-        notBuilt("A408")
+        try PWHostSnapshot(jsonUTF8Data: Data(contentsOf: resource("mcp-servers", "json"))).mcpServers
     }
 
     /// The sub-agents of the sample organizations.
     public static func subAgents() throws -> [PWSubAgent] {
-        notBuilt("A408")
+        try PWHostSnapshot(jsonUTF8Data: Data(contentsOf: resource("subagents", "json"))).subagents
     }
 
     /// A device request whose command holds a U+202E and a line end.
     public static func deviceRequest() throws -> PWDeviceRunRequest {
-        notBuilt("A408")
+        try PWDeviceRunRequest(jsonUTF8Data: Data(contentsOf: resource("device-request", "json")))
     }
 }

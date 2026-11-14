@@ -189,3 +189,30 @@ public enum HostStore {
         }
     }
 }
+
+// Card A408. The part 4 lists of the `host` stream go to `ToolsStore`
+// (card A401), beside the terminals.
+extension HostStore {
+    /// `reduce`, and then the same message for `tools`: the snapshot of a
+    /// host reset replaces its lists (and counts as `.servers`: every chat
+    /// reads its tools again), and an event that `reduce` applied goes to
+    /// `ToolsStore.apply(event:)`. A duplicate, a gap and an event before
+    /// the first snapshot change no list and give no change.
+    @MainActor
+    public static func reduce(_ state: inout HostState, _ message: PWHostMessage, tools: ToolsStore) -> (effect: HostEffect, tools: ToolsChange?) {
+        let seq = state.seq
+        let effect = reduce(&state, message)
+        switch message.body {
+        case .resumeReset(let reset):
+            guard case .host(let host) = reset.state else { return (effect, nil) }
+            tools.apply(snapshot: host.snapshot)
+            return (effect, .servers)
+        case .hostEvent(let event):
+            // `reduce` moves the position only for an event that it applied.
+            guard state.seq != seq else { return (effect, nil) }
+            return (effect, tools.apply(event: event))
+        default:
+            return (effect, nil)
+        }
+    }
+}
