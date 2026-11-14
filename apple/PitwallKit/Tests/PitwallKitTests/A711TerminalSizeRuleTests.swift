@@ -165,13 +165,14 @@ private func run(_ step: Step, on rule: inout TerminalSizeRule) -> (Bool, String
     #expect(!rule.yielded, "b is the fitted size: the yield ends")
     #expect(rule.ownerUsed() == nil, "the host has the fitted size")
 
-    // An own size that is no longer the fitted one leaves the yield as it is.
+    // An own size that is no longer the fitted one leaves the yield as it is,
+    // so the view takes it (11.4, the paragraph after the review, point 2).
     var older = TerminalSizeRule(fitted: a)
     #expect(older.frameChanged(fitted: b) == b)
     #expect(older.frameChanged(fitted: c) == c)
     let tookD = older.hostSize(d)
     #expect(tookD)
     let tookB = older.hostSize(b)
-    #expect(!tookB)
+    #expect(tookB, "yielded stays true, so the view takes its own older size")
     #expect(older.yielded, "b is not the fitted size c")
 }
