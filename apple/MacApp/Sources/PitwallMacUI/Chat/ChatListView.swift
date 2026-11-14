@@ -27,6 +27,11 @@ public enum ChatListAction: Equatable, Sendable {
     case restore(n: UInt32)
     /// "Allow" or "Deny" of an approval card.
     case answer(requestID: String, allow: Bool)
+    /// A button of the card of an engine question (CONTRACTS-4.md 11.5):
+    /// the option of the request that it names.
+    case decide(requestID: String, option: PWApprovalOption)
+    /// A click on the row of a nested run: the nested chat to open.
+    case openChat(String)
 }
 
 /// The identifiers of the views of the list: `view.identifier?.rawValue`.
@@ -188,7 +193,8 @@ public struct ChatListChange: Equatable, Sendable {
 ///   between two parts.
 /// - `.notice`: its text in `noticeSize`, line height `noticeLineHeight`:
 ///   `info` and every unknown level in `mute`, `warning` in `amber`, `error`
-///   in `del`.
+///   in `del`. A notice with a `nestedRun` is a `NestedRunRowView` instead,
+///   `approvalDetailHeight` high; its click sends `.openChat(chatID)`.
 /// - `.restored`: its text, as a notice of the level `info`.
 /// - `.working`: a row of the height `workingLineHeight`: a dot of
 ///   `workingDot` in `amber`, `workingGap`, the text in `workingSize`, `mute`. The dot pulses as the working dot of the rail
@@ -671,6 +677,7 @@ public final class ChatListView: NSView {
         case .reasoning, .tools, .approval:
             return ChatBlockViews.height(for: row, width: width, expanded: currentExpanded)
         case .turnEnd: return Theme.Chat.turnEndLineHeight
+        case .notice(let notice) where notice.nestedRun != nil: return Theme.Chat.approvalDetailHeight
         case .notice(let notice): return noticeHeight(notice.text)
         case .restored(let restored): return noticeHeight(restored.text)
         case .working: return Theme.Chat.workingLineHeight
@@ -737,7 +744,12 @@ public final class ChatListView: NSView {
                 self?.onAction?(action)
             }
         case .turnEnd(let turnEnd): return makeTurnEnd(turnEnd, width: width)
-        case .notice(let notice): return makeNotice(notice.text, level: notice.level)
+        case .notice(let notice):
+            guard let run = notice.nestedRun else { return makeNotice(notice.text, level: notice.level) }
+            let view = NestedRunRowView(row: run)
+            view.frame = NSRect(x: 0, y: 0, width: width, height: Theme.Chat.approvalDetailHeight)
+            view.onOpen = { [weak self] chatID in self?.onAction?(.openChat(chatID)) }
+            return view
         case .restored(let restored): return makeNotice(restored.text, level: .info)
         case .working(let working): return makeWorking(working)
         }

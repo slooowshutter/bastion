@@ -819,3 +819,88 @@ async fn e407_delete_at_stop() {
     assert_eq!(deletes[0].target, "/mcp");
     assert_eq!(deletes[0].header("mcp-session-id"), Some("session-to-end"));
 }
+
+/// F1E (finding 4): an SSE event with no line end above the limit fails the
+/// call at once. The old reader held every byte and waited for the line end.
+#[tokio::test]
+async fn e407_sse_without_line_end_above_max_fails() {
+    let server = TestServer::start(|r| {
+        let mut body = b"data: ".to_vec();
+        body.extend(std::iter::repeat_n(b'x', MCP_MESSAGE_MAX_BYTES + 1));
+        match r.rpc_method().as_deref() {
+            Some("tools/list") => Reply::sse().piece(Duration::ZERO, body).hang_after(Duration::from_secs(60)),
+            _ => plain_mcp(r),
+        }
+    })
+    .await;
+    let mut t = transport(&server.url("/mcp"), LoginHeader::None);
+    let error = failure(&mut t, &tools_list(json!(1)), Duration::from_secs(3)).await;
+    assert!(matches!(error, McpClientError::TooLarge), "{error:?}");
+}
+
+/// F1E (finding 4): many `data:` lines with no empty line count as one event.
+#[tokio::test]
+async fn e407_sse_data_lines_without_an_end_above_max_fail() {
+    let server = TestServer::start(|r| {
+        let line = format!("data: {}\n", "x".repeat(1_000_000));
+        let mut reply = Reply::sse();
+        for _ in 0..5 {
+            reply = reply.piece(Duration::ZERO, line.clone());
+        }
+        match r.rpc_method().as_deref() {
+            Some("tools/list") => reply.hang_after(Duration::from_secs(60)),
+            _ => plain_mcp(r),
+        }
+    })
+    .await;
+    let mut t = transport(&server.url("/mcp"), LoginHeader::None);
+    let error = failure(&mut t, &tools_list(json!(1)), Duration::from_secs(3)).await;
+    assert!(matches!(error, McpClientError::TooLarge), "{error:?}");
+}
+
+/// F1E (finding 10): the answer wait holds for the whole stream. The old code
+/// timed each frame, so a comment every 100 ms kept the call open.
+#[tokio::test]
+async fn e407_sse_stream_has_one_time_limit() {
+    let server = TestServer::start(|r| match r.rpc_method().as_deref() {
+        Some("tools/list") => {
+            let mut reply = Reply::sse();
+            for _ in 0..40 {
+                reply = reply.piece(Duration::from_millis(100), ": keep-alive\n");
+            }
+            reply.hang_after(Duration::from_secs(60))
+        }
+        _ => plain_mcp(r),
+    })
+    .await;
+    let waits = HttpWaits {
+        connect: Duration::from_secs(5),
+        answer: Duration::from_millis(500),
+    };
+    let mut t = HttpTransport::new(&server.url("/mcp"), LoginHeader::None, VERSION, waits).expect("a valid URL");
+    let error = failure(&mut t, &tools_list(json!(1)), Duration::from_secs(2)).await;
+    assert!(matches!(error, McpClientError::Timeout), "{error:?}");
+}
+
+/// F1E (finding 11): `tools/list` is posted only after `initialized` was
+/// answered. The old `send` posted both at once.
+#[tokio::test]
+async fn e407_notification_is_answered_before_the_next_post() {
+    let slow = Duration::from_millis(300);
+    let server = TestServer::start(move |r| match r.rpc_method().as_deref() {
+        Some("notifications/initialized") => Reply::status(202).delay(slow),
+        _ => plain_mcp(r),
+    })
+    .await;
+    let mut t = transport(&server.url("/mcp"), LoginHeader::None);
+    send(&mut t, &initialize(1)).await;
+    recv_answer(&mut t, &json!(1)).await;
+    send(&mut t, &initialized()).await;
+    send(&mut t, &tools_list(json!(2))).await;
+    recv_answer(&mut t, &json!(2)).await;
+    let first = posts_of(&server, "notifications/initialized");
+    let then = posts_of(&server, "tools/list");
+    assert_eq!((first.len(), then.len()), (1, 1));
+    let gap = then[0].received.saturating_duration_since(first[0].received);
+    assert!(gap >= slow - Duration::from_millis(50), "tools/list came {gap:?} after initialized");
+}

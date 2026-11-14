@@ -224,7 +224,9 @@ private func httpForm(_ url: String = "https://mcp.notion.com/mcp", auth: PWMcpA
     let (view, window, _) = sheet(model)
     let search = try server(named: "search").serverID
     #expect(text(view, McpServersID.detail(search)) == "https://search.example.com")
-    #expect(!shownText(view).contains("k-123") && !shownText(view).contains("/mcp"))
+    // A path after the host is never shown. Not a plain "/mcp" check: the
+    // origin "https://mcp.notion.com" holds "//mcp".
+    #expect(!shownText(view).contains("k-123") && !shownText(view).contains(".com/mcp"))
     #expect(text(view, McpServersID.detail(try server(named: "files").serverID)) == "npx")
     _ = window
 }

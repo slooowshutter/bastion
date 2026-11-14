@@ -101,16 +101,22 @@ pub fn limit_wait(resets_at_ms: u64) -> Vec<u8> {
 /// `approval_requested` from it with the options `ALLOW_ONCE`, `ALLOW_ALWAYS`
 /// and `DENY`.
 pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description: &str, input: &Value, server: &str) -> Vec<u8> {
-    let _ = (request_id, tool_name, title, description, input, server);
-    pitwall_core::not_built("E411")
+    bytes(json!({
+        "pitwall": "hub_approval",
+        "request_id": request_id,
+        "tool_name": tool_name,
+        "title": title,
+        "description": description,
+        "input": input,
+        "server": server,
+    }))
 }
 
 /// A `run_agent` call of this chat made a nested chat (CONTRACTS-4.md 13.2
 /// rule 6): `{"pitwall":"nested_run","chat_id":…,"agent":…,"model":…,"title":…}`.
 /// The decoder makes the event `nested_run` from it.
 pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u8> {
-    let _ = (chat_id, agent, model, title);
-    pitwall_core::not_built("E411")
+    bytes(json!({ "pitwall": "nested_run", "chat_id": chat_id, "agent": agent, "model": model, "title": title }))
 }
 
 /// Empty for `Unspecified`.

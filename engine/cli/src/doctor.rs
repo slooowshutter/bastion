@@ -31,9 +31,9 @@ pub async fn run_checks_part2(paths: &Paths) -> Vec<Check> {
 }
 
 /// The checks that part 3 adds (CONTRACTS-3.md section 13): `claude` and
-/// `chats`.
+/// `chats`; then the check `secrets` of part 4 (CONTRACTS-4.md section 17).
 pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
-    vec![claude(paths).await, chats(paths)]
+    vec![claude(paths).await, chats(paths), check_secrets(paths)]
 }
 
 /// The check `secrets` (CONTRACTS-4.md section 17): it passes when the
@@ -45,8 +45,67 @@ pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
 /// and prints none: it names the count of slots only. Card E409 adds it to
 /// the list of checks.
 pub fn check_secrets(paths: &Paths) -> Check {
-    let _ = paths;
-    pitwall_core::not_built("E409")
+    const NAME: &str = "secrets";
+    let folder = paths.state().join("secrets");
+    let file = folder.join("secrets.json");
+    let meta = match std::fs::symlink_metadata(&folder) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check(NAME, true, "no secrets folder: no secret is set".to_string());
+        }
+        Err(error) => return failed(NAME, format!("the secrets folder {}: {error}", folder.display())),
+    };
+    if !meta.is_dir() {
+        return failed(NAME, format!("{} is not a folder", folder.display()));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o700 {
+        return failed(
+            NAME,
+            format!("the secrets folder {} has mode {mode:04o} and not 0700", folder.display()),
+        );
+    }
+    let meta = match std::fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check(NAME, true, "the secrets folder has mode 0700 and no secrets file".to_string());
+        }
+        Err(error) => return failed(NAME, format!("the secrets file {}: {error}", file.display())),
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if !meta.is_file() || mode != 0o600 {
+        return failed(
+            NAME,
+            format!("the secrets file {} has mode {mode:04o} and not 0600", file.display()),
+        );
+    }
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) => return failed(NAME, format!("the secrets file {}: {error}", file.display())),
+    };
+    match secrets_count(&bytes) {
+        Some(count) => check(
+            NAME,
+            true,
+            format!("the secrets file has mode 0600, parses, and holds {count} slots"),
+        ),
+        None => failed(
+            NAME,
+            "The secrets file does not parse. Move it away; the engine then starts with no secrets, and each server asks for its secret again.",
+        ),
+    }
+}
+
+/// The count of slots of a file of the form of CONTRACTS-4.md 7.1, or
+/// `None` when it has another form. No value is looked at but for its type,
+/// and no error text is kept: a serde error can quote a value.
+fn secrets_count(bytes: &[u8]) -> Option<usize> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if json.get("version")?.as_u64()? != 1 {
+        return None;
+    }
+    let secrets = json.get("secrets")?.as_object()?;
+    secrets.values().all(serde_json::Value::is_string).then_some(secrets.len())
 }
 
 /// The check `host-key` (CONTRACTS-7.md 3.1, 8.2): it passes when

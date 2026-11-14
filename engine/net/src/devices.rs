@@ -262,6 +262,20 @@ impl DeviceStore {
         result
     }
 
+    /// True when the file has an entry for the device, revoked or not. A
+    /// file that cannot be read says true, so that a caller that removes
+    /// what is unknown removes nothing on a read error; the cause goes to
+    /// the log.
+    pub fn known(&self, device_id: &str) -> bool {
+        match self.read() {
+            Ok(file) => file.devices.iter().any(|d| d.device_id == device_id),
+            Err(error) => {
+                tracing::error!(%error, "the device file cannot be read");
+                true
+            }
+        }
+    }
+
     fn read(&self) -> Result<File, EngineError> {
         match std::fs::read(&self.file) {
             Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| EngineError::internal("the device file does not parse", e)),
@@ -358,6 +372,18 @@ mod tests {
         assert_ne!(fresh, token);
         assert_eq!(store.check(DEVICE, &fresh), DeviceCheck::Ok);
         assert_eq!(store.check(DEVICE, &token), DeviceCheck::Unknown);
+    }
+
+    #[test]
+    fn e415a_known_holds_revoked_devices_too() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = DeviceStore::open(&dir.path().join("devices.json")).expect("open");
+        assert!(!store.known(DEVICE), "an empty store knows nobody");
+        store.issue(DEVICE, "laptop").expect("issue");
+        assert!(store.known(DEVICE));
+        assert!(!store.known(OTHER));
+        store.revoke(DEVICE).expect("revoke");
+        assert!(store.known(DEVICE), "a revoked device is still in the file");
     }
 
     #[test]

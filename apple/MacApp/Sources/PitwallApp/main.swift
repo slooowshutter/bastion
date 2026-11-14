@@ -23,6 +23,7 @@ import PitwallMacUI
 //   PitwallApp --fixture --panel list          with the list of workspaces open, or with a sheet over it:
 //                                              list, add, project or organization
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
+//   PitwallApp --fixture --nested              the chat also has an engine question and a nested run, with its tab
 
 let arguments = CommandLine.arguments
 
@@ -325,7 +326,7 @@ MainActor.assumeIsolated {
             panel = kind
         }
         // The window of design 15, with the chat in the middle (card A23).
-        let fixture = try Fixture.chatWindow(drawer: drawer, panel: panel)
+        let fixture = try Fixture.chatWindow(drawer: drawer, panel: panel, nested: arguments.contains("--nested"))
         let shell = fixture.shell
 
         if let path = value(after: "--screenshot") {
