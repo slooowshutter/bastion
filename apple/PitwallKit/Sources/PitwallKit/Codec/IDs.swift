@@ -36,12 +36,19 @@ public enum StreamName: Equatable, Hashable, Sendable {
     case terminal(String)
     /// "session:<chat_id>" (part 3)
     case session(String)
+    /// "device" (part 4): the requests of the device tool for the device of
+    /// this connection (CONTRACTS-4.md section 2).
+    case device
 
     /// Reads a stream name. `nil` for any other text, and for an ID that
     /// `PitwallID.isValid` refuses.
     public init?(_ name: String) {
         if name == "host" {
             self = .host
+            return
+        }
+        if name == "device" {
+            self = .device
             return
         }
         let parts = name.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
@@ -59,6 +66,7 @@ public enum StreamName: Equatable, Hashable, Sendable {
         case .host: return "host"
         case .terminal(let id): return "term:\(id)"
         case .session(let id): return "session:\(id)"
+        case .device: return "device"
         }
     }
 }

@@ -350,7 +350,7 @@ public final class ReviewController {
         case .checks:
             let meta = checksModel().meta
             if !meta.isEmpty { model.drawerMeta = meta }
-        case .terminal, nil:
+        case .terminal, .tools, nil:
             break
         }
         return model
@@ -470,7 +470,8 @@ public final class ReviewController {
         let drawer = shell.model.drawer
         let opened = drawer != shownDrawer
         shownDrawer = drawer
-        guard let drawer, drawer != .terminal else {
+        // The Tools drawer is not a drawer of the review: card A408 fills it.
+        guard let drawer, drawer != .terminal, drawer != .tools else {
             shell.setDrawerBody(nil)
             return
         }
@@ -573,7 +574,7 @@ public final class ReviewController {
                 checksView = view
             }
             shell.setDrawerBody(checksView)
-        case .terminal:
+        case .terminal, .tools:
             break
         }
     }

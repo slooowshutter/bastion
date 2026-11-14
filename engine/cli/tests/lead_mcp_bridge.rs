@@ -19,7 +19,9 @@ const REPLAY: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/claude-st
 const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"claude-code","version":"2.1.322"}}}"#;
 const INITIALIZED: &str = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
 const PING: &str = r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#;
-const WORKSPACE_INFO: &str = r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"workspace_info","arguments":{}}}"#;
+// Not a `tools/call`: those go side by side in part 4 (card E405). A
+// `tools/list` still needs the engine connection, through the hub.
+const TOOLS_LIST: &str = r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#;
 const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"message too large"}}"#;
 
 /// An engine with one chat, killed when this is dropped.
@@ -210,15 +212,14 @@ async fn lead_an_idle_mcp_bridge_keeps_its_engine_connection_and_its_partial_lin
     // The agent thinks for longer than the engine waits for a silent
     // client, with half of its next line written: the pings of that wait
     // must keep the connection and lose no byte of the line.
-    let (head, tail) = WORKSPACE_INFO.split_at(WORKSPACE_INFO.len() / 2);
+    let (head, tail) = TOOLS_LIST.split_at(TOOLS_LIST.len() / 2);
     bridge.send(head.as_bytes()).await;
     tokio::time::sleep(PING_TIMEOUT + Duration::from_secs(2)).await;
     bridge.send(format!("{tail}\n").as_bytes()).await;
     let reply = bridge.reply().await;
     assert_eq!(reply["id"], 4, "{reply}");
-    assert_eq!(reply["result"]["isError"], false, "{reply}");
-    let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
-    assert!(text.contains("project: plain"), "{reply}");
+    let tools = reply["result"]["tools"].as_array().cloned().unwrap_or_default();
+    assert!(tools.iter().any(|tool| tool["name"] == "workspace_info"), "{reply}");
     bridge.end().await;
 }
 

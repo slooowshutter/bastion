@@ -3,6 +3,7 @@
 //! CONTRACTS.md section 4.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -13,10 +14,10 @@ use pitwall_protocol::pb::client_message::Body as FromClient;
 use pitwall_protocol::pb::host_message::Body as FromHost;
 use pitwall_protocol::pb::{self, ErrorCode};
 use pitwall_protocol::{PROTOCOL_VERSION, frame};
-use pitwall_term::registry::Registry;
+use pitwall_term::registry::{Caller, Registry};
 use pitwall_term::resume;
 use pitwall_term::session::TerminalSession;
-use tokio::sync::{broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
@@ -77,9 +78,11 @@ pub async fn serve<R: CarrierRx, T: CarrierTx>(mut rx: R, tx: T, peer: String, v
     // Commands run one at a time, in the order of their arrival, in a task of
     // their own: a slow command holds up neither the pings nor the order.
     let (commands, waiting) = mpsc::channel::<pb::Command>(COMMAND_QUEUE);
-    tokio::spawn(command_loop(host.registry.clone(), via == Via::Local, waiting, outbox.clone()));
+    // The caller is known after a good `hello`; no command comes before it.
+    let (caller_tx, caller_rx) = oneshot::channel::<Caller>();
+    tokio::spawn(command_loop(host.registry.clone(), caller_rx, waiting, outbox.clone()));
 
-    let end = run(&mut rx, &outbox, &commands, &peer, via, host, &mut subscriptions).await;
+    let end = run(&mut rx, &outbox, &commands, &peer, via, host, &mut subscriptions, caller_tx).await;
     for (_, subscription) in subscriptions.live.drain() {
         subscription.task.abort();
     }
@@ -111,6 +114,9 @@ pub(crate) const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How many commands of one connection may wait for the one that runs.
 const COMMAND_QUEUE: usize = 256;
 
+/// The number of the next connection after a good `hello` (`Caller.connection`).
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
+
 async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
     while let Some(frame) = queue.recv().await {
         // A peer that takes no frame for the time of the ping timeout does
@@ -124,25 +130,32 @@ async fn write_loop<T: CarrierTx>(mut tx: T, mut queue: mpsc::Receiver<Bytes>) {
     let _ = tokio::time::timeout(LAST_WORDS, tx.close()).await;
 }
 
-/// Runs the commands of one connection in the order of their arrival.
-async fn command_loop(registry: Registry, local: bool, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
+/// Runs the commands of one connection in the order of their arrival. At
+/// the end, the upper engine learns that the connection is gone.
+async fn command_loop(registry: Registry, caller: oneshot::Receiver<Caller>, mut waiting: mpsc::Receiver<pb::Command>, outbox: Outbox) {
+    // No good `hello`: the connection never took a command.
+    let Ok(caller) = caller.await else { return };
+    let local = caller.local;
     while let Some(command) = waiting.recv().await {
         // The commands of part 2 belong to the engine above the registry
         // (CONTRACTS-2.md section 5). One that may take long (a clone of
         // half an hour) runs beside the later commands of this connection.
         let result = match registry.upper().filter(|upper| upper.takes(&command, local)) {
             Some(upper) if upper.beside(&command) => {
-                let outbox = outbox.clone();
+                let (outbox, caller) = (outbox.clone(), caller.clone());
                 tokio::spawn(async move {
-                    let result = upper.execute(command, local).await;
+                    let result = upper.execute_from(command, &caller).await;
                     send_result(&outbox, result).await;
                 });
                 continue;
             }
-            Some(upper) => upper.execute(command, local).await,
+            Some(upper) => upper.execute_from(command, &caller).await,
             None => registry.execute(command).await,
         };
         send_result(&outbox, result).await;
+    }
+    if let Some(upper) = registry.upper() {
+        upper.connection_closed(&caller);
     }
 }
 
@@ -168,6 +181,9 @@ async fn send_result(outbox: &Outbox, result: pb::CommandResult) {
 
 /// `Ok` with a reason for the log: the connection ends with no goodbye.
 /// `Err`: the host ends it, and says why in a `goodbye`.
+// The handshake hands the caller to the command loop: one argument more
+// than the lint allows, and no struct would be clearer.
+#[allow(clippy::too_many_arguments)]
 async fn run<R: CarrierRx>(
     rx: &mut R,
     outbox: &Outbox,
@@ -176,6 +192,7 @@ async fn run<R: CarrierRx>(
     via: Via,
     mut host: Host,
     subscriptions: &mut Subscriptions,
+    caller_tx: oneshot::Sender<Caller>,
 ) -> Result<&'static str, EngineError> {
     // The handshake (CONTRACTS.md sections 4.1 and 4.2).
     let first = match tokio::time::timeout(limits::HANDSHAKE_TIMEOUT, rx.recv()).await {
@@ -232,9 +249,16 @@ async fn run<R: CarrierRx>(
         }
     }
     tracing::info!(peer, device = hello.device_id, session = hello.session_id, "connection ready");
+    let caller = Caller {
+        device_id: hello.device_id.clone(),
+        local: via == Via::Local,
+        connection: NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed),
+    };
+    // The command loop ends at once when it is gone, and then nothing waits.
+    let _ = caller_tx.send(caller.clone());
     send(outbox, FromHost::Welcome(welcome(&host))).await?;
     for subscribe in hello.resume {
-        subscribe_to(subscribe, &host, outbox, subscriptions).await?;
+        subscribe_to(subscribe, &host, &caller, outbox, subscriptions).await?;
     }
 
     loop {
@@ -288,7 +312,7 @@ async fn run<R: CarrierRx>(
                     )
                     .await?
                 }
-                Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, &host, outbox, subscriptions).await?,
+                Some(FromClient::Subscribe(subscribe)) => subscribe_to(subscribe, &host, &caller, outbox, subscriptions).await?,
                 Some(FromClient::Unsubscribe(unsubscribe)) => {
                     if let Some(subscription) = u16::try_from(unsubscribe.handle).ok().and_then(|h| subscriptions.live.remove(&h)) {
                         subscription.task.abort();
@@ -310,6 +334,7 @@ async fn run<R: CarrierRx>(
 async fn subscribe_to(
     subscribe: pb::Subscribe,
     host: &Host,
+    caller: &Caller,
     outbox: &Outbox,
     subscriptions: &mut Subscriptions,
 ) -> Result<(), EngineError> {
@@ -343,6 +368,10 @@ async fn subscribe_to(
     let subscription = match stream {
         StreamName::Host => Subscription {
             task: tokio::spawn(host_stream(host.registry.clone(), handle, outbox.clone())),
+            session: None,
+        },
+        StreamName::Device => Subscription {
+            task: tokio::spawn(device_stream(host.registry.clone(), caller.clone(), handle, outbox.clone())),
             session: None,
         },
         StreamName::Git(id) => Subscription {
@@ -491,6 +520,52 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
         }
     }
     let _ = send(&outbox, ended(EngineError::not_found("the workspace is gone"))).await;
+}
+
+/// The `device` stream of one subscriber (CONTRACTS-4.md section 2): a
+/// reset with the requests that wait for this device, then each event. It
+/// has no position. When the upper engine ends the events, the device tool
+/// is off for this device.
+async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: Outbox) {
+    let handle = u32::from(handle);
+    let ended = |error: EngineError| {
+        FromHost::StreamError(pb::StreamError {
+            handle,
+            error: Some(error.to_pb()),
+            ended: true,
+        })
+    };
+    let watched = match registry.upper() {
+        Some(upper) => upper.watch_device(&caller).await,
+        None => Err(EngineError::new(ErrorCode::FailedPrecondition, "no device stream on this engine")),
+    };
+    let mut subscription = match watched {
+        Ok(subscription) => subscription,
+        Err(error) => {
+            let _ = send(&outbox, ended(error)).await;
+            return;
+        }
+    };
+    let reset = pb::ResumeReset {
+        handle,
+        epoch: registry.epoch(),
+        reason: pb::ResetReason::SnapshotOnly as i32,
+        state: Some(pb::resume_reset::State::Device(subscription.reset)),
+    };
+    if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
+        return;
+    }
+    while let Some(event) = subscription.events.recv().await {
+        let event = pb::DeviceEvent {
+            handle,
+            event: Some(event),
+        };
+        if send(&outbox, FromHost::DeviceEvent(event)).await.is_err() {
+            return;
+        }
+    }
+    let off = EngineError::new(ErrorCode::FailedPrecondition, "The device tool is off for this device.");
+    let _ = send(&outbox, ended(off)).await;
 }
 
 /// The `session:` stream of one subscriber (CONTRACTS-3.md section 11.2):

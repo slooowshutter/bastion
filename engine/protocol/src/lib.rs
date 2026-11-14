@@ -8,6 +8,20 @@ pub mod pb {
     include!(concat!(env!("OUT_DIR"), "/pitwall.v1.rs"));
 }
 
+/// Prints the value of `SetMcpSecret` as its length only: it is a secret
+/// (CONTRACTS-4.md section 3).
+impl std::fmt::Debug for pb::SetMcpSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "SetMcpSecret {{ server_id: {:?}, slot: {:?}, value: {} bytes }}",
+            self.server_id,
+            self.slot,
+            self.value.len()
+        )
+    }
+}
+
 pub mod frame;
 pub mod ids;
 pub mod message;

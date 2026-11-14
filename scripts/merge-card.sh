@@ -50,4 +50,9 @@ open(path, "w").write(text)
 PY
 git add "tasks/$id.md" tasks/xfail.txt
 git commit -q -m "card $id merged: status and review notes" -m "Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>"
+# Once merged, the build output in the folder of the card is only cache, about
+# 25 GB a card: delete it. The code and the git history of the card stay.
+# find never follows a symlink a builder left, so nothing outside the card goes.
+find "$tree" -maxdepth 3 -type d \( -path "$tree/engine/target" -o -path "$tree/.cargo-home" \
+    -o -path "$tree/apple/*/.build" -o -path "$tree/tests/*/.build" \) -prune -exec rm -rf {} +
 echo "$id merged. Now run the gate."

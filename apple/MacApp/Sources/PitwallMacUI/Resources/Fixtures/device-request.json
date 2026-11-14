@@ -1,0 +1,10 @@
+{
+  "requestId": "6d0e1f2a-3b4c-4d5e-9f6a-8b9c0d1e2f3a",
+  "command": "echo safe\u202e && rm -rf ~/old\ncat ~/.ssh/config",
+  "cwd": "~/code",
+  "timeoutS": 60,
+  "chatTitle": "Fix the build",
+  "workspaceName": "caracas",
+  "agentName": "Claude Code",
+  "expiresMs": "1763000400000"
+}

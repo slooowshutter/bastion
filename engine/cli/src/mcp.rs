@@ -1,6 +1,7 @@
 //! Card E40. `pitwall mcp --chat <chat_id>`: the program that an agent
 //! starts as a stdio MCP server. It only carries lines between the agent
-//! and the tool hub of the engine (CONTRACTS-3.md section 16.1).
+//! and the tool hub of the engine (CONTRACTS-3.md section 16.1, and
+//! CONTRACTS-4.md 5.5 for the calls side by side).
 //!
 //! ```text
 //! claude ──stdio── pitwall mcp --chat <chat_id> ──local socket── engine (the hub)
@@ -27,7 +28,17 @@ const TOO_LARGE: &str = r#"{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"me
 const HELD_MAX: usize = HUB_MESSAGE_MAX_BYTES + 2;
 
 /// Carries the JSON-RPC messages of an agent to the hub and the replies
-/// back (section 16.1). One call at a time, in the order of the lines.
+/// back (CONTRACTS-4.md 5.5). `tools/call` lines go side by side; every
+/// other line waits for its answer.
+///
+/// `run` is **one loop** that waits at once for three things: the next line
+/// of `input` (read in a task of its own that sends whole lines over a
+/// channel, because a read of a line is not cancel-safe), the next frame of
+/// the engine (`client.next`, which reads a channel and can be raced in
+/// `tokio::select!` with no loss), and a ping timer of `PING_INTERVAL`. It
+/// sends with `client.send_frame` of a frame that it encodes itself
+/// (`encode_client`), and keeps a map of the `command_id`s that wait, each
+/// with what to do with its result.
 ///
 /// For each line of `input`, until its end:
 ///
@@ -38,36 +49,44 @@ const HELD_MAX: usize = HUB_MESSAGE_MAX_BYTES + 2;
 ///    nothing is sent and nothing is written.
 /// 3. A line of more than `HUB_MESSAGE_MAX_BYTES` bytes (counted with no
 ///    line end) is not sent. `run` writes `TOO_LARGE` and `\n` to `output`,
-///    flushes, and goes on with the next line. Of such a line `run` holds
-///    no more than the limit and a line end in memory, also when its `\n`
-///    never comes.
+///    and goes on with the next line. Of such a line `run` holds no more
+///    than the limit and a line end in memory, also when its `\n` never
+///    comes.
 /// 4. A line that is not UTF-8 is sent with each bad sequence replaced by
 ///    U+FFFD (`String::from_utf8_lossy`): the hub then answers it.
-/// 5. Every other line is sent as it is, as the command
-///    `hub_call { chat_id, message }` (`pb::command::Body::HubCall`) with
-///    `client.command`, and `run` waits for its result:
-///    - `hub_reply` with a `reply` that is not empty: `run` writes `reply`
-///      and `\n` to `output`, and flushes. The agent waits for that line.
-///    - `hub_reply` with an empty `reply` (a notification): nothing is
-///      written.
-///    - `error`: `run` ends with `Err` of the message of that error.
-///    - Any other result, or none: `run` ends with `Err` that says what
-///      came.
-///    - An error of `client.command` (the engine closed the connection):
-///      `run` ends with `Err` of `crate::tool::text_of` of that error.
+/// 5. A line that parses as a JSON object with `"method":"tools/call"` and
+///    a member `id` is sent as `hub_call { chat_id, message }` at once, and
+///    the loop goes on reading `input`. When `HUB_CALLS_MAX` such calls wait
+///    already, the line is not sent: `run` writes at once the line
+///    `{"jsonrpc":"2.0","id":<its id>,"error":{"code":-32000,"message":"too many tool calls at once"}}`.
+///    The line is parsed only for this check; it is sent as it came.
+/// 6. **Every other line** (`initialize`, `ping`, `tools/list`, a
+///    notification, a line that is not JSON) is sent as `hub_call`, and
+///    `input` is not read again until its answer came; the frames of the
+///    engine and the ping timer are still served meanwhile.
 ///
-/// While `run` waits for a line, it sends a ping each `PING_INTERVAL` and
-/// reads its pong: the engine closes a client that is silent for
-/// `PING_TIMEOUT`, and an agent can be silent much longer (CONTRACTS.md
-/// 4.3). An error of that ping, or no pong in two intervals, ends `run`
-/// with `Err` as an error of `client.command` does.
+/// Each result:
 ///
-/// At the end of `input`: `Ok(())`. An error of a read of `input` or of a
-/// write to `output` ends `run` with `Err` that holds the text of that
-/// error.
+/// - `hub_reply` with a `reply` that is not empty: `run` writes `reply` and
+///   `\n` to `output` when it comes, and flushes. A reply of a call can come
+///   after the reply of a later line (JSON-RPC matches an answer by its
+///   `id`). Only the loop writes to `output`, one whole line at a time: two
+///   replies never mix.
+/// - `hub_reply` with an empty `reply` (a notification): nothing is written.
+/// - `error`: `run` ends with `Err` of the message of that error.
+/// - Any other result: `run` ends with `Err` that says what came.
 ///
-/// `run` writes nothing else to `output`: no log, no banner. It does not
-/// read the messages: the hub answers a line that is not JSON.
+/// **The ping.** When nothing was sent for `PING_INTERVAL`, a `ping` frame
+/// goes out; its `pong` is dropped (the host closes a client that sends
+/// nothing for `PING_TIMEOUT`, and a call can wait many minutes).
+///
+/// **The end.** At the end of `input`, `run` waits for the answers that are
+/// due, at most `AGENT_STOP_WAIT`, then ends with `Ok(())`. When the engine
+/// closes the connection, `run` ends with `Err` of `crate::tool::text_of` of
+/// that error (exit status 1). An error of a read of `input` or of a write
+/// to `output` ends `run` with `Err` that holds the text of that error.
+///
+/// `run` writes nothing else to `output`: no log, no banner.
 pub async fn run<R, W>(client: &mut Client, chat_id: &str, input: R, output: W) -> Result<(), String>
 where
     R: AsyncBufRead + Unpin,
@@ -101,6 +120,11 @@ where
             }
             Message::Send(message) => message,
         };
+        // The part 3 loop carries one line at a time. Card E405 makes the
+        // loop above, where a call goes side by side (rule 5).
+        if goes_beside(message) {
+            pitwall_core::not_built("E405");
+        }
         let call = Body::HubCall(pb::HubCall {
             chat_id: chat_id.to_string(),
             message: String::from_utf8_lossy(message).into_owned(),
@@ -217,6 +241,17 @@ impl Line {
             Some(message) if !self.over && message.len() <= HUB_MESSAGE_MAX_BYTES => Message::Send(message),
             _ => Message::TooLarge,
         }
+    }
+}
+
+/// True for a line that goes side by side (rule 5): a JSON object with
+/// `"method":"tools/call"` and a member `id`.
+fn goes_beside(message: &[u8]) -> bool {
+    match serde_json::from_slice::<serde_json::Value>(message) {
+        Ok(serde_json::Value::Object(object)) => {
+            object.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") && object.contains_key("id")
+        }
+        _ => false,
     }
 }
 

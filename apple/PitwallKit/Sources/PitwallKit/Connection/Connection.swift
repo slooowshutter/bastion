@@ -83,6 +83,29 @@ public enum GitStreamEvent: Sendable {
     case ended(workspaceID: String, code: PWErrorCode, message: String)
 }
 
+/// What the `device` stream of a connection tells (card A406,
+/// CONTRACTS-4.md 14.2 and 14.4). Only for a host whose device tool is on
+/// (`Connection.setDeviceTool`).
+public enum DeviceStreamEvent: Sendable {
+    /// The `DeviceReset` of a subscribe: the requests that wait, and the
+    /// clock of the host minus the clock of this Mac in seconds, measured
+    /// from `Welcome.host_time_ms` at this connect. For
+    /// `DeviceRequests.reset`.
+    case reset(pending: [PWDeviceRunRequest], hostOffset: TimeInterval)
+    /// One `device_event`, for `DeviceRequests.receive`.
+    case event(PWDeviceEvent)
+    /// The connection that carried the stream ended. For
+    /// `DeviceRequests.disconnected`.
+    case disconnected
+    /// `Welcome.host_id` is not the one that the host record saw first: the
+    /// app did not register and did not subscribe. It shows "This host says
+    /// it is another host. The device tool is off for it." (14.2 rule 6).
+    case otherHost(hostID: String)
+    /// The host ended the stream (`stream_error` with `ended`), or refused
+    /// `register_device`. `message` is for people and logs.
+    case ended(code: PWErrorCode, message: String)
+}
+
 public struct ConnectionTiming: Sendable {
     public var pingInterval: TimeInterval
     public var handshakeTimeout: TimeInterval
@@ -190,6 +213,9 @@ public actor Connection {
     /// The states of the watched `git:` streams. One reader.
     public nonisolated let gitEvents: AsyncStream<GitStreamEvent>
     private let emitGit: AsyncStream<GitStreamEvent>.Continuation
+    /// The `device` stream of this connection (card A406). One reader.
+    public nonisolated let deviceEvents: AsyncStream<DeviceStreamEvent>
+    private let emitDevice: AsyncStream<DeviceStreamEvent>.Continuation
 
     private var state: ConnectionState = .disconnected
 
@@ -240,6 +266,7 @@ public actor Connection {
         self.emit = emit
         (chatEvents, emitChat) = AsyncStream<ChatEvent>.makeStream()
         (gitEvents, emitGit) = AsyncStream<GitStreamEvent>.makeStream()
+        (deviceEvents, emitDevice) = AsyncStream<DeviceStreamEvent>.makeStream()
         // The reader pulls each event through the taker, so the connection
         // knows what the reader took. The queue itself has no limit: the
         // read loop stops before it grows.
@@ -277,6 +304,31 @@ public actor Connection {
         // socket answers at once and the WebSocket dial returns at once. A
         // dialer that can wait long needs a way to cancel its dial.
         await old?.value
+    }
+
+    /// The device tool of this Mac for the host of this connection (card
+    /// A406, CONTRACTS-4.md 14.2). The app calls it before `start`, and
+    /// again when the owner changes a switch or the name.
+    ///
+    /// At each connection, after `welcome`:
+    /// - `expectedHostID` not empty and not `Welcome.host_id`: nothing is
+    ///   sent, `deviceEvents` gets `.otherHost`, and the fact is logged
+    ///   (14.2 rule 6). Empty: the first connection of the record; any ID.
+    /// - `switches.enabled`: `register_device { name }`, then a subscribe
+    ///   to the stream `device` (no position). Its reset gives `.reset`,
+    ///   each `device_event` gives `.event`, a `stream_error` with `ended`
+    ///   gives `.ended`. No `device` subscribe without a register that
+    ///   answered.
+    /// - Off: `unregister_device`, and no subscribe (14.2 rule 2), so a
+    ///   registration that a lost connection left on the host goes.
+    ///
+    /// A call while the connection is ready does the same at once: on
+    /// registers and subscribes; off unsubscribes and unregisters; a new
+    /// name registers again. A `device_event` or a device reset that comes
+    /// while the tool is off is dropped. The end of a connection that had
+    /// the stream gives `.disconnected`.
+    public func setDeviceTool(_ switches: DeviceToolSwitches, name: String, expectedHostID: String) {
+        notBuilt("A406")
     }
 
     /// The wake probe of CONTRACTS.md section 4.3: one ping now. With no pong
@@ -853,7 +905,8 @@ public actor Connection {
             case .git(let git)?:
                 guard let workspaceID = UInt16(exactly: reset.handle).flatMap({ gitHandles[$0] }) else { return }
                 emitGit.yield(.state(workspaceID: workspaceID, git.state))
-            case nil:
+            // Part 4: the `device` stream is card A406's.
+            case .device, nil:
                 break
             }
         case .hostEvent(let event):
@@ -919,7 +972,8 @@ public actor Connection {
             }
         case .goodbye:
             closeTransport()
-        case .welcome, .reject, nil:
+        // Part 4: the `device` stream is card A406's.
+        case .welcome, .reject, .deviceEvent, nil:
             break
         }
     }

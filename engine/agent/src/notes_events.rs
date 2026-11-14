@@ -537,6 +537,7 @@ pub fn bound(event: &mut pb::AgentEvent) {
             bound_name(&mut requested.request_id);
             bound_name(&mut requested.tool_name);
             bound_title(&mut requested.title);
+            bound_name(&mut requested.server);
             shorten(&mut requested.description, EVENT_TEXT_MAX_BYTES);
         }
         Some(Body::ApprovalResolved(resolved)) => bound_name(&mut resolved.request_id),
@@ -565,6 +566,12 @@ pub fn bound(event: &mut pb::AgentEvent) {
             bound_name(&mut exited.reason);
         }
         Some(Body::Raw(raw)) => bound_name(&mut raw.native_type),
+        Some(Body::NestedRun(run)) => {
+            bound_name(&mut run.chat_id);
+            bound_name(&mut run.agent);
+            bound_name(&mut run.model);
+            bound_title(&mut run.title);
+        }
         Some(Body::ItemStarted(_))
         | Some(Body::ItemUpdated(_))
         | Some(Body::ItemCompleted(_))

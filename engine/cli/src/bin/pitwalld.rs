@@ -148,7 +148,13 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
     if let Err(error) = &tools {
         tracing::warn!(%error, "projects need git and gh");
     }
-    let engine = pitwall_work::engine::Engine::start(pitwall_work::engine::EngineOptions {
+    // The role reaches the engine for the guard of `run_device_command`
+    // (CONTRACTS-4.md 14.5 rule 1).
+    let engine_role = match role {
+        Role::Local => pitwall_work::engine::EngineRole::Local,
+        Role::Host | Role::Keeper => pitwall_work::engine::EngineRole::Host,
+    };
+    let options = pitwall_work::engine::EngineOptions {
         paths: paths.clone(),
         store,
         registry: registry.clone(),
@@ -156,9 +162,10 @@ async fn run(role: Role, paths: Paths, port: u16, name: Option<String>, with_par
         documents_synced: finder_syncs("FXICloudDriveDocuments").await,
         desktop_synced: finder_syncs("FXICloudDriveDesktop").await,
         home,
-    })
-    .await
-    .map_err(|e| e.message)?;
+    };
+    let engine = pitwall_work::engine::Engine::start_with(options, pitwall_work::engine::Waits::default(), engine_role)
+        .await
+        .map_err(|e| e.message)?;
 
     let (stopping, stopped) = watch::channel(false);
     let host = Host {

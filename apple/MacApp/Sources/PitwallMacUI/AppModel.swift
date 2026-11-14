@@ -1099,3 +1099,29 @@ extension HostRecord {
         return false
     }
 }
+
+// Card A408. The OAuth login of one outside server, from "Log in" of the
+// MCP servers sheet (CONTRACTS-4.md 8.5). The browser opens here, in
+// MacApp; the catcher is `OAuthCatcher` of PitwallKit.
+@MainActor
+public enum McpLoginFlow {
+    /// One login, in this order:
+    /// 1. starts an `OAuthCatcher(wait:)` (`wait`: `Limits.oauthLoginWait`
+    ///    in the app, a short one in a test) and takes its port;
+    /// 2. sends `begin_mcp_login` with that port on `connection`;
+    /// 3. reads `state` from the query of `authorize_url`, and calls `open`
+    ///    with that URL only when `OAuthCatcher.mayOpen(_:serverURL:)` says
+    ///    yes; else it stops the catcher and throws, and the sheet shows
+    ///    "The server gave a login page that Pitwall does not open.";
+    /// 4. waits for the redirect of that `state`, then sends
+    ///    `finish_mcp_login` with the `flow_id` and the `code`, `state` and
+    ///    `error` of the redirect, and returns the server of its result.
+    ///
+    /// The catcher is stopped on every way out. `open` is
+    /// `NSWorkspace.shared.open` in the app.
+    public static func run(
+        serverID: String, serverURL: URL, on connection: Connection, wait: TimeInterval, open: @escaping @MainActor (URL) -> Void
+    ) async throws -> PWMcpServer {
+        notBuilt("A408")
+    }
+}

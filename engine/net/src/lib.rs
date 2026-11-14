@@ -8,4 +8,6 @@ pub mod conn;
 pub mod devices;
 pub mod fwd;
 pub mod local;
+pub mod mcp_http;
+pub mod oauth;
 pub mod ws;

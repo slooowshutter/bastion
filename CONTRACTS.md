@@ -175,6 +175,8 @@ The Rust names are in `engine/core/src/limits.rs`. The Swift names are in `apple
 | `CLIENT_OUTPUT_HELD_BYTES` | 4,194,304 bytes (4 MiB) | Terminal output that a connection of the app read and that no view took yet. Above it the app stops reading that socket (section 12) (client only) | L |
 | `ENGINE_STOP_WAIT` | 12 seconds | The app waits this long for the planned stop of its Local engine before it kills it: the wait for `goodbye` (2 seconds), three steps of the stop sequence, and a margin (client only) | L |
 
+Part 4 adds the limits of CONTRACTS-4.md section 16.
+
 ## 6. Streams
 
 ### 6.1 The six rules
@@ -234,6 +236,12 @@ The client sends the commands that wait after a reconnect in the order in which 
 - The answer to a subscribe is always `resume_reset` with reason `SNAPSHOT_ONLY` and a `HostReset`.
 - Then one `host_event` for each change: `terminal_upserted` with the full `TerminalInfo` when a terminal is made or its state, epoch, size, title or exit changes. `terminal_removed` when it is closed.
 - The terminals of a snapshot are in the order of `created_ms`, then of the ID.
+
+### 6.5 Other streams
+
+| Stream | What |
+|---|---|
+| `device` (part 4) | The requests of the device tool for the device of this connection. No position; a subscribe always gets a reset. Only on the WebSocket, only for a device that called `register_device` (CONTRACTS-4.md section 2). |
 
 ## 7. Terminals
 
@@ -424,6 +432,7 @@ The layout is in the head of `engine/core/src/paths.rs`. `pitwalld` takes the ro
 
 - `state/` has mode 0700. `devices.json`, `engine.json`, `cli.token` and the socket have mode 0600.
 - `state/cli.token` holds the token of the built-in device `cli`. The engine makes it at its first start. The tool `pitwall` reads it, so a person on the host needs no setup.
+- The device `cli` may not send the commands of CONTRACTS-4.md section 2 that change the tools, nor answer an engine question.
 
 ### 9.2 The first checks of `pitwall doctor`
 
@@ -514,6 +523,7 @@ Checks, in this order. Each has a test with the name `e08_<case>`.
 - The socket file has mode 0600 in a folder of mode 0700.
 - The same handshake runs, with the device token. There is no Tailscale check and no HTTP.
 - No loopback TCP port exists.
+- The app opens a loopback port of its own only for an OAuth login (CONTRACTS-4.md 8.5). It is not a listener of the engine.
 
 ## 12. Rules of the client
 

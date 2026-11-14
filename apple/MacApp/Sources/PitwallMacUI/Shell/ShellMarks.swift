@@ -1,7 +1,7 @@
 import AppKit
 
 // Card A23 (lead). The marks of design 15 that SF Symbols does not have in
-// the same shape: the four tools of the icon bar and the branch of the
+// the same shape: the tools of the icon bar and the branch of the
 // header (`v15-focus-peek.tsx`, lines 937 to 941 and 954). Each is drawn
 // from its outline on a grid of 24, as the design draws it.
 
@@ -30,6 +30,11 @@ struct ShellMark {
         case .terminal:
             ShellMark(paths: [
                 "M7 11l2-2-2-2", "M11 13h4", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z",
+            ])
+        case .tools:
+            // Part 4: a wrench, in the outline style of the other marks.
+            ShellMark(paths: [
+                "M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z",
             ])
         }
     }

@@ -183,6 +183,9 @@ public enum HostStore {
         // Part 5: the registry of agents. It changes no terminal.
         case .agentUpserted, .agentRemoved:
             break
+        // Part 4: the tools of a host belong to `ToolsStore` (card A401).
+        case .mcpServerUpserted, .mcpServerRemoved, .subagentUpserted, .subagentRemoved, .deviceUpserted, .deviceRemoved, .toolsChanged:
+            break
         }
     }
 }
