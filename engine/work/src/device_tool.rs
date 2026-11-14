@@ -44,6 +44,24 @@ struct Subscriber {
     /// Dropped by `unregister_device`: the watcher then drops its sender too,
     /// so the receiver gets `None`.
     _stop: oneshot::Sender<()>,
+    /// Sent when an event does not fit the queue: the watcher then ends
+    /// this subscription as if its reader went, and the device subscribes
+    /// again and gets the truth in its reset (14.3 rule 5).
+    kick: Option<oneshot::Sender<()>>,
+}
+
+impl Subscriber {
+    /// Sends one event. A full or closed queue ends the subscription, so
+    /// no event is lost while it lives.
+    fn deliver(&mut self, device_id: &str, event: pb::device_event::Event) {
+        if let Err(error) = self.events.try_send(event) {
+            tracing::warn!(%error, device = %device_id, "a device event was not sent, the subscription ends");
+            if let Some(kick) = self.kick.take() {
+                // A watcher that is gone has ended the subscription already.
+                let _ = kick.send(());
+            }
+        }
+    }
 }
 
 /// How a request that waits ends, for its `device_run`.
@@ -100,16 +118,14 @@ impl DeviceTools {
     }
 
     /// Sends one event to every subscription of a device. A full or closed
-    /// queue is logged: the reset of the next subscribe says the truth.
+    /// queue ends its subscription: the reset of the next subscribe says the truth.
     fn send(&self, device_id: &str, event: pb::device_event::Event) {
-        let streams = match self.streams.lock() {
+        let mut streams = match self.streams.lock() {
             Ok(streams) => streams,
             Err(_) => return tracing::error!(device = %device_id, "a device event was not sent: the lock of the streams is poisoned"),
         };
-        for sub in streams.get(device_id).into_iter().flatten() {
-            if let Err(error) = sub.events.try_send(event.clone()) {
-                tracing::warn!(%error, device = %device_id, "a device event was not sent");
-            }
+        for sub in streams.get_mut(device_id).into_iter().flatten() {
+            sub.deliver(device_id, event.clone());
         }
     }
 
@@ -206,6 +222,15 @@ impl Engine {
             if existing.is_none() && rows.len() >= DEVICES_MAX {
                 return Err(StoreError::Full(format!("at most {DEVICES_MAX} devices on a host")));
             }
+            // The store's NOCASE folds A-Z only; `device_run` finds a device
+            // with full case folding, so two names must differ by it too.
+            let folded = register.name.to_lowercase();
+            if rows
+                .iter()
+                .any(|row| row.device_id != device_id && row.name.to_lowercase() == folded)
+            {
+                return Err(StoreError::Exists(format!("a device named {}", register.name)));
+            }
             let row = DeviceToolRow {
                 device_id: device_id.to_string(),
                 name: register.name.clone(),
@@ -282,6 +307,7 @@ impl Engine {
         let device_id = caller.device_id.as_str();
         let (sender, receiver) = mpsc::channel(DEVICE_EVENTS_QUEUE);
         let (stop, stopped) = oneshot::channel();
+        let (kick, kicked) = oneshot::channel();
         let id = self.inner.devices.next_id.fetch_add(1, Ordering::Relaxed);
         let watcher = sender.clone();
         let found = self.store(|s| {
@@ -294,6 +320,7 @@ impl Engine {
                 id,
                 events: sender,
                 _stop: stop,
+                kick: Some(kick),
             });
             let list = devices_now(s, &streams, Some(memory))?;
             // Under the lock of the streams: a request made now is either
@@ -307,7 +334,14 @@ impl Engine {
             ));
         };
         self.publish_device(device_id, list);
-        tokio::spawn(watch_end(Arc::downgrade(&self.inner), device_id.to_string(), id, watcher, stopped));
+        tokio::spawn(watch_end(
+            Arc::downgrade(&self.inner),
+            device_id.to_string(),
+            id,
+            watcher,
+            stopped,
+            kicked,
+        ));
         Ok(DeviceSubscription {
             reset: pb::DeviceReset { pending },
             events: receiver,
@@ -452,7 +486,7 @@ impl Engine {
         // The streams are locked over the insert and the send: a subscribe
         // gets the request in its reset or as an event, never both or none.
         {
-            let Ok(streams) = self.inner.devices.streams.lock() else {
+            let Ok(mut streams) = self.inner.devices.streams.lock() else {
                 tracing::error!(chat = %chat.chat_id, "device_run: the lock of the device streams is poisoned");
                 return refused("Pitwall could not reach its devices. The command did not run.".to_string());
             };
@@ -472,26 +506,27 @@ impl Engine {
                 },
             );
             drop(requests);
-            for sub in streams.get(&row.device_id).into_iter().flatten() {
-                if let Err(error) = sub.events.try_send(pb::device_event::Event::Request(request.clone())) {
-                    tracing::warn!(%error, device = %name, "device_run: a request was not sent");
-                }
+            for sub in streams.get_mut(&row.device_id).into_iter().flatten() {
+                sub.deliver(&row.device_id, pb::device_event::Event::Request(request.clone()));
             }
         }
         let started = Instant::now();
         tracing::info!(device = %name, chat = %chat.chat_id, command_bytes, "device_run: a request waits for the device");
-        let outcome = tokio::select! {
-            answer = answered => answer.ok(),
-            () = tokio::time::sleep(wait) => {
-                // An answer that came at the same moment wins.
-                if !self.inner.devices.cancel(&request_id) {
-                    return None;
-                }
+        let outcome = match wait_answer(
+            &self.inner.devices,
+            &request_id,
+            answered,
+            tokio::time::Instant::now() + wait,
+            guard.ended(),
+        )
+        .await
+        {
+            Waited::Answer(outcome) => outcome,
+            Waited::Expired => {
                 tracing::info!(device = %name, chat = %chat.chat_id, "device_run: the device did not answer");
                 return refused(format!("{name} did not answer."));
             }
-            () = guard.ended() => {
-                self.inner.devices.cancel(&request_id);
+            Waited::Ended => {
                 tracing::info!(device = %name, chat = %chat.chat_id, "device_run: the call ended before an answer");
                 return None;
             }
@@ -535,6 +570,44 @@ impl Engine {
             .into_iter()
             .find(|(id, _)| *id == chat.agent)
             .map_or_else(|| chat.agent.clone(), |(_, name)| name)
+    }
+}
+
+/// How the wait for a device's answer ended.
+enum Waited {
+    /// The answer, or `None` when its sender went with no answer.
+    Answer(Option<Answer>),
+    /// The time limit came first.
+    Expired,
+    /// The call ended (5.3).
+    Ended,
+}
+
+/// Waits for the answer of `request_id`, the time limit or the end of the
+/// call. The end of the call is looked at first, so nothing runs after it;
+/// an answer that is there already wins over the time limit.
+async fn wait_answer(
+    devices: &DeviceTools,
+    request_id: &str,
+    mut answered: oneshot::Receiver<Answer>,
+    deadline: tokio::time::Instant,
+    ended: impl std::future::Future<Output = ()>,
+) -> Waited {
+    tokio::select! {
+        biased;
+        () = ended => {
+            devices.cancel(request_id);
+            Waited::Ended
+        }
+        answer = &mut answered => Waited::Answer(answer.ok()),
+        () = tokio::time::sleep_until(deadline) => {
+            if devices.cancel(request_id) {
+                return Waited::Expired;
+            }
+            // `answer_device_run` took the entry in between: its answer is
+            // on its way, and it wins.
+            Waited::Answer(answered.await.ok())
+        }
     }
 }
 
@@ -653,7 +726,8 @@ fn result_text(
 }
 
 /// Waits for the end of one subscription: the receiver dropped
-/// (`Sender::closed`), or `unregister_device` dropped its stop. At the first,
+/// (`Sender::closed`), an event did not fit its queue (`kicked`), or
+/// `unregister_device` dropped its stop. At the first two,
 /// the last subscription of a device writes `seen_ms` and sends
 /// `device_upserted` with `connected` false. It holds the engine weakly, so
 /// a live stream does not keep a stopped engine.
@@ -663,9 +737,11 @@ async fn watch_end(
     id: u64,
     sender: mpsc::Sender<pb::device_event::Event>,
     stopped: oneshot::Receiver<()>,
+    kicked: oneshot::Receiver<()>,
 ) {
     tokio::select! {
         () = sender.closed() => {}
+        Ok(()) = kicked => {}
         _ = stopped => return,
     }
     drop(sender);
@@ -743,6 +819,58 @@ mod tests {
             text,
             format!("exit code 0\nno end\n[output cut at {DEVICE_OUTPUT_MAX_BYTES} bytes]")
         );
+    }
+
+    /// Code check 2, finding 2: the answer and the time limit are ready in
+    /// the same poll. The answer was taken by `answer_device_run`, so it
+    /// must win; the old `select!` picked a branch at random and then gave
+    /// no reply.
+    #[tokio::test]
+    async fn e415b_an_answer_ready_with_the_time_limit_wins() {
+        let devices = DeviceTools::new();
+        let past = tokio::time::Instant::now();
+        // The timer of the runtime moves past `past`, so a sleep until it
+        // is ready at its first poll.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        for _ in 0..64 {
+            let (answer, answered) = oneshot::channel();
+            let request_id = new_id();
+            devices.requests().insert(
+                request_id.clone(),
+                Waiting {
+                    device_id: "d".to_string(),
+                    request: pb::DeviceRunRequest::default(),
+                    answer,
+                },
+            );
+            // What `answer_device_run` does.
+            let Some(waiting) = devices.requests().remove(&request_id) else {
+                panic!("the request waits");
+            };
+            assert!(waiting.answer.send(Answer::Decided(DeviceDecision::Deny, None)).is_ok());
+            let waited = wait_answer(&devices, &request_id, answered, past, std::future::pending()).await;
+            assert!(matches!(waited, Waited::Answer(Some(Answer::Decided(DeviceDecision::Deny, None)))));
+        }
+    }
+
+    /// The end of the call wins over an answer that is there already
+    /// (code check 2, finding 11).
+    #[tokio::test]
+    async fn e415b_an_ended_call_wins_over_an_answer() {
+        let devices = DeviceTools::new();
+        for _ in 0..64 {
+            let (answer, answered) = oneshot::channel();
+            assert!(answer.send(Answer::Off).is_ok());
+            let waited = wait_answer(
+                &devices,
+                "r",
+                answered,
+                tokio::time::Instant::now() + Duration::from_secs(60),
+                std::future::ready(()),
+            )
+            .await;
+            assert!(matches!(waited, Waited::Ended));
+        }
     }
 
     #[test]

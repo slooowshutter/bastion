@@ -87,6 +87,8 @@ fn disallowed(organization: &HashMap<String, pb::ToolState>, workspace: &HashMap
     keys.into_iter()
         .filter(|key| workspace.get(*key).or_else(|| organization.get(*key)) == Some(&pb::ToolState::Off))
         .filter_map(|key| key.strip_prefix("builtin:claude:"))
+        // A tool of the hub is never a built-in name (10.2 rule 4, 10.3).
+        .filter(|name| !name.starts_with("mcp__pitwall__"))
         .map(str::to_string)
         .collect()
 }
@@ -424,14 +426,14 @@ impl Engine {
             if !workspace_id.is_empty() && chat.workspace_id != workspace_id {
                 continue;
             }
-            let row = {
-                let st = chat.state.lock().await;
-                if st.process.is_none() || kind_of_agent(&st.row.agent).is_none() {
-                    continue;
-                }
-                st.row.clone()
-            };
-            let tools = match self.facts_of(&row) {
+            // The digest is made under the lock of the chat: of two hook
+            // tasks, the one that takes the lock last reads the newest
+            // tools, so an older digest never clears a stop that is needed.
+            let mut st = chat.state.lock().await;
+            if st.process.is_none() || kind_of_agent(&st.row.agent).is_none() {
+                continue;
+            }
+            let tools = match self.facts_of(&st.row) {
                 Ok(facts) if !organization_id.is_empty() && facts.organization_id != organization_id => continue,
                 Ok(facts) => self.tool_start_of(&facts).await,
                 Err(error) => Err(error),
@@ -443,10 +445,6 @@ impl Engine {
                     continue;
                 }
             };
-            let mut st = chat.state.lock().await;
-            if st.process.is_none() {
-                continue;
-            }
             let Some(run) = st.run.as_mut() else { continue };
             let was = std::mem::replace(&mut run.stale, run.digest != digest);
             let (stale, ready) = (run.stale, run.ready);
@@ -455,6 +453,8 @@ impl Engine {
             }
             if stale && ready && st.turn.is_none() {
                 self.begin_stop(&chat, &mut st, "stopped");
+                // A head that waits for its pictures starts on the next process.
+                st.want_start |= st.loading && (st.again.is_some() || !st.queue.is_empty());
             }
             self.publish_chat(&mut st);
         }
@@ -552,6 +552,18 @@ mod tests {
             ("builtin:claude:WebSearch".to_string(), pb::ToolState::Off),
         ]);
         assert_eq!(disallowed(&organization, &workspace), ["Bash", "WebSearch"]);
+    }
+
+    /// Code check 2, finding 15: a `builtin:claude:` key with the name of a
+    /// tool of the hub never reaches `--disallowedTools`. The old code gave
+    /// `mcp__pitwall__workspace_info`, a locked tool.
+    #[test]
+    fn e413_a_hub_name_is_never_disallowed() {
+        let organization = HashMap::from([
+            ("builtin:claude:mcp__pitwall__workspace_info".to_string(), pb::ToolState::Off),
+            ("builtin:claude:Bash".to_string(), pb::ToolState::Off),
+        ]);
+        assert_eq!(disallowed(&organization, &HashMap::new()), ["Bash"]);
     }
 
     #[test]

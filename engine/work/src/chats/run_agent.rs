@@ -98,18 +98,21 @@ fn completed_text(text: &str, cut: bool, title: &str) -> String {
     out
 }
 
-/// The first turn of the stored events of a journal, once it ended.
+/// The first turn of the stored events of a journal, once it ended. A
+/// notice before the turn (the warning of 12.3 at each start) is not its detail.
 fn first_turn_of(dir: &std::path::Path, origin: Origin, last: u64) -> Result<Option<FirstTurn>, EngineError> {
     let (mut text, mut cut, mut notice, mut ended) = (String::new(), false, String::new(), None);
+    let mut started = false;
     read_stored(dir, origin, last, |event| {
         match event.body {
+            Some(EventBody::TurnStarted(_)) => started = true,
             Some(EventBody::ItemCompleted(done)) => {
                 if let Some(item) = done.item.filter(|item| item.kind() == pb::ItemKind::AssistantText) {
                     text = item.text;
                     cut = item.text_cut;
                 }
             }
-            Some(EventBody::Notice(found)) if found.level() != pb::NoticeLevel::Info => notice = found.text,
+            Some(EventBody::Notice(found)) if started && found.level() != pb::NoticeLevel::Info => notice = found.text,
             Some(EventBody::TurnCompleted(done)) => {
                 ended = Some(done);
                 return false;
@@ -129,6 +132,15 @@ fn first_turn_of(dir: &std::path::Path, origin: Origin, last: u64) -> Result<Opt
             },
         },
     }))
+}
+
+/// True when the call ended already; it does not wait.
+async fn call_ended(guard: &CallGuard) -> bool {
+    tokio::select! {
+        biased;
+        () = guard.ended() => true,
+        () = std::future::ready(()) => false,
+    }
 }
 
 impl Engine {
@@ -157,6 +169,10 @@ impl Engine {
         let Some(_lock) = RunLock::take(self, &chat.workspace_id) else {
             return error("Another agent runs in this workspace now. Try again when it ends.");
         };
+        // An end that came already makes no nested chat.
+        if call_ended(guard).await {
+            return None;
+        }
         // 5. The nested chat.
         let blocks = vec![pb::PromptBlock {
             block: Some(Block::Text(task.to_string())),
@@ -197,6 +213,12 @@ impl Engine {
         // 7 and 8. The wait for the first turn, or its end.
         let wait = self.inner.waits.run_agent;
         let ended = tokio::select! {
+            // The end of the call first: nothing more runs after it.
+            biased;
+            () = guard.ended() => {
+                self.interrupt_nested(&nested.chat_id).await;
+                return None;
+            }
             ended = self.first_turn(&nested_chat, &mut events) => ended,
             () = tokio::time::sleep(wait) => {
                 self.interrupt_nested(&nested.chat_id).await;
@@ -205,20 +227,22 @@ impl Engine {
                     wait.as_secs().div_ceil(60)
                 ));
             }
-            () = guard.ended() => {
-                self.interrupt_nested(&nested.chat_id).await;
-                return None;
-            }
         };
-        // 9. The result.
+        // 9. The result. A turn that did not complete leaves nothing behind
+        // that runs after the lock is given back (13.2 rule 4): no prompt in
+        // the queue, no prompt again after a limit.
         match ended {
             Ok(FirstTurn::Completed { text, cut }) => Some(CallOutcome::Text {
                 text: completed_text(&text, cut, &title),
                 is_error: false,
             }),
-            Ok(FirstTurn::Other { status, detail }) => error(format!("The agent's turn ended: {status}. {detail}")),
+            Ok(FirstTurn::Other { status, detail }) => {
+                self.interrupt_nested(&nested.chat_id).await;
+                error(format!("The agent's turn ended: {status}. {detail}"))
+            }
             Err(failed) => {
                 tracing::error!(error = %failed, chat = %nested.chat_id, "run_agent: the first turn could not be read");
+                self.interrupt_nested(&nested.chat_id).await;
                 error(format!("The agent's turn ended: failed. {}", failed.message))
             }
         }

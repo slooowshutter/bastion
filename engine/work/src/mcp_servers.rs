@@ -462,28 +462,32 @@ impl Engine {
     pub(crate) async fn upsert_mcp_server(&self, upsert: pb::UpsertMcpServer) -> Result<pb::McpServer, EngineError> {
         let server = upsert.server.ok_or_else(|| EngineError::invalid("a server"))?;
         let (transport, auth) = check_server(&server)?;
-        let all = self.store(|s| s.mcp_servers())?;
-        let existing = all.iter().find(|row| row.server_id == server.server_id).cloned();
-        if all.iter().any(|row| row.name == server.name && row.server_id != server.server_id) {
-            return Err(EngineError::new(
-                ErrorCode::AlreadyExists,
-                format!("another server is named {}", server.name),
-            ));
-        }
-        if let Some(old) = &existing
-            && old.transport != transport_name(transport)
-        {
-            return Err(EngineError::new(
-                ErrorCode::FailedPrecondition,
-                "the transport of a server never changes: remove the server and add it again",
-            ));
-        }
-        if existing.is_none() && all.len() >= MCP_SERVERS_MAX {
-            return Err(EngineError::new(
-                ErrorCode::LimitExceeded,
-                format!("at most {MCP_SERVERS_MAX} servers on a host"),
-            ));
-        }
+        // The checks against the other rows; the old row of this server.
+        let checked = |all: &[McpServerRow]| -> Result<Option<McpServerRow>, EngineError> {
+            let existing = all.iter().find(|row| row.server_id == server.server_id).cloned();
+            if all.iter().any(|row| row.name == server.name && row.server_id != server.server_id) {
+                return Err(EngineError::new(
+                    ErrorCode::AlreadyExists,
+                    format!("another server is named {}", server.name),
+                ));
+            }
+            if let Some(old) = &existing
+                && old.transport != transport_name(transport)
+            {
+                return Err(EngineError::new(
+                    ErrorCode::FailedPrecondition,
+                    "the transport of a server never changes: remove the server and add it again",
+                ));
+            }
+            if existing.is_none() && all.len() >= MCP_SERVERS_MAX {
+                return Err(EngineError::new(
+                    ErrorCode::LimitExceeded,
+                    format!("at most {MCP_SERVERS_MAX} servers on a host"),
+                ));
+            }
+            Ok(existing)
+        };
+        let existing = checked(&self.store(|s| s.mcp_servers())?)?;
         let row = McpServerRow {
             server_id: server.server_id.clone(),
             name: server.name.clone(),
@@ -513,7 +517,20 @@ impl Engine {
             self.inner.servers.signal_stop(&row.server_id);
         }
         let memory = self.tool_memory().await?;
-        let reset = self.store(|s| {
+        // A token or a header value is for one site, an `env:` value for one
+        // program (6.1). They go before the new row is written, so nothing
+        // reads the new row with them.
+        for slot in &lost {
+            if let Err(error) = secrets.remove(&row.server_id, slot).await {
+                tracing::error!(%error, server = %row.name, slot = %slot, "a secret of a server that points elsewhere was not removed");
+            }
+        }
+        let written = self.store(|s| {
+            // Another connection may have written since the first checks:
+            // they run again with the write.
+            if let Err(error) = checked(&s.mcp_servers()?) {
+                return Ok(Err(error));
+            }
             let reset = s.upsert_mcp_server(&row, reset_always, now_ms())?;
             memory.set_server(row.clone());
             if renamed || reset_always {
@@ -521,14 +538,19 @@ impl Engine {
                 memory.set_tools(&row.server_id, tools);
                 memory.set_tool_states(s.tool_states()?);
             }
-            Ok(reset)
-        })?;
-        // A token or a header value is for one site, an `env:` value for one program (6.1).
-        for slot in &lost {
-            if let Err(error) = secrets.remove(&row.server_id, slot).await {
-                tracing::error!(%error, server = %row.name, slot = %slot, "a secret of a server that points elsewhere was not removed");
+            Ok(Ok(reset))
+        });
+        let reset = match written.and_then(|written| written) {
+            Ok(reset) => reset,
+            Err(error) => {
+                // The old row stays: its runner, stopped above, starts again.
+                if let Some(old) = existing.as_ref().filter(|old| old.enabled && (connect || !row.enabled)) {
+                    self.inner.servers.ensure(&old.server_id, &old.name);
+                    self.launch(&old.server_id, memory);
+                }
+                return Err(error);
             }
-        }
+        };
 
         self.inner.servers.ensure(&row.server_id, &row.name);
         if !row.enabled {
@@ -551,10 +573,8 @@ impl Engine {
         let row = self
             .store(|s| s.mcp_server(server_id))?
             .ok_or_else(|| EngineError::not_found(format!("no server {server_id}")))?;
-        if let Some(task) = self.inner.servers.halt(server_id, State::Off)
-            && let Err(error) = task.await
-        {
-            tracing::warn!(%error, server = %row.name, "the runner of a removed server ended badly");
+        if let Some(task) = self.inner.servers.halt(server_id, State::Off) {
+            end_runner(task, &row.name, runner_deadline()).await;
         }
         let memory = self.tool_memory().await?;
         self.store(|s| {
@@ -647,7 +667,9 @@ impl Engine {
         let waits = self.oauth_waits();
         let tool_failed = |error: OAuthError| EngineError::new(ErrorCode::ToolFailed, error.to_string());
         let discovery = oauth::discover(&row.url, waits).await.map_err(|error| {
-            tracing::warn!(?error, server = %row.name, "the login data of a server was not found");
+            // Only the fixed text: the `Debug` and the cause of an OAuth error
+            // can hold a URL, which the log never gets (section 15).
+            tracing::warn!(%error, server = %row.name, "the login data of a server was not found");
             tool_failed(error)
         })?;
         let redirect_uri = format!("http://127.0.0.1:{}/callback", begin.redirect_port);
@@ -683,6 +705,13 @@ impl Engine {
                 OAuthError::StateMismatch => EngineError::invalid(error.to_string()),
                 other => EngineError::not_found(other.to_string()),
             })?;
+        // A token is for one site (6.1): a flow that began before the URL or
+        // the login of the server changed is not one of this server now.
+        let resource = &row.url[..row.url.find(['?', '#']).unwrap_or(row.url.len())];
+        if row.transport != "http" || row.auth != "oauth" || flow.discovery.resource != resource {
+            tracing::info!(server = %row.name, "a login that began before the server changed is refused");
+            return Err(EngineError::not_found(OAuthError::FlowNotFound.to_string()));
+        }
         if !finish.error.is_empty() {
             tracing::info!(server = %row.name, error = %finish.error, "the login page refused a login");
             return Err(EngineError::new(ErrorCode::ToolFailed, OAuthError::Refused.to_string()));
@@ -750,12 +779,21 @@ impl Engine {
     /// Stops every server (6.2 rule 7, 6.3 rule 3), before the agents stop.
     #[allow(dead_code)] // The stop of card E419 calls it.
     pub(crate) async fn stop_mcp_servers(&self) {
-        let ids: Vec<String> = self.inner.servers.entries().keys().cloned().collect();
-        let tasks: Vec<JoinHandle<()>> = ids.iter().filter_map(|id| self.inner.servers.halt(id, State::Off)).collect();
-        for task in tasks {
-            if let Err(error) = task.await {
-                tracing::warn!(%error, "the runner of a server ended badly at the stop");
-            }
+        let names: Vec<(String, String)> = self
+            .inner
+            .servers
+            .entries()
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.name.clone()))
+            .collect();
+        let tasks: Vec<(JoinHandle<()>, String)> = names
+            .into_iter()
+            .filter_map(|(id, name)| self.inner.servers.halt(&id, State::Off).map(|task| (task, name)))
+            .collect();
+        // The runners stop side by side: one deadline for all of them.
+        let deadline = runner_deadline();
+        for (task, name) in tasks {
+            end_runner(task, &name, deadline).await;
         }
     }
 
@@ -787,12 +825,9 @@ impl Engine {
         };
         let wait = self.inner.waits.mcp_call;
         let started = std::time::Instant::now();
-        let answer = tokio::select! {
-            answer = client.call(tool, arguments, wait) => answer,
-            _ = guard.ended() => {
-                tracing::info!(chat = %guard.chat_id(), server, tool, "a call of an outside tool ended before its answer");
-                return None;
-            }
+        let Some(answer) = unless_ended(guard.ended(), client.call(tool, arguments, wait)).await else {
+            tracing::info!(chat = %guard.chat_id(), server, tool, "a call of an outside tool ended before its answer");
+            return None;
         };
         let (outcome, said) = match answer {
             Ok(Ok(result)) => (CallOutcome::Result(result), "answered"),
@@ -844,6 +879,36 @@ impl Servers {
     }
 }
 
+/// Waits for the end of a runner that was told to stop: at most the close of
+/// its client and the stop sequence of its process. A runner that is still
+/// there then is aborted; its process is killed with it (`Process` on drop).
+async fn end_runner(task: JoinHandle<()>, name: &str, deadline: tokio::time::Instant) {
+    let abort = task.abort_handle();
+    match tokio::time::timeout_at(deadline, task).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, server = %name, "the runner of a server ended badly"),
+        Err(_) => {
+            tracing::warn!(server = %name, "the runner of a server did not end in time; it is aborted");
+            abort.abort();
+        }
+    }
+}
+
+/// `work`, unless `ended` comes first. `ended` is looked at first at each
+/// poll, so a call that ended never sends `tools/call` to the server (5.3).
+async fn unless_ended<T>(ended: impl Future<Output = ()>, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = ended => None,
+        done = work => Some(done),
+    }
+}
+
+/// When a runner told to stop now has ended at the latest.
+fn runner_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + AGENT_STOP_WAIT * 2 + AGENT_KILL_WAIT
+}
+
 /// Ends when the runner is told to stop, or when its sender is gone.
 async fn stopped(stop: &mut watch::Receiver<bool>) {
     while !*stop.borrow() {
@@ -873,9 +938,13 @@ impl Link {
         }
     }
 
-    /// Closes the connection and stops the process (6.2 rule 7).
+    /// Closes the connection and stops the process (6.2 rule 7). The close
+    /// of the client waits at most `AGENT_STOP_WAIT`: a server that reads
+    /// nothing must not keep its process from the stop sequence.
     async fn close(self) {
-        self.client.close().await;
+        if tokio::time::timeout(AGENT_STOP_WAIT, self.client.close()).await.is_err() {
+            tracing::warn!("the connection of a server did not close in time; its process is stopped");
+        }
         if let Some(process) = self.process {
             process.stop().await;
         }
@@ -952,6 +1021,26 @@ fn client_error_text(error: &McpClientError, http: bool) -> String {
         _ => SERVER_STOPPED,
     };
     text.to_string()
+}
+
+/// The kind of a client error, for the log: the text of `NotMcp` holds the
+/// server's own message, which can hold a secret (7.4 rule 2).
+fn error_kind(error: &McpClientError) -> &'static str {
+    match error {
+        McpClientError::Timeout => "timeout",
+        McpClientError::NotMcp(_) => "not MCP",
+        McpClientError::Closed => "closed",
+        McpClientError::TooLarge => "too large",
+        McpClientError::Transport(_) => "transport",
+    }
+}
+
+/// The cause of an HTTP error, for the log, with no URL.
+fn http_cause(error: &HttpError) -> &str {
+    match error {
+        HttpError::Unreachable { cause, .. } | HttpError::Certificate { cause, .. } | HttpError::NotMcp { cause, .. } => cause,
+        _ => "",
+    }
 }
 
 fn http_failure(seen: &Seen, error: &McpClientError) -> Failure {
@@ -1033,7 +1122,11 @@ impl Engine {
             }
             let row = match self.store(|s| s.mcp_server(&id)) {
                 Ok(Some(row)) if row.enabled => row,
-                Ok(_) => return,
+                Ok(_) => {
+                    // A row that is off or gone: no runner holds it.
+                    self.set_state(&id, generation, State::Off, "", None).await;
+                    return;
+                }
                 Err(error) => {
                     tracing::error!(%error, "the row of a server was not read");
                     return;
@@ -1082,7 +1175,7 @@ impl Engine {
         retry: &mut Retry,
         stop: &mut watch::Receiver<bool>,
     ) -> bool {
-        if let Err(error) = self.apply_tools(row, &link.tools).await {
+        if let Err(error) = self.apply_tools(row, generation, &link.tools).await {
             tracing::error!(%error, server = %row.name, "the tools of a server were not kept");
         }
         if !self
@@ -1096,16 +1189,22 @@ impl Engine {
         loop {
             tokio::select! {
                 event = link.events.recv() => match event {
-                    Some(ServerEvent::ToolsChanged) => match link.client.list_tools(self.inner.waits.mcp_connect).await {
+                    // A list that never ends (a `nextCursor` on each page)
+                    // must not keep the runner from its stop.
+                    Some(ServerEvent::ToolsChanged) => match tokio::select! {
+                        biased;
+                        _ = stopped(stop) => return false,
+                        listed = link.client.list_tools(self.inner.waits.mcp_connect) => listed,
+                    } {
                         Ok(tools) => {
-                            if let Err(error) = self.apply_tools(row, &tools).await {
+                            if let Err(error) = self.apply_tools(row, generation, &tools).await {
                                 tracing::error!(%error, server = %row.name, "the new tools of a server were not kept");
                             }
                             if let Err(error) = self.publish_server(&row.server_id, false).await {
                                 tracing::warn!(%error, server = %row.name, "a server was not published");
                             }
                         }
-                        Err(error) => tracing::warn!(%error, server = %row.name, "the new tool list of a server was not read"),
+                        Err(error) => tracing::warn!(kind = error_kind(&error), server = %row.name, "the new tool list of a server was not read"),
                     },
                     Some(ServerEvent::Closed) | None => return true,
                 },
@@ -1192,7 +1291,7 @@ impl Engine {
                 seen: None,
             }),
             Err(error) => {
-                tracing::warn!(%error, server = %row.name, "the handshake of a server failed");
+                tracing::warn!(kind = error_kind(&error), server = %row.name, "the handshake of a server failed");
                 // The state does not wait for the stop sequence.
                 tokio::spawn(process.stop());
                 Err(Failure::failed(&client_error_text(&error, false)))
@@ -1239,7 +1338,7 @@ impl Engine {
             answer: self.inner.waits.mcp_call,
         };
         let transport = HttpTransport::new(&row.url, login, PROTOCOL_VERSION, waits).map_err(|error| {
-            tracing::warn!(?error, server = %row.name, "the transport of a server was not made");
+            tracing::warn!(%error, cause = http_cause(&error), server = %row.name, "the transport of a server was not made");
             Failure::failed(&error.to_string())
         })?;
         let watched = Watched {
@@ -1255,7 +1354,7 @@ impl Engine {
                 seen: Some(seen),
             }),
             Err(error) => {
-                tracing::warn!(%error, server = %row.name, "the handshake of a server failed");
+                tracing::warn!(kind = error_kind(&error), server = %row.name, "the handshake of a server failed");
                 Err(http_failure(&seen, &error))
             }
         }
@@ -1265,10 +1364,21 @@ impl Engine {
 impl Engine {
     /// The rows of `mcp_tool` after a list (4.2 rule 2, 5.1 rule 4), and
     /// `tools_changed` for each organization when the list differs (6.4 rule 1).
-    async fn apply_tools(&self, row: &McpServerRow, tools: &[ServerTool]) -> Result<(), EngineError> {
+    /// Only the runner of `generation` writes them: a runner that is being
+    /// replaced writes nothing.
+    async fn apply_tools(&self, row: &McpServerRow, generation: u64, tools: &[ServerTool]) -> Result<(), EngineError> {
         let memory = self.tool_memory().await?;
         let listed_ms = now_ms();
         let changed = self.store(|s| {
+            let current = self
+                .inner
+                .servers
+                .entries()
+                .get(&row.server_id)
+                .is_some_and(|entry| entry.generation == generation);
+            if !current {
+                return Ok(false);
+            }
             let Some(now) = s.mcp_server(&row.server_id)? else { return Ok(false) };
             let old: Vec<McpToolRow> = s.mcp_tools()?.into_iter().filter(|t| t.server_id == row.server_id).collect();
             let before: HashMap<String, String> = old
@@ -1569,6 +1679,9 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
     let mut reader = BufReader::new(stderr);
     let mut line: Vec<u8> = Vec::new();
     let mut tail: Vec<u8> = Vec::new();
+    // The last `SECRET_MAX_BYTES` bytes of the line as it was read, also
+    // the bytes cut from `line`: a secret can start there (6.2 rule 4).
+    let mut end: Vec<u8> = Vec::new();
     loop {
         let chunk = match reader.fill_buf().await {
             Ok(chunk) => chunk,
@@ -1586,18 +1699,21 @@ async fn copy_stderr(stderr: tokio::process::ChildStderr, mut log: StderrLog, hi
         };
         let room = keep.saturating_sub(line.len());
         line.extend_from_slice(&part[..part.len().min(room)]);
+        end.extend_from_slice(&part[part.len().saturating_sub(SECRET_MAX_BYTES)..]);
+        end.drain(..end.len().saturating_sub(SECRET_MAX_BYTES));
         reader.consume(used);
-        if ends && !emit(&mut log, &mut tail, &mut line, &hidden).await {
+        if ends && !emit(&mut log, &mut tail, &mut line, &mut end, &hidden).await {
             return;
         }
     }
     if !line.is_empty() {
-        emit(&mut log, &mut tail, &mut line, &hidden).await;
+        emit(&mut log, &mut tail, &mut line, &mut end, &hidden).await;
     }
 }
 
-/// Writes one line, its secrets replaced and cut. False: the log failed.
-async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, hidden: &[Secret]) -> bool {
+/// Writes one line, its secrets replaced and cut; `read_end` becomes the
+/// tail of the next line. False: the log failed.
+async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, read_end: &mut Vec<u8>, hidden: &[Secret]) -> bool {
     let clean = redact(tail, line, hidden);
     let text = String::from_utf8_lossy(&clean);
     let mut end = text.len().min(AGENT_STDERR_LINE_MAX);
@@ -1606,8 +1722,7 @@ async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, hidde
     }
     let mut out = text[..end].as_bytes().to_vec();
     out.push(b'\n');
-    let start = line.len().saturating_sub(SECRET_MAX_BYTES);
-    *tail = line[start..].to_vec();
+    *tail = std::mem::take(read_end);
     line.clear();
     match log.write(&out).await {
         Ok(()) => true,
@@ -1668,6 +1783,15 @@ type TokenFuture<'a> = Pin<Box<dyn Future<Output = Result<Secret, HttpError>> + 
 
 impl OAuthTokens {
     async fn stored(&self) -> Result<Token, HttpError> {
+        // A connection of an older URL never sends the token of the new one (6.1).
+        match self.engine.store(|s| s.mcp_server(&self.server_id)) {
+            Ok(Some(row)) if row.url == self.url => {}
+            Ok(_) => return Err(HttpError::NeedsLogin),
+            Err(error) => {
+                tracing::error!(%error, server = %self.name, "the row of a server was not read");
+                return Err(HttpError::NeedsLogin);
+            }
+        }
         let secrets = self.engine.secrets().await.map_err(|error| {
             tracing::error!(%error, server = %self.name, "the secrets were not opened");
             HttpError::NeedsLogin
@@ -1697,6 +1821,16 @@ impl OAuthTokens {
         Ok(token.access_token)
     }
 
+    /// What the store holds when it is no longer the token `sent`: a newer
+    /// token, or no token (a log out).
+    async fn replaced(&self, sent: &Token) -> Option<Result<Secret, HttpError>> {
+        match self.stored().await {
+            Ok(now) if now.access_token == sent.access_token && now.refresh_token == sent.refresh_token => None,
+            Ok(now) => Some(Ok(now.access_token)),
+            Err(error) => Some(Err(error)),
+        }
+    }
+
     fn fault(&self, fault: LoginFault) {
         *self.seen.login.lock().unwrap_or_else(PoisonError::into_inner) = Some(fault);
     }
@@ -1720,12 +1854,27 @@ impl OAuthTokens {
             None => match oauth::discover(&self.url, self.engine.oauth_waits()).await {
                 Ok(found) => discovery.insert(found).clone(),
                 Err(error) => {
-                    tracing::warn!(?error, server = %self.name, "the login data of a server was not found for a refresh");
+                    tracing::warn!(%error, server = %self.name, "the login data of a server was not found for a refresh");
                     self.fault(LoginFault::Unreachable);
                     return Err(unreachable("the login data was not found"));
                 }
             },
         };
+        // The refresh token and the client go only to the token endpoint of
+        // the login (7.4 rule 3): a server that now names another login
+        // server needs a new login.
+        match self.engine.store(|s| s.mcp_server(&self.server_id)) {
+            Ok(Some(row)) if row.oauth_issuer == found.issuer => {}
+            Ok(_) => {
+                tracing::warn!(server = %self.name, "the login server of a server is not the one of its login");
+                self.fault(LoginFault::Expired);
+                return Err(HttpError::NeedsLogin);
+            }
+            Err(error) => {
+                tracing::error!(%error, server = %self.name, "the row of a server was not read");
+                return Err(HttpError::NeedsLogin);
+            }
+        }
         let secrets = self.engine.secrets().await.map_err(|_| HttpError::NeedsLogin)?;
         let client = match secrets.get(&self.server_id, "oauth-client").await {
             Ok(Some(value)) => OAuthClient::from_secret(&value).ok(),
@@ -1735,7 +1884,13 @@ impl OAuthTokens {
             self.fault(LoginFault::Expired);
             return Err(HttpError::NeedsLogin);
         };
-        match oauth::refresh(&found, &client, &token, now_ms(), self.engine.oauth_waits()).await {
+        let refreshed = oauth::refresh(&found, &client, &token, now_ms(), self.engine.oauth_waits()).await;
+        // A login that finished meanwhile wrote a newer token, or the owner
+        // logged out: that stays.
+        if let Some(now) = self.replaced(&token).await {
+            return now;
+        }
+        match refreshed {
             Ok(fresh) => match secrets.put(&self.server_id, "oauth", &fresh.to_secret()).await {
                 Ok(()) => Ok(fresh.access_token),
                 Err(error) => {
@@ -1754,7 +1909,7 @@ impl OAuthTokens {
             }
             Err(error) => {
                 // A network fault: FAILED and a retry; the token stays (8.4 rule 4).
-                tracing::warn!(?error, server = %self.name, "a token was not refreshed");
+                tracing::warn!(%error, server = %self.name, "a token was not refreshed");
                 self.fault(LoginFault::Unreachable);
                 Err(unreachable("the refresh failed"))
             }
@@ -1792,6 +1947,22 @@ mod tests {
             oauth_redirect_uri: String::new(),
             created_ms: 0,
         }
+    }
+
+    /// Code check 2, finding 11: when the call ended already, the work of
+    /// the call is never polled, so no `tools/call` goes out. The old
+    /// `select!` polled its branches in a random order.
+    #[tokio::test]
+    async fn e410_an_ended_call_sends_nothing() {
+        for _ in 0..64 {
+            let polled = std::sync::atomic::AtomicBool::new(false);
+            let work = async {
+                polled.store(true, std::sync::atomic::Ordering::SeqCst);
+            };
+            assert!(unless_ended(std::future::ready(()), work).await.is_none());
+            assert!(!polled.load(std::sync::atomic::Ordering::SeqCst));
+        }
+        assert_eq!(unless_ended(std::future::pending(), async { 7 }).await, Some(7));
     }
 
     #[test]

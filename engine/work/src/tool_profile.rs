@@ -71,6 +71,13 @@ impl Engine {
             return Err(EngineError::invalid(format!("a tool key is at most {TOOL_KEY_MAX_BYTES} bytes")));
         }
         let key = parse_key(&set.key).ok_or_else(|| EngineError::invalid(format!("this is not a tool key: {}", set.key)))?;
+        // A tool of the hub has its `hub:` key: as a built-in name it would
+        // reach `--disallowedTools` past the lock of 10.2 rule 4.
+        if let tools::ToolKey::Builtin { name, .. } = &key
+            && name.starts_with("mcp__pitwall__")
+        {
+            return Err(EngineError::invalid(format!("this is not a tool key: {}", set.key)));
+        }
         let state = pb::ToolState::try_from(set.state).map_err(|_| EngineError::invalid("this is not a tool state"))?;
         match state {
             pb::ToolState::Unspecified => return Err(EngineError::invalid("a state is ON, OFF, ALWAYS or INHERIT")),
@@ -123,38 +130,6 @@ impl Engine {
     pub(crate) async fn upsert_subagent(&self, upsert: pb::UpsertSubAgent) -> Result<pb::SubAgent, EngineError> {
         let subagent = upsert.subagent.ok_or_else(|| EngineError::invalid("a sub-agent"))?;
         check_subagent(&subagent)?;
-        if self.store(|s| s.organization(&subagent.organization_id))?.is_none() {
-            return Err(EngineError::not_found(format!("no organization {}", subagent.organization_id)));
-        }
-        let existing = self.store(|s| s.subagent(&subagent.subagent_id))?;
-        let twin = self
-            .store(|s| s.subagents_of(&subagent.organization_id, &subagent.family))?
-            .into_iter()
-            .any(|row| row.name == subagent.name && row.subagent_id != subagent.subagent_id);
-        if twin {
-            return Err(EngineError::new(
-                pb::ErrorCode::AlreadyExists,
-                format!("the sub-agent {} of this family exists", subagent.name),
-            ));
-        }
-        if existing.is_none() {
-            let count = self.store(|s| s.count_subagents(&subagent.organization_id, &subagent.family))?;
-            if count >= SUBAGENTS_MAX {
-                return Err(EngineError::new(
-                    pb::ErrorCode::LimitExceeded,
-                    format!("at most {SUBAGENTS_MAX} sub-agents for one organization and family"),
-                ));
-            }
-        }
-        if let Some(existing) = &existing
-            && (existing.organization_id != subagent.organization_id || existing.family != subagent.family)
-        {
-            return Err(EngineError::new(
-                pb::ErrorCode::FailedPrecondition,
-                "a sub-agent keeps its organization and its family",
-            ));
-        }
-
         let made = pb::SubAgent {
             updated_ms: now_ms(),
             ..subagent
@@ -170,32 +145,47 @@ impl Engine {
             tools: made.tools.clone(),
             updated_ms: made.updated_ms,
         };
-        self.store(|s| s.upsert_subagent(&row))?;
-        let list: Vec<pb::SubAgent> = self.store(|s| s.subagents())?.iter().map(subagent_pb).collect();
         let event = pb::SubAgent {
             prompt: String::new(),
             ..made.clone()
         };
-        self.registry().publish(|snapshot| {
-            snapshot.subagents = list.clone();
-            Some(Event::SubagentUpserted(event.clone()))
-        });
+        // The checks, the write and the list of the snapshot in one call of
+        // the store: a write of another connection cannot come in between,
+        // and the lists are published in the order of the writes.
+        self.store(|s| {
+            if let Err(refused) = check_subagent_rows(s, &row) {
+                return Ok(Err(refused));
+            }
+            s.upsert_subagent(&row)?;
+            let list: Vec<pb::SubAgent> = s.subagents()?.iter().map(subagent_pb).collect();
+            self.registry().publish(|snapshot| {
+                snapshot.subagents = list.clone();
+                Some(Event::SubagentUpserted(event.clone()))
+            });
+            Ok(Ok(()))
+        })??;
         self.tools_changed(&made.organization_id, "");
         Ok(made)
     }
 
     /// `remove_subagent`: `NOT_FOUND`. Sends `subagent_removed`.
     pub(crate) async fn remove_subagent(&self, subagent_id: &str) -> Result<(), EngineError> {
-        let existing = self
-            .store(|s| s.subagent(subagent_id))?
-            .ok_or_else(|| EngineError::not_found(format!("no sub-agent {subagent_id}")))?;
-        self.store(|s| s.remove_subagent(subagent_id))?;
-        let list: Vec<pb::SubAgent> = self.store(|s| s.subagents())?.iter().map(subagent_pb).collect();
         let removed = subagent_id.to_string();
-        self.registry().publish(|snapshot| {
-            snapshot.subagents = list.clone();
-            Some(Event::SubagentRemoved(pb::Removed { id: removed.clone() }))
-        });
+        // One call of the store, as in `upsert_subagent`.
+        let existing = self
+            .store(|s| {
+                let Some(existing) = s.subagent(subagent_id)? else {
+                    return Ok(None);
+                };
+                s.remove_subagent(subagent_id)?;
+                let list: Vec<pb::SubAgent> = s.subagents()?.iter().map(subagent_pb).collect();
+                self.registry().publish(|snapshot| {
+                    snapshot.subagents = list.clone();
+                    Some(Event::SubagentRemoved(pb::Removed { id: removed.clone() }))
+                });
+                Ok(Some(existing))
+            })?
+            .ok_or_else(|| EngineError::not_found(format!("no sub-agent {subagent_id}")))?;
         self.tools_changed(&existing.organization_id, "");
         Ok(())
     }
@@ -216,6 +206,43 @@ impl Engine {
     }
 }
 
+/// The checks of `upsert_subagent` against the store (12.1): the
+/// organization, the name in the organization and the family,
+/// `SUBAGENTS_MAX`, and no change of organization or family.
+fn check_subagent_rows(s: &pitwall_store::Store, row: &SubAgentRow) -> Result<(), EngineError> {
+    let refused = |code, text: String| Err(EngineError::new(code, text));
+    let read = |error: pitwall_store::StoreError| EngineError::from(error);
+    if s.organization(&row.organization_id).map_err(read)?.is_none() {
+        return Err(EngineError::not_found(format!("no organization {}", row.organization_id)));
+    }
+    let existing = s.subagent(&row.subagent_id).map_err(read)?;
+    let twins = s.subagents_of(&row.organization_id, &row.family).map_err(read)?;
+    if twins
+        .iter()
+        .any(|other| other.name == row.name && other.subagent_id != row.subagent_id)
+    {
+        return refused(
+            pb::ErrorCode::AlreadyExists,
+            format!("the sub-agent {} of this family exists", row.name),
+        );
+    }
+    if existing.is_none() && s.count_subagents(&row.organization_id, &row.family).map_err(read)? >= SUBAGENTS_MAX {
+        return refused(
+            pb::ErrorCode::LimitExceeded,
+            format!("at most {SUBAGENTS_MAX} sub-agents for one organization and family"),
+        );
+    }
+    if let Some(existing) = &existing
+        && (existing.organization_id != row.organization_id || existing.family != row.family)
+    {
+        return refused(
+            pb::ErrorCode::FailedPrecondition,
+            "a sub-agent keeps its organization and its family".to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// One stored row as the wire message (with its prompt, if the read had one).
 fn subagent_pb(row: &SubAgentRow) -> pb::SubAgent {
     pb::SubAgent {
@@ -234,7 +261,8 @@ fn subagent_pb(row: &SubAgentRow) -> pb::SubAgent {
 /// 10.2 rule 3: `ALWAYS` is for the key of an outside tool and for `hub:run_agent`.
 fn key_asks(key: &tools::ToolKey) -> bool {
     match key {
-        tools::ToolKey::Hub(name) => name == "run_agent" || (name != "workspace_info" && name != "device_run"),
+        // The hub name of an outside tool always holds `__` (5.1 rule 2).
+        tools::ToolKey::Hub(name) => name == "run_agent" || name.contains("__"),
         _ => false,
     }
 }
