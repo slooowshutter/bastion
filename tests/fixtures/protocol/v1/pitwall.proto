@@ -1,0 +1,2432 @@
+// Pitwall protocol, parts 1 and 2. The single schema source (ARCHITECTURE.md
+// section 5). CONTRACTS.md (part 1) and CONTRACTS-2.md (part 2) explain every
+// rule that this file cannot express.
+//
+// Rules of this file:
+//   1. Changes are additive only. A field number is never used again.
+//   2. Fields are declared in ascending number order, and a oneof is the last
+//      member of its message. Reason: prost and swift-protobuf then write the
+//      same bytes, and the golden frames test (tests/fixtures/frames) holds.
+//   3. No map fields. Reason: their order on the wire is not fixed.
+//   4. No field carries an absolute host path, except `folder` (see OpenTerminal).
+//      A folder outside a workspace travels as a folder token (see ListFolder).
+
+syntax = "proto3";
+
+package pitwall.v1;
+
+option swift_prefix = "PW";
+
+// ---------------------------------------------------------------- envelopes
+
+// Every message from a client to a host.
+message ClientMessage {
+  oneof body {
+    Hello hello = 1;
+    Ping ping = 2;
+    Subscribe subscribe = 3;
+    Unsubscribe unsubscribe = 4;
+    Command command = 5;
+  }
+}
+
+// Every message from a host to a client.
+message HostMessage {
+  oneof body {
+    Welcome welcome = 1;
+    Reject reject = 2;
+    Pong pong = 3;
+    ResumeCurrent resume_current = 4;
+    ResumeDelta resume_delta = 5;
+    ResumeReset resume_reset = 6;
+    HostEvent host_event = 7;
+    CommandResult command_result = 8;
+    StreamError stream_error = 9;
+    Goodbye goodbye = 10;
+    GitEvent git_event = 11;
+    // Part 3: one event of a `session:<chat_id>` stream.
+    SessionEvent session_event = 12;
+    // Part 4: one request of the `device` stream (CONTRACTS-4.md section 14).
+    DeviceEvent device_event = 13;
+  }
+}
+
+// ---------------------------------------------------------------- handshake
+
+// The first message of a connection. The host answers `welcome` or `reject`.
+message Hello {
+  // PROTOCOL_VERSION of the client. Part 1: 1.
+  uint32 protocol = 1;
+  // Build string of the client's engine. Must equal the build of the host.
+  string build = 2;
+  // ID of the device, made once by the client (UUID v4, lower case).
+  string device_id = 3;
+  // The device token. The host stores only its SHA-256.
+  string token = 4;
+  // Random for each start of the app (UUID v4). For the host log only.
+  string session_id = 5;
+  // The host handles each entry as a `subscribe` that arrived right after
+  // `welcome`. The answers are the normal resume answers.
+  repeated Subscribe resume = 6;
+}
+
+message Welcome {
+  string host_id = 1;
+  string build = 2;
+  // "macos" or "linux".
+  string os = 3;
+  // "arm64" or "x86_64".
+  string arch = 4;
+  // Capabilities. Part 1: "terminals". Part 2 adds "workspaces", and "keeper"
+  // when a Keeper holds the terminals of this engine.
+  repeated string features = 5;
+  Limits limits = 6;
+  // Name of the host for people, for example "Home Mac".
+  string host_name = 7;
+  // Clock of the host, milliseconds since 1970 UTC.
+  uint64 host_time_ms = 8;
+  uint32 protocol = 9;
+}
+
+// The limits that the host applies. The values are in CONTRACTS.md section 5.
+message Limits {
+  uint32 max_terminal_frame_bytes = 1;
+  uint32 max_message_bytes = 2;
+  uint32 ping_interval_ms = 3;
+  uint64 resume_window_bytes = 4;
+  uint32 snapshot_lines = 5;
+  uint32 output_window_ms = 6;
+  uint32 input_max_age_ms = 7;
+}
+
+enum RejectCode {
+  REJECT_CODE_UNSPECIFIED = 0;
+  // No device with this ID, or the token is wrong. The two cases look the same.
+  REJECT_CODE_UNKNOWN_DEVICE = 1;
+  // The device was removed with `pitwall token revoke`.
+  REJECT_CODE_REVOKED = 2;
+  // `protocol` or `build` differs from the host.
+  REJECT_CODE_UPDATE_REQUIRED = 3;
+}
+
+// The host closes the connection after this message.
+message Reject {
+  RejectCode code = 1;
+  string message = 2;
+  // Set with REJECT_CODE_UPDATE_REQUIRED.
+  string host_build = 3;
+}
+
+// The client sends a ping every `ping_interval_ms`.
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+  uint64 host_time_ms = 2;
+}
+
+// The host says why it closes the connection.
+message Goodbye {
+  Error error = 1;
+}
+
+// ------------------------------------------------------------------ streams
+
+// A place in a log stream. `at` is a byte offset for `term:<id>` and a
+// sequence number for `host`.
+message Position {
+  uint32 epoch = 1;
+  uint64 at = 2;
+}
+
+// Stream names: "host", "term:<terminal_id>", from part 2 "git:<workspace_id>",
+// and from part 3 "session:<chat_id>".
+message Subscribe {
+  // Made by the client. 1 to 65535. Used one time in a connection, also
+  // after an unsubscribe (CONTRACTS.md section 6.2).
+  uint32 handle = 1;
+  string stream = 2;
+  // Not set: the client holds nothing. The answer is then `resume_reset`.
+  Position position = 3;
+}
+
+message Unsubscribe {
+  uint32 handle = 1;
+}
+
+// The client is current. Live data follows.
+message ResumeCurrent {
+  uint32 handle = 1;
+}
+
+// The host sends the bytes from `from` to `to` (not included), then live data.
+// The client is current when its position reaches `to`. Terminals only.
+message ResumeDelta {
+  uint32 handle = 1;
+  uint32 epoch = 2;
+  uint64 from = 3;
+  uint64 to = 4;
+}
+
+enum ResetReason {
+  RESET_REASON_UNSPECIFIED = 0;
+  // The subscribe had no position.
+  RESET_REASON_FIRST = 1;
+  // The epoch of the client is not the epoch of the host.
+  RESET_REASON_NEW_EPOCH = 2;
+  // The client is more than `resume_window_bytes` behind.
+  RESET_REASON_TOO_FAR_BEHIND = 3;
+  // The log has a gap between the client and the end.
+  RESET_REASON_GAP = 4;
+  // The position of the client is past the end of the log.
+  RESET_REASON_AHEAD = 5;
+  // The `host` stream: always a full snapshot (ARCHITECTURE.md 5.4, rule 6).
+  RESET_REASON_SNAPSHOT_ONLY = 6;
+}
+
+// The client drops its copy and takes this one. The host can also send it
+// with no subscribe before, when a viewer fell too far behind.
+message ResumeReset {
+  uint32 handle = 1;
+  uint32 epoch = 2;
+  ResetReason reason = 3;
+  oneof state {
+    TerminalReset terminal = 4;
+    HostReset host = 5;
+    // For a `git:<workspace_id>` stream.
+    GitReset git = 6;
+    // For a `session:<chat_id>` stream.
+    SessionReset session = 7;
+    // Part 4: for the `device` stream (CONTRACTS-4.md section 14).
+    DeviceReset device = 8;
+  }
+}
+
+// After this message the host sends `snapshot_bytes` bytes in terminal frames
+// with FLAG_SNAPSHOT, then normal terminal frames that start at `offset`.
+message TerminalReset {
+  uint64 offset = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  uint64 snapshot_bytes = 4;
+}
+
+// The next `host_event` has `seq + 1`.
+message HostReset {
+  uint64 seq = 1;
+  HostSnapshot snapshot = 2;
+}
+
+// A subscription failed, or one input was refused.
+message StreamError {
+  uint32 handle = 1;
+  Error error = 2;
+  // True: the subscription is over. False: a notice, the stream goes on.
+  bool ended = 3;
+}
+
+// ------------------------------------------------------------- host stream
+
+// The full state of the `host` stream. Part 1: the terminals. Part 2: also
+// the organizations, the GitHub logins, the projects and the workspaces.
+message HostSnapshot {
+  repeated TerminalInfo terminals = 1;
+  repeated Organization organizations = 2;
+  repeated GitLogin git_logins = 3;
+  repeated Project projects = 4;
+  repeated Workspace workspaces = 5;
+  // Part 3.
+  repeated Chat chats = 6;
+  // Part 6.
+  repeated WorkspacePorts ports = 7;
+  // Part 5: the registry of agents (CONTRACTS-5.md section 3). Number 7 is part 6.
+  repeated Agent agents = 8;
+  // Part 4 (CONTRACTS-4.md section 2). Number 8 is part 5 (`agents`).
+  repeated McpServer mcp_servers = 9;
+  // Each with an empty `prompt`: `read_subagent` gives it (CONTRACTS-4.md 12.2).
+  repeated SubAgent subagents = 10;
+  repeated DeviceTool devices = 11;
+}
+
+// One change of the `host` stream. `seq` grows by 1.
+message HostEvent {
+  uint32 handle = 1;
+  uint64 seq = 2;
+  oneof event {
+    TerminalInfo terminal_upserted = 3;
+    TerminalRemoved terminal_removed = 4;
+    Organization organization_upserted = 5;
+    GitLogin git_login_upserted = 6;
+    Project project_upserted = 7;
+    Removed project_removed = 8;
+    Workspace workspace_upserted = 9;
+    Removed workspace_removed = 10;
+    Chat chat_upserted = 11;
+    Removed chat_removed = 12;
+    // Part 6: sent when the list of a workspace changed.
+    WorkspacePorts workspace_ports = 13;
+    // Part 5. Number 13 is part 6.
+    Agent agent_upserted = 14;
+    Removed agent_removed = 15;
+    // Part 4 (CONTRACTS-4.md section 2). Numbers 14 and 15 are part 5.
+    McpServer mcp_server_upserted = 16;
+    Removed mcp_server_removed = 17;
+    // With an empty `prompt`, as in the snapshot.
+    SubAgent subagent_upserted = 18;
+    Removed subagent_removed = 19;
+    DeviceTool device_upserted = 20;
+    Removed device_removed = 21;
+    // The tool profile of an organization or a workspace changed. The app
+    // asks `list_chat_tools` again for the chats it shows.
+    ToolsChanged tools_changed = 22;
+  }
+}
+
+message TerminalRemoved {
+  string terminal_id = 1;
+}
+
+// ---------------------------------------------------------------- terminals
+
+enum TerminalState {
+  TERMINAL_STATE_UNSPECIFIED = 0;
+  TERMINAL_STATE_STARTING = 1;
+  TERMINAL_STATE_RUNNING = 2;
+  TERMINAL_STATE_EXITED = 3;
+}
+
+message TerminalInfo {
+  // UUID v4, lower case, made by the host.
+  string terminal_id = 1;
+  // The title that the program set, or the name of the shell.
+  string title = 2;
+  // As given in `open_terminal`.
+  string folder = 3;
+  TerminalState state = 4;
+  uint32 epoch = 5;
+  uint32 cols = 6;
+  uint32 rows = 7;
+  uint64 created_ms = 8;
+  // Set when `state` is TERMINAL_STATE_EXITED.
+  ExitStatus exit = 9;
+  // Number of times the host started a new shell for this terminal after an
+  // engine start (ARCHITECTURE.md section 6, item 9).
+  uint32 restarts = 10;
+  // The workspace of this terminal. Empty: a terminal of no workspace.
+  string workspace_id = 11;
+  // A name that the engine gave, for example "Setup". Empty: the tab shows `title`.
+  string name = 12;
+}
+
+message ExitStatus {
+  oneof how {
+    int32 code = 1;
+    // A signal name, for example "SIGKILL".
+    string signal = 2;
+    // The process ended while no engine watched it.
+    bool unknown = 3;
+  }
+}
+
+// ----------------------------------------------------------------- commands
+
+// A request that changes something or asks for a list. The client makes
+// `command_id` once (UUID v4). The host stores the result and returns the
+// same result for the same ID.
+message Command {
+  string command_id = 1;
+  oneof body {
+    OpenTerminal open_terminal = 2;
+    ResizeTerminal resize_terminal = 3;
+    CloseTerminal close_terminal = 4;
+    ListTerminals list_terminals = 5;
+    // Part 2 (CONTRACTS-2.md section 5).
+    ListFolder list_folder = 6;
+    OpenProject open_project = 7;
+    ListRepos list_repos = 8;
+    CloneProject clone_project = 9;
+    CreateProject create_project = 10;
+    UpdateProject update_project = 11;
+    RemoveProject remove_project = 12;
+    CreateWorkspace create_workspace = 13;
+    RetryWorkspace retry_workspace = 14;
+    DiscardWorkspace discard_workspace = 15;
+    CopyAgain copy_again = 16;
+    CreateOrganization create_organization = 17;
+    UpdateOrganization update_organization = 18;
+    CreateGitLogin create_git_login = 19;
+    CheckGitLogin check_git_login = 20;
+    // Part 3 (CONTRACTS-3.md section 11.1).
+    CreateChat create_chat = 21;
+    UpdateChat update_chat = 22;
+    SendPrompt send_prompt = 23;
+    CancelPrompt cancel_prompt = 24;
+    InterruptChat interrupt_chat = 25;
+    AnswerApproval answer_approval = 26;
+    StopChat stop_chat = 27;
+    RetryChat retry_chat = 28;
+    ReadEvents read_events = 29;
+    ListCheckpoints list_checkpoints = 30;
+    RestoreCheckpoint restore_checkpoint = 31;
+    // Part 3, third version of CONTRACTS-3.md (sections 15 and 16).
+    UploadAttachment upload_attachment = 32;
+    HubCall hub_call = 33;
+    // Part 6 (CONTRACTS-6.md).
+    ListFiles list_files = 34;
+    ReadFile read_file = 35;
+    WriteFile write_file = 36;
+    DiffWorkspace diff_workspace = 37;
+    DiffFile diff_file = 38;
+    CreatePullRequest create_pull_request = 39;
+    PreviewArchive preview_archive = 40;
+    ArchiveWorkspace archive_workspace = 41;
+    RestoreWorkspace restore_workspace = 42;
+    DeleteWorkspace delete_workspace = 43;
+    UsageQuery usage_query = 44;
+    LimitHistory limit_history = 45;
+    PushBranch push_branch = 46;
+    // Part 5 (CONTRACTS-5.md section 2). Numbers 34 to 46 are part 6.
+    UpsertAgent upsert_agent = 47;
+    RemoveAgent remove_agent = 48;
+    CheckAgent check_agent = 49;
+    OpenAgentLogin open_agent_login = 50;
+    ListModels list_models = 51;
+    AllowProjectConfig allow_project_config = 52;
+    RemoveNestedRepo remove_nested_repo = 53;
+    ReadProjectConfig read_project_config = 54;
+    // Part 4 (CONTRACTS-4.md section 2). Numbers 47 to 54 are part 5.
+    UpsertMcpServer upsert_mcp_server = 55;
+    RemoveMcpServer remove_mcp_server = 56;
+    SetMcpSecret set_mcp_secret = 57;
+    BeginMcpLogin begin_mcp_login = 58;
+    FinishMcpLogin finish_mcp_login = 59;
+    ReconnectMcpServer reconnect_mcp_server = 60;
+    ListChatTools list_chat_tools = 61;
+    SetToolState set_tool_state = 62;
+    UpsertSubAgent upsert_subagent = 63;
+    RemoveSubAgent remove_subagent = 64;
+    ReadSubAgent read_subagent = 65;
+    RegisterDevice register_device = 66;
+    UnregisterDevice unregister_device = 67;
+    AnswerDeviceRun answer_device_run = 68;
+    RunDeviceCommand run_device_command = 69;
+  }
+}
+
+message CommandResult {
+  string command_id = 1;
+  oneof result {
+    Error error = 2;
+    // For open_terminal and resize_terminal.
+    TerminalInfo terminal = 3;
+    // For list_terminals.
+    TerminalList terminals = 4;
+    // For close_terminal, remove_project and discard_workspace.
+    Done done = 5;
+    // For list_folder.
+    FolderList folder = 6;
+    // For open_project, clone_project, create_project and update_project.
+    Project project = 7;
+    // For list_repos.
+    RepoList repos = 8;
+    // For create_workspace, retry_workspace and copy_again.
+    Workspace workspace = 9;
+    // For create_organization and update_organization.
+    Organization organization = 10;
+    // For create_git_login and check_git_login.
+    GitLogin git_login = 11;
+    // For create_chat and update_chat.
+    Chat chat = 12;
+    // For send_prompt.
+    PromptStatus prompt = 13;
+    // For read_events.
+    EventList events = 14;
+    // For list_checkpoints.
+    CheckpointList checkpoints = 15;
+    // For restore_checkpoint: the checkpoint that holds the state before the restore.
+    Checkpoint checkpoint = 16;
+    // For upload_attachment.
+    UploadStatus upload = 17;
+    // For hub_call.
+    HubReply hub_reply = 18;
+    // Part 6.
+    FileList files = 19;
+    // For read_file and write_file.
+    FileContent file = 20;
+    WorkspaceDiff diff = 21;
+    FileDiff file_diff = 22;
+    PullRequest pull_request = 23;
+    ArchivePreview archive_preview = 24;
+    UsageReport usage_report = 25;
+    LimitSamples limit_samples = 26;
+    // Part 5. Numbers 19 to 26 are part 6. open_agent_login answers `terminal`.
+    // For upsert_agent.
+    Agent agent = 27;
+    // For check_agent.
+    AgentStatus agent_status = 28;
+    // For list_models.
+    ModelList models = 29;
+    // For restore_checkpoint: nothing was restored, the owner must choose (CONTRACTS-5.md section 16).
+    CheckNeeded check_needed = 30;
+    // For read_project_config.
+    ProjectConfig project_config = 31;
+    // Part 4. Numbers 27 to 31 are part 5.
+    // For upsert_mcp_server, finish_mcp_login and reconnect_mcp_server.
+    McpServer mcp_server = 32;
+    // For begin_mcp_login.
+    McpLogin mcp_login = 33;
+    // For list_chat_tools.
+    ChatTools chat_tools = 34;
+    // For upsert_subagent and read_subagent (with its `prompt`).
+    SubAgent subagent = 35;
+    // For register_device.
+    DeviceTool device = 36;
+    // For run_device_command (on a Local engine only).
+    DeviceRunResult device_run_result = 37;
+  }
+}
+
+// Starts the login shell of the host user.
+message OpenTerminal {
+  // What the owner typed or picked. Empty: the home folder of the host user.
+  // A leading "~" is the home folder. Part 2 replaces this field by a
+  // workspace ID or a folder token (ARCHITECTURE.md section 12, rule 1).
+  string folder = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+  // Part 2: the terminal starts in the folder of this workspace, with the
+  // environment of the workspace. At most one of `folder`, `workspace_id`
+  // and `folder_token` is set.
+  string workspace_id = 4;
+  // Part 2: a folder of the host, from `list_folder`.
+  string folder_token = 5;
+}
+
+message ResizeTerminal {
+  string terminal_id = 1;
+  uint32 cols = 2;
+  uint32 rows = 3;
+}
+
+// Runs the stop sequence and removes the terminal from the list. The log
+// stays on disk.
+message CloseTerminal {
+  string terminal_id = 1;
+}
+
+message ListTerminals {}
+
+message TerminalList {
+  repeated TerminalInfo terminals = 1;
+}
+
+message Done {}
+
+// ------------------------------------------------------------------- errors
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  // A field is missing or out of range.
+  ERROR_CODE_INVALID_ARGUMENT = 1;
+  // No such terminal or stream.
+  ERROR_CODE_NOT_FOUND = 2;
+  // Input for an epoch that is over. The bytes were dropped.
+  ERROR_CODE_STALE_EPOCH = 3;
+  // Input or resize for a terminal whose process ended.
+  ERROR_CODE_TERMINAL_EXITED = 4;
+  // A limit of CONTRACTS.md section 5.
+  ERROR_CODE_LIMIT_EXCEEDED = 5;
+  // The shell did not start.
+  ERROR_CODE_SPAWN_FAILED = 6;
+  // A frame that breaks CONTRACTS.md section 2.
+  ERROR_CODE_BAD_FRAME = 7;
+  // The engine stops.
+  ERROR_CODE_SHUTTING_DOWN = 8;
+  // No frame from the client for two ping intervals.
+  ERROR_CODE_PING_TIMEOUT = 9;
+  // A fault of the engine. The cause is in the engine log.
+  ERROR_CODE_INTERNAL = 10;
+  // Part 2. A name, a folder or a repository that exists already.
+  ERROR_CODE_ALREADY_EXISTS = 11;
+  // Part 2. The state does not allow the command: a workspace that is not
+  // `failed`, a project that still has workspaces, a login that is not
+  // logged in, a path that git tracks.
+  ERROR_CODE_FAILED_PRECONDITION = 12;
+  // Part 2. `git` or `gh` ended with an error. The message holds the end of
+  // what the tool printed.
+  ERROR_CODE_TOOL_FAILED = 13;
+}
+
+message Error {
+  ErrorCode code = 1;
+  // For people and logs. Code never reads it.
+  string message = 2;
+}
+
+// ====================================================================== part 2
+// Projects, workspaces, organizations and GitHub logins. CONTRACTS-2.md.
+
+message Removed {
+  string id = 1;
+}
+
+// ------------------------------------------------------------ organizations
+
+// A named group, for example "Work" and "Personal" (ARCHITECTURE.md section 19).
+message Organization {
+  // UUID v4, made by the client in `create_organization`. The same
+  // organization has the same ID on every host.
+  string organization_id = 1;
+  string name = 2;
+  // The GitHub login of this organization on this host. Empty: none.
+  string git_login_id = 3;
+  // The git identity of commits in the workspaces of this organization.
+  // Empty: the identity of the host user.
+  string git_name = 4;
+  string git_email = 5;
+  // The accounts of each agent, in the order in which they are used.
+  repeated AgentAccount accounts = 6;
+  uint64 created_ms = 7;
+  // Part 6: "automatic" (the default, also when empty) or "manual": the
+  // change of account of a chat at a limit (CONTRACTS-6.md 9.2).
+  string account_change = 8;
+}
+
+// One login of one agent, for example the second Claude account. Part 2
+// stores the list and its order. Part 3 uses it.
+message AgentAccount {
+  // UUID v4, made by the client.
+  string account_id = 1;
+  // "claude", "codex" or "acp".
+  string agent = 2;
+  // For people, for example "Claude b".
+  string name = 3;
+}
+
+message CreateOrganization {
+  string organization_id = 1;
+  string name = 2;
+}
+
+// Replaces every field of the organization except its ID and `created_ms`.
+message UpdateOrganization {
+  Organization organization = 1;
+}
+
+// ------------------------------------------------------------ GitHub logins
+
+enum GitLoginState {
+  GIT_LOGIN_STATE_UNSPECIFIED = 0;
+  // The folder exists. `gh` has no login in it yet.
+  GIT_LOGIN_STATE_LOGGED_OUT = 1;
+  GIT_LOGIN_STATE_LOGGED_IN = 2;
+}
+
+// A name plus one folder of `gh` on this host (ARCHITECTURE.md section 22.7).
+// The engine reads no token.
+message GitLogin {
+  // UUID v4, made by the host.
+  string git_login_id = 1;
+  string name = 2;
+  GitLoginState state = 3;
+  // The GitHub user name that `gh` reports. Empty when logged out.
+  string account = 4;
+  // The terminal where the owner types `gh auth login`. Empty when none runs.
+  string terminal_id = 5;
+}
+
+// Makes the folder and opens a terminal in it, named "GitHub login", with
+// `GH_CONFIG_DIR` set. The owner runs `gh auth login` there.
+message CreateGitLogin {
+  string name = 1;
+}
+
+// Asks `gh` again if the login works, and sends `git_login_upserted`.
+message CheckGitLogin {
+  string git_login_id = 1;
+}
+
+// ----------------------------------------------------------------- folders
+
+// Lists the folders inside a folder of the host, for the folder picker.
+message ListFolder {
+  // Empty: the home folder of the host user.
+  string folder_token = 1;
+}
+
+message FolderList {
+  // The names from the top of the disk down to this folder, for people.
+  // Never joined into a path by a client.
+  repeated string crumbs = 1;
+  // The folder above this one. Empty at the top of the disk.
+  string parent_token = 2;
+  // The token of this folder itself.
+  string folder_token = 3;
+  repeated FolderEntry entries = 4;
+}
+
+message FolderEntry {
+  // Opaque. Only the engine that made it can read it (CONTRACTS-2.md 5.2).
+  string folder_token = 1;
+  string name = 2;
+  // True when the folder holds a `.git` entry.
+  bool is_git = 3;
+  // True when a project of this host has this folder as its main folder.
+  bool is_project = 4;
+}
+
+// ---------------------------------------------------------------- projects
+
+enum ProjectKind {
+  PROJECT_KIND_UNSPECIFIED = 0;
+  // A git repository. It has workspaces.
+  PROJECT_KIND_GIT = 1;
+  // A plain folder. One workspace, which is the folder itself. No branch.
+  PROJECT_KIND_FOLDER = 2;
+}
+
+// Where the settings of a project came from at the last read.
+enum SettingsSource {
+  SETTINGS_SOURCE_UNSPECIFIED = 0;
+  // No `pitwall.json` in the main folder: the values of the engine.
+  SETTINGS_SOURCE_ENGINE = 1;
+  // `pitwall.json` of the main folder, and git has it as it is.
+  SETTINGS_SOURCE_FILE = 2;
+  // `pitwall.json` of the main folder, with changes that are not committed.
+  SETTINGS_SOURCE_FILE_CHANGED = 3;
+  // `pitwall.json` exists and cannot be read. The values are the last good
+  // ones, and `settings_error` says why.
+  SETTINGS_SOURCE_FILE_BROKEN = 4;
+}
+
+// The settings that live in `pitwall.json` of the project (CONTRACTS-2.md
+// section 4). Shared with everyone who has the repository.
+message ProjectSettings {
+  // A new workspace starts from this branch, and its PR targets it.
+  string base_branch = 1;
+  // Patterns of files of the main folder that a new workspace gets as a copy.
+  repeated string copy_list = 2;
+  // Folders that live one time in the main folder. A workspace gets a link.
+  repeated string shared_folders = 3;
+  // Runs in the "Setup" terminal of a new workspace. Empty: none.
+  string setup_command = 4;
+  // Folder names that a command can build again, added to the default list.
+  repeated string rebuildable = 5;
+}
+
+message Project {
+  // UUID v4, made by the host.
+  string project_id = 1;
+  string name = 2;
+  string organization_id = 3;
+  ProjectKind kind = 4;
+  // Empty when the repository has no origin, or when its origin is a path of
+  // the host. Never with a user or a password.
+  string origin_url = 5;
+  ProjectSettings settings = 6;
+  SettingsSource settings_source = 7;
+  string settings_error = 8;
+  // Private, kept in the engine: put before the name of each new branch.
+  string branch_prefix = 9;
+  uint64 created_ms = 10;
+  // The name of the main folder, without the folders above it.
+  string folder_name = 11;
+  // True when the owner approved the setup command of now on this host, or
+  // when there is none. False: a new workspace types it into its Setup tab
+  // and waits for the Return of the owner.
+  bool setup_approved = 12;
+}
+
+// Registers a folder of the host as a project.
+message OpenProject {
+  string folder_token = 1;
+  // Empty: the first organization of the host.
+  string organization_id = 2;
+}
+
+// The repositories that the login can clone, from `gh repo list`.
+message ListRepos {
+  string git_login_id = 1;
+  // Empty: the repositories of the user of the login. Else a GitHub
+  // organization or user.
+  string owner = 2;
+}
+
+message RepoList {
+  repeated Repo repos = 1;
+}
+
+message Repo {
+  // "owner/name".
+  string name_with_owner = 1;
+  string description = 2;
+  bool private = 3;
+  // True when a project of this host has this repository as its origin.
+  bool is_project = 4;
+}
+
+// `gh repo clone` into `<projects folder>/<name>`.
+message CloneProject {
+  string git_login_id = 1;
+  // "owner/name".
+  string repo = 2;
+  string organization_id = 3;
+}
+
+// A new folder `<projects folder>/<name>` with git and a first commit. With
+// a login: also a GitHub repository, and a push.
+message CreateProject {
+  string name = 1;
+  // Empty: no GitHub repository.
+  string git_login_id = 2;
+  bool private = 3;
+  string organization_id = 4;
+}
+
+// Replaces the name, the organization and the branch prefix. With `settings`
+// set, also the settings, which are written to `pitwall.json` of the main
+// folder. With `settings` not set, the file is not touched.
+message UpdateProject {
+  string project_id = 1;
+  string name = 2;
+  string organization_id = 3;
+  ProjectSettings settings = 4;
+  string branch_prefix = 5;
+  // The state of the tick "run this command by itself", for the setup
+  // command of `settings` in this same update: true stores the approval of
+  // that text on this host, false removes a stored one. True without
+  // `settings` is INVALID_ARGUMENT: the approval is for the text that the
+  // owner saw. Never set as a side effect of another change.
+  bool approve_setup = 6;
+}
+
+// Removes the record of a project that has no workspace. No file is touched.
+message RemoveProject {
+  string project_id = 1;
+}
+
+// -------------------------------------------------------------- workspaces
+
+enum WorkspaceState {
+  WORKSPACE_STATE_UNSPECIFIED = 0;
+  WORKSPACE_STATE_CREATING = 1;
+  WORKSPACE_STATE_READY = 2;
+  // Parts 6 and 8. No command of part 2 leads to these four.
+  WORKSPACE_STATE_ARCHIVING = 3;
+  WORKSPACE_STATE_ARCHIVED = 4;
+  WORKSPACE_STATE_RESTORING = 5;
+  WORKSPACE_STATE_MOVED = 6;
+  // `step` says where it stopped, and `error` why.
+  WORKSPACE_STATE_FAILED = 7;
+}
+
+// The steps of `create_workspace`, in their order (CONTRACTS-2.md section 6).
+enum WorkspaceStep {
+  WORKSPACE_STEP_UNSPECIFIED = 0;
+  WORKSPACE_STEP_NAME = 1;
+  WORKSPACE_STEP_WORKTREE = 2;
+  WORKSPACE_STEP_COPY = 3;
+  WORKSPACE_STEP_SHARED = 4;
+  WORKSPACE_STEP_CONTEXT = 5;
+  WORKSPACE_STEP_PORTS = 6;
+  WORKSPACE_STEP_SETUP = 7;
+  // Part 6: the step of ARCHIVING and RESTORING (CONTRACTS-6.md 7.1).
+  WORKSPACE_STEP_ARCHIVE = 8;
+  WORKSPACE_STEP_RESTORE = 9;
+}
+
+message Workspace {
+  // UUID v4, made by the host.
+  string workspace_id = 1;
+  string project_id = 2;
+  // A city name, for example "caracas" or "caracas-2". Empty until the step
+  // NAME is done.
+  string name = 3;
+  // Empty for a project of kind FOLDER.
+  string branch = 4;
+  // What the worktree was made from, for example "origin/main".
+  string start_ref = 5;
+  WorkspaceState state = 6;
+  // While CREATING: the step that runs. When FAILED: the step that failed.
+  WorkspaceStep step = 7;
+  // Set when FAILED.
+  Error error = 8;
+  // The first port of the block of this workspace. 0 until the step PORTS.
+  uint32 port_base = 9;
+  // The terminal "Setup". Empty when the project has no setup command.
+  string setup_terminal_id = 10;
+  uint64 created_ms = 11;
+  // Part 6: when the workspace was archived. 0: it is not.
+  uint64 archived_ms = 12;
+}
+
+// Makes a workspace. The result comes at once, in the state CREATING. The
+// steps then run, and each change comes as `workspace_upserted`.
+message CreateWorkspace {
+  string project_id = 1;
+  // What the workspace starts from. None set: the base branch of the project.
+  oneof start {
+    // A branch of origin, by its name.
+    string branch = 2;
+    // A pull request of origin, by its number: its head.
+    uint32 pull_request = 3;
+    // The branch of another workspace of the same project.
+    string workspace_id = 4;
+    // Part 6: the worktree is on this branch itself, with no new branch
+    // (the move off Conductor, CONTRACTS-6.md section 13).
+    string existing_branch = 5;
+  }
+}
+
+// Runs the steps again from the step that failed.
+message RetryWorkspace {
+  string workspace_id = 1;
+}
+
+// Removes a workspace in the state FAILED: its worktree folder when it
+// exists, and its record. Its branch stays.
+message DiscardWorkspace {
+  string workspace_id = 1;
+}
+
+// Replaces the copies of the copy list in the workspace by the files of the
+// main folder. The client asks the owner first.
+message CopyAgain {
+  string workspace_id = 1;
+}
+
+// --------------------------------------------------------------- git stream
+
+// The state of the `git:<workspace_id>` stream. Always sent whole.
+message GitState {
+  string branch = 1;
+  // Commits of `origin/<base branch>` that the branch does not have.
+  uint32 behind = 2;
+  // Commits of the branch that `origin/<base branch>` does not have.
+  uint32 ahead = 3;
+  // When the engine last fetched the project, on the clock of the host. 0: never.
+  uint64 fetched_ms = 4;
+  // Why the last fetch failed. Empty when it worked.
+  string fetch_error = 5;
+  // The project has no origin: nothing is ever fetched.
+  bool no_origin = 6;
+  // Part 6: the newest pull request of the branch. Unset: none.
+  PullRequest pull_request = 7;
+  // Why the last ask for the pull requests failed. Empty when it worked.
+  string pr_error = 8;
+  // Commits of the branch that `origin/<branch>` does not have.
+  uint32 unpushed = 9;
+}
+
+// The next `git_event` has `seq + 1`.
+message GitReset {
+  uint64 seq = 1;
+  GitState state = 2;
+}
+
+message GitEvent {
+  uint32 handle = 1;
+  uint64 seq = 2;
+  GitState state = 3;
+}
+
+// ------------------------------------------------------------------ part 3
+// Chats. CONTRACTS-3.md has the rules. A field that a rule calls "not set"
+// is `optional` here: 0 is a value.
+
+enum SessionState {
+  SESSION_STATE_UNSPECIFIED = 0;
+  // A process was started and printed no `init` frame yet.
+  SESSION_STATE_STARTING = 1;
+  SESSION_STATE_IDLE = 2;
+  SESSION_STATE_RUNNING = 3;
+  // An approval waits for the owner.
+  SESSION_STATE_REQUIRES_ACTION = 4;
+  // Reserved for part 4.
+  SESSION_STATE_COMPACTING = 5;
+  SESSION_STATE_LIMIT_WAIT = 6;
+  // No process.
+  SESSION_STATE_EXITED = 7;
+}
+
+message Chat {
+  // UUID v4, made by the host.
+  string chat_id = 1;
+  string workspace_id = 2;
+  // "claude" in part 3.
+  string agent = 3;
+  // The alias of the account, for example "a".
+  string account = 4;
+  string title = 5;
+  // Empty: the default of the agent.
+  string model = 6;
+  string effort = 7;
+  // The session ID of the agent. Empty until its first `init` frame.
+  string native_session_id = 8;
+  SessionState state = 9;
+  // The sequence number of the newest stored event.
+  uint64 last_seq = 10;
+  uint32 pending_approvals = 11;
+  uint64 created_ms = 12;
+  uint64 active_ms = 13;
+  // Accepted prompts that wait in the queue.
+  uint32 queued = 14;
+  // Part 6: in LIMIT_WAIT, the earliest reset of a full window. 0: not known.
+  uint64 resets_at_ms = 15;
+  // Part 5: what the app may show for this chat: "images", "model_list",
+  // "effort", "deny_message", "account", "limits" (CONTRACTS-5.md 3.6).
+  // Number 15 is part 6. `agent` holds the ID of an agent entry since part 5.
+  repeated string capabilities = 16;
+  // Part 4: the chat whose `run_agent` call made this chat (CONTRACTS-4.md
+  // section 13). Empty: a chat of the owner. Number 16 is part 5.
+  string parent_chat_id = 17;
+}
+
+// The place of a record in the journal of its chat.
+message RecordRef {
+  // From 1.
+  uint32 segment = 1;
+  uint64 offset = 2;
+}
+
+message PromptBlock {
+  oneof block {
+    string text = 1;
+    Attachment attachment = 2;
+  }
+}
+
+message Attachment {
+  // `.context/attachments/<id>/<name>`, relative to the folder of the workspace.
+  string path = 1;
+  // For example "image/png".
+  string media_type = 2;
+}
+
+// One part of a file that the owner attached (CONTRACTS-3.md section 15).
+message UploadAttachment {
+  string workspace_id = 1;
+  // UUID v4, made by the client, one for each file.
+  string upload_id = 2;
+  // The name of the file as the owner had it. The engine cleans it (15.2).
+  string name = 3;
+  // For example "image/png".
+  string media_type = 4;
+  // The size of the whole file. The same in every part.
+  uint64 total_bytes = 5;
+  // The count of bytes that the engine holds for this upload.
+  uint64 offset = 6;
+  // At most UPLOAD_CHUNK_MAX_BYTES.
+  bytes data = 7;
+  // The last part: the file is complete.
+  bool last = 8;
+}
+
+message UploadStatus {
+  // `.context/attachments/<upload_id>/<name>`. Empty until `complete`.
+  string path = 1;
+  // The bytes that the engine holds. The next part starts there.
+  uint64 received = 2;
+  bool complete = 3;
+}
+
+// One JSON-RPC message of an agent to the tool hub (CONTRACTS-3.md section 16).
+message HubCall {
+  string chat_id = 1;
+  // One JSON-RPC message, with no line end.
+  string message = 2;
+}
+
+message HubReply {
+  // One JSON-RPC message. Empty for a notification.
+  string reply = 1;
+}
+
+enum PromptState {
+  PROMPT_STATE_UNSPECIFIED = 0;
+  // The engine has the prompt in its journal.
+  PROMPT_STATE_ACCEPTED = 1;
+  // The engine wrote it to the agent: its turn started.
+  PROMPT_STATE_DELIVERED = 2;
+  // It left the queue before a turn.
+  PROMPT_STATE_CANCELLED = 3;
+}
+
+message PromptStatus {
+  string prompt_id = 1;
+  PromptState state = 2;
+  // Set when DELIVERED.
+  string turn_id = 3;
+}
+
+// A prompt of the queue, in a `SessionReset`.
+message QueuedPrompt {
+  string prompt_id = 1;
+  // A preview: each text is cut at PROMPT_PREVIEW_MAX_BYTES.
+  repeated PromptBlock blocks = 2;
+  bool cut = 3;
+}
+
+enum ItemKind {
+  ITEM_KIND_UNSPECIFIED = 0;
+  ITEM_KIND_USER_MESSAGE = 1;
+  ITEM_KIND_ASSISTANT_TEXT = 2;
+  ITEM_KIND_REASONING = 3;
+  ITEM_KIND_TOOL_CALL = 4;
+}
+
+enum ToolKind {
+  TOOL_KIND_UNSPECIFIED = 0;
+  TOOL_KIND_READ = 1;
+  TOOL_KIND_EDIT = 2;
+  TOOL_KIND_SEARCH = 3;
+  TOOL_KIND_EXECUTE = 4;
+  TOOL_KIND_FETCH = 5;
+  TOOL_KIND_AGENT = 6;
+  TOOL_KIND_QUESTION = 7;
+  TOOL_KIND_PLAN_EXIT = 8;
+  TOOL_KIND_MCP = 9;
+  TOOL_KIND_OTHER = 10;
+}
+
+enum ToolStatus {
+  TOOL_STATUS_UNSPECIFIED = 0;
+  // The call streams: its input is not complete.
+  TOOL_STATUS_PENDING = 1;
+  TOOL_STATUS_AWAITING_APPROVAL = 2;
+  TOOL_STATUS_RUNNING = 3;
+  TOOL_STATUS_COMPLETED = 4;
+  TOOL_STATUS_FAILED = 5;
+  // The owner denied it.
+  TOOL_STATUS_DECLINED = 6;
+  // The turn ended before its result.
+  TOOL_STATUS_CANCELLED = 7;
+}
+
+// One item of a chat. The fields of the other kinds are empty.
+message Item {
+  string item_id = 1;
+  ItemKind kind = 2;
+  // user_message.
+  repeated PromptBlock blocks = 3;
+  // user_message: the agent made it, not the owner.
+  bool synthetic = 4;
+  // assistant_text and reasoning.
+  string text = 5;
+  // `text`, or a text block of `blocks`, was cut (CONTRACTS-3.md 5.6).
+  bool text_cut = 18;
+  // assistant_text.
+  string model = 6;
+  // reasoning.
+  bool redacted = 7;
+  optional uint32 estimated_tokens = 8;
+  // tool_call.
+  string name = 9;
+  ToolKind tool_kind = 10;
+  string title = 11;
+  string input_json = 12;
+  bool input_cut = 13;
+  ToolStatus status = 14;
+  string output = 15;
+  bool output_cut = 16;
+  // tool_call: the tool call of the sub-agent that made this call.
+  string parent_item_id = 17;
+}
+
+enum DeltaChannel {
+  DELTA_CHANNEL_UNSPECIFIED = 0;
+  DELTA_CHANNEL_TEXT = 1;
+  DELTA_CHANNEL_REASONING = 2;
+  // The input of a tool call, as pieces of JSON text.
+  DELTA_CHANNEL_ARGS = 3;
+  // Part 5: the output of a tool call while it runs (Codex).
+  DELTA_CHANNEL_OUTPUT = 4;
+}
+
+message SessionStarted {
+  string native_session_id = 1;
+  string agent_version = 2;
+  string model = 3;
+  string permission_mode = 4;
+  reserved 5;
+  repeated string tools = 6;
+  repeated string commands = 7;
+  repeated string capabilities = 8;
+}
+
+message SessionStateChanged {
+  SessionState state = 1;
+}
+
+message TurnStarted {
+  string prompt_id = 1;
+}
+
+message PromptEvent {
+  string prompt_id = 1;
+  PromptState state = 2;
+  // For ACCEPTED: a preview, each text cut at PROMPT_PREVIEW_MAX_BYTES.
+  repeated PromptBlock blocks = 3;
+  bool cut = 4;
+}
+
+message ItemStarted {
+  Item item = 1;
+}
+
+message ItemDelta {
+  DeltaChannel channel = 1;
+  string text = 2;
+  // For a reasoning item: the count that the agent estimates so far.
+  optional uint32 estimated_tokens = 3;
+  // The text is the end of what came so far, not all of it (11.2 rule 5).
+  bool cut = 4;
+  // Bytes of this channel of this item before this text.
+  uint64 offset = 5;
+}
+
+message ItemUpdated {
+  Item item = 1;
+}
+
+message ItemCompleted {
+  Item item = 1;
+}
+
+enum ApprovalOption {
+  APPROVAL_OPTION_UNSPECIFIED = 0;
+  APPROVAL_OPTION_ALLOW_ONCE = 1;
+  APPROVAL_OPTION_ALLOW_SESSION = 2;
+  APPROVAL_OPTION_DENY = 3;
+  // Part 5: deny, and end the turn (the decision `cancel` of Codex).
+  APPROVAL_OPTION_DENY_AND_STOP = 4;
+  // Part 4: allow, and never ask again for this hub tool in this
+  // organization (CONTRACTS-4.md section 9). Number 4 is part 5.
+  APPROVAL_OPTION_ALLOW_ALWAYS = 5;
+}
+
+message ApprovalRequested {
+  string request_id = 1;
+  string tool_name = 2;
+  string title = 3;
+  string description = 4;
+  string input_json = 5;
+  bool input_cut = 6;
+  repeated ApprovalOption options = 7;
+  // Part 5: the answers that an ACP agent offers, in its order. When not
+  // empty, the app shows these and answers with `choice_id`.
+  repeated ApprovalChoice choices = 8;
+  // Part 4: set when the engine asks, for a tool of an outside MCP server:
+  // the name of that server. "pitwall" for `run_agent`. Empty when the
+  // agent asks (CONTRACTS-4.md section 9). Number 8 is part 5.
+  string server = 9;
+}
+
+enum ApprovalOutcome {
+  APPROVAL_OUTCOME_UNSPECIFIED = 0;
+  APPROVAL_OUTCOME_ALLOW_ONCE = 1;
+  APPROVAL_OUTCOME_ALLOW_SESSION = 2;
+  APPROVAL_OUTCOME_DENY = 3;
+  // The process ended.
+  APPROVAL_OUTCOME_EXPIRED = 4;
+  // The agent took the question back, or the turn ended.
+  APPROVAL_OUTCOME_CANCELLED = 5;
+  // Part 5.
+  APPROVAL_OUTCOME_DENY_AND_STOP = 6;
+  // Part 4. Number 6 is part 5.
+  APPROVAL_OUTCOME_ALLOW_ALWAYS = 7;
+}
+
+enum ApprovalBy {
+  APPROVAL_BY_UNSPECIFIED = 0;
+  APPROVAL_BY_USER = 1;
+  APPROVAL_BY_AGENT = 2;
+  APPROVAL_BY_PROCESS_END = 3;
+  // Part 4: a question of the engine that nobody answered in
+  // HUB_APPROVAL_WAIT (CONTRACTS-4.md section 9).
+  APPROVAL_BY_TIME_LIMIT = 4;
+}
+
+message ApprovalResolved {
+  string request_id = 1;
+  ApprovalOutcome outcome = 2;
+  ApprovalBy by = 3;
+}
+
+// The amounts of one model in one turn. Not set: the agent did not report it.
+message ModelUsage {
+  string model = 1;
+  optional uint64 input_new = 2;
+  optional uint64 cache_read = 3;
+  optional uint64 cache_write = 4;
+  optional uint64 output = 5;
+  optional uint64 reasoning = 6;
+  optional double cost_reported_usd = 7;
+  optional uint64 context_window = 8;
+}
+
+message UsageUpdated {
+  // After a message of the agent: the tokens that its request held.
+  optional uint64 context_used = 1;
+  string model = 2;
+  // After the end of a turn: one entry for each model.
+  repeated ModelUsage turn = 3;
+}
+
+message LimitWindow {
+  // The native name of the window, for example "seven_day".
+  string id = 1;
+  optional double used_percent = 2;
+  // 0: not reported.
+  uint64 resets_at_ms = 3;
+  string status = 4;
+}
+
+message RateLimitUpdated {
+  repeated LimitWindow windows = 1;
+  // "event" for a frame of the agent.
+  string source = 2;
+}
+
+enum NoticeLevel {
+  NOTICE_LEVEL_UNSPECIFIED = 0;
+  NOTICE_LEVEL_INFO = 1;
+  NOTICE_LEVEL_WARNING = 2;
+  NOTICE_LEVEL_ERROR = 3;
+}
+
+message Notice {
+  NoticeLevel level = 1;
+  string text = 2;
+  // Part 5: the button that the app shows under this notice: "install", "login",
+  // "new_session", "choose_model", "manage_agents", "retry", "project_config", "nested_repo", "fix_on_host", or empty (CONTRACTS-5.md 18.6).
+  string action = 3;
+  // Part 5: what the action is about: a path relative to the folder of the
+  // workspace ("project_config", "nested_repo"). Else empty.
+  string subject = 4;
+}
+
+enum TurnStatus {
+  TURN_STATUS_UNSPECIFIED = 0;
+  TURN_STATUS_COMPLETED = 1;
+  TURN_STATUS_INTERRUPTED = 2;
+  TURN_STATUS_FAILED = 3;
+  TURN_STATUS_MAX_TURNS = 4;
+}
+
+message TurnCompleted {
+  TurnStatus status = 1;
+  // Set when FAILED: "process_exit", or "agent" for an error that the agent reported.
+  string error_category = 2;
+  string error_message = 3;
+  optional uint64 duration_ms = 4;
+  optional uint32 num_turns = 5;
+  // Part 6: the turn ended at a usage limit of the account (CONTRACTS-6.md 9.2).
+  bool limit = 6;
+}
+
+message SessionExited {
+  optional int32 code = 1;
+  string signal = 2;
+  // "stopped", "crashed", "idle" or "engine_stop".
+  string reason = 3;
+}
+
+enum CheckpointKind {
+  CHECKPOINT_KIND_UNSPECIFIED = 0;
+  CHECKPOINT_KIND_BEFORE_PROMPT = 1;
+  CHECKPOINT_KIND_TURN_END = 2;
+  CHECKPOINT_KIND_BEFORE_RESTORE = 3;
+  // Part 6: the last state of a workspace before its archive.
+  CHECKPOINT_KIND_BEFORE_ARCHIVE = 4;
+}
+
+message CheckpointEvent {
+  uint32 n = 1;
+  CheckpointKind kind = 2;
+  // The files were restored to checkpoint `n`.
+  bool restored = 3;
+  // For a restore: the checkpoint that holds the state before it.
+  uint32 saved_as = 4;
+}
+
+message RawEvent {
+  // `<type>` or `<type>/<subtype>` of the frame, or "not_json".
+  string native_type = 1;
+}
+
+// One event of a chat (CONTRACTS-3.md section 5).
+message AgentEvent {
+  // From 1, with no gap, for a stored event. 0: a transient event.
+  uint64 seq = 1;
+  uint64 ts_ms = 2;
+  string turn_id = 3;
+  string item_id = 4;
+  // Set for a stored event, and only for one (CONTRACTS-3.md 5.1 rule 3).
+  RecordRef raw_ref = 5;
+  oneof body {
+    SessionStarted session_started = 10;
+    SessionStateChanged session_state = 11;
+    TurnStarted turn_started = 12;
+    PromptEvent prompt = 13;
+    ItemStarted item_started = 14;
+    ItemDelta item_delta = 15;
+    ItemUpdated item_updated = 16;
+    ItemCompleted item_completed = 17;
+    ApprovalRequested approval_requested = 18;
+    ApprovalResolved approval_resolved = 19;
+    UsageUpdated usage_updated = 20;
+    RateLimitUpdated ratelimit_updated = 21;
+    Notice notice = 22;
+    TurnCompleted turn_completed = 23;
+    SessionExited session_exited = 24;
+    CheckpointEvent checkpoint = 25;
+    RawEvent raw = 26;
+    // Part 4: this chat started a nested chat with `run_agent`.
+    NestedRun nested_run = 27;
+  }
+}
+
+message SessionEvent {
+  uint32 handle = 1;
+  AgentEvent event = 2;
+}
+
+// The stored events with `seq` above `seq` follow.
+message SessionReset {
+  uint64 seq = 1;
+  Chat chat = 2;
+  repeated QueuedPrompt queue = 3;
+  // The approvals that wait, as their `approval_requested` events.
+  repeated AgentEvent pending_approvals = 4;
+  reserved 5;
+}
+
+message CreateChat {
+  string workspace_id = 1;
+  // Empty: the first account of the organization (CONTRACTS-3.md 3.2).
+  string account = 2;
+  string model = 3;
+  string effort = 4;
+  // Part 5: the ID of an agent entry. Empty: "claude".
+  string agent = 5;
+}
+
+// Only a field that is set changes.
+message UpdateChat {
+  string chat_id = 1;
+  optional string title = 2;
+  optional string model = 3;
+  optional string effort = 4;
+  // Part 6: the name of another account of the organization for the agent
+  // of the chat, or "a" (CONTRACTS-6.md 9.1).
+  optional string account = 5;
+  // Part 5: true forgets the session of the agent. The next process starts
+  // a new one (CONTRACTS-5.md 5.5). Number 5 is part 6.
+  optional bool new_session = 6;
+}
+
+message SendPrompt {
+  string chat_id = 1;
+  // UUID v4, made by the client.
+  string prompt_id = 2;
+  repeated PromptBlock blocks = 3;
+}
+
+message CancelPrompt {
+  string chat_id = 1;
+  string prompt_id = 2;
+}
+
+message InterruptChat {
+  string chat_id = 1;
+  bool cancel_queued = 2;
+}
+
+message AnswerApproval {
+  string chat_id = 1;
+  string request_id = 2;
+  ApprovalOption decision = 3;
+  // For DENY: what the agent is told.
+  string message = 4;
+  // Part 5: the `id` of one of the `choices` of the request. Empty: `decision` counts.
+  string choice_id = 5;
+}
+
+message StopChat {
+  string chat_id = 1;
+}
+
+message RetryChat {
+  string chat_id = 1;
+}
+
+message ReadEvents {
+  string chat_id = 1;
+  // The answer ends at the event before this one.
+  uint64 before_seq = 2;
+}
+
+message EventList {
+  repeated AgentEvent events = 1;
+  // The number of the first event of the answer. 1: nothing is older.
+  uint64 first_seq = 2;
+}
+
+message SkippedFile {
+  string path = 1;
+  uint64 bytes = 2;
+}
+
+message Checkpoint {
+  string workspace_id = 1;
+  uint32 n = 2;
+  CheckpointKind kind = 3;
+  string turn_id = 4;
+  string branch = 5;
+  uint64 created_ms = 6;
+  repeated SkippedFile skipped = 7;
+}
+
+message ListCheckpoints {
+  string workspace_id = 1;
+}
+
+message CheckpointList {
+  repeated Checkpoint checkpoints = 1;
+}
+
+message RestoreCheckpoint {
+  string workspace_id = 1;
+  uint32 n = 2;
+  // The chat that gets the line "restored". Empty: none.
+  string chat_id = 3;
+  // Part 5: how the commit of the checkpoint is checked before the restore
+  // (CONTRACTS-5.md section 16 rule 5).
+  CheckpointCheck check = 4;
+}
+
+// ====================================================================== part 6
+// Review and the move off Conductor. CONTRACTS-6.md.
+
+message ListFiles {
+  string workspace_id = 1;
+  // The last path of the page before. Empty: from the first.
+  string after = 2;
+}
+
+enum FileKind {
+  FILE_KIND_UNSPECIFIED = 0;
+  FILE_KIND_FILE = 1;
+  FILE_KIND_LINK = 2;
+  FILE_KIND_SUBMODULE = 3;
+}
+
+enum FileGitState {
+  FILE_GIT_STATE_UNSPECIFIED = 0;
+  FILE_GIT_STATE_CLEAN = 1;
+  FILE_GIT_STATE_MODIFIED = 2;
+  FILE_GIT_STATE_ADDED = 3;
+  FILE_GIT_STATE_DELETED = 4;
+  FILE_GIT_STATE_RENAMED = 5;
+  FILE_GIT_STATE_UNTRACKED = 6;
+  FILE_GIT_STATE_CONFLICT = 7;
+  // A root that git ignores: `.context/`, a shared folder, a file of the copy list.
+  FILE_GIT_STATE_IGNORED = 8;
+}
+
+message FileEntry {
+  // Relative to the folder of the workspace, with "/" between parts.
+  string path = 1;
+  FileKind kind = 2;
+  FileGitState git = 3;
+  uint64 bytes = 4;
+}
+
+message FileList {
+  repeated FileEntry entries = 1;
+  bool more = 2;
+  // A project of kind FOLDER, or the roots, with more than FILE_LIST_MAX files.
+  bool cut = 3;
+  // Paths that are not UTF-8: not listed.
+  uint32 skipped_names = 4;
+}
+
+message ReadFile {
+  string workspace_id = 1;
+  string path = 2;
+  uint64 offset = 3;
+  // At most FILE_READ_MAX_BYTES count.
+  uint32 max_bytes = 4;
+}
+
+message FileContent {
+  string path = 1;
+  // The SHA-256 of the whole file, 64 hex characters. Empty above FILE_READ_MAX_BYTES.
+  string revision = 2;
+  // The size of the whole file.
+  uint64 bytes = 3;
+  uint64 offset = 4;
+  bytes data = 5;
+  bool binary = 6;
+  uint32 mode = 7;
+  // The whole file is valid UTF-8. Set only with `revision`.
+  bool text = 9;
+  // For write_file: false when the file had another revision than
+  // `base_revision`. Nothing was written; `revision` is the one now.
+  bool written = 8;
+}
+
+message WriteFile {
+  string workspace_id = 1;
+  string path = 2;
+  // The revision that the owner read. Empty with `create`.
+  string base_revision = 3;
+  bytes data = 4;
+  bool create = 5;
+}
+
+message DiffWorkspace {
+  string workspace_id = 1;
+}
+
+enum DiffStatus {
+  DIFF_STATUS_UNSPECIFIED = 0;
+  DIFF_STATUS_ADDED = 1;
+  DIFF_STATUS_MODIFIED = 2;
+  DIFF_STATUS_DELETED = 3;
+  DIFF_STATUS_RENAMED = 4;
+  DIFF_STATUS_TYPE_CHANGED = 5;
+}
+
+message DiffEntry {
+  string path = 1;
+  // Set for a rename.
+  string old_path = 2;
+  DiffStatus status = 3;
+  // Lines. Not set for a binary file.
+  optional uint32 added = 4;
+  optional uint32 removed = 5;
+  bool binary = 6;
+}
+
+message WorkspaceDiff {
+  // For example "origin/main".
+  string base = 1;
+  // A commit ID.
+  string merge_base = 2;
+  repeated DiffEntry files = 3;
+  uint64 added = 4;
+  uint64 removed = 5;
+  // Untracked files above CHECKPOINT_FILE_MAX_BYTES: not in the diff.
+  repeated SkippedFile skipped = 6;
+  bool cut = 7;
+}
+
+message DiffFile {
+  string workspace_id = 1;
+  string path = 2;
+  // For a rename: the old path, as `diff_workspace` gave it.
+  string old_path = 3;
+}
+
+message FileDiff {
+  string path = 1;
+  // A unified diff, as git prints it.
+  string text = 2;
+  bool cut = 3;
+}
+
+message PushBranch {
+  string workspace_id = 1;
+  // With lease only, after the owner confirmed it (CONTRACTS-6.md 5.2).
+  bool force = 2;
+}
+
+message CreatePullRequest {
+  string workspace_id = 1;
+  string title = 2;
+  string body = 3;
+  bool draft = 4;
+}
+
+enum PullRequestState {
+  PULL_REQUEST_STATE_UNSPECIFIED = 0;
+  PULL_REQUEST_STATE_OPEN = 1;
+  PULL_REQUEST_STATE_DRAFT = 2;
+  PULL_REQUEST_STATE_MERGED = 3;
+  PULL_REQUEST_STATE_CLOSED = 4;
+}
+
+enum CheckState {
+  CHECK_STATE_UNSPECIFIED = 0;
+  CHECK_STATE_PENDING = 1;
+  CHECK_STATE_PASSED = 2;
+  CHECK_STATE_FAILED = 3;
+  CHECK_STATE_SKIPPED = 4;
+  CHECK_STATE_CANCELLED = 5;
+}
+
+message Check {
+  string name = 1;
+  CheckState state = 2;
+  string url = 3;
+}
+
+message PullRequest {
+  // For create_pull_request: the branch had this one already. Nothing was made.
+  bool existed = 8;
+  uint32 number = 1;
+  string url = 2;
+  PullRequestState state = 3;
+  repeated Check checks = 4;
+  uint32 checks_passed = 5;
+  uint32 checks_failed = 6;
+  uint32 checks_pending = 7;
+}
+
+message PreviewArchive {
+  string workspace_id = 1;
+}
+
+enum LostWhy {
+  LOST_WHY_UNSPECIFIED = 0;
+  // Not in git and above CHECKPOINT_FILE_MAX_BYTES.
+  LOST_WHY_TOO_LARGE = 1;
+  // Ignored by git, and not in a folder that a build makes again.
+  LOST_WHY_IGNORED = 2;
+  // A file of the copy list whose bytes are not those of the master.
+  LOST_WHY_CHANGED_COPY = 3;
+  // A folder that is a git repository of its own.
+  LOST_WHY_NESTED_REPO = 4;
+  // A file whose bytes a checkout would change: git changes its line ends,
+  // or a clean filter changes its size (CONTRACTS-6.md decision 37). A
+  // restore would write the bytes of the tree, not those on the disk.
+  LOST_WHY_CHANGED_BYTES = 5;
+}
+
+message LostFile {
+  // "…" for the entry that counts the rest.
+  string path = 1;
+  uint64 bytes = 2;
+  LostWhy why = 3;
+  // For the entry "…": how many files it stands for.
+  uint32 count = 4;
+}
+
+message ArchivePreview {
+  repeated LostFile lost = 1;
+  // Chats with a turn that runs.
+  repeated string running_chats = 2;
+  // Terminals that are alive.
+  repeated string live_terminals = 3;
+}
+
+enum LostChoice {
+  LOST_CHOICE_UNSPECIFIED = 0;
+  LOST_CHOICE_MOVE_TO_SHARED = 1;
+  LOST_CHOICE_KEEP = 2;
+  LOST_CHOICE_DELETE = 3;
+}
+
+message ArchiveChoice {
+  string path = 1;
+  LostChoice choice = 2;
+}
+
+message ArchiveWorkspace {
+  string workspace_id = 1;
+  // One for each path of `lost` of the preview.
+  repeated ArchiveChoice choices = 2;
+}
+
+message RestoreWorkspace {
+  string workspace_id = 1;
+}
+
+message DeleteWorkspace {
+  string workspace_id = 1;
+  // The name of the workspace, typed by the owner.
+  string name = 2;
+}
+
+enum UsageKey {
+  USAGE_KEY_UNSPECIFIED = 0;
+  USAGE_KEY_DAY = 1;
+  USAGE_KEY_HOUR = 2;
+  USAGE_KEY_WEEKDAY = 3;
+  USAGE_KEY_AGENT = 4;
+  USAGE_KEY_ACCOUNT = 5;
+  USAGE_KEY_MODEL = 6;
+  USAGE_KEY_ORGANIZATION = 7;
+  USAGE_KEY_WORKSPACE = 8;
+  USAGE_KEY_TOOL = 9;
+  USAGE_KEY_DAY_HOUR = 10;
+  USAGE_KEY_CHAT = 11;
+  USAGE_KEY_TURN = 12;
+  USAGE_KEY_SOURCE = 13;
+}
+
+message UsageFilter {
+  UsageKey key = 1;
+  repeated string values = 2;
+}
+
+message UsageQuery {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  repeated UsageKey group_by = 3;
+  repeated UsageFilter filter = 4;
+  // The time zone of the client, for days and hours.
+  int32 utc_offset_minutes = 5;
+}
+
+message UsageSum {
+  uint64 value = 1;
+  // How many rows had a value. 0: not reported.
+  uint64 reported = 2;
+}
+
+message UsageRow {
+  // One value for each key of `group_by`, in its order.
+  repeated string keys = 1;
+  uint64 turns = 2;
+  UsageSum input_new = 3;
+  UsageSum cache_read = 4;
+  UsageSum cache_write = 5;
+  UsageSum output = 6;
+  UsageSum reasoning = 7;
+  double cost_reported_usd = 8;
+  uint64 duration_ms = 9;
+  // For a row of tools.
+  uint64 calls = 10;
+  uint64 failures = 11;
+  uint64 output_bytes = 12;
+  // Turns that overlapped a turn of another chat on the same account.
+  uint64 shared_turns = 13;
+  // For a row of one turn (TURN in group_by): its end, its chat and turn.
+  uint64 ts_ms = 14;
+  string chat_id = 15;
+  string turn_id = 16;
+}
+
+message UsageReport {
+  repeated UsageRow rows = 1;
+  // More rows than USAGE_ROWS_MAX.
+  bool cut = 2;
+}
+
+message LimitHistory {
+  uint64 from_ms = 1;
+  uint64 to_ms = 2;
+  // Empty: every account.
+  string account = 3;
+  // Above 0: only the newest sample of each window in each bucket.
+  uint64 bucket_ms = 4;
+}
+
+message LimitSample {
+  uint64 ts_ms = 1;
+  string account = 2;
+  string agent = 3;
+  string window = 4;
+  optional double used_percent = 5;
+  // 0: not known.
+  uint64 resets_at_ms = 6;
+  string status = 7;
+  string source = 8;
+  string trigger = 9;
+  // session, weekly_all, weekly_<x>, or the native name (CONTRACTS-6.md 10.2).
+  string standard_window = 10;
+  // The chat and turn whose start or end asked for the sample. Empty: none.
+  string chat_id = 11;
+  string turn_id = 12;
+}
+
+message LimitSamples {
+  repeated LimitSample samples = 1;
+  bool cut = 2;
+}
+
+// The ports that listen in the process trees of a workspace, or in its
+// port block (CONTRACTS-6.md 11.1).
+message ListeningPort {
+  uint32 port = 1;
+  string address = 2;
+  uint32 pid = 3;
+  string command = 4;
+}
+
+message WorkspacePorts {
+  string workspace_id = 1;
+  repeated ListeningPort ports = 2;
+}
+
+// ====================================================================== part 5
+// More agents: Codex and ACP agents beside Claude Code. CONTRACTS-5.md.
+
+enum AgentKind {
+  AGENT_KIND_UNSPECIFIED = 0;
+  AGENT_KIND_CLAUDE = 1;
+  AGENT_KIND_CODEX = 2;
+  AGENT_KIND_ACP = 3;
+}
+
+message AgentEnv {
+  string name = 1;
+  // Never a key and never a path (CONTRACTS-5.md 3.1).
+  string value = 2;
+}
+
+// A provider of the agent's own setup, for example an OpenAI-compatible
+// service that the owner set up in OpenCode or in Codex (CONTRACTS-5.md
+// section 17). Pitwall stores no address and no key.
+message ModelProvider {
+  // The ID of the provider in the agent's own config.
+  string provider = 1;
+  // The model names of the provider. The first is the default of a new chat.
+  repeated string models = 2;
+}
+
+// One entry of the registry of agents (CONTRACTS-5.md section 3).
+message Agent {
+  // Lower-case letters, digits and "-". Made by the client. It is `Chat.agent`.
+  string agent_id = 1;
+  AgentKind kind = 2;
+  string name = 3;
+  // The program and its first arguments. The first entry is a program name
+  // with no "/": the host finds it (CONTRACTS-5.md 3.4). No entry is a path.
+  repeated string command = 4;
+  repeated AgentEnv env = 5;
+  // Empty, or "opencode" for kind ACP.
+  string flavor = 6;
+  // Unset: none.
+  ModelProvider model_provider = 7;
+  // Set by the host: one of the three entries that cannot be removed.
+  bool built_in = 8;
+}
+
+// Makes an entry, or replaces every field of one except `kind` and `built_in`.
+message UpsertAgent {
+  Agent agent = 1;
+}
+
+message RemoveAgent {
+  string agent_id = 1;
+}
+
+// Asks if the program of an agent is there, and if an account is logged in.
+message CheckAgent {
+  string agent_id = 1;
+  // Empty: "a".
+  string account = 2;
+}
+
+enum AgentLogin {
+  AGENT_LOGIN_UNSPECIFIED = 0;
+  // The host cannot tell (kinds CLAUDE and ACP, and a model provider, in part 5).
+  AGENT_LOGIN_UNKNOWN = 1;
+  AGENT_LOGIN_LOGGED_IN = 2;
+  AGENT_LOGIN_LOGGED_OUT = 3;
+}
+
+message AgentStatus {
+  string agent_id = 1;
+  string account = 2;
+  bool found = 3;
+  // Empty: the program printed none.
+  string version = 4;
+  // The version is the one that the contract suite ran on.
+  bool tested = 5;
+  AgentLogin login = 6;
+  // For an ACP agent that is not OpenCode: the `description` of the first
+  // entry of `authMethods` that the agent sent in its last handshake for
+  // this account (CONTRACTS-5.md 18.5). Empty: none known.
+  string login_hint = 7;
+}
+
+// Opens a terminal with the environment of that agent and account, and types
+// the login command of the agent when the host knows one. The result is `terminal`.
+message OpenAgentLogin {
+  string agent_id = 1;
+  // Empty: "a".
+  string account = 2;
+}
+
+message ListModels {
+  string chat_id = 1;
+}
+
+message ModelChoice {
+  // What `update_chat` takes as `model`.
+  string id = 1;
+  string name = 2;
+  bool is_default = 3;
+}
+
+message ModelList {
+  repeated ModelChoice models = 1;
+  // The efforts of the model that the chat has now. Empty: none to choose.
+  repeated string efforts = 2;
+  // More models than MODEL_LIST_MAX or MODEL_LIST_BYTES.
+  bool cut = 3;
+}
+
+// How `restore_checkpoint` checks the objects of the checkpoint first.
+enum CheckpointCheck {
+  // Checked, for at most CHECKPOINT_CHECK_WAIT. Over it: the answer is `check_needed`.
+  CHECKPOINT_CHECK_UNSPECIFIED = 0;
+  // Checked for as long as it takes.
+  CHECKPOINT_CHECK_FULL = 1;
+  // Not checked: the owner chose it.
+  CHECKPOINT_CHECK_NONE = 2;
+}
+
+// The check of a checkpoint did not end in time. Nothing was restored.
+message CheckNeeded {
+  uint32 n = 1;
+  // About how long the whole check takes. 0: not known.
+  uint64 estimated_ms = 2;
+}
+
+// Asks for the project's own config of one agent kind in a workspace, as the
+// owner must see it before he allows it (CONTRACTS-5.md 5.10).
+message ReadProjectConfig {
+  string workspace_id = 1;
+  // CLAUDE, CODEX or ACP (OpenCode).
+  AgentKind kind = 2;
+}
+
+message ProjectConfigFile {
+  // Relative to the folder of the workspace.
+  string path = 1;
+  uint64 bytes = 2;
+  // The start of the file, when it is text. Cut at PROJECT_CONFIG_SHOW_BYTES.
+  string text = 3;
+  bool cut = 4;
+  // The file alone would not stop a start.
+  bool plain = 5;
+}
+
+message ProjectConfig {
+  repeated ProjectConfigFile files = 1;
+  // The SHA-256 of the list of files and of their bytes, 64 hex characters.
+  // Empty: the files are too many or too large to allow (`files` is then cut).
+  string digest = 2;
+  // Files were left out so that the answer stays within FILE_READ_MAX_BYTES
+  // (CONTRACTS-5.md section 20, PROJECT_CONFIG_SHOW_BYTES).
+  bool cut = 3;
+}
+
+// The owner allows the project's own config of one agent kind in this
+// workspace, as `read_project_config` showed it. The result is `done`.
+message AllowProjectConfig {
+  string workspace_id = 1;
+  AgentKind kind = 2;
+  // The `digest` of the `ProjectConfig` that the owner saw.
+  string digest = 3;
+}
+
+// Moves a git repository that an agent made inside a workspace to the trash
+// of the engine (CONTRACTS-5.md 5.7). The result is `done`.
+message RemoveNestedRepo {
+  string workspace_id = 1;
+  // Relative to the folder of the workspace, as the notice named it.
+  string path = 2;
+}
+
+// One answer that an agent offers for one approval (CONTRACTS-5.md 9.3).
+message ApprovalChoice {
+  // The option ID of the agent.
+  string id = 1;
+  // For people, as the agent wrote it.
+  string label = 2;
+  // ALLOW_ONCE, ALLOW_SESSION or DENY: the style of the button.
+  ApprovalOption kind = 3;
+}
+
+// ====================================================================== part 4
+// Tools: outside MCP servers through the hub, the tool profile, sub-agents,
+// "run another agent" and the device tool. CONTRACTS-4.md.
+//
+// Rule 4 of this file has one more exception: `McpServer.command`, which is
+// what the owner typed, as `OpenTerminal.folder` is (CONTRACTS-4.md section 3). The
+// leak tests skip it, and `command` and `cwd` of `DeviceRunRequest` and
+// `RunDeviceCommand`: text and paths of the device, not of the host.
+
+// ---------------------------------------------------------- outside servers
+
+enum McpTransport {
+  MCP_TRANSPORT_UNSPECIFIED = 0;
+  // A program on the host that speaks MCP on its stdin and stdout.
+  MCP_TRANSPORT_STDIO = 1;
+  // A URL that speaks MCP Streamable HTTP.
+  MCP_TRANSPORT_HTTP = 2;
+}
+
+enum McpAuth {
+  MCP_AUTH_UNSPECIFIED = 0;
+  MCP_AUTH_NONE = 1;
+  // One header with a secret value, for example "Authorization".
+  MCP_AUTH_HEADER = 2;
+  // OAuth 2.1 with PKCE and dynamic client registration (CONTRACTS-4.md section 8).
+  MCP_AUTH_OAUTH = 3;
+}
+
+enum McpServerState {
+  MCP_SERVER_STATE_UNSPECIFIED = 0;
+  // `enabled` is false.
+  MCP_SERVER_STATE_OFF = 1;
+  MCP_SERVER_STATE_CONNECTING = 2;
+  // Connected, and its tool list is known.
+  MCP_SERVER_STATE_READY = 3;
+  // OAuth: no token, or the refresh failed. The owner presses "Log in".
+  MCP_SERVER_STATE_NEEDS_LOGIN = 4;
+  // `error` says why. The engine tries again (CONTRACTS-4.md 6.4).
+  MCP_SERVER_STATE_FAILED = 5;
+}
+
+// One outside MCP server of this host. It never holds a secret.
+message McpServer {
+  // UUID v4, made by the client in `upsert_mcp_server`. It never changes.
+  string server_id = 1;
+  // 1 to MCP_SERVER_NAME_MAX of a-z, 0-9 and "-", the first a letter.
+  // Unique on the host. The first part of the hub name of its tools.
+  string name = 2;
+  McpTransport transport = 3;
+  // STDIO: the program and its arguments, as the owner typed them.
+  repeated string command = 4;
+  // STDIO: the names of the environment variables of the program. Their
+  // values are secrets, set with `set_mcp_secret` and never sent back.
+  repeated string env_names = 5;
+  // HTTP: the URL of the server.
+  string url = 6;
+  McpAuth auth = 7;
+  // HEADER: the name of the header.
+  string header_name = 8;
+  bool enabled = 9;
+  // Set by the host. Ignored in `upsert_mcp_server`.
+  McpServerState state = 10;
+  // Set by the host: a fixed text of CONTRACTS-4.md section 18. Empty when
+  // the state is not FAILED or NEEDS_LOGIN.
+  string error = 11;
+  // Set by the host: the tools of the last list, at most MCP_SERVER_TOOLS_MAX.
+  uint32 tool_count = 12;
+  // Set by the host: the secret slots that hold a value: "env:<NAME>",
+  // "header", "oauth". Never a value.
+  repeated string secrets_set = 13;
+  // Set by the host.
+  uint64 created_ms = 14;
+}
+
+// Makes a server, or replaces every field of one that the client sets
+// (`state`, `error`, `tool_count`, `secrets_set` and `created_ms` are the
+// host's). The result is `mcp_server`.
+message UpsertMcpServer {
+  McpServer server = 1;
+}
+
+// Stops the server, removes it, its tools, its tool states and its secrets.
+// The result is `done`.
+message RemoveMcpServer {
+  string server_id = 1;
+}
+
+// Writes one secret of a server into the protected store of the host
+// (CONTRACTS-4.md section 7). Write only: no command reads it back. The
+// result is `done`. Never stored, never logged.
+message SetMcpSecret {
+  string server_id = 1;
+  // "env:<NAME>" for a name of `env_names`, "header", or "oauth" (only
+  // with an empty value: the owner logs out).
+  string slot = 2;
+  // At most SECRET_MAX_BYTES. Empty: the secret is removed.
+  string value = 3;
+}
+
+// Starts an OAuth login of a server (CONTRACTS-4.md 8.2). The result is `mcp_login`.
+message BeginMcpLogin {
+  string server_id = 1;
+  // The port of the app's catcher on 127.0.0.1 of the Mac in front of the owner.
+  uint32 redirect_port = 2;
+}
+
+message McpLogin {
+  // UUID v4, made by the host.
+  string flow_id = 1;
+  // The page that the app opens in the browser.
+  string authorize_url = 2;
+  // After this time (host clock) `finish_mcp_login` is refused.
+  uint64 expires_ms = 3;
+}
+
+// The app caught the redirect of the login (CONTRACTS-4.md 8.3). The result
+// is `mcp_server`.
+message FinishMcpLogin {
+  string server_id = 1;
+  string flow_id = 2;
+  // `code` of the redirect.
+  string code = 3;
+  // `state` of the redirect.
+  string state = 4;
+  // `error` of the redirect, when the login page refused. Then `code` is empty.
+  string error = 5;
+}
+
+// Connects the server again now, with no wait. The result is `mcp_server`.
+message ReconnectMcpServer {
+  string server_id = 1;
+}
+
+// ------------------------------------------------------------- tool profile
+
+enum ToolOrigin {
+  TOOL_ORIGIN_UNSPECIFIED = 0;
+  // A tool of the agent program itself, for example "WebSearch".
+  TOOL_ORIGIN_BUILT_IN = 1;
+  // A tool of an MCP server of the agent's own config (Claude Code only).
+  TOOL_ORIGIN_AGENT_MCP = 2;
+  // A tool of the engine: workspace_info, run_agent, device_run.
+  TOOL_ORIGIN_ENGINE = 3;
+  // A tool of an outside server of the hub.
+  TOOL_ORIGIN_OUTSIDE = 4;
+}
+
+enum ToolState {
+  TOOL_STATE_UNSPECIFIED = 0;
+  TOOL_STATE_ON = 1;
+  TOOL_STATE_OFF = 2;
+  // On, and the engine asks no question before a call (CONTRACTS-4.md section 9).
+  TOOL_STATE_ALWAYS = 3;
+  // Only in `set_tool_state`: removes the entry of that scope.
+  TOOL_STATE_INHERIT = 4;
+}
+
+enum ToolScope {
+  TOOL_SCOPE_UNSPECIFIED = 0;
+  // No entry: the default of CONTRACTS-4.md 10.2.
+  TOOL_SCOPE_DEFAULT = 1;
+  TOOL_SCOPE_ORGANIZATION = 2;
+  TOOL_SCOPE_WORKSPACE = 3;
+}
+
+// One row of the tools panel (CONTRACTS-4.md 10.4).
+message ToolEntry {
+  // The key of the tool profile: "builtin:<family>:<name>",
+  // "hub:<hub name>" or "server:<server name>" (CONTRACTS-4.md 10.1).
+  string key = 1;
+  // What the agent calls it, for example "WebSearch" or
+  // "mcp__pitwall__notion__search".
+  string name = 2;
+  ToolOrigin origin = 3;
+  // AGENT_MCP and OUTSIDE: the name of the server. Else empty.
+  string server = 4;
+  // Cut at TOOL_DESCRIPTION_SHOW_BYTES. Empty for a built-in tool.
+  string description = 5;
+  // ON, OFF or ALWAYS: what holds for this chat.
+  ToolState state = 6;
+  // Where `state` comes from.
+  ToolScope scope = 7;
+  // The tool cannot be turned off (CONTRACTS-4.md 10.2 rule 4).
+  bool locked = 8;
+  // The engine asks before each call: an OUTSIDE tool or run_agent in state ON.
+  bool asks = 9;
+  // False: the tool is on, and the agent does not get it now. `why` says why.
+  bool offered = 10;
+  // A fixed text of CONTRACTS-4.md section 18.
+  string why = 11;
+  // A change of this row reaches the agent at the next prompt, when its
+  // process starts again (CONTRACTS-4.md 10.6).
+  bool next_prompt = 12;
+}
+
+message ChatTools {
+  string chat_id = 1;
+  // In the order of CONTRACTS-4.md 10.4.
+  repeated ToolEntry tools = 2;
+  // False: the agent did not report its built-in tools yet.
+  bool builtin_known = 3;
+  // Rows were left out: more than CHAT_TOOLS_MAX_BYTES.
+  bool cut = 4;
+}
+
+message ListChatTools {
+  string chat_id = 1;
+}
+
+// Writes one entry of the tool profile. The result is `done`.
+message SetToolState {
+  string organization_id = 1;
+  // Empty: the entry of the organization. Else a workspace of it.
+  string workspace_id = 2;
+  string key = 3;
+  ToolState state = 4;
+}
+
+message ToolsChanged {
+  string organization_id = 1;
+  // Empty: the entry of the organization changed, which counts for every
+  // workspace of it.
+  string workspace_id = 2;
+}
+
+// --------------------------------------------------------------- sub-agents
+
+// One sub-agent of an organization (CONTRACTS-4.md section 12).
+message SubAgent {
+  // UUID v4, made by the client. It never changes.
+  string subagent_id = 1;
+  string organization_id = 2;
+  // 1 to SUBAGENT_NAME_MAX of a-z, 0-9 and "-", the first a letter. Unique
+  // in the organization for its family.
+  string name = 3;
+  // "claude" or "opencode": the agents that get it.
+  string family = 4;
+  // When the agent should use it. 1 to SUBAGENT_DESCRIPTION_MAX_BYTES.
+  string description = 5;
+  // The system prompt of the sub-agent. 1 to SUBAGENT_PROMPT_MAX_BYTES.
+  // Empty in the `host` stream: `read_subagent` gives it.
+  string prompt = 6;
+  // Empty: the model of the chat. Claude: an alias ("haiku") or a full
+  // model name. OpenCode: "<provider>/<model>".
+  string model = 7;
+  // Built-in tools of the family that it may use. Empty: all of them.
+  repeated string tools = 8;
+  // Set by the host.
+  uint64 updated_ms = 9;
+}
+
+// Makes a sub-agent, or replaces one. The result is `subagent`.
+message UpsertSubAgent {
+  SubAgent subagent = 1;
+}
+
+// The result is `done`.
+message RemoveSubAgent {
+  string subagent_id = 1;
+}
+
+// The result is `subagent`, with its `prompt`.
+message ReadSubAgent {
+  string subagent_id = 1;
+}
+
+// One nested chat that `run_agent` started (CONTRACTS-4.md section 13).
+message NestedRun {
+  string chat_id = 1;
+  // The ID of the agent entry, for example "opencode".
+  string agent = 2;
+  // Empty: the default of that agent.
+  string model = 3;
+  // The title of the nested chat.
+  string title = 4;
+}
+
+// --------------------------------------------------------------- the device tool
+
+// A Mac of the owner that lets agents of this host run commands on it
+// (CONTRACTS-4.md section 14).
+message DeviceTool {
+  // The ID of the device of its connection (CONTRACTS.md 11.2).
+  string device_id = 1;
+  // 1 to DEVICE_NAME_MAX characters. Unique on the host, with no case.
+  string name = 2;
+  // True while the device holds a subscription to its `device` stream.
+  bool connected = 3;
+  uint64 paired_ms = 4;
+  // The last time it was connected. 0: never.
+  uint64 seen_ms = 5;
+}
+
+// The device of this connection turns the device tool on for this host. The
+// result is `device`. Only on the WebSocket listener, never from the device
+// `cli`.
+message RegisterDevice {
+  string name = 1;
+}
+
+// The device of this connection turns the device tool off for this host.
+// The result is `done`.
+message UnregisterDevice {}
+
+// One command that an agent of the host asks to run on the device.
+message DeviceRunRequest {
+  // UUID v4, made by the host.
+  string request_id = 1;
+  // The shell command, run as `<login shell> -l -c <command>`.
+  string command = 2;
+  // A folder of the device. Empty: the home folder. "~" and "~/..." are under
+  // the home folder (CONTRACTS-4.md 14.5 rule 3).
+  string cwd = 3;
+  // 1 to DEVICE_RUN_MAX_TIMEOUT.
+  uint32 timeout_s = 4;
+  // What the card shows, as text: host data, never run.
+  string chat_title = 5;
+  string workspace_name = 6;
+  // The name of the agent entry of the chat, for example "Claude Code".
+  string agent_name = 7;
+  // After this time (host clock) the host no longer waits for an answer.
+  uint64 expires_ms = 8;
+}
+
+message DeviceEvent {
+  uint32 handle = 1;
+  oneof event {
+    DeviceRunRequest request = 2;
+    // The host no longer waits for this request: the app removes its card.
+    string cancelled = 3;
+  }
+}
+
+// The answer to a subscribe of the `device` stream: the requests that wait.
+message DeviceReset {
+  repeated DeviceRunRequest pending = 1;
+}
+
+enum DeviceDecision {
+  DEVICE_DECISION_UNSPECIFIED = 0;
+  DEVICE_DECISION_RUN_ONCE = 1;
+  // Run, and the device adds the exact command and folder to its allow list.
+  DEVICE_DECISION_ALWAYS = 2;
+  // Run with no card: the allow list of the device holds it.
+  DEVICE_DECISION_ALLOWED_BY_LIST = 3;
+  DEVICE_DECISION_DENY = 4;
+  // Nobody answered in DEVICE_APPROVAL_WAIT.
+  DEVICE_DECISION_NO_ANSWER = 5;
+  // The device refused it before any card (CONTRACTS-4.md 14.4), or could not run it.
+  DEVICE_DECISION_FAILED = 6;
+}
+
+message DeviceRunResult {
+  // Not set: the process ended by a signal, or never started.
+  optional int32 exit_code = 1;
+  // For example "SIGKILL".
+  string signal = 2;
+  // stdout and stderr, in the order they came, as UTF-8 with bad bytes
+  // replaced. At most DEVICE_OUTPUT_MAX_BYTES.
+  string output = 3;
+  bool output_cut = 4;
+  // The time limit stopped it.
+  bool timed_out = 5;
+  uint64 duration_ms = 6;
+  // For DEVICE_DECISION_FAILED: a fixed text of CONTRACTS-4.md section 18.
+  string error = 7;
+}
+
+// The device answers one request of its `device` stream. The result is `done`.
+message AnswerDeviceRun {
+  string request_id = 1;
+  DeviceDecision decision = 2;
+  // Set for RUN_ONCE, ALWAYS, ALLOWED_BY_LIST and FAILED.
+  DeviceRunResult result = 3;
+}
+
+// Runs one command on this Mac. Only a Local engine takes it, only on its
+// local socket (CONTRACTS-4.md 14.5). The result is `device_run_result`.
+message RunDeviceCommand {
+  string command = 1;
+  string cwd = 2;
+  uint32 timeout_s = 3;
+}
