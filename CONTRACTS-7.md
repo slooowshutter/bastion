@@ -805,6 +805,14 @@ public struct TerminalSizeRule: Equatable, Sendable {
 
 So the phone keeps the size that it chose until the owner works on the Mac again, and typing on the phone changes nothing.
 
+
+**Decided after the review of A711 (the lead, 15 Nov).** A reviewer played the table against a model of the whole system (a host, one or two Macs, a phone): about 5 runs in 100 ended with a view that showed a size that the terminal did not have, with no banner. Four changes close it (0 stuck runs in 120,000), and they win over the rows above where they differ:
+
+1. Every place that compares with the size of the host ("a size that equals the host's size is never sent", and the conditions of `frameChanged`, `ownerUsed` and `becameCurrent`) compares with the size that the host will have once the sizes on their way are applied: the last entry of `sent`, or `host` when `sent` is empty.
+2. In the row "`hostSize(s)`, `s` is in `sent`": when `yielded` stays true after the row, the answer is true, and the view takes `s`.
+3. `fitted` is kept within `MIN_TERMINAL_SIZE` and `MAX_TERMINAL_SIZE` by the rule itself: a frame outside them counts as the nearest size inside.
+4. When `yielded` goes from true to false, the view takes the grid of its own frame again (`fitted`): the cards of the Mac's terminal view (A714) and of its wiring (A713) do that step.
+
 ### 11.5 Tests
 
 | Test | Card | Checks |
