@@ -1744,14 +1744,14 @@ mod part7_tests {
         };
         let mut client = Client::connect_local(&paths.socket(), &credentials).await.expect("the handshake");
         assert_eq!(client.welcome().protocol, 2);
+        // The three pairing commands are answered in pitwall-net, before the
+        // upper engine (S7b): the tests of E716 prove them. Here: the four of
+        // the upper engine, until their cards are built.
         for body in [
-            Body::AnswerPair(pb::AnswerPair::default()),
             Body::RegisterPush(pb::RegisterPush::default()),
             Body::RemovePush(pb::RemovePush {}),
             Body::SetPresence(pb::SetPresence::default()),
             Body::SetPushKey(pb::SetPushKey::default()),
-            Body::BeginPairing(pb::BeginPairing {}),
-            Body::EndPairing(pb::EndPairing::default()),
         ] {
             let name = body_name(&body);
             match client.command(body).await.expect("a result").result {
