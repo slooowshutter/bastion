@@ -441,7 +441,7 @@ Asked by the owner on 11 Nov, notes 25 and 26 in `notes/2026-11-11-owner-notes.m
 | Main agent ("Chief", idea 7) | A Claude Code chat on your subscription, whose tools are the engine's own commands. Anything you can click, it can call. It can be swapped like any other agent |
 | Routing | It sends to a chat with "→ project / workspace / chat" and 5 seconds to undo. It asks when two chats match. Archive, merge, push and kills need your yes |
 | First screen | The Pit wall becomes the first screen of the app. Design 15 "Focus" becomes the screen for one workspace |
-| Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
+| Brief for each chat | A permanent summary. The engine fills in the facts with no AI (status, branch, +/-, PR, checks, ports, last activity, tokens). The status is the stage of the workspace and what is left before merge (section 35). A small model (Haiku 5.5) writes 5 lines (goal, done, next, open question) when a chat goes quiet. A copy goes to `.context/brief.md`. The main agent reads briefs, not full chats, so it uses little of your limit |
 | Filters | Briefs, board and live page filter by project and by organization |
 | Board | Kanban: the sidebar statuses as columns (Backlog, In progress, In review, Done). One card is one workspace. A backlog card is an idea with no workspace yet. Cards move by themselves (PR opened → In review, merged → Done). You or the main agent can drag them |
 | Live page | Every running app with a live preview and its home Mac link, every simulator, every long command, CPU and memory for each workspace. Click to open |
@@ -911,7 +911,7 @@ Asked by the owner on 11 Nov (note 32), in the owner's words:
 - **"Send all open threads"** in one click, after a review with many comments.
 - **Click a line comment** to open that line in the Changes drawer.
 - **The agent can answer and resolve a thread** after it fixed it, so the feed shows the work. It writes "Fixed in `def456`", never more.
-- The **brief of the chat** (5.2) and the "needs you" list (section 30) read the same feed. A new review, a failed check or "changes requested" goes there.
+- The **brief of the chat** (5.2), the "needs you" list (section 30) and the stage of the workspace (section 35) read the same feed. The merge box is rows 5 to 11 of the "left before merge" list (35.4). A new review, a failed check or "changes requested" goes there.
 
 **How the engine gets it.**
 
@@ -2935,7 +2935,7 @@ The center of the owner's ask: "directly the page with the link".
 
 ### 30.8 Where it shows
 
-- **Mac:** the main column of the Pit wall, beside the board. A key opens it from anywhere.
+- **Mac:** the main column of the Pit wall, beside the board, above "Workspaces by stage" (35.5). A key opens it from anywhere.
 - **Inside a workspace:** its own items sit on top of its chat. Answering there clears them on the page.
 - **Phone:** one of the main tabs. A notification for each item that stops an agent, with the answer buttons in the notification. Test links open in Safari over Tailscale.
 - **In the morning:** after the night shift (5.2), this list is the morning summary.
@@ -3250,7 +3250,155 @@ lusaka ❯ █
 3. Does a workspace with no setup command keep the tab after "ready"? Proposed: yes, the log is short and it shows what was copied. The owner can close it.
 4. Does the log show `git fetch` progress line by line? Proposed: no. One line with its time, and the git error in full when it fails.
 
-## 35. Still to do for this list
+## 35. Where each workspace is: its stage, what is left before merge, and what waits on the owner
+
+Asked by the owner on 14 Nov, note 63 in `notes/2026-11-14-owner-notes.md`, in the owner's words:
+
+> Oh yeah, one thing also I want you to add inside the to-do. This  I never know when a workspace is ready for PR. So we should have an agent. I don't know if it's the agent of the conversation that we talked to or something else, an main agent, but there should be something that says the status of this workspace automatically for us if Vercel, I IDEating, if we are developing, if we're reviewing, if like what's preventing maybe like a PR or something like this. Because I never know. I always ask the agent and then sometimes there's this and there's that. So it would be nice if we can see the status. We can see if there's some blocking stuff on the user. What is left to be done actually before they are ready to merge the PR, which is a talk about I have no ideas or add my thoughts then take it automatically added inside the metadata of the conversation or upon the display or whatever, you know. And also in the future dashboard that the user will have in the main app. Maybe we could group that all together, you know, like the task of the user, the to-do, the status, maybe I don't know
+
+**The problem.** The owner never knows when a workspace is ready for a PR. To find out, the owner asks the agent of that chat, and the answer is often "yes, but": a test fails, a question waits, the branch is behind main, the preview deploy failed. Each answer costs a message and part of the limit, and it is stale an hour later. Across 15 workspaces, nobody can say which ones are close to a merge.
+
+**The idea.** Every workspace carries three things, kept fresh by themselves and shown wherever the workspace shows:
+
+1. **Its stage**, one word: where the work is in its life (35.2).
+2. **Who it waits on**: an agent, the owner, GitHub, or nobody (35.3).
+3. **"Left before merge"**: a short list, each row done or not, and each row that is not done names who does it, with one button (35.4).
+
+**Who says it.** The owner asked: the agent of the chat, or the main agent? Neither, for the facts. The engine computes all three from facts, with plain code, at once and with no tokens. An agent forgets, spends its limit to answer, and cannot see GitHub or Vercel live. The agent of the chat adds only what code cannot know: that its work is done, and what to test (`.context/review.json`, 30.4). Chief turns a stuck workspace into a question for the owner (35.6).
+
+**What it completes.** The brief of 5.2 has a "status" fact, and the board of 5.2 moves cards on PR events. This section is what that status is, how it is found, and what stands between a workspace and its merge. "Needs you" (30) lists the owner's own items; this section lists the state of every workspace. Both sit on one screen (35.5), the grouping the owner asked for.
+
+### 35.1 What the best do, and what we take
+
+Checked on 14 Nov.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Claude Code agent view (30.1) | Rows grouped as "Needs input", "Ready for review", "Working", "Completed" | Group by what stops the work |
+| Graphite PR inbox | Six default sections: Needs your review, Approved, Returned to you, Merging and recently merged, Drafts, Waiting for review | Sections named by who has the ball |
+| GitHub's merge box, and its GraphQL fields | `mergeStateStatus` (CLEAN, BLOCKED, BEHIND, DIRTY, UNSTABLE, DRAFT, HAS_HOOKS, UNKNOWN), `reviewDecision`, `statusCheckRollup`, open review threads | The rows after the PR, from the query that section 8 already plans |
+| Vercel and Netlify on GitHub | The preview deploy posts its state and its link on the commit | The deploy row, with no Vercel login of our own |
+
+**What nobody does.** Every tool above starts when a PR exists. None says "no PR yet, because 1 test fails and the owner has not tried `/signup`". Pitwall sees the chat, the worktree and the checks, so it can say what stands before the PR too.
+
+Sources:
+
+- [Graphite: PR inbox](https://graphite.com/docs/use-pr-inbox)
+- [GitHub GraphQL: enums, MergeStateStatus](https://docs.github.com/en/graphql/reference/enums#mergestatestatus). The list of values was read in a generated copy of the schema, not on this page. Check it before the build.
+
+### 35.2 The stages
+
+One at a time. Each is set by plain code from facts, never by hand.
+
+| Stage | Means | Set when |
+|---|---|---|
+| **Idea** | Talking and planning, no change yet | No commit ahead of its base and no changed file |
+| **Building** | Work is changing | A changed file or a commit, no PR, and a row before "PR open" (35.4) is not done |
+| **Ready for PR** | Nothing stands before the PR | Rows 1 to 4 of 35.4 are done, and no PR exists |
+| **In review** | The PR is open and something is left | PR open, draft or not, and a row from 6 to 11 is not done |
+| **Ready to merge** | Nothing is left | Every row of 35.4 is done |
+| **Merged** | Done | The PR is merged. Then archive, as today |
+
+A PR closed without a merge shows **Closed**, in grey. When the agent opens the PR by itself, "Ready for PR" is skipped.
+
+### 35.3 Who it waits on
+
+One mark beside the stage, as the color of the dot in the list.
+
+| Mark | Means | From |
+|---|---|---|
+| **Working** | An agent runs in a chat of this workspace | Chat events |
+| **Waits on you** (red) | An item of "Needs you" (30) stops it: a question, a permission, a test, a step | The items of 30 |
+| **Waits on GitHub** | Checks run, the deploy builds, or someone else must review | The PR query (8) |
+| **Stopped** | The usage limit (23), an error of the agent, a crash, a rate limit | Chat events, 23, 24 |
+| **Idle** (amber after 1 hour) | Nothing runs and nothing waits, and the stage is not "Ready to merge" or "Merged" | None of the above |
+
+"Idle" is the case the owner asks the agent about today: nobody has the ball. Chief looks there first (35.6).
+
+### 35.4 "Left before merge"
+
+One list for each workspace. A row that does not apply is hidden: no CI, no preview deploy, no review required. Each row is done, not done (with who does it), or unknown (with why).
+
+| # | Row | Done when | Who, and the button |
+|---|---|---|---|
+| 1 | The agent is done | Its last turn ended with no open question and no tool running, and it said done (`.context/review.json` exists, or the "next" line of the brief is empty) | The agent. "Ask it to finish" |
+| 2 | Committed | No changed file is left out of a commit | The agent. "Commit" |
+| 3 | Checks on the Mac | The project's check command passed on the last commit: tests, types, lint, or `scripts/gate.sh` in this repository. A pass on an older commit shows "passed on an older commit" | The agent. "Run checks" |
+| 4 | Open questions | No decide item of this workspace is open (30.5) | The owner. The question, right there |
+| 5 | PR open | A PR exists and is not a draft | The agent. "Create PR" (the form of 8) |
+| 6 | CI | Every required check is green on the last commit | GitHub, then the agent. "Fix with the agent", with the failing log |
+| 7 | Preview deploy | Ready, with its link. Else "building", or "failed" with the link to its log | Vercel or Netlify, then the agent |
+| 8 | Tested by you | Every test item of this workspace (30.4) has "Works" | The owner. "Open `/signup`" |
+| 9 | Reviews | Approved, or no review required. Else "changes asked" or "3 open threads" | The reviewer, then the agent. "Send all open threads" (8) |
+| 10 | Up to date | No conflict, and not behind main when the repository asks for it | The agent. "Fix with the agent", "Update branch" (8) |
+| 11 | Ship level | The ship level of the repository (7.4) allows this merge, or the owner said yes | The owner. "Merge" |
+
+- **The first row that is not done is "next".** It gives the one line shown everywhere: "Ready for PR · next: open the PR", "Building · next: the agent, 2 checks fail", "In review · next: you test `/signup`".
+- **Unknown is never a tick.** A fact that the engine cannot read (no `gh` login, no check command set by "Set up this project", 28.6) shows grey with the reason.
+- **Rows 5 to 11 are the merge box of section 8,** with the same query and the same buttons. Rows 1 to 4 are new: what stands before a PR, where the owner loses the most time today.
+
+### 35.5 Where it shows
+
+- **The workspace list:** the stage as a small chip, and the dot of who it waits on. Hover shows the "next" line.
+- **Top of the workspace, above the chat:** one line, "In review · 3 left · next: you test `/signup`". A click opens the full list. This is "the metadata of the conversation" of the ask.
+- **The brief (5.2) and `.context/brief.md`:** two more lines, `stage:` and `left:`. The agent of the chat reads the same truth, so "where are we?" in the chat gets the same answer as the page.
+- **The board (5.2):** the chip on each card. The four columns stay, and each holds stages: Backlog (Idea), In progress (Building, Ready for PR), In review (In review, Ready to merge), Done (Merged).
+- **The Pit wall, the main dashboard:** one screen, two parts.
+  1. **Needs you** (30), on top: the owner's decisions, tests and steps.
+  2. **Workspaces by stage**: Ready to merge first, then Ready for PR, In review, Building, Idea, each with a count and the "next" line of each workspace. Idle ones carry the amber mark. The same filters, and the switch that groups by project (30.3): "FitFight: 2 ready to merge, 1 waits on you, 9 building".
+- **Phone and voice** (part 7, 5.8): "what is ready to merge?" and "why is the auth workspace not ready?" answer from this list.
+- **Notifications:** one when a workspace becomes "Ready to merge". "Waits on you" already notifies (30.8). No notice for the other changes.
+
+### 35.6 Who keeps it fresh
+
+| Who | What it does | Cost |
+|---|---|---|
+| **The engine**, plain code | The stage, the mark and every row, from facts: the git status of the worktree, chat events, the last run of the check command and its commit, the PR query of section 8 (`mergeStateStatus`, `reviewDecision`, `statusCheckRollup`, review threads, deployments), and the items of 30 | At once, no tokens. GitHub at most once a minute for each project, in the batched query (ARCHITECTURE.md, Git), and at once after a push from Pitwall |
+| **The agent of the chat** | Says it is done and what to test, in `.context/review.json` (30.4) | Nothing new: 30 asks for it already, in the start instruction (28.1) |
+| **Chief** | A workspace Idle for 1 hour becomes a decide item on "Needs you": "The auth workspace stopped after the login form. Open the PR, go on, or archive?" Answers "what is ready?" | In the same pass as the brief, when a chat goes quiet (5.2) |
+
+### 35.7 How it would be built
+
+- In the host engine, one pure function: the facts of a workspace in, the stage, the mark and the rows out. One table test covers every stage.
+- Most facts are watched already: the worktree, chat events, ports. New: the last run of the project's check command, with its commit and its exit code. The reader of `.context/review.json` comes with 30, and the PR query with 8.
+- Before section 8 is built, rows 5 to 10 come from `gh pr view --json isDraft,mergeStateStatus,reviewDecision,statusCheckRollup`.
+- One event to the app when any of the three changes, like `WorkspaceStep` today. The app draws the chip, the line and the list.
+- Before Chief exists, everything but the Idle question works on the engine alone.
+
+### 35.8 Left out, and why
+
+- A stage that the owner sets by hand. A board kept by hand goes stale (5.2). A card dragged on the board shows "set by you" until the next fact moves it.
+- A time left ("ready in 20 min"). Nothing gives it reliably.
+- A health score for each workspace. The list says what is wrong; a score hides it.
+
+### 35.9 First test, before any code
+
+With the one-day test of 30.11: a plain chat with `gh` and `git` writes the list of 35.4 for every FitFight workspace, as one Markdown table, three times that day. Count how often the owner still asks an agent "is this ready?", and how many rows were wrong.
+
+### 35.10 Open questions, each with a proposal
+
+1. The names of the stages. The owner said "ideating, developing, reviewing". Proposed: Idea, Building, Ready for PR, In review, Ready to merge, Merged, plain and short in a chip.
+2. Does "Tested by you" stand before the PR, with rows 1 to 4, or after it, as row 8? Proposed: after, so CI and the preview deploy run while the owner tests, and the preview link is there to test on.
+3. Does a workspace "Ready for PR" open its PR by itself? Proposed: only when the ship level of the repository allows it (7.4).
+4. How long before "Idle" turns amber and Chief asks? Proposed: 1 hour, a number in CONTRACTS.md when built.
+5. "If Vercel" in the ask is read as the state of the preview deploy (row 7). If it meant something else, say so.
+
+### 35.11 Every point of note 63, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Never knowing when a workspace is ready for a PR | 35.2 "Ready for PR", 35.4 |
+| An agent, of the chat or the main one, that says the status by itself | "Who says it", 35.6 |
+| Vercel | 35.4, row 7 |
+| Ideating, developing, reviewing | 35.2 |
+| What prevents a PR | 35.4, rows 1 to 4 |
+| What blocks on the owner | 35.3 "Waits on you", rows 4, 8 and 11 |
+| What is left before the merge | 35.4 |
+| Added by itself to the metadata of the chat, on the display | 35.5, the top of the workspace and the list |
+| In the future dashboard of the main app | 35.5, the Pit wall |
+| The owner's tasks, the to-do and the status, grouped together | 35.5, "Needs you" and "Workspaces by stage" on one screen |
+
+## 36. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
