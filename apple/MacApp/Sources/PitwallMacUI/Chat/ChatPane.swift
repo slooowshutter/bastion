@@ -23,6 +23,44 @@ public enum ChatShellID {
     public static let restoreText = "restore.text"
     public static let restoreCancel = "restore.cancel"
     public static let restoreConfirm = "restore.confirm"
+    /// The head of a nested chat: "Started by <title of the parent>", a
+    /// button that opens the parent (CONTRACTS-4.md 11.6).
+    public static let parent = "chatPane.parent"
+}
+
+/// What the head of a nested chat names.
+struct ParentLink: Equatable {
+    /// The title of the parent. `nil`: the parent is not in the list.
+    var title: String?
+    /// The parent chat, for the link.
+    var chatID: String
+}
+
+/// The head of a nested chat. A button with no border, so a test and
+/// VoiceOver can click it; with no parent in the list it is not enabled.
+@MainActor
+private final class ParentLinkButton: NSButton {
+    var onClick: (@MainActor () -> Void)?
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ChatShellID.parent)
+        isBordered = false
+        bezelStyle = .regularSquare
+        setButtonType(.momentaryChange)
+        focusRingType = .none
+        imagePosition = .imageTrailing
+        alignment = .left
+        lineBreakMode = .byTruncatingTail
+        contentTintColor = Theme.Color.soft
+        target = self
+        action = #selector(fire)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ParentLinkButton is made in code") }
+
+    @objc private func fire() { onClick?() }
 }
 
 /// The middle pane of a workspace that shows a chat: the list from the top
@@ -39,6 +77,36 @@ final class ChatPaneView: FlippedView {
     var onCloseNotice: (@MainActor () -> Void)?
 
     private let noticeField = shellLabel("", font: Theme.Font.ui(Theme.Chat.noticeSize), color: Theme.Color.del)
+    private let parentButton = ParentLinkButton()
+
+    /// The head of a nested chat: "Started by <title>", or "Started by
+    /// another chat" with no link when the parent is not in the list.
+    /// `nil`: a chat of the owner, with no head.
+    var parent: ParentLink? {
+        didSet {
+            guard parent != oldValue else { return }
+            if let parent {
+                let known = parent.title != nil
+                let title = parent.title.map { $0.isEmpty ? "New chat" : $0 } ?? "another chat"
+                let text = "Started by \(title)"
+                parentButton.attributedTitle = NSAttributedString(
+                    string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.approvalDetailSize), .foregroundColor: Theme.Color.soft])
+                parentButton.image =
+                    known
+                    ? NSImage(systemSymbolName: "arrow.up.left", accessibilityDescription: nil)?
+                        .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Chat.approvalDetailSize, weight: .regular)) : nil
+                parentButton.isEnabled = known
+                parentButton.toolTip = text
+                if parentButton.superview == nil { addSubview(parentButton) }
+            } else {
+                parentButton.removeFromSuperview()
+            }
+            needsLayout = true
+        }
+    }
+
+    /// A click on the head of a nested chat: the parent chat to open.
+    var onOpenParent: (@MainActor (String) -> Void)?
     private let noticeClose = IconButton(frame: .zero)
 
     /// Card A35: the line of a chat that waits at a limit of its account
@@ -95,6 +163,10 @@ final class ChatPaneView: FlippedView {
         noticeClose.onClick = { [weak self] in self?.onCloseNotice?() }
         noticeClose.isHidden = true
         addSubview(noticeClose)
+        parentButton.onClick = { [weak self] in
+            guard let self, let parent = self.parent, parent.title != nil else { return }
+            self.onOpenParent?(parent.chatID)
+        }
 
         registerForDraggedTypes([.fileURL])
     }
@@ -162,7 +234,17 @@ final class ChatPaneView: FlippedView {
             limitView.frame = NSRect(x: left, y: listBottom - Theme.Chat.queueBottom - height, width: boxWidth, height: height)
             listBottom = limitView.frame.minY - Theme.Chat.queueBottom
         }
-        let frame = NSRect(x: 0, y: 0, width: width, height: max(0, listBottom))
+        var listTop: CGFloat = 0
+        if parent != nil {
+            // In the column of the list, above its first row.
+            let column = min(Theme.Chat.columnWidth, width)
+            let left = ((width - column) / 2).rounded() + Theme.Chat.sidePadding
+            let inner = max(0, column - 2 * Theme.Chat.sidePadding)
+            parentButton.frame = NSRect(
+                x: left, y: Theme.Chat.gapBlock, width: min(inner, ceil(parentButton.fittingSize.width)), height: Theme.Chat.approvalDetailHeight)
+            listTop = parentButton.frame.maxY
+        }
+        let frame = NSRect(x: 0, y: listTop, width: width, height: max(0, listBottom - listTop))
         if list.frame != frame {
             // The composer grew or the window changed: a list that showed
             // its end still shows it.
@@ -181,6 +263,14 @@ final class ChatPaneView: FlippedView {
         guard list.window?.isVisible != true, list.bounds.width > 0, list.bounds.height > 0 else { return }
         list.layoutSubtreeIfNeeded()
         list.applyPending()
+        // A short chat does not scroll, so the table has made no view of
+        // its rows yet. It would make them while the picture is drawn, too
+        // late for their layout, and they would draw nothing.
+        let table = list.tableView
+        let visible = table.rows(in: table.visibleRect)
+        for index in visible.lowerBound..<visible.upperBound {
+            table.rowView(atRow: index, makeIfNecessary: true)?.layoutSubtreeIfNeeded()
+        }
     }
 
     // MARK: A drop of files

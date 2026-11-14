@@ -11,7 +11,7 @@ public enum NestedRunID {
     /// The row of a nested run, by the nested chat ID: a button whose title
     /// is `NestedRunRow.text`.
     public static func row(_ chatID: String) -> String { "nested.row.\(chatID)" }
-    /// The server name of an engine question, before its title.
+    /// The server name of an engine question, above its buttons.
     public static func server(_ requestID: String) -> String { "nested.server.\(requestID)" }
     /// The buttons of an engine question, by its request ID.
     public static func allowOnce(_ requestID: String) -> String { "nested.allowOnce.\(requestID)" }
@@ -100,8 +100,8 @@ public final class NestedRunRowView: NSView {
 }
 
 /// The head and the buttons of an approval card whose `server` is set (an
-/// engine question): the server name (`NestedRunID.server`) before the
-/// title, then one button for each option of `request.options` that it
+/// engine question): the server name (`NestedRunID.server`), then one
+/// button for each option of `request.options` that it
 /// knows, in this order: "Allow once" (`ALLOW_ONCE`), "Always"
 /// (`ALLOW_ALWAYS`), "Deny" (`DENY`). A click sends that option through
 /// `onAnswer`. A request with an empty `server` (a question of the agent)
@@ -114,7 +114,6 @@ public final class EngineQuestionButtons: NSView {
     public var onAnswer: (@MainActor (PWApprovalOption) -> Void)?
 
     private let serverLabel = NSTextField(labelWithString: "")
-    private let titleLabel = NSTextField(labelWithString: "")
     private let head = NSStackView()
     private let buttonRow = NSStackView()
     private var buttons: [PWApprovalOption: NestedButton] = [:]
@@ -127,15 +126,11 @@ public final class EngineQuestionButtons: NSView {
         serverLabel.textColor = Theme.Color.text
         serverLabel.setContentHuggingPriority(.required, for: .horizontal)
         serverLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        titleLabel.font = Theme.Font.ui(Theme.Chat.approvalTitleSize)
-        titleLabel.textColor = Theme.Color.soft
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         head.orientation = .horizontal
         head.spacing = Theme.Chat.approvalTitleGap
+        // The card above already shows the title of the tool once.
         head.addArrangedSubview(serverLabel)
-        head.addArrangedSubview(titleLabel)
 
         buttonRow.orientation = .horizontal
         buttonRow.spacing = Theme.Chat.approvalButtonGap
@@ -204,9 +199,7 @@ public final class EngineQuestionButtons: NSView {
         serverLabel.identifier = NSUserInterfaceItemIdentifier(NestedRunID.server(id))
         serverLabel.stringValue = request.server
         serverLabel.isHidden = !engine
-        titleLabel.stringValue = request.title
-        titleLabel.isHidden = request.title.isEmpty
-        head.isHidden = !engine && request.title.isEmpty
+        head.isHidden = !engine
 
         let ids: [PWApprovalOption: String] = [
             .allowOnce: NestedRunID.allowOnce(id), .allowAlways: NestedRunID.always(id), .deny: NestedRunID.deny(id),
