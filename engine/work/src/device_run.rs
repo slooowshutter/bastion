@@ -70,6 +70,9 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
         .map_err(|error| EngineError::internal("the login shell of the user did not start", error))?;
     let pid = child.id();
     let group = pid.and_then(|pid| Pid::from_raw(pid as i32));
+    // `kill_on_drop` reaches the shell only: if this future is dropped (the
+    // local connection ends), the guard stops what the command started too.
+    let mut guard = GroupGuard { group, armed: true };
 
     // The pipe is read while the command runs: a full pipe would stop it. The
     // reader keeps going after the limit and drops the bytes above it.
@@ -91,6 +94,8 @@ pub async fn run(command: &pb::RunDeviceCommand, home: &Path) -> Result<pb::Devi
                 .map_err(|error| EngineError::internal("the device command", error))?
         }
     };
+    // The leader was waited for: its id may be given again, so no signal now.
+    guard.armed = false;
 
     // The process ended; a child that it left behind can still hold the pipe,
     // so the reader gets `TOOL_DRAIN` more and is then stopped.
@@ -271,7 +276,22 @@ fn stop_group(group: Option<Pid>, signal: Signal) {
     if let Some(group) = group
         && let Err(error) = kill_process_group(group, signal)
     {
-        tracing::warn!(%error, "the device command could not be killed at its time limit");
+        tracing::warn!(%error, ?signal, "the group of a device command could not be signalled");
+    }
+}
+
+/// Sends `SIGKILL` to the group of the command when it is dropped armed:
+/// the run was cancelled before its leader was waited for.
+struct GroupGuard {
+    group: Option<Pid>,
+    armed: bool,
+}
+
+impl Drop for GroupGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            stop_group(self.group, Signal::KILL);
+        }
     }
 }
 
@@ -323,6 +343,43 @@ mod tests {
         assert_eq!(result.exit_code, Some(0), "{result:?}");
         assert!(result.output.contains('\u{FFFD}'), "{:?}", result.output);
         assert!(std::str::from_utf8(result.output.as_bytes()).is_ok());
+    }
+
+    /// F1E (finding 15): a run whose future is dropped stops the whole
+    /// group. The old run killed only the shell, and `sleep` kept running.
+    #[tokio::test]
+    async fn e416_cancelled_run_stops_the_group() {
+        let (_dir, home) = home();
+        let pid_file = home.join("pid");
+        let command = "sleep 30 & echo $! > \"$HOME/pid.tmp\"; mv \"$HOME/pid.tmp\" \"$HOME/pid\"; wait";
+        let asked = request(command, 60);
+        let cut = tokio::time::timeout(Duration::from_secs(3), async {
+            let running = run(&asked, &home);
+            tokio::pin!(running);
+            loop {
+                tokio::select! {
+                    _ = &mut running => panic!("the run ended on its own"),
+                    _ = tokio::time::sleep(Duration::from_millis(20)) => {
+                        if pid_file.exists() {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .await;
+        assert!(cut.is_ok(), "the command wrote its pid");
+        let pid: i32 = std::fs::read_to_string(&pid_file)
+            .expect("the pid file")
+            .trim()
+            .parse()
+            .expect("a pid");
+        let pid = rustix::process::Pid::from_raw(pid).expect("a pid above 0");
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while rustix::process::test_kill_process(pid).is_ok() {
+            assert!(Instant::now() < deadline, "the child of the cancelled run still runs");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     #[tokio::test]

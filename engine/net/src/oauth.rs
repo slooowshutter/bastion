@@ -315,11 +315,30 @@ impl Parts {
     fn loopback_http(&self) -> bool {
         self.scheme == "http" && matches!(self.host.as_str(), "127.0.0.1" | "::1" | "localhost")
     }
+
+    /// A host of the machine itself, in any form an address can take.
+    fn on_loopback(&self) -> bool {
+        let host = self.host.trim_end_matches('.');
+        host == "localhost"
+            || host.ends_with(".localhost")
+            || host.parse::<std::net::IpAddr>().is_ok_and(|ip| match ip {
+                std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback()),
+                v4 => v4.is_loopback(),
+            })
+    }
 }
 
 /// `https`, or loopback `http` when the server URL is loopback `http` (8.1).
+/// A remote server names no loopback URL at all, `https` included: it must
+/// never make the engine `POST` to a local service of the host.
 fn allowed(url: &str, loopback_ok: bool) -> bool {
-    Parts::of(url).is_some_and(|parts| parts.scheme == "https" || (loopback_ok && parts.loopback_http()))
+    Parts::of(url).is_some_and(|parts| {
+        if loopback_ok {
+            parts.scheme == "https" || parts.loopback_http()
+        } else {
+            parts.scheme == "https" && !parts.on_loopback()
+        }
+    })
 }
 
 /// True when the server URL (or the resource) is a loopback `http` URL.
@@ -685,7 +704,17 @@ pub async fn refresh(
     };
     // 8.4 rule 3: the other refreshes of this server wait for this one.
     let lock = refresh_lock(&discovery.resource);
-    let _held = lock.lock().await;
+    let mut last = lock.lock().await;
+    // A refresh that waited may hold the refresh token that the one before it
+    // spent: a server that rotates refuses it, so its result is given again.
+    if let Some(last) = last.as_ref()
+        && last.token_endpoint == discovery.token_endpoint
+        && last.client_id == client.client_id
+        && bool::from(last.spent.expose().as_bytes().ct_eq(refresh_token.expose().as_bytes()))
+    {
+        tracing::debug!("an OAuth refresh reuses the refresh that just spent its token");
+        return Ok(last.new.clone());
+    }
     let mut members = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token.expose()),
@@ -703,15 +732,40 @@ pub async fn refresh(
         Ok(answer) => read_token(&answer, now_ms, &token.scope, Some(refresh_token)),
         Err(error) => Err(error),
     };
-    if let Err(error) = &result {
-        tracing::warn!(?error, "the refresh of an OAuth token failed");
+    match &result {
+        // Only a rotated token is spent; a token that stays can be posted again.
+        Ok(new)
+            if new
+                .refresh_token
+                .as_ref()
+                .is_some_and(|kept| kept.expose() != refresh_token.expose()) =>
+        {
+            *last = Some(LastRefresh {
+                token_endpoint: discovery.token_endpoint.clone(),
+                client_id: client.client_id.clone(),
+                spent: refresh_token.clone(),
+                new: new.clone(),
+            });
+        }
+        Ok(_) => {}
+        Err(error) => tracing::warn!(?error, "the refresh of an OAuth token failed"),
     }
     result
 }
 
+/// The last refresh of a server that rotated its refresh token: where and for
+/// which client it posted, the token it spent and the token it got.
+struct LastRefresh {
+    token_endpoint: String,
+    client_id: String,
+    spent: Secret,
+    new: Token,
+}
+
 /// The lock of the refreshes of one server, by its resource.
-fn refresh_lock(resource: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+fn refresh_lock(resource: &str) -> Arc<tokio::sync::Mutex<Option<LastRefresh>>> {
+    type Locks = Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<LastRefresh>>>>>;
+    static LOCKS: OnceLock<Locks> = OnceLock::new();
     let mut locks = LOCKS.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
     locks.entry(resource.to_string()).or_default().clone()
 }
@@ -842,6 +896,24 @@ mod tests {
         );
         assert_eq!(at_of("https://a.example/mcp?token=t"), "https://a.example/mcp");
         assert_eq!(without_query("https://a.example/mcp?token=t"), "https://a.example/mcp");
+    }
+
+    /// F1E (finding 12): the old rule let a remote server name loopback `https`.
+    #[test]
+    fn e408_remote_server_names_no_loopback_https() {
+        for url in [
+            "https://127.0.0.1:8443/token",
+            "https://127.0.0.2/token",
+            "https://localhost/token",
+            "https://LOCALHOST./token",
+            "https://a.localhost/token",
+            "https://[::1]/token",
+            "https://[::ffff:127.0.0.1]/token",
+        ] {
+            assert!(!allowed(url, false), "{url}");
+        }
+        assert!(allowed("https://127.0.0.1:8443/token", true));
+        assert!(allowed("https://a.example/token", false));
     }
 
     #[test]

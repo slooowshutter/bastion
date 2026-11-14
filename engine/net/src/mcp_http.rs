@@ -33,7 +33,7 @@ use rustls::{ClientConfig, RootCertStore};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsConnector;
 
 /// The session header of a streamable HTTP server (6.3 rule 3).
@@ -96,7 +96,9 @@ pub enum HttpError {
 }
 
 /// The `McpTransport` of a Streamable HTTP server (6.3). `send` returns when
-/// the `POST` is started; the answer messages (a JSON body, or the events of
+/// the `POST` is started; the `POST` of a message waits until the `POST` of
+/// every notification sent before it is answered (6.4 rule 1: `initialized`
+/// comes before `tools/list`); the answer messages (a JSON body, or the events of
 /// an SSE body up to the answer with the `id` of the request) come through
 /// `recv`. It keeps `Mcp-Session-Id`, runs `initialize` again one time after
 /// a `404` with a session, refreshes once after a `401` (`OAUTH`), answers a
@@ -105,6 +107,8 @@ pub enum HttpError {
 pub struct HttpTransport {
     shared: Arc<Shared>,
     incoming: mpsc::UnboundedReceiver<Result<String, McpClientError>>,
+    /// Becomes true when the last notification that `send` saw is done.
+    notified: Option<watch::Receiver<bool>>,
     _private: (),
 }
 
@@ -128,6 +132,7 @@ impl HttpTransport {
                 handle: tokio::runtime::Handle::try_current().ok(),
             }),
             incoming,
+            notified: None,
             _private: (),
         })
     }
@@ -137,9 +142,28 @@ impl McpTransport for HttpTransport {
     #[allow(clippy::manual_async_fn)]
     fn send(&mut self, message: String) -> impl Future<Output = Result<(), McpClientError>> + Send {
         let shared = self.shared.clone();
+        let before = self.notified.clone();
+        let is_notification =
+            serde_json::from_str::<Value>(&message).is_ok_and(|value| value.get("method").is_some() && value.get("id").is_none());
+        let done = if is_notification {
+            let (done, notified) = watch::channel(false);
+            self.notified = Some(notified);
+            Some(done)
+        } else {
+            None
+        };
         async move {
             tokio::spawn(async move {
+                if let Some(mut before) = before
+                    && before.wait_for(|done| *done).await.is_err()
+                {
+                    // The task of that notification ended without its answer: nothing to wait for.
+                    tracing::debug!("a notification before this message ended early");
+                }
                 perform(shared, message).await;
+                if let Some(done) = done {
+                    done.send_replace(true);
+                }
             });
             Ok(())
         }
@@ -313,6 +337,9 @@ pub struct SseReader {
     data: Vec<String>,
     /// The `event:` name of the event that is being read.
     event: Option<String>,
+    /// True once the event that is being read, or its line, passed
+    /// `MCP_MESSAGE_MAX_BYTES`: its bytes are not kept (6.3 rule 2).
+    over: bool,
     _private: (),
 }
 
@@ -322,6 +349,7 @@ impl SseReader {
             buffer: Vec::new(),
             data: Vec::new(),
             event: None,
+            over: false,
             _private: (),
         }
     }
@@ -339,7 +367,38 @@ impl SseReader {
             let line = String::from_utf8_lossy(&line).into_owned();
             self.line(&line, &mut out);
         }
+        if self.held() > MCP_MESSAGE_MAX_BYTES || self.event.as_ref().is_some_and(|name| name.len() > MCP_MESSAGE_MAX_BYTES) {
+            self.over = true;
+            self.buffer.clear();
+            self.data.clear();
+            self.event = None;
+        }
         out
+    }
+
+    /// True once an event passed `MCP_MESSAGE_MAX_BYTES` before its end: the
+    /// answer fails, and nothing of it is held.
+    fn is_over(&self) -> bool {
+        self.over
+    }
+
+    /// The length that the data of the event that is being read has at least,
+    /// with the line that is not yet complete counted as a `data:` line.
+    fn held(&self) -> usize {
+        let mut line = self.buffer.as_slice();
+        if let Some(rest) = line.strip_prefix(b"data:") {
+            line = rest.strip_prefix(b" ").unwrap_or(rest);
+        }
+        if let Some(rest) = line.strip_suffix(b"\r") {
+            line = rest;
+        }
+        let parts = self
+            .data
+            .iter()
+            .map(String::len)
+            .chain((!self.buffer.is_empty()).then_some(line.len()));
+        let (count, bytes) = parts.fold((0usize, 0usize), |(count, bytes), len| (count + 1, bytes + len));
+        bytes + count.saturating_sub(1)
     }
 
     /// One line of the stream: an empty line ends the event, every other line
@@ -572,23 +631,37 @@ enum Step {
 /// Reads the events of an SSE answer until the event with `want` (6.3 rule 2).
 /// A request of the server is answered with its own `POST`; a notification and
 /// every other answer go to `recv` as they come.
-async fn read_sse(shared: &Arc<Shared>, mut body: Incoming, want: Option<Value>) -> Result<Step, HttpError> {
+/// The whole stream is within the answer wait (6.3 rule 8): a server that
+/// sends a byte now and then does not keep it open.
+async fn read_sse(shared: &Arc<Shared>, body: Incoming, want: Option<Value>) -> Result<Step, HttpError> {
+    match tokio::time::timeout(shared.waits.answer, read_events(shared, body, want)).await {
+        Err(_) => Err(HttpError::Timeout {
+            at: shared.info.at.clone(),
+        }),
+        Ok(result) => result,
+    }
+}
+
+async fn read_events(shared: &Arc<Shared>, mut body: Incoming, want: Option<Value>) -> Result<Step, HttpError> {
     let at = shared.info.at.clone();
     let mut reader = SseReader::new();
     loop {
-        let frame = match tokio::time::timeout(shared.waits.answer, body.frame()).await {
-            Err(_) => return Err(HttpError::Timeout { at }),
-            Ok(None) => return Ok(Step::Done(None)),
-            Ok(Some(Err(error))) => {
+        let frame = match body.frame().await {
+            None => return Ok(Step::Done(None)),
+            Some(Err(error)) => {
                 return Err(HttpError::Unreachable {
                     at,
                     cause: error.to_string(),
                 });
             }
-            Ok(Some(Ok(frame))) => frame,
+            Some(Ok(frame)) => frame,
         };
         let Some(data) = frame.data_ref() else { continue };
-        for event in reader.push(data) {
+        let events = reader.push(data);
+        if reader.is_over() {
+            return Err(HttpError::TooLarge { at });
+        }
+        for event in events {
             if event.len() > MCP_MESSAGE_MAX_BYTES {
                 return Err(HttpError::TooLarge { at });
             }
@@ -884,9 +957,19 @@ async fn delete(shared: &Arc<Shared>) {
             return;
         }
     };
-    match round_trip(info, shared.tls.as_ref(), shared.waits, request).await {
+    // The whole DELETE, its answer included, is within the connect wait (6.3 rule 3).
+    let waits = HttpWaits {
+        connect: shared.waits.connect,
+        answer: shared.waits.connect,
+    };
+    match round_trip(info, shared.tls.as_ref(), waits, request).await {
         Ok(response) => {
-            let _ = tokio::time::timeout(shared.waits.answer, read_limited(response.into_body(), MCP_MESSAGE_MAX_BYTES, &at)).await;
+            if tokio::time::timeout(waits.connect, read_limited(response.into_body(), MCP_MESSAGE_MAX_BYTES, &at))
+                .await
+                .is_err()
+            {
+                tracing::debug!(at = %at, "the answer of the DELETE at the stop took too long");
+            }
         }
         Err(error) => tracing::debug!(%error, "the DELETE at the stop failed"),
     }
@@ -916,7 +999,60 @@ fn client_error(error: &HttpError) -> McpClientError {
 
 #[cfg(test)]
 mod tests {
-    use super::SseReader;
+    use super::*;
+
+    /// F1E (finding 10): the DELETE at the stop gives up after the connect
+    /// wait. The old one waited the answer wait (`MCP_CALL_MAX` in the engine).
+    #[tokio::test]
+    async fn e407_delete_at_stop_ends_within_the_connect_wait() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("a listener");
+        let url = format!("http://{}/mcp", listener.local_addr().expect("an address"));
+        // Accepts and never answers.
+        let holder = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        let waits = HttpWaits {
+            connect: Duration::from_millis(300),
+            answer: Duration::from_secs(60),
+        };
+        let transport = HttpTransport::new(&url, LoginHeader::None, "2025-06-18", waits).expect("a valid URL");
+        *transport.shared.session.lock().expect("the session") = Some("s".to_string());
+        let ended = tokio::time::timeout(Duration::from_secs(3), delete(&transport.shared)).await;
+        holder.abort();
+        assert!(ended.is_ok(), "the DELETE ended within the connect wait");
+    }
+
+    /// F1E (finding 4): bytes with no line end are not held above the limit.
+    #[test]
+    fn e407_sse_reader_holds_no_more_than_the_limit() {
+        let mut reader = SseReader::new();
+        let piece = vec![b'x'; MCP_MESSAGE_MAX_BYTES / 2];
+        assert!(reader.push(b"data: ").is_empty());
+        assert!(reader.push(&piece).is_empty());
+        assert!(!reader.is_over());
+        assert!(reader.push(&piece).is_empty());
+        assert!(!reader.is_over(), "an event at the limit is kept");
+        assert!(reader.push(b"x").is_empty());
+        assert!(reader.is_over());
+        assert!(reader.buffer.is_empty() && reader.data.is_empty());
+    }
+
+    #[test]
+    fn e407_sse_event_at_the_limit_split_over_lines_is_kept() {
+        let mut reader = SseReader::new();
+        let half = "x".repeat(MCP_MESSAGE_MAX_BYTES / 2);
+        // Two lines joined by one line end: the limit minus one byte.
+        let line = format!("data: {half}\n");
+        assert!(reader.push(line.as_bytes()).is_empty());
+        assert!(reader.push(format!("data: {}", &half[2..]).as_bytes()).is_empty());
+        assert!(!reader.is_over());
+        let events = reader.push(b"x\n\n");
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].len(), MCP_MESSAGE_MAX_BYTES);
+    }
 
     #[test]
     fn e407_sse_event_split_over_three_pushes() {
