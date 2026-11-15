@@ -92,3 +92,17 @@ Answer: main merged (part 4 to main but E417; part 7 S1 to S7c, E709, E710; the 
 > Stop merging main for now. Build the eight open cards first (E57, E58, E59, E60, E61, E63, E66, A42), then merge main once, pass the gate and merge PR #13.
 
 Answer: no merge of main until the eight cards are merged. E57 (DeepSeek), E59, the first round of E60 and A42 (Opus) start at once; E58 after E57; the second round of E60 and E66 after E59; E61 after E59 and E60; E63 last. Then one merge of main, the full gate, and the merge of PR #13.
+
+## Note p5-7: one lead, and the rules of the evening (15 Nov, relayed)
+
+Relayed by the planning chat (workspace caracas-v1) at about 20:25, from the owner's request of 20:20 ("clean and prompt everything"). These are the planning chat's words of the owner's wishes, not the owner's own words.
+
+1. This chat (account a, started 19:45) is the only lead of part 5. The older lead chat (account b, stopped by its weekly limit at about 19:40) is ended by a timer at 22:50; the jobs it started end with it.
+2. The slow start of new programs is fixed: the owner restarted `syspolicyd` at 20:00 (a new script now starts in 0.2 to 0.4 s, 20 to 26 s before). A gate or test run that overlapped the fault is not a verdict: run it again.
+3. One full gate at a time on this Mac (load 53 with seven test runs at once). Part 4's lead adds a lock and a lighter card gate to main.
+4. One check round per card; a second only for a security card or a blocker.
+5. Builders are Sonnet sub-agents for plain cards and app screens; Opus only for hard or security cards and for the check round. Keep Progress and the card statuses current, so that a plain "continue" is enough after a limit stop.
+
+Still the order of p5-6: build E58, E60, E61, E63, E66, then merge main once, pass the gate, merge PR #13.
+
+Answer: the lead stopped the old chat's E58 gate (it overlapped the fault), told the three running builders (E58, E60 round 2, E66, resumed at 19:50 on Opus because each was near its end) that results from before 20:00 do not count, and gave part 5 one gate at a time (`mkdir /tmp/p5-gate.lock` around each card gate). E60 and E66 get one Opus check round each; E61 is a hard card (Opus); E63's scripts go to Sonnet.
