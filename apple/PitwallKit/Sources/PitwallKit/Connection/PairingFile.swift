@@ -211,25 +211,40 @@ public struct PairingFile: Sendable {
     /// between the two leaves a request with no key, which the next start
     /// forgets (it finds no key). Nothing else changes: no host record, and
     /// no key of another account. A missing file or key is no error.
+    ///
+    /// A newer request may hold the file already (card A707: a session that
+    /// ends while the owner starts another pairing). The file is removed
+    /// only while it holds this request, and the key of `request.account`
+    /// is left alone while a newer request uses that account (two "Pair
+    /// again" of one record share "<record id>.new").
     public func forget(_ request: PairingRequest, keys: any DeviceKeys) throws {
         try Self.checkAccount(request)
         let records = try HostRecordFile(url: url.deletingLastPathComponent().appendingPathComponent("hosts.json")).load()
         var pending = request.pending
+        var own = false
+        var newer: PairingRequest?
         do {
-            if let stored = try load(), Self.same(stored, request) { pending = stored.pending ?? pending }
+            if let stored = try load() {
+                if Self.same(stored, request) {
+                    own = true
+                    pending = stored.pending ?? pending
+                } else {
+                    newer = stored
+                }
+            }
         } catch let error as PairingFileFormatError {
             // `load` moved the file aside already; the request in hand is enough.
             Self.logger.error("forget: \(error.description, privacy: .public)")
         }
+        let accountInUse = newer?.account == request.account
         if let pending, Self.stepOneRan(request, pending: pending, in: records) {
-            if request.pairAgain {
+            if request.pairAgain, !accountInUse {
                 try keys.promoteKey(from: request.account, to: request.recordID, expecting: request.publicKey)
             }
-            try removeFile()
-        } else {
+        } else if !accountInUse {
             try keys.removeKey(account: request.account)
-            try removeFile()
         }
+        if own { try removeFile() }
         removeKeyOfBrokenCopy(keys: keys, records: records, except: request.account)
     }
 
