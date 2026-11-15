@@ -4157,7 +4157,7 @@ A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, bu
 3. Can Grok Bot answer an approval, for example from the owner's iMessage? Proposed: never. The owner answers in Pitwall, on the Mac or the phone.
 4. What may Grok Bot read? Proposed: names, stages, briefs and numbers of every project; chats, diffs and files only of the projects that the owner opened.
 5. Direct tools, or everything through Chief? Proposed: both. Reads and simple actions are direct (fast, no tokens of Chief); anything that needs judgment goes through `ask_chief`.
-6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works.
+6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works. Section 39 extends this to the owner's own apps, with an SDK, chat for their users and communication between agents.
 7. When? Proposed: the test of 38.6 now, since it needs no code of Pitwall. Then a first version with the read tools and `ask_chief`, as soon as Chief exists. The tools that act come with the role layer of section 7.
 
 ### 38.8 Every point of note 70, and where it is
@@ -4171,7 +4171,34 @@ A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, bu
 | Grok Bot manages the agents and the app itself | 38.3: start, send, stop, check, PR, merge, archive |
 | Detail and explanation of the security | 38.3, the login; 38.4, the role; the "Never" list; 38.6, the test |
 
-## 39. Still to do for this list
+## 39. Chief inside any app: an SDK, MCP, roles and agents talking to each other
+
+Asked by the owner on 15 Nov, in a chat, as an extension of section 38.
+
+**What it is.** Make Pitwall's agents available from the owner's own apps through an SDK and MCP. Grok Bot is one client of this interface. Any app should be able to offer a conversation with Chief, the main agent, so its users can discuss improvements and have the agents carry them through to working features and PRs.
+
+**The example.** The owner builds an app for his wife and includes a chat through the SDK. She describes a feature she wants from inside that app. She can talk directly with Chief, or the app's AI can talk to Chief on her behalf. Chief discusses what she needs, asks questions, and coordinates the agents that build and check the change and open a PR. She follows progress and continues the conversation in the same app. The owner does not have to relay every request by hand.
+
+### 39.1 The app integration
+
+- **An SDK for the owner's apps.** Connect an app's chat to Chief, continue a conversation, send a feature request, and receive replies, questions, progress and the result, including a PR when one is opened.
+- **MCP for other clients and agents.** Expose the same capabilities through the server of section 38, so an app's existing AI can work with Chief too.
+- **A conversation before implementation.** A person can explore an idea with Chief before asking it to build. A chat message is not automatically a command to change the app.
+- **Work through to the result.** Once the request is ready to build, Chief coordinates implementation, checks and the PR through Pitwall's existing workflow and permissions.
+
+### 39.2 People and roles
+
+Explore roles for people using the integration, building on section 7. A user of an app, such as the owner's wife, is a participant with her own identity and role. The app and any agent acting for her also have an identity. Requests keep track of who asked and which app and project they concern.
+
+The role determines which projects a participant can access and whether they can discuss ideas, request work or approve its next steps. The exact roles and their permissions still need a design; this entry does not grant every app user the owner's access.
+
+### 39.3 A first step toward agent-to-agent communication
+
+The app's AI can bring a person's request to Chief, answer follow-up questions with that person, and receive progress and results. Chief can delegate the work to other agents. Extend this into a shared way for multiple agents to talk and coordinate work, with the origin of each request preserved and the loop prevention of section 38 carried forward.
+
+**Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
+
+## 40. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
