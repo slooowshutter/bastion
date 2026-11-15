@@ -75,5 +75,11 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 
+# The dependencies build with no debug info: a card folder's engine build had
+# grown to about 75 GB (15 Nov 2026). The crates of this workspace keep theirs,
+# so a panic still shows file and line.
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 strip = true
