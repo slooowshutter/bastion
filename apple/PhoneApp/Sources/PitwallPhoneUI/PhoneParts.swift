@@ -341,6 +341,8 @@ struct ChatValues: Equatable, Sendable {
     var workspace: PhoneWorkspace
     /// The chats of the workspace, as tabs; the selected one is on screen.
     var tabs: [PhoneChatTab]
+    /// An approval is a block `.approval` with its `request`, `answering`
+    /// and `answerFailed` (card A716).
     var blocks: [PhoneChatEntry]
     /// The model and the effort of the chat (`PWChat.model`, `effort`),
     /// which the composer shows. Its menus, and the attach button, only show
