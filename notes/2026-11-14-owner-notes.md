@@ -33,3 +33,13 @@ Answer: only a basic part. The engine writes about 217 log lines (errors and ste
 > sure add it in the todo md pls
 
 Answer: added as `docs/TODO.md` section 17.11, "A server that receives the logs of other people". The same lines and the same `pitwall logs` as our own log, sent by the app and each engine of other people to one small server of ours in the EU (`pitwall-collect`, on the engine's `axum`, no new dependency). A question at the first start (Off, Errors only, Everything; Errors only chosen in advance), "What was sent" and "Delete what was sent" in the settings, and "Mark a problem" that sends the last 30 minutes with a ref, like `tailscale bugreport`. 30 days kept, a cap for each install and day, no IP address, secrets masked on the machine and again at the server. What Tailscale, VS Code, Zed, Sentry and OpenTelemetry do is in a table, with sources. Seven points to confirm, each with a proposal. It comes after steps 1 to 3 of 17.7 and before the first person outside (part 8). "What exists today" in section 17 now has the counts of 14 Nov: the app does log about 15 errors, to the macOS system log only.
+
+## Note 68: charts of the owner's own use (idea only, no build)
+
+> we should have this type of anlytics in the app do we have any dashboard idea stuf fin the todo.md?
+
+> think what we could have as chart and stuff about my usage
+
+Before these, in the same chat, the assistant added up the owner's Claude Code transcripts on this Mac by model (`.context/usage_by_model.py` and `.context/usage_facts.py` of that workspace, not in the repository).
+
+Answer: the Usage sheet of part 6 already exists, but it counts only chats run in Pitwall and shows no money. Added as `docs/TODO.md` section 36: two inputs first (a one-time import of `~/.claude/projects` into the usage ledger, and a dated table of API prices), then 12 charts, each with the owner's own number. Four are proposed for a new "Overview" tab: what each subscription is worth at API prices ($12,994 since July), main chats against sub-agents (sub-agents are 69 %), chats at the same time (peak 22), and a calendar of days. "Still to do for this list" is now section 37.
