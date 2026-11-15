@@ -20,7 +20,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 use super::read::{Origin, blocks_at, rebuild_usage};
-use super::{Chat, NEW_SESSION, Queued, State, journal_error, kind_of_agent, preview_of, read_kind};
+use super::{Chat, NEW_SESSION, Queued, State, journal_error, preview_of, read_kind};
 use crate::engine::{Engine, now_ms};
 use crate::tool_memory::ChatFacts;
 
@@ -122,13 +122,16 @@ struct Reread {
     /// The account of an `account` note that no process and no word of
     /// the engine followed: the engine may have been killed in that change.
     changed_to: Option<String>,
+    /// A process of the chat started before (a turn row, or a `process`
+    /// note in the part that was read).
+    had_process: bool,
 }
 
 /// Steps 2, 3 and 5 of section 6.5: reads the journal from the newest turn
 /// to its end, and makes the rows that it finds no row for. After a cut it
 /// reads from the start, and every row of `chat_turn` is made again.
 fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool) -> Result<Reread, EngineError> {
-    let kind = read_kind(&row.agent);
+    let kind = read_kind(store, &row.agent)?;
     let version = decoder_version(kind);
     let mut rebuild = false;
     // 2. The rows of another decoder hold states that this one cannot read.
@@ -159,6 +162,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
     let (mut decoder, mut seq) = (origin.decoder, origin.seq);
     // A `turn` note is written to a process that runs.
     let mut in_process = known.is_some();
+    let mut had_process = known.is_some();
     let mut agent_version = String::new();
     let mut changed_to = None;
     // The owner asked for a new session (CONTRACTS-5.md 5.5): the process
@@ -215,6 +219,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
             Some("notice") if note["text"].as_str() == Some(NEW_SESSION) => forgotten = true,
             Some("process") => {
                 in_process = true;
+                had_process = true;
                 changed_to = None;
                 forgotten = false;
             }
@@ -236,6 +241,7 @@ fn reread(store: &Store, dir: &Path, chat_id: &str, row: &mut ChatRow, cut: bool
         agent_version,
         rebuild,
         changed_to,
+        had_process,
     })
 }
 
@@ -274,6 +280,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         in_process,
         mut agent_version,
         changed_to,
+        had_process,
         ..
     } = read;
     let mut own_note = |decoder: &mut AnyDecoder, row: &mut ChatRow, seq: &mut u64, agent_version: &mut String, note: &[u8]| {
@@ -320,7 +327,9 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
         queue.push(Queued { row: prompt, preview });
     }
     let capabilities = store.chat_capabilities(&chat_id)?;
-    let mut state = State::new(row, journal);
+    let kind = decoder.kind();
+    let mut state = State::new(row, journal, kind);
+    state.had_process = had_process;
     state.capabilities = capabilities;
     state.decoder = decoder;
     state.turn_no = turn_no;
@@ -430,7 +439,8 @@ impl Engine {
             // tasks, the one that takes the lock last reads the newest
             // tools, so an older digest never clears a stop that is needed.
             let mut st = chat.state.lock().await;
-            if st.process.is_none() || kind_of_agent(&st.row.agent).is_none() {
+            // The tools of part 4 are on the command line of Claude only.
+            if st.process.is_none() || st.decoder.kind() != pitwall_agent::decode::AgentKind::Claude {
                 continue;
             }
             let tools = match self.facts_of(&st.row) {

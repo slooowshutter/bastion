@@ -5,6 +5,8 @@ import Testing
 @testable import PitwallMacUI
 
 @MainActor @Test func a37_aMenuOfZeroLinesHasOnlyTheSeparatorAndManageAgents() {
+    // A pick goes through `NSApp`: nil until the application is made (card A42).
+    _ = NSApplication.shared
     let seen = Seen<AgentMenuAction>()
     let menu = AgentMenu.make(lines: []) { seen.actions.append($0) }
     #expect(menu.items.count == 2)
@@ -14,6 +16,8 @@ import Testing
 }
 
 @MainActor @Test func a37_updateKeepsTheSameOnAction() {
+    // A pick goes through `NSApp`: nil until the application is made (card A42).
+    _ = NSApplication.shared
     let seen = Seen<AgentMenuAction>()
     let menu = AgentMenu.make(lines: []) { seen.actions.append($0) }
     AgentMenu.update(menu, lines: [AgentMenuLine(id: "claude", name: "Claude Code")])

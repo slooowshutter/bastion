@@ -42,8 +42,13 @@ public struct UsageSheetModel: Equatable, Sendable {
     public var grain: UsageGrain = .day
     public var range: UsageRange = .week
     /// What the grid of the view "Hours" counts: "tokens", or the `id` of
-    /// a limit line ("<account>/<window>") for the rise of that limit.
+    /// a limit line ("<account>/<window>", with its kind before it,
+    /// `LimitLine.id`) for the rise of that limit.
     public var gridSource = "tokens"
+    /// Card A42. The name of the agent of each kind of `LimitPoint.kind`
+    /// (`UsageBoard.kindNames`), for the lines of two kinds that share an
+    /// account name.
+    public var kindNames: [String: String] = [:]
     /// The rows of the `usage_report` of this view.
     public var rows: [UsageRowValue] = []
     /// The samples of `limit_history`, for the views that need them.
@@ -74,10 +79,18 @@ public struct UsageSheetModel: Equatable, Sendable {
     /// for "<account>/<window>": "<account> · <UsageBoard.windowTitle(window)>".
     public static func gridSourceTitle(_ source: String) -> String {
         if source == "tokens" { return "Tokens" }
-        guard let slash = source.firstIndex(of: "/") else { return source }
-        let account = String(source[source.startIndex..<slash])
-        let window = String(source[source.index(after: slash)...])
-        return "\(account) · \(UsageBoard.windowTitle(window))"
+        guard let key = UsageBoard.limitKey(ofID: source) else { return source }
+        return "\(key.account) · \(UsageBoard.windowTitle(key.window))"
+    }
+
+    /// Card A42. The title of a grid source in the menu of this model: the
+    /// name of its line (`UsageBoard.limitName(of:among:kindNames:)`), so a
+    /// line of a kind whose account name another kind shares has the name
+    /// of its agent; else `gridSourceTitle`.
+    public func title(ofGridSource source: String) -> String {
+        let lines = UsageBoard.limitLines(points: points, fromMs: fromMs, toMs: toMs)
+        guard let line = lines.first(where: { $0.id == source }) else { return Self.gridSourceTitle(source) }
+        return UsageBoard.limitName(of: line, among: lines, kindNames: kindNames)
     }
 
     /// The time of a turn in its row: the format `d MMM h:mm a` ("9 Nov
@@ -254,7 +267,9 @@ private final class UsageButton: NSButton {
 ///      (`LineMark`, with a point at each dot) for each line of
 ///      `UsageBoard.limitLines`, over the time from `fromMs` to `toMs`,
 ///      on a scale from 0 to 100 percent, colored with `seriesColors` in
-///      turn, named "<account> · <windowTitle>" in the legend; and a
+///      turn, named "<account> · <windowTitle>" in the legend (card A42:
+///      `UsageBoard.limitName(of:among:kindNames:)`, with the name of the
+///      agent before it when two kinds share the account name); and a
 ///      dashed vertical line (`RuleMark`) in the color of its line at
 ///      each of its `resets`.
 ///    - `.hours`: **the grid** (`UsageSheetID.grid`): 7 rows (Monday at
@@ -268,8 +283,8 @@ private final class UsageButton: NSButton {
 ///      by the `max` of the grid. Its tooltip is its value: for tokens
 ///      `UsageBoard.tokensText`, for a limit the rise with one digit
 ///      after the point and "%". The grid is `UsageBoard.tokenGrid(rows:)`
-///      for the source "tokens", else `UsageBoard.riseGrid` of the
-///      account and the window of the source (cut at its first "/").
+///      for the source "tokens", else `UsageBoard.riseGrid` of the kind,
+///      the account and the window of the source (`UsageBoard.limitKey`).
 ///    - `.turns`: **a table** (`UsageSheetID.table`: an `NSTableView` in a
 ///      scroll view, a row height of `tableRowHeight`, a head row in
 ///      `Theme.Font.ui(tableHeadSize, .medium)`, `mute`) with one row for
@@ -462,7 +477,7 @@ public final class UsageSheet: NSView {
         fill(rangePopup, choices: UsageRange.allCases.map { ($0.title, $0.rawValue) }, selected: current.range.rawValue)
         fill(splitPopup, choices: UsageSplit.allCases.map { ($0.title, $0.rawValue) }, selected: current.split.rawValue)
         fill(grainPopup, choices: UsageGrain.allCases.map { ($0.title, $0.rawValue) }, selected: current.grain.rawValue)
-        fill(gridSourcePopup, choices: current.gridSources.map { (UsageSheetModel.gridSourceTitle($0), $0) }, selected: current.gridSource)
+        fill(gridSourcePopup, choices: current.gridSources.map { (current.title(ofGridSource: $0), $0) }, selected: current.gridSource)
 
         splitPopup.isHidden = current.view != .tokens
         grainPopup.isHidden = current.view != .tokens
@@ -539,11 +554,12 @@ public final class UsageSheet: NSView {
 
     private func currentGrid() -> UsageGrid {
         if current.gridSource == "tokens" { return UsageBoard.tokenGrid(rows: current.rows) }
-        let parts = current.gridSource.split(separator: "/", maxSplits: 1, omittingEmptySubsequences: false)
-        guard parts.count == 2 else { return UsageGrid(cells: Array(repeating: Array(repeating: 0, count: 24), count: 7)) }
+        guard let key = UsageBoard.limitKey(ofID: current.gridSource) else {
+            return UsageGrid(cells: Array(repeating: Array(repeating: 0, count: 24), count: 7))
+        }
+        // Card A42: the samples of the kind of the line only.
         return UsageBoard.riseGrid(
-            points: current.points, account: String(parts[0]), window: String(parts[1]),
-            utcOffsetMinutes: current.utcOffsetMinutes)
+            points: current.points, kind: key.kind, account: key.account, window: key.window, utcOffsetMinutes: current.utcOffsetMinutes)
     }
 
     private func setTable(shown: Bool) {
@@ -654,14 +670,16 @@ public final class UsageSheet: NSView {
 
     private func limitChart() -> AnyView {
         let lines = UsageBoard.limitLines(points: current.points, fromMs: current.fromMs, toMs: current.toMs)
-        let domain = lines.map { UsageSheet.limitName(account: $0.account, window: $0.window) }
+        // Card A42: two kinds that share an account name are two lines.
+        let names = Dictionary(lines.map { ($0.id, UsageBoard.limitName(of: $0, among: lines, kindNames: current.kindNames)) }, uniquingKeysWith: { first, _ in first })
+        let domain = lines.map { names[$0.id] ?? $0.id }
         let colors = lines.enumerated().map { Color(nsColor: Theme.Usage.seriesColors[$0.offset % Theme.Usage.seriesColors.count]) }
         let from = usageDate(current.fromMs)
         let to = usageDate(current.toMs)
         return AnyView(
             Chart {
                 ForEach(lines) { line in
-                    let name = UsageSheet.limitName(account: line.account, window: line.window)
+                    let name = names[line.id] ?? line.id
                     ForEach(Array(UsageSheet.limitSegments(line).enumerated()), id: \.offset) { segment in
                         ForEach(Array(segment.element.enumerated()), id: \.offset) { pair in
                             LineMark(

@@ -21,6 +21,9 @@ private let lines = [
 ]
 
 @MainActor @Test func a37_theMenuOfPlusListsTheAgentsAndWhatBlocksThem() throws {
+    // `performActionForItem` sends through `NSApp`, which is nil until some
+    // test makes the application: without it no pick arrives (card A42).
+    _ = NSApplication.shared
     let seen = Seen<AgentMenuAction>()
     let menu = AgentMenu.make(lines: lines) { seen.actions.append($0) }
     #expect(choiceItems(menu).map(\.id) == [

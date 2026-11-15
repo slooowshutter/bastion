@@ -393,6 +393,10 @@ public enum Theme {
         /// The small arrow of a pill, in `mute`, and the space before it. 459, 461.
         public static let pillChevron: CGFloat = 14
         public static let pillGap: CGFloat = 6
+        /// The model pill is at most this wide, its name cut with "…": the
+        /// name of a model of an ACP agent can be long
+        /// ("OpenCode/DeepSeek V4.1 Flash Free"). Card A42.
+        public static let modelPillMaxWidth: CGFloat = 160
         /// The attach button: round, with an icon of 16 in `mute`. 467, 468.
         public static let attachButton: CGFloat = 28
         public static let attachIcon: CGFloat = 16
