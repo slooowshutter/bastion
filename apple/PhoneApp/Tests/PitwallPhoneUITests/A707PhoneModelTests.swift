@@ -372,22 +372,10 @@ private struct A707RecordDialer: TransportDialer {
     await model.stop()
 }
 
-@MainActor @Test func a707_chatCatchingUpUntilDelta() async throws {
-    let (model, host, record, folder) = try await modelWithOneRecord()
-    defer { folder.remove() }
-    model.start()
-    await phoneEventually("ready") { model.hosts.first?.state == .ready }
-    model.watchChat("chat-1", on: record.id)
-    await phoneEventually("current after the reset") { model.chatCatchingUp == false && model.chat?.state.chat.chatID == "chat-1" }
-    await host.set(sessionResume: .delta([phoneApproval("req-1", tool: "Bash", seq: 1)]))
-    await host.hold("session:chat-1")
-    await host.dropAll()
-    await phoneEventually("behind after the loss") { model.chatCatchingUp }
-    await phoneEventually("resubscribed") { await host.subscribes.filter { $0 == "session:chat-1" }.count == 2 }
-    try await host.release("session:chat-1")
-    await phoneEventually("current after the events of the delta") { model.chatCatchingUp == false && model.chat?.state.approvals.count == 1 }
-    await model.stop()
-}
+// No test of `resume_delta` for a chat: no host sends it on a `session:`
+// stream (CONTRACTS-3.md 11.2), and PitwallKit ignores it there (A724). What
+// follows a `resume_current` is tested in `A707ExtraTests.swift`: the chat is
+// behind until its `seq` reaches `Chat.last_seq` of the `host` stream.
 
 @MainActor @Test func a707_chatFactsFromTheStream() async throws {
     let (model, host, record, folder) = try await modelWithOneRecord()
