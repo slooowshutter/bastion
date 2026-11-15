@@ -1,5 +1,5 @@
 # S7d The skeleton of push in the engine, with its failing tests
-Status: open
+Status: merged
 Part: 7   Wave: 4   Writer: lead (Opus)   Needs: the cards of keys and pairing (merged)
 
 Goal: every file of the engine cards E707a, E707b, E717 and E708 exists with its final signatures and doc comments, the engine routes to them, each card has acceptance tests that fail only at its own `not_built`, and everything of today still passes. You write the shape and the proof, not the behavior.
@@ -44,3 +44,5 @@ Traps:
 - Migration 0007 is frozen once it is deployed: no data change beyond what 12.2 says.
 
 Your report: Done, Not done, Not sure; every test with its card and where it stops; every signature that you are not sure of, with the question.
+
+Review: merged in round 2. Builder time of the first round: 4313 seconds. Two rounds (Opus 5.5). The skeleton of push in the engine: push.rs, push_rows.rs, push_key.rs, apns.rs, the store's push rows and migration 0007_part7.sql (written in full; a store of today moves with its data), the four commands and the hooks wired in engine.rs, the tool entries push key and push off, the fake of Apple for tests, tests/fixtures/notify/rule.json, and the failing acceptance tests of E707a, E707b, E717 and E708. An Opus check, rule by rule: no blocker, 5 major (a doc rule under which one failed read of the devices file would have removed every push row; two readers of the key files; no test of the wiring; a doc that was false about a panic under the store lock), 15 minor. Round 2 handled them: one reader of the key files, owned by E717; the store lock taken in one small function for each call. Tried by the lead: curl prints only the host and the port of a failed connection. Run by the lead in the sandbox: fmt, clippy, and the tests of pitwall-work, pitwall-store and pitwall-cli without the four cards. Open: no test proves that push::start is called or that set_push_key makes the sender read the key again (it needs a seam); e708_token_form stops at E717's reader, so E717 merges before E708; the Swift test of rule.json (a31_rule_vectors) is not written.
