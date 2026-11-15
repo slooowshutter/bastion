@@ -587,6 +587,8 @@ The rule is `NotifyRule.notifications` of `PitwallKit/Notify/NotifyRule.swift` (
 3. A notification that is not shown because a device of the owner shows that chat in front (7.3, 7.4) does not start the gap.
 4. Nothing is sent for a chat of a workspace that is being archived or deleted, or is gone.
 
+**Decided after the second round of E707a (the lead, 15 Nov).** (a) `rule.json` keeps its 240 rows: its rows cannot hold a time, so rules 1 and 3 are tested where they are built (the engine: `engine/work/src/push.rs`, with a clock that the test moves; the phone: card A710), from the words above. (b) Rule 3 on the host: "not shown" means that no push was sent for that notification, for any reason (presence, no row, the gap of a device). (c) Rule 4 holds for a workspace in the state `ARCHIVING` or `ARCHIVED`; a workspace is archived before it is deleted. A chat whose workspace the rule does not know is still notified, with no workspace name. (d) When the `host` stream is ahead of a `session:` stream, the engine keeps at most 64 upserts that wait for their events (`WAITING_UPSERTS_MAX` in `push.rs`); an end of a turn that the chat has already left behind (it runs again) gives no "finished".
+
 **A host that goes back to an older build** (found by the check of S7d): the store of this part has one more migration, and an older engine refuses a store that is newer than it knows: it does not start. `devices.json` goes back as 12.1 says. For the store, the way back is to remove the table that `0007_part7.sql` added and set the version back by one, by hand, with the engine stopped; nothing else of the store changed.
 
 ### 7.2 Local notifications on the phone
