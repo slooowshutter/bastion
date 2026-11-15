@@ -513,13 +513,14 @@ impl Engine {
 }
 
 /// Every `PORT_SCAN_INTERVAL`, while a client watches the `host` stream:
-/// `publish_ports`. It ends with the engine.
+/// `publish_ports`. It ends with the engine. The task of push is no client
+/// (`Engine::host_clients`).
 pub(crate) async fn watch(engine: Weak<Inner>) {
     loop {
         tokio::time::sleep(PORT_SCAN_INTERVAL).await;
         let Some(inner) = engine.upgrade() else { return };
         let engine = Engine { inner };
-        if engine.registry().host_watchers() == 0 {
+        if engine.host_clients() == 0 {
             continue;
         }
         if let Err(error) = engine.publish_ports().await {
