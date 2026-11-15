@@ -29,19 +29,55 @@ enum PhoneRoute: Hashable, Sendable {
     }
 }
 
-/// The whole app. In card A701 it shows the sample data only.
+/// How the app starts (CONTRACTS-7.md 9.3).
+enum PhoneStart: Equatable, Sendable {
+    /// No argument: the product. It reads its host records and opens the
+    /// first screen of pairing (5.2) when there is none.
+    case live
+    /// `--fixture`: the sample data, through the fixture host of card A715.
+    case fixture
+    /// `--screen <name>` with no `--fixture`: the sample drawn with no
+    /// connection and no fixture, as `PhoneSnapshot` and `PhoneShots` draw it.
+    case sample
+}
+
+/// The whole app.
 ///
-/// `arguments` are those of the program. `--screen <name>` (a raw value of
-/// `PhoneScreen`) opens that screen at once, for a screenshot in the
-/// Simulator. With no such argument the app opens the workspaces. A tap on a
-/// workspace opens its chat, and the terminal button of the chat opens the
-/// terminal.
+/// `arguments` are those of the program. With no argument the product starts
+/// live (9.3); `--fixture` shows the sample data through the fixture host.
+/// `--screen <name>` (a raw value of `PhoneScreen`) opens that screen at once,
+/// for a screenshot in the Simulator. With no such argument the app opens the
+/// workspaces. A tap on a workspace opens its chat, and the terminal button of
+/// the chat opens the terminal.
 public struct PhoneRoot: View {
     private let workspaces = PhoneSample.workspaces
     @State private var path: [PhoneRoute]
 
+    /// How this run starts, from its arguments.
+    let start: PhoneStart
+
     public init(arguments: [String]) {
-        _path = State(initialValue: Self.path(for: arguments))
+        start = Self.start(for: arguments)
+        _path = State(initialValue: Self.readsArguments ? Self.path(for: arguments) : [])
+    }
+
+    /// Whether this build reads `--fixture` and `--screen`: a debug build or
+    /// a build for the Simulator (the lead's decision). A release build for a
+    /// phone ignores both and starts live.
+    static let readsArguments: Bool = {
+        #if DEBUG || targetEnvironment(simulator)
+            return true
+        #else
+            return false
+        #endif
+    }()
+
+    /// `--fixture`: the fixture; else `--screen`: the sample with no
+    /// connection; else the product, live. With `readsArguments` false: live.
+    static func start(for arguments: [String], readsArguments: Bool = PhoneRoot.readsArguments) -> PhoneStart {
+        guard readsArguments else { return .live }
+        if arguments.contains("--fixture") { return .fixture }
+        return arguments.contains("--screen") ? .sample : .live
     }
 
     /// The stack that `--screen` asks for. The terminal sits over the chat of
@@ -61,6 +97,9 @@ public struct PhoneRoot: View {
     }
 
     public var body: some View {
+        // Card A708 replaces the next line, for `start` `.live` and `.fixture`,
+        // with `PhoneLiveRoot` on `PhoneRoot.model(for: start, …)`; `.sample`
+        // keeps this stack. Until then every start shows the sample, as A701.
         NavigationStack(path: $path) {
             WorkspacesScreen(workspaces: workspaces, onOpen: { path.append(.chat($0.id)) })
                 .phoneHidesNavigationBar()
@@ -90,6 +129,137 @@ public struct PhoneRoot: View {
 
     private func back() {
         if !path.isEmpty { path.removeLast() }
+    }
+}
+
+// MARK: The live root (card A708)
+
+/// What the root shows over everything (9.3, 5.2).
+enum PhoneRootScreen: Equatable, Sendable {
+    /// The pairing screens (card A709): no host record, a pairing request
+    /// that runs, a link that opened the app, or "Pair again".
+    case pairing
+    /// The workspaces, and the chat and terminal above them.
+    case workspaces
+}
+
+/// The app on a `PhoneModel`, live or fixture: the pairing screens or the
+/// stack of the workspaces, the chat and the terminal, each from the values
+/// that `PhoneRoot` builds and with the actions that it wires (9.3). It runs
+/// `AppLife(model:).run()` (card A721) in its `task`, passes each change of
+/// `scenePhase` to `SystemPhoneLife.send`, gives `PairingFlow.follow` the
+/// progress of the request at each change (`PairingProgress` from
+/// `pairingState`, `pairingName`, `pairingRequest` and the records), calls
+/// `PairingFlow.close` when the pairing screens leave, calls
+/// `PhoneModel.setActive(true, chatID:)` when the chat on screen changes
+/// while the app is active, and holds `onOpenURL`, which goes to
+/// `PhoneRoot.open(_:flow:)`. The chat screen's `onAppear` calls
+/// `PhoneModel.watchChat` and its `onDisappear` `unwatchChat`; the same for a
+/// terminal with `watchTerminal`.
+struct PhoneLiveRoot: View {
+    let model: PhoneModel
+    let life: SystemPhoneLife
+    let flow: PairingFlow
+
+    // `Text` until the card draws it (`some View` then): SwiftUI refuses
+    // a view whose body has the type `Never`, before the body runs.
+    var body: Text {
+        Self.notDrawn()
+    }
+
+    private static func notDrawn() -> Text {
+        notBuilt("A708")
+    }
+}
+
+extension PhoneRoot {
+    /// The model of a start. `.live`: `folder.prepare()` (an error is logged
+    /// and the app goes on), the records and `pairing.json` of `folder`,
+    /// `KeychainDeviceKeys(service: PhoneFolder.keychainService)`,
+    /// `PhoneTheme.nextFreeColor`, the build of the bundle. `.fixture`: the
+    /// folder of `FixtureHost.folder(in: folder.url)` (the app passes
+    /// `FixtureHost.parent`, a temporary folder), the keys of
+    /// `FixtureHost.keys()`, and `FixtureDialer` for every endpoint (card
+    /// A715), with `hasTailnet` true; the fixture exists only in a debug or
+    /// Simulator build, so that branch is inside the same `#if` as
+    /// `FixtureHost`. `.sample` has no model: it throws.
+    /// Nothing is started.
+    static func model(for start: PhoneStart, folder: PhoneFolder, life: any PhoneLife, names: any DeviceName) throws -> PhoneModel {
+        notBuilt("A708")
+    }
+
+    /// `pairing` when `hosts` is empty, `pairingState` is set, or the flow
+    /// is open (`PairingFlow.isOpen`: a link, the scanner, "Pair again");
+    /// else `workspaces`.
+    static func screen(hosts: [PhoneHost], pairingState: PairingState?, flowOpen: Bool) -> PhoneRootScreen {
+        notBuilt("A708")
+    }
+
+    /// The values of the workspaces screen from the model (9.1): the
+    /// workspaces of every host (`WorkspaceList`), each with the machine of
+    /// its record (name, short name, color) and its age at `now` (from the
+    /// newest `active_ms` of its chats, else the `created_ms` of the
+    /// workspace); the dot of
+    /// each by `AgentDot.of(chat:seenSeq:lastTurnFailed:)` over its chats, as
+    /// the Mac app computes it, with `facts` (`PhoneModel.chatFacts`) for a
+    /// chat watched in this run: such a chat whose last turn failed shows
+    /// "failed"; a chat not watched in this run with a pending approval
+    /// shows "needs you" with the line "Needs you", and never "failed"; a
+    /// chat read up to its `last_seq` shows idle. The organization of the
+    /// first host and its account (`WorkspacesValues.account`), the host
+    /// pill of the first record; `catchingUp` when any
+    /// host catches up; one `PairedHostRow` for each host whose `row` is
+    /// set, in the order of the records; `notificationsOff` as given.
+    static func workspacesValues(
+        hosts: [PhoneHost], facts: [String: PhoneChatFacts], notificationsOff: Bool, now: Date
+    ) -> WorkspacesValues {
+        notBuilt("A708")
+    }
+
+    /// The values of the chat screen of the workspace `workspaceID` from the
+    /// chat that the model watches (its state, `chatCatchingUp`, `hasOlder`,
+    /// `isLoadingOlder`), or nil when the model watches none.
+    static func chatValues(of model: PhoneModel, workspaceID: String) -> ChatValues? {
+        notBuilt("A708")
+    }
+
+    /// The values of the terminal screen of the workspace `workspaceID` from
+    /// the terminal that the model watches (`.live` content, its size,
+    /// `catchingUp`, `notice`, `closed`), or nil when it watches none.
+    static func terminalValues(of model: PhoneModel, workspaceID: String) -> TerminalValues? {
+        notBuilt("A708")
+    }
+
+    /// The actions of the chat screen on `model`: `selectChat` to
+    /// `watchChat`, `send` to `PhoneModel.send`, `stop` to `interruptChat`,
+    /// `answer` to `answer`, `loadOlder` to `loadOlder`.
+    static func chatActions(
+        of model: PhoneModel, back: @escaping @MainActor @Sendable () -> Void,
+        openTerminal: @escaping @MainActor @Sendable () -> Void
+    ) -> ChatActions {
+        notBuilt("A708")
+    }
+
+    /// The actions of the terminal screen on `model`: `selectTerminal` to
+    /// `watchTerminal`, `input` and `fit` to the terminal model.
+    static func terminalActions(of model: PhoneModel, back: @escaping @MainActor @Sendable () -> Void) -> TerminalActions {
+        notBuilt("A708")
+    }
+
+    /// The actions of the pairing screens on `model` (`PairingActions`):
+    /// `pair` to `PhoneModel.pair`, `paired` to `PhoneModel.add` (4.7 step 4,
+    /// cards A709 and A707), `done` to `endPairing`, `resolve` to
+    /// `PairingAddress.resolve`, `camera` to `PairingScanner.access()` on iOS
+    /// and `.none` on macOS.
+    static func pairingActions(of model: PhoneModel) -> PairingActions {
+        notBuilt("A708")
+    }
+
+    /// A link that opened the app (`onOpenURL`, 5.2 step 4):
+    /// `flow.openLink(url)`, which opens the flow and asks first; the
+    /// pairing screens show by `screen`. It never starts a request by itself.
+    static func open(_ url: URL, flow: PairingFlow) {
+        notBuilt("A708")
     }
 }
 

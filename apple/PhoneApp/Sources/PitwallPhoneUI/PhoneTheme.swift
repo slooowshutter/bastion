@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 #if canImport(UIKit)
@@ -383,5 +384,28 @@ extension Color {
             green: Double((value >> 8) & 0xff) / 255,
             blue: Double(value & 0xff) / 255,
             opacity: 1)
+    }
+}
+
+// MARK: The colors of the machines (card A708)
+
+extension PhoneTheme {
+    /// The colors that a new host record takes, in order, as "#rrggbb"
+    /// (SHEET.md "Machines": Home Mac, Work Mac, This Mac).
+    static let machineColors = ["#4ade80", "#f59e0b", "#60a5fa"]
+
+    /// The color of a new record (4.7): the first of `machineColors` that no
+    /// record of `records` has (compared without regard to case), else the
+    /// first. `PhoneRoot` passes it as `colorFor` to `PhoneModel`, which
+    /// hands it to each `PairingSession` (cards A707, A703, A723).
+    @Sendable static func nextFreeColor(_ records: [HostRecord]) -> String {
+        notBuilt("A708")
+    }
+
+    /// The color of a record, from its "#rrggbb" (`HostRecord.colorHex`);
+    /// a text that is not one gives `mute`. For the machine of a workspace
+    /// and of a terminal tab built from a record (card A708).
+    static func color(hex: String) -> SwiftUI.Color {
+        notBuilt("A708")
     }
 }
