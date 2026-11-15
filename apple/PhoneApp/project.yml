@@ -14,6 +14,8 @@ options:
 packages:
   PhoneApp:
     path: .
+  PitwallKit:
+    path: ../PitwallKit
 settings:
   base:
     SWIFT_VERSION: "6.0"
@@ -59,12 +61,31 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone.uitests
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_TARGET_NAME: PitwallPhone
+  # Tests that need the real Keychain of the Simulator: hosted by the app,
+  # whose ad hoc signature gives it one (xcodebuild test).
+  PitwallPhoneSimTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SimTests
+    dependencies:
+      - target: PitwallPhone
+      - package: PitwallKit
+        product: PitwallKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone.simtests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pitwall.app/Pitwall"
+        BUNDLE_LOADER: "$(TEST_HOST)"
 schemes:
   PitwallPhone:
     build:
       targets:
         PitwallPhone: all
         PitwallPhoneUITests: [test]
+        PitwallPhoneSimTests: [test]
     test:
       targets:
         - PitwallPhoneUITests
+        - PitwallPhoneSimTests

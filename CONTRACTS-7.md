@@ -249,6 +249,18 @@ The account is the host record ID, or `<record id>.new` during "Pair again" (3.1
 
 The stored form (one kind byte, then the data) is written and read by two internal functions, `KeychainDeviceKeys.encode` and `decode`, which `a702_storedFormRoundTrip` tests on macOS. The Keychain itself is tested in the Simulator only: `a718_simShowsWorkspaces` connects with a Keychain key, and `a718_simKeyKeptAcrossLaunch` ends the app and starts it again, and it connects with no new pairing (16.1). No macOS test writes to the owner's login Keychain (decision D54).
 
+
+
+
+
+**Decided after the check of A703 (the lead, 14 Nov).** One state that the table of 4.6 does not have: in a "Pair again" whose proven `pair_pending` comes from another host than the first host of the record, the session holds before it waits and the screen asks "Pair with <name> in its place?". Until the owner's yes, an `ALLOWED` stores nothing; a no ends the request as a cancel does; with no answer until `ends_at` the request ends as one that ran out. At a start of the app, a request whose key is gone is forgotten and the row of a code that no longer works shows. `makeRequest` while a request lives forgets that request first.
+
+**Decided after the check of A723 (the lead, 14 Nov).** `pairing.json` and the records file are written with the file protection `completeUntilFirstUserAuthentication` (the same moment from which the key can be used), and are not in a backup; both are set again after every save. `forget` never takes a key that a record uses: when the records already hold the record of this request with its host key (step 1 of 4.7 ran before a crash), a forget finishes 4.7 instead (the key is promoted, the file is removed). `storePending` and `markCanceling` read the file first and write only for the request that the file holds: `ends_at` never changes after its first write, and a late call for a request that is gone writes nothing. A host name with nothing left after the name rule gives the record name `host`.
+
+**Decided after the check of E703 (the lead, 14 Nov).** The host key file is written under a temp name in the same folder and then hard-linked to its name, never renamed over it: the link fails when the name exists, and the engine then loads what is there. So no engine ever replaces a key file, also not in a race of two engines on one root. A key is made only when the file is not there; any other read error stops the engine. A key file or a state folder that others can read or write is loaded with one warning. The builders of 3.3 refuse an ID that is not a lower-case UUID of 36 ASCII bytes: where 3.2 or 4.3 asks for a check "in every case" for an ID that is not valid, the check signs or verifies a fixed dummy input.
+
+**Decided after the check of A702 (the lead, 14 Nov).** A stored key that is there but cannot be used (a stored form that the code does not know, a cut or damaged value, a Secure Enclave blob that the Secure Enclave refuses) answers as no key: `DeviceKeysError.noKey`, so the owner gets the row with "Pair again" and never a row that only says "Try again". A status of the Keychain itself (a locked phone, a missing entitlement) stays a `KeychainError` with that status: a lock is never "no key". `promoteKey(from:to:expecting:)` moves the key of `from` only when its public key equals `expecting`; else it changes nothing and throws `noKey(account: from)`. `promoteKey` with the same account twice changes nothing when the key is there. The fall back to a software key is logged at `notice`. Every Keychain query carries `kSecUseDataProtectionKeychain`. Known and accepted: CryptoKit traps on some damaged Secure Enclave blobs (not a throw); only damage to the stored item on the phone gets there, a peer cannot write it.
+
 ## 4. Pairing by approval
 
 The owner chooses "Add a phone" on a Mac. The Mac shows a one-time code. The phone proves that it has the code; the host proves that it has it too; the owner clicks "Allow" on the Mac.
@@ -792,6 +804,14 @@ public struct TerminalSizeRule: Equatable, Sendable {
 "Send" adds the size to `sent` and returns it; a size equal to `host` is never sent (the host would publish nothing, and the entry would never leave). A change of the grid that the app makes itself, when the view takes the size of the host or of a reset, is not `frameChanged`: `SwiftTermSurface` (card A714) does not call `onResize` for a `sizeChanged` that comes inside its own call of `resize(cols:rows:)`. The click into the view and the banner are A714's (`PitwallMacUI/Terminal/`, `PitwallMacUI/Tabs/TerminalTabs.swift`); `AppModel` asks the rule and sends (card A713).
 
 So the phone keeps the size that it chose until the owner works on the Mac again, and typing on the phone changes nothing.
+
+
+**Decided after the review of A711 (the lead, 15 Nov).** A reviewer played the table against a model of the whole system (a host, one or two Macs, a phone): about 5 runs in 100 ended with a view that showed a size that the terminal did not have, with no banner. Four changes close it (0 stuck runs in 120,000), and they win over the rows above where they differ:
+
+1. Every place that compares with the size of the host ("a size that equals the host's size is never sent", and the conditions of `frameChanged`, `ownerUsed` and `becameCurrent`) compares with the size that the host will have once the sizes on their way are applied: the last entry of `sent`, or `host` when `sent` is empty.
+2. In the row "`hostSize(s)`, `s` is in `sent`": when `yielded` stays true after the row, the answer is true, and the view takes `s`.
+3. `fitted` is kept within `MIN_TERMINAL_SIZE` and `MAX_TERMINAL_SIZE` by the rule itself: a frame outside them counts as the nearest size inside.
+4. When `yielded` goes from true to false, the view takes the grid of its own frame again (`fitted`): the cards of the Mac's terminal view (A714) and of its wiring (A713) do that step.
 
 ### 11.5 Tests
 
