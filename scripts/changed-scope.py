@@ -37,7 +37,7 @@ def changed_files(root):
                 continue
         if not base:
             return None
-        diff = run(["git", "diff", "--name-only", base], root)
+        diff = run(["git", "diff", "--name-only", "--no-renames", base], root)
         new = run(["git", "ls-files", "--others", "--exclude-standard"], root)
         return sorted(set((diff + new).split()))
     except (OSError, subprocess.CalledProcessError):

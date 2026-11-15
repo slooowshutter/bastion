@@ -59,7 +59,7 @@ done
 # not by the gate, so nothing that the gate starts can keep it.
 if [ -z "$only" ] && [ -z "${PITWALL_GATE_LOCKED:-}" ] && perl -e 1 2>/dev/null; then
     export PITWALL_GATE_LOCKED=1
-    exec perl "$root/scripts/gate-lock.pl" bash "$root/scripts/$(basename "$0")" "$@"
+    exec perl "$root/scripts/gate-lock.pl" "$BASH" "$root/scripts/$(basename "$0")" "$@"
 fi
 
 prefix_of() {  # E1 -> e01_   E10 -> e10_   E5a -> e05a_
