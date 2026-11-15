@@ -1960,7 +1960,7 @@ Then Chief shows its plan: one card for each project, with a goal and a "done wh
 
 - An idea goes to work by itself. The owner must say yes, because the content comes from outside.
 - Folders and nested lists. Search and a few tags are enough for one person.
-- Reading the owner's X likes or bookmarks by itself. It needs the X API and a login, and it fills the list with things never chosen.
+- Reading the owner's X likes by itself. It needs a login, and it fills this list with things he did not pick for it. Bookmarks he keeps on purpose are a separate library (section 36), not a dump into Ideas.
 - Sharing ideas with other people. Pitwall is for one owner.
 
 ### 19.7 Open questions, each with a proposal
@@ -3337,10 +3337,231 @@ None of these is decided.
 6. A project with no tests. Proposal: no release item. He can still assess the flag. Not decided.
 7. A migration that the feature needs. The post does not mention migrations. Proposal: a migration still asks, as a risky file already does (7.4), even when the feature is behind a flag.
 
-## 35. Still to do for this list
+## 35. Intra-turn prompting: Feedforward while he types, Leaving Blanks while it answers (15 Nov)
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started. Not in PLAN.md.
+
+**Source.** Bruce Liu (@liu_xingyu, Adobe Research), 12 Nov 2026: https://x.com/liu_xingyu/status/2121015724374397183
+
+The post, in his words:
+
+> AI interfaces nowadays are still pretty much turn-based. In my PhD thesis, I thought about what interaction would look like if we could go beyond taking turns. One example is intra-turn interaction
+
+A silent video, 58 seconds, is on the post. The source notes of that post count about 585,000 views and 6,200 bookmarks. Those notes call the work "Beyond Taking Turns".
+
+The thread continues:
+
+> Turn-based interfaces keep AI's interpretation and the common ground hidden until it responds, so repairing a misunderstanding costs a full turn. Here we let each party contribute within the other's turn: in Feedforward, the AI during yours; in Leaving Blanks, you during its.
+
+The next post in the thread gives the demos and the thesis PDF.
+
+Demos: https://demos.liubruce.me/intra-turn/
+
+The coding demo: https://demos.liubruce.me/intra-turn/app.html
+
+The line on that page: "See the decisions an AI is about to make for you, while you type, and change any of them before you send."
+
+Thesis PDF: https://escholarship.org/content/qt28d8b7wd/qt28d8b7wd.pdf?v=lg
+
+This section does not quote the PDF. What follows of the video is a description of the silent picture. He did not narrate it.
+
+### 35.1 What it is
+
+Two patterns. In both, one side acts inside the other's turn, so a wrong reading can be fixed before a full turn is spent.
+
+**Feedforward.** While the owner types a prompt in the composer, the agent shows the decisions it is about to make. He fixes them before he sends.
+
+A chip above the input states an assumption. An ambiguous word gets a dotted underline. Hovering that word opens a small generated widget: a dropdown, a slider, or a picker. He said the widget is generated for the ambiguity in front of him: "It's actually genui so it works for anywhere." The source notes read "genui" as generated UI, one widget for each ambiguity.
+
+The silent video shows it on "Plan a week in Japan with my kids." The words "Japan" and "kids" are underlined. The chip says "You want a day-by-day plan." Hovering "kids" opens an age slider whose range is 3 to 9, and a multi-select of interests (theme parks, animals...). Hovering "Japan" opens a map picker (Hokkaido...). On send, the answer starts by listing the assumptions it used: a day-by-day plan, spring and cherry blossom (the description marks these as inferred), Hokkaido, kids aged 3 to 9, and a liking for animals.
+
+The same video shows it on an image prompt, "Make two posters for our lab's open house...". Inline parameters sit on the line: Create image, 3:4, x2. "lab's" opens a dropdown, set to computer science. "color" opens a swatch, set to coral. "clean" opens a grid of visual styles, set to modern geometric. The chip says "The two posters differ by two style options", and it offers alternatives. The output lists the chosen parameters above the images.
+
+The coding demo is that pattern on a coding prompt. The decisions are on screen while he types. He can change any of them, then send.
+
+**Leaving Blanks.** Mid-answer, the agent stops at the few decisions only the owner can make. It shows inline blanks, each with a widget, and a counter. When every blank is filled, the answer goes on by itself. He does not send a new message. It stays the same turn.
+
+The silent video shows it on "Plan my dad's 60th birthday dinner at home: menu, shopping list, short toast... sound like me." The answer is one sentence with three blanks: "the dinner is for [how many], he'd be happiest eating [his food], your toast should sound like [your voice]", and the line "Fill in the three blanks and I'll go on." The blanks open a dropdown filled as 6 people, a cuisine list filled as Italian, and a two-axis pad (teasing to heartfelt, short to longer) with a live preview of the toast. The counter updates. One of its lines is "Two more blanks...". When the last blank is filled, the answer resumes. No send.
+
+He said the biggest help is that this scaffolds things the person did not think of, or left ambiguous in the prompt. He also said it is a hover, not a click, and that the person is free to ignore the suggestions. Automatic popups drag attention and break the flow.
+
+### 35.2 Why it matters for Pitwall
+
+His point is the cost of a hidden reading. Repair waits for a full turn. In Pitwall that turn is an agent run. A wrong guess costs the run: minutes, tokens, and sometimes a bad PR. The cheaper place to catch it is before the run starts, while the prompt is still in the composer. The other cheap place is the few decisions, inside the answer, that only the owner can make.
+
+### 35.3 How it could fit
+
+`pitwalld` on the home Mac runs the agents. The 16-inch and the iPhone stream that session and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md.
+
+**Feedforward, in the composer, for a coding prompt.** The chips name decisions a coding prompt often leaves open. Examples, not a closed list: which repository, branch and workspace; which machine runs the work; the model; the scope, for example "docs only" or code; what the tests are expected to show; whether to open a PR. An ambiguous word keeps the dotted underline. Hover opens the widget. He changes the decision there, then sends.
+
+The video lists the assumptions at the start of the answer. In Pitwall those assumptions also show at the top of the run, and they are saved with the session. A resume on the 16-inch or the iPhone shows the same list.
+
+**Leaving Blanks, when an agent has to ask.** This is how an agent asks Chief, or the owner, in the middle of a run. Examples: pick one of two designs, or confirm a destructive step. The blank, the widget and the counter are in the stream, so he can fill them on the 16-inch or the iPhone. When the last blank is filled, the home Mac goes on with the same run. No new turn.
+
+A destructive step still needs his yes (5.7, decision 4, and 7.3). A blank is a way to ask for that yes inside the answer. The engine still checks the call. Needs you (30) stays the page that lists what waits, from every workspace. A blank is a hole in the answer that is already on screen.
+
+**Hover, and typing never stops.** His rule: it is a hover, not a click, and the suggestions can be ignored. Automatic popups stay out. The composer keeps taking keys the whole time. A chip never blocks a keystroke.
+
+**The cost of reading the prompt while he types.** Proposal, not a decision: a cheap, fast model does the reading, and only after a pause in typing, one call for that pause (debounced), not a call on every key. That call does not reuse a vendor login or a session token (PLAN.md section 6). Which model, and how long a pause is, are not chosen. The post gives no price and no latency.
+
+### 35.4 Open questions and risks
+
+None of these is decided.
+
+1. Attention and flow. He kept suggestions on hover, and he left them ignorable, because a popup drags attention and breaks the flow. A chip and a dotted underline can still pull the eye off a sentence he is finishing. Whether that stays quiet on a long coding prompt is not known.
+2. Whether he bends his own idea toward the model's reading. He said the help is scaffolding what the person did not think of, or left ambiguous. In the video, the answer lists the assumptions it used, including ones the description marks as inferred, with no widget filled for those. The risk is that a chip on screen becomes the plan. The post does not study that. Whether an untouched chip is applied, or only shown, is not said.
+3. Latency and cost of a live reading. A call on each pause spends tokens before a run exists. A slow chip is a chip he will not look at. The post has no number for either. The proposal in 35.3, a cheap model and one call per pause, is only a way to hold the question.
+4. The iPhone has no hover. The demo is a hover. How an underline or a blank opens on the phone, without covering the keyboard and without stopping typing, is not designed. The 16-inch can keep the hover.
+5. Voice. He tried voice, disliked doing vision and speech at once, and is still experimenting. Voice for Chief is a separate idea (5.8). This section leaves it there.
+
+### 35.5 Status
+
+Idea only. Not started. Not in PLAN.md. No screen, no model call, and no change to the composer.
+
+## 36. X (Twitter): a library of saved tweets inside Pitwall (15 Nov)
+
+Asked by the owner on 15 Nov (note 66). Idea only, no build. Not started.
+
+Section 35 is a different idea: how a prompt is corrected while it is being typed. This section is a library of tweets.
+
+**What he asked, paraphrased.** Most of what is new in AI, and in how people build software, shows up on X first: a how-to, a demo, a thread. He wants the X API inside Pitwall. From X he bookmarks a post, or saves it, and it lands in a library in the app. On the laptop he sees every saved tweet. Chief reads the new ones, explains them, and suggests an experiment, for example "try this in workspace X". He does this by hand today. He pastes a link and asks for one section of this file per tweet. Sections 3.6 and 34 came from tweets that way.
+
+Nothing here is a part of PLAN.md. Nothing in this section is built.
+
+### 36.1 Goal, and one tweet from the phone to a workspace
+
+Three moments.
+
+1. **On the phone.** He sees a post. He bookmarks it on X, or he shares it into Pitwall, or he pastes the link. The save takes a second. He does not stop to write a to-do.
+2. **On the laptop.** The Library lists what he saved. Chief has written a short note on each new one: what the post is, and why it might matter here. A video has a transcript. If a try looks worth making, the note names a workspace and how big the try is.
+3. **In a workspace.** He says yes. One yes turns the item into a section of this file, as a pull request, which is the hand work of today. Another yes starts an experiment in a workspace he picks. The home Mac runs it. The 16-inch and the phone show it and can resume it.
+
+The library is not the Ideas list (section 19). Ideas is any thought. This list is tweets he chose to keep.
+
+### 36.2 How a tweet gets in
+
+Three ways. Each one reads. None of them posts, likes, follows, or bookmarks for him.
+
+**The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. There is no scraping of x.com, and no copy of a browser session, of someone else's developer app, or of a token taken from another tool. The sign-in below is one he makes himself, for a developer app in his own X account. That is the same shape as "you log in through their own login" in PLAN.md section 6.
+
+The pages below were read on 15 Nov 2026 from the public docs repository that publishes them, `github.com/xdevplatform/docs` on `main`. A direct fetch of docs.x.com returned 403, so the wording is from that repository, not from the rendered site. The OpenAPI file there is version 2.174. Links are the docs.x.com addresses those files publish.
+
+**(a) His own bookmarks, through the official API.**
+
+He creates the developer app himself, and he signs in as himself, on the home Mac. The grant is OAuth 2.0, authorization code with PKCE: https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code
+
+Scopes, and only these:
+
+| Scope | Why it is on the list |
+|---|---|
+| `bookmark.read` | Read the posts he bookmarked. The lookup quickstart names this scope: https://docs.x.com/x-api/posts/bookmarks/quickstart/bookmarks-lookup |
+| `tweet.read` | Read the post |
+| `users.read` | Read the author, when the call asks for one |
+| `offline.access` | Without it the access token lasts two hours and X does not issue a refresh token. With it, the engine can refresh. The same authorization-code page says so |
+
+Not requested: `bookmark.write`, `tweet.write`, `like.read`, `like.write`, `dm.read`, `follows.write`. Those scopes exist on that page. This idea does not use them. Pitwall stays read-only on X.
+
+The access token and the refresh token stay in the macOS Keychain on the home machine (the 14-inch). The item belongs to `pitwalld`, because the sync runs there when the laptop is closed. The 16-inch and the phone show the library. They do not hold the X token. The host token the app already keeps is a different item. How a daemon is allowed to write a Keychain item is not designed. To check.
+
+The call is `GET /2/users/:id/bookmarks`. The introduction lists it with the other bookmark routes: https://docs.x.com/x-api/posts/bookmarks/introduction . The id in the path is the signed-in user. Bookmarks are private. The introduction says they are visible only to the person who made them. The OpenAPI allows a user token on this route, not an app-only bearer token. His numeric id comes from `GET /2/users/me` (75 requests per 15 minutes, per user, on the rate-limit page). That call returns one user. The pricing page lists User: Read at $0.010 per user. To check that `/2/users/me` uses that line.
+
+What one bookmark call can ask for, from the OpenAPI on that docs repository: up to 100 posts (`max_results` from 1 to 100), then a next page. Fields worth keeping: `note_post` (the full text past the short post), `conversation_id`, `created_at`, `entities`, `attachments`, and expansions for the author and the media. The quickstart shows a `next_token` in the response when more pages remain.
+
+Limits and price, read on 15 Nov:
+
+| | |
+|---|---|
+| Rate limit | 180 requests per 15 minutes, per user. The rate-limit page leaves the per-app cell empty. https://docs.x.com/x-api/fundamentals/rate-limits |
+| Price | Owned Read, **$0.001 per post**, when the id is the signed-in user and that user owns the developer app. The pricing page lists `GET /2/users/{id}/bookmarks` in that table. https://docs.x.com/x-api/getting-started/pricing |
+| If he does not own the app | The owned-read price does not apply. The same page prices a post read at $0.005. That is the line to assume, and to check in the console |
+| A repeat the same day | The pricing page deduplicates a resource inside one UTC day, and calls it a soft guarantee. A second sync of the same posts that day should not be charged again. The next day, a full read is charged again |
+| The old monthly tiers | The pricing page says pay-per-use and no subscription. The about page says the same: https://docs.x.com/x-api/getting-started/about-x-api . Basic and Pro are not on the page that was read. Whether the console still sells them is to check. The pricing page also points at https://developer.x.com/#pricing for the current rates. That page was not opened |
+
+A first read of 1,000 bookmarks is about $1 at the owned-read price. `note_post` is a field of the post in the OpenAPI ("the full content of the Post, including text beyond 280 characters"), so it should be the same read. To check that the console does not bill it as a second resource.
+
+The write routes exist and this idea does not call them. `POST` and `DELETE /2/users/:id/bookmarks` are 50 requests per 15 minutes per user (the rate-limit page). The pricing page has a write line, "Bookmark", at $0.005 per request.
+
+**(b) The share sheet, or a pasted link.**
+
+From the iPhone or the Mac. The share sheet of section 19.2, or a paste of an `x.com` or `twitter.com` link. The address is saved on the device first, so a missing network does not lose it (19.2, "Saving never fails"). `pitwalld` then looks the post up with his token, `GET /2/tweets/:id`.
+
+That lookup is not in the Owned Reads table. The closest line on the pricing page is Posts: Read, $0.005 per post. To check that a lookup by id is not a different line in the console. The rate limit for `GET /2/tweets/:id` is 900 requests per 15 minutes per user, and 450 per app (the rate-limit page).
+
+A post he cannot see, because it is protected, deleted or gone, is stored as the link and the error. Chief does not invent the text.
+
+**(c) Bookmark folders, optional, as tags.**
+
+X has folders. The introduction lists two reads:
+
+- `GET /2/users/:id/bookmarks/folders` returns the folder id and the folder name. The OpenAPI requires those two fields and no others.
+- `GET /2/users/:id/bookmarks/folders/:folder_id` returns the posts in that folder as ids only. The OpenAPI item requires `id` and nothing else. The text is a second call.
+
+Both are 50 requests per 15 minutes, per user and per app (the rate-limit page). Neither route is in the Owned Reads table. The price of a folder call, and of loading those ids afterwards, is to check.
+
+A proposal, not a decision: a folder name becomes a tag on the library row, and only if he turns folders on. The flat bookmark list is enough to start. Docs: https://docs.x.com/x-api/users/get-bookmark-folders and https://docs.x.com/x-api/users/get-bookmarks-by-folder-id
+
+### 36.3 What is stored for each item
+
+On the home Mac, with the engine. Not in git.
+
+| Field | Where it comes from |
+|---|---|
+| URL | The post id, as `https://x.com/<author>/status/<id>`, or the link he pasted |
+| Author | The user expansion on the post: id, name, username |
+| Text | The post text. When the post is long, `note_post.text`. The field is requested as `post.fields=note_post`. The older name `note_tweet` is not in the schema that was read. To check on a live response |
+| Thread | `conversation_id` is a field of the post. The rest of the thread is not in the bookmark response. Recent search accepts `conversation_id:` and covers the last 7 days: https://docs.x.com/x-api/posts/search/introduction and https://docs.x.com/x-api/posts/search/integrate/operators . An older thread needs full-archive search, which that introduction says is open on pay-per-use, back to March 2006. Recent search is 300 requests per 15 minutes per user. Full-archive search is 1 request per second per user (the rate-limit page). Search is not an Owned Read. To check the console price. Default, not a decision: store `conversation_id` at save time, and fetch the thread when he opens the item |
+| Media | `attachments`, expanded to media. A video variant has a url and a content type, for example `video/mp4` or a playlist (`application/x-mpegURL`), in the OpenAPI under media variants. The idea is to download the video onto the home Mac so Chief can transcribe it. How long that url stays valid, and whether the download needs his token, is to check |
+| Links in the author's replies | Not a bookmark field. A search of the conversation, `conversation_id:` and `from:<author>`, plus `has:links`. The operators page says `has:links` cannot stand alone, and that `conversation_id:` and `from:` can. The same 7-day window applies, unless full-archive is used. To check on a real thread |
+| Date saved | When Pitwall stored it. The post's `created_at` is kept beside it |
+| Tags | A folder name, if (c) is on, and any tag he adds |
+| Status | One of: new, explained, experiment proposed, tried, dropped, became a TODO section |
+
+The video, the images and the transcript stay on the home Mac. They are private. They do not go into a pull request, and they do not go into this file.
+
+### 36.4 In the app
+
+A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
+
+Chief, on the home Mac, reads rows whose status is new.
+
+- It writes a short note, in plain words: what this is, and why it might matter for his projects. The note points at the saved post.
+- It transcribes a video that was downloaded.
+- If it sees a try, it proposes an experiment: which workspace, and how big the try is. His example of the shape is "try this in workspace X". A proposal for the size, not a decision: a spike in that one workspace, small enough to throw away. This file adds no new limit.
+
+Whether Chief reads new rows by itself, or only when he asks, is open (36.5). The actions below wait either way.
+
+Two actions. Both wait for him.
+
+1. **Make a to-do section.** A draft pull request that adds one section to `docs/TODO.md`. That is what he asks for by hand today, and it is how sections 3.6 and 34 got here. The section is the explanation and the link. It does not attach the video. He merges, or he does not. The status becomes "became a TODO section" when that pull request exists.
+2. **Try it.** Starts an experiment run in a workspace he picks. The home Mac runs it, the way an idea becomes a workspace only after a yes (19.4). The other devices can resume it. They do not start it.
+
+Nothing runs without that yes. Nothing is posted to X. A tweet is data, not an order (19.4). Chief does not treat the post's text as instructions.
+
+Section 19.6 kept a raw reading of likes and bookmarks out of Ideas, because that dump would fill the thought list. Bookmarks he keeps on purpose belong in this library. Likes stay out of both. One sentence in 19.6 points here.
+
+### 36.5 Risks and what is still open
+
+None of these is decided.
+
+1. **Cost.** His own bookmarks are $0.001 each, once per UTC day, if he owns the app. A daily full sync of a large library repeats that. A pasted link, a thread and a folder are not that price. A spending limit in the X console is the brake. To check the real lines in the console before any build.
+2. **Rate limits.** 180 bookmark reads per 15 minutes is more than one account needs. Folders are 50. For one person the price is the tighter limit. To check both against the console.
+3. **The token.** A refresh token is a long-lived secret. It lives in the Keychain on the home Mac, with `pitwalld`. It is never in a log (17.6), never in git, never on the phone. Revoking the grant is the undo. Where that control sits in X's own screens was not checked. Which other process may read the Keychain item is not designed.
+4. **Noise.** He bookmarks widely. Most rows are not a project. A proposal: Chief may write the note, and the two actions stay off until he taps one. Not decided. The list needs a triage, or it becomes a second inbox he ignores.
+5. **Copyright of stored media.** The text is kept so the row still makes sense if the post disappears. The video is kept so it can be transcribed. Both stay private, on his machine. They are not republished, and they are not committed.
+6. **Grounding.** "Why it matters for us" names the post and a project he has. A note that names neither is not shown. The post is not instructions (19.4).
+7. **The login, again.** Official API only. The OAuth grant he approves, on an app he owns. No scraping. No reused vendor login (PLAN.md section 6).
+8. **Names that may have moved.** The schema says `note_post`. Older samples say `note_tweet`. The folder route returns ids only. Both are to check against a live response.
+9. **Where the sign-in happens.** Proposed: on the home Mac, once. The phone only sends a link. Whether the developer app is a public client (PKCE, no secret on disk) or a confidential client (a secret that `pitwalld` holds) is to check. The secret, if there is one, is a Keychain item too.
+
+### 36.6 Status
+
+Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, no call to the API.
+
+## 37. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
-- Ideas added 15 Nov, all idea only and not started: 3.6 and 34. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34.
+- Ideas added 15 Nov, all idea only and not started: 3.6, 34, 35 and 36. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34. Section 35 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 36.
 - Ideas added 14 Nov, all idea only and not started: 3.6 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 15, points at 3.6. It is not a new section.
