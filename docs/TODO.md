@@ -169,6 +169,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 **Every device, the phone too (note 48).** The list has every device signed in to Pitwall, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
 
 A macOS guest for computer use, or a remote sandbox, is a later idea (3.6). It is not a device row yet. Idea only, not started.
+A Linux computer is a later idea (3.6): the persistent VM that Grok Bot keeps. Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
 
@@ -320,6 +321,21 @@ The 31 Oct post, only as far as the owner shared it. The post continues after th
 5. How this relates to the Grok Bot VM-as-machine idea (PR #19, not merged here) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
 6. The security boundary. The 31 Oct post says the agent only sees the inside of the guest, and the person keeps working on the host. What can still cross (a shared folder, the clipboard, the host Keychain, the network, Screen Sharing of the guest) is not in the posts. A vendor login is not copied in (PLAN.md section 6, and 3.3).
 7. How the 16-inch and the phone stream the guest and resume it after the 14-inch sleeps. Not designed. The phone cannot wake a sleeping Mac (3.5).
+### 3.6 Grok Bot's VM as one more machine (14 Nov)
+
+Asked by the owner on 14 Nov. Idea only, no build. Not started.
+
+Grok Bot keeps its own persistent Linux VM. The owner calls it "the box". The idea is to install `pitwalld`, the Linux build of the engine, on that VM. It then becomes one more computer in Pitwall, beside the 14-inch home Mac, the 16-inch Mac and the iPhone, and it can run work there.
+
+**Networking.** The owner says Grok Bot offers a Tailscale connector. It joins the VM to his tailnet, so the VM reaches tailnet hosts by name. Not checked on 14 Nov. Until `pitwalld` is on it, the VM would show in "On your Tailscale, no Pitwall yet" (3.1). After that, it is a row in "Your devices".
+
+**Open questions.** None of these is decided. Point 2 of 15.9 (habits on the home Mac, not in a vendor's cloud) stays as it is. This subsection does not change it.
+
+1. Can the other devices reach the VM, as a full tailnet node (inbound), or can the VM only reach out? Not known.
+2. The Linux build and the packaging of `pitwalld`. The engine builds for Linux (PLAN.md, and 3.5). How it is installed on this VM is not decided.
+3. How the VM is signed in and paired as a machine. Logins are not copied (3.3). PLAN.md section 6: never reuse a vendor login or a session token.
+4. Which work runs there, and which stays on the home Mac. The owner named always-on jobs, the scheduled agents of section 15 (15.10) and the CVE watch (15.12). Not decided.
+5. The security of putting the VM on the tailnet: Tailscale ACLs and tags. Not decided.
 
 ## 4. An own model address for Codex and for Claude Code
 
@@ -625,11 +641,12 @@ And then: "I also control the computer in general."
 
 | Bot | How an agent talks to it | Checked |
 |---|---|---|
-| Grok Bot (Anysphere, `com.anysphere.sand`) | Only by driving the screen for now. The app has the links `grokbot://` and `sand://`, but no known way to send a message with them | Works, tested 11 Nov |
+| Grok Bot (Anysphere, `com.anysphere.sand`) | Only by driving the screen for now. The app has the links `grokbot://` and `sand://`, but no known way to send a message with them. A later idea (29.1, 14 Nov) tries an official route first. Idea only, not started | Works, tested 11 Nov |
 | Hermes Agent (Nous Research) | From code. `hermes gateway` with the API server on gives an HTTP API on `127.0.0.1:8642`, with a key and a session id. `hermes acp` speaks ACP, the protocol the engine already uses for agents | Docs only. On this Mac, `~/.hermes` has its skills and a turned-off local model, but no `hermes` command |
 | OpenClaw (was Clawdbot) | From code. `openclaw agent --message "…"` runs one turn through its gateway and prints the answer. `--session-id` keeps the conversation going | Docs only. Not on this Mac |
 
 - **From code first, screen last.** When a bot has an API, a command or ACP, the engine talks to it that way: it does not break when the app changes, and it does not need the window. Driving the screen is the fallback, for apps like Grok Bot.
+- **Grok Bot, official route first (29.1, 14 Nov).** Idea only, not started. A webhook, a routine trigger, or an official API if one exists, comes before any bridge. Driving the app is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
 - **One list of bots.** A "Bots" list in the settings: name, how to reach it (API, command, ACP or screen), the address and key, and on or off. Any agent in the IDE can then text any bot on the list.
 - **Hermes as an agent too.** Hermes speaks ACP, so it can also be a normal agent of the IDE, next to Claude, Codex and OpenCode (see 4.1). Then it runs in a workspace with its own chat, and not only as a bot you text.
 - The rules above apply to all of them: the tag, no send, pay or delete on the tag alone, and 5 turns at most.
@@ -1544,6 +1561,7 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 13. The three habits you asked for (15.2) and the five suggestions (15.3): which ones, and in what order? Proposed: the three of 15.2 first, errors before database and security.
 14. The notes of 13 Nov (15.10, 15.11, 15.12) are not proposals in this list. They stay idea only, not started, until you say otherwise.
 15. Whether an hourly or daily check of logs and the database, set by an agent after a release (34.3, 15 Nov), is a habit or a separate clock. Idea only, not started. This does not change point 2: the check still runs on the home Mac, not in a vendor's cloud.
+15. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.6) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
 
 ### 15.10 A clock on one workspace (13 Nov)
 
@@ -2730,6 +2748,7 @@ So Grok Bot does not need the 14-inch to keep working, and the phone already has
 **The idea.** Chief drives Grok Bot on the 14-inch with `agent-desktop`, through the Mac's accessibility tree: it reads the bots and the messages, and it clicks and types to act. Pitwall draws its own UI from what is read, on the laptop and on the phone. Grok Bot's own window is only the thing that Chief drives.
 
 Computer use on that host session is what 3.6 (15 Nov) would move into a guest or a remote sandbox. Idea only, not started. It does not change the bridge in this section.
+**Order, added 14 Nov (29.1).** Idea only, not started. An official route comes first: a webhook, a routine trigger, or an official API if one exists. This bridge is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
 
 **Tested on 12 and 13 Nov, on the owner's Mac, with `agent-desktop`, headless (no focus taken).**
 
@@ -2823,6 +2842,21 @@ Computer use on that host session is what 3.6 (15 Nov) would move into a guest o
 - Cursor forum, request for an official API: https://forum.cursor.com/t/grok-bot-official-api-to-create-bots-and-send-receive-chat-for-companion-uis/170985
 - `agent-desktop` by Vercel Labs: https://www.marktechpost.com/2026/10/31/vercel-labs-agent-desktop-computer-use/
 - The app itself: `/Applications/Grok Bot.app`, read on 12 Nov (its package, its Electron fuses, its accessibility tree).
+
+### 29.1 An official route first (14 Nov)
+
+Asked by the owner on 14 Nov. Idea only, no build. Not started.
+
+Use Grok Bot, the owner's desktop assistant, from inside Pitwall. The order is fixed, and it comes before the bridge in the rest of this section.
+
+1. Start with an official, supported route. A webhook or a routine trigger, or an official API if one exists.
+2. An unofficial bridge only later, and only if no supported route exists. Driving the app's own UI (the accessibility map above, and the screen test of idea 6) is that later step.
+
+On 12 Nov the app had no public API and no SDK (above). Whether a webhook or a routine trigger exists was not checked on 14 Nov. Nothing here says that one exists.
+
+**PLAN.md section 6.** Pitwall never reads, stores, forwards or reuses a vendor login or a session token. A webhook, a routine or an official API is a login the owner makes himself, as in 3.3. The engine does not take Grok Bot's session and call with it. The same rule holds if the bridge is ever built.
+
+The rest of section 29 stays as the record of the bridge. It is not the first step.
 
 ## 30. "Needs you": one page for every decision, test and task, from all workspaces, kept fresh by Chief
 
@@ -3309,3 +3343,4 @@ None of these is decided.
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
 - Ideas added 15 Nov, all idea only and not started: 3.6 and 34. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34.
+- Ideas added 14 Nov, all idea only and not started: 3.6 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 15, points at 3.6. It is not a new section.
