@@ -2,7 +2,7 @@
 //! its pipes and its stop (CONTRACTS-3.md section 6.2). The driver knows no
 //! frame: it moves lines. The session manager decides what they mean.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -120,13 +120,7 @@ impl AgentProcess {
             .args(first)
             .args(arguments(spec))
             .current_dir(&spec.cwd)
-            .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            // The leader of its own group: a stop reaches what it started.
-            .process_group(0)
-            .kill_on_drop(true);
+            .envs(spec.env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
         // An engine that was started inside another agent must not pass
         // the settings of that agent on.
         for (name, _) in std::env::vars_os() {
@@ -139,69 +133,31 @@ impl AgentProcess {
             Some(dir) => command.env("CLAUDE_CONFIG_DIR", dir),
             None => command.env_remove("CLAUDE_CONFIG_DIR"),
         };
-        let mut child = command
-            .spawn()
-            .map_err(|error| EngineError::new(ErrorCode::SpawnFailed, format!("the agent {program} did not start: {error}")))?;
-        let pid = child
-            .id()
-            .ok_or_else(|| EngineError::internal("the agent process", "it has no process ID"))?;
-        let (stdin, queued) = mpsc::unbounded_channel();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let (lines, output) = mpsc::channel(256);
-        let (set_exited, exited) = watch::channel(false);
-        if let Some(pipe) = child.stdin.take() {
-            tokio::spawn(write_lines(pipe, queued, lines.clone()));
-        }
+        spawn(command, program, chat_id)
+    }
 
-        if let Some(stderr) = stderr {
-            let chat = chat_id.to_string();
-            tokio::spawn(stderr_lines(stderr, move |line| {
-                tracing::info!(chat = %chat, "agent stderr: {}", String::from_utf8_lossy(line).trim_end());
-            }));
-        }
-        tokio::spawn(async move {
-            let read = async {
-                if let Some(stdout) = stdout {
-                    read_lines(stdout, &lines).await;
-                }
-            };
-            tokio::pin!(read);
-            let ended = tokio::select! {
-                _ = &mut read => None,
-                status = child.wait() => Some(status),
-            };
-            let status = match ended {
-                Some(status) => {
-                    let _ = set_exited.send(true);
-                    // A process that the agent left behind, outside its
-                    // group, can hold the pipe open for ever.
-                    let _ = tokio::time::timeout(TOOL_DRAIN, &mut read).await;
-                    status
-                }
-                None => child.wait().await,
-            };
-            let (code, signal) = match status {
-                Ok(status) => {
-                    use std::os::unix::process::ExitStatusExt;
-                    (status.code(), status.signal().map(signal_name))
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "the end of an agent process could not be read");
-                    (None, None)
-                }
-            };
-            let _ = set_exited.send(true);
-            let _ = lines.send(Output::Exit { code, signal }).await;
-        });
-        Ok((
-            AgentProcess {
-                pid,
-                stdin: Some(stdin),
-                exited,
-            },
-            output,
-        ))
+    /// Starts an agent process of another kind (CONTRACTS-5.md 5.1, 7.1):
+    /// `argv[0]` with the arguments `argv[1..]`, in `cwd`, with exactly the
+    /// variables of `env` (the environment of the engine is cleared first:
+    /// the caller builds the whole list). The pipes, the process group, the
+    /// stderr lines in the log with `chat_id`, the line limit and the stop
+    /// sequence are those of `start` (CONTRACTS-3.md 6.2). No shell.
+    pub fn start_command(
+        argv: &[String],
+        cwd: &Path,
+        env: &[(String, String)],
+        chat_id: &str,
+    ) -> Result<(AgentProcess, mpsc::Receiver<Output>), EngineError> {
+        let Some((program, args)) = argv.split_first() else {
+            return Err(EngineError::new(ErrorCode::NotFound, "no program for the agent"));
+        };
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())));
+        spawn(command, program, chat_id)
     }
 
     pub fn pid(&self) -> u32 {
@@ -283,6 +239,84 @@ impl AgentProcess {
     fn group_lives(&self) -> bool {
         rustix::process::Pid::from_raw(self.pid as i32).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
     }
+}
+
+/// The part of a start that every kind shares (CONTRACTS-3.md 6.2): the
+/// three pipes, the process group, the end of the process with its
+/// children (`kill_on_drop`), and the writer, reader and stderr tasks.
+/// `command` has its program, its arguments, its folder and its
+/// environment; `program` names it in the error of a start that failed.
+fn spawn(mut command: Command, program: &str, chat_id: &str) -> Result<(AgentProcess, mpsc::Receiver<Output>), EngineError> {
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // The leader of its own group: a stop reaches what it started.
+        .process_group(0)
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|error| EngineError::new(ErrorCode::SpawnFailed, format!("the agent {program} did not start: {error}")))?;
+    let pid = child
+        .id()
+        .ok_or_else(|| EngineError::internal("the agent process", "it has no process ID"))?;
+    let (stdin, queued) = mpsc::unbounded_channel();
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let (lines, output) = mpsc::channel(256);
+    let (set_exited, exited) = watch::channel(false);
+    if let Some(pipe) = child.stdin.take() {
+        tokio::spawn(write_lines(pipe, queued, lines.clone()));
+    }
+
+    if let Some(stderr) = stderr {
+        let chat = chat_id.to_string();
+        tokio::spawn(stderr_lines(stderr, move |line| {
+            tracing::info!(chat = %chat, "agent stderr: {}", String::from_utf8_lossy(line).trim_end());
+        }));
+    }
+    tokio::spawn(async move {
+        let read = async {
+            if let Some(stdout) = stdout {
+                read_lines(stdout, &lines).await;
+            }
+        };
+        tokio::pin!(read);
+        let ended = tokio::select! {
+            _ = &mut read => None,
+            status = child.wait() => Some(status),
+        };
+        let status = match ended {
+            Some(status) => {
+                let _ = set_exited.send(true);
+                // A process that the agent left behind, outside its
+                // group, can hold the pipe open for ever.
+                let _ = tokio::time::timeout(TOOL_DRAIN, &mut read).await;
+                status
+            }
+            None => child.wait().await,
+        };
+        let (code, signal) = match status {
+            Ok(status) => {
+                use std::os::unix::process::ExitStatusExt;
+                (status.code(), status.signal().map(signal_name))
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the end of an agent process could not be read");
+                (None, None)
+            }
+        };
+        let _ = set_exited.send(true);
+        let _ = lines.send(Output::Exit { code, signal }).await;
+    });
+    Ok((
+        AgentProcess {
+            pid,
+            stdin: Some(stdin),
+            exited,
+        },
+        output,
+    ))
 }
 
 /// Between two looks at the group of a process that was told to end.

@@ -80,6 +80,20 @@ pub fn notice(level: pb::NoticeLevel, text: &str) -> Vec<u8> {
     bytes(json!({ "pitwall": "notice", "level": level_name(level), "text": text }))
 }
 
+/// A notice with the button that the app shows under it, and what the
+/// button is about (CONTRACTS-5.md 18.6 and section 22: the note `notice`
+/// gets `action` and `subject`). `action` is a word of 18.6; `subject` is a
+/// path relative to the folder of the workspace, or empty.
+pub fn notice_action(level: pb::NoticeLevel, text: &str, action: &str, subject: &str) -> Vec<u8> {
+    bytes(json!({
+        "pitwall": "notice",
+        "level": level_name(level),
+        "text": text,
+        "action": action,
+        "subject": subject,
+    }))
+}
+
 /// The chat goes on under another account, before the next start of a
 /// process (CONTRACTS-6.md 9.1). `by` is `user` or `limit`.
 pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
