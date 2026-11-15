@@ -3337,10 +3337,92 @@ None of these is decided.
 6. A project with no tests. Proposal: no release item. He can still assess the flag. Not decided.
 7. A migration that the feature needs. The post does not mention migrations. Proposal: a migration still asks, as a risky file already does (7.4), even when the feature is behind a flag.
 
-## 35. Still to do for this list
+## 35. Intra-turn prompting: Feedforward while he types, Leaving Blanks while it answers (15 Nov)
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started. Not in PLAN.md.
+
+**Source.** Bruce Liu (@liu_xingyu, Adobe Research), 12 Nov 2026: https://x.com/liu_xingyu/status/2121015724374397183
+
+The post, in his words:
+
+> AI interfaces nowadays are still pretty much turn-based. In my PhD thesis, I thought about what interaction would look like if we could go beyond taking turns. One example is intra-turn interaction
+
+A silent video, 58 seconds, is on the post. The source notes of that post count about 585,000 views and 6,200 bookmarks. Those notes call the work "Beyond Taking Turns".
+
+The thread continues:
+
+> Turn-based interfaces keep AI's interpretation and the common ground hidden until it responds, so repairing a misunderstanding costs a full turn. Here we let each party contribute within the other's turn: in Feedforward, the AI during yours; in Leaving Blanks, you during its.
+
+The next post in the thread gives the demos and the thesis PDF.
+
+Demos: https://demos.liubruce.me/intra-turn/
+
+The coding demo: https://demos.liubruce.me/intra-turn/app.html
+
+The line on that page: "See the decisions an AI is about to make for you, while you type, and change any of them before you send."
+
+Thesis PDF: https://escholarship.org/content/qt28d8b7wd/qt28d8b7wd.pdf?v=lg
+
+This section does not quote the PDF. What follows of the video is a description of the silent picture. He did not narrate it.
+
+### 35.1 What it is
+
+Two patterns. In both, one side acts inside the other's turn, so a wrong reading can be fixed before a full turn is spent.
+
+**Feedforward.** While the owner types a prompt in the composer, the agent shows the decisions it is about to make. He fixes them before he sends.
+
+A chip above the input states an assumption. An ambiguous word gets a dotted underline. Hovering that word opens a small generated widget: a dropdown, a slider, or a picker. He said the widget is generated for the ambiguity in front of him: "It's actually genui so it works for anywhere." The source notes read "genui" as generated UI, one widget for each ambiguity.
+
+The silent video shows it on "Plan a week in Japan with my kids." The words "Japan" and "kids" are underlined. The chip says "You want a day-by-day plan." Hovering "kids" opens an age slider whose range is 3 to 9, and a multi-select of interests (theme parks, animals...). Hovering "Japan" opens a map picker (Hokkaido...). On send, the answer starts by listing the assumptions it used: a day-by-day plan, spring and cherry blossom (the description marks these as inferred), Hokkaido, kids aged 3 to 9, and a liking for animals.
+
+The same video shows it on an image prompt, "Make two posters for our lab's open house...". Inline parameters sit on the line: Create image, 3:4, x2. "lab's" opens a dropdown, set to computer science. "color" opens a swatch, set to coral. "clean" opens a grid of visual styles, set to modern geometric. The chip says "The two posters differ by two style options", and it offers alternatives. The output lists the chosen parameters above the images.
+
+The coding demo is that pattern on a coding prompt. The decisions are on screen while he types. He can change any of them, then send.
+
+**Leaving Blanks.** Mid-answer, the agent stops at the few decisions only the owner can make. It shows inline blanks, each with a widget, and a counter. When every blank is filled, the answer goes on by itself. He does not send a new message. It stays the same turn.
+
+The silent video shows it on "Plan my dad's 60th birthday dinner at home: menu, shopping list, short toast... sound like me." The answer is one sentence with three blanks: "the dinner is for [how many], he'd be happiest eating [his food], your toast should sound like [your voice]", and the line "Fill in the three blanks and I'll go on." The blanks open a dropdown filled as 6 people, a cuisine list filled as Italian, and a two-axis pad (teasing to heartfelt, short to longer) with a live preview of the toast. The counter updates. One of its lines is "Two more blanks...". When the last blank is filled, the answer resumes. No send.
+
+He said the biggest help is that this scaffolds things the person did not think of, or left ambiguous in the prompt. He also said it is a hover, not a click, and that the person is free to ignore the suggestions. Automatic popups drag attention and break the flow.
+
+### 35.2 Why it matters for Pitwall
+
+His point is the cost of a hidden reading. Repair waits for a full turn. In Pitwall that turn is an agent run. A wrong guess costs the run: minutes, tokens, and sometimes a bad PR. The cheaper place to catch it is before the run starts, while the prompt is still in the composer. The other cheap place is the few decisions, inside the answer, that only the owner can make.
+
+### 35.3 How it could fit
+
+`pitwalld` on the home Mac runs the agents. The 16-inch and the iPhone stream that session and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md.
+
+**Feedforward, in the composer, for a coding prompt.** The chips name decisions a coding prompt often leaves open. Examples, not a closed list: which repository, branch and workspace; which machine runs the work; the model; the scope, for example "docs only" or code; what the tests are expected to show; whether to open a PR. An ambiguous word keeps the dotted underline. Hover opens the widget. He changes the decision there, then sends.
+
+The video lists the assumptions at the start of the answer. In Pitwall those assumptions also show at the top of the run, and they are saved with the session. A resume on the 16-inch or the iPhone shows the same list.
+
+**Leaving Blanks, when an agent has to ask.** This is how an agent asks Chief, or the owner, in the middle of a run. Examples: pick one of two designs, or confirm a destructive step. The blank, the widget and the counter are in the stream, so he can fill them on the 16-inch or the iPhone. When the last blank is filled, the home Mac goes on with the same run. No new turn.
+
+A destructive step still needs his yes (5.7, decision 4, and 7.3). A blank is a way to ask for that yes inside the answer. The engine still checks the call. Needs you (30) stays the page that lists what waits, from every workspace. A blank is a hole in the answer that is already on screen.
+
+**Hover, and typing never stops.** His rule: it is a hover, not a click, and the suggestions can be ignored. Automatic popups stay out. The composer keeps taking keys the whole time. A chip never blocks a keystroke.
+
+**The cost of reading the prompt while he types.** Proposal, not a decision: a cheap, fast model does the reading, and only after a pause in typing, one call for that pause (debounced), not a call on every key. That call does not reuse a vendor login or a session token (PLAN.md section 6). Which model, and how long a pause is, are not chosen. The post gives no price and no latency.
+
+### 35.4 Open questions and risks
+
+None of these is decided.
+
+1. Attention and flow. He kept suggestions on hover, and he left them ignorable, because a popup drags attention and breaks the flow. A chip and a dotted underline can still pull the eye off a sentence he is finishing. Whether that stays quiet on a long coding prompt is not known.
+2. Whether he bends his own idea toward the model's reading. He said the help is scaffolding what the person did not think of, or left ambiguous. In the video, the answer lists the assumptions it used, including ones the description marks as inferred, with no widget filled for those. The risk is that a chip on screen becomes the plan. The post does not study that. Whether an untouched chip is applied, or only shown, is not said.
+3. Latency and cost of a live reading. A call on each pause spends tokens before a run exists. A slow chip is a chip he will not look at. The post has no number for either. The proposal in 35.3, a cheap model and one call per pause, is only a way to hold the question.
+4. The iPhone has no hover. The demo is a hover. How an underline or a blank opens on the phone, without covering the keyboard and without stopping typing, is not designed. The 16-inch can keep the hover.
+5. Voice. He tried voice, disliked doing vision and speech at once, and is still experimenting. Voice for Chief is a separate idea (5.8). This section leaves it there.
+
+### 35.5 Status
+
+Idea only. Not started. Not in PLAN.md. No screen, no model call, and no change to the composer.
+
+## 36. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
-- Ideas added 15 Nov, all idea only and not started: 3.6 and 34. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34.
+- Ideas added 15 Nov, all idea only and not started: 3.6, 34 and 35. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34. Section 35 is intra-turn prompting. No other section points at it.
 - Ideas added 14 Nov, all idea only and not started: 3.6 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 15, points at 3.6. It is not a new section.
