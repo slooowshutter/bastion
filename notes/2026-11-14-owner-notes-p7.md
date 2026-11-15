@@ -97,3 +97,10 @@ It came from another Claude session ("caracas-v1-a9"), which says it is the plan
 ## p7-5, 15 Nov 2026, about 13:20: the answer to the lead's question (the key in the sandbox is still at its limit; how should the agents get a working key?)
 
 > stop using openrouter use opus normally from claude subscription is that ok?
+
+## p7-6, 15 Nov 2026, about 19:00
+
+The first paragraph reads as a question of another chat that the owner answers here (the lead of part 7 did not ask it, and builds no "Data area"); his own words are the last line. The lead acts on that line for part 7: its agents run on account a from now on, started from the command line, and this chat, which stays on account b until its process starts again, only leads.
+
+> Conductor's Run starts the testing UI on this workspace's port, with no env vars. The Data area needs about 18 parallel sub-agents, and they run on this chat's account (b), which is at 96% of its week until it resets tonight at 22:59. Starting them now would use up b within minutes and stop every chat on b. How do you want to run it?
+> continue the same chat but on a pls you can doit
