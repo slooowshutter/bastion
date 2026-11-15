@@ -77,6 +77,31 @@ public struct PhoneChatFacts: Equatable, Sendable {
     }
 }
 
+/// The owner's answer to one approval, on its way to the host (card A716).
+public struct PhoneApprovalAnswer: Equatable, Sendable {
+    /// The `decision` of `answer_approval`.
+    public var decision: PWApprovalOption
+    /// The `choice_id`, or empty for a request with no `choices`.
+    public var choiceID: String
+
+    public init(decision: PWApprovalOption, choiceID: String) {
+        self.decision = decision
+        self.choiceID = choiceID
+    }
+}
+
+/// One approval of one chat: a request ID is unique only within its chat.
+/// The key of `PhoneModel.answersOnTheirWay` and `failedAnswers`.
+public struct PhoneApprovalKey: Hashable, Sendable {
+    public var chatID: String
+    public var requestID: String
+
+    public init(chatID: String, requestID: String) {
+        self.chatID = chatID
+        self.requestID = requestID
+    }
+}
+
 /// One call of a view on a connection that is not `async` (9.3).
 enum ConnectionCall: Equatable, Sendable {
     case input(Data, terminalID: String)
@@ -172,6 +197,36 @@ public final class PhoneModel {
     /// `seenSeq` is the `last_seq` of the chat while it is on screen. Kept
     /// after `unwatchChat`, for the run.
     public private(set) var chatFacts: [String: PhoneChatFacts] = [:]
+
+    /// The answers of approvals that are on their way (card A716,
+    /// CONTRACTS-7.md 9.1 and 10), by chat and request. `answer` sets one at
+    /// the tap. It ends, and is removed, at the first of:
+    ///
+    /// - the request is gone: after an event or a reset of its chat, the
+    ///   request is not in `ChatState.approvals` of that chat any more
+    ///   (`approval_resolved`, `session_exited`, a reset whose
+    ///   `pending_approvals` do not hold it);
+    /// - the command fails (`Connection.run` throws, or its result is an
+    ///   `error`): the key goes to `failedAnswers`, and the buttons are on
+    ///   again;
+    /// - a reset of its chat whose `pending_approvals` still hold the request
+    ///   is applied after the model got the host's result of the command
+    ///   (`done`): the host has the request as not answered, so the owner may
+    ///   answer again.
+    ///
+    /// A connection that drops does not end it: `Connection.run` keeps the
+    /// command and sends it again after the reconnect, and the buttons stay
+    /// off until one of the three happens. `watchChat`, `unwatchChat` and a
+    /// new view keep it: the views only read it (through `PhoneApproval`),
+    /// and hold no state of their own about sending. In memory only.
+    public private(set) var answersOnTheirWay: [PhoneApprovalKey: PhoneApprovalAnswer] = [:]
+
+    /// The approvals whose last answer failed (card A716): a key is added
+    /// when the command of `answer` fails, and removed at the next `answer`
+    /// of that approval and when the request is gone (as for
+    /// `answersOnTheirWay`). The card then shows "Your answer did not reach
+    /// your Mac. Try again." under its buttons, which are on.
+    public private(set) var failedAnswers: Set<PhoneApprovalKey> = []
 
     /// The terminal on screen, from `watchTerminal` until `unwatchTerminal`.
     private(set) var terminal: PhoneTerminalModel?
@@ -413,6 +468,13 @@ extension PhoneModel {
     /// the `PWAnswerApproval` itself and sends it with `Connection.run`,
     /// because `Connection.answerApproval` of PitwallKit takes no choice. An
     /// error is logged with its cause.
+    ///
+    /// One answer at a time for each approval: while `answersOnTheirWay`
+    /// holds the key `(chatID, requestID)`, a call does nothing (a second
+    /// tap, of the same button or of another). Else, before it returns, it
+    /// sets `answersOnTheirWay[key]` to this answer and removes the key from
+    /// `failedAnswers`, then sends the command in a task. The answer ends by
+    /// the rules of `answersOnTheirWay`.
     public func answer(chatID: String, requestID: String, decision: PWApprovalOption, choiceID: String) {
         notBuilt("A707")
     }

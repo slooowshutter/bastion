@@ -316,3 +316,36 @@ private func a708_model(_ host: PhoneTestHost) async throws -> (PhoneModel, Host
     await phoneEventually("paired adds the record") { model.hosts.map(\.record.id) == [record.id] }
     await model.stop()
 }
+
+/// The approval block of `requestID` in the values of the chat of `ws-1`.
+@MainActor
+private func a708_approval(_ model: PhoneModel, _ requestID: String) -> PhoneApproval? {
+    PhoneRoot.chatValues(of: model, workspaceID: "ws-1")?.blocks.lazy.compactMap { entry -> PhoneApproval? in
+        if case .approval(let approval) = entry.block, approval.request?.requestID == requestID { approval } else { nil }
+    }.first
+}
+
+@MainActor @Test func a708_answerStateReachesChatValues() async throws {
+    let host = PhoneTestHost()
+    let (model, record, folder) = try await a708_model(host)
+    defer { folder.remove() }
+    var session = phoneSession(seq: 2)
+    session.pendingApprovals = [phoneApproval("req-1", tool: "Bash", seq: 1), phoneApproval("req-2", tool: "Bash", seq: 2)]
+    await host.set(session: session, for: "chat-1")
+    let actions = PhoneRoot.chatActions(of: model, back: {}, openTerminal: {})
+    model.start()
+    await phoneEventually("ready") { model.hosts.first?.state == .ready }
+    model.watchChat("chat-1", on: record.id)
+    await phoneEventually("the two approvals") { a708_approval(model, "req-1") != nil && a708_approval(model, "req-2") != nil }
+    #expect(a708_approval(model, "req-1")?.answering == nil)
+    #expect(a708_approval(model, "req-1")?.answerFailed == false)
+    actions.answer("chat-1", "req-1", .allowOnce, "")
+    #expect(a708_approval(model, "req-1")?.answering == PhoneApprovalAnswer(decision: .allowOnce, choiceID: ""))
+    #expect(a708_approval(model, "req-2")?.answering == nil, "only the approval answered")
+    // A command that fails at once: its frame is larger than a message may be.
+    actions.answer("chat-1", "req-2", .deny, String(repeating: "x", count: Limits.maxMessageFrame + 1))
+    await phoneEventually("the failure reaches the values") {
+        a708_approval(model, "req-2")?.answerFailed == true && a708_approval(model, "req-2")?.answering == nil
+    }
+    await model.stop()
+}

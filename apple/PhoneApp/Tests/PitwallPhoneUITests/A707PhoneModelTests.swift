@@ -489,3 +489,128 @@ private struct A707RecordDialer: TransportDialer {
     await phoneEventually("a new dial at once, and ready again") { await host.dials == 2 && model.hosts.first?.state == .ready }
     await model.stop()
 }
+
+// MARK: The answer of an approval on its way (card A716, round 2)
+
+/// `approval_resolved` of `requestID`, at `seq`.
+private func a707_resolved(_ requestID: String, seq: UInt64) -> PWAgentEvent {
+    var event = PWAgentEvent()
+    event.seq = seq
+    event.itemID = "item-\(requestID)"
+    event.approvalResolved.requestID = requestID
+    event.approvalResolved.outcome = .allowOnce
+    event.approvalResolved.by = .user
+    return event
+}
+
+/// A model whose chat `chat-1` is current, with `req-1` waiting in its reset
+/// when `pending`.
+@MainActor
+private func a707_modelWithApproval(pending: Bool) async throws -> (PhoneModel, PhoneTestHost, HostRecord, PhoneTempFolder) {
+    let host = PhoneTestHost()
+    let (model, _, record, folder) = try await modelWithOneRecord(host)
+    var session = phoneSession(seq: pending ? 1 : 0)
+    if pending { session.pendingApprovals = [phoneApproval("req-1", tool: "Bash", seq: 1)] }
+    await host.set(session: session, for: "chat-1")
+    model.start()
+    await phoneEventually("ready") { model.hosts.first?.state == .ready }
+    model.watchChat("chat-1", on: record.id)
+    await phoneEventually("current") { model.chatCatchingUp == false && model.chat?.state.chat.chatID == "chat-1" }
+    return (model, host, record, folder)
+}
+
+private let a707_key = PhoneApprovalKey(chatID: "chat-1", requestID: "req-1")
+
+private func a707_answers(_ host: PhoneTestHost, _ requestID: String) async -> [PWAnswerApproval] {
+    await host.commands.compactMap { if case .answerApproval(let a) = $0, a.requestID == requestID { a } else { nil } }
+}
+
+@MainActor @Test func a707_answerOnItsWayUntilResolved() async throws {
+    let (model, host, _, folder) = try await a707_modelWithApproval(pending: false)
+    defer { folder.remove() }
+    try await host.pushSessionEvent(phoneApproval("req-1", tool: "Bash", seq: 1), chat: "chat-1")
+    await phoneEventually("the approval waits") { model.chat?.state.approvals.count == 1 }
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .allowOnce, choiceID: "")
+    #expect(model.answersOnTheirWay[a707_key] == PhoneApprovalAnswer(decision: .allowOnce, choiceID: ""), "set before answer returns")
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .deny, choiceID: "")
+    #expect(model.answersOnTheirWay[a707_key]?.decision == .allowOnce, "a second tap does nothing")
+    #expect(model.failedAnswers.isEmpty)
+    await phoneEventually("the host got the answer") { await a707_answers(host, "req-1").count == 1 }
+    #expect(model.answersOnTheirWay[a707_key] != nil, "done alone does not end it: the request still waits")
+    try await host.pushSessionEvent(a707_resolved("req-1", seq: 2), chat: "chat-1")
+    await phoneEventually("resolved ends it") { model.answersOnTheirWay[a707_key] == nil }
+    #expect(model.failedAnswers.isEmpty)
+    #expect(await a707_answers(host, "req-1").map(\.decision) == [.allowOnce], "one answer, the first tap")
+    await model.stop()
+}
+
+@MainActor @Test func a707_answerKeptOverADrop() async throws {
+    let (model, host, _, folder) = try await a707_modelWithApproval(pending: true)
+    defer { folder.remove() }
+    #expect(model.chat?.state.approvals.count == 1)
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .deny, choiceID: "")
+    await phoneEventually("the host got the answer") { await a707_answers(host, "req-1").isEmpty == false }
+    await host.set(sessionResume: .current)
+    await host.dropAll()
+    await phoneEventually("behind after the loss") { model.chatCatchingUp }
+    await phoneEventually("current again") { model.chatCatchingUp == false }
+    #expect(model.answersOnTheirWay[a707_key]?.decision == .deny, "a drop does not end the answer")
+    await model.stop()
+}
+
+@MainActor @Test func a707_resetThatStillHoldsTheRequestAfterDoneEndsIt() async throws {
+    let (model, host, record, folder) = try await a707_modelWithApproval(pending: true)
+    defer { folder.remove() }
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .allowOnce, choiceID: "")
+    await phoneEventually("the host got the answer") { await a707_answers(host, "req-1").isEmpty == false }
+    // Each watch gives a reset that still holds req-1; one of them comes
+    // after the model got `done`, and that one ends the answer.
+    await phoneEventually("a reset after done ends it") {
+        if model.answersOnTheirWay[a707_key] == nil { return true }
+        model.unwatchChat()
+        model.watchChat("chat-1", on: record.id)
+        await phoneEventually("current") { model.chatCatchingUp == false && model.chat?.state.approvals.count == 1 }
+        return model.answersOnTheirWay[a707_key] == nil
+    }
+    #expect(model.failedAnswers.isEmpty)
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .deny, choiceID: "")
+    #expect(model.answersOnTheirWay[a707_key]?.decision == .deny, "the owner may answer again")
+    await model.stop()
+}
+
+@MainActor @Test func a707_resetWithoutTheRequestEndsIt() async throws {
+    let (model, host, record, folder) = try await a707_modelWithApproval(pending: false)
+    defer { folder.remove() }
+    try await host.pushSessionEvent(phoneApproval("req-1", tool: "Bash", seq: 1), chat: "chat-1")
+    await phoneEventually("the approval waits") { model.chat?.state.approvals.count == 1 }
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .allowOnce, choiceID: "")
+    model.unwatchChat()
+    #expect(model.answersOnTheirWay[a707_key] != nil, "kept while the chat is not watched")
+    model.watchChat("chat-1", on: record.id)
+    await phoneEventually("the reset holds no approval") { model.chatCatchingUp == false && model.answersOnTheirWay[a707_key] == nil }
+    #expect(model.failedAnswers.isEmpty)
+    await model.stop()
+}
+
+@MainActor @Test func a707_failedAnswerTurnsTheButtonsOn() async throws {
+    let (model, _, _, folder) = try await a707_modelWithApproval(pending: true)
+    defer { folder.remove() }
+    // A choice ID that makes the frame larger than a message may be:
+    // `Connection.run` throws at once.
+    let tooLarge = String(repeating: "x", count: Limits.maxMessageFrame + 1)
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .allowOnce, choiceID: tooLarge)
+    #expect(model.answersOnTheirWay[a707_key] != nil)
+    await phoneEventually("failed") { model.answersOnTheirWay[a707_key] == nil && model.failedAnswers.contains(a707_key) }
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .deny, choiceID: "")
+    #expect(model.failedAnswers.contains(a707_key) == false, "a new answer clears the failure")
+    #expect(model.answersOnTheirWay[a707_key]?.decision == .deny)
+    await model.stop()
+}
+
+@MainActor @Test func a707_answersAreKeptByChat() async throws {
+    let (model, _, _, folder) = try await a707_modelWithApproval(pending: true)
+    defer { folder.remove() }
+    model.answer(chatID: "chat-1", requestID: "req-1", decision: .allowOnce, choiceID: "")
+    #expect(model.answersOnTheirWay[PhoneApprovalKey(chatID: "chat-2", requestID: "req-1")] == nil, "the same request ID in another chat")
+    await model.stop()
+}

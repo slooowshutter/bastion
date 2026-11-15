@@ -198,6 +198,13 @@ struct PhoneApproval: Sendable, Equatable {
     /// (`ApprovalButtons`, card A716). Nil in the sample: the two buttons of
     /// the approved look, which answer nothing.
     var request: PWApprovalRequested? = nil
+    /// The answer to `request` that is on its way
+    /// (`PhoneModel.answersOnTheirWay`), or nil. While set, the buttons are
+    /// off and the one tapped shows that it is sent (card A716).
+    var answering: PhoneApprovalAnswer? = nil
+    /// The last answer to `request` failed (`PhoneModel.failedAnswers`): the
+    /// card says so under its buttons, which are on (card A716).
+    var answerFailed = false
 }
 
 struct PhoneChatTab: Identifiable, Sendable, Equatable {

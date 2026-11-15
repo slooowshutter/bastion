@@ -218,7 +218,10 @@ extension PhoneRoot {
 
     /// The values of the chat screen of the workspace `workspaceID` from the
     /// chat that the model watches (its state, `chatCatchingUp`, `hasOlder`,
-    /// `isLoadingOlder`), or nil when the model watches none.
+    /// `isLoadingOlder`), or nil when the model watches none. Each approval
+    /// that waits is a block `.approval` whose `request` is set, with
+    /// `answering` from `model.answersOnTheirWay` and `answerFailed` from
+    /// `model.failedAnswers` for its chat and request (card A716).
     static func chatValues(of model: PhoneModel, workspaceID: String) -> ChatValues? {
         notBuilt("A708")
     }

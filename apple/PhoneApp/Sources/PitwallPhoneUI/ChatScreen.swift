@@ -41,8 +41,9 @@ extension ChatScreen {
     /// The chat of a host (9.1, 9.3): the same views as the sample, from
     /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
     /// composer while `values.catchingUp`; Send and the buttons of an
-    /// approval (`ApprovalButtons(chatID:request:catchingUp:answer:)`, card
-    /// A716, for an approval whose `request` is set) are off then. The stop
+    /// approval (`ApprovalButtons(chatID:request:catchingUp:answering:answerFailed:answer:)`,
+    /// card A716, for an approval whose `request` is set, with its
+    /// `answering` and `answerFailed`) are off then. The stop
     /// button shows in place of Send while `values.running`. The back button
     /// calls `actions.back`, the terminal button `actions.openTerminal`.
     /// A tap on a tab calls `actions.selectChat`; the top of the list calls

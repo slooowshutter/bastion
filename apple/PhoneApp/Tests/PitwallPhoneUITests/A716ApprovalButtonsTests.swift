@@ -38,8 +38,13 @@ private func a716_request(options: [PWApprovalOption] = [], choices: [(String, S
     return request
 }
 
-@MainActor private func a716_buttons(_ request: PWApprovalRequested, catchingUp: Bool = false, _ answers: A716Answers) -> ApprovalButtons {
-    ApprovalButtons(chatID: "chat-1", request: request, catchingUp: catchingUp) { answers.add($0, $1, $2, $3) }
+@MainActor private func a716_buttons(
+    _ request: PWApprovalRequested, catchingUp: Bool = false, answering: PhoneApprovalAnswer? = nil, failed: Bool = false,
+    _ answers: A716Answers
+) -> ApprovalButtons {
+    ApprovalButtons(chatID: "chat-1", request: request, catchingUp: catchingUp, answering: answering, answerFailed: failed) {
+        answers.add($0, $1, $2, $3)
+    }
 }
 
 @MainActor @Test func a716_choicesInOrder() throws {
@@ -109,6 +114,44 @@ private func a716_request(options: [PWApprovalOption] = [], choices: [(String, S
     // No button allows once: none is filled.
     let none = try #require(ApprovalButtons.buttons(for: a716_request(options: [.deny, .allowAlways])))
     #expect(none.allSatisfy { !$0.filled })
+}
+
+@MainActor @Test func a716_answerOnItsWayFromValues() throws {
+    // The answer on its way comes from the model, as a value: the view keeps
+    // nothing, so a new view of the same values is the same card.
+    let request = a716_request(options: [.allowOnce, .deny])
+    let buttons = try #require(ApprovalButtons.buttons(for: request))
+    let sent = PhoneApprovalAnswer(decision: .deny, choiceID: "")
+    let answers = A716Answers()
+    for view in [a716_buttons(request, answering: sent, answers), a716_buttons(request, answering: sent, answers)] {
+        #expect(view.isEnabled == false, "off while an answer is on its way")
+        view.tap(buttons[0])
+        view.tap(buttons[1])
+    }
+    #expect(answers.all.isEmpty, "no second answer while one is on its way")
+    let looks = buttons.map { ApprovalButtons.look(of: $0, catchingUp: false, answering: sent) }
+    #expect(looks == [.off, .sending], "Deny is being sent, Allow once is off")
+    #expect(buttons.map { ApprovalButtons.look(of: $0, catchingUp: true, answering: sent) } == [.off, .sending])
+    #expect(buttons.map { ApprovalButtons.look(of: $0, catchingUp: true, answering: nil) } == [.off, .off])
+    #expect(buttons.map { ApprovalButtons.look(of: $0, catchingUp: false, answering: nil) } == [.on, .on])
+    // The answer is gone (resolved, or failed): the same request is on again.
+    a716_buttons(request, answers).tap(buttons[0])
+    #expect(answers.all.map(\.decision) == [.allowOnce])
+}
+
+@MainActor @Test func a716_failedAnswerFromValues() throws {
+    let request = a716_request(options: [.allowOnce, .deny])
+    let buttons = try #require(ApprovalButtons.buttons(for: request))
+    let answers = A716Answers()
+    let failed = a716_buttons(request, failed: true, answers)
+    #expect(failed.showsFailure, "the line under the buttons")
+    #expect(failed.isEnabled, "the buttons are on again")
+    failed.tap(buttons[0])
+    #expect(answers.all.map(\.decision) == [.allowOnce], "the owner can try again")
+    let retrying = a716_buttons(request, answering: PhoneApprovalAnswer(decision: .allowOnce, choiceID: ""), failed: true, answers)
+    #expect(retrying.showsFailure == false, "a new answer on its way hides the old failure")
+    #expect(a716_buttons(request, answers).showsFailure == false)
+    #expect(ApprovalButtons.answerFailedLine == "Your answer did not reach your Mac. Try again.")
 }
 
 #if os(macOS)
