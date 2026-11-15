@@ -425,8 +425,7 @@ impl Engine {
         // Part 3: every chat is read from its journal (CONTRACTS-3.md 6.5).
         engine.load_chats().await?;
         // Part 4: a device whose token was revoked loses its row before the
-        // snapshot is made (14.2 rule 4). Card E415a writes it; until then it
-        // does nothing.
+        // snapshot is made (14.2 rule 4).
         engine.forget_revoked_devices().await;
         // Part 7 (CONTRACTS-7.md 12.2): the push rows of a device that is
         // revoked or gone. Card E707b writes it; until then it does nothing.
@@ -442,19 +441,8 @@ impl Engine {
         tokio::spawn(async move {
             match starting.secrets().await {
                 // A `Corrupt` file was logged by `open`; the store holds no secret then (7.3).
-                Ok(secrets) => {
-                    // The snapshot was made before the store was open: its slots now.
-                    starting.registry().publish(|snapshot| {
-                        for server in &mut snapshot.mcp_servers {
-                            server.secrets_set = secrets
-                                .slots(&server.server_id)
-                                .into_iter()
-                                .filter(|slot| slot != "oauth-client")
-                                .collect();
-                        }
-                        None
-                    });
-                }
+                // The snapshot was made before the store was open: the slots now, with their events.
+                Ok(_) => starting.publish_servers_with_slots().await,
                 Err(error) => tracing::error!(%error, "the protected store was not opened"),
             }
             starting.start_mcp_servers();
@@ -1147,7 +1135,14 @@ impl Engine {
             for terminal in self.registry().terminals_of(&workspace.workspace_id) {
                 self.registry().close(&terminal).await;
             }
-            self.store(|s| s.remove_workspace(&workspace.workspace_id))?;
+            // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
+            let memory = self.tool_memory().await?;
+            self.store(|s| {
+                s.remove_workspace(&workspace.workspace_id)?;
+                // Its tool profile went with the row (4.2 rule 3).
+                memory.remove_workspace(&workspace.workspace_id);
+                Ok(())
+            })?;
             self.registry().publish(|snapshot| {
                 snapshot.workspaces.retain(|old| old.workspace_id != workspace.workspace_id);
                 Some(Event::WorkspaceRemoved(pb::Removed {

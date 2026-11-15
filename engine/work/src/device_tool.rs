@@ -45,8 +45,9 @@ struct Subscriber {
     /// so the receiver gets `None`.
     _stop: oneshot::Sender<()>,
     /// Sent when an event does not fit the queue: the watcher then ends
-    /// this subscription as if its reader went, and the device subscribes
-    /// again and gets the truth in its reset (14.3 rule 5).
+    /// this subscription as if its reader went, and the stream of the
+    /// connection (`pitwall_net::conn`) subscribes again and gives the
+    /// device the truth in a new reset (14.3 rule 5).
     kick: Option<oneshot::Sender<()>>,
 }
 

@@ -101,3 +101,60 @@ private func server(_ name: String) -> PWMcpServer {
     keys.failed("builtin:claude:Read", in: "c2")
     #expect(keys.keys(of: "c1") == ["builtin:claude:Read"])
 }
+
+@MainActor private final class SeenActions {
+    var actions: [ToolsDrawerAction] = []
+}
+
+/// Code check 3, item 6 (the gap left by check 1, finding 9): in the tab of
+/// the organization, a row that the workspace of the read chat set shows no
+/// state, and does not guess the one of the organization: no switch and no
+/// selected item, a line that says why, and items that still set a state.
+/// The old tab showed it as a switch that is on.
+@MainActor @Test func a408_organizationTabShowsNoStateForAWorkspaceRow() throws {
+    var listed = PWChatTools()
+    listed.chatID = "c1"
+    listed.builtinKnown = true
+    listed.tools = [
+        entry("builtin:claude:WebSearch", name: "WebSearch", origin: .builtIn, state: .off, scope: .workspace),
+        entry("builtin:claude:Bash", name: "Bash", origin: .builtIn, state: .off, scope: .organization),
+        entry("server:notion", name: "notion", origin: .outside, server: "notion", state: .off, scope: .workspace),
+        entry("hub:notion__create_page", name: "mcp__pitwall__notion__create_page", origin: .outside, server: "notion", scope: .workspace),
+    ]
+    let model = AppModel.organizationToolsModel(listed: listed, servers: [server("notion")])
+    let workspaceRows = ["builtin:claude:WebSearch", "server:notion", "hub:notion__create_page"]
+    #expect(model.unknownKeys == Set(workspaceRows))
+    let view = ToolsDrawerView(model: model)
+    let seen = SeenActions()
+    view.onAction = { seen.actions.append($0) }
+    _ = host(view, size: NSSize(width: 360, height: 600))
+    // No state: no switch, and a pull-down that selects nothing.
+    for key in workspaceRows {
+        #expect(find(view, ToolsDrawerID.toggle(key)) == nil, "\(key)")
+        #expect(find(view, ToolsDrawerID.menu(key)) == nil, "\(key)")
+        let pull = try #require(find(view, ToolsDrawerID.choose(key)) as? NSPopUpButton)
+        #expect(pull.pullsDown, "\(key)")
+    }
+    #expect((find(view, ToolsDrawerID.unknown("builtin:claude:WebSearch")) as? NSTextField)?.stringValue == ToolsDrawerID.unknownText)
+    #expect(find(view, ToolsDrawerID.unknown("hub:notion__create_page")) != nil)
+    // On and off; "Always" too for a tool that asks.
+    #expect(choiceItems(menuOf(view, ToolsDrawerID.choose("builtin:claude:WebSearch"))).map(\.id) == [ToolsDrawerID.on, ToolsDrawerID.off])
+    #expect(choiceItems(menuOf(view, ToolsDrawerID.choose("server:notion"))).map(\.id) == [ToolsDrawerID.on, ToolsDrawerID.off])
+    #expect(
+        choiceItems(menuOf(view, ToolsDrawerID.choose("hub:notion__create_page"))).map(\.id) == [
+            ToolsDrawerID.askEachTime, ToolsDrawerID.always, ToolsDrawerID.off,
+        ])
+    // A row of the organization keeps its switch and its state.
+    #expect((find(view, ToolsDrawerID.toggle("builtin:claude:Bash")) as? NSSwitch)?.state == .off)
+    #expect(find(view, ToolsDrawerID.unknown("builtin:claude:Bash")) == nil)
+    // Each item sets its state; the wiring sends it for the organization.
+    #expect(pickItem(menuOf(view, ToolsDrawerID.choose("builtin:claude:WebSearch")), ToolsDrawerID.off))
+    #expect(pickItem(menuOf(view, ToolsDrawerID.choose("hub:notion__create_page")), ToolsDrawerID.always))
+    #expect(pickItem(menuOf(view, ToolsDrawerID.choose("server:notion")), ToolsDrawerID.on))
+    #expect(
+        seen.actions == [
+            .set(key: "builtin:claude:WebSearch", state: .off),
+            .set(key: "hub:notion__create_page", state: .always),
+            .set(key: "server:notion", state: .on),
+        ])
+}

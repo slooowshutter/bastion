@@ -768,8 +768,6 @@ impl Engine {
     /// end. Called after the event, outside every store closure, by the
     /// writers: `tools_changed` of E410 and E411, `set_tool_state` and the
     /// sub-agent commands of E412, a new or a removed device of E415a.
-    ///
-    /// P4.0: the body does nothing. Card E413 writes it.
     pub(crate) fn tools_changed(&self, organization_id: &str, workspace_id: &str) {
         // Sync, and called beside the store: the work is a task of its own.
         let (engine, organization_id, workspace_id) = (self.clone(), organization_id.to_string(), workspace_id.to_string());
