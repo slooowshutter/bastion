@@ -86,3 +86,9 @@ Answer: main merged (part 7 steps 1 and 2, E701, #22 to #25); the one conflict w
 > Merge the remote branch (main) into your branch and resolve conflicts. Then, commit and push your changes.
 
 Answer: main merged (part 4 to main but E417; part 7 S1 to S7c, E709, E710; the gate's SIGINT fix). Eight files conflicted; part 5's code and part 4's were kept side by side. Two fixes that the merge needed: the Codex and ACP decoders implement part 4's `add_approval`, and the guard of the device `cli` also refuses `upsert_agent`, `remove_agent` and `allow_project_config` (lead decision). The full gate ran on the merge before the push.
+
+## Note p5-6: build the eight open cards before main (15 Nov)
+
+> Stop merging main for now. Build the eight open cards first (E57, E58, E59, E60, E61, E63, E66, A42), then merge main once, pass the gate and merge PR #13.
+
+Answer: no merge of main until the eight cards are merged. E57 (DeepSeek), E59, the first round of E60 and A42 (Opus) start at once; E58 after E57; the second round of E60 and E66 after E59; E61 after E59 and E60; E63 last. Then one merge of main, the full gate, and the merge of PR #13.
