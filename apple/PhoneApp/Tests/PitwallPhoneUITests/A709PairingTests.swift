@@ -281,7 +281,9 @@ private func a709_record(port: Int = 7433) throws -> HostRecord {
         PairingTexts.openSettings, PairingTexts.typeTheCode,
     ]
     let words = try Regex("(?i)\\b(key|keys|proof|host)\\b")
-    let commands = try Regex("(?i)(pitwall [a-z]+ [a-z]+|\\.sh\\b|\\.py\\b|xcrun|tailscale up|\\$ )")
+    // A command line names the tool in lower case ("pitwall pair new"); the
+    // product in a sentence is "Pitwall".
+    let commands = try Regex("(\\bpitwall [a-z]+|(?i:\\.sh\\b|\\.py\\b|xcrun|tailscale up)|\\$ )")
     for text in texts {
         #expect(text.firstMatch(of: words) == nil, "\(text)")
         #expect(text.firstMatch(of: commands) == nil, "\(text)")

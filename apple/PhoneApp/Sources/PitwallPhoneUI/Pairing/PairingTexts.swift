@@ -78,12 +78,20 @@ enum PairingTexts {
     static let codePlaceholder = "XXXX-XXXX-XXXX"
     /// Under the code field while its text fails the reading rule of 4.2.
     static let codeHint = "Type the code exactly as your Mac shows it."
+    /// Under the address field while its text cannot be read (the lead's
+    /// words, second round of A709).
+    static let addressHint = "Type the address exactly as your Mac shows it."
     /// Step 4, a link from outside or from the scanner. `<code>` in three groups.
     static let linkAsk = "Pair with <name> at <address>? Continue only if your Mac shows the code <code> right now."
     static let connecting = "Connecting to <name>…"
     static let waitTitle = "Click Allow on your Mac."
     static let waitDetail = "Your Mac shows <phone name> in the window where you chose Add a phone."
     static let reconnecting = "Reconnecting to <name>…"
+    /// The request is in `canceling` (4.6): it tells the host when it can,
+    /// then the first screen shows, within `Limits.handshakeTimeout` and one
+    /// keyed `hello`. It has no button: it ends by itself. The lead's words,
+    /// second round of A709.
+    static let canceling = "Canceling…"
     static let otherHost = "This is not the <record name> that this phone was paired with. Pair with <name> in its place?"
     /// The time left until `ends_at` (5.2 step 6). The contract names it and
     /// gives no words; these are the lead's (S7e, second round).
@@ -104,33 +112,43 @@ extension PairingTexts {
     /// angle brackets) replaced by its value. A placeholder with no value
     /// stays as it is.
     static func fill(_ template: String, _ values: [String: String]) -> String {
-        notBuilt("A709")
+        // One pass over the template: a value that holds `<…>` itself (a
+        // name of a host) is never read as a placeholder.
+        var result = ""
+        var rest = Substring(template)
+        while let open = rest.firstIndex(of: "<"), let close = rest[open...].firstIndex(of: ">") {
+            result += rest[..<open]
+            let key = String(rest[rest.index(after: open)..<close])
+            result += values[key] ?? String(rest[open...close])
+            rest = rest[rest.index(after: close)...]
+        }
+        return result + rest
     }
 
     /// The text of a row of a pairing, with `<name>` and `<address>`.
     static func text(_ row: PairingRow, name: String, address: String) -> String {
-        notBuilt("A709")
+        fill(rows[row.rawValue]?.text ?? "", ["name": name, "address": address])
     }
 
     /// The buttons of a row of a pairing: its own, then `cancel` for a row
     /// that keeps (`row.keeps`: 1, 2, 3, 12 and 13).
     static func buttons(_ row: PairingRow) -> [String] {
-        notBuilt("A709")
+        (rows[row.rawValue]?.buttons ?? []) + (row.keeps ? [cancel] : [])
     }
 
     /// The text of a row of a paired host, with `<name>` the record's name.
     static func hostText(_ row: HostRow, name: String) -> String {
-        notBuilt("A709")
+        fill(rows[row.rawValue]?.text ?? "", ["name": name])
     }
 
     /// The buttons of a row of a paired host (row 20 has two).
     static func hostButtons(_ row: HostRow) -> [String] {
-        notBuilt("A709")
+        rows[row.rawValue]?.buttons ?? []
     }
 
     /// Row 25, for `NotificationsOffBar` (card A708).
     static var notificationsOff: String {
-        notBuilt("A709")
+        rows[25]?.text ?? ""
     }
 
     /// The text under the name field for a name that breaks the rule:
@@ -139,18 +157,37 @@ extension PairingTexts {
     /// than <max> characters." with `<max>` filled from
     /// `Limits.deviceNameMax`, never written in this file.
     static func nameProblem(_ problem: DeviceNameProblem) -> String {
-        notBuilt("A709")
+        switch problem {
+        case .empty:
+            return nameEmpty
+        case .tooLong:
+            return fill(nameTooLong, ["max": String(Limits.deviceNameMax)])
+        case .forbidden(let scalar):
+            let hex = String(scalar.value, radix: 16, uppercase: true)
+            let padded = String(repeating: "0", count: max(0, 4 - hex.count)) + hex
+            return fill(nameForbidden, ["scalar": "U+" + padded])
+        }
     }
 
     /// A code after the reading rule, in three groups of four with a dash:
     /// `K7QD-M2XR-9FTP`.
     static func groups(_ code: String) -> String {
-        notBuilt("A709")
+        var parts: [String] = []
+        var rest = Substring(code)
+        while !rest.isEmpty {
+            parts.append(String(rest.prefix(4)))
+            rest = rest.dropFirst(4)
+        }
+        return parts.joined(separator: "-")
     }
 
     /// The time left in whole minutes: `lessThanAMinuteLeft` for 0 (or
     /// less), `oneMinuteLeft` for 1, else `minutesLeft` with `<m>`.
     static func minutes(_ count: Int) -> String {
-        notBuilt("A709")
+        switch count {
+        case ...0: return lessThanAMinuteLeft
+        case 1: return oneMinuteLeft
+        default: return fill(minutesLeft, ["m": String(count)])
+        }
     }
 }
