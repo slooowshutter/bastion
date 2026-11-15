@@ -3501,7 +3501,65 @@ With the one-day test of 30.11: a plain chat with `gh` and `git` writes the list
 | In the future dashboard of the main app | 35.5, the Pit wall |
 | The owner's tasks, the to-do and the status, grouped together | 35.5, "Needs you" and "Workspaces by stage" on one screen |
 
-## 36. Still to do for this list
+## 36. Charts of the owner's own use: what each account is worth, who spends it, and when
+
+Asked by the owner on 14 Nov, in a chat, in the owner's words (note 68):
+
+> we should have this type of anlytics in the app do we have any dashboard idea stuf fin the todo.md?
+
+> think what we could have as chart and stuff about my usage
+
+**Where the numbers come from.** In the same chat the assistant added up the Claude Code transcripts on this Mac (`~/.claude/projects`, 11 GB, 4,520 files, every account) with a script of about 30 lines. Each reply of the agent carries its model and its token buckets. A streamed reply is written several times, so it counts once, by its message id and request id. Every number below comes from that script. The full record starts in October: older files were most likely removed by the default 30-day cleanup, before `cleanupPeriodDays` was set to 3650.
+
+**What exists already.** The Usage sheet of part 6 (ARCHITECTURE.md section 21, CONTRACTS-6.md section 10): tokens by day and by hour, split by agent, account, model, organization or workspace; one line for each limit; a grid of hour by weekday; a row for each turn; the tools. Its gaps: it counts only the chats that run in Pitwall, so it starts empty. It shows no money, does not split sub-agents from the main chat, and does not count chats that run at the same time.
+
+### 36.1 Two inputs first
+
+1. **Import the history.** A one-time read of `~/.claude/projects` into `usage_turn` and `tool_call`, each row marked as imported, with the same rule of one count per reply. It is the same reading as "Old chats" in section 20, which imports the chats themselves. It also covers the agents run by hand in a terminal tab (decision B16). The account of an imported row is unknown, because every account shares one `projects` folder: it shows as "unknown account". Later: `~/.codex/sessions` in the same way.
+2. **A table of prices.** The API list price of each model and each bucket, with its date: input, output, cache read, a 5-minute cache write (1.25 times input), a 1-hour cache write (2 times input). The charts say "worth at API prices", never "spent". What the owner spends is the price of his plans.
+
+### 36.2 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub | A calendar of the year, one square for each day, darker when busier. From use, not checked | Chart 7 |
+| WakaTime | Time by project and by language, and a weekly email. From use, not checked | Chart 3, and a weekly line (section 15) |
+| ccusage (open source, for Claude Code) | Reads the same transcript files: reports by day, month and session, by model, with a cost at API prices, and a view of each 5-hour window with its rate and a forecast. From use, not checked | Charts 1 and 10, and the reading of 36.1 |
+| Anthropic Console | Tokens by model for each day, with the cache split, for API keys only. From use, not checked | Charts 4 and 8 |
+| Spotify Wrapped | A short story of the year, one fact on each card | A monthly recap of these charts, as a habit (section 15). Later |
+
+### 36.3 The charts, with the owner's own numbers
+
+| # | The question | The chart | The owner's number | New? |
+|---|---|---|---|---|
+| 1 | What is each subscription worth? | A running total at API prices, by account and by month, next to the price of the plan | $12,994 since July; $381 a day on average since 1 Oct; top day 12 Nov, $2,063 | New |
+| 2 | Who spends: my chats or their sub-agents? | Stacked bars for each day: main chat and sub-agents | Sub-agents $8,931 (69 %), main chats $4,063 | New |
+| 3 | Which project? | Bars by project, with the workspaces folded into their project | fitfight $3,838, simoria $2,882, ide $2,120, affect-ui $1,606 | By workspace exists; by project and in dollars is new |
+| 4 | Which model, over time? | Stacked area for each week, in dollars | Fable 5.2 took $1,880 of $4,064 in its first week (46 %) | Tokens by model exist; over weeks and in dollars is new |
+| 5 | How many agents at once? | A line of the chats that work in each 10 minutes, with the peak marked | Peak 22 at once, median 2; 26 windows of 10 minutes with 10 or more | New |
+| 6 | When? | Grid of hour by weekday | Thursday has 42 % of all output; peak at 17:00; agents keep working from 0:00 to 6:00; quiet from 7:00 to 10:00 | Exists |
+| 7 | Every day | A calendar like GitHub's; a click opens that day | Active on 34 of 45 days since 1 Oct; the week of 2 Nov is almost empty ($280) | New |
+| 8 | What do the tokens go to? | One bar of the mix: cache read, cache write, new input, output | 97.3 % of the input comes from the cache; output is 0.43 % of all tokens | New |
+| 9 | What do the agents do? | Bars of tool calls by kind | Bash is 66 % of 179,840 calls, Read 13 %, MCP tools 6 % | By tool exists; by kind is section 25 |
+| 10 | When will I hit a limit? | Each limit line, with a dotted forecast up to its reset | From the samples of section 21 | The forecast is new |
+| 11 | Why was that day expensive? | The top days; a click lists its chats and workspaces | 12 Nov $2,063 and 29 Oct $1,769, both Thursdays | New |
+| 12 | What does a result cost? | Dollars per message typed, and per merged PR (the factory numbers of section 5) | About 4,700 messages typed, about $2.76 each | New |
+
+### 36.4 Rules
+
+- **Worth, not spent.** A dollar number is always labeled "at API prices", with the date of the price table.
+- **Empty, never 0.** A number that the agent does not report stays empty, as in section 21.
+- **Only the agents' own files.** The import reads the transcript files on disk. It reads no login token and calls no private endpoint (PLAN.md section 6).
+- **The same counting everywhere.** One count for each reply, by message id and request id, in the import and in the live ledger, so the two parts of one chart match.
+
+### 36.5 Open questions, each with a proposal
+
+1. Does the owner type the price of each plan? Proposed: yes, one field for each account in the settings. Chart 1 then shows the worth divided by the price.
+2. Does the import guess the account of an old row from its time? Proposed: no. It stays "unknown account". A guess would be wrong whenever two accounts worked at the same time.
+3. Where do the new charts go? Proposed: a first tab "Overview" in the Usage sheet with charts 1, 2, 5 and 7 at the top, and the others in the views that already exist.
+4. In what order? Proposed: the import and the price table first (engine), then the Overview tab, then the rest.
+
+## 37. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
