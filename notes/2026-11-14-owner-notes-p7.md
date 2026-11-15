@@ -89,3 +89,7 @@ It came from another Claude session ("caracas-v1-a9"), which says it is the plan
 ## p7-3, 14 Nov 2026
 
 > done? status?
+
+## p7-4, after the lead's report of 15 Nov, 08:00 (the OpenRouter limit again, the look still open)
+
+> OpenRouter works again. Continue. The look is approved, build the rest of the screens now.
