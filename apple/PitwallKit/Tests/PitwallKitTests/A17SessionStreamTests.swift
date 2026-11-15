@@ -126,6 +126,7 @@ private final class Told {
                 case .reset(let id, let reset): self?.words.append("\(id == chatID ? "" : "other ")reset \(reset.seq)")
                 case .event(_, let event): self?.words.append(event.seq == 0 ? "transient \(event.itemID)" : "event \(event.seq)")
                 case .streamFailed(_, let code, _): self?.words.append("failed \(code)")
+                case .catchingUp: break
                 }
             }
         }

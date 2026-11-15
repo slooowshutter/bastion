@@ -112,6 +112,40 @@ public enum ChatEvent: Sendable {
     /// the chat stays watched, and its stream is subscribed again at the
     /// next connection. `message` is for people and logs.
     case streamFailed(chatID: String, code: PWErrorCode, message: String)
+    /// The stream of a chat is behind (`true`) or current (`false`)
+    /// (CONTRACTS.md 4.4). While it is behind, what the reader holds may be
+    /// old: the phone turns Send and the buttons of an approval off
+    /// (CONTRACTS-7.md section 10). It comes only when the state changes:
+    /// within one watch, never two `true` or two `false` in a row for a
+    /// chat. An `unwatchChat` then a `watchChat` starts a new watch, which
+    /// starts with its own `true`.
+    ///
+    /// `true` comes at `watchChat` (also while the connection is not
+    /// ready), when the connection is lost (for each watched chat that was
+    /// current), when an event is missing and the stream is subscribed
+    /// again, and when the host ended the stream with a code other than
+    /// `NOT_FOUND` (before that `streamFailed`). It comes before any event
+    /// of the new subscribe. After such a `streamFailed` the chat stays
+    /// behind until the next connection, or until the reader unwatches and
+    /// watches it again: nothing subscribes it before.
+    ///
+    /// `false` comes, for each answer of the host:
+    /// - A `reset`: the host then replays the stored events up to
+    ///   `Chat.last_seq` of the reset. `false` comes right after the event
+    ///   with that number, before any later event; at once after the
+    ///   `reset` when its `seq` is at that number or past it.
+    /// - `resume_current`: at once. This answer carries no number, so the
+    ///   stored events above the position of the reader may still follow
+    ///   the `false`. A reader that must know compares the `seq` that it
+    ///   applied with `Chat.last_seq` of the `host` stream.
+    ///
+    /// A reset that the host sends by itself (the subscriber was too slow,
+    /// CONTRACTS-3.md 11.2 rule 6) to a chat that is current: with a
+    /// replay after it, `true` comes before the `reset` and `false` at the
+    /// end of the replay, as above; with none, the `reset` comes alone and
+    /// the chat stays current. After `unwatchChat`, or a `streamFailed`
+    /// with `NOT_FOUND`, nothing more comes for the chat.
+    case catchingUp(chatID: String, Bool)
 }
 
 /// The times of a connection. The app uses `standard`. Tests use short ones.
@@ -220,6 +254,11 @@ public actor Connection {
         var cursor = SeqCursor(seq: 0)
         /// The handle of this connection. `nil` while the stream has no subscription.
         var handle: UInt16?
+        /// What the reader was told last: `watchChat` tells `true`.
+        var catchingUp = true
+        /// After a reset: the `last_seq` of its chat, the end of the replay
+        /// that follows it. The chat is current when the cursor reaches it.
+        var replayEnd: UInt64?
     }
 
     private struct PendingCommand {
@@ -475,6 +514,7 @@ public actor Connection {
     public func watchChat(_ chatID: String) {
         guard chats[chatID] == nil else { return }
         chats[chatID] = ChatWatch()
+        emitChat.yield(.catchingUp(chatID: chatID, true))
         if state == .ready { subscribeChat(chatID) }
     }
 
@@ -788,6 +828,7 @@ public actor Connection {
         // A chat keeps its position: the next subscribe sends it.
         for chatID in chatHandles.values { chats[chatID]?.handle = nil }
         chatHandles.removeAll()
+        for chatID in chats.keys.sorted() { chatBehind(chatID) }
         for workspaceID in gitHandles.values { gits[workspaceID] = .some(nil) }
         gitHandles.removeAll()
         if deviceHandle != nil { emitDevice.yield(.disconnected) }
@@ -913,6 +954,7 @@ public actor Connection {
         watch.handle = handle
         chats[chatID] = watch
         chatHandles[handle] = chatID
+        chatBehind(chatID)
         var message = PWClientMessage()
         message.subscribe.handle = UInt32(handle)
         message.subscribe.stream = StreamName.session(chatID).name
@@ -921,6 +963,25 @@ public actor Connection {
             message.subscribe.position.at = watch.cursor.seq
         }
         send(message)
+    }
+
+    /// The stream of a chat waits for a new resume answer: an answer of
+    /// before says nothing about it any more.
+    private func chatBehind(_ chatID: String) {
+        guard var watch = chats[chatID] else { return }
+        watch.replayEnd = nil
+        let wasCurrent = !watch.catchingUp
+        watch.catchingUp = true
+        chats[chatID] = watch
+        if wasCurrent { emitChat.yield(.catchingUp(chatID: chatID, true)) }
+    }
+
+    /// The reader holds what the host had when it answered.
+    private func chatBecameCurrent(_ chatID: String) {
+        guard chats[chatID]?.catchingUp == true else { return }
+        chats[chatID]?.catchingUp = false
+        chats[chatID]?.replayEnd = nil
+        emitChat.yield(.catchingUp(chatID: chatID, false))
     }
 
     /// Subscribes a watched `git:` stream on a new handle. It has no
@@ -1150,6 +1211,7 @@ public actor Connection {
             commands.removeValue(forKey: result.commandID)?.waiter.resume(returning: result)
         case .resumeCurrent(let current):
             if let terminalID = terminal(for: current.handle) { becameCurrent(terminalID) }
+            if let chatID = chat(for: current.handle) { chatBecameCurrent(chatID) }
         case .resumeDelta(let delta):
             guard let terminalID = terminal(for: delta.handle), let cursor = watches[terminalID]?.cursor else { return }
             if cursor.offset >= delta.to { becameCurrent(terminalID) } else { watches[terminalID]?.deltaTo = delta.to }
@@ -1166,9 +1228,17 @@ public actor Connection {
                 // The host also sends this with no subscribe before, to a
                 // subscriber that was too slow (CONTRACTS-3.md 11.2 rule 6).
                 guard let chatID = chat(for: reset.handle) else { return }
+                // The host replays the stored events up to `last_seq`: until
+                // the last one, what the reader holds goes back in time.
+                let replayEnd = session.chat.lastSeq
+                let replays = session.seq < replayEnd
+                if replays { chatBehind(chatID) }
                 chats[chatID]?.epoch = reset.epoch
                 chats[chatID]?.cursor = SeqCursor(seq: session.seq)
+                chats[chatID]?.replayEnd = replays ? replayEnd : nil
                 emitChat.yield(.reset(chatID: chatID, session))
+                // With no replay, a chat that was current stays so: nothing more is told.
+                if !replays { chatBecameCurrent(chatID) }
             case .git(let git)?:
                 guard let workspaceID = UInt16(exactly: reset.handle).flatMap({ gitHandles[$0] }) else { return }
                 emitGit.yield(.state(workspaceID: workspaceID, git.state))
@@ -1203,6 +1273,7 @@ public actor Connection {
             case .applied:
                 chats[chatID] = watch
                 emitChat.yield(.event(chatID: chatID, message.event))
+                if let end = watch.replayEnd, watch.cursor.seq >= end { chatBecameCurrent(chatID) }
             case .duplicate, .wrongEpoch:
                 break
             case .gap:
@@ -1275,7 +1346,7 @@ public actor Connection {
         guard error.ended else { return }
         if let handle = chats[chatID]?.handle { chatHandles[handle] = nil }
         chats[chatID]?.handle = nil
-        if error.error.code == .notFound { chats[chatID] = nil }
+        if error.error.code == .notFound { chats[chatID] = nil } else { chatBehind(chatID) }
         // ponytail: a stream that the host ended with another error (it could
         // not read the journal) stays behind until the next connection. If
         // such faults pass by themselves, subscribe again one time, as a

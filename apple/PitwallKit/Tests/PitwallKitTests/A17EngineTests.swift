@@ -109,6 +109,7 @@ private final class Client {
         case .reset(let chatID, _): resets[chatID, default: 0] += 1
         case .event(let chatID, let event): if event.seq > 0 { seqs[chatID, default: []].append(event.seq) }
         case .streamFailed(let chatID, let code, let message): failures.append("\(chatID) \(code) \(message)")
+        case .catchingUp: break
         }
         for chat in chats.values { chat.receive(event) }
     }
