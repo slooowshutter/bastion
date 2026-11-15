@@ -579,6 +579,16 @@ The rule is `NotifyRule.notifications` of `PitwallKit/Notify/NotifyRule.swift` (
 - **The host** (card E707a) applies the same rule to its own view of a chat. The host dot: `needsYou` when `pending_approvals` is above 0 or the state is `REQUIRES_ACTION` or `LIMIT_WAIT`; else `working` for `STARTING`, `RUNNING` or `COMPACTING`; else `error` when the last turn of the chat ended `FAILED` (or the process ended inside a turn); else `unread`. The host cannot know what the owner saw, so every end of work counts as unread. The engine keeps the dot of each chat in memory from the `chat_upserted` changes and the `turn_completed` events that it makes; a start of the engine has no "before", so it pushes nothing for the first state.
 - `tests/fixtures/notify/rule.json` (S1) holds cases `{before, after, on_screen, active, gap_ok, expect}`; `a31_rule_vectors` (written in S1 with the prefix of card A31, which made `NotifyRule`, so that the gate never leaves it out with a card of part 7) runs `NotifyRule` over them, `e707a_rule_vectors` the rule of the host. So the two cannot drift apart.
 
+
+**Decided after the check of E707a (the lead, 15 Nov).** Four rules that the table above did not have; `tests/fixtures/notify/rule.json` gets a row for each, and they hold for the host and for the phone:
+
+1. The gap `NOTIFY_MIN_GAP` delays a "needs you", it never drops it: a change to "needs you" that falls inside the gap is sent when the gap ends, if the chat still needs the owner then. A "finished" or "failed" inside the gap is dropped, as before.
+2. An agent that ends before its first turn completes (it did not start, or it crashed) is "failed", never "finished".
+3. A notification that is not shown because a device of the owner shows that chat in front (7.3, 7.4) does not start the gap.
+4. Nothing is sent for a chat of a workspace that is being archived or deleted, or is gone.
+
+**A host that goes back to an older build** (found by the check of S7d): the store of this part has one more migration, and an older engine refuses a store that is newer than it knows: it does not start. `devices.json` goes back as 12.1 says. For the store, the way back is to remove the table that `0007_part7.sql` added and set the version back by one, by hand, with the engine stopped; nothing else of the store changed.
+
 ### 7.2 Local notifications on the phone
 
 While the app runs, and for `PHONE_BACKGROUND_KEEP` after it goes to the background (section 10), the phone posts what `NotifyRule` gives with `UNUserNotificationCenter`: the title and body of `ChatNotification`, the identifier `<chat_id>:<kind>`, the thread `<chat_id>`. A tap opens the app on that chat. A program with no bundle identifier (tests, `swift run`) makes no call to the notification center, as on the Mac. The first post asks iOS for the permission: on a real phone the dialog is the owner's; in the Simulator it is a dialog of the simulated phone, which the UI test taps itself (16.1). Denied: row 25 of 5.3.

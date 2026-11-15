@@ -1,6 +1,7 @@
 //! Card E706 (builder). The tool for devices and pairing: `pitwall token
 //! list` and `pitwall pair new | list | allow | deny | end`.
-//! CONTRACTS-7.md sections 8.2, 4.5 and 3.4.
+//! CONTRACTS-7.md sections 8.2, 4.5 and 3.4. `push_key` and `push_off`
+//! (7.5) are card E717's.
 //!
 //! Each function returns what the tool prints, line by line, or the text
 //! of its error: `bin/pitwall.rs` prints the lines on stdout, and an error
@@ -8,9 +9,12 @@
 //! link go to stdout only, never to a log. Minutes are counted on the clock
 //! of this machine up to `expires_ms`, rounded up.
 
+use std::path::Path;
+
 use pitwall_core::Paths;
 use pitwall_net::client::Client;
 use pitwall_net::devices::DeviceStore;
+use pitwall_protocol::not_built;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
@@ -142,6 +146,27 @@ pub async fn pair_end(client: &mut Client) -> Result<(), String> {
         tool::command(client, Body::EndPairing(pb::EndPairing { offer_id: offer.offer_id })).await?;
     }
     Ok(())
+}
+
+/// `pitwall push key <file> --team <id> [--key-id <id>]` (7.5, 8.2), card
+/// E717: reads the whole file (a file that cannot be read: the error
+/// "<file>: <cause>", and nothing is sent), and sends `set_push_key {
+/// key_pem: <its text>, key_id, team_id: team }`. The key ID is `key_id`
+/// when given, else the `<KEY_ID>` of a file name `AuthKey_<KEY_ID>.p8`;
+/// with neither, the error "the file name is not AuthKey_<KEY_ID>.p8: give
+/// --key-id", and nothing is sent. No check of the IDs or of the key here:
+/// the engine checks them, and its error is the error, with its message as
+/// it is. Prints nothing. The key never goes to a log, an argument or an
+/// error text.
+pub async fn push_key(_client: &mut Client, _file: &Path, _team: &str, _key_id: Option<&str>) -> Result<(), String> {
+    not_built("E717")
+}
+
+/// `pitwall push off` (7.5, 8.2), card E717: sends `set_push_key` with an
+/// empty `key_pem` (and empty IDs): the engine removes both files. Prints
+/// nothing.
+pub async fn push_off(_client: &mut Client) -> Result<(), String> {
+    not_built("E717")
 }
 
 /// The `answer_pair` of `pair_allow` and `pair_deny` (4.5): the live offer
