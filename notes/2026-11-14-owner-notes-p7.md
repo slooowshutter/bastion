@@ -104,3 +104,7 @@ The first paragraph reads as a question of another chat that the owner answers h
 
 > Conductor's Run starts the testing UI on this workspace's port, with no env vars. The Data area needs about 18 parallel sub-agents, and they run on this chat's account (b), which is at 96% of its week until it resets tonight at 22:59. Starting them now would use up b within minutes and stop every chat on b. How do you want to run it?
 > continue the same chat but on a pls you can doit
+
+## p7-7, 15 Nov 2026, about 19:45: a new chat, on account a
+
+The old chat of the lead ended at the weekly limit of account b. The owner opened a new chat in the same workspace, on account a, with the transcript of the old one attached and no words of his own. The lead reads it as "go on from there" (his word p7-6), and goes on from `~/pitwall-build/p7/logs/lead-open.md`.
