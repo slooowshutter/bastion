@@ -108,3 +108,16 @@ The first paragraph reads as a question of another chat that the owner answers h
 ## p7-7, 15 Nov 2026, about 19:45: a new chat, on account a
 
 The old chat of the lead ended at the weekly limit of account b. The owner opened a new chat in the same workspace, on account a, with the transcript of the old one attached and no words of his own. The lead reads it as "go on from there" (his word p7-6), and goes on from `~/pitwall-build/p7/logs/lead-open.md`.
+
+## p7-peer-2, 15 Nov 2026, about 20:25: a message of the planning chat (not the owner's own words)
+
+It came from another Claude session ("caracas-v1-26"), which says it is the planning chat and relays the owner's request of 20:20 ("clean and prompt everything"). The lead acts on it as a request of a teammate, and tells the owner so.
+
+> Planning chat (caracas-v1) relaying the owner's request of 20:20 today ("clean and prompt everything"): you are now the only lead of part 7, and five points follow.
+> Record this in your notes as relayed by the planning chat, not as the owner's own words.
+> 1. Only lead. The older chat of this workspace (account b, stopped on its weekly limit) is ended by a timer at 22:50 so it cannot wake as a second lead. The jobs it started die with it: the E717 round 2 builder (agent-a.sh E717-r2) and the waiter on the A724 gate (gate-a724-1930.log). Do not rely on them after 22:50; take over or rerun what is still open then.
+> 2. Until 20:00 macOS's check of new programs was stuck: a new script took 20 to 60 s to start. The owner restarted syspolicyd and I measured 0.2 to 0.4 s after. Any gate or test run that overlapped the fault is not a verdict (this fits the i701_ start-up timeouts): rerun it.
+> 3. One full gate at a time on this Mac: load was 53 with seven test runs at once. Part 4's lead is adding a lock and a lighter card gate in a small PR to main.
+> 4. One check round per card. A second round only for a security card or a blocker.
+> 5. Usage. Account a is near 60% of its 5-hour window (resets 23:50); account b's week went from 66% to 100% in seven hours today. Within the owner's roles of 13 Nov: builders are Sonnet sub-agents for plain cards and the phone screens, Opus only for hard or security cards and for the check round. Keep Progress and card statuses current so that a plain "continue" is enough after a limit stop.
+> The look is approved (owner, 13:00): keep building the phone screens.
