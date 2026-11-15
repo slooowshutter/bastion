@@ -840,11 +840,20 @@ where
 ///   push out. That is the seam that this card uses; it needs no change of
 ///   `ports.rs` or `engine.rs`.
 pub fn start(engine: &Engine) {
+    if !SENDER_IS_BUILT {
+        return;
+    }
     let engine = engine.clone();
     tokio::spawn(async move {
         push_task(engine).await;
     });
 }
+
+/// The sender to Apple is card E708. Until it is merged, the task of
+/// `start` would stop at a `not_built("E708")` at every start of the engine:
+/// a panic in each engine of each test and of each build of `main`. So
+/// `start` does nothing until then. E708 sets this to true, or removes it.
+const SENDER_IS_BUILT: bool = false;
 
 /// The body of the task of `start`.
 async fn push_task(engine: Engine) {
