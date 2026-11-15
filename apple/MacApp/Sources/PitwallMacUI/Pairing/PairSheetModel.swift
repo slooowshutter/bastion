@@ -170,7 +170,8 @@ public struct PairSheetModel: Equatable, Sendable {
         self.lines = [
             Line(text: "On the iPhone, open the Camera and point it at this code.", style: .body),
             Line(text: "Or type on the phone:", style: .body),
-            Line(text: "This code works once, for \(minutes) more minutes.", style: .small),
+            // "1 more minute", as CONTRACTS-7.md 4.5 says for the last minute.
+            Line(text: "This code works once, for \(minutes) more \(minutes == 1 ? "minute" : "minutes").", style: .small),
         ]
         self.fields = [Field(word: "Host", value: address), Field(word: "Code", value: grouped)]
         self.fieldsAfter = 2

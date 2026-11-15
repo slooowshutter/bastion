@@ -305,13 +305,13 @@ private final class A706Clock {
     #expect(line(600) == "This code works once, for 10 more minutes.")
     #expect(line(120) == "This code works once, for 2 more minutes.")
     // The one text of the contract, with the number of minutes that are left, rounded up.
-    #expect(line(60) == "This code works once, for 1 more minutes.")
-    #expect(line(59) == "This code works once, for 1 more minutes.")
-    #expect(line(1) == "This code works once, for 1 more minutes.")
+    #expect(line(60) == "This code works once, for 1 more minute.")
+    #expect(line(59) == "This code works once, for 1 more minute.")
+    #expect(line(1) == "This code works once, for 1 more minute.")
     // A host clock that is far behind does not give more than the life of an offer.
     #expect(line(600, offset: -7200) == "This code works once, for 10 more minutes.")
     #expect(a706Model(offer: a706Offer(expires: now.addingTimeInterval(600)), offset: -7200).refreshAfter ?? 0 <= 60.05 + 0.001)
-    #expect(line(100, offset: 90) == "This code works once, for 1 more minutes.")
+    #expect(line(100, offset: 90) == "This code works once, for 1 more minute.")
     // At the end time and after it: no line, the row of a code that ran out.
     #expect(line(0) == nil && line(-500) == nil && line(100, offset: 100) == nil)
     for left in stride(from: -100.0, through: 700.0, by: 7.5) where left > 0 {
