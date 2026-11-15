@@ -315,9 +315,21 @@ public enum PhoneSnapshot {
         return data
     }
 
+    /// A picture must not depend on the scroll bar setting of the Mac that
+    /// draws it. With a mouse connected, macOS shows classic scroll bars, which
+    /// take 17 points on the right of every scroll view; a phone has none.
+    /// This sets the overlay style for this process only, as the argument
+    /// `-AppleShowScrollBars WhenScrolling` does. Nothing is written to disk.
+    private static let overlayScrollBars: Void = {
+        var arguments = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+        arguments["AppleShowScrollBars"] = "WhenScrolling"
+        UserDefaults.standard.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
+    }()
+
     /// The view of `screen`, laid out at `points` in a window that is never
     /// shown.
     static func laidOutView<Screen: View>(of screen: Screen, dynamicTypeSize: DynamicTypeSize) -> (window: NSWindow, view: NSView) {
+        _ = overlayScrollBars
         // The screen itself and not the stack: a stack draws nothing off
         // screen. The safe area is the one of the phone, and there is no
         // status bar.
