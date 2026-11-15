@@ -93,3 +93,7 @@ It came from another Claude session ("caracas-v1-a9"), which says it is the plan
 ## p7-4, after the lead's report of 15 Nov, 08:00 (the OpenRouter limit again, the look still open)
 
 > OpenRouter works again. Continue. The look is approved, build the rest of the screens now.
+
+## p7-5, 15 Nov 2026, about 13:20: the answer to the lead's question (the key in the sandbox is still at its limit; how should the agents get a working key?)
+
+> stop using openrouter use opus normally from claude subscription is that ok?
