@@ -101,10 +101,13 @@ extension Fixture {
     /// selected chat, the seen positions and the drafts. `nil`: in memory.
     /// `nested` (card F2A, the flag `--nested` of the program): the chat
     /// on the screen also has an engine question and the row of a nested
-    /// run, and its nested chat has a tab (`addNestedSample`).
+    /// run, and its nested chat has a tab (`addNestedSample`). `agents`
+    /// (card A42): the workspace also holds the Codex chat and the OpenCode
+    /// chat of part 5 (`addAgentSamples`), and the window shows the Codex
+    /// chat, the one that was active last.
     @MainActor
     public static func chatWindow(
-        drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil, nested: Bool = false
+        drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil, nested: Bool = false, agents: Bool = false
     ) throws -> FixtureWindow {
         var model = try shellModel()
         model.tabs = [
@@ -116,7 +119,12 @@ extension Fixture {
         var work = chatWorkState()
         var chats = chatStates()
         if nested { addNestedSample(&work, &chats) }
+        if agents { addAgentSamples(&work, &chats) }
         let window = FixtureWindow(model: model, state: work, chats: chats, defaults: defaults)
+        // Part 5 (card A42): what the host would answer to `check_agent`, and
+        // the models of the Codex chat. There is no host to ask.
+        window.chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
+        if agents { window.chat.setModelList(AgentSamples.models, ofChat: AgentSamples.codexChat.chatID, model: AgentSamples.codexChat.model) }
         window.work.railClick(chatWorkspaceID)
         if let panel {
             window.open(panel)
@@ -313,6 +321,11 @@ public final class FixtureWindow {
             self?.refresh()
         }
         review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
+        // Card A42: the buttons of part 5 that open the editor, the Files
+        // drawer or a terminal. The fixture has no terminal to open.
+        chat.openFile = { [weak self] path in self?.review.openEditor(path) }
+        chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
+        chat.openTerminalThere = { _, workspaceID in NSLog("Pitwall: no terminal in the fixture mode (%@)", workspaceID) }
         // Card A408: the Tools drawer of the sample chat, from the files of part 4.
         review.tools = { [weak self] in self?.chat.showsChat == true ? self?.toolsModel : nil }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
@@ -508,6 +521,9 @@ extension Fixture {
             archived.archivedMs = 1_794_493_380_000 - days * 86_400_000
             state.workspaces.append(archived)
         }
+        // Part 5: the registry of agents of the host (card A42): the agent
+        // chip of each chat, and the menu of the arrow after "+".
+        state.agents = AgentSamples.agents
         let reference = ChatSamples.reference()
         var first = reference.chat
         first.lastSeq = reference.lastSeq
@@ -595,6 +611,17 @@ extension Fixture {
         work.chats[index].activeMs = last + 4_000
         work.chats[index].lastSeq = parent.lastSeq
         work.chats[index].pendingApprovals = UInt32(parent.approvals.count)
+    }
+
+    /// Card A42 (CONTRACTS-5.md 18): the Codex chat and the OpenCode chat of
+    /// `AgentSamples`, each waiting for an approval, join the workspace of
+    /// the reference chat. Their records and states are the samples
+    /// themselves, with no second copy.
+    static func addAgentSamples(_ work: inout WorkState, _ chats: inout [String: ChatState]) {
+        work.chats.append(AgentSamples.codexChat)
+        work.chats.append(AgentSamples.openCodeChat)
+        chats[AgentSamples.codexChat.chatID] = AgentSamples.codexState()
+        chats[AgentSamples.openCodeChat.chatID] = AgentSamples.openCodeState()
     }
 
     /// "Review before merge": the agent reads the change of the branch.

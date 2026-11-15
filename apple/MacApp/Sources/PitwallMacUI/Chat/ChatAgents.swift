@@ -1,0 +1,839 @@
+import AppKit
+import PitwallKit
+
+// Card A42 (lead). The wiring of part 5 in the window: the views of cards
+// A37 to A41 joined to the connection and the stores. The agent menu of
+// "+" and the agent of a new chat (18.1), the pickers by capability and
+// `list_models` (18.2, section 11), the answers of the approval cards
+// (18.3, section 9), the agents sheet (18.4), the login terminal (18.5),
+// the buttons of a blocked chat (18.6, 5.10, 5.7 rule 8) and the restore
+// that needs the owner (section 16 rule 5). CONTRACTS-5.md section 18.
+
+/// What the chat controller keeps for part 5.
+struct AgentWiring {
+    /// The last answer of `check_agent` of each agent, by host and agent.
+    var statuses: [String: [String: PWAgentStatus]] = [:]
+    /// The agent that "+" takes in a workspace: the one it used last.
+    var lastAgent: [String: String] = [:]
+    /// What the model picker knows of `list_models`, by chat, with the
+    /// model that the chat had when it was asked: the efforts depend on it.
+    var modelLists: [String: (state: ModelPickerState, model: String)] = [:]
+    /// The chats whose next choice in a picker is followed by `retry_chat`:
+    /// "Choose a model" of a blocked chat.
+    var retryAfterPick: Set<String> = []
+    /// The notices whose buttons are hidden, by chat ("Keep it").
+    var kept: [String: Set<String>] = [:]
+    /// The terminals of `open_agent_login`, by terminal ID.
+    var logins: [String: AgentTerminal] = [:]
+    /// The agent menu that was opened last, with its host.
+    var menu: (menu: NSMenu, hostID: String)?
+    /// The sheet of part 5 over the window.
+    var sheet: AgentSheet?
+}
+
+/// A terminal that `open_agent_login` opened.
+struct AgentTerminal {
+    var hostID: String
+    var agentID: String
+    var account: String
+    /// The line above the terminal (18.5). `nil`: none, the terminal of an
+    /// install (the host typed nothing).
+    var line: String?
+    /// The blocked chat that goes on when the tab closes.
+    var chatID: String?
+    /// The tab of a login: `retry_chat` when it closes. Else, a terminal to
+    /// install the agent: `retry_chat` only when `check_agent` finds it.
+    var isLogin: Bool
+    /// The host listed the terminal once: from then on, a list without it
+    /// means that the tab closed.
+    var listed = false
+}
+
+/// The sheets of part 5.
+enum AgentSheet {
+    /// The agents sheet of a host, with the reason of the last refusal.
+    case agents(hostID: String, error: String)
+    /// The form of an entry, over the agents sheet.
+    case edit(hostID: String, model: AgentEditModel)
+    /// The confirmation of "Start anyway" of a chat.
+    case projectConfig(chat: ShownChat, kind: PWAgentKind, model: ProjectConfigModel)
+    /// A restore that needs the owner.
+    case checkpoint(chat: ShownChat, model: CheckpointCheckModel)
+}
+
+extension ChatController {
+    // MARK: - The registry
+
+    /// The registry of agents of a host. Empty for a host of an older part.
+    func agents(onHost hostID: String) -> [PWAgent] {
+        hosts().first { $0.chip.id == hostID }?.work.agents ?? []
+    }
+
+    private func hostName(_ hostID: String) -> String {
+        hosts().first { $0.chip.id == hostID }?.chip.name ?? ""
+    }
+
+    /// The entry of an agent. With none (a chat of an agent that was
+    /// removed), an entry with only its ID.
+    func agentEntry(_ agentID: String, onHost hostID: String) -> PWAgent {
+        let id = agentID.isEmpty ? "claude" : agentID
+        if let entry = agents(onHost: hostID).first(where: { $0.agentID == id }) { return entry }
+        var entry = PWAgent()
+        entry.agentID = id
+        if id == "claude" { entry.kind = .claude }
+        return entry
+    }
+
+    /// The accounts of the organization of a workspace.
+    func accounts(ofWorkspace workspaceID: String?, onHost hostID: String) -> [PWAgentAccount] {
+        guard let work = hosts().first(where: { $0.chip.id == hostID })?.work,
+            let workspace = work.workspaces.first(where: { $0.workspaceID == workspaceID }),
+            let project = work.projects.first(where: { $0.projectID == workspace.projectID }),
+            let organization = work.organizations.first(where: { $0.organizationID == project.organizationID })
+        else { return [] }
+        return organization.accounts
+    }
+
+    /// The account that a new chat of an agent would get in a workspace
+    /// (CONTRACTS-5.md 13.1 and 18.1).
+    private func newChatAccount(_ agentID: String, workspaceID: String?, onHost hostID: String) -> String {
+        AgentChoices.account(forNewChat: agentEntry(agentID, onHost: hostID), accounts: accounts(ofWorkspace: workspaceID, onHost: hostID))
+    }
+
+    /// The fixture mode gives the answers of `check_agent` of its samples.
+    func setAgentStatuses(_ statuses: [String: PWAgentStatus], ofHost hostID: String) {
+        part5.statuses[hostID] = statuses
+    }
+
+    /// The fixture mode gives the model list of a sample chat.
+    func setModelList(_ list: PWModelList, ofChat chatID: String, model: String) {
+        part5.modelLists[chatID] = (.loaded(list), model)
+    }
+
+    // MARK: - The agent of a new chat (18.1)
+
+    private static func agentKey(_ workspaceID: String) -> String { "pitwall.chat.agent.\(workspaceID)" }
+
+    /// The agent that "+" takes in a workspace: the one that it used last.
+    func rememberedAgent(_ workspaceID: String) -> String? {
+        if let known = part5.lastAgent[workspaceID] { return known }
+        let stored = defaults?.string(forKey: Self.agentKey(workspaceID))
+        if let stored { part5.lastAgent[workspaceID] = stored }
+        return stored
+    }
+
+    func rememberAgent(_ agentID: String, inWorkspace workspaceID: String) {
+        part5.lastAgent[workspaceID] = agentID
+        defaults?.set(agentID, forKey: Self.agentKey(workspaceID))
+    }
+
+    /// The `agent` of `create_chat` for "+": empty for a host with no
+    /// registry (it knows only Claude Code).
+    func agentForNewChat(inWorkspace workspaceID: String, onHost hostID: String, chosen: String?) -> String {
+        let agents = agents(onHost: hostID)
+        guard !agents.isEmpty else { return "" }
+        return chosen ?? AgentChoices.agentForNewChat(remembered: rememberedAgent(workspaceID), agents: agents)
+    }
+
+    /// The arrow after "+": the menu of the agents, with what blocks each.
+    /// `check_agent` is asked for each, and the open menu changes as the
+    /// answers come.
+    func openAgentMenu() {
+        guard let selection = selection(), let anchor = header.tabs.agentMenuAnchor else { return }
+        let hostID = selection.hostID
+        let workspaceID = selection.workspace.workspaceID
+        let menu = AgentMenu.make(lines: menuLines(onHost: hostID)) { [weak self] action in
+            self?.send(action, hostID: hostID, workspaceID: workspaceID)
+        }
+        part5.menu = (menu, hostID)
+        checkAgents(onHost: hostID, workspaceID: workspaceID)
+        popUpMenu(menu, anchor)
+    }
+
+    private func menuLines(onHost hostID: String) -> [AgentMenuLine] {
+        AgentChoices.lines(agents: agents(onHost: hostID), statuses: part5.statuses[hostID] ?? [:], hostName: hostName(hostID))
+    }
+
+    func send(_ action: AgentMenuAction, hostID: String, workspaceID: String) {
+        switch action {
+        case .newChat(let agentID):
+            Task { await self.newChat(inWorkspace: workspaceID, onHost: hostID, agent: agentID) }
+        case .line(let agentID, let line):
+            run(line, agentID: agentID, workspaceID: workspaceID, onHost: hostID)
+        case .manageAgents:
+            openAgentsSheet(onHost: hostID)
+        }
+    }
+
+    /// A button under a blocked line of the menu or of the agents sheet.
+    private func run(_ line: AgentLineAction, agentID: String, workspaceID: String?, onHost hostID: String) {
+        let account = newChatAccount(agentID, workspaceID: workspaceID, onHost: hostID)
+        switch line {
+        case .copyInstall(let command):
+            copy(command)
+        case .openTerminal:
+            openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: false)
+        case .checkAgain:
+            checkAgent(agentID, account: account, onHost: hostID) { _ in }
+        case .logIn:
+            openAgentTerminal(agentID, account: account, onHost: hostID, chatID: nil, isLogin: true)
+        }
+    }
+
+    /// The install command on the pasteboard. The app never runs it.
+    private func copy(_ text: String) {
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+    }
+
+    // MARK: - `check_agent`
+
+    /// Asks `check_agent` for every agent of a host, with the account that
+    /// a new chat in the workspace would get.
+    private func checkAgents(onHost hostID: String, workspaceID: String?) {
+        for agent in agents(onHost: hostID) {
+            let account = newChatAccount(agent.agentID, workspaceID: workspaceID, onHost: hostID)
+            checkAgent(agent.agentID, account: account, onHost: hostID) { _ in }
+        }
+    }
+
+    /// One `check_agent`. Its answer is kept and shown in the menu and the
+    /// sheet; `then` gets it. An error is logged: the line keeps its last
+    /// state, which is never a dead end.
+    private func checkAgent(
+        _ agentID: String, account: String, onHost hostID: String, then: @escaping @MainActor (PWAgentStatus) -> Void
+    ) {
+        guard let connection = connection(hostID) else {
+            notice("check_agent \(agentID): no connection to this host")
+            return
+        }
+        Task {
+            do {
+                let status = try await connection.checkAgent(agentID, account: account)
+                self.part5.statuses[hostID, default: [:]][agentID] = status
+                self.agentStatusChanged(onHost: hostID)
+                then(status)
+            } catch {
+                self.notice("check_agent \(agentID): \(Self.text(of: error))")
+            }
+        }
+    }
+
+    private func agentStatusChanged(onHost hostID: String) {
+        if let open = part5.menu, open.hostID == hostID {
+            AgentMenu.update(open.menu, lines: menuLines(onHost: hostID))
+        }
+        if case .agents(let sheetHost, _)? = part5.sheet, sheetHost == hostID { renderSheet() }
+    }
+
+    // MARK: - The agents sheet (18.4)
+
+    /// The agents sheet of a host: from the menu of the app, from "Manage
+    /// agents…" of the menu of "+" and of a blocked chat.
+    public func openAgentsSheet(onHost hostID: String) {
+        part5.sheet = .agents(hostID: hostID, error: "")
+        renderSheet()
+        let workspaceID = selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
+        checkAgents(onHost: hostID, workspaceID: workspaceID)
+    }
+
+    private func agentsSheetModel(hostID: String, error: String) -> AgentsSheetModel {
+        var model = AgentsSheetModel()
+        model.hostName = hostName(hostID)
+        let chats = hosts().first { $0.chip.id == hostID }?.work.chats ?? []
+        model.rows = AgentRegistry.rows(agents: agents(onHost: hostID), statuses: part5.statuses[hostID] ?? [:], chats: chats, hostName: model.hostName)
+        model.error = error
+        return model
+    }
+
+    func send(_ action: AgentsSheetAction) {
+        guard case .agents(let hostID, _)? = part5.sheet else { return }
+        switch action {
+        case .add:
+            part5.sheet = .edit(hostID: hostID, model: AgentEditModel())
+        case .edit(let agentID):
+            guard let agent = agents(onHost: hostID).first(where: { $0.agentID == agentID }) else { return }
+            var model = AgentEditModel()
+            model.draft = AgentDraft(agent: agent)
+            part5.sheet = .edit(hostID: hostID, model: model)
+        case .remove(let agentID):
+            removeAgent(agentID, onHost: hostID)
+        case .line(let agentID, let line):
+            let workspaceID = selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
+            run(line, agentID: agentID, workspaceID: workspaceID, onHost: hostID)
+        case .done:
+            part5.sheet = nil
+        }
+        renderSheet()
+    }
+
+    private func removeAgent(_ agentID: String, onHost hostID: String) {
+        guard let connection = connection(hostID) else {
+            part5.sheet = .agents(hostID: hostID, error: "no connection to this host")
+            return
+        }
+        Task {
+            var error = ""
+            do {
+                try await connection.removeAgent(agentID)
+            } catch let failure {
+                error = Self.text(of: failure)
+            }
+            // The host lists the change; the sheet only says why it refused.
+            guard case .agents(let open, _)? = self.part5.sheet, open == hostID else { return }
+            self.part5.sheet = .agents(hostID: hostID, error: error)
+            self.renderSheet()
+        }
+    }
+
+    func send(_ action: AgentEditAction) {
+        guard case .edit(let hostID, var model)? = part5.sheet else { return }
+        switch action {
+        case .changed(let draft):
+            model.draft = draft
+            part5.sheet = .edit(hostID: hostID, model: model)
+        case .save(let draft):
+            guard !model.isSaving, draft.problems.isEmpty else { return }
+            guard let connection = connection(hostID) else {
+                model.error = "no connection to this host"
+                part5.sheet = .edit(hostID: hostID, model: model)
+                break
+            }
+            model.draft = draft
+            model.isSaving = true
+            model.error = ""
+            part5.sheet = .edit(hostID: hostID, model: model)
+            let entry = draft.agent(existing: agents(onHost: hostID))
+            Task {
+                do {
+                    _ = try await connection.upsertAgent(entry)
+                    guard case .edit(let open, _)? = self.part5.sheet, open == hostID else { return }
+                    self.part5.sheet = .agents(hostID: hostID, error: "")
+                } catch {
+                    guard case .edit(let open, var current)? = self.part5.sheet, open == hostID else { return }
+                    current.isSaving = false
+                    current.error = Self.text(of: error)
+                    self.part5.sheet = .edit(hostID: hostID, model: current)
+                }
+                self.renderSheet()
+            }
+        case .logIn:
+            let agentID = model.draft.agentID
+            guard !agentID.isEmpty else { return }
+            let workspaceID = selection().flatMap { $0.hostID == hostID ? $0.workspace.workspaceID : nil }
+            openAgentTerminal(
+                agentID, account: newChatAccount(agentID, workspaceID: workspaceID, onHost: hostID), onHost: hostID, chatID: nil, isLogin: true)
+        case .cancel:
+            guard !model.isSaving else { return }
+            part5.sheet = .agents(hostID: hostID, error: "")
+        }
+        renderSheet()
+    }
+
+    // MARK: - The login terminal (18.5)
+
+    /// `open_agent_login`, then the terminal shows with its line. The
+    /// sheets of the agents go: the owner looks at the terminal now.
+    private func openAgentTerminal(_ agentID: String, account: String, onHost hostID: String, chatID: String?, isLogin: Bool) {
+        guard let connection = connection(hostID) else {
+            agentCommandFailed("no connection to this host", onHost: hostID)
+            return
+        }
+        Task {
+            do {
+                let terminal = try await connection.openAgentLogin(agentID, account: account)
+                let line =
+                    isLogin
+                    ? NoticeActions.loginLine(agent: self.agentEntry(agentID, onHost: hostID), status: self.part5.statuses[hostID]?[agentID]) : nil
+                self.part5.logins[terminal.terminalID] = AgentTerminal(
+                    hostID: hostID, agentID: agentID, account: account, line: line, chatID: chatID, isLogin: isLogin)
+                switch self.part5.sheet {
+                case .agents?, .edit?:
+                    self.part5.sheet = nil
+                    self.renderSheet()
+                default: break
+                }
+                self.showTerminal(hostID, terminal.terminalID)
+            } catch {
+                self.agentCommandFailed(Self.text(of: error), onHost: hostID)
+            }
+        }
+    }
+
+    /// The reason of a refusal: in the agents sheet when it is open, else
+    /// above the composer.
+    private func agentCommandFailed(_ text: String, onHost hostID: String) {
+        switch part5.sheet {
+        case .agents(let open, _)? where open == hostID:
+            part5.sheet = .agents(hostID: hostID, error: text)
+            renderSheet()
+        case .edit(let open, var model)? where open == hostID:
+            model.error = text
+            part5.sheet = .edit(hostID: hostID, model: model)
+            renderSheet()
+        default:
+            showNotice(text)
+        }
+    }
+
+    /// The line above a terminal of `open_agent_login`. `nil` for every
+    /// other terminal, and for a terminal to install an agent.
+    public func loginLine(ofTerminal terminalID: String) -> String? {
+        part5.logins[terminalID]?.line
+    }
+
+    /// True for a terminal of `open_agent_login`: it belongs to no
+    /// workspace, and shows in the tabs of every one while it is open.
+    public func isAgentTerminal(_ terminalID: String) -> Bool {
+        part5.logins[terminalID] != nil
+    }
+
+    /// The terminals that a host lists now. A terminal of `open_agent_login`
+    /// that was listed and is not any more was closed: `check_agent` again,
+    /// and a blocked chat goes on (`retry_chat`).
+    public func terminalsListed(_ terminalIDs: Set<String>, onHost hostID: String) {
+        for (terminalID, terminal) in part5.logins where terminal.hostID == hostID {
+            if terminalIDs.contains(terminalID) {
+                part5.logins[terminalID]?.listed = true
+                continue
+            }
+            guard terminal.listed else { continue }
+            part5.logins[terminalID] = nil
+            checkAgent(terminal.agentID, account: terminal.account, onHost: hostID) { [weak self] status in
+                guard let self, let chatID = terminal.chatID, terminal.isLogin || status.found else { return }
+                self.retry(chatID, onHost: hostID)
+            }
+        }
+    }
+
+    // MARK: - The model picker (18.2, section 11)
+
+    /// What the model picker of a chat with `model_list` shows. A list of
+    /// another model of the chat is asked again: its efforts are of that one.
+    func modelList(of chat: ShownChat, model: String) -> ModelPickerState? {
+        guard let known = part5.modelLists[chat.chatID] else { return nil }
+        if known.model != model, known.state != .loading {
+            askModels(chat, model: model)
+            return part5.modelLists[chat.chatID]?.state
+        }
+        return known.state
+    }
+
+    /// `list_models`: the picker waits with a spinner, then shows the
+    /// models, or the error with "Try again".
+    func askModels(_ chat: ShownChat, model: String) {
+        part5.modelLists[chat.chatID] = (.loading, model)
+        guard let connection = connection(chat.hostID) else {
+            part5.modelLists[chat.chatID] = (.failed("no connection to this host"), model)
+            return
+        }
+        Task {
+            let state: ModelPickerState
+            do {
+                state = .loaded(try await connection.listModels(chat.chatID))
+            } catch {
+                state = .failed(Self.text(of: error))
+            }
+            // A newer question of the same chat wins.
+            guard self.part5.modelLists[chat.chatID]?.model == model, self.part5.modelLists[chat.chatID]?.state == .loading else { return }
+            self.part5.modelLists[chat.chatID] = (state, model)
+            if self.shown == chat { self.renderPane() }
+        }
+    }
+
+    /// A choice of the model or the effort picker: `update_chat`, and after
+    /// "Choose a model" of a blocked chat, `retry_chat` (18.6).
+    func pick(model: String? = nil, effort: String? = nil, in chat: ShownChat) {
+        let retries = part5.retryAfterPick.remove(chat.chatID) != nil
+        let what = model == nil ? "The effort was not changed" : "The model was not changed"
+        guard let connection = connection(chat.hostID) else {
+            fail(what, "no connection to this host")
+            return
+        }
+        Task {
+            do {
+                _ = try await connection.updateChat(chat.chatID, model: model, effort: effort)
+            } catch {
+                self.fail(what, error)
+                return
+            }
+            if retries { self.retry(chat.chatID, onHost: chat.hostID) }
+        }
+    }
+
+    // MARK: - Approvals (18.3, section 9)
+
+    /// A button of an approval card of part 5.
+    func answer(_ requestID: String, with answer: ApprovalAnswer) {
+        switch answer {
+        case .decision(let decision):
+            self.answer(requestID, decision: decision)
+        case .choice(let id, let kind):
+            guard let shown else { return }
+            command("The answer was not sent", onHost: shown.hostID) {
+                try await $0.answerApproval(requestID, in: shown.chatID, decision: kind, choiceID: id)
+            }
+        }
+    }
+
+    // MARK: - A blocked chat (18.6)
+
+    /// What the buttons under a notice need to know of the chat.
+    func noticeContext(of chat: ShownChat, record: PWChat, state: ChatState) -> NoticeContext {
+        let entry = agentEntry(record.agent, onHost: chat.hostID)
+        let lives = state.sessionState != .exited && state.sessionState != .unspecified
+        return NoticeContext(
+            agentID: entry.agentID, agentName: entry.name.isEmpty ? entry.agentID : entry.name, hostName: hostName(chat.hostID), processLives: lives)
+    }
+
+    private static func keptKey(_ chatID: String) -> String { "pitwall.chat.kept.\(chatID)" }
+
+    /// The notices of a chat whose buttons the owner hid.
+    func keptNotices(of chatID: String) -> Set<String> {
+        if let known = part5.kept[chatID] { return known }
+        let stored = Set(defaults?.stringArray(forKey: Self.keptKey(chatID)) ?? [])
+        part5.kept[chatID] = stored
+        return stored
+    }
+
+    private func keep(_ rowID: String, of chatID: String) {
+        var kept = keptNotices(of: chatID)
+        kept.insert(rowID)
+        part5.kept[chatID] = kept
+        defaults?.set(kept.sorted(), forKey: Self.keptKey(chatID))
+    }
+
+    /// A button under a notice of the chat on the screen.
+    func run(_ action: NoticeButtonAction, rowID: String) {
+        guard let chat = shown else { return }
+        let record = record(of: chat) ?? state.chat
+        let agentID = record.agent.isEmpty ? "claude" : record.agent
+        let account = record.account
+        switch action {
+        case .copyInstall(let command):
+            copy(command)
+        case .openAgentTerminal:
+            openAgentTerminal(agentID, account: account, onHost: chat.hostID, chatID: chat.chatID, isLogin: false)
+        case .checkAgain:
+            checkAgent(agentID, account: account, onHost: chat.hostID) { [weak self] status in
+                if status.found { self?.retry(chat.chatID, onHost: chat.hostID) }
+            }
+        case .logIn:
+            openAgentTerminal(agentID, account: account, onHost: chat.hostID, chatID: chat.chatID, isLogin: true)
+        case .startNewSession:
+            confirmNewSession { [weak self] confirmed in
+                guard confirmed, let self else { return }
+                self.commandThenRetry(chat) { _ = try await $0.updateChat(chat.chatID, newSession: true) }
+            }
+        case .chooseModel:
+            part5.retryAfterPick.insert(chat.chatID)
+            openModelPicker()
+        case .manageAgents:
+            openAgentsSheet(onHost: chat.hostID)
+        case .openFile(let path):
+            openFile(path)
+        case .showFolder(let path):
+            showFolder(path)
+        case .openTerminalThere:
+            openTerminalThere(chat.hostID, chat.workspaceID)
+        case .startAnyway:
+            startAnyway(chat, agentID: agentID)
+        case .removeNestedRepo(let path):
+            guard let connection = connection(chat.hostID) else {
+                showNotice("no connection to this host")
+                return
+            }
+            Task {
+                do {
+                    try await connection.removeNestedRepo(workspaceID: chat.workspaceID, path: path)
+                    self.keep(rowID, of: chat.chatID)
+                    if self.shown == chat { self.renderPane() }
+                } catch {
+                    self.showNotice(Self.text(of: error))
+                }
+            }
+        case .keepNestedRepo:
+            keep(rowID, of: chat.chatID)
+            renderPane()
+        case .retry:
+            retry(chat.chatID, onHost: chat.hostID)
+        case .stopThenRetry:
+            commandThenRetry(chat) { try await $0.stopChat(chat.chatID) }
+        }
+    }
+
+    /// `retry_chat` of a chat. A refusal shows above the composer.
+    func retry(_ chatID: String, onHost hostID: String) {
+        guard let connection = connection(hostID) else {
+            showNotice("no connection to this host")
+            return
+        }
+        Task {
+            do {
+                try await connection.retryChat(chatID)
+            } catch {
+                self.showNotice(Self.text(of: error))
+            }
+        }
+    }
+
+    /// A command, then `retry_chat` when the host took it.
+    private func commandThenRetry(_ chat: ShownChat, _ first: @escaping @Sendable (Connection) async throws -> Void) {
+        guard let connection = connection(chat.hostID) else {
+            showNotice("no connection to this host")
+            return
+        }
+        Task {
+            do {
+                try await first(connection)
+                try await connection.retryChat(chat.chatID)
+            } catch {
+                self.showNotice(Self.text(of: error))
+            }
+        }
+    }
+
+    /// "Choose a model": the model picker of the composer opens.
+    private func openModelPicker() {
+        guard let pill = Self.view(in: pane.composer, ComposerID.model), let menu = pill.menu else { return }
+        popUpMenu(menu, pill)
+    }
+
+    private static func view(in root: NSView, _ id: String) -> NSView? {
+        if root.identifier?.rawValue == id { return root }
+        for child in root.subviews {
+            if let hit = view(in: child, id) { return hit }
+        }
+        return nil
+    }
+
+    // MARK: - "Start anyway" (5.10 rules 4 and 5)
+
+    private func startAnyway(_ chat: ShownChat, agentID: String) {
+        let entry = agentEntry(agentID, onHost: chat.hostID)
+        var model = ProjectConfigModel()
+        model.agentName = entry.name.isEmpty ? entry.agentID : entry.name
+        let kind = entry.kind == .unspecified ? PWAgentKind.claude : entry.kind
+        part5.sheet = .projectConfig(chat: chat, kind: kind, model: model)
+        renderSheet()
+        readProjectConfig(chat, kind: kind)
+    }
+
+    /// `read_project_config`: the confirmation shows the files.
+    private func readProjectConfig(_ chat: ShownChat, kind: PWAgentKind) {
+        guard let connection = connection(chat.hostID) else {
+            changeProjectConfig(of: chat) { $0.error = "no connection to this host" }
+            return
+        }
+        Task {
+            do {
+                let config = try await connection.readProjectConfig(workspaceID: chat.workspaceID, kind: kind)
+                self.changeProjectConfig(of: chat) { $0.config = config }
+            } catch {
+                self.changeProjectConfig(of: chat) { $0.error = Self.text(of: error) }
+            }
+        }
+    }
+
+    private func changeProjectConfig(of chat: ShownChat, _ change: (inout ProjectConfigModel) -> Void) {
+        guard case .projectConfig(let open, let kind, var model)? = part5.sheet, open == chat else { return }
+        change(&model)
+        part5.sheet = .projectConfig(chat: chat, kind: kind, model: model)
+        renderSheet()
+    }
+
+    func send(_ action: ProjectConfigAction) {
+        guard case .projectConfig(let chat, let kind, var model)? = part5.sheet else { return }
+        switch action {
+        case .cancel:
+            part5.sheet = nil
+            renderSheet()
+        case .allow(let digest):
+            guard !model.isAllowing else { return }
+            guard let connection = connection(chat.hostID) else {
+                changeProjectConfig(of: chat) { $0.error = "no connection to this host" }
+                return
+            }
+            model.isAllowing = true
+            model.error = ""
+            part5.sheet = .projectConfig(chat: chat, kind: kind, model: model)
+            renderSheet()
+            Task {
+                do {
+                    try await connection.allowProjectConfig(workspaceID: chat.workspaceID, kind: kind, digest: digest)
+                } catch {
+                    // The files changed since they were shown: the owner
+                    // sees them again before he allows them.
+                    let changed = (error as? CommandError)?.code == .failedPrecondition
+                    self.changeProjectConfig(of: chat) {
+                        $0.isAllowing = false
+                        $0.error = Self.text(of: error)
+                        if changed { $0.config = nil }
+                    }
+                    if changed { self.readProjectConfig(chat, kind: kind) }
+                    return
+                }
+                if case .projectConfig(let open, _, _)? = self.part5.sheet, open == chat {
+                    self.part5.sheet = nil
+                    self.renderSheet()
+                }
+                self.retry(chat.chatID, onHost: chat.hostID)
+            }
+        }
+    }
+
+    // MARK: - A restore that needs the owner (section 16 rule 5)
+
+    /// `restore_checkpoint` with a check. The result `check_needed`, and a
+    /// checkpoint that is gone or damaged, show the question.
+    func restore(_ chat: ShownChat, n: UInt32, check: PWCheckpointCheck) {
+        guard let connection = connection(chat.hostID) else {
+            fail("The files were not restored", "no connection to this host")
+            return
+        }
+        Task {
+            do {
+                switch try await connection.restoreCheckpoint(workspaceID: chat.workspaceID, n: n, chatID: chat.chatID, check: check) {
+                case .restored:
+                    if case .checkpoint(let open, _)? = self.part5.sheet, open == chat {
+                        self.part5.sheet = nil
+                        self.renderSheet()
+                    }
+                case .checkNeeded(let needed):
+                    self.showCheckpoint(.checkNeeded(n: needed.n, estimatedMs: needed.estimatedMs), of: chat)
+                }
+            } catch let error as CommandError where error.code == .failedPrecondition && NoticeActions.checkpointProblem(fromMessage: error.message) != nil {
+                if let problem = NoticeActions.checkpointProblem(fromMessage: error.message) { self.showCheckpoint(problem, of: chat) }
+            } catch {
+                if case .checkpoint(let open, var model)? = self.part5.sheet, open == chat {
+                    model.isWorking = false
+                    model.error = Self.text(of: error)
+                    self.part5.sheet = .checkpoint(chat: chat, model: model)
+                    self.renderSheet()
+                } else {
+                    self.fail("The files were not restored", error)
+                }
+            }
+        }
+    }
+
+    private func showCheckpoint(_ problem: CheckpointProblem, of chat: ShownChat) {
+        part5.sheet = .checkpoint(chat: chat, model: CheckpointCheckModel(problem: problem))
+        renderSheet()
+    }
+
+    func send(_ action: CheckpointCheckAction) {
+        guard case .checkpoint(let chat, var model)? = part5.sheet else { return }
+        switch action {
+        case .checkThenRestore(let n):
+            guard !model.isWorking else { return }
+            model.isWorking = true
+            model.error = ""
+            part5.sheet = .checkpoint(chat: chat, model: model)
+            restore(chat, n: n, check: .full)
+        case .askNoCheck:
+            model.isConfirmingNoCheck = true
+            part5.sheet = .checkpoint(chat: chat, model: model)
+        case .restoreNoCheck(let n):
+            guard !model.isWorking else { return }
+            model.isWorking = true
+            model.error = ""
+            part5.sheet = .checkpoint(chat: chat, model: model)
+            restore(chat, n: n, check: PWCheckpointCheck.none)
+        case .chooseAnother:
+            // The checkpoints of the workspace are the messages of the
+            // owner, each with "Restore to here": the list shows the one
+            // before the checkpoint that cannot be restored.
+            part5.sheet = nil
+            renderSheet()
+            if shown == chat {
+                pane.applyOffScreen()
+                pane.list.showRestorePoint(near: model.n)
+            }
+            return
+        case .cancel:
+            part5.sheet = nil
+        }
+        renderSheet()
+    }
+
+    // MARK: - The sheets
+
+    /// Draws the sheet of part 5 that is open. False: none is.
+    func renderAgentSheet() -> Bool {
+        guard let sheet = part5.sheet else { return false }
+        switch sheet {
+        case .agents(let hostID, let error):
+            let model = agentsSheetModel(hostID: hostID, error: error)
+            if let view = overlay?.content as? AgentsSheet {
+                if view.model != model { view.model = model }
+                return true
+            }
+            let view = AgentsSheet(model: model)
+            view.onAction = { [weak self] action in self?.send(action) }
+            present(view, size: AgentsSheet.size) { [weak self] in self?.send(AgentsSheetAction.done) }
+        case .edit(_, let model):
+            if let view = overlay?.content as? AgentEditSheet {
+                if view.model != model { view.model = model }
+                return true
+            }
+            let view = AgentEditSheet(model: model)
+            view.onAction = { [weak self] action in self?.send(action) }
+            present(view, size: AgentEditSheet.size) { [weak self] in self?.send(AgentEditAction.cancel) }
+        case .projectConfig(_, _, let model):
+            if let view = overlay?.content as? ProjectConfigSheet {
+                if view.model != model { view.model = model }
+                return true
+            }
+            let view = ProjectConfigSheet(model: model)
+            view.onAction = { [weak self] action in self?.send(action) }
+            present(view, size: ProjectConfigSheet.size) { [weak self] in self?.send(ProjectConfigAction.cancel) }
+        case .checkpoint(_, let model):
+            if let view = overlay?.content as? CheckpointCheckSheet {
+                if view.model != model { view.model = model }
+                return true
+            }
+            let view = CheckpointCheckSheet(model: model)
+            view.onAction = { [weak self] action in self?.send(action) }
+            present(view, size: CheckpointCheckSheet.size) { [weak self] in self?.send(CheckpointCheckAction.cancel) }
+        }
+        return true
+    }
+
+    private func present(_ view: NSView, size: NSSize, onCancel: @escaping @MainActor () -> Void) {
+        let holder = SheetOverlay(content: view, size: size)
+        holder.onCancel = onCancel
+        overlay = holder
+        shell.setSheet(holder)
+        shell.window?.makeFirstResponder(holder)
+    }
+}
+
+/// A terminal of `open_agent_login` with its line above it (18.5): the
+/// line `LoginTerminalBar`, `Theme.Chat.loginBarHeight` high, and the
+/// terminal under it.
+@MainActor
+final class LoginTerminalView: FlippedView {
+    let bar: LoginTerminalBar
+    let terminal: NSView
+
+    init(terminal: NSView, line: String) {
+        bar = LoginTerminalBar(text: line)
+        self.terminal = terminal
+        super.init(frame: .zero)
+        addSubview(bar)
+        addSubview(terminal)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("LoginTerminalView is made in code")
+    }
+
+    override func layout() {
+        super.layout()
+        let barHeight = min(Theme.Chat.loginBarHeight, bounds.height)
+        bar.frame = NSRect(x: 0, y: 0, width: bounds.width, height: barHeight)
+        terminal.frame = NSRect(x: 0, y: barHeight, width: bounds.width, height: max(0, bounds.height - barHeight))
+    }
+}

@@ -74,7 +74,7 @@ extension LimitPoint {
         self.init(
             tsMs: sample.tsMs, account: sample.account, window: sample.standardWindow.isEmpty ? sample.window : sample.standardWindow,
             usedPercent: sample.hasUsedPercent ? sample.usedPercent : nil, resetsAtMs: sample.resetsAtMs,
-            trigger: sample.trigger, chatID: sample.chatID, turnID: sample.turnID)
+            trigger: sample.trigger, chatID: sample.chatID, turnID: sample.turnID, kind: sample.agent)
     }
 }
 

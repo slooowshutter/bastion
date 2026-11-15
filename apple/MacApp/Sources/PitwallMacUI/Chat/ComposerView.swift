@@ -163,6 +163,8 @@ public enum ComposerID {
     public static let stop = "composer.stop"
     /// The label "Runs on <machine>".
     public static let host = "composer.host"
+    /// Card A42. The dot of the machine before that label.
+    public static let hostDot = "composer.hostDot"
     /// The chip of an attachment, and its "x".
     public static func attachment(_ id: String) -> String { "composer.attachment.\(id)" }
     public static func removeAttachment(_ id: String) -> String { "composer.removeAttachment.\(id)" }
@@ -245,6 +247,14 @@ public enum ComposerID {
 ///    While the pointer is over a pill or a round button of the row,
 ///    `Theme.Color.hoverWash` is behind it. With `model.isEnabled` false,
 ///    no control of the row is enabled.
+///
+///    **A row that is too narrow (card A42).** The model pill is at most
+///    `modelPillMaxWidth` wide; a longer text is cut at its end with "…",
+///    and the whole text is the tooltip of the pill. When the two sides of
+///    the row still do not fit with `controlGap` between them, the label
+///    "Runs on <hostName>" is hidden (its dot, `ComposerID.hostDot`, stays),
+///    then the model pill gets narrower, down to "…". No other control is
+///    cut, and no two controls of the row overlap.
 ///
 /// **The pickers.** Each is an `NSPopUpButton`, or a button with a `menu`
 /// that it opens. Beside what AppKit adds, the menu has one item for each
@@ -956,6 +966,7 @@ public final class ComposerView: NSView {
             addControl(label)
 
             let dot = DotView(color: NSColor(hexString: storedModel.hostColorHex) ?? Theme.Color.mute)
+            dot.identifier = NSUserInterfaceItemIdentifier(ComposerID.hostDot)
             hostDot = dot
             addControl(dot)
         }
@@ -1018,13 +1029,14 @@ public final class ComposerView: NSView {
 
     private func layoutControls(boxWidth: CGFloat) {
         let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
+        let modelWidth = fitRow(boxWidth: boxWidth)
         var left = Look.controlRowPaddingX
         if let chip = agentChip {
             chip.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: chip.preferredWidth, height: Look.pillHeight)
             left = chip.frame.maxX + Look.controlGap
         }
         if let pill = modelPill {
-            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: pill.preferredWidth, height: Look.pillHeight)
+            pill.frame = NSRect(x: left, y: center - Look.pillHeight / 2, width: modelWidth, height: Look.pillHeight)
             left = pill.frame.maxX + Look.controlGap
         }
         if let pill = effortPill {
@@ -1053,7 +1065,7 @@ public final class ComposerView: NSView {
             button.frame = NSRect(x: right - Look.micButton, y: center - Look.micButton / 2, width: Look.micButton, height: Look.micButton)
             right = button.frame.minX - Look.micLeft
         }
-        if let label = hostLabel {
+        if let label = hostLabel, !label.isHidden {
             let labelWidth = ceil(label.fittingSize.width) + 2
             let labelHeight = ceil(label.fittingSize.height)
             label.frame = NSRect(x: right - labelWidth, y: center - labelHeight / 2, width: labelWidth, height: labelHeight)
@@ -1062,6 +1074,42 @@ public final class ComposerView: NSView {
         if let dot = hostDot {
             dot.frame = NSRect(x: right - Look.runsOnDot, y: center - Look.runsOnDot / 2, width: Look.runsOnDot, height: Look.runsOnDot)
         }
+    }
+
+    /// Card A42. What the row needs so that no two of its controls touch:
+    /// the width of the model pill, at most `modelPillMaxWidth`; and when
+    /// the row is still too narrow, the text "Runs on <host>" is hidden
+    /// (its dot stays), then the model pill gets narrower, down to "…".
+    /// Every other control keeps its whole width.
+    private func fitRow(boxWidth: CGFloat) -> CGFloat {
+        let gap = Look.controlGap
+        // From the left: everything but the model pill, each with its gap.
+        var fixedLeft = Look.controlRowPaddingX
+        if let chip = agentChip { fixedLeft += chip.preferredWidth + gap }
+        if modelPill != nil { fixedLeft += gap }
+        if let pill = effortPill { fixedLeft += pill.preferredWidth + gap }
+        if let pill = accountPill { fixedLeft += pill.preferredWidth + gap }
+        if let chip = accountChip { fixedLeft += chip.preferredWidth + gap }
+        if attachButton != nil { fixedLeft += Look.attachButton } else { fixedLeft -= gap }
+        // From the right: up to the dot, with and without the text.
+        var right = boxWidth - Look.controlRowPaddingX
+        if let button = sendOrStop { right -= button.diameter + gap }
+        if dictateButton != nil { right -= Look.micButton + Look.micLeft }
+        if hostDot != nil { right -= Look.runsOnDot }
+        let labelSpace = hostLabel.map { ceil($0.fittingSize.width) + 2 + Look.runsOnGap } ?? 0
+
+        var modelWidth = modelPill.map { min($0.preferredWidth, Look.modelPillMaxWidth) } ?? 0
+        // The two sides stay a gap apart.
+        let room = right - gap - fixedLeft
+        let showsLabel = modelWidth + labelSpace <= room
+        // Inside `layout`: a view that is hidden again marks the row for
+        // one more layout, so the value is set only when it changes.
+        if let label = hostLabel, label.isHidden == showsLabel { label.isHidden = !showsLabel }
+        let left = room - (showsLabel ? labelSpace : 0)
+        if let pill = modelPill, modelWidth > left {
+            modelWidth = max(pill.minimumWidth, left)
+        }
+        return modelWidth
     }
 
     private func layoutQueue(boxX: CGFloat, boxWidth: CGFloat, boxHeight: CGFloat) {
@@ -1313,7 +1361,10 @@ final class ComposerTextView: NSTextView {
 /// can be clicked.
 @MainActor
 private final class PickerPill: NSControl {
+    /// As wide as the whole text.
     let preferredWidth: CGFloat
+    /// Card A42: the narrowest the pill can be, its text then "…".
+    let minimumWidth: CGFloat
     private let label: NSTextField
     private let chevron = NSImageView()
 
@@ -1326,8 +1377,11 @@ private final class PickerPill: NSControl {
         label.drawsBackground = false
         label.isSelectable = false
         label.maximumNumberOfLines = 1
-        label.lineBreakMode = .byClipping
-        preferredWidth = Look.pillPaddingX * 2 + ceil(label.fittingSize.width) + 2 + Look.pillGap + Look.pillChevron
+        // Card A42: a pill narrower than its text cuts it at its end.
+        label.lineBreakMode = .byTruncatingTail
+        let chrome = Look.pillPaddingX * 2 + 2 + Look.pillGap + Look.pillChevron
+        preferredWidth = chrome + ceil(label.fittingSize.width)
+        minimumWidth = chrome + ceil(shellTextSize("…", font: Theme.Font.ui(Look.controlSize, weight)).width)
         super.init(frame: .zero)
         cell = NSCell()
         wantsLayer = true
@@ -1345,7 +1399,14 @@ private final class PickerPill: NSControl {
 
     override func layout() {
         super.layout()
-        let labelWidth = ceil(label.fittingSize.width) + 2
+        // Card A42: the text gets what the pill leaves it, and the whole
+        // text is the tooltip of a pill that cuts it.
+        let fullWidth = ceil(label.fittingSize.width) + 2
+        let room = max(0, bounds.width - Look.pillPaddingX * 2 - Look.pillGap - Look.pillChevron)
+        let labelWidth = min(fullWidth, room)
+        // Set only when it changes: a new tooltip is work for AppKit.
+        let tip = labelWidth < fullWidth ? label.stringValue : nil
+        if toolTip != tip { toolTip = tip }
         let labelHeight = ceil(label.fittingSize.height)
         label.frame = NSRect(x: Look.pillPaddingX, y: (bounds.height - labelHeight) / 2, width: labelWidth, height: labelHeight)
         chevron.frame = NSRect(
