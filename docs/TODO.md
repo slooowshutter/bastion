@@ -168,6 +168,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 
 **Every device, the phone too (note 48).** The list has every device signed in to Pitwall, not only the Macs, so the owner sees at one glance what is connected and can remove a device. A phone is a computer, but it never holds workspaces: it is a screen for a Mac.
 
+A macOS guest for computer use, or a remote sandbox, is a later idea (3.6). It is not a device row yet. Idea only, not started.
 A Linux computer is a later idea (3.6): the persistent VM that Grok Bot keeps. Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
@@ -282,6 +283,44 @@ Asked by the owner on 12 Nov, note 48 in `notes/2026-11-12-owner-notes.md`, in t
 | See what is connected on the network and on the account | 3.1, the three groups: account, Tailscale, Wi-Fi |
 | See which device can run work, because an iPhone cannot | 3.1, the column "Can run work" |
 
+### 3.6 Computer use in a macOS guest, or a remote sandbox (15 Nov)
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started. The source is two posts he shared. Nothing below adds a feature, a licence or a price that those posts do not state.
+
+**Sources.**
+
+- @mdlahfir (Lahfir), 13 Nov 2026: https://x.com/mdlahfir/status/2121383886773264890
+- The post it quotes, same author, 31 Oct 2026: https://x.com/mdlahfir/status/2116645005913915900
+
+The 13 Nov post, in his words:
+
+> New in agent-desktop - sandboxes 📦 Your agents can now install, create, start, and drive their own macOS VM, or run in a remote Sandbox
+
+The 31 Oct post, only as far as the owner shared it. The post continues after this, and that rest was not shared, so it is not used:
+
+> if you're on a mac and want computer use without the agent touching your personal stuff, here's how i do it: run agent-desktop inside a macOS VM. Apple's Virtualization framework boots a full guest in a window, and the agent only sees what's inside it. you keep working on your [host]...
+
+**What the posts claim.** Agents can install, create, start and drive their own macOS VM, or run in a remote Sandbox. The older post, as far as it was shared, says to run `agent-desktop` inside a macOS VM so computer use does not touch personal stuff. Apple's Virtualization framework boots a full guest in a window. The agent only sees what is inside the guest. He keeps working on the host, and the shared quote stops there.
+
+**Not in the posts.** Whether `agent-desktop` is open source, its licence, any price, what a "remote Sandbox" is, where that sandbox runs, how install, create, start and drive work, and whether the guest keeps its disk. Each of those is an open question below.
+
+**Why it might matter for Pitwall.** Computer use today happens on the Mac the agent runs on (ideas 6, 9 and 29). The agents run on the 14-inch at home. That session is Marc's: his files, his logins, his open apps. The idea to evaluate: that computer-use work runs inside a macOS guest on the 14-inch (Apple's Virtualization framework, as the 31 Oct post describes it) or in a remote sandbox, so the agent never touches the personal host session. Pitwall would stream that guest, or that remote sandbox, and resume it from the other devices, the way a workspace is already started on one device and continued on another. The home Mac still runs the work when the guest is local. The 16-inch and the phone are screens.
+
+**What Pitwall does today, so this is not confused with it.** The builders run in `sandbox-exec` (note 22): kernel rules, no VM, almost no cost. Note 42 records that Pitwall runs no VM, and that the 14-inch runs hot from the builds. A full macOS guest is a different thing. Its cost is not known.
+
+**The Grok Bot VM.** A separate idea, written on the branch of PR #19 and not in this file, is to install `pitwalld` on Grok Bot's persistent Linux VM ("the box") so it is one more Pitwall computer, joined by Tailscale. This subsection is not that idea. That VM is Linux, kept by Grok Bot, for workloads. This one is a macOS guest, or a remote sandbox, so computer use stays off the personal session. How the two sit together is open.
+
+**PLAN.md section 6.** A vendor login is not copied into the guest, and it is not reused there. A login the guest needs is one the owner makes himself, on that guest, as in 3.3.
+
+**Open questions.** None of these is decided.
+
+1. Is `agent-desktop` open source, and what is its licence? The posts do not say. Not checked on 15 Nov.
+2. What is the "remote Sandbox" the 13 Nov post names, where does it run, and what does it cost? The posts do not say.
+3. In Pitwall, is the guest a machine or a session? A machine is a row on the devices page (3.1), with the engine on it, like any Mac. A session is a sandbox the 14-inch starts, which the other devices only stream and resume. Not decided.
+4. The cost on the 14-inch: CPU, memory and disk of a full macOS guest, on a machine that already runs hot (note 42). Not known.
+5. How this relates to the Grok Bot VM-as-machine idea (PR #19, not merged here) and to the remote sandbox the post names. Which computer-use work stays on the 14-inch, which goes in the guest, and which would go to a remote sandbox. Not decided.
+6. The security boundary. The 31 Oct post says the agent only sees the inside of the guest, and the person keeps working on the host. What can still cross (a shared folder, the clipboard, the host Keychain, the network, Screen Sharing of the guest) is not in the posts. A vendor login is not copied in (PLAN.md section 6, and 3.3).
+7. How the 16-inch and the phone stream the guest and resume it after the 14-inch sleeps. Not designed. The phone cannot wake a sleeping Mac (3.5).
 ### 3.6 Grok Bot's VM as one more machine (14 Nov)
 
 Asked by the owner on 14 Nov. Idea only, no build. Not started.
@@ -581,6 +620,8 @@ And then: "I also control the computer in general."
 
 **What already works.** An agent with `agent-desktop` drives any Mac app through its accessibility tree. It found the text box of Grok Bot, typed "hi", pressed Send, and read the answer ("Hey Marc, what's up?"). No new code was needed.
 
+**A guest, so the agent does not touch the personal session (3.6, 15 Nov).** Idea only, not started. A 13 Nov post says `agent-desktop` can install, create, start and drive its own macOS VM, or run in a remote Sandbox. The post it quotes says the agent then sees only the inside of the guest. What that would mean in Pitwall is in 3.6. The test above drove the host.
+
 **The idea.**
 
 - An agent of this IDE can use any app on the owner's Mac, not only a bot: Xcode, the Simulator, System Settings, Finder, a browser. It reads the screen through the accessibility tree and clicks, types and reads back.
@@ -793,6 +834,7 @@ Ideas (suggestions, not decided):
 - **A mode to review PRs**, later: a screen or mode (7.1 "Review") to read PRs with the AI's comments, for the levels where the owner reviews. It goes with the review action of part 6 (section 2, "Models and chats").
 - **More care for one change:** the owner says "show me this one", and the agent opens a PR even on "Straight to main". The other way ("ship this one directly" on a "You review" repository) needs the owner's yes each time.
 - **Reverts by level, in the factory numbers (5.3):** the owner sees when a repository is ready for a freer level, or needs a stricter one.
+- **A flagged feature is a different path (34, 15 Nov).** Idea only, not started. "Straight to main" can put a commit on the main branch of a personal site. A feature that is on only for the owner, then released to users, still waits for his yes (34.2). This bullet does not change the five levels.
 
 ### 7.5 Open questions
 
@@ -890,6 +932,8 @@ Asked by the owner on 11 Nov (notes, note 33). In his words:
 | `agent-desktop` | Idea 6 | An agent drives the apps of the Mac **it runs on**, through the accessibility tree |
 
 The gap: the agents run on the home Mac (the 14-inch). The owner sits at the 16-inch or the work Air. Today the agent can only send shell commands there. It cannot see that screen, use its apps, or show the owner something on it.
+
+A later idea (3.6, 15 Nov) is computer use inside a macOS guest, or a remote sandbox, so it does not touch the personal session of the 14-inch. Idea only, not started. The posts are quoted in 3.6.
 
 **How OpenClaw does it (read in its docs on 11 Nov).**
 
@@ -1228,6 +1272,7 @@ The owner can change a tag. It is kept for the project, on the host.
 
 - **"Send to agent".** A table's structure, or the selected rows, go into the chat as a tag, the same as the code tag of section 11.3: `users: structure` or `orders: 20 rows`. The agent receives the `CREATE` statement, or the rows as a Markdown table. For a Production connection, the button first says that the rows go to the model vendor.
 - **A schema change in the diff.** When the agent's diff has a migration file, the Data tab shows "The migration of this workspace is not applied yet" next to the table it touches. Running migrations stays the project's own command.
+- **A watch after a release (34.3, 15 Nov).** Idea only, not started. An agent can ask for an hourly or daily check of the database. The check is read-only, as in 15.5. It does not use this tab's write path.
 
 ### 12.5 S3
 
@@ -1515,6 +1560,7 @@ Nothing in section 15 is decided. The owner assesses these points later (note 41
 12. The numbers of 15.2 and 15.4: at least 10 events or 3 people for an error, a query cost cut by half for an index, the whole repository every fourth security run, the last 12 hours and 20% left before the weekly reset, no start above 80% of the 5-hour window, at most 3 PRs and 1 hour for each run. Proposed: these values. Once confirmed, they go to `CONTRACTS.md` like every other limit.
 13. The three habits you asked for (15.2) and the five suggestions (15.3): which ones, and in what order? Proposed: the three of 15.2 first, errors before database and security.
 14. The notes of 13 Nov (15.10, 15.11, 15.12) are not proposals in this list. They stay idea only, not started, until you say otherwise.
+15. Whether an hourly or daily check of logs and the database, set by an agent after a release (34.3, 15 Nov), is a habit or a separate clock. Idea only, not started. This does not change point 2: the check still runs on the home Mac, not in a vendor's cloud.
 15. Whether always-on jobs, a workspace clock (15.10) or the CVE watch (15.12) run on the Grok Bot VM (3.6) instead of the home Mac. Idea of 14 Nov, not started. This does not change point 2.
 
 ### 15.10 A clock on one workspace (13 Nov)
@@ -1766,6 +1812,7 @@ Logs
 - A test sends known secrets through every source and fails if one of them reaches a file.
 - The files are readable only by the owner (mode 0600, folder 0700), like `pitwalld.log` today.
 - Nothing leaves your machines. No cloud service.
+- A later idea (34.3, 15 Nov) has an agent check logs on an hourly or daily clock after a release. The lines above still hold: no secret in the report, the chat or the PR. Idea only, not started.
 
 ### 17.7 How it would be built
 
@@ -2700,6 +2747,7 @@ So Grok Bot does not need the 14-inch to keep working, and the phone already has
 
 **The idea.** Chief drives Grok Bot on the 14-inch with `agent-desktop`, through the Mac's accessibility tree: it reads the bots and the messages, and it clicks and types to act. Pitwall draws its own UI from what is read, on the laptop and on the phone. Grok Bot's own window is only the thing that Chief drives.
 
+Computer use on that host session is what 3.6 (15 Nov) would move into a guest or a remote sandbox. Idea only, not started. It does not change the bridge in this section.
 **Order, added 14 Nov (29.1).** Idea only, not started. An official route comes first: a webhook, a routine trigger, or an official API if one exists. This bridge is only if no supported route exists. PLAN.md section 6: never reuse a vendor login or a session token.
 
 **Tested on 12 and 13 Nov, on the owner's Mac, with `agent-desktop`, headless (no focus taken).**
@@ -2861,6 +2909,8 @@ Sources:
 | **Do** | A step that only the owner can do, outside of any agent | Does it, then "Done" | Log in to Claude Code on the 14. Allow a macOS permission. Put `STRIPE_KEY` in the master `.env` |
 
 (The FitFight examples are made up to show the shape.)
+
+A feature that is on only for the owner, on the live build (34.1, 15 Nov), is a Test item: a link to that live page, then "Works", "Does not work" or "Later". Idea only, not started.
 
 ### 30.3 One item, and the order of the list
 
@@ -3205,9 +3255,92 @@ Section 32 is the memory of the owner, across projects. This section is the note
 
 **Open.** The fields of the metadata are not decided. Whether the scratchpad is one file or several is not decided. Whether a conversation's notes live in the workspace `.context` or next to the chat journal (section 20) is not decided.
 
-## 34. Still to do for this list
+## 34. Prompt to prod: only the owner sees it, then a release, then a watch (15 Nov)
+
+Asked by the owner on 15 Nov. Idea only, no build. Not started.
+
+**Source.** Marc Lou (@marclou), 14 Nov 2026: https://x.com/marclou/status/2121571094411067537
+
+The post, in his words:
+
+> I haven't touched localhost in month. I ask AI to make the feature only visible to me in production, so I can assess and iterate. If it's good, I release it to users, and ask the agent to set hourly/daily reminders to check logs and database to fix any issues. My AGENTS·md also has rules to force the agent to test everything. Now AI is so good, everything goes straight from prompt to prod.
+
+That is the whole post. "in month", "hourly/daily" and "everything" are his words for his own way of working. No other number is taken from him. The file name in the post is written `AGENTS·md`. This repository's file is `AGENTS.md`.
+
+**The idea for Pitwall.** Four steps, in the order below. `pitwalld` is the engine, on the home Mac (the 14-inch). The Mac app is Swift. The 16-inch and the phone stream the home Mac and resume the same work. They do not run the agents. Nothing here is a part of PLAN.md yet.
+
+### 34.1 Only the owner sees it, on the live build
+
+The post: he asks the AI to make the feature only visible to him in production, so he can assess and iterate. He says he has not touched localhost in a month.
+
+**What that means in Pitwall.**
+
+- For a project the agents ship (FitFight, a site): the agent puts the feature behind a flag that is on only for the owner, on the live build. He then uses the real product. The engine does not invent the flag. It tells the agent to use the flag system the project already has. Which projects have one was not checked on 15 Nov.
+- The Mac app surfaces it. The workspace header shows one chip, "Only you, on production", with the live address. The Needs you page (30) gets a Test item (30.2): the feature, the project, and that same address. "Works", "Does not work" or "Later". "Does not work" goes back to the chat. The chat keeps running on the home Mac. The phone shows the same item (30.8), and the link opens over Tailscale, as a test link already would.
+- For Pitwall itself, the engine and the Swift app: the same shape. A new screen or a new behavior can be on only for Marc, in the build already installed on his Macs, before a build that anyone else would get. How a flag is stored in the app is not decided. The other devices show that same build, because they stream the home Mac. "Only Marc" is his account, on every device signed in as him.
+
+**The risk of testing on production.** The post assesses on the live build. A flag can be wrong: the feature can show for other people, or a migration can change real data before he has looked. The dev server on the home Mac stays (B10, B11). This path is one he asks for. It is not the default.
+
+### 34.2 The release: the flag goes on for everyone
+
+The post: if it is good, he releases it to users.
+
+**What that means in Pitwall.**
+
+- A release is a separate step from the flag. Marc says yes. The agent then flips the flag for everyone. The engine does not flip it because the tests passed. Chief does not flip it.
+- The yes is a Decide item on Needs you (30), from the phone or the 16-inch. The home Mac runs the change. The chip in the workspace header changes from "Only you" to "Released", with the time and the commit.
+- Nothing ships without Marc. This is stricter than the freer ship levels of 7.4. "Straight to main" can put a commit on the main branch of a personal site with no review. A release of a flagged feature to users still waits for him, on every repository, until he says otherwise for one project. The five levels of 7.4 stay as they are.
+- Undo sits next to the yes: turn the flag off again. Section 13 is a rollback of Pitwall's own version. A flag flip is a different undo. It is not designed.
+
+### 34.3 After the release: hourly or daily checks of logs and the database
+
+The post: he asks the agent to set hourly or daily reminders to check logs and the database, and to fix any issues.
+
+**What that means in Pitwall.**
+
+- After a release he accepted, the agent can ask the engine for a clock on that project: every hour, or once a day. `pitwalld` runs the check on the home Mac, the way it would run a habit (15.4): a workspace, a sidebar dot, a report. The 16-inch and the phone show that workspace and can resume a fix. They do not run the check.
+- The project page gets a "Watch" row: the clock, the next run, the last result ("Nothing", "1 draft", "Needs you"). Buttons: Pause, Run now. This row is not a habit. A habit (15) is weekly and chosen by him for a project. This clock is hourly or daily, and the agent asks for it after one release.
+- A finding opens a fix. The fix is a draft PR, or a Needs you item. It is not a merge. The safety rules of a habit apply (15.5): drafts only, whatever the ship level; a read-only database role; no write to the database from the check itself. The repair, if he wants one, is a separate chat he can resume from any device.
+- Logs follow 17.6. The report, the chat and the PR get no secret, no token and no row that the database habit already keeps out. PLAN.md section 6: a vendor login is not read out of a log, and it is not reused to open the database.
+- Point 2 of 15.9 stays as it is. The check runs on the home Mac. It does not move the work into a vendor's cloud.
+- "Reminders" in the post can mean a notification, or a job that starts by itself. Both readings stay open. A proposal, not a decision: the engine starts the check, and the phone gets a notice only when the check finds an issue.
+
+### 34.4 Rules that force the agent to test, before anything ships
+
+The post: his `AGENTS·md` has rules to force the agent to test everything. He then says everything goes straight from prompt to prod.
+
+**What that means in Pitwall.**
+
+- This repository already has `AGENTS.md`. A builder does not change a test, does not skip one, and `scripts/gate.sh` runs the tests. That file governs the people and agents who build Pitwall. It does not, by itself, govern every project Pitwall conducts.
+- For those projects, a line in a prompt can be talked away (7.3). The engine is the check. Before it will show "Release to everyone" (34.2), `pitwalld` runs the test command the project names, on the home Mac, and keeps the exit code. No passing run, no release item. He can still open the flagged feature and assess it (34.1). He is not asked to release it until that command has passed.
+- The Mac app shows the result on the release item: the command, the time, pass or fail, and the last lines. A fail is a Test item, not a release.
+- "Everything" means the project's own tests. Pitwall does not invent a second suite. A project with no test command is an open question. Proposal, not a decision: the release stays blocked, and Needs you says that the project has no test command.
+- "Straight from prompt to prod" is his summary of his own work. In Pitwall the prompt does not ship. The order the engine keeps is: the tests pass, the feature is on only for him, he assesses, he says yes, the flag goes on for everyone, then the watch (34.3). The engine refuses a shortcut around that order.
+
+### 34.5 Guardrails
+
+- **Production is a risky place to find out.** A wrong flag, a migration or a bad query can reach other people or real data. The path is opt-in. The dev server on the home Mac stays.
+- **Rollback.** A release he regrets turns the flag off. The version rollback of section 13 is the undo for Pitwall's own app. Neither undo is built.
+- **Who approves a release.** Marc. The engine, Chief and the agent do not release. Nothing ships without him.
+- **No secrets in logs.** 17.6. The database check uses a read-only role (15.5). That section already says row content stays out of the report, and that this part is not enforced. The same limit holds here.
+- **PLAN.md section 6.** The agent does not reuse a vendor login or a session token to see the site as Marc. The flag is a feature of the project. A login, if the live page needs one, is the login he already made on that Mac (3.3).
+
+### 34.6 Open questions
+
+None of these is decided.
+
+1. For Pitwall's own app, what is "production"? Proposal: the build already installed on his Macs. Not confirmed.
+2. For a project, which flag system does the agent use? Not checked for FitFight, or for any other project. Pitwall adds no flag system of its own unless a project has none and he asks.
+3. What does "only visible to me" follow: his account, a header, or a list of one user id? The post does not say. The project decides. Pitwall has to open the right address, and to show him that the flag is on only for him. How it knows that is not designed.
+4. Hourly checks on the 14-inch, against the usage limits (section 23), the heat (note 42), and the habit rule that work waits while the 5-hour window is above 80% (15.4). An hourly check can spend the window he is using. Proposal: daily unless he asks for hourly, and never while a chat of his is running on that account. Not decided.
+5. Is the clock a habit (15) with a shorter period, or the separate "Watch" row of 34.3? Proposal: a separate row, so a habit stays weekly and chosen by him. Not decided. 15.9 point 15 records the same question.
+6. A project with no tests. Proposal: no release item. He can still assess the flag. Not decided.
+7. A migration that the feature needs. The post does not mention migrations. Proposal: a migration still asks, as a risky file already does (7.4), even when the feature is behind a flag.
+
+## 35. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
+- Ideas added 15 Nov, all idea only and not started: 3.6 and 34. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34.
 - Ideas added 14 Nov, all idea only and not started: 3.6 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 15, points at 3.6. It is not a new section.
