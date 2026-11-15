@@ -346,6 +346,7 @@ Only an **approver** answers: a token device on a connection of version 2, or th
 
 | The offer | The sheet shows | Buttons |
 |---|---|---|
+| `begin_pairing` is sent and its answer has not come | "Getting a code from <host>…" (never an old end, never a code of another offer) | "Cancel" |
 | Lives, no asker | Title "Add a phone to <host>". The QR code of the link (CoreImage `CIQRCodeGenerator`, correction level `M`). Under it: "On the iPhone, open the Camera and point it at this code." and "Or type on the phone:", then two rows that name the two fields of the phone: "Host" with `<address>` (the `host` of the link, with `:<port>` when the port is not `PORT_STABLE`) and "Code" with the code in three groups (`K7QD-M2XR-9FTP`), both monospaced, each on one line that never breaks (the lead, after the first picture of A706: the code broke in its middle inside the sentence). Smaller: "This code works once, for <m> more minutes." ("for 1 more minute." when one is left), from `expires_ms` and the clock of the Mac (its offset from `welcome.host_time_ms`), updated each minute | "Cancel": `end_pairing`, the sheet closes |
 | Has an asker | Title "<name> (<device>) asks to connect to <host>, from the Tailscale device <machine>." (with no machine: "<name> (<device>) asks to connect to <host>."). Smaller: "Allow only if this is your phone and you just typed or scanned the code." When `connected` is false, under it: "<name> is not connected now. Open Pitwall on <name> to allow it." | "Deny" and "Allow". Neither is the default button, and Return does nothing. "Deny" is on at once; "Allow" turns on `DEVICE_CARD_ARM` after the asker first shows in this sheet (CONTRACTS-4.md 14.4 rule 8, for the same reason), and is off while `connected` is false |
 | Ended `ALLOWED` | "<name> can now use <host>." | "Done" |
@@ -356,7 +357,7 @@ Only an **approver** answers: a token device on a connection of version 2, or th
 | Ended `CANCELED` | With an asker: "<name> canceled." Without: the sheet closes | "Show a new code" |
 | Ended `REPLACED`, or the offer is missing from a new snapshot of the `host` stream (the engine restarted) | "This code no longer works." | "Show a new code" |
 
-`name`, `machine` and `<host>` are shown as text with the escapes of CONTRACTS-4.md 14.4 rule 7. The code and the link stay in the memory of the sheet only: never in a log, a file, the pasteboard or a notification.
+The sheet shows an asker, an end and "Allow" only for the offer whose `offer_id` its own `begin_pairing` answered. The wait before "Allow" turns on is for one asker of one offer, starts again when the asker goes from not connected to connected, and is measured on a clock that does not jump. No key presses a button of the sheet. The menu item "Add a phone…" is off for a host that is not connected, with the tooltip "Connect to <host> to add a phone." (decided after the review of A706.) `name`, `machine` and `<host>` are shown as text with the escapes of CONTRACTS-4.md 14.4 rule 7. The code and the link stay in the memory of the sheet only: never in a log, a file, the pasteboard or a notification.
 
 **The tool** (card E706), on the local socket, for a host with no Mac app in front of it and for tests. Not needed in the normal path:
 
