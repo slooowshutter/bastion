@@ -41,8 +41,8 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
     store_of_version_3(&path);
 
     let store = Store::open(&path, 9_000).expect("open");
-    assert_eq!(SCHEMA_VERSION, 5);
-    assert_eq!(store.version().expect("version"), 5);
+    assert_eq!(SCHEMA_VERSION, 6);
+    assert_eq!(store.version().expect("version"), 6);
     // The chats are kept as they were.
     let chat = store.chat("c1").expect("read").expect("the chat");
     assert_eq!(
@@ -69,7 +69,7 @@ fn s5e_a_store_of_version_3_moves_to_4_and_its_chats_get_the_claude_capabilities
 
     // A second start runs nothing again and changes no list.
     let store = Store::open(&path, 9_001).expect("open again");
-    assert_eq!(store.version().expect("version"), 5);
+    assert_eq!(store.version().expect("version"), 6);
     store.set_chat_capabilities("c2", &[]).expect("write");
     drop(store);
     let store = Store::open(&path, 9_002).expect("open again");
