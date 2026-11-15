@@ -192,7 +192,7 @@ public final class AppModel {
         work.focusTerminal = { [weak self] in self?.focusContent() }
         work.chatSheetIsOpen = { [weak self] in
             (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
-                || (self?.archive.hasSheet ?? false) || self?.serversSheet != nil
+                || (self?.archive.hasSheet ?? false) || self?.serversSheet != nil || (self?.pairing.hasSheet ?? false)
         }
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
         work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
@@ -207,7 +207,7 @@ public final class AppModel {
         }
         archive.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
-                || self?.serversSheet != nil
+                || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
@@ -223,7 +223,7 @@ public final class AppModel {
         // The peek takes Return and Escape too: no approval is answered under it.
         chat.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true || self?.usage.hasSheet == true
-                || self?.archive.hasSheet == true || self?.serversSheet != nil
+                || self?.archive.hasSheet == true || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
         review.selection = { [weak self] in self?.work.selected }
@@ -261,7 +261,7 @@ public final class AppModel {
         }
         review.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true || self?.archive.hasSheet == true
-                || self?.serversSheet != nil
+                || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         review.tools = { [weak self] in self?.toolsDrawerModel() }
         review.toolsAction = { [weak self] action in self?.changeTool(action) }
@@ -655,6 +655,7 @@ public final class AppModel {
         case .notice(_, let text):
             notice(text)
         }
+        pairing.receive(event, fromHost: hostID)
         render()
     }
 
@@ -1092,6 +1093,7 @@ public final class AppModel {
         archive.render()
         renderOrganizationTabs()
         renderServersSheet()
+        pairing.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
         shell.unreadCount = NextUnread.count(rail: dots)
@@ -1105,7 +1107,7 @@ public final class AppModel {
             shell.setTerminalView(view)
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
-            if let view, view.window != nil, work.sheet == nil, !chat.hasSheet {
+            if let view, view.window != nil, work.sheet == nil, !chat.hasSheet, !pairing.hasSheet {
                 shell.window?.makeFirstResponder(view)
             }
         }
@@ -1159,6 +1161,18 @@ public final class AppModel {
     /// The card of each request that shows. `DeviceRequests` refuses a
     /// request ID that shows or runs for another host, so the ID is a key.
     private var devicePanels: [String: DeviceCardPanel] = [:]
+    /// "Add a phone" (card A713a): the sheet, fed with each host's connection and `HostState`.
+    lazy var pairing: PairingController = {
+        let pairing = PairingController(shell: shell, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
+            self?.hosts[hostID].map { PairingHost(record: $0.record, connection: $0.connection, state: $0.state, isReady: $0.connectionState == .ready) }
+        }
+        pairing.otherSheetIsOpen = { [weak self] in
+            guard let self else { return false }
+            return self.work.sheet != nil || self.chat.hasSheet || self.review.hasSheet || self.usage.hasSheet || self.archive.hasSheet
+                || self.serversSheet != nil
+        }
+        return pairing
+    }()
 
     private func notice(_ text: String) {
         lastNotice = text
@@ -1398,6 +1412,7 @@ extension AppModel {
                 [weak self] switches in self?.setDeviceSwitches(switches, ofHost: hostID)
             }
         }
+        menu = pairing.addItem(to: menu, hostID: hostID)
         return menu
     }
 
