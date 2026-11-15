@@ -12,6 +12,8 @@ public enum HostChipMenuID {
     public static let deviceTool = "hostchip.deviceTool"
     public static let allowAlways = "hostchip.allowAlways"
     public static let mcpServers = "hostchip.mcpServers"
+    /// Part 7 (card A706): "Add a phone…".
+    public static let addPhone = "hostchip.addPhone"
 }
 
 // Card A408. The items of the device tool in the menu of a host
@@ -55,6 +57,31 @@ extension HostChipMenu {
         menu.autoenablesItems = false
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         menu.addItem(item("MCP servers…", id: HostChipMenuID.mcpServers, on: false, enabled: true, action: MenuAction(open)))
+        return menu
+    }
+
+    /// Card A706 (CONTRACTS-7.md 5.1). The item "Add a phone…"
+    /// (`HostChipMenuID.addPhone`), after a separator when `menu` has items.
+    /// It is on for a host that is connected as an approver (`isApprover`:
+    /// a token device on a connection of version 2), and for the Local
+    /// engine, whose sheet only explains. When it is off, its tooltip is
+    /// "Connect to <host> to add a phone.". A pick calls `open` with `host`,
+    /// one time; the wiring (card A713) sends `begin_pairing` or opens the
+    /// text of the Local engine.
+    public static func addPhoneItem(
+        to menu: NSMenu?, host: HostRecord, isApprover: Bool, open: @escaping @MainActor (HostRecord) -> Void
+    ) -> NSMenu {
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        var isLocal = false
+        if case .local = host.endpoint { isLocal = true }
+        let enabled = isLocal || isApprover
+        let added = item("Add a phone…", id: HostChipMenuID.addPhone, on: false, enabled: enabled, action: MenuAction { open(host) })
+        // One text for both causes of an off item: no connection, or no approver (5.1).
+        if !enabled { added.toolTip = "Connect to \(PairSheetModel.shown(host.name)) to add a phone." }
+        menu.addItem(added)
         return menu
     }
 
