@@ -20,11 +20,17 @@
 //! subscribe, the usage rows), `checkpoints.rs` keeps the rows of the
 //! checkpoints (section 10), `accounts.rs` has the accounts of a chat: the
 //! copy of a transcript and the choice at a limit (CONTRACTS-6.md section 9).
-//! Part 5: `project_config.rs` (card E66), `nested.rs` (E59) and
-//! `models.rs` (E60) hold three commands of CONTRACTS-5.md section 2.
+//! Part 5 (CONTRACTS-5.md): the kind of the agent of a chat chooses its
+//! decoder and its conversation (3.7). `codex.rs` (card E59) is the Codex
+//! conversation and process, `acp.rs` the seam of the ACP one (card E60);
+//! the Claude conversation is in this file, as in part 3.
+//! `project_config.rs` (E59 for Codex and OpenCode, E66 for Claude Code),
+//! `nested.rs` (E59) and `models.rs` (E60) hold three commands of section 2.
 
 pub mod accounts;
+mod acp;
 mod checkpoints;
+mod codex;
 pub(crate) mod hub_approval;
 pub(crate) mod hub_calls;
 mod hub_upload;
@@ -51,9 +57,9 @@ use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENTS_STOP_MAX,
-    ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, HUB_CALL_MAX, OPEN_ITEM_TEXT_MAX_BYTES, PORT_BLOCK, PROMPT_BLOCKS_MAX,
-    PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
+    AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
+    AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, HUB_CALL_MAX, HUB_READY_WAIT, OPEN_ITEM_TEXT_MAX_BYTES,
+    PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -62,7 +68,7 @@ use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::host_event::Event;
 use pitwall_protocol::pb::prompt_block::Block;
 use pitwall_store::chats::CLAUDE_CAPABILITIES;
-use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow};
+use pitwall_store::{ChatPromptRow, ChatRow, ChatTurnRow, ProjectRow, Store};
 use pitwall_term::procinfo;
 use pitwall_term::pty::ProcessIdentity;
 use serde_json::{Value, json};
@@ -72,6 +78,85 @@ use crate::engine::{Engine, failed, now_ms, workspace_env, workspace_folder};
 
 pub use read::{RawRecord, raw_records, rebuild_usage};
 pub use start::check_journal;
+
+/// The waits of the conversations of part 5 (CONTRACTS-5.md section 20).
+/// `default()` takes each from `limits.rs`; a test sets short ones with
+/// `Engine::set_agent_waits`, as `Engine::start_with_waits` does for the
+/// waits of part 4. Every wait of section 20 that is not here has no
+/// stand-in (the stop of a process) or no limit (the end of a turn, the
+/// answer of the owner to an approval: none, on purpose).
+#[derive(Debug, Clone)]
+pub struct AgentWaits {
+    /// `AGENT_INIT_WAIT`: the answer to one request of a handshake (5.2).
+    pub init: Duration,
+    /// `AGENT_INIT_MAX`: the whole handshake (5.2).
+    pub init_max: Duration,
+    /// `HUB_READY_WAIT`: the hub entry of Codex to be ready (5.2 step 4).
+    pub hub_ready: Duration,
+    /// `AGENT_REQUEST_WAIT`: the answer to `turn/start` and `turn/interrupt`.
+    pub request: Duration,
+    /// `AGENT_INTERRUPT_WAIT`: the end of a turn after `interrupt_chat`,
+    /// from the command, for every kind (5.4, 7.4).
+    pub interrupt: Duration,
+    /// `PROBE_WAIT`: a side process of Codex (5.9).
+    pub probe: Duration,
+    /// `AGENT_STATUS_WAIT`: `debug config` and `debug agent` of OpenCode
+    /// (7.1, card E60).
+    pub status: Duration,
+}
+
+impl Default for AgentWaits {
+    fn default() -> AgentWaits {
+        AgentWaits {
+            init: AGENT_INIT_WAIT,
+            init_max: AGENT_INIT_MAX,
+            hub_ready: HUB_READY_WAIT,
+            request: AGENT_REQUEST_WAIT,
+            interrupt: AGENT_INTERRUPT_WAIT,
+            probe: PROBE_WAIT,
+            status: AGENT_STATUS_WAIT,
+        }
+    }
+}
+
+/// A start of a process that did not happen, and the notice of the level
+/// `error` that says why (CONTRACTS-3.md 7.3, CONTRACTS-5.md 18.6).
+#[derive(Debug, Clone)]
+pub(crate) struct Failed {
+    pub(crate) text: String,
+    /// The button under the notice (18.6). Empty only for a start of
+    /// Claude, until card E61 gives each of those its action.
+    pub(crate) action: &'static str,
+    /// What the button is about: a path relative to the workspace, or empty.
+    pub(crate) subject: String,
+}
+
+impl Failed {
+    pub(crate) fn new(text: impl Into<String>, action: &'static str) -> Failed {
+        Failed {
+            text: text.into(),
+            action,
+            subject: String::new(),
+        }
+    }
+
+    /// "Every other failed start" (18.6): an error of the engine, with
+    /// `retry`.
+    pub(crate) fn retry(error: EngineError) -> Failed {
+        Failed::new(
+            format!("The agent did not start: {}. The prompt waits in the queue.", error.message),
+            "retry",
+        )
+    }
+
+    /// A start of Claude that failed, as part 3 wrote it.
+    fn claude(error: EngineError) -> Failed {
+        Failed::new(
+            format!("The agent did not start: {}. The prompt waits in the queue.", error.message),
+            "",
+        )
+    }
+}
 
 /// The agent of every chat of part 3, and of every new chat until
 /// `create_chat` takes an agent (card E61).
@@ -111,8 +196,12 @@ pub(crate) struct Chats {
     processes: Mutex<HashMap<String, (String, ProcessIdentity)>>,
     /// The planned stop began: no process starts any more.
     stopping: AtomicBool,
-    /// The limit probes of each account (section 17).
+    /// The limit probes of each kind and account (section 17, CONTRACTS-5.md 12.3).
     probes: probe::Probes,
+    /// The side processes of Codex (CONTRACTS-5.md 5.9).
+    sides: codex::Sides,
+    /// The waits of section 20 of CONTRACTS-5.md.
+    waits: Mutex<AgentWaits>,
     /// One part of an upload at a time (section 15).
     uploads: AsyncMutex<()>,
 }
@@ -210,6 +299,13 @@ pub(crate) struct State {
     /// The account that did not answer: the chat goes back at the end of
     /// its process, and waits.
     gone_back: Option<String>,
+    /// A process of this chat started before (CONTRACTS-5.md 5.8 rule 6:
+    /// a line comes with the first one).
+    had_process: bool,
+    /// The conversation of a Codex chat (CONTRACTS-5.md section 5).
+    codex: codex::CodexState,
+    /// The conversation of an ACP chat (section 7, card E60).
+    acp: acp::AcpState,
 }
 
 /// A prompt that the engine makes: the blocks of the turn that ended at a
@@ -230,6 +326,9 @@ struct Pending {
     request_id: String,
     input: Value,
     event: pb::AgentEvent,
+    /// For a Codex or an ACP chat: the request of the agent as it came, for
+    /// its JSON `id` and what its answer needs. `Null` for Claude.
+    request: Value,
 }
 
 /// An attached picture, ready for the user frame.
@@ -259,6 +358,13 @@ struct Run {
     digest: u64,
     /// The digest of now differs: it stops when no turn runs.
     stale: bool,
+    /// The check of 5.10 passed at the start of this process (a Claude
+    /// process: card E66 sets it at the Claude start). The end of each turn
+    /// of the workspace checks such a process again (CONTRACTS-5.md 5.10).
+    config_checked: bool,
+    /// That check failed since: the process stops at the end of its turn,
+    /// and the prompts wait.
+    config_refused: bool,
 }
 
 struct Turn {
@@ -295,6 +401,9 @@ struct Recorded {
     response: Option<(String, String)>,
     /// The built-in tools of a `session_started` (CONTRACTS-4.md 10.3).
     builtins: Option<Vec<String>>,
+    /// The record gave an `approval_requested`: a request that waits for
+    /// the owner (CONTRACTS-5.md 9.1).
+    approval: bool,
 }
 
 /// What the manager reads of a frame of the agent itself.
@@ -651,17 +760,41 @@ fn epoch_of(cuts: u32) -> u32 {
     epoch_of_kind(AgentKind::Claude, cuts)
 }
 
-/// The kind of the agent of a chat. Until the registry (card E56) the
-/// agent `claude` is the only one: `None` for any other ID, and a process
-/// of that chat does not start (CONTRACTS-5.md section 21 rule 2).
-fn kind_of_agent(agent: &str) -> Option<AgentKind> {
-    (agent == AGENT).then_some(AgentKind::Claude)
+/// The kind of an agent entry (CONTRACTS-5.md 3.1). `None` for
+/// `UNSPECIFIED`, which the registry never holds.
+fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
+    match agent.kind() {
+        pb::AgentKind::Claude => Some(AgentKind::Claude),
+        pb::AgentKind::Codex => Some(AgentKind::Codex),
+        pb::AgentKind::Acp => Some(AgentKind::Acp),
+        pb::AgentKind::Unspecified => None,
+    }
+}
+
+/// The kind of the agent of a chat, from the registry (`Store::agent`,
+/// card E56). `None` when the registry has no entry with that ID: a
+/// process of that chat does not start (CONTRACTS-5.md section 21 rule 2).
+fn kind_of_agent(store: &Store, agent: &str) -> Result<Option<AgentKind>, EngineError> {
+    Ok(store.agent(agent)?.as_ref().and_then(kind_of_entry))
 }
 
 /// The kind whose decoder reads a chat. A chat of an agent that is gone
 /// still opens and reads: every journal of part 3 is of `claude`.
-fn read_kind(agent: &str) -> AgentKind {
-    kind_of_agent(agent).unwrap_or(AgentKind::Claude)
+fn read_kind(store: &Store, agent: &str) -> Result<AgentKind, EngineError> {
+    Ok(kind_of_agent(store, agent)?.unwrap_or(AgentKind::Claude))
+}
+
+/// The capabilities of a new chat of an entry: the column "from the start"
+/// of CONTRACTS-5.md 3.6. A Codex entry with a model provider has no
+/// account and no limits; the list after a handshake is card E61's.
+fn first_capabilities(agent: &pb::Agent, kind: AgentKind) -> Vec<String> {
+    let names: Vec<&str> = match kind {
+        AgentKind::Claude => CLAUDE_CAPABILITIES.to_vec(),
+        AgentKind::Codex if agent.model_provider.is_some() => vec!["images", "model_list", "effort"],
+        AgentKind::Codex => vec!["images", "model_list", "effort", "account", "limits"],
+        AgentKind::Acp => vec!["model_list"],
+    };
+    names.into_iter().map(String::from).collect()
 }
 
 impl State {
@@ -791,6 +924,20 @@ impl Engine {
         // Sync, and called beside the store: the work is a task of its own.
         let (engine, organization_id, workspace_id) = (self.clone(), organization_id.to_string(), workspace_id.to_string());
         tokio::spawn(async move { engine.restart_for_tools(&organization_id, &workspace_id).await });
+    }
+
+    /// Sets the waits of section 20 of CONTRACTS-5.md for the starts and
+    /// the requests that come after this call: a test makes them short.
+    pub fn set_agent_waits(&self, waits: AgentWaits) {
+        match self.chats().waits.lock() {
+            Ok(mut now) => *now = waits,
+            Err(_) => tracing::error!("the waits of the agents: their lock is poisoned"),
+        }
+    }
+
+    /// The waits of section 20 of CONTRACTS-5.md, as they are now.
+    pub(crate) fn agent_waits(&self) -> AgentWaits {
+        self.chats().waits.lock().map(|waits| waits.clone()).unwrap_or_default()
     }
 
     // ------------------------------------------------------------ helpers
@@ -969,6 +1116,7 @@ impl Engine {
         let was_in_turn = st.turn.is_some();
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut builtins = None;
+        let mut approval = false;
         let mut stored = Vec::new();
         for mut event in events {
             if event.raw_ref.is_none() {
@@ -988,15 +1136,25 @@ impl Engine {
                     st.agent_version = started.agent_version.clone();
                     builtins = Some(start::builtins_of(&started.tools));
                 }
-                Some(EventBody::ApprovalRequested(requested)) => st.pending.push(Pending {
-                    request_id: requested.request_id.clone(),
-                    input: head
-                        .request
-                        .as_mut()
-                        .and_then(|request| request.input.take())
-                        .unwrap_or_else(|| json!({})),
-                    event: event.clone(),
-                }),
+                Some(EventBody::ApprovalRequested(requested)) => {
+                    approval = true;
+                    // The answer of Codex and of ACP needs the JSON `id` of
+                    // the request of the agent (CONTRACTS-5.md 4.4 rule 4).
+                    let request = match (st.decoder.kind(), source) {
+                        (AgentKind::Claude, _) | (_, Source::Engine | Source::Sent) => Value::Null,
+                        _ => serde_json::from_slice(payload).unwrap_or(Value::Null),
+                    };
+                    st.pending.push(Pending {
+                        request_id: requested.request_id.clone(),
+                        input: head
+                            .request
+                            .as_mut()
+                            .and_then(|request| request.input.take())
+                            .unwrap_or_else(|| json!({})),
+                        event: event.clone(),
+                        request,
+                    })
+                }
                 Some(EventBody::ApprovalResolved(resolved)) => st.pending.retain(|pending| pending.request_id != resolved.request_id),
                 Some(EventBody::TurnStarted(_)) if st.turn.is_none() => {
                     st.turn = Some(Turn {
@@ -1045,6 +1203,7 @@ impl Engine {
             failed,
             response: head.response.map(|response| (response.request_id, response.subtype)),
             builtins,
+            approval,
         })
     }
 
@@ -1052,6 +1211,18 @@ impl Engine {
     /// the host (section 5.6).
     fn notice(&self, chat: &Chat, st: &mut State, level: pb::NoticeLevel, text: &str) {
         if let Err(error) = self.record(chat, st, Source::Engine, &notes::notice(level, text)) {
+            tracing::error!(%error, chat = %chat.chat_id, text, "a notice could not be written");
+        }
+    }
+
+    /// A note `notice` with the button of its action and its subject
+    /// (CONTRACTS-5.md 18.6). With no action it is the note of part 3.
+    pub(crate) fn notice_with(&self, chat: &Chat, st: &mut State, level: pb::NoticeLevel, text: &str, action: &str, subject: &str) {
+        let note = match action.is_empty() && subject.is_empty() {
+            true => notes::notice(level, text),
+            false => notes::notice_action(level, text, action, subject),
+        };
+        if let Err(error) = self.record(chat, st, Source::Engine, &note) {
             tracing::error!(%error, chat = %chat.chat_id, text, "a notice could not be written");
         }
     }
@@ -1133,8 +1304,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts the agent process of a chat and writes `initialize` (6.2).
-    /// The answer comes to the reader task.
+    /// Starts the agent process of a chat (6.2), by the kind of its agent:
+    /// the Claude start below, `codex_start` (CONTRACTS-5.md section 5) or
+    /// `acp_start` (section 7). A start that failed is the notice of 18.6.
     ///
     /// A boxed future: the reader task that it starts comes back here for
     /// the next prompt, and the compiler needs the type of one of the two.
@@ -1142,17 +1314,31 @@ impl Engine {
         &'a self,
         chat: &'a Arc<Chat>,
         st: &'a mut State,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), EngineError>> + Send + 'a>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Failed>> + Send + 'a>> {
         Box::pin(self.start_process_now(chat, st))
     }
 
-    async fn start_process_now(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
+    async fn start_process_now(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), Failed> {
         if self.chats_stopping() {
-            return Err(EngineError::new(ErrorCode::ShuttingDown, "the engine stops"));
+            return Err(Failed::claude(EngineError::new(ErrorCode::ShuttingDown, "the engine stops")));
         }
-        if kind_of_agent(&st.row.agent).is_none() {
-            return Err(failed(ErrorCode::FailedPrecondition, NO_AGENT));
+        // The entry is read at each start: a change of its command counts
+        // from the next process (CONTRACTS-5.md 3.3).
+        let agent = self.store(|s| s.agent(&st.row.agent)).map_err(Failed::claude)?;
+        let kind = st.decoder.kind();
+        let Some(agent) = agent.filter(|agent| kind_of_entry(agent) == Some(kind)) else {
+            return Err(Failed::new(format!("{NO_AGENT}."), "manage_agents"));
+        };
+        match kind {
+            AgentKind::Claude => self.start_claude(chat, st).await.map_err(Failed::claude),
+            AgentKind::Codex => self.codex_start(chat, st, &agent).await,
+            AgentKind::Acp => self.acp_start(chat, st, &agent).await,
         }
+    }
+
+    /// Starts the Claude process of a chat and writes `initialize` (6.2).
+    /// The answer comes to the reader task.
+    async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
         let tools = self.tool_start(&st.row).await?;
         let spec = self.agent_spec(st, &tools)?;
         self.take_slot(&chat.chat_id)?;
@@ -1165,6 +1351,36 @@ impl Engine {
                 return Err(EngineError::new(error.code, error.message.replace(&spec.program[0], AGENT)));
             }
         };
+        let init_id = new_id();
+        let generation = self.process_started(chat, st, process, output, spec.model.clone(), !spec.resume.is_empty())?;
+        if let Some(run) = st.run.as_mut() {
+            run.init_id = init_id.clone();
+            // CONTRACTS-4.md 10.6: what the tools put on its command line.
+            run.digest = tools.digest();
+        }
+        tokio::spawn(self.clone().init_timer(chat.clone(), generation));
+        if tools.too_large {
+            self.notice(chat, st, pb::NoticeLevel::Warning, start::AGENTS_TOO_LARGE);
+        }
+        let line = json!({ "type": "control_request", "request_id": init_id, "request": { "subtype": "initialize" } });
+        self.send_line(chat, st, line.to_string().as_bytes(), None).await
+    }
+
+    /// A process of the chat started, of any kind (CONTRACTS-3.md 6.2): it
+    /// is a root of the process trees of CONTRACTS-6.md 11.1, it gets its
+    /// number, its run (not ready), its reader task and its idle watcher,
+    /// and the note `process`. `model` is the model that it runs with, and
+    /// `resume` whether it goes on with the session of the chat. The answer
+    /// is its number. The caller has its slot (`take_slot`).
+    pub(crate) fn process_started(
+        &self,
+        chat: &Arc<Chat>,
+        st: &mut State,
+        process: AgentProcess,
+        output: mpsc::Receiver<Output>,
+        model: String,
+        resume: bool,
+    ) -> Result<u64, EngineError> {
         // A start time of 0: the process ended already, and is no root.
         let identity = ProcessIdentity {
             pid: process.pid(),
@@ -1175,29 +1391,26 @@ impl Engine {
         }
         st.started += 1;
         let generation = st.started;
-        let init_id = new_id();
-        let note = notes::process(process.pid(), &st.agent_version, !spec.resume.is_empty(), &st.row.account);
+        let note = notes::process(process.pid(), &st.agent_version, resume, &st.row.account);
         st.process = Some(process);
         st.run = Some(Run {
             generation,
-            init_id: init_id.clone(),
+            init_id: String::new(),
             ready: false,
-            model: spec.model,
+            model,
             reason: None,
             last_line: Instant::now(),
             hooks: HashSet::new(),
-            digest: tools.digest(),
+            digest: 0,
             stale: false,
+            config_checked: false,
+            config_refused: false,
         });
+        st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
-        tokio::spawn(self.clone().init_timer(chat.clone(), generation));
         tokio::spawn(self.clone().idle_watcher(chat.clone(), generation));
         self.record(chat, st, Source::Engine, &note)?;
-        if tools.too_large {
-            self.notice(chat, st, pb::NoticeLevel::Warning, start::AGENTS_TOO_LARGE);
-        }
-        let line = json!({ "type": "control_request", "request_id": init_id, "request": { "subtype": "initialize" } });
-        self.send_line(chat, st, line.to_string().as_bytes(), None).await
+        Ok(generation)
     }
 
     /// The reader task of one process: each line is a record, and the end
@@ -1239,6 +1452,73 @@ impl Engine {
                 return;
             }
         };
+        let kind = st.decoder.kind();
+        match kind {
+            AgentKind::Claude => self.claude_frame(chat, &mut st, &recorded, line).await,
+            AgentKind::Codex => self.codex_frame(chat, &mut st, &recorded, line).await,
+            AgentKind::Acp => self.acp_frame(chat, &mut st, &recorded, line).await,
+        }
+        if recorded.turn_completed {
+            // The first turn after a change of account at a limit.
+            let came_from = st.came_from.take();
+            let worked = st.turn_events.iter().any(|event| match &event.body {
+                Some(EventBody::ItemCompleted(completed)) => {
+                    completed.item.as_ref().is_some_and(|item| item.kind() != pb::ItemKind::UserMessage)
+                }
+                _ => false,
+            });
+            self.end_turn(chat, &mut st, true).await;
+            match kind {
+                AgentKind::Claude => {}
+                AgentKind::Codex => self.codex_turn_ended(chat, &mut st, recorded.failed).await,
+                AgentKind::Acp => self.acp_turn_ended(chat, &mut st, recorded.failed).await,
+            }
+            // The first of the three moments at which the queue goes on
+            // (7.4). Not when this `result` came while the process is being
+            // stopped: the owner, or the engine, ended this process.
+            if recorded.limit && kind == AgentKind::Claude {
+                self.at_limit(chat, &mut st);
+            } else if recorded.limit {
+                // The change of account of another kind is card E61's
+                // (CONTRACTS-5.md 12.4, 13.2): until then the chat waits.
+                self.wait_at_limit(chat, &mut st);
+            } else if let Some(old) = came_from.filter(|_| recorded.failed && !worked && st.next_account.is_none()) {
+                // The new account did not answer (no login, for one): the
+                // chat goes back to the account that it came from, where
+                // its limit is known, and waits. That account is not tried
+                // again by the engine.
+                let failed = st.row.account.clone();
+                st.limited.insert(failed.clone());
+                st.next_account = Some((old, "limit"));
+                st.gone_back = Some(failed);
+                self.begin_stop(chat, &mut st, "stopped");
+            } else if st.next_account.is_some() {
+                // The change of account takes effect at the end of the turn
+                // (CONTRACTS-6.md 9.1): the end of this process makes it.
+                if st.process.is_some() {
+                    self.begin_stop(chat, &mut st, "stopped");
+                    st.want_start = !st.queue.is_empty();
+                }
+            } else if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
+                // CONTRACTS-5.md 5.10: the place changed during this turn.
+                self.begin_stop(chat, &mut st, "stopped");
+            } else if self.wants_default_model(&st) || self.wants_new_session(&st) || self.wants_new_tools(&st) {
+                self.begin_stop(chat, &mut st, "stopped");
+                st.want_start = !st.queue.is_empty();
+            } else {
+                self.start_head(chat, &mut st, false).await;
+            }
+        }
+        // A partial frame changes nothing that the `host` stream holds.
+        if recorded.at.is_some() {
+            self.publish_chat(&mut st);
+        }
+    }
+
+    /// The Claude conversation of one frame (CONTRACTS-3.md 6.2): the
+    /// built-in tools of `init`, the hooks of the owner before the answer
+    /// to `initialize`, and that answer.
+    async fn claude_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
         if let Some(builtins) = recorded.builtins.clone() {
             self.keep_builtins(&st.row, builtins).await;
         }
@@ -1257,58 +1537,15 @@ impl Engine {
                     run.ready = true;
                 }
                 self.set_slot(&chat.chat_id, Some(Instant::now()));
-                self.start_head(chat, &mut st, false).await;
+                self.start_head(chat, st, false).await;
             }
             // The decoder made the notice of the error. The start failed.
             // This is the reader task, which writes the note `exit`: it
             // must not wait for that note.
             Some(false) => {
-                self.begin_stop(chat, &mut st, "stopped");
+                self.begin_stop(chat, st, "stopped");
             }
             None => {}
-        }
-        if recorded.turn_completed {
-            // The first turn after a change of account at a limit.
-            let came_from = st.came_from.take();
-            let worked = st.turn_events.iter().any(|event| match &event.body {
-                Some(EventBody::ItemCompleted(completed)) => {
-                    completed.item.as_ref().is_some_and(|item| item.kind() != pb::ItemKind::UserMessage)
-                }
-                _ => false,
-            });
-            self.end_turn(chat, &mut st, true).await;
-            // The first of the three moments at which the queue goes on
-            // (7.4). Not when this `result` came while the process is being
-            // stopped: the owner, or the engine, ended this process.
-            if recorded.limit {
-                self.at_limit(chat, &mut st);
-            } else if let Some(old) = came_from.filter(|_| recorded.failed && !worked && st.next_account.is_none()) {
-                // The new account did not answer (no login, for one): the
-                // chat goes back to the account that it came from, where
-                // its limit is known, and waits. That account is not tried
-                // again by the engine.
-                let failed = st.row.account.clone();
-                st.limited.insert(failed.clone());
-                st.next_account = Some((old, "limit"));
-                st.gone_back = Some(failed);
-                self.begin_stop(chat, &mut st, "stopped");
-            } else if st.next_account.is_some() {
-                // The change of account takes effect at the end of the turn
-                // (CONTRACTS-6.md 9.1): the end of this process makes it.
-                if st.process.is_some() {
-                    self.begin_stop(chat, &mut st, "stopped");
-                    st.want_start = !st.queue.is_empty();
-                }
-            } else if self.wants_default_model(&st) || self.wants_new_session(&st) || self.wants_new_tools(&st) {
-                self.begin_stop(chat, &mut st, "stopped");
-                st.want_start = !st.queue.is_empty();
-            } else {
-                self.start_head(chat, &mut st, false).await;
-            }
-        }
-        // A partial frame changes nothing that the `host` stream holds.
-        if recorded.at.is_some() {
-            self.publish_chat(&mut st);
         }
     }
 
@@ -1336,7 +1573,9 @@ impl Engine {
         st.process = None;
         self.free_slot(&chat.chat_id);
         let reason = run.as_ref().and_then(|run| run.reason);
-        if reason.is_none() && run.is_some_and(|run| !run.ready) {
+        let ready = run.as_ref().is_some_and(|run| run.ready);
+        let kind = st.decoder.kind();
+        if kind == AgentKind::Claude && reason.is_none() && run.is_some_and(|run| !run.ready) {
             self.notice(
                 chat,
                 &mut st,
@@ -1356,6 +1595,11 @@ impl Engine {
             st.open.clear();
         }
         self.end_turn(chat, &mut st, false).await;
+        match kind {
+            AgentKind::Claude => {}
+            AgentKind::Codex => self.codex_exited(chat, &mut st, reason.is_some(), ready).await,
+            AgentKind::Acp => self.acp_exited(chat, &mut st, reason.is_some(), ready).await,
+        }
         self.apply_account(chat, &mut st);
         if let Some(failed) = st.gone_back.take() {
             let text = format!("Account {failed} did not answer; this chat waits on {}", st.row.account);
@@ -1541,9 +1785,8 @@ impl Engine {
         match (&st.run, st.process.is_some()) {
             (None, _) if !asked => {}
             (None, _) => {
-                if let Err(error) = self.start_process(chat, st).await {
-                    let text = format!("The agent did not start: {}. The prompt waits in the queue.", error.message);
-                    self.notice(chat, st, pb::NoticeLevel::Error, &text);
+                if let Err(failed) = self.start_process(chat, st).await {
+                    self.notice_with(chat, st, pb::NoticeLevel::Error, &failed.text, failed.action, &failed.subject);
                     if st.run.is_none() {
                         self.park_again(chat, st);
                     }
@@ -1556,7 +1799,9 @@ impl Engine {
                 st.want_start = true;
             }
             (Some(run), true) if run.ready => {
-                if !self.pictures_ready(chat, st) {
+                // Codex takes a picture as its path (CONTRACTS-5.md 5.3):
+                // its bytes are not read.
+                if st.decoder.kind() != AgentKind::Codex && !self.pictures_ready(chat, st) {
                     return;
                 }
                 // Before the checkpoint: a restore must see the turn.
@@ -1700,8 +1945,11 @@ impl Engine {
         };
         let blocks = tokio::task::block_in_place(|| self.prompt_blocks(chat, &head))?;
         // The owner chose another model since the process started (6.3).
+        // Codex takes the model in each `turn/start` (CONTRACTS-5.md 5.6),
+        // ACP in `acp_prompt` (7.3).
         let model = st.row.model.clone();
-        if !model.is_empty() && st.run.as_ref().is_some_and(|run| run.model != model) {
+        let kind = st.decoder.kind();
+        if kind == AgentKind::Claude && !model.is_empty() && st.run.as_ref().is_some_and(|run| run.model != model) {
             let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "set_model", "model": model } });
             self.send_line(chat, st, line.to_string().as_bytes(), None).await?;
             if let Some(run) = st.run.as_mut() {
@@ -1738,8 +1986,14 @@ impl Engine {
             Some((prompt_id, pictures)) if prompt_id == head.prompt_id => pictures,
             _ => HashMap::new(),
         };
-        let (line, journaled) = user_frame(&blocks, &pictures);
-        self.send_line(chat, st, &line, journaled.as_deref()).await
+        match kind {
+            AgentKind::Claude => {
+                let (line, journaled) = user_frame(&blocks, &pictures);
+                self.send_line(chat, st, &line, journaled.as_deref()).await
+            }
+            AgentKind::Codex => self.codex_prompt(chat, st, &blocks).await,
+            AgentKind::Acp => self.acp_prompt(chat, st, &blocks, &pictures).await,
+        }
     }
 
     /// A turn ended: by the `result` of the agent, or by the end of its
@@ -1752,7 +2006,13 @@ impl Engine {
         if st.turn.is_some() && by_result {
             let turn_id = st.turn.as_ref().map(|turn| turn.turn_id.clone()).unwrap_or_default();
             self.checkpoint_note(chat, st, pb::CheckpointKind::TurnEnd, &turn_id).await;
-            self.probe_limits(&st.row.account, "turn_end", &chat.chat_id, &turn_id);
+            self.probe_limits(&st.row.agent, &st.row.account, "turn_end", &chat.chat_id, &turn_id);
+        }
+        // CONTRACTS-5.md 5.10: at the end of every turn of the workspace,
+        // the live Claude processes there are checked again. Beside this
+        // lock: it takes the locks of other chats.
+        if st.turn.is_some() {
+            tokio::spawn(self.clone().check_claude_processes(chat.workspace_id.clone(), chat.chat_id.clone()));
         }
         if let Err(error) = tokio::task::block_in_place(|| st.journal.sync()) {
             tracing::error!(%error, chat = %chat.chat_id, "the journal of a chat could not be synced");
@@ -1782,13 +2042,45 @@ impl Engine {
         }
         check_model(&create.model)?;
         check_argument("the effort", &create.effort)?;
-        let (accounts, _) = self.claude_accounts(&workspace.workspace_id)?;
-        // Section 3.2. The alias of an account is its name.
-        let account = match create.account.as_str() {
-            "" => accounts.first().cloned().unwrap_or_else(|| "a".to_string()),
-            "a" => "a".to_string(),
-            named if accounts.iter().any(|account| account == named) => named.to_string(),
-            named => return Err(EngineError::not_found(format!("the organization has no claude account {named}"))),
+        // CONTRACTS-5.md 3.3: the ID of an entry of the registry; empty: `claude`.
+        let agent_id = match create.agent.as_str() {
+            "" => AGENT,
+            named => named,
+        };
+        let agent = self
+            .store(|s| s.agent(agent_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no agent {agent_id}")))?;
+        let kind = kind_of_entry(&agent).ok_or_else(|| EngineError::internal("the registry", "an entry has no kind"))?;
+        let account = match kind {
+            AgentKind::Claude => {
+                let (accounts, _) = self.claude_accounts(&workspace.workspace_id)?;
+                // Section 3.2. The alias of an account is its name.
+                match create.account.as_str() {
+                    "" => accounts.first().cloned().unwrap_or_else(|| "a".to_string()),
+                    "a" => "a".to_string(),
+                    named if accounts.iter().any(|account| account == named) => named.to_string(),
+                    named => return Err(EngineError::not_found(format!("the organization has no claude account {named}"))),
+                }
+            }
+            // `a`, or an account of the organization of that kind (13.1);
+            // the rest of section 13 is card E61's.
+            AgentKind::Codex => {
+                let project = self.project(&workspace.project_id)?;
+                let accounts = match self.store(|s| s.organization(&project.organization_id))? {
+                    Some(organization) => accounts::kind_accounts(&organization, AgentKind::Codex.name()),
+                    None => Vec::new(),
+                };
+                match create.account.as_str() {
+                    "" | "a" => "a".to_string(),
+                    named if accounts.iter().any(|account| account == named) => named.to_string(),
+                    named => return Err(EngineError::not_found(format!("the organization has no codex account {named}"))),
+                }
+            }
+            // An ACP agent has one account (13.1).
+            AgentKind::Acp => match create.account.as_str() {
+                "" | "a" => "a".to_string(),
+                named => return Err(EngineError::not_found(format!("an ACP agent has no account {named}"))),
+            },
         };
         if self.store(|s| s.chats_of(&workspace.workspace_id))?.len() >= CHATS_MAX {
             return Err(failed(
@@ -1800,7 +2092,7 @@ impl Engine {
         let row = ChatRow {
             chat_id: new_id(),
             workspace_id: workspace.workspace_id,
-            agent: AGENT.to_string(),
+            agent: agent.agent_id.clone(),
             account,
             title,
             model: create.model,
@@ -1813,10 +2105,10 @@ impl Engine {
         };
         let dir = self.paths().chat(&row.chat_id);
         let journal = tokio::task::block_in_place(|| Journal::open(&dir)).map_err(journal_error)?;
-        // The column "from the start" of CONTRACTS-5.md 3.6, for `claude`.
-        let capabilities: Vec<String> = CLAUDE_CAPABILITIES.map(String::from).to_vec();
+        // The column "from the start" of CONTRACTS-5.md 3.6.
+        let capabilities = first_capabilities(&agent, kind);
         self.store(|s| s.insert_chat_with(&row, parent_chat_id, &capabilities))?;
-        let mut state = State::new(row, journal);
+        let mut state = State::new(row, journal, kind);
         state.capabilities = capabilities;
         state.parent_chat_id = parent_chat_id.to_string();
         let chat = self.add_chat(state)?;
@@ -1855,6 +2147,7 @@ impl Engine {
         if let Some(effort) = &update.effort {
             check_argument("the effort", effort)?;
         }
+        let settings = update.model.is_some() || update.effort.is_some();
         let mut st = chat.state.lock().await;
         if let Some(title) = update.title {
             st.row.title = title;
@@ -1868,9 +2161,14 @@ impl Engine {
         if st.turn.is_none() && self.wants_default_model(&st) && st.run.as_ref().is_some_and(|run| run.ready) {
             self.begin_stop(&chat, &mut st, "stopped");
         }
-        // The effort counts from the next start of a process.
+        // The effort counts from the next start of a process. Codex takes
+        // both in the next `turn/start` (CONTRACTS-5.md 5.6).
         if let Some(effort) = update.effort {
             st.row.effort = effort;
+        }
+        // ACP: a live process gets the change now or before the next prompt (11.3).
+        if settings && st.decoder.kind() == AgentKind::Acp && st.process.is_some() {
+            self.acp_settings_changed(&chat, &mut st).await;
         }
         // The account changes at a turn boundary (CONTRACTS-6.md 9.1): now
         // with no process, at the end of an idle process, which is stopped
@@ -1983,7 +2281,7 @@ impl Engine {
         }
         self.save_row(&st);
         self.publish_chat(&mut st);
-        self.probe_limits(&st.row.account, "turn_start", &chat.chat_id, "");
+        self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
         drop(st);
         // The answer does not wait for the start: what happens after is
         // not an error of this command (7.3 rule 2).
@@ -2046,8 +2344,7 @@ impl Engine {
         if let Some(turn_id) = open
             && st.process.is_some()
         {
-            let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
-            self.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await?;
+            self.interrupt_line(&chat, &mut st).await?;
             if let Some(turn) = st.turn.as_mut() {
                 turn.interrupted = true;
             }
@@ -2059,10 +2356,25 @@ impl Engine {
         Ok(())
     }
 
-    /// No `result` in `AGENT_INTERRUPT_WAIT` after an interrupt: the
-    /// process is stopped, and the turn ends by its note `exit` (7.5).
+    /// What a turn that runs gets at an interrupt, by the kind of the chat
+    /// (CONTRACTS-5.md section 10): the `control_request` of Claude,
+    /// `turn/interrupt` of Codex (5.4), `session/cancel` of ACP (7.4).
+    async fn interrupt_line(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
+        match st.decoder.kind() {
+            AgentKind::Claude => {
+                let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
+                self.send_line(chat, st, line.to_string().as_bytes(), None).await
+            }
+            AgentKind::Codex => self.codex_interrupt(chat, st).await,
+            AgentKind::Acp => self.acp_interrupt(chat, st).await,
+        }
+    }
+
+    /// No end of the turn in `AGENT_INTERRUPT_WAIT` after an interrupt,
+    /// from the command, for every kind: the process is stopped, and the
+    /// turn ends by its note `exit` (7.5; CONTRACTS-5.md 5.4, 7.4).
     async fn interrupt_timer(self, chat: Arc<Chat>, turn_id: String) {
-        tokio::time::sleep(AGENT_INTERRUPT_WAIT).await;
+        tokio::time::sleep(self.agent_waits().interrupt).await;
         let st = chat.state.lock().await;
         if st.turn.as_ref().is_some_and(|turn| turn.turn_id == turn_id) {
             tracing::warn!(chat = %chat.chat_id, "the agent did not end its turn after an interrupt: it is stopped");
@@ -2087,7 +2399,28 @@ impl Engine {
         let Some(index) = st.pending.iter().position(|pending| pending.request_id == answer.request_id) else {
             return Ok(());
         };
-        let input = st.pending[index].input.clone();
+        let (input, request) = (st.pending[index].input.clone(), st.pending[index].request.clone());
+        let kind = st.decoder.kind();
+        if kind != AgentKind::Claude {
+            // The note first, then the answer (CONTRACTS-5.md 9.1 rule 2).
+            // The message is for a chat with `deny_message` only (9.1 rule 4).
+            self.record(
+                &chat,
+                &mut st,
+                Source::Engine,
+                &notes::approval(&answer.request_id, outcome, pb::ApprovalBy::User),
+            )?;
+            let decision = match outcome {
+                pb::ApprovalOutcome::AllowOnce => pb::ApprovalOption::AllowOnce,
+                _ => pb::ApprovalOption::Deny,
+            };
+            match kind {
+                AgentKind::Codex => self.codex_answer(&chat, &mut st, &request, decision).await?,
+                _ => self.acp_answer(&chat, &mut st, &request, decision).await?,
+            }
+            self.publish_chat(&mut st);
+            return Ok(());
+        }
         let response = match outcome {
             pb::ApprovalOutcome::AllowOnce => json!({ "behavior": "allow", "updatedInput": input }),
             _ if answer.message.is_empty() => json!({ "behavior": "deny", "message": DENY_MESSAGE }),
@@ -2126,12 +2459,15 @@ impl Engine {
         let chat = self.chat(chat_id)?;
         self.not_archived(&self.workspace(&chat.workspace_id)?)?;
         let mut st = chat.state.lock().await;
+        // The owner asks again: a server that started against the rule
+        // gets its one more start again (CONTRACTS-5.md 5.8 rule 5).
+        st.codex.server_stops = 0;
         // A chat in `LIMIT_WAIT`: the turn that ended at the limit starts
         // again, as the automatic change of account starts it
         // (CONTRACTS-6.md 9.2), under the account that the chat has now.
         if st.limit_wait().is_some() && st.turn.is_none() && st.again.is_none() && !st.again_accepted() {
             st.again = Some(self.again_of(&chat, &st));
-            self.probe_limits(&st.row.account, "turn_start", &chat.chat_id, "");
+            self.probe_limits(&st.row.agent, &st.row.account, "turn_start", &chat.chat_id, "");
         }
         self.start_head(&chat, &mut st, true).await;
         self.publish_chat(&mut st);
@@ -2173,9 +2509,8 @@ impl Engine {
                     engine.park_again(&chat, &mut st);
                     let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
                     if open && st.process.is_some() {
-                        let line = json!({ "type": "control_request", "request_id": new_id(), "request": { "subtype": "interrupt" } });
                         // The stop below ends the turn in any case.
-                        if let Err(error) = engine.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await {
+                        if let Err(error) = engine.interrupt_line(&chat, &mut st).await {
                             tracing::warn!(%error, chat = %chat.chat_id, "the interrupt line of an archive could not be written");
                         }
                         if let Some(turn) = st.turn.as_mut() {
@@ -2377,10 +2712,11 @@ impl Engine {
 }
 
 impl State {
-    /// A chat with no process. `start.rs` fills what the journal holds.
-    fn new(row: ChatRow, journal: Journal) -> State {
+    /// A chat with no process, read by the decoder of `kind`. `start.rs`
+    /// fills what the journal holds.
+    fn new(row: ChatRow, journal: Journal, kind: AgentKind) -> State {
         State {
-            decoder: AnyDecoder::new(read_kind(&row.agent)),
+            decoder: AnyDecoder::new(kind),
             row,
             journal,
             capabilities: Vec::new(),
@@ -2408,6 +2744,9 @@ impl State {
             again_id: None,
             came_from: None,
             gone_back: None,
+            had_process: false,
+            codex: codex::CodexState::default(),
+            acp: acp::AcpState::default(),
         }
     }
 }
@@ -2581,6 +2920,7 @@ mod tests {
                 active_ms: 1,
             },
             journal,
+            AgentKind::Claude,
         );
         let event = |body| pb::AgentEvent {
             item_id: "msg/0".to_string(),

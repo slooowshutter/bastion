@@ -1,0 +1,417 @@
+//! A whole engine whose agent `codex` is the replay agent of
+//! `tests/codex-stream/` (CONTRACTS-5.md 19.2): no real agent, no cost.
+//!
+//! The program of the agent (`agent_paths.codex` of `state/settings.json`)
+//! is a small wrapper in the temp root. It writes each start into
+//! `starts.jsonl` (its arguments, its folder, and its `CODEX_` and
+//! `PITWALL_` variables), counts the starts of the chat processes and gives
+//! `--process <n>` to the replay agent, so the start after a restart of the
+//! engine plays process 2. A side process (5.9) plays `config-read-two`,
+//! or the recording that a test names. A test can put a scripted stand-in
+//! (`stand_in.py`, below) in the place of either, for a wait at its limit.
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use pitwall_agent::{RecordRef, Source, journal};
+use pitwall_protocol::ids::new_id;
+use pitwall_protocol::pb;
+use pitwall_protocol::pb::agent_event::Body as EventBody;
+use pitwall_protocol::pb::command::Body;
+use pitwall_protocol::pb::command_result::Result as Outcome;
+use pitwall_term::registry::Upper;
+use serde_json::{Value, json};
+
+use super::engine_world::{EngineWorld, PATIENCE};
+use super::write;
+
+/// The program of the agent `codex` in a test.
+const WRAPPER: &str = r#"#!/usr/bin/env python3
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+REPLAY = "REPLAY_AGENT"
+args = sys.argv[1:]
+def read(name, default=""):
+    try:
+        with open(os.path.join(here, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return default
+if args[:1] == ["--version"]:
+    print("codex-cli 0.153.4")
+    sys.exit(0)
+if args[:2] == ["login", "status"]:
+    sys.exit(1 if os.path.exists(os.path.join(here, "logged-out")) else 0)
+chat = "features.multi_agent=false" in args
+env = {k: v for k, v in os.environ.items() if k.startswith(("CODEX_", "PITWALL_"))}
+with open(os.path.join(here, "starts.jsonl"), "a") as f:
+    f.write(json.dumps({"chat": chat, "argv": args, "cwd": os.getcwd(), "env": env}) + "\n")
+python = sys.executable
+if chat:
+    n = int(read("count", "0")) + 1
+    with open(os.path.join(here, "count"), "w") as f:
+        f.write(str(n))
+    mode = read("mode")
+    if mode:
+        os.execv(python, [python, os.path.join(here, "stand_in.py"), mode])
+    process = "1" if os.path.exists(os.path.join(here, "one-process")) else str(n)
+    os.execv(python, [python, REPLAY, "--fixture", read("fixture"), "--process", process] + read("flags").split())
+side = read("side-mode")
+if side:
+    os.execv(python, [python, os.path.join(here, "stand_in.py"), side])
+os.execv(python, [python, REPLAY, "--fixture", read("side-fixture", "config-read-two")])
+"#;
+
+/// A scripted Codex for the waits and the requests that no recording has.
+/// Every line that it reads goes into `received.jsonl`.
+const STAND_IN: &str = r#"#!/usr/bin/env python3
+import json, os, subprocess, sys
+here = os.path.dirname(os.path.abspath(__file__))
+mode = sys.argv[1]
+THREAD = "11111111-2222-4333-8444-555555555555"
+def emit(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+def hub():
+    emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": "ready"}})
+def git(*args, cwd="."):
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", *args], cwd=cwd, check=True, capture_output=True)
+turns = 0
+for line in sys.stdin:
+    with open(os.path.join(here, "received.jsonl"), "a") as f:
+        f.write(line)
+    got = json.loads(line)
+    method, id_ = got.get("method"), got.get("id")
+    if mode == "silent":
+        continue
+    if method == "initialize":
+        if mode == "ends-early":
+            sys.exit(4)
+        emit({"id": id_, "result": {"userAgent": "stand-in"}})
+    elif method in ("thread/start", "thread/resume"):
+        if mode == "slow-thread":
+            continue
+        if mode == "resume-refused" and method == "thread/resume":
+            emit({"id": id_, "error": {"code": -32600, "message": "no rollout found for thread id"}})
+            continue
+        emit({"id": id_, "result": {"thread": {"id": THREAD, "cliVersion": "0.153.4"}, "model": "gpt-5.6-luna", "approvalPolicy": "on-request"}})
+        if mode == "ask-early":
+            emit({"id": 0, "method": "item/commandExecution/requestApproval", "params": {"threadId": THREAD, "turnId": "t0", "itemId": "exec-0", "command": "touch x", "cwd": "."}})
+            emit({"id": 1, "method": "item/tool/requestUserInput", "params": {"threadId": THREAD}})
+        if mode != "no-hub":
+            hub()
+    elif method == "turn/start":
+        if mode == "no-turn-answer":
+            continue
+        turns += 1
+        turn = "turn-%d" % turns
+        emit({"id": id_, "result": {"turn": {"id": turn, "status": "inProgress"}}})
+        emit({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": turn}}})
+        if mode == "no-turn-end":
+            continue
+        if mode == "nested":
+            git("init", "-q", "inner")
+            git("init", "-q", "linked")
+            with open(os.path.join("linked", "a.txt"), "w") as f:
+                f.write("a\n")
+            git("add", "a.txt", cwd="linked")
+            git("commit", "-q", "-m", "a", cwd="linked")
+            git("add", "linked")
+        emit({"method": "item/completed", "params": {"threadId": THREAD, "turnId": turn, "item": {"type": "agentMessage", "id": "msg_%d" % turns, "text": "pong"}}})
+        emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "completed", "durationMs": 5}}})
+    elif method == "turn/interrupt":
+        emit({"id": id_, "result": {}})
+    elif method == "config/read":
+        emit({"id": id_, "result": {"config": {"mcp_servers": {}}}})
+"#;
+
+pub struct CodexWorld {
+    pub w: EngineWorld,
+    /// The folder of the wrapper, its files and the stand-in.
+    pub bin: PathBuf,
+    pub project: pb::Project,
+    pub workspace: pb::Workspace,
+}
+
+/// An event that ends a turn.
+pub fn turn_completed(event: &pb::AgentEvent) -> Option<&pb::TurnCompleted> {
+    match &event.body {
+        Some(EventBody::TurnCompleted(completed)) => Some(completed),
+        _ => None,
+    }
+}
+
+pub fn notices(events: &[pb::AgentEvent]) -> Vec<pb::Notice> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::Notice(notice)) => Some(notice.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The items of the stored `item_completed` events, the last of each ID.
+pub fn items(events: &[pb::AgentEvent]) -> Vec<pb::Item> {
+    let mut items: Vec<pb::Item> = Vec::new();
+    for event in events {
+        if let Some(EventBody::ItemCompleted(completed)) = &event.body
+            && let Some(item) = &completed.item
+        {
+            match items.iter_mut().find(|known| known.item_id == item.item_id) {
+                Some(known) => {
+                    known.status = item.status;
+                    known.output = item.output.clone();
+                }
+                None => items.push(item.clone()),
+            }
+        }
+    }
+    items
+}
+
+pub fn approvals(events: &[pb::AgentEvent]) -> Vec<pb::ApprovalRequested> {
+    events
+        .iter()
+        .filter_map(|event| match &event.body {
+            Some(EventBody::ApprovalRequested(requested)) => Some(requested.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+impl CodexWorld {
+    /// An engine, a git project `demo` with one workspace, and the wrapper
+    /// with `fixture` and the flags of the replay agent.
+    pub async fn new(fixture: &str, flags: &[&str]) -> CodexWorld {
+        let w = EngineWorld::new("exit 1").await;
+        let bin = w.top.join("bin");
+        let replay = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codex-stream/replay_agent.py");
+        let replay = std::fs::canonicalize(replay).expect("the replay agent");
+        let wrapper = bin.join("codex");
+        write(&wrapper, &WRAPPER.replace("REPLAY_AGENT", &replay.to_string_lossy()));
+        write(&bin.join("stand_in.py"), STAND_IN);
+        std::fs::set_permissions(&wrapper, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        write(
+            &w.top.join("root/state/settings.json"),
+            &json!({ "agent_paths": { "codex": wrapper } }).to_string(),
+        );
+        let world_project = w.project("demo", "").await;
+        let workspace = w.workspace(&world_project.project_id).await;
+        let world = CodexWorld {
+            w,
+            bin,
+            project: world_project,
+            workspace,
+        };
+        world.play(fixture, flags);
+        world
+    }
+
+    /// The recording and the flags of the next chat processes.
+    pub fn play(&self, fixture: &str, flags: &[&str]) {
+        write(&self.bin.join("fixture"), fixture);
+        write(&self.bin.join("flags"), &flags.join(" "));
+    }
+
+    /// A file of the wrapper: `mode` and `side-mode` (a stand-in),
+    /// `side-fixture`, `one-process`.
+    pub fn set(&self, name: &str, text: &str) {
+        write(&self.bin.join(name), text);
+    }
+
+    /// The folder of the workspace.
+    pub fn folder(&self) -> PathBuf {
+        self.w.folder(&self.workspace.workspace_id)
+    }
+
+    /// Every start of the program, oldest first.
+    pub fn starts(&self) -> Vec<Value> {
+        std::fs::read_to_string(self.bin.join("starts.jsonl"))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("JSON"))
+            .collect()
+    }
+
+    pub fn chat_starts(&self) -> Vec<Value> {
+        self.starts().into_iter().filter(|start| start["chat"] == true).collect()
+    }
+
+    pub fn argv(start: &Value) -> Vec<String> {
+        start["argv"]
+            .as_array()
+            .expect("a list")
+            .iter()
+            .map(|arg| arg.as_str().expect("text").to_string())
+            .collect()
+    }
+
+    /// A chat of the agent `agent` (empty: `codex`).
+    pub async fn chat_of(&self, agent: &str, account: &str) -> Result<pb::Chat, pb::Error> {
+        let create = Body::CreateChat(pb::CreateChat {
+            workspace_id: self.workspace.workspace_id.clone(),
+            agent: if agent.is_empty() { "codex".to_string() } else { agent.to_string() },
+            account: account.to_string(),
+            ..Default::default()
+        });
+        match self.w.run(create).await {
+            Ok(Outcome::Chat(chat)) => Ok(chat),
+            Ok(other) => panic!("create_chat: {other:?}"),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub async fn chat(&self) -> pb::Chat {
+        self.chat_of("", "").await.expect("a Codex chat")
+    }
+
+    pub async fn send(&self, chat_id: &str, text: &str) -> String {
+        let prompt_id = new_id();
+        let send = Body::SendPrompt(pb::SendPrompt {
+            chat_id: chat_id.to_string(),
+            prompt_id: prompt_id.clone(),
+            blocks: vec![pb::PromptBlock {
+                block: Some(pb::prompt_block::Block::Text(text.to_string())),
+            }],
+        });
+        assert!(matches!(self.w.run(send).await, Ok(Outcome::Prompt(_))));
+        prompt_id
+    }
+
+    pub async fn run(&self, body: Body) -> Result<Outcome, pb::Error> {
+        self.w.run(body).await
+    }
+
+    pub async fn answer(&self, chat_id: &str, request_id: &str, decision: pb::ApprovalOption) {
+        let answer = Body::AnswerApproval(pb::AnswerApproval {
+            chat_id: chat_id.to_string(),
+            request_id: request_id.to_string(),
+            decision: decision as i32,
+            ..Default::default()
+        });
+        assert!(matches!(self.w.run(answer).await, Ok(Outcome::Done(_))));
+    }
+
+    pub async fn interrupt(&self, chat_id: &str) {
+        let interrupt = Body::InterruptChat(pb::InterruptChat {
+            chat_id: chat_id.to_string(),
+            cancel_queued: false,
+        });
+        assert!(matches!(self.w.run(interrupt).await, Ok(Outcome::Done(_))));
+    }
+
+    pub async fn stop_chat(&self, chat_id: &str) {
+        let stop = Body::StopChat(pb::StopChat {
+            chat_id: chat_id.to_string(),
+        });
+        assert!(matches!(self.w.run(stop).await, Ok(Outcome::Done(_))));
+    }
+
+    pub async fn retry(&self, chat_id: &str) {
+        let retry = Body::RetryChat(pb::RetryChat {
+            chat_id: chat_id.to_string(),
+        });
+        assert!(matches!(self.w.run(retry).await, Ok(Outcome::Done(_))));
+    }
+
+    /// The chat as the `host` stream holds it.
+    pub fn listed(&self, chat_id: &str) -> pb::Chat {
+        self.w
+            .registry
+            .subscribe_host()
+            .snapshot
+            .chats
+            .into_iter()
+            .find(|chat| chat.chat_id == chat_id)
+            .expect("the chat is on the host stream")
+    }
+
+    /// The stored events of now.
+    pub async fn events(&self, chat_id: &str) -> Vec<pb::AgentEvent> {
+        // The method of `Upper`: this file is also built inside the crate,
+        // where the engine's own `watch_session` would be found first.
+        let mut subscription = Upper::watch_session(&self.w.engine, chat_id.to_string(), None, false)
+            .await
+            .expect("subscribe");
+        let mut events = Vec::new();
+        while let Some(event) = subscription.replay.recv().await {
+            events.push(event.expect("a stored event"));
+        }
+        events
+    }
+
+    pub async fn wait(&self, chat_id: &str, what: &str, done: impl Fn(&[pb::AgentEvent]) -> bool) -> Vec<pb::AgentEvent> {
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let events = self.events(chat_id).await;
+            if done(&events) {
+                return events;
+            }
+            assert!(Instant::now() < deadline, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Waits until `count` turns ended.
+    pub async fn turns(&self, chat_id: &str, count: usize) -> Vec<pb::AgentEvent> {
+        self.wait(chat_id, &format!("{count} turns ended"), |events| {
+            events.iter().filter(|event| turn_completed(event).is_some()).count() >= count
+        })
+        .await
+    }
+
+    /// Waits for a notice whose text holds `part`.
+    pub async fn notice(&self, chat_id: &str, part: &str) -> pb::Notice {
+        let events = self
+            .wait(chat_id, &format!("a notice with {part}"), |events| {
+                notices(events).iter().any(|notice| notice.text.contains(part))
+            })
+            .await;
+        notices(&events)
+            .into_iter()
+            .find(|notice| notice.text.contains(part))
+            .expect("the notice")
+    }
+
+    pub async fn wait_listed(&self, chat_id: &str, what: &str, done: impl Fn(&pb::Chat) -> bool) {
+        let deadline = Instant::now() + PATIENCE;
+        while !done(&self.listed(chat_id)) {
+            assert!(Instant::now() < deadline, "never: {what}");
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Every record of the journal of a chat, with the payload as JSON.
+    pub fn journal(&self, chat_id: &str) -> Vec<(Source, Value)> {
+        let dir = self.w.top.join("root/state/chats").join(chat_id);
+        journal::read(&dir, RecordRef { segment: 1, offset: 0 })
+            .expect("the journal")
+            .map(|record| record.expect("a record"))
+            .map(|record| (record.source, serde_json::from_slice(&record.payload).unwrap_or(Value::Null)))
+            .collect()
+    }
+
+    /// The lines that the engine wrote to the agent.
+    pub fn sent(&self, chat_id: &str) -> Vec<Value> {
+        self.journal(chat_id)
+            .into_iter()
+            .filter(|(source, _)| *source == Source::Sent)
+            .map(|(_, line)| line)
+            .collect()
+    }
+
+    /// The sent requests with a method.
+    pub fn sent_requests(&self, chat_id: &str, method: &str) -> Vec<Value> {
+        self.sent(chat_id).into_iter().filter(|line| line["method"] == method).collect()
+    }
+
+    /// The notes of a kind (`process`, `exit`, …).
+    pub fn notes(&self, chat_id: &str, kind: &str) -> Vec<Value> {
+        self.journal(chat_id)
+            .into_iter()
+            .filter(|(source, note)| *source == Source::Engine && note["pitwall"] == kind)
+            .map(|(_, note)| note)
+            .collect()
+    }
+}
