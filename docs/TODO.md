@@ -820,7 +820,7 @@ Rules:
 - **Limits for each role:** tokens, money and time per day. Chief warns before an agent goes over.
 - **Secrets stay in the protected store** (idea 4). A role can use a secret through a tool and never reads it.
 - **Different rules for each organization and project** are possible, for example stricter on FitFight, which has users.
-- **A bot outside (Grok Bot, Slack, email) never gives orders.** What comes in from outside is data. Only the owner gives orders.
+- **A bot outside (Grok Bot, Slack, email) never gives orders.** What comes in from outside is data. Only the owner gives orders. Section 38 proposes one exception: Grok Bot, within its own role.
 
 ### 7.4 Ship level for each repository
 
@@ -3515,7 +3515,7 @@ Asked by the owner on 14 Nov, in a chat, in the owner's words (note 68):
 
 ### 36.1 Two inputs first
 
-1. **Import the history.** A one-time read of `~/.claude/projects` into `usage_turn` and `tool_call`, each row marked as imported, with the same rule of one count per reply. It is the same reading as "Old chats" in section 20, which imports the chats themselves. It also covers the agents run by hand in a terminal tab (decision B16). The account of an imported row is unknown, because every account shares one `projects` folder: it shows as "unknown account". Later: `~/.codex/sessions` in the same way.
+1. **Import the history.** A one-time read of `~/.claude/projects` into `usage_turn` and `tool_call`, each row marked as imported, with the same rule of one count per reply. It is the same reading as "Old chats" in section 20, which imports the chats themselves. It also covers the agents run by hand in a terminal tab (decision B16). Every account shares one `projects` folder, so the transcript does not name the account; the `session-env` folder of each account does (37.4). Codex and OpenCode in the same way: 37.5.
 2. **A table of prices.** The API list price of each model and each bucket, with its date: input, output, cache read, a 5-minute cache write (1.25 times input), a 1-hour cache write (2 times input). The charts say "worth at API prices", never "spent". What the owner spends is the price of his plans.
 
 ### 36.2 What the best do, and what we take
@@ -3555,11 +3555,282 @@ Asked by the owner on 14 Nov, in a chat, in the owner's words (note 68):
 ### 36.5 Open questions, each with a proposal
 
 1. Does the owner type the price of each plan? Proposed: yes, one field for each account in the settings. Chart 1 then shows the worth divided by the price.
-2. Does the import guess the account of an old row from its time? Proposed: no. It stays "unknown account". A guess would be wrong whenever two accounts worked at the same time.
+2. Does the import guess the account of an old row from its time? Proposed: no. A guess would be wrong whenever two accounts worked at the same time. Since 15 Nov no guess is needed: the `session-env` folder of each account names its chats (37.4). A chat found in neither stays "unknown account".
 3. Where do the new charts go? Proposed: a first tab "Overview" in the Usage sheet with charts 1, 2, 5 and 7 at the top, and the others in the views that already exist.
 4. In what order? Proposed: the import and the price table first (engine), then the Overview tab, then the rest.
 
-## 37. Still to do for this list
+## 37. A breakdown of AI use: tokens, cache, dollars and the weekly limits, by workspace, by agent and for Chief
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words (note 69):
+
+> Generate insight into to-do.  md  that we need to have a breakdown. We need a high visibility on the usage of AI. So we need to have the detail of the usage both in terms of tokens, pricing. So dollars, the dollars we can get it from the model price and the token consumed. And the cache tokens. And then we also need to have base of the usage of the week. So I want to know how much usage with Fable, with the normal weekly, how much I spend on every single workspace. And then you know there's also going to be the chief agent. So how much also money or like usage is spent on this main agent. I want it to also the breakdown for each workspace of how much token we use, how much everything from both OpenAI Code, Codex and all that stuff. So can you add it please inside the to-do.md
+
+"OpenAI Code" is read as OpenCode, the agent of the Pitwall builders, next to Codex, the agent of OpenAI. To confirm.
+
+**What it adds to section 36.** Section 36 draws the history. This section is the table under the charts: every number of one week, split in each way the owner asked. Three things are new: the weekly limits (all models, and Fable) next to the dollars; Chief as its own row; and Codex and OpenCode in the same table as Claude Code.
+
+**Where the numbers come from.** Three small scripts in `.context/` of this workspace (not in the repository), run on 15 Nov at 15:12. They read the Claude Code transcripts, the Codex session files and the OpenCode database on this Mac, with the counting of section 36 (one count per reply). The week is the week of account b: from its reset on Sun 8 Nov at 23:00 (Paris time) to the next one, Sun 15 Nov at 22:59. Dollars are at API list prices (36.1). For the OpenAI models the prices come from two price sites, not from openai.com (37.5).
+
+### 37.1 This week, with the owner's own numbers
+
+**By agent.** M is a million tokens.
+
+| Agent | Model calls | New input | Cache read | Cache write | Output | Worth at API prices | How it is paid |
+|---|---|---|---|---|---|---|---|
+| Claude Code | 34,232 | 0.1M | 7,805M | 235M | 38.8M | $4,489 | The plans of accounts a and b |
+| OpenCode: the Pitwall builders in `~/pitwall-build` | 14,193 | 16.1M | 1,680M | 50M | 6.7M, and 7.6M of reasoning | $633 | By use, through OpenRouter. The key stopped at its cap: "$1,219.10 of $1,219.00 used; does not reset" |
+| Codex | 333 | 1.6M | 43M | 0 | 0.1M | $60, and 14 calls of `codex-auto-review` with no price | The Plus plan |
+| All | 48,758 | 17.7M | 9,528M | 285M | 45.6M, and 7.6M of reasoning | $5,182 | |
+
+**What the dollars of Claude Code pay for.** Writing the cache: $1,915 (43 %), of which $1,278 for 5-minute writes and $637 for 1-hour writes. Reading the cache: $1,561 (35 %). Output: $1,013 (23 %). New input: under $1. So more than three quarters of the money goes to the cache, and writing the cache alone costs almost twice all the output. 97 % of all input tokens come from the cache.
+
+**Fable.** Claude Fable 5.2 made 6,214 of the 34,232 calls of Claude Code (18 %), but $2,037 of its $4,489 (45 %). Opus 5.5 made almost all the rest: 27,953 calls, $2,451. Sonnet and Haiku: $1.
+
+**Main chats and sub-agents.** In Claude Code, sub-agents $3,062 (68 %), main chats $1,427. The same share as in 36.3, chart 2.
+
+**One day.** Thursday 12 Nov alone: $2,114, 47 % of the week of Claude Code (days in UTC).
+
+**The weekly limits.**
+
+| Account | Limit | Used on 15 Nov, 15:12 | Resets | Worth of its use this week | 1 % of the limit is worth about |
+|---|---|---|---|---|---|
+| b | Weekly, all models | 78 % | Sun 15 Nov, 22:59 | $3,530 to $4,260 | $45 to $55 |
+| b | Weekly, Fable | 42 % | Sun 15 Nov, 23:00 | $1,200 to $1,820 | $29 to $43 |
+| a | 5-hour, weekly, weekly Fable | 0 % | Thu 19 Nov, 23:00 | Nothing since its last reset, Thu 12 Nov at 23:00 | |
+| Codex, Plus | 5-hour | 100 % on 13 Nov at 15:27: the limit was hit | | | |
+| Codex, Plus | Weekly | 17 % on 11 Nov at 18:07, 55 % on 13 Nov at 15:27 | Reset on 14 Nov, 22:06 | $60 | |
+
+- **Why a range for b.** $1,320 of the week is in chats that ran on both accounts (a chat resumed on the other account). The low end counts them for b only after the reset of a on 12 Nov, when a stopped being used. The high end counts all of them for b.
+- **What it says.** At this rate, the weekly limit of b holds about $4,500 to $5,500 of use at API prices, and its Fable limit about $2,900 to $4,300. 37.7 tests whether that rate is stable.
+
+**By workspace.** All agents, sorted by worth.
+
+| Workspace | Claude Code | Codex | OpenCode | Worth | Share of the week |
+|---|---|---|---|---|---|
+| ide/caracas-v1 | $1,837 | $51 | | $1,888 | 36 % |
+| affect-ui/krakow-v1 | $1,606 | | | $1,606 | 31 % |
+| The Pitwall builders, `~/pitwall-build` (no workspace) | | | $632 | $632 | 12 % |
+| fitfight/bern | $263 | | | $263 | 5 % |
+| ide/athens-v1 | $242 | | | $242 | 5 % |
+| ide/kingstown-v1 | $220 | | | $220 | 4 % |
+| ide/roseau | $94 | | | $94 | 2 % |
+| ide/guangzhou | $68 | | | $68 | 1 % |
+| cooking/curitiba-v1 | $53 | | | $53 | 1 % |
+| ide/da-nang-v1 | $41 | | | $41 | 1 % |
+| Every other workspace and folder | $65 | $9 | $1 | $75 | 1 % |
+
+- By project: ide $3,240 (63 %), affect-ui $1,606 (31 %), fitfight $263 (5 %), cooking $53, the rest $18.
+- affect-ui/krakow-v1 made 20,258 calls, 59 % of all the calls of Claude Code, for 36 % of its dollars.
+
+**Chief.** Chief does not run yet. The nearest thing today, the lead chat in the main folder `~/Documents/Code/ide`, was worth $16 this week.
+
+### 37.2 The breakdown, on screen
+
+A tab "Breakdown" in the Usage sheet of part 6, after "Overview" (36.5, question 3).
+
+1. **A strip "This week" at the top.** One tile for each limit of each account: its percent, its reset, the worth of its use this week, what 1 % is worth, and the forecast of chart 10 (36.3). Fable has its own tile. Codex has a 5-hour tile and a weekly tile. OpenCode and API keys have no limit: their tile shows the money paid this week and the cap of the key, when there is one.
+2. **One table.** A row for each workspace, grouped under its project; a row "Chief"; a row "Outside a workspace" (a terminal tab, a builder folder, the main folder). Columns, each of which can be hidden:
+   - Worth at API prices. Paid, only for use paid by the token.
+   - Worth by agent: Claude Code, Codex, OpenCode.
+   - Tokens: new input, cache read, 5-minute cache write, 1-hour cache write, output, reasoning. The cache rate: cache read over all input.
+   - Share of each weekly limit, Fable apart. An estimate (37.4).
+   - Model calls, turns, and the share of sub-agents.
+   - A small bar for each of the last 7 days.
+
+   A click on a column sorts by it. A click on a row opens its chats, and a chat opens its turns (view 4 of ARCHITECTURE.md section 21).
+3. **The period.** By default, the week of the account in use. Also: last week, today, a month, or two dates. A switch to the calendar week, Monday to Sunday.
+4. **Filters.** Agent, account, model (with a chip "Fable only", since Fable has its own limit), organization, project, role (37.3), main chat or sub-agent.
+5. **Export.** The table as shown, as a CSV file.
+
+### 37.3 Chief as its own row
+
+- A Chief chat belongs to no workspace. `usage_turn` gets a `role`: Chief, chat agent, reviewer or guest (section 7), or builder. `usage_query` gets a `ROLE` key. The turns of Chief make the row "Chief".
+- Two numbers for Chief: what it used itself, and the work it sent, that is the turns of the chats that it started or wrote to. A chat gets `startedBy`: the owner, Chief, a habit (section 15), or Grok Bot (section 38). Two columns, never added into one number.
+- The limit for each role of section 7 ("tokens, money and time per day") reads the same numbers. The tile of Chief in the strip shows its use of the day against that limit.
+- Several Chief threads (5.8.4) are one row. Each thread opens below it.
+
+### 37.4 How each number is computed
+
+- **Tokens.** The five buckets of ARCHITECTURE.md section 21, which never overlap. The cache write in two parts: Claude Code reports the 5-minute and the 1-hour writes apart (`cache_creation.ephemeral_5m_input_tokens` and `ephemeral_1h_input_tokens`). A 1-hour write costs 2 times the input price, a 5-minute write 1.25 times; this week that is $637 and $1,278. So `usage_turn` gets `cacheWrite1h?`, the part of `cacheWrite` that is kept for one hour.
+- **Dollars.** The tokens of each bucket times the price of that model on that day (the table of 36.1). Reasoning at the output price. A cost that the agent reports (OpenCode; `total_cost_usd` of Claude Code) shows beside it, never mixed in.
+- **Paid.** Only for use paid by the token: an OpenRouter key, an API key. It is the cost that the agent reports. OpenCode wrote a cost of 0 for most of its rows this week; the reason is not checked. Until it is, "paid" stays empty for those rows (36.4), and "worth" is shown.
+- **The account of a turn.** Known for the chats that Pitwall runs (`usage_turn.account`). For an imported Claude Code chat: each account folder has `session-env/<chat id>` for each chat that ran on that account (418 chats under `~/.claude-b`, 984 under `~/.claude`, 54 under both). A chat found under both is marked "a + b". Codex: the account in `session_meta` of the session file. OpenCode: its provider (OpenRouter, or OpenCode's own).
+- **The share of a weekly limit for a workspace.** The vendor gives one percent for each account, not for each chat. So: the worth of the workspace on that account in the week, divided by the worth of the whole account in the week, times the percent of the account. For the Fable limit, only the Fable rows count. It is marked "about". The rise of a limit across one turn (section 21) checks it.
+- **The week of a limit.** Its reset time minus 7 days. Each account has its own: b on Sunday at 23:00, a on Thursday at 23:00.
+- **A history of the Codex limits, for free.** Each `token_count` event in a Codex session file holds `rate_limits`: the 5-hour and weekly percent, their resets and the plan. The import writes them into `limit_sample`, with the trigger `event`. So Codex has a history of its limits from before Pitwall runs it.
+
+### 37.5 What the import of 36.1 reads in addition
+
+1. **Codex**, now and not later: `~/.codex/sessions/<year>/<month>/<day>/rollout-*.jsonl`, 3.3 GB on this Mac. One `token_usage_record` for each response: `input_tokens` (the cached ones are inside), `cached_input_tokens`, `output_tokens` (reasoning is inside), `reasoning_output_tokens`. The model and the folder come from `turn_context`.
+2. **OpenCode**: the database `~/.local/share/opencode/opencode.db`, 2.4 GB, opened read-only. One `step-finish` part for each model call holds input, output, reasoning, cache read, cache write and cost. Its message holds the model and the folder. Its session has a `parent_id` when it is a sub-agent. So OpenCode does report the split, and the "Not reported" cells of OpenCode in the table of ARCHITECTURE.md section 21 can be filled.
+3. **The account of each Claude Code chat**, from `session-env` (37.4).
+4. **The prices of the OpenAI models**, in the table of 36.1, per million tokens: `gpt-6-astra` $10 input, $1 cached input, $50 output; `gpt-6-sol` $2, $0.20, $10; `gpt-5.6-luna` $0.20, $0.02, $1.20. From [morphllm.com](https://www.morphllm.com/openai-api-pricing) and [requesty.ai](https://www.requesty.ai/blog/openai-api-pricing) on 15 Nov, not checked on openai.com. `codex-auto-review` has no public price: its worth stays empty.
+
+### 37.6 Rules
+
+- **Worth and paid are two words.** "Worth at API prices" is for use inside a plan. "Paid" is only for use paid by the token. Never one for the other.
+- **An estimate says so.** The share of a weekly limit for a workspace, what 1 % is worth, and a range when a chat ran on two accounts.
+- **Empty, never 0**, as in 36.4.
+- **Only the agents' own files and reports.** `claude-lb` reads the weekly percents from a private endpoint of Anthropic with the login token. Pitwall gets the same percents from the `/usage` probe of section 21, never that way (PLAN.md section 6).
+- **The same counting everywhere**, as in 36.4.
+
+### 37.7 First test, before any code
+
+For one week, every hour: the percent of each weekly limit (from `claude-lb`, or the `/usage` probe once it runs) next to the worth of the same hour from the transcripts, for each account. If what 1 % is worth stays within 20 % across the week, the table shows the share of each limit for each workspace. If not, it shows the limits for each account only, and dollars and tokens for each workspace.
+
+### 37.8 Open questions, each with a proposal
+
+1. Where does it go? Proposed: the tab "Breakdown" of 37.2, after "Overview". The strip "This week" also in the menu of the account chip.
+2. Which week by default? Proposed: the week of the account in use, with a switch to the calendar week.
+3. Does the row of Chief add the work that it sent? Proposed: no, two columns (37.3).
+4. One more field in `usage_turn`, `cacheWrite1h?`? Proposed: yes. It changes CONTRACTS-3.md section 9, so it goes in with the import.
+5. An alert when one workspace uses a lot? Proposed: later. When the owner wants it, a line in "Needs you" (section 35), for example when one workspace passes 20 % of a weekly limit in one day.
+6. In what order? Proposed: the import with Codex, OpenCode and the account (37.5), together with 36.1; then the table; then the strip. The row of Chief comes with Chief.
+
+### 37.9 Every point of note 69, and where it is
+
+| Point | Where |
+|---|---|
+| A breakdown, with high visibility on the use of AI | 37.2, the tab "Breakdown" |
+| Tokens | 37.1, 37.4 |
+| Dollars, from the price of the model and the tokens used | 37.4, "Dollars"; the price table of 36.1 |
+| The cache tokens | 37.1, "What the dollars of Claude Code pay for"; 37.4, the 5-minute and 1-hour writes |
+| The use of the week: Fable and the normal weekly limit | 37.1, "The weekly limits"; 37.2, the strip "This week" |
+| What each workspace spends | 37.1, "By workspace"; 37.2, the table |
+| Chief, the main agent | 37.3 |
+| Each workspace by agent: Claude Code, Codex, OpenCode | 37.1 and 37.2, one column for each agent; 37.5 |
+
+## 38. An MCP server of Pitwall, so that Grok Bot can pilot the app and work with Chief
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words (note 70):
+
+> Dude, I completely forgot but like we should have an MCP for the app so that then we can use it inside Quarkbot and then Quarkbot can even pilot everything, can work with the chief, the main agent to pilot the app. I mean Grokbot so that's what you need to absolutely add with detail with explanation about the the city because this is mega important that the Grokbot can manage the agent and the app itself.
+
+"The city" is read as "the security". To confirm.
+
+**What is new compared with section 29.** Section 29 goes one way: Chief drives Grok Bot through the screen. This goes the other way: Grok Bot drives Pitwall, through a door made for it, with no screen. The owner can then ask a bot of Grok Bot, from the Grok Bot app on his phone, from iMessage or from Slack, "what waits on me?", "start a workspace on FitFight for the login bug", or "ask Chief to merge what is green", and Pitwall does it.
+
+**What exists already.**
+
+- The engine is already an MCP server, but only for its own agents: the tool hub (CONTRACTS-4.md section 5). It speaks over `pitwall mcp`, a small program on the host. A program outside the host cannot reach it.
+- Chief's tools are the engine's own commands: "Anything you can click, it can call" (5.2). The same commands are what an outside MCP client needs.
+- The engine already asks the owner before a tool that changes something (CONTRACTS-4.md section 9), and the "Needs you" list (section 30) already carries those questions to the Mac and the phone.
+- The rule of 7.3 says today: "A bot outside (Grok Bot, Slack, email) never gives orders." This section changes that rule for Grok Bot only, and only within its role (38.4).
+
+### 38.1 What Grok Bot allows (read on 15 Nov)
+
+From community guides and the answers of Cursor's staff on its forum. Nothing of this comes from docs of SpaceXAI or Cursor.
+
+| Fact | What it means for us |
+|---|---|
+| A bot runs on its own computer in the cloud, not on the Mac (section 29) | It cannot reach `127.0.0.1` or a stdio program on the Mac |
+| A custom connector is "Remote HTTPS" (a URL, optional headers, an OAuth client) or "Command" (a program that runs on the bot's cloud computer) | We build a Remote HTTPS server. A Command connector would run in the cloud, far from the engine |
+| The server must be reachable "from the open internet". A server behind a VPN or on a laptop is not attached (staff, 12 and 13 Aug) | Either a public HTTPS address, or the bot's computer joins the tailnet (next row) |
+| Grok Bot 0.78.4 (3 Nov) tells users to connect their tailnet from a Tailscale plugin | Maybe a bot can reach the host inside the tailnet, with no public door. Not checked |
+| Login: "only through OAuth, with no safe way to enter a secret header" (staff, 17 Sep). The client registers a `cursor://` return address, which some servers refuse | Our server is its own OAuth server, and accepts that return address |
+| Streamable HTTP or SSE | Streamable HTTP |
+| A tool call ends after 2 minutes (since 0.71.2, 14 Oct) | Anything longer runs as a job (38.3) |
+| Bug, open on 25 Oct: on a session that is used again, Grok Bot drops the header `MCP-Protocol-Version`, and strict servers answer an empty HTTP 400 | Our server accepts a request with no such header, and uses the version agreed for that session |
+| A connector is shared by every bot of the account. On Team Bots it shows as shared with everyone (1.0.1, 11 Nov) | Pitwall cannot tell one bot from another: Grok Bot is one client with one role. Never add it on a team account |
+
+Sources: [Grok Bot wiki, plugins, connectors and MCP](https://www.grokbotwiki.com/guides/grok-bot-plugins-mcp), [Julian Goldie, Grok Bot custom MCP](https://juliangoldie.com/grok-bot-custom-mcp/).
+
+### 38.2 How Grok Bot reaches the engine
+
+1. **First choice, no public door.** If the Tailscale plugin of Grok Bot puts the bot's computer on the owner's tailnet, the server listens on the tailnet only. A Tailscale rule lets that one node reach the port of `/mcp` and nothing else of the host.
+2. **Else, one public path.** Tailscale Funnel publishes `https://<host>.<tailnet>.ts.net/mcp` and the OAuth paths of 38.3, with a certificate that Tailscale makes. Every other path of the host stays on the tailnet only, as today (CONTRACTS.md 11.1). Pitwall already depends on Tailscale, so this adds no vendor.
+3. **Not a relay of ours.** A server of our own between Grok Bot and the host would see every call. Not needed with 1 or 2.
+
+The MCP listener is a new listener of the host engine, apart from the socket of the app and devices. Its requests go through the same commands, with the checks of the role "Grok Bot" (38.4).
+
+### 38.3 The server
+
+**Login (OAuth 2.1, as the MCP spec asks).**
+
+- The engine is the server of the resource and of the login. It publishes the metadata that MCP clients look for: the protected resource (RFC 9728) and the authorization server (RFC 8414). PKCE is required. Grok Bot registers itself (dynamic registration, RFC 7591) with its `cursor://` return address.
+- **The owner says yes in Pitwall, not on a web page.** The login page that Grok Bot opens shows only "Waiting for your yes in Pitwall" and a code of 4 words. A card in "Needs you", on the Mac and the phone, shows the same 4 words, the client's name and what it will be able to do. Reason: a public page with a password can be guessed; a card on a paired device cannot be pressed from outside (CONTRACTS-4.md section 15: "only the device card is a boundary").
+- An access token lives 1 hour, a refresh token 30 days. Settings, "Connected apps": Grok Bot, its last call, a switch to cut it off at once, and "Log out" that revokes every token.
+- The tokens are stored hashed. The engine never logs one (7.3 rules).
+
+**Tools only.** Grok Bot is known to call tools. Resources, prompts and notifications are left out until a test shows that Grok Bot uses them.
+
+**Jobs, for the 2-minute limit.** A tool that can take longer (ask Chief, start a workspace, wait for a check) answers at once with a `job_id` when it is not done in 90 seconds. `job_status` gives the state and, when done, the result. `job_wait` waits up to 90 seconds. The newer MCP spec has its own "tasks" for this (from memory, not checked); the server moves to it when Grok Bot supports it.
+
+**Lenient on the header.** A request with no `MCP-Protocol-Version` uses the version agreed in `initialize` for its `Mcp-Session-Id` (38.1, the open bug).
+
+**The tools.** Each one is a command of the app, with the same checks. The column "Grok Bot" is the default of its role (38.4).
+
+| Tool | What it does | Grok Bot |
+|---|---|---|
+| `pitwall_overview` | Hosts, organizations, projects, and each workspace with its stage, who it waits on and the next step (section 35) | Allowed |
+| `needs_you` | The "Needs you" list (section 30): questions, approvals, failed checks, PRs ready to merge | Allowed: read only |
+| `workspace_brief` | The brief of a workspace or chat (5.2): goal, done, next, open question, branch, PR, checks | Allowed |
+| `chat_tail` | The last messages of a chat, cut to a size | Allowed for the projects that the owner opened to Grok Bot (38.4) |
+| `usage_breakdown` | The numbers of section 37: worth, tokens, cache, the weekly limits, by workspace and agent | Allowed |
+| `ask_chief` | Writes to Chief in its own thread "Grok Bot" (5.8.4) and returns Chief's answer, or a job | Allowed |
+| `send_to_chat` | Writes a message into an existing chat, with the tag "From Grok Bot" | Allowed for the projects opened to Grok Bot |
+| `start_workspace` | Makes a workspace on a project and starts a chat with a first message | Asks |
+| `interrupt_chat` | Stops the turn of a chat | Allowed |
+| `run_check` | Runs the check command of a workspace (section 35) | Allowed |
+| `open_pr` | Opens the PR of a workspace | By the ship level (7.4), then asks |
+| `merge_pr` | Merges a PR | Asks, always, whatever the ship level |
+| `archive_workspace` | Archives a workspace | Asks |
+| `job_status`, `job_wait` | The jobs above | Allowed |
+
+**Never, for Grok Bot, with no switch to change it:** answer a question or an approval of "Needs you" (it would approve its own asks); change a setting, a role, a permission, a ship level or the tool profile; add an MCP server, pair a device or log into anything; see a secret; run a shell command or drive the Mac (`agent-desktop`, `device_run`). For those it asks Chief, and Chief asks the owner.
+
+### 38.4 Grok Bot as a role
+
+A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, but a page, an email or a message that Grok Bot reads can carry hidden orders (prompt injection), and Grok Bot can send text anywhere (Messages, Slack, email). So:
+
+- **Its yeses are the owner's, never its own.** Every "Asks" goes to "Needs you" with "Asked by Grok Bot" on the card. "Yes for one hour" (7.3) is allowed; "Always" is not.
+- **Opened projects.** The owner picks the projects that Grok Bot may see in full (chats, diffs, files). For the others it sees only names, stages and numbers. A "Locked" repository (7.4) is never opened.
+- **No secret ever reaches it,** and no file content from a path on the risk list of 7.4 (`.env`, secrets, CI workflows).
+- **Its own budget.** Work that Grok Bot starts carries `startedBy: Grok Bot` (37.3), so the breakdown of section 37 shows what it cost. Default: at most 10 % of a weekly limit in one day; past that, each new start asks.
+- **A speed limit.** At most 60 calls a minute and 5 starts of a workspace or a chat an hour. Past that, the call gets "Too many calls, try again in <n> s." Reason: a bot in a loop must not empty a weekly limit in one night.
+- **No ping-pong.** A message that Grok Bot sent to Chief is never sent back to Grok Bot by Chief (section 29) in the same chain. Each message carries the chain of who sent it; at 2 hops the engine stops it and says why.
+- **Everything is logged** (7.3): the tool, its input, its result size, who said yes. Settings, "Connected apps", shows that log for Grok Bot.
+- **One stop.** The stop button of 7.3 also cuts the MCP door. The switch in "Connected apps" cuts it alone.
+
+7.3 gets a column "Grok Bot" with the defaults of the table of 38.3, and its rule "A bot outside never gives orders" becomes: "A bot outside never gives orders, except Grok Bot within its role (section 38). What it reads from outside stays data."
+
+### 38.5 What the best do, and what we take
+
+| Who | What they do | What we take |
+|---|---|---|
+| GitHub's MCP server | Groups of tools that the user turns on, and a read-only mode. From memory, not checked | The opened projects, and the "Never" list |
+| Home Assistant's MCP server | Gives a model only the devices that the owner marked as "exposed". From memory, not checked | The opened projects |
+| Tailscale Funnel | Publishes one local service on public HTTPS, with its own certificate. From use, not checked here | 38.2, step 2 |
+| Pitwall's own devices (CONTRACTS-4.md section 14) | A yes on a paired device is the only boundary that the host cannot press | The login card of 38.3, and every "Asks" |
+
+### 38.6 First test, before any code
+
+1. **Can a bot reach the host inside the tailnet?** Turn on the Tailscale plugin of Grok Bot, and from a bot run `curl` to a test port of the host. If yes, 38.2 step 1; if no, step 2.
+2. **A test server with one tool.** A small server with one read-only tool, `pitwall_ping`, behind the address of step 1 or 2, with the OAuth flow of 38.3. Add it in Grok Bot as a custom connector. Then, from a bot, call it 20 times across one day. It checks the login with `cursor://`, the bug of the missing header, the 2-minute limit, and whether every bot of the account sees it.
+3. **One real question.** From the Grok Bot app on the phone: "What waits on me in Pitwall?", answered from `needs_you` on the real host.
+
+### 38.7 Open questions, each with a proposal
+
+1. "The city": does it mean the security? Proposed: yes; 38.4 is that part.
+2. A public door, or the tailnet only? Proposed: the tailnet if the test of 38.6 passes, else Funnel on `/mcp` and the login paths only.
+3. Can Grok Bot answer an approval, for example from the owner's iMessage? Proposed: never. The owner answers in Pitwall, on the Mac or the phone.
+4. What may Grok Bot read? Proposed: names, stages, briefs and numbers of every project; chats, diffs and files only of the projects that the owner opened.
+5. Direct tools, or everything through Chief? Proposed: both. Reads and simple actions are direct (fast, no tokens of Chief); anything that needs judgment goes through `ask_chief`.
+6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works.
+7. When? Proposed: the test of 38.6 now, since it needs no code of Pitwall. Then a first version with the read tools and `ask_chief`, as soon as Chief exists. The tools that act come with the role layer of section 7.
+
+### 38.8 Every point of note 70, and where it is
+
+| Point | Where |
+|---|---|
+| An MCP for the app | 38.3, the server and its tools |
+| Use it inside Grok Bot | 38.1, what Grok Bot allows; 38.2, how it reaches the engine |
+| Grok Bot can pilot everything | 38.3, the table of tools |
+| Grok Bot works with Chief, the main agent | 38.3, `ask_chief`; 38.4, no ping-pong |
+| Grok Bot manages the agents and the app itself | 38.3: start, send, stop, check, PR, merge, archive |
+| Detail and explanation of the security | 38.3, the login; 38.4, the role; the "Never" list; 38.6, the test |
+
+## 39. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
