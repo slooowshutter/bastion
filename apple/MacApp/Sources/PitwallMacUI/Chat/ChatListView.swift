@@ -552,6 +552,31 @@ public final class ChatListView: NSView {
         scrollToBottomStable()
     }
 
+    /// Card A42. "Choose another checkpoint" (CONTRACTS-5.md 18.6): shows
+    /// the message of the owner whose "Restore to here" restores the newest
+    /// checkpoint before `n`; with none, the oldest one after `n`. False: no
+    /// message in the table restores another checkpoint.
+    @discardableResult
+    public func showRestorePoint(near n: UInt32) -> Bool {
+        var before: (index: Int, n: UInt32)?
+        var after: (index: Int, n: UInt32)?
+        for (index, row) in tableRows.enumerated() {
+            guard case .user(let user) = row, let point = user.restorePoint, point != n else { continue }
+            if point < n, before.map({ point > $0.n }) ?? true { before = (index, point) }
+            if point > n, after.map({ point < $0.n }) ?? true { after = (index, point) }
+        }
+        guard let index = before?.index ?? after?.index else { return false }
+        // The rows above it get their real heights as they come on the screen.
+        for _ in 0..<12 {
+            table.scrollRowToVisible(index)
+            layoutSubtreeIfNeeded()
+            if !measureVisibleRows() { break }
+        }
+        table.scrollRowToVisible(index)
+        scroll.reflectScrolledClipView(scroll.contentView)
+        return true
+    }
+
     // MARK: - The table
 
     private func scheduleFrame() {
