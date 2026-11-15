@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 // Screen 3 (card A701): a terminal, the Terminal drawer of design 15 as a
@@ -146,6 +147,47 @@ struct TerminalScreen: View {
             .onChange(of: sink) { sink = "" }
             .accessibilityHidden(true)
             .allowsHitTesting(false)
+    }
+}
+
+// MARK: The terminal of a host (card A717)
+
+extension TerminalScreen {
+    /// The terminal of a host (9.1, 11.3): the same views as the sample, from
+    /// `values`, with `actions`. The view has the grid of `values.size` (the
+    /// size on the host), drawn scaled to fit its width
+    /// (`PhoneTerminalModel.fontSize`); a pinch zooms between 1 and
+    /// `Limits.terminalZoomMax` (`PhoneTerminalModel.zoom`) and pans, a
+    /// double tap goes back to 1. One button in the head, "Fit to this
+    /// phone" (an icon with that accessibility label), calls `actions.fit`
+    /// with `PhoneTerminalModel.fitSize` of the view; typed keys and the keys
+    /// of the key bar call `actions.input`; a tap on a tab
+    /// `actions.selectTerminal`; nothing else sends a size: every change of
+    /// the frame of the view (a rotation, the keyboard) goes to
+    /// `PhoneTerminalModel.viewSizeChanged`, which sends nothing, and the
+    /// SwiftTerm view calls no action from its own `sizeChanged`.
+    /// `values.notice` shows under the head in `mute`; `values.closed` keeps
+    /// the last screen and turns the keys off. What only a tap shows is in
+    /// the Simulator tests of card A718: `a718_simFitButtonSendsOneResize`,
+    /// `a718_simKeyboardDoesNotResize`, `a718_simPinchZoomsAndDoubleTapFits`,
+    /// `a718_simTypedKeysReachTheTerminal`.
+    /// `CatchingUpBar` (card A708) shows over the top of the terminal while
+    /// `values.catchingUp`. A link of the terminal (OSC 8) opens only by
+    /// `SafeLink` (card A722); a clipboard write (OSC 52) is ignored (9.4).
+    /// `PhoneRoot` (card A708) calls `PhoneModel.watchTerminal` when this
+    /// screen opens and `unwatchTerminal` when it closes. The init of card
+    /// A701 above stays for the pictures.
+    init(values: TerminalValues, actions: TerminalActions) {
+        notBuilt("A717")
+    }
+
+    /// The accessibility label of the fit button, word for word (11.3).
+    static let fitLabel = "Fit to this phone"
+
+    /// "Fit to this phone" in a view of `width` by `height` points above the
+    /// keyboard: calls `actions.fit` once with `PhoneTerminalModel.fitSize`.
+    static func fit(width: CGFloat, height: CGFloat, actions: TerminalActions) {
+        notBuilt("A717")
     }
 }
 

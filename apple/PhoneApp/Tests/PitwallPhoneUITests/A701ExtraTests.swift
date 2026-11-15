@@ -58,8 +58,8 @@ import AppKit
 
 @MainActor @Test func a701_rootOpensTheScreenThatScreenNames() {
     let id = PhoneSample.chatWorkspace.id
-    #expect(a701_screen(["Pitwall"]) == .workspaces)
-    #expect(a701_screen([]) == .workspaces)
+    #expect(a701_screen(["Pitwall", "--fixture"]) == .workspaces)
+    #expect(a701_screen(["--fixture"]) == .workspaces)
     #expect(a701_screen(["Pitwall", "--screen", "workspaces"]) == .workspaces)
     #expect(a701_screen(["Pitwall", "--screen", "chat"]) == .chat)
     #expect(a701_screen(["Pitwall", "--screen", "terminal"]) == .terminal)
@@ -67,7 +67,7 @@ import AppKit
     // so its back button goes to the chat.
     #expect(PhoneRoot.path(for: ["--screen", "chat"]) == [.chat(id)])
     #expect(PhoneRoot.path(for: ["--screen", "terminal"]) == [.chat(id), .terminal(id)])
-    #expect(PhoneRoot.path(for: []) == [])
+    #expect(PhoneRoot.path(for: ["--fixture"]) == [])
     // A name that is none of the screens, and a flag with no name, are ignored.
     #expect(a701_screen(["--screen", "settings"]) == .workspaces)
     #expect(a701_screen(["--screen"]) == .workspaces)

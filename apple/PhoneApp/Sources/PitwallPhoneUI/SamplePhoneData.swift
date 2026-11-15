@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 import os
 
@@ -169,6 +170,9 @@ enum PhoneRun: Sendable, Equatable {
     case code(String)
     /// A link to a file at a line, shown as "name:line".
     case file(name: String, line: Int)
+    /// A link of the text of a host, shown as `text`; it opens only through
+    /// its `SafeLink` (9.4, card A722). `ChatText.runs` makes it.
+    case link(text: String, SafeLink)
 }
 
 enum PhoneBlock: Sendable, Equatable {
@@ -190,6 +194,10 @@ struct PhoneApproval: Sendable, Equatable {
     var detail: String
     var command: String
     var machine: PhoneMachine
+    /// The request that a host sent, which the buttons answer
+    /// (`ApprovalButtons`, card A716). Nil in the sample: the two buttons of
+    /// the approved look, which answer nothing.
+    var request: PWApprovalRequested? = nil
 }
 
 struct PhoneChatTab: Identifiable, Sendable, Equatable {
