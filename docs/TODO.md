@@ -4198,7 +4198,26 @@ The app's AI can bring a person's request to Chief, answer follow-up questions w
 
 **Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
 
-## 40. Still to do for this list
+## 40. An agent tool to report app bugs and send feedback to Chief
+
+Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
+
+**What it is.** Give the agent that the user is already talking to a tool to report a suspected bug or send feedback about Pitwall to Chief, the main agent. When the user is stuck, the agent can inspect the relevant app and host logs, gather context, and submit a useful report without making the user reconstruct the incident by hand. This joins the logs of section 17 with the agent-to-agent communication of sections 38 and 39.
+
+**The example.** An agent modifies files, but the user sees only some of those modifications in the Changes view. The agent compares the actual workspace changes with what the app reports, reads the logs around that turn, and reports the discrepancy. The report says what the user expected to see, what appeared instead, and which evidence supports a suspected app bug. It does not need to know the root cause before reporting it.
+
+**The flow.**
+
+1. The user describes a problem, or the agent notices a mismatch while helping them.
+2. The agent reads the relevant logs and diagnostic state for that workspace, chat and time, using the traces and problem marks of section 17. Missing evidence is stated as missing.
+3. Through a Pitwall tool exposed to agents, it sends Chief a report: what the user was trying to do, expected and actual behavior, steps to reproduce when known, app version, affected workspace and chat, and relevant log references or excerpts. Observations and suspected causes are kept distinct.
+4. Chief triages the report, links it to an existing issue or creates a new one, and returns a reference and status to the original agent and user. Follow-up questions can travel through the same conversation.
+
+**Access and sharing.** Use the existing roles and log redaction rules of sections 7 and 17. The agent reads only diagnostics it is allowed to access; the report carries the relevant evidence, not an unrestricted export of the user's logs or conversation. A report keeps the identity of the user and agent that submitted it. Any investigation or fix follows the existing work permissions.
+
+**Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
+
+## 41. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
