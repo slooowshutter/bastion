@@ -304,7 +304,7 @@ private final class A706Clock {
     }
     #expect(line(600) == "This code works once, for 10 more minutes.")
     #expect(line(120) == "This code works once, for 2 more minutes.")
-    // The one text of the contract, with the number of minutes that are left, rounded up.
+    // The minutes that are left, rounded up; "minute" for one (CONTRACTS-7.md 4.5).
     #expect(line(60) == "This code works once, for 1 more minute.")
     #expect(line(59) == "This code works once, for 1 more minute.")
     #expect(line(1) == "This code works once, for 1 more minute.")
@@ -317,7 +317,7 @@ private final class A706Clock {
     for left in stride(from: -100.0, through: 700.0, by: 7.5) where left > 0 {
         let text = line(left) ?? ""
         let minutes = Int(text.dropFirst("This code works once, for ".count).prefix { $0.isNumber }) ?? 0
-        #expect((1...10).contains(minutes) && text.hasSuffix(" more minutes."), "\(text)")
+        #expect((1...10).contains(minutes) && text.hasSuffix(minutes == 1 ? " more minute." : " more minutes."), "\(text)")
     }
     // The model says when it changes: at the minute, and in the last minute at the end time.
     let two = a706Model(offer: a706Offer(expires: now.addingTimeInterval(90))).refreshAfter ?? 0
