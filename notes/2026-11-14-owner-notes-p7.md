@@ -154,3 +154,9 @@ The lead asked which bundle ID to register in his Apple developer account, and s
 
 > com.marclamy.bastion (recommended)
 
+## p7-15, 17 Nov 2026, about 00:13: the answer to the lead's second question
+
+The App ID `com.marclamy.bastion` was registered with Push. The lead then said that Apple offers "Sandbox & Production" only as a key for the whole team, that a key for this app only is either Sandbox (builds installed from Xcode) or Production (TestFlight and App Store), and asked which to create. The four options: both, two app-only keys (recommended); Production only; Sandbox only; no key now. His choice:
+
+> Both, two app-only keys (recommended)
+
