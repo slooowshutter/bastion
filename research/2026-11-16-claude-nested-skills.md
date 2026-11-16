@@ -323,3 +323,12 @@ Setup: a scratch `HOME` and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY=dummy` and `
 7. Whether Claude writes anything into a nested `.claude/` by itself (expected: nothing).
 
 What only a model turn can show: that the model is told "New skills discovered …", and that a model call of the Skill tool asks "Execute skill" for a skill with `allowed-tools` or `hooks`, and not for a skill with only `!` blocks.
+
+## Run with a marker (the lead, 16 Nov 07:20 to 07:35)
+
+Claude Code 2.1.322, `-p --input-format stream-json --output-format stream-json`, in a temp git repository `/tmp/e66b-run/ws` holding `sub/a.txt` and `sub/.claude/skills/mark/SKILL.md`; `env -i` with a temp `HOME` and `CLAUDE_CONFIG_DIR`, `ANTHROPIC_API_KEY` fake, `ANTHROPIC_BASE_URL=http://127.0.0.1:9` (closed: no model, no network, no cost), `CLAUDE_CODE_MAX_RETRIES=0`. Two user messages: `@sub/a.txt`, then `/mark`.
+
+- **Discovery with no model turn:** `init` listed 44 commands without `mark`; after the `@sub/a.txt` message, a `system/commands_changed` listed 45 with `mark` "(from sub/.claude/skills — applies when working on files under sub/) (project)". Proven.
+- **`!` blocks of a nested skill face Claude's own permission check:** `/mark` with ``!`touch /tmp/e66b-run/marker-bang` `` (outside the workspace): "needs approval"; with a `touch` inside the workspace: "needs approval"; `cat /etc/hosts` and `ls /tmp/e66b-run`: "blocked" (outside the working directories); `git status --short`: ran with no question (a read-only command inside the workspace, which the model can run unasked anyway). In Pitwall a "needs approval" is an approval card (`--permission-prompt-tool stdio`). No marker in these runs.
+- **`allowed-tools` in a nested skill's frontmatter pre-approves its commands:** with `allowed-tools: Bash(touch:*)` and ``!`touch /tmp/e66b-run/ws/marker-in` ``, `/mark` ran the `touch` with no question (the marker file was made). When the model invokes such a skill, the research says the Skill tool asks first (one card naming the skill, not its commands). So a nested skill with `allowed-tools` (or `hooks`) is a program behind one card that does not show it: what 5.10 refuses at the top level. E66b's rule stands.
+- Not run: the model's own Skill call (needs a model turn), the gates (sandbox on, a git-ignored parent), the worktree fallback to the main folder.
