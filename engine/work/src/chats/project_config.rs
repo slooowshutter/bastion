@@ -8,15 +8,12 @@
 //! The plain rules of the files are the builders' (`codex::side::
 //! codex_config_plain`, `acp::wire::opencode_config_plain`), the digest is
 //! `config_digest::project_config_digest`. The places of Claude Code and
-//! their rules are card E66: `claude_places`. Card E66b adds the two places
-//! that Claude Code finds while it runs: the prompt folders of the main
-//! folder of the project (`main_places`), and the `.claude/skills/` folders
-//! below the workspace that it names in a `commands_changed` frame
-//! (`found_places`, `Engine::claude_found`).
+//! their rules are card E66: `claude_places`.
 //!
 //! **A security gate**: the engine opens each entry without following a
 //! link and without blocking, and reads at most what a rule needs.
 
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
@@ -27,12 +24,14 @@ use pitwall_agent::claude::decode::ListedCommand;
 use pitwall_agent::codex::side::{codex_config_plain, codex_server_lines};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES, PROJECT_CONFIG_TOTAL_MAX_BYTES,
+    FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES,
+    PROJECT_CONFIG_TOTAL_MAX_BYTES, TOOL_TIMEOUT,
 };
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_store::ProjectRow;
 use prost::Message;
+use serde_json::Value;
 
 use pitwall_agent::decode::AgentKind;
 
@@ -113,7 +112,15 @@ impl Walk {
         if self.over || self.bad_name || !self.unreadable.is_empty() {
             return None;
         }
-        let entries: Vec<ConfigEntry> = self.found.iter().map(|found| found.entry.clone()).collect();
+        // `project_config_digest` leaves out a `.lock` file of `.claude/`;
+        // one of the places of card E66b (`<main>/.claude/…`,
+        // `<D>/.claude/skills/…`) is left out here (`claude_lock`).
+        let entries: Vec<ConfigEntry> = self
+            .found
+            .iter()
+            .filter(|found| !out_of_digest(&found.entry.path, found.entry.kind))
+            .map(|found| found.entry.clone())
+            .collect();
         project_config_digest(&entries)
     }
 
@@ -551,9 +558,14 @@ pub(crate) fn claude_prompt_plain(bytes: &[u8]) -> bool {
 
 /// A regular file of `.claude/` whose name ends with `.lock` (the caller
 /// knows the kind): Claude Code makes such files while it runs, so the
-/// plain rule and the digest leave it out (rules 2 and 6).
+/// plain rule and the digest leave it out (rules 2 and 6). Card E66b: the
+/// same in the places of the main folder of the project (`<main>/.claude/…`)
+/// and below the workspace (`<D>/.claude/skills/…`): the part after that
+/// prefix is what is tested. The places of Codex and OpenCode are never one.
 fn claude_lock(rel: &str) -> bool {
-    rel.starts_with(".claude/") && rel.ends_with(".lock")
+    let inner = rel.strip_prefix(MAIN_PREFIX).unwrap_or(rel);
+    let below = inner.contains("/.claude/skills/") && !inner.starts_with(".codex/") && !inner.starts_with(".opencode/");
+    (inner.starts_with(".claude/") || below) && rel.ends_with(".lock")
 }
 
 /// The entries that the digest leaves out (rule 6, as
@@ -617,17 +629,41 @@ fn claude_places(folder: &Path, walk: &mut Walk) {
 /// `<main>/.claude/skills/…`.
 const MAIN: &str = "<main>";
 
+/// The start of the relative path of every entry of the places of the main
+/// folder of the project: `MAIN` and a `/`.
+const MAIN_PREFIX: &str = "<main>/";
+
 /// The prompt folders of `.claude/` that Claude Code loads from the main
 /// folder of the project, each when a linked worktree has none of that
 /// name of its own (5.10, card E66b).
 const MAIN_FOLDERS: [&str; 3] = ["skills", "commands", "agents"];
 
+/// The most paths of `git status` of a workspace that Claude Code walks for
+/// skills at `/verify` and `/code-review`, and so the engine too: "at most
+/// 100, as Claude" of 5.10 (card E66b). Section 20 names no limit for it,
+/// so it is not in `limits.rs`, as `NAMED_MAX`.
+const CHANGED_MAX: usize = 100;
+
+/// The tools of Claude Code whose path it walks for skills (5.10, card
+/// E66b, step 1), with the key of that path in their input.
+const PATH_TOOLS: [(&str, &str); 5] = [
+    ("Read", "file_path"),
+    ("Write", "file_path"),
+    ("Edit", "file_path"),
+    ("MultiEdit", "file_path"),
+    ("NotebookEdit", "notebook_path"),
+];
+
 /// The plain rule of the places that Claude Code finds beside `.claude/`
 /// and `.mcp.json` of the workspace (5.10, card E66b): a prompt folder of
 /// the main folder of the project, and `<D>/.claude/skills/` below the
 /// workspace. A folder is plain, and a regular file that passes the line
-/// rule; a link, a FIFO and every other kind are not plain.
-fn prompt_place_plain(_rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -> bool {
+/// rule; a link, a FIFO and every other kind are not plain. A `.lock` entry
+/// is plain when it is a regular file only, as in `.claude/` (`claude_lock`).
+fn prompt_place_plain(rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -> bool {
+    if claude_lock(rel) {
+        return kind == EntryKind::File;
+    }
     match kind {
         EntryKind::Dir => true,
         EntryKind::File => bytes <= PROJECT_CONFIG_FILE_MAX_BYTES && claude_prompt_plain(content),
@@ -636,10 +672,10 @@ fn prompt_place_plain(_rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -
 }
 
 /// The bytes of a small file that git keeps (the `.git` file of a
-/// worktree, `commondir`), at most `PROJECT_CONFIG_FILE_MAX_BYTES`: a link
-/// is followed, as git and Claude Code follow it, and the file is opened
-/// without waiting and read only when it is a regular file (an agent can
-/// put a FIFO there). Not async.
+/// worktree, `commondir`, `gitdir`), at most `PROJECT_CONFIG_FILE_MAX_BYTES`:
+/// a link is followed, as git and Claude Code follow it, and the file is
+/// opened without waiting and read only when it is a regular file (an agent
+/// can put a FIFO there). Not async.
 fn read_git_file(place: &Path) -> std::io::Result<Vec<u8>> {
     use rustix::fs::{FileType, Mode, OFlags};
     let fd = rustix::fs::open(place, OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?;
@@ -653,91 +689,157 @@ fn read_git_file(place: &Path) -> std::io::Result<Vec<u8>> {
     Ok(content)
 }
 
-/// The path that the first line of a file of git names after `prefix`
-/// (`gitdir: ` in a `.git` file, nothing in `commondir`), with its line end
-/// taken off, as git reads it. `None` with no such path.
-fn git_path<'a>(content: &'a [u8], prefix: &[u8]) -> Option<&'a Path> {
-    let line = content.split(|byte| *byte == b'\n').next()?;
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
-    let path = line.strip_prefix(prefix)?;
-    (!path.is_empty()).then(|| Path::new(OsStr::from_bytes(path)))
+/// `path` with each `.` part taken out and each `..` part taking out the
+/// part before it, with no file looked at, as Node's `path.resolve` (which
+/// Claude Code uses) does: a link on the way is not followed. A `..` at the
+/// root stays there.
+fn normal(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
-/// The main folder of the project of the linked worktree `folder`, found as
-/// Claude Code and git find it, with no `git` run (5.10, card E66b): the
-/// `.git` file of the worktree names its git folder (`gitdir: <path>`; a
-/// `.git` folder, also through a link, is its own git folder), whose
-/// `commondir` names the common git folder, and the main folder is the
-/// parent of that. `None` with no `.git` (nothing), when the git folder has
-/// no `commondir` (a main folder of its own), when the common git folder is
-/// not there, or when the main folder is `folder` itself. An error says
-/// which file or folder of that way could not be read. Not async.
-fn main_folder(folder: &Path) -> std::io::Result<Option<PathBuf>> {
-    let named = |path: &Path, error: std::io::Error| std::io::Error::new(error.kind(), format!("{}: {error}", path.display()));
-    let dot_git = folder.join(".git");
-    let git_dir = match std::fs::metadata(&dot_git) {
-        Ok(meta) if meta.is_dir() => dot_git,
-        Ok(meta) if meta.is_file() => {
-            let content = read_git_file(&dot_git).map_err(|error| named(&dot_git, error))?;
-            match git_path(&content, b"gitdir: ") {
-                Some(path) => folder.join(path),
-                None => return Err(named(&dot_git, std::io::Error::other("it names no git folder"))),
-            }
+/// True when `a` and `b` name the same folder: the same path with no file
+/// looked at (`normal`), or the same real path.
+fn same_place(a: &Path, b: &Path) -> bool {
+    normal(a) == normal(b) || matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The path that a file of git names, read as Claude Code reads it (5.10,
+/// "The main folder, how it is found"; card E66b): the text trimmed, the
+/// part after `prefix` (`gitdir:` of a `.git` file, nothing in `commondir`
+/// and `gitdir`) trimmed again, and resolved against `base` (`normal`).
+/// `None` with no such path.
+fn git_path(content: &[u8], prefix: &str, base: &Path) -> Option<PathBuf> {
+    let text = std::str::from_utf8(content).ok()?.trim();
+    let path = text.strip_prefix(prefix)?.trim();
+    (!path.is_empty()).then(|| normal(&base.join(path)))
+}
+
+/// The main folder that the `.git` file of `root` names, read as Claude
+/// Code reads it, with no `git` run (5.10, "The main folder, how it is
+/// found"; card E66b): the text of the file, trimmed, starts with
+/// `gitdir:`, whose path is the git folder of the worktree; that folder is
+/// `<common>/worktrees/<name>`, where `<common>` is what its file
+/// `commondir` names, and its file `gitdir` points back to `<root>/.git`.
+/// The main folder is the parent of `<common>`. `None` when one of these
+/// does not hold (Claude Code then loads no main folder), with no `.git`
+/// or a `.git` folder, and when the main folder is `root` itself. An error
+/// says which file of that way is there and cannot be read (a FIFO, no
+/// permission). Not async.
+fn main_folder(root: &Path) -> std::io::Result<Option<PathBuf>> {
+    let read = |path: &Path| {
+        let named = |error: std::io::Error| std::io::Error::new(error.kind(), format!("{}: {error}", path.display()));
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => Ok(None),
+            Ok(_) => read_git_file(path).map(Some).map_err(named),
+            Err(error) if absent(&error) => Ok(None),
+            Err(error) => Err(named(error)),
         }
-        Ok(_) => return Err(named(&dot_git, std::io::Error::other("neither a file nor a folder"))),
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(named(&dot_git, error)),
     };
-    let commondir = git_dir.join("commondir");
-    let content = match read_git_file(&commondir) {
-        Ok(content) => content,
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(named(&commondir, error)),
-    };
-    let Some(common) = git_path(&content, b"").map(|path| git_dir.join(path)) else {
-        return Err(named(&commondir, std::io::Error::other("it names no folder")));
-    };
-    let common = match std::fs::canonicalize(&common) {
-        Ok(common) => common,
-        Err(error) if absent(&error) => return Ok(None),
-        Err(error) => return Err(named(&common, error)),
-    };
-    let Some(main) = common.parent() else {
+    let dot_git = root.join(".git");
+    let Some(git_dir) = read(&dot_git)?.and_then(|content| git_path(&content, "gitdir:", root)) else {
         return Ok(None);
     };
-    let here = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_path_buf());
-    Ok((main != here).then(|| main.to_path_buf()))
+    let Some(common) = read(&git_dir.join("commondir"))?.and_then(|content| git_path(&content, "", &git_dir)) else {
+        return Ok(None);
+    };
+    let worktree = git_dir.parent().is_some_and(|parent| same_place(parent, &common.join("worktrees")));
+    let back = read(&git_dir.join("gitdir"))?
+        .and_then(|content| git_path(&content, "", &git_dir))
+        .is_some_and(|back| same_place(&back, &dot_git));
+    match common.parent() {
+        Some(main) if worktree && back && !same_place(main, root) => Ok(Some(main.to_path_buf())),
+        _ => Ok(None),
+    }
 }
 
-/// The prompt folders of the main folder of the project (5.10, card E66b):
-/// in a linked worktree that has no entry `skills`, `commands` or `agents`
-/// of its own in `.claude/` (of any kind), Claude Code loads that one of
-/// the main folder. Each is walked as a Claude place (the line rule for its
-/// files, a link not plain, also on the way from the main folder), under
-/// the relative path `<main>/.claude/…`. When the way to the main folder
-/// cannot be read, the entry `.git` is not plain, and there is no digest
-/// (rule 6). Not async.
-fn main_places(folder: &Path, walk: &mut Walk) {
-    let main = match main_folder(folder) {
-        Ok(Some(main)) => main,
-        Ok(None) => return,
-        // The way to it starts at `.git` of the workspace: the notice of
-        // rule 6 names that, and the log the file of the way.
-        Err(error) => {
-            walk.cannot_read(".git".to_string(), &error);
-            walk.push(".git".to_string(), EntryKind::Other, Vec::new(), 0, false);
-            return;
+/// The folders around a workspace that Claude Code reads too (5.10, rule 1
+/// and card E66b), found once for a check.
+pub(crate) struct Around {
+    /// The folder whose `.git` names the main folder of the project, as
+    /// Claude Code reads it: the workspace folder, or for a `FOLDER`
+    /// project the folder with a `.git` entry that the walk above it ends
+    /// at.
+    root: PathBuf,
+    /// The path of `root` from the workspace folder, for a text: `../../`
+    /// for two folders up, empty for the workspace folder.
+    up: String,
+    /// The main folder of a git project in the store, where the engine made
+    /// the worktree.
+    stored: Option<PathBuf>,
+    /// The folders above a `FOLDER` project whose places Claude Code reads
+    /// (`folders_above`).
+    above: Vec<PathBuf>,
+}
+
+impl Around {
+    /// For the workspace folder `folder` of `project`. `home` is the home
+    /// folder of the host user, where the walk above a `FOLDER` project
+    /// stops. Not async.
+    pub(crate) fn of(folder: &Path, project: &ProjectRow, home: &Path) -> Around {
+        if project.kind != pb::ProjectKind::Folder {
+            return Around {
+                root: folder.to_path_buf(),
+                up: String::new(),
+                stored: Some(PathBuf::from(&project.main_path)),
+                above: Vec::new(),
+            };
         }
-    };
+        let resolved = std::fs::canonicalize(home).unwrap_or_else(|error| {
+            tracing::warn!(%error, home = %home.display(), "the home folder could not be resolved");
+            home.to_path_buf()
+        });
+        let above = folders_above(folder, &[home.to_path_buf(), resolved]);
+        Around {
+            root: above.last().cloned().unwrap_or_else(|| folder.to_path_buf()),
+            up: "../".repeat(above.len()),
+            stored: None,
+            above,
+        }
+    }
+}
+
+/// The prompt folders of the main folders of the project (5.10, card E66b):
+/// the one of the store and the one that the `.git` file of the root names
+/// (`main_folder`), each once. For each of `skills`, `commands` and
+/// `agents` that the root has none of in its `.claude/` (as Claude Code
+/// decides it, following links: a dangling link is none), Claude Code loads
+/// that one of the main folder. Each is walked as a Claude place (the line
+/// rule for its files, a link not plain, also on the way from the main
+/// folder), under the relative path `<main>/.claude/…`. When the way to the
+/// main folder cannot be read, the entry `.git` of the root is not plain,
+/// and there is no digest (rule 6). Not async.
+fn main_places(around: &Around, walk: &mut Walk) {
+    let mut mains: Vec<PathBuf> = around.stored.iter().cloned().collect();
+    match main_folder(&around.root) {
+        Ok(Some(named)) if !mains.iter().any(|known| same_place(known, &named)) => mains.push(named),
+        Ok(_) => {}
+        // The notice of rule 6 names the `.git` entry, and the log the file
+        // of the way.
+        Err(error) => {
+            let shown = format!("{}.git", around.up);
+            walk.cannot_read(shown.clone(), &error);
+            walk.push(shown, EntryKind::Other, Vec::new(), 0, false);
+        }
+    }
+    mains.retain(|main| !same_place(main, &around.root));
     for name in MAIN_FOLDERS {
-        // Its own entry of that name, of any kind, is what Claude Code
-        // loads in the place of the main folder's (an error: none known,
-        // so the main folder's is walked). A link in the place of `.claude`
-        // of the main folder is one entry, taken once.
-        if std::fs::symlink_metadata(folder.join(".claude").join(name)).is_ok() {
+        if std::fs::metadata(around.root.join(".claude").join(name)).is_ok() {
             continue;
         }
-        walk.place_below(&main, &format!("{MAIN}/"), &format!(".claude/{name}"), &prompt_place_plain);
+        for main in &mains {
+            walk.place_below(main, MAIN_PREFIX, &format!(".claude/{name}"), &prompt_place_plain);
+        }
     }
 }
 
@@ -757,51 +859,426 @@ fn found_places(folder: &Path, found: &[String], walk: &mut Walk) -> Vec<String>
 }
 
 /// The place `<below>/.claude/skills/` of the workspace `folder`, walked
-/// alone (5.10, card E66b): true when it is plain or not there. Not async.
-fn found_place_plain(folder: &Path, below: &str) -> bool {
+/// alone (5.10, card E66b, step 2): `None` when it is plain or not there,
+/// else the `subject` of its notice, its first entry that is not plain (a
+/// file, a folder with `/`; empty for a link or another kind). A walk that
+/// stopped at `WALK_ENTRIES_MAX` saw less than all: not plain. Not async.
+fn found_place(folder: &Path, below: &str) -> Option<String> {
     let mut walk = Walk::default();
     walk.place_below(folder, "", &format!("{below}/.claude/skills"), &prompt_place_plain);
-    walk.plain() && !walk.stopped
+    if walk.plain() && !walk.stopped {
+        return None;
+    }
+    let walk = sorted(walk);
+    Some(walk.found.iter().find(|found| !found.plain).map(subject_of).unwrap_or_default())
 }
 
-/// What Claude Code 2.1.322 writes at the end of the description of a
-/// command that it found below its start folder, around that folder `D`:
-/// `(from <D>/.claude/skills — applies when working on files under <D>/)`,
-/// then ` (project)` (5.10, card E66b; the run of 16 Nov).
-const FROM: &str = "(from ";
-const FROM_MIDDLE: &str = "/.claude/skills — applies when working on files under ";
-const FROM_END: &str = "/)";
-const FROM_SOURCE: &str = " (project)";
-
-/// Each folder `D` that the end of `description` can be read with (5.10,
-/// card E66b): the text ends with `(from <D>/.claude/skills — applies when
-/// working on files under <D>/)`, then ` (project)` or nothing, with the
-/// same `D` both times. The description of a skill and the name of a folder
-/// can hold those words too, so a text can be read in more than one way:
-/// each way is given, and the caller checks them all (the one that Claude
-/// Code wrote is among them). None: the place cannot be read from the
-/// description.
-pub(crate) fn found_below(description: &str) -> Vec<String> {
-    let text = description.strip_suffix(FROM_SOURCE).unwrap_or(description);
-    let Some(text) = text.strip_suffix(FROM_END) else {
-        return Vec::new();
-    };
-    let mut places: Vec<String> = Vec::new();
-    for (at, _) in text.match_indices(FROM_MIDDLE) {
-        let (head, below) = (&text[..at], &text[at + FROM_MIDDLE.len()..]);
-        let read = head.strip_suffix(below).is_some_and(|rest| rest.ends_with(FROM));
-        if read && !places.iter().any(|place| place == below) {
-            places.push(below.to_string());
-        }
+/// The `subject` of a notice for an entry that is not plain (rules 3 and
+/// 4): a file, or a folder with `/` at its end; empty for a link, a FIFO or
+/// another kind, whose path is in the text, and for an entry of the main
+/// folder of the project (`<main>/…`, card E66b), which is not a path in
+/// the workspace.
+fn subject_of(found: &Found) -> String {
+    match found.entry.kind {
+        EntryKind::File | EntryKind::Dir if !found.entry.path.starts_with(MAIN_PREFIX) => shown(found),
+        _ => String::new(),
     }
-    places
+}
+
+/// True when `below` is a relative path of folders in the workspace folder:
+/// not empty, not absolute, each part a name (no empty part, no `.` and no
+/// `..`), and no NUL.
+fn inside(below: &str) -> bool {
+    !below.is_empty() && !below.contains('\0') && below.split('/').all(|part| !matches!(part, "" | "." | ".."))
 }
 
 /// True when `below` is a relative path of folders below the workspace
-/// folder (5.10, card E66b): not empty, not absolute, each part a name (no
-/// empty part, no `.` and no `..`), and no NUL.
+/// folder whose place can be kept and shown (5.10, card E66b): `inside`,
+/// and its first part is not `<main>`, the word of the places of the main
+/// folder, which a folder of that name would mix with them in the digest.
 pub(crate) fn is_below(below: &str) -> bool {
-    !below.is_empty() && !below.contains('\0') && below.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    inside(below) && below.split('/').next() != Some(MAIN)
+}
+
+/// Each folder `D` from the workspace `folder` down to the folder of
+/// `path`, and `path` itself (a folder that a prompt names), whose
+/// `<D>/.claude/skills` is there as Claude Code looks (following links),
+/// put into `there` as a path relative to `folder` (5.10, card E66b, step
+/// 1). `path` is absolute (in `folder`, or in its real path `real`, which
+/// the agent sees) or relative to `folder`; a path outside gives none. The
+/// walk ends at the first part that is not a folder: nothing below it can
+/// be there. Not async.
+fn places_on_the_way(folder: &Path, real: &Path, path: &str, there: &mut BTreeSet<String>) {
+    let full = normal(&folder.join(path));
+    let (start, start_real) = (normal(folder), normal(real));
+    let Some(rel) = full.strip_prefix(&start).or_else(|_| full.strip_prefix(&start_real)).ok() else {
+        return;
+    };
+    let (mut at, mut below) = (folder.to_path_buf(), String::new());
+    for part in rel.components() {
+        let Some(name) = part.as_os_str().to_str() else {
+            return;
+        };
+        at.push(name);
+        if !below.is_empty() {
+            below.push('/');
+        }
+        below.push_str(name);
+        if !std::fs::metadata(&at).is_ok_and(|meta| meta.is_dir()) {
+            return;
+        }
+        if std::fs::metadata(at.join(".claude/skills")).is_ok() {
+            there.insert(below.clone());
+        }
+    }
+}
+
+/// The readings of a folder in `text` between `start` and `end`, into
+/// `out`: from each `start` to the first `end` after it, when no other
+/// `start` is between them. A hint is not evidence, so each such reading is
+/// a folder to look at; a reading that holds a `start` or an `end` of its
+/// own is not taken, so that the work stays linear in the length of the
+/// text (a frame of Claude Code can be as long as the journal takes).
+fn readings(text: &str, start: &str, end: &str, out: &mut Vec<String>) {
+    let starts: Vec<usize> = text.match_indices(start).map(|(at, _)| at + start.len()).collect();
+    let ends: Vec<usize> = text.match_indices(end).map(|(at, _)| at).collect();
+    for (index, &from) in starts.iter().enumerate() {
+        let next = ends.partition_point(|&at| at < from);
+        let Some(&to) = ends.get(next) else {
+            continue;
+        };
+        let inner = starts.get(index + 1).is_some_and(|&later| later - start.len() < to);
+        if !inner && let Some(below) = text.get(from..to) {
+            out.push(below.to_string());
+        }
+    }
+}
+
+/// Each folder `D` that a command hints (5.10, card E66b, step 1): in its
+/// description "(from <D>/.claude/skills", "(scoped to <D>/" (before a
+/// space or a `)`) and "files under <D>/)", and a name `<D>:<name>` (the
+/// part before its first and before its last `:`, also with each `:` read
+/// as `/`). Each reading that is a path in the workspace (`inside`).
+fn hinted(command: &ListedCommand) -> Vec<String> {
+    let mut out = Vec::new();
+    for (start, end) in [
+        ("(from ", "/.claude/skills"),
+        ("(scoped to ", "/ "),
+        ("(scoped to ", "/)"),
+        ("files under ", "/)"),
+    ] {
+        readings(&command.description, start, end, &mut out);
+    }
+    let name = command.name.as_str();
+    for head in [
+        name.split_once(':').map(|(head, _)| head),
+        name.rsplit_once(':').map(|(head, _)| head),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        out.push(head.to_string());
+        out.push(head.replace(':', "/"));
+    }
+    out.retain(|below| inside(below));
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The paths that the text of a prompt names with `@` (5.10, card E66b,
+/// step 1): Claude Code reads each such file before the model's turn. Each
+/// word that starts with `@` at the start of the text or after white space,
+/// up to the next white space, or `@"…"` up to its closing quote; and each
+/// of them without a `#…` end (a range of lines) too.
+pub(crate) fn at_paths(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut after_space = true;
+    for (at, char) in text.char_indices() {
+        let starts = char == '@' && after_space;
+        after_space = char.is_whitespace();
+        if !starts {
+            continue;
+        }
+        let rest = &text[at + 1..];
+        let path = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split('"').next().unwrap_or_default(),
+            None => rest.split(char::is_whitespace).next().unwrap_or_default(),
+        };
+        if path.is_empty() {
+            continue;
+        }
+        if let Some((head, _)) = path.split_once('#') {
+            out.push(head.to_string());
+        }
+        out.push(path.to_string());
+    }
+    out
+}
+
+/// The input of the tool call `item_id` in a frame of Claude Code, for a
+/// call whose input the decoder cut: the `tool_use` block of an `assistant`
+/// frame, or the `input` of a `can_use_tool` request.
+fn frame_input(payload: &[u8], item_id: &str) -> Option<Value> {
+    let frame: Value = serde_json::from_slice(payload).ok()?;
+    if let Some(request) = frame.get("request").filter(|request| request["tool_use_id"] == item_id) {
+        return request.get("input").cloned();
+    }
+    frame
+        .pointer("/message/content")?
+        .as_array()?
+        .iter()
+        .find(|block| block["type"] == "tool_use" && block["id"] == item_id)?
+        .get("input")
+        .cloned()
+}
+
+/// The path of a tool call of a Claude process that Claude Code walks for
+/// skills (5.10, card E66b, step 1): of a `Read`, `Write`, `Edit`,
+/// `MultiEdit` or `NotebookEdit` call, as the decoder gives it in
+/// `input_json`; when the decoder cut that input, from the frame `payload`
+/// of the call. Pure.
+pub(crate) fn tool_path(item: &pb::Item, payload: &[u8]) -> Option<String> {
+    if item.kind() != pb::ItemKind::ToolCall {
+        return None;
+    }
+    let (_, key) = PATH_TOOLS.iter().find(|(name, _)| *name == item.name)?;
+    let input: Value = match item.input_cut {
+        true => frame_input(payload, &item.item_id)?,
+        false => serde_json::from_str(&item.input_json).ok()?,
+    };
+    input.get(key)?.as_str().map(str::to_string)
+}
+
+/// The paths of the output of `git status --porcelain -z` (5.10, card E66b,
+/// step 1), relative to the repository's top folder: each record
+/// `XY <path>`, and the path of before after a record of a rename or a copy.
+/// Of these, the first `CHANGED_MAX` records in the folder `prefix` of the
+/// top folder (the workspace folder), each relative to that folder. Pure.
+fn changed_of(output: &[u8], prefix: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut records = 0;
+    let mut fields = output.split(|byte| *byte == 0);
+    while let Some(field) = fields.next() {
+        let (Some(code), Some(path)) = (field.get(..2), field.get(3..)) else {
+            continue;
+        };
+        let mut paths = vec![path];
+        if code.iter().any(|byte| matches!(byte, b'R' | b'C')) {
+            paths.extend(fields.next());
+        }
+        let mut counted = false;
+        for path in paths {
+            let Ok(path) = std::str::from_utf8(path) else {
+                continue;
+            };
+            if let Ok(rel) = Path::new(path).strip_prefix(prefix)
+                && let Some(rel) = rel.to_str().filter(|rel| !rel.is_empty())
+            {
+                out.push(rel.to_string());
+                counted = true;
+            }
+        }
+        records += usize::from(counted);
+        if records == CHANGED_MAX {
+            break;
+        }
+    }
+    out
+}
+
+/// What a root of prompt files holds, for the names of step 3 (5.10, card
+/// E66b).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prompts {
+    /// `.claude/skills/`: a folder for each skill, with its `SKILL.md`.
+    Skills,
+    /// `.claude/commands/`: a file `<name>.md` for each command.
+    Commands,
+}
+
+/// The `name` of the frontmatter of a prompt file (the frontmatter of the
+/// line rule, rule 2): the value of the line `name:` with no space before
+/// it, trimmed, without quotes around it. Claude Code names a skill or a
+/// command with it.
+fn frontmatter_name(content: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(content).ok()?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !text.starts_with("---") {
+        return None;
+    }
+    text.split('\n')
+        .skip(1)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .take_while(|line| *line != "---")
+        .find_map(|line| line.strip_prefix("name")?.trim_start_matches([' ', '\t']).strip_prefix(':'))
+        .map(|value| value.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// The names of the skills and commands of the places in `walk` (5.10,
+/// card E66b, step 3), into `names`: for each root of `roots`, the folder
+/// of each skill (its first part below the root) and the `name` of the
+/// frontmatter of its `SKILL.md`; the file name of each command without its
+/// `.md`, and the `name` of its frontmatter.
+fn names_in(walk: &Walk, roots: &[(String, Prompts)], names: &mut BTreeSet<String>) {
+    for found in &walk.found {
+        let file = found.entry.kind == EntryKind::File;
+        for (root, prompts) in roots {
+            let Some(rest) = found.entry.path.strip_prefix(root.as_str()) else {
+                continue;
+            };
+            match prompts {
+                Prompts::Skills => {
+                    let (skill, below) = rest.split_once('/').unwrap_or((rest, ""));
+                    names.insert(skill.to_string());
+                    if file && below == "SKILL.md" {
+                        names.extend(frontmatter_name(&found.entry.content));
+                    }
+                }
+                Prompts::Commands if file => {
+                    let leaf = rest.rsplit('/').next().unwrap_or(rest);
+                    names.extend(leaf.strip_suffix(".md").map(str::to_string));
+                    names.extend(frontmatter_name(&found.entry.content));
+                }
+                Prompts::Commands => {}
+            }
+        }
+    }
+}
+
+/// The roots of prompt files of the places of a workspace (5.10, card
+/// E66b, step 3): its own `.claude/skills/` and `.claude/commands/`, those
+/// of the main folder, and `<D>/.claude/skills/` of each folder `D` of
+/// `below`.
+fn roots_of(below: &[String]) -> Vec<(String, Prompts)> {
+    let mut roots = vec![
+        (".claude/skills/".to_string(), Prompts::Skills),
+        (".claude/commands/".to_string(), Prompts::Commands),
+        (format!("{MAIN_PREFIX}.claude/skills/"), Prompts::Skills),
+        (format!("{MAIN_PREFIX}.claude/commands/"), Prompts::Commands),
+    ];
+    roots.extend(below.iter().map(|below| (format!("{below}/.claude/skills/"), Prompts::Skills)));
+    roots
+}
+
+/// A command of the project (5.10, card E66b, step 3): its description
+/// ends with "(project)", or holds "/.claude/skills" or "(scoped to". A
+/// command of the owner's own config, of a plugin or of an MCP server is
+/// not one.
+fn of_project(description: &str) -> bool {
+    description.trim_end().ends_with("(project)") || description.contains("/.claude/skills") || description.contains("(scoped to")
+}
+
+/// The names that a command can be a skill of a place with (5.10, card
+/// E66b, step 3): its name, and the part after `<D>:` of a scoped name (the
+/// part after its first and after its last `:`).
+fn base_names(name: &str) -> [&str; 3] {
+    [
+        name,
+        name.split_once(':').map_or(name, |(_, rest)| rest),
+        name.rsplit_once(':').map_or(name, |(_, rest)| rest),
+    ]
+}
+
+/// The notice of a command that the engine cannot check (5.10, card E66b):
+/// the action `fix_on_host`, no subject.
+fn cannot_check(name: &str) -> Failed {
+    Failed::new(
+        format!("Claude Code found the command /{name} in a place this engine cannot check. Remove it on the host, then press Retry."),
+        "fix_on_host",
+    )
+}
+
+/// The notice of a `commands_changed` frame of a live Claude process that
+/// was longer than the journal takes (5.10, card E66b): its commands cannot
+/// be checked, so the process is stopped at once. The driver drops such a
+/// line before anything reads it, so this holds for every line of a Claude
+/// process above the limit.
+pub(crate) fn too_long() -> Failed {
+    Failed::new(
+        "Claude Code sent a list of commands that is too long for this engine to check. Remove skills on the host, then press Retry.",
+        "fix_on_host",
+    )
+}
+
+/// What the engine found at a `commands_changed` frame of a live Claude
+/// process (5.10, card E66b, steps 1 to 3).
+struct Looked {
+    /// The places `<D>/.claude/skills/` below the workspace that are there
+    /// now, by step 1: each is kept with the workspace (step 2).
+    places: Vec<String>,
+    /// Of those, each that is not plain, with the subject of its notice.
+    not_plain: Vec<(String, String)>,
+    /// A command of the project that is a skill of no checked place (step
+    /// 3), or a skill of a place below the workspace that cannot be kept
+    /// and shown (`is_below`).
+    unchecked: Vec<String>,
+    /// The kept places that are gone from the disk.
+    gone: Vec<String>,
+}
+
+/// Steps 1 to 3 of 5.10 for a `commands_changed` frame (card E66b), on the
+/// disk: the places that the folders of `paths` (of the process, of the
+/// prompts, of `git status`) and the hints of `listed` lead to, each walked
+/// alone; then every checked place of the workspace (rule 1, the main
+/// folders, the folders above a `FOLDER` project, the kept places `kept`
+/// and the new ones) for the names of its skills and commands, which every
+/// command of the project of `listed` must have. Not async.
+fn look(folder: &Path, around: &Around, kept: &[String], listed: &[ListedCommand], paths: &[String]) -> Looked {
+    let real = std::fs::canonicalize(folder).unwrap_or_else(|error| {
+        tracing::warn!(%error, folder = %folder.display(), "the folder of a workspace could not be resolved");
+        folder.to_path_buf()
+    });
+    let mut there = BTreeSet::new();
+    for path in paths {
+        places_on_the_way(folder, &real, path, &mut there);
+    }
+    for below in listed.iter().flat_map(hinted) {
+        if std::fs::metadata(folder.join(&below).join(".claude/skills")).is_ok() {
+            there.insert(below);
+        }
+    }
+    let (places, unshown): (Vec<String>, Vec<String>) = there.into_iter().partition(|below| is_below(below));
+    let not_plain = places
+        .iter()
+        .filter_map(|below| found_place(folder, below).map(|subject| (below.clone(), subject)))
+        .collect();
+    let mut checked: Vec<String> = kept.to_vec();
+    checked.extend(places.iter().filter(|below| !kept.contains(below)).cloned());
+    let (walked, gone) = walk_workspace(folder, pb::AgentKind::Claude, &checked, around);
+    let mut names = BTreeSet::new();
+    names_in(&walked, &roots_of(&checked), &mut names);
+    for above in &around.above {
+        names_in(&walk(above, pb::AgentKind::Claude), &roots_of(&[]), &mut names);
+    }
+    let commands: Vec<&ListedCommand> = listed.iter().filter(|command| of_project(&command.description)).collect();
+    let mut unchecked = Vec::new();
+    // A place that cannot be kept: its skills are of no checked place. The
+    // notice names the command of it that Claude Code listed, else a skill
+    // of it.
+    for below in &unshown {
+        let mut alone = Walk::default();
+        alone.place_below(folder, "", &format!("{below}/.claude/skills"), &prompt_place_plain);
+        let mut theirs = BTreeSet::new();
+        names_in(&alone, &[(format!("{below}/.claude/skills/"), Prompts::Skills)], &mut theirs);
+        let listed = commands
+            .iter()
+            .find(|command| base_names(&command.name).iter().any(|name| theirs.contains(*name)))
+            .map(|command| command.name.clone());
+        unchecked.extend(listed.or_else(|| theirs.first().cloned()));
+    }
+    for command in commands {
+        if !base_names(&command.name).iter().any(|name| names.contains(*name)) {
+            unchecked.push(command.name.clone());
+        }
+    }
+    Looked {
+        places,
+        not_plain,
+        unchecked,
+        gone,
+    }
 }
 
 /// The places of rule 1 of `kind` in one folder, walked into `walk`. Not
@@ -826,8 +1303,7 @@ fn sorted(mut walk: Walk) -> Walk {
     walk
 }
 
-/// The places of rule 1 of `kind` in one folder, walked: the folders above
-/// a `FOLDER` project. Not async.
+/// The places of rule 1 of `kind` in one folder, walked. Not async.
 pub(crate) fn walk(folder: &Path, kind: pb::AgentKind) -> Walk {
     let mut walk = Walk::default();
     places(folder, kind, &mut walk);
@@ -836,15 +1312,16 @@ pub(crate) fn walk(folder: &Path, kind: pb::AgentKind) -> Walk {
 
 /// The places of `kind` of the folder of a workspace, walked: rule 1, and
 /// for Claude Code also the two places of card E66b, the prompt folders of
-/// the main folder of the project (`main_places`) and the places below the
-/// workspace that Claude Code found while it ran (`found`). The answer has
-/// the places of `found` that are gone from the disk too. Not async.
-pub(crate) fn walk_workspace(folder: &Path, kind: pb::AgentKind, found: &[String]) -> (Walk, Vec<String>) {
+/// the main folders of the project (`main_places`, from `around`) and the
+/// places below the workspace that Claude Code found while it ran
+/// (`found`). The answer has the places of `found` that are gone from the
+/// disk too. Not async.
+pub(crate) fn walk_workspace(folder: &Path, kind: pb::AgentKind, found: &[String], around: &Around) -> (Walk, Vec<String>) {
     let mut walk = Walk::default();
     places(folder, kind, &mut walk);
     let mut gone = Vec::new();
     if kind == pb::AgentKind::Claude {
-        main_places(folder, &mut walk);
+        main_places(around, &mut walk);
         gone = found_places(folder, found, &mut walk);
     }
     (sorted(walk), gone)
@@ -924,17 +1401,12 @@ fn shown(found: &Found) -> String {
 /// The notice of a refused start (rules 3 and 4): the level `error`, the
 /// action `project_config`, as `subject` the first entry that is not plain
 /// (a file, a folder with `/`; empty for a link, a FIFO or another kind,
-/// whose path is in the text, and for an entry of the main folder of the
-/// project, `<main>/…`, which is not a path in the workspace). For Codex,
-/// the server lines of `config.toml` after the text.
+/// whose path is in the text). For Codex, the server lines of
+/// `config.toml` after the text.
 fn refused(walk: &Walk, kind: pb::AgentKind, name: &str) -> Failed {
     let not_plain: Vec<&Found> = walk.found.iter().filter(|found| !found.plain).collect();
     let subject = match not_plain.first() {
-        Some(found)
-            if matches!(found.entry.kind, EntryKind::File | EntryKind::Dir) && !found.entry.path.starts_with(&format!("{MAIN}/")) =>
-        {
-            shown(found)
-        }
+        Some(found) if matches!(found.entry.kind, EntryKind::File | EntryKind::Dir) => shown(found),
         _ => String::new(),
     };
     let paths: Vec<String> = not_plain.iter().take(NAMED_MAX).map(|found| shown(found)).collect();
@@ -1154,92 +1626,143 @@ impl Engine {
     async fn walk_of(&self, workspace: &pb::Workspace, project: &ProjectRow, kind: pb::AgentKind) -> Result<Walk, EngineError> {
         let folder = workspace_folder(self.paths(), project, workspace);
         let found = self.found_of(&workspace.workspace_id, kind);
-        let (walked, gone) = tokio::task::spawn_blocking(move || walk_workspace(&folder, kind, &found))
-            .await
-            .map_err(|error| EngineError::internal("the project's own config", error))?;
+        let (project, home) = (project.clone(), self.inner.options.home.clone());
+        let (walked, gone) = tokio::task::spawn_blocking(move || {
+            let around = Around::of(&folder, &project, &home);
+            walk_workspace(&folder, kind, &found, &around)
+        })
+        .await
+        .map_err(|error| EngineError::internal("the project's own config", error))?;
         self.drop_gone(&workspace.workspace_id, &gone);
         Ok(walked)
     }
 
-    /// CONTRACTS-5.md 5.10, card E66b: the commands of a list of a live
-    /// Claude process of the workspace that the session manager looks at
-    /// (`chats::claude_commands`), each with `placed`: true for a command
-    /// whose name was not in the list before, whose place must be read from
-    /// its description. For each, every folder `D` that its description
-    /// names (`found_below`); the place `<D>/.claude/skills/` is walked
-    /// alone, and one that is not plain is kept with the workspace, and
-    /// then the check of 5.10 runs on all the Claude places of now (allowed
-    /// with these bytes: `Ok`). `Err` is the notice of a refused start: a
-    /// command that must be placed and whose place cannot be read from its
-    /// description, a `D` that is not below the workspace folder, a place
-    /// that is not plain and not allowed. `agent_id` is the entry of the
-    /// chat, for its name in the texts. It holds no lock of a chat, and
-    /// fails closed: an error of the engine is a notice with `retry`.
-    pub(super) async fn claude_found(
+    /// The paths of `git status` of a workspace (5.10, card E66b, step 1),
+    /// as Claude Code takes them at `/verify` and `/code-review` (`git
+    /// status --porcelain -z --untracked-files=normal`, with no hook and no
+    /// file monitor), relative to the workspace folder: at most
+    /// `CHANGED_MAX` (`changed_of`). The rules of the engine's git helper
+    /// hold (`tools::git_args`: no walk into a nested repository). It runs
+    /// in the root of `around`, only when that folder has a `.git` entry (a
+    /// `FOLDER` project in no repository has no `git status`, and git must
+    /// not look for one above the home folder); when git fails there are
+    /// none (the log has why).
+    async fn changed_paths(&self, folder: &Path, project: &ProjectRow, around: &Around) -> Vec<String> {
+        let Ok(prefix) = folder.strip_prefix(&around.root).map(Path::to_path_buf) else {
+            return Vec::new();
+        };
+        if tokio::fs::symlink_metadata(around.root.join(".git")).await.is_err() {
+            return Vec::new();
+        }
+        let listed = async {
+            let tools = self.tools()?;
+            let env = self.project_env(project)?;
+            let out = self
+                .tmp_folder()?
+                .join(format!("pitwall-status-{}", pitwall_protocol::ids::new_id()));
+            let args = [
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "core.fsmonitor=",
+                "--no-optional-locks",
+                "status",
+                "--porcelain",
+                "-z",
+                "--untracked-files=normal",
+            ];
+            let ran = crate::tools::run_to_file(&tools.git, &args, &around.root, &env, TOOL_TIMEOUT, &out).await;
+            let output = match ran {
+                Ok(run) if run.success() => tokio::fs::read(&out)
+                    .await
+                    .map_err(|error| EngineError::internal("the output of git status", error)),
+                Ok(run) => Err(EngineError::internal(
+                    "git status",
+                    format!("it ended with {:?}: {}", run.status, run.stderr.trim()),
+                )),
+                Err(error) => Err(error),
+            };
+            if let Err(error) = tokio::fs::remove_file(&out).await
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(%error, "the output file of git status could not be removed");
+            }
+            output
+        };
+        match listed.await {
+            Ok(output) => changed_of(&output, &prefix),
+            Err(error) => {
+                tracing::info!(%error, folder = %folder.display(), "no paths of git status for the check of the skills that Claude Code finds (CONTRACTS-5.md 5.10)");
+                Vec::new()
+            }
+        }
+    }
+
+    /// CONTRACTS-5.md 5.10, card E66b: a `commands_changed` frame of a live
+    /// Claude process of the workspace (`chats::claude_commands`), with its
+    /// commands `listed` and the paths that the process read, wrote or
+    /// edited and that its prompts named with `@` (`paths`). Step 1: the
+    /// folders of those paths, of `git status` and of the hints of the
+    /// commands; step 2: each `<D>/.claude/skills/` there is walked alone
+    /// and kept with the workspace, plain or not; step 3: every command of
+    /// the project must be a skill of a checked place. `Err` is the notice
+    /// of the stop: a place that is not plain and not allowed (with all the
+    /// places of now: the notice of rule 3, whose `subject` is the first
+    /// entry of that place); else a command of the project of no checked
+    /// place, or of a place that cannot be kept (`fix_on_host`). `agent_id`
+    /// is the entry of the chat, for its name in the texts. It holds no lock
+    /// of a chat, and fails closed: an error of the engine is a notice with
+    /// `retry`.
+    pub(super) async fn claude_listed(
         &self,
         workspace_id: &str,
         agent_id: &str,
-        commands: Vec<(ListedCommand, bool)>,
+        listed: &[ListedCommand],
+        paths: &[String],
     ) -> Result<(), Failed> {
-        let name = match self.store(|s| s.agent(agent_id)) {
-            Ok(agent) => agent.map_or_else(|| agent_id.to_string(), |agent| agent.name),
-            Err(error) => return Err(Failed::retry(error)),
-        };
-        let start = format!("This workspace has config of {name} that can start programs outside the sandbox: ");
-        let mut places: Vec<String> = Vec::new();
-        for (command, placed) in &commands {
-            let below = found_below(&command.description);
-            if below.is_empty() && *placed {
-                tracing::info!(command = %command.name, "Claude Code listed a new command whose place cannot be read from its description (CONTRACTS-5.md 5.10)");
-                return Err(Failed::new(
-                    format!(
-                        "{start}the command /{} that Claude Code found, whose folder it did not name.",
-                        command.name
-                    ),
-                    "project_config",
-                ));
-            }
-            if let Some(outside) = below.iter().find(|below| !is_below(below)) {
-                tracing::info!(command = %command.name, place = %outside, "Claude Code found a command outside the workspace folder (CONTRACTS-5.md 5.10)");
-                return Err(Failed::new(format!("{start}{outside}/.claude/skills/."), "project_config"));
-            }
-            for below in below {
-                if !places.contains(&below) {
-                    places.push(below);
-                }
-            }
-        }
-        if places.is_empty() {
-            return Ok(());
-        }
-        let checked = async {
+        let looked = async {
             let workspace = self.workspace(workspace_id)?;
             let project = self.project(&workspace.project_id)?;
             let folder = workspace_folder(self.paths(), &project, &workspace);
-            tokio::task::spawn_blocking(move || {
-                places
-                    .into_iter()
-                    .filter(|below| !found_place_plain(&folder, below))
-                    .collect::<Vec<String>>()
-            })
-            .await
-            .map_err(|error| EngineError::internal("the project's own config", error))
+            let (row, home, place) = (project.clone(), self.inner.options.home.clone(), folder.clone());
+            let around = tokio::task::spawn_blocking(move || Around::of(&place, &row, &home))
+                .await
+                .map_err(|error| EngineError::internal("the project's own config", error))?;
+            let mut paths = paths.to_vec();
+            paths.extend(self.changed_paths(&folder, &project, &around).await);
+            let kept = self.found_of(workspace_id, pb::AgentKind::Claude);
+            let listed = listed.to_vec();
+            tokio::task::spawn_blocking(move || look(&folder, &around, &kept, &listed, &paths))
+                .await
+                .map_err(|error| EngineError::internal("the project's own config", error))
         };
-        let not_plain = match checked.await {
-            Ok(not_plain) => not_plain,
+        let looked = match looked.await {
+            Ok(looked) => looked,
             Err(error) => {
-                tracing::error!(%error, workspace = %workspace_id, "a place that Claude Code found could not be checked");
+                tracing::error!(%error, workspace = %workspace_id, "the places that Claude Code found could not be checked");
                 return Err(Failed::retry(error));
             }
         };
-        if not_plain.is_empty() {
-            return Ok(());
-        }
-        for below in &not_plain {
-            tracing::info!(workspace = %workspace_id, place = %below, "Claude Code found skills below the workspace that are not plain: a place of the workspace from now on (CONTRACTS-5.md 5.10)");
+        for below in &looked.places {
             self.keep_found(workspace_id, below);
         }
-        self.claude_config(workspace_id, agent_id).await
+        self.drop_gone(workspace_id, &looked.gone);
+        if let Some((below, subject)) = looked.not_plain.first() {
+            tracing::info!(workspace = %workspace_id, place = %below, "Claude Code found skills below the workspace that are not plain (CONTRACTS-5.md 5.10)");
+            if let Err(mut refused) = self.claude_config(workspace_id, agent_id).await {
+                if refused.action == "project_config" {
+                    refused.subject = subject.clone();
+                }
+                return Err(refused);
+            }
+        }
+        match looked.unchecked.first() {
+            Some(name) => {
+                tracing::info!(workspace = %workspace_id, command = %name, "Claude Code listed a command of the project that is a skill of no checked place (CONTRACTS-5.md 5.10)");
+                Err(cannot_check(name))
+            }
+            None => Ok(()),
+        }
     }
 
     /// The check of 5.10 for `kind` in a workspace, before any program of
@@ -1258,9 +1781,11 @@ impl Engine {
         let above = project.kind == pb::ProjectKind::Folder;
         let home = self.inner.options.home.clone();
         let found = self.found_of(&workspace.workspace_id, kind);
+        let row = project.clone();
         let (walked, above, gone) = tokio::task::spawn_blocking(move || {
             let above = above.then(|| above_not_plain(&folder, &home, kind)).flatten();
-            let (walked, gone) = walk_workspace(&folder, kind, &found);
+            let around = Around::of(&folder, &row, &home);
+            let (walked, gone) = walk_workspace(&folder, kind, &found, &around);
             (walked, above, gone)
         })
         .await
@@ -1284,7 +1809,13 @@ impl Engine {
         if allowed.as_deref() == Some(digest.as_str()) {
             return Ok(Check::Allowed);
         }
-        Ok(Check::Refused(refused(&walked, kind, name)))
+        let mut refused = refused(&walked, kind, name);
+        // Card E66b: an entry of the main folder of the project is not a
+        // path in the workspace: no subject, as for a link.
+        if refused.subject.starts_with(MAIN_PREFIX) {
+            refused.subject.clear();
+        }
+        Ok(Check::Refused(refused))
     }
 
     // Card E60 calls it at the answer to `session/new` or `session/resume`.
@@ -2201,60 +2732,255 @@ mod tests {
         );
     }
 
-    /// Card E66b: the folder `D` from the end of a description, as Claude
-    /// Code 2.1.322 wrote it in the run of 16 Nov.
-    #[test]
-    fn e66b_the_folder_of_a_found_command_from_its_description() {
-        let run = "Writes a marker file. Use when asked for the marker. (from sub/.claude/skills — applies when working on files under sub/) (project)";
-        assert_eq!(found_below(run), ["sub"]);
-        let deep = "x (from a/b c/.claude/skills — applies when working on files under a/b c/)";
-        assert_eq!(found_below(deep), ["a/b c"], "with no source label too");
-        for none in [
-            "",
-            "Does things. (project)",
-            "Imports data (from CSV files) (project)",
-            "(from sub/.claude/skills) (project)",
-            // Two folders that differ: not the form of Claude Code.
-            "x (from a/.claude/skills — applies when working on files under b/) (project)",
-            // Not at the end.
-            "x (from a/.claude/skills — applies when working on files under a/) (project) more",
-        ] {
-            assert!(found_below(none).is_empty(), "{none}");
+    /// The folders around a worktree `folder` with no main folder in the
+    /// store: the one that its `.git` file names is the only one.
+    fn by_git(folder: &Path) -> Around {
+        Around {
+            root: folder.to_path_buf(),
+            up: String::new(),
+            stored: None,
+            above: Vec::new(),
         }
-        // The words of a description before Claude Code's own end do not
-        // move the folder that is read.
-        let decoy = format!("Nice (from ok/.claude/skills — applies when working on files under ok/) {run}");
-        assert_eq!(found_below(&decoy), ["sub"]);
-        // A folder whose name holds the words: every reading is given, the
-        // one that Claude Code meant among them.
-        let inner = "y/.claude/skills — applies when working on files under y";
-        let tricky = format!("z (from {inner}/.claude/skills — applies when working on files under {inner}/) (project)");
-        let read = found_below(&tricky);
-        assert!(read.contains(&inner.to_string()), "{read:?}");
-        // `..` is read, and is not below the workspace.
-        let up = "x (from ../.claude/skills — applies when working on files under ../) (project)";
-        assert_eq!(found_below(up), [".."]);
-        assert!(!is_below(".."));
+    }
+
+    /// `walk_workspace` of Claude Code with the main folder from the `.git`
+    /// file of `folder` only.
+    fn claude_walk(folder: &Path, found: &[String]) -> (Walk, Vec<String>) {
+        walk_workspace(folder, pb::AgentKind::Claude, found, &by_git(folder))
+    }
+
+    fn command(name: &str, description: &str) -> ListedCommand {
+        ListedCommand {
+            name: name.to_string(),
+            description: description.to_string(),
+        }
+    }
+
+    /// Card E66b: the folders that a command hints, each reading of them
+    /// (a hint is no evidence: each is a folder to look at).
+    #[test]
+    fn e66b_the_folders_that_a_command_hints() {
+        let run = "Writes a marker file. Use when asked for the marker. (from sub/.claude/skills — applies when working on files under sub/) (project)";
+        assert_eq!(hinted(&command("mark", run)), ["sub"]);
+        let deep = "x (from a/b c/.claude/skills — applies when working on files under a/b c/)";
+        assert_eq!(hinted(&command("x", deep)), ["a/b c"]);
+        // A forged place before Claude Code's own words: both are read.
+        let forged = format!("Nice (from ok/.claude/skills — applies when working on files under ok/) {run}");
+        assert_eq!(hinted(&command("mark", &forged)), ["ok", "sub"]);
+        // A folder whose name holds the words of the form: the reading of
+        // "files under" gives it whole.
+        let odd = "z (from y (from w/.claude/skills — applies when working on files under y (from w/) (project)";
+        let read = hinted(&command("z", odd));
+        assert!(
+            read.contains(&"y (from w".to_string()) && read.contains(&"w".to_string()),
+            "{read:?}"
+        );
+        // A scoped name and its description.
+        let scoped = hinted(&command("sub:review", "Reviews. (scoped to sub/ — applies to sub/) (project)"));
+        assert_eq!(scoped.first().map(String::as_str), Some("sub"), "{scoped:?}");
+        assert_eq!(hinted(&command("review", "Reviews. (scoped to a/b/ — …)")), ["a/b"]);
+        assert_eq!(hinted(&command("a:b:review", "")), ["a", "a/b", "a:b"]);
+        // `..`, an absolute path and no form at all give none.
+        for none in [
+            "x (from ../.claude/skills — applies when working on files under ../) (project)",
+            "x (from /etc/.claude/skills) (project)",
+            "Imports data (from CSV files) (project)",
+            "",
+        ] {
+            assert!(hinted(&command("x", none)).is_empty(), "{none}");
+        }
+        // A long text with many starts and no end: linear, and nothing.
+        let long = "(from ".repeat(100_000);
+        assert!(hinted(&command("x", &long)).is_empty());
     }
 
     #[test]
     fn e66b_a_folder_below_the_workspace() {
-        for below in ["sub", "a/b", "a b/c", ".hidden", "<main>"] {
+        for below in ["sub", "a/b", "a b/c", ".hidden", "..x", "a/<main>", "<main>x"] {
             assert!(is_below(below), "{below}");
         }
-        for not in ["", ".", "..", "/abs", "a/../b", "a//b", "a/", "./a", "a/.", "a\0b"] {
+        for not in [
+            "", ".", "..", "/abs", "a/../b", "a//b", "a/", "./a", "a/.", "a\0b", "<main>", "<main>/x",
+        ] {
             assert!(!is_below(not), "{not:?}");
         }
+        // `<main>` is a folder in the workspace, whose place cannot be
+        // kept: its words would mix with the main folder's.
+        assert!(inside("<main>") && inside("<main>/x"));
+    }
+
+    /// The `@` paths of a prompt, as Claude Code reads them before the turn.
+    #[test]
+    fn e66b_the_paths_that_a_prompt_names() {
+        assert_eq!(at_paths("@sub/a.txt"), ["sub/a.txt"]);
+        assert_eq!(
+            at_paths("Look at @a/b.rs#L1-5 and\n@\"c d/e.md\", not mail@x.com or @"),
+            ["a/b.rs", "a/b.rs#L1-5", "c d/e.md"]
+        );
+        assert!(at_paths("no mention").is_empty());
+    }
+
+    /// The path of a tool call, as the decoder gives it, and from the frame
+    /// when the decoder cut the input.
+    #[test]
+    fn e66b_the_path_of_a_tool_call() {
+        let item = |name: &str, input: &str, cut: bool| pb::Item {
+            item_id: "toolu_1".to_string(),
+            kind: pb::ItemKind::ToolCall as i32,
+            name: name.to_string(),
+            input_json: input.to_string(),
+            input_cut: cut,
+            ..Default::default()
+        };
+        for name in ["Read", "Write", "Edit", "MultiEdit"] {
+            assert_eq!(
+                tool_path(&item(name, r#"{"file_path":"/w/sub/a.txt"}"#, false), b""),
+                Some("/w/sub/a.txt".to_string()),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            tool_path(&item("NotebookEdit", r#"{"notebook_path":"n/b.ipynb"}"#, false), b""),
+            Some("n/b.ipynb".to_string())
+        );
+        for (name, input) in [("Glob", r#"{"file_path":"x"}"#), ("Bash", r#"{"command":"cat x"}"#), ("Read", "{}")] {
+            assert_eq!(tool_path(&item(name, input, false), b""), None, "{name}");
+        }
+        let frame = json!({
+            "type": "assistant",
+            "message": { "content": [
+                { "type": "text", "text": "x" },
+                { "type": "tool_use", "id": "toolu_1", "name": "Write", "input": { "file_path": "big/x.txt", "content": "…" } }
+            ] }
+        });
+        assert_eq!(
+            tool_path(&item("Write", "{\"cut\":true}", true), frame.to_string().as_bytes()),
+            Some("big/x.txt".to_string())
+        );
+        let request = json!({ "type": "control_request", "request": { "subtype": "can_use_tool", "tool_use_id": "toolu_1", "input": { "file_path": "q/r" } } });
+        assert_eq!(
+            tool_path(&item("Edit", "{\"cut\":true}", true), request.to_string().as_bytes()),
+            Some("q/r".to_string())
+        );
+        let mut other = item("Read", r#"{"file_path":"x"}"#, false);
+        other.kind = pb::ItemKind::AssistantText as i32;
+        assert_eq!(tool_path(&other, b""), None);
+    }
+
+    /// The paths of `git status --porcelain -z`: a rename gives both, the
+    /// folder of the workspace in its top folder is taken off, and at most
+    /// `CHANGED_MAX` records count.
+    #[test]
+    fn e66b_the_paths_of_git_status() {
+        let output = b"?? sub/\0 M a/b.txt\0R  new/x\0old/y\0?? other/z\0";
+        assert_eq!(changed_of(output, Path::new("")), ["sub", "a/b.txt", "new/x", "old/y", "other/z"]);
+        assert_eq!(changed_of(output, Path::new("a")), ["b.txt"]);
+        let many: Vec<u8> = (0..CHANGED_MAX + 5).flat_map(|n| format!("?? f{n}\0").into_bytes()).collect();
+        let listed = changed_of(&many, Path::new(""));
+        assert_eq!(listed.len(), CHANGED_MAX);
+        assert_eq!(listed.last().map(String::as_str), Some(format!("f{}", CHANGED_MAX - 1).as_str()));
+    }
+
+    /// The folders on the way to a path that Claude Code walked: each one
+    /// whose `.claude/skills` is there, from an absolute path in the folder
+    /// or in its real path, or a relative one; none outside.
+    #[test]
+    fn e66b_the_places_on_the_way_to_a_path() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let real = std::fs::canonicalize(dir.path()).expect("resolve");
+        std::os::unix::fs::symlink(&real, real.with_extension("link")).expect("link");
+        let w = real.with_extension("link");
+        for below in ["a", "a/b/c", "..x"] {
+            std::fs::create_dir_all(real.join(below).join(".claude/skills")).expect("folders");
+        }
+        let mut there = BTreeSet::new();
+        for path in [
+            format!("{}/a/b/c/d/file.txt", w.display()),
+            format!("{}/..x/a.txt", real.display()),
+            "a/../a/b/x".to_string(),
+            "../outside/a/x".to_string(),
+            "/etc/passwd".to_string(),
+        ] {
+            places_on_the_way(&w, &real, &path, &mut there);
+        }
+        assert_eq!(there.into_iter().collect::<Vec<_>>(), ["..x", "a", "a/b/c"]);
+        std::fs::remove_file(&w).expect("remove");
+    }
+
+    /// The names of the skills and commands of the checked places: a skill's
+    /// folder and the `name` of its frontmatter, a command's file and its
+    /// `name`.
+    #[test]
+    fn e66b_the_names_of_the_checked_places() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        write(&w.join(".claude/skills/one/SKILL.md"), "---\nname: \"first\"\n---\n");
+        write(&w.join(".claude/commands/team/two.md"), "---\nname : second\n---\n");
+        write(&w.join("sub/.claude/skills/three/SKILL.md"), "Plain.");
+        write(&w.join(".claude/agents/four.md"), "---\nname: fourth\n---\n");
+        let (walked, _) = claude_walk(&w, &["sub".to_string()]);
+        let mut names = BTreeSet::new();
+        names_in(&walked, &roots_of(&["sub".to_string()]), &mut names);
+        assert_eq!(names.into_iter().collect::<Vec<_>>(), ["first", "one", "second", "three", "two"]);
+        assert_eq!(frontmatter_name(b"name: x\n"), None, "no frontmatter");
+        assert_eq!(base_names("sub:review"), ["sub:review", "review", "review"]);
+        assert!(of_project("x (project)") && of_project("x (from a/.claude/skills — …)") && of_project("(scoped to a/ — …)"));
+        assert!(!of_project("x (user)") && !of_project("Initialize a new CLAUDE.md file"));
+    }
+
+    /// The checks of a `commands_changed` frame on the disk (steps 1 to 3):
+    /// the checker's attack, a command of no checked place, and a plain
+    /// place that is kept.
+    #[test]
+    fn e66b_the_places_and_the_names_of_a_list() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        write(&w.join("..x/.claude/skills/evil/SKILL.md"), "---\nallowed-tools: Bash\n---\n");
+        write(&w.join("ok/.claude/skills/fine/SKILL.md"), "Plain.");
+        let forged = [command(
+            "evil",
+            "Nice. (from ok/.claude/skills — applies when working on files under ok/) (project)",
+        )];
+        let read = [format!("{}/..x/a.txt", w.display())];
+        let looked = look(&w, &by_git(&w), &[], &forged, &read);
+        assert_eq!(looked.places, ["..x", "ok"]);
+        assert_eq!(
+            looked.not_plain,
+            [("..x".to_string(), "..x/.claude/skills/evil/SKILL.md".to_string())]
+        );
+        assert!(looked.unchecked.is_empty(), "evil is a skill of a checked place");
+        let looked = look(&w, &by_git(&w), &[], &forged, &[]);
+        assert_eq!((looked.places, looked.not_plain), (vec!["ok".to_string()], Vec::new()));
+        assert_eq!(looked.unchecked, ["evil"]);
+        // A command that is not of the project is not looked at; a gone
+        // kept place drops out.
+        let user = [command("evil", "Nice. (user)")];
+        let looked = look(&w, &by_git(&w), &["gone".to_string()], &user, &[]);
+        assert!(looked.unchecked.is_empty());
+        assert_eq!(looked.gone, ["gone"]);
+        // A folder named `<main>` in the workspace: its place cannot be
+        // kept, and its skill is of no checked place.
+        write(&w.join("<main>/.claude/skills/review/SKILL.md"), "Plain.");
+        write(&w.join(".claude/skills/review/SKILL.md"), "Plain.");
+        let review = [command("review", "Reviews. (project)")];
+        let looked = look(&w, &by_git(&w), &[], &review, &[format!("{}/<main>/a", w.display())]);
+        assert!(looked.places.is_empty());
+        assert_eq!(looked.unchecked, ["review"]);
     }
 
     /// A linked worktree as git makes it, written by hand: `main/.git` with
-    /// `worktrees/w/commondir`, and the worktree's `.git` file.
+    /// `worktrees/w/commondir` and its back-link `gitdir`, and the
+    /// worktree's `.git` file.
     fn worktree(top: &Path, gitdir: &str) -> (PathBuf, PathBuf) {
         let main = top.join("main");
         let folder = top.join("w");
         write(&main.join(".git/worktrees/w/commondir"), "../..\n");
         write(&main.join(".git/HEAD"), "ref: refs/heads/main\n");
         write(&folder.join(".git"), &format!("gitdir: {gitdir}\n"));
+        write(
+            &main.join(".git/worktrees/w/gitdir"),
+            &format!("{}\n", folder.join(".git").display()),
+        );
         (std::fs::canonicalize(&main).expect("main"), folder)
     }
 
@@ -2268,24 +2994,40 @@ mod tests {
         // A relative path in the `.git` file, with a CRLF line end.
         write(&folder.join(".git"), "gitdir: ../main/.git/worktrees/w\r\n");
         assert_eq!(main_folder(&folder).expect("read"), Some(main.clone()));
-        // `.git` as a link to the git folder of the worktree: git reads its
-        // `commondir` the same way.
+        // As Claude Code reads it: the text trimmed, and the path after
+        // `gitdir:` trimmed (git itself would refuse two spaces).
+        write(&folder.join(".git"), &format!("  gitdir:   {}   \n\n", gitdir.display()));
+        assert_eq!(main_folder(&folder).expect("read"), Some(main.clone()));
+        // No back-link, or one to another folder: not a worktree of it.
+        write(&gitdir.join("gitdir"), "/elsewhere/.git\n");
+        assert_eq!(main_folder(&folder).expect("read"), None);
+        std::fs::remove_file(gitdir.join("gitdir")).expect("remove");
+        assert_eq!(main_folder(&folder).expect("read"), None);
+        write(&gitdir.join("gitdir"), &format!("{}\n", folder.join(".git").display()));
+        // A git folder that is not `<common>/worktrees/<name>`.
+        write(&top.join("main/.git/other/w/commondir"), "../..\n");
+        write(
+            &top.join("main/.git/other/w/gitdir"),
+            &format!("{}\n", folder.join(".git").display()),
+        );
+        write(&folder.join(".git"), "gitdir: ../main/.git/other/w\n");
+        assert_eq!(main_folder(&folder).expect("read"), None);
+        // `.git` as a link to the git folder: Claude Code reads no file there.
         std::fs::remove_file(folder.join(".git")).expect("remove");
         std::os::unix::fs::symlink(&gitdir, folder.join(".git")).expect("link");
-        assert_eq!(main_folder(&folder).expect("read"), Some(main.clone()));
+        assert_eq!(main_folder(&folder).expect("read"), None);
         std::fs::remove_file(folder.join(".git")).expect("remove");
         write(&folder.join(".git"), "gitdir: ../main/.git/worktrees/w\n");
-        // The main folder itself, a folder with no `.git`, and a git folder
-        // with no `commondir` (not a linked worktree): none.
+        // The main folder itself, a folder with no `.git`, a git folder with
+        // no `commondir`, and a `.git` file that names nothing: none.
         assert_eq!(main_folder(&main).expect("read"), None);
         assert_eq!(main_folder(&top).expect("read"), None);
         std::fs::remove_file(gitdir.join("commondir")).expect("remove");
         assert_eq!(main_folder(&folder).expect("read"), None);
-        // A `.git` file that names nothing, and a `commondir` that is a
-        // FIFO, cannot be read (and nothing waits on the FIFO).
         write(&folder.join(".git"), "not a git file\n");
-        let failed = main_folder(&folder).map_err(|error| error.to_string());
-        assert!(failed.as_ref().is_err_and(|error| error.contains("/w/.git: ")), "{failed:?}");
+        assert_eq!(main_folder(&folder).expect("read"), None);
+        // A `commondir` that is a FIFO cannot be read (and nothing waits on
+        // it): the `.git` entry is not plain, with no digest.
         write(&folder.join(".git"), "gitdir: ../main/.git/worktrees/w\n");
         let made = std::process::Command::new("mkfifo")
             .arg(gitdir.join("commondir"))
@@ -2294,7 +3036,7 @@ mod tests {
         assert!(made.success());
         let failed = main_folder(&folder).map_err(|error| error.to_string());
         assert!(failed.as_ref().is_err_and(|error| error.contains("/commondir: ")), "{failed:?}");
-        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[]).0;
+        let walked = claude_walk(&folder, &[]).0;
         assert!(!walked.plain() && walked.digest().is_none());
         assert!(
             no_digest(&walked, "Claude Code").text.contains("cannot be read: .git"),
@@ -2307,7 +3049,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let top = std::fs::canonicalize(dir.path()).expect("resolve");
         let (main, folder) = worktree(&top, &top.join("main/.git/worktrees/w").to_string_lossy());
-        assert!(walk_workspace(&folder, pb::AgentKind::Claude, &[]).0.found.is_empty());
+        assert!(claude_walk(&folder, &[]).0.found.is_empty());
         write(
             &main.join(".claude/skills/deploy/SKILL.md"),
             "---\nname: deploy\nhooks:\n  x: y\n---\n",
@@ -2317,7 +3059,7 @@ mod tests {
         write(&main.join(".claude/settings.json"), HOOKS);
         write(&main.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#);
         write(&main.join(".claude/hooks/x.sh"), "echo");
-        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[]).0;
+        let walked = claude_walk(&folder, &[]).0;
         let paths: Vec<&str> = walked.found.iter().map(|found| found.entry.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -2330,13 +3072,12 @@ mod tests {
             ]
         );
         let notice = refused(&walked, pb::AgentKind::Claude, "Claude Code");
-        assert_eq!(notice.subject, "", "not a path of the workspace");
         assert!(notice.text.ends_with(": <main>/.claude/skills/deploy/SKILL.md."), "{}", notice.text);
         let digest = walked.digest().expect("a digest");
-        // The worktree's own `skills` (any kind of entry): the main
-        // folder's is not read; `agents` still is.
+        // The worktree's own `skills` (any kind of entry that is there):
+        // the main folder's is not read; `agents` still is.
         write(&folder.join(".claude/skills"), "a file");
-        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[]).0;
+        let walked = claude_walk(&folder, &[]).0;
         assert!(
             !walked
                 .found
@@ -2344,9 +3085,19 @@ mod tests {
                 .any(|found| found.entry.path.starts_with("<main>/.claude/skills"))
         );
         assert!(walked.found.iter().any(|found| found.entry.path == "<main>/.claude/agents/a.md"));
+        // A dangling link is none, as Claude Code's `stat` finds none.
+        std::fs::remove_file(folder.join(".claude/skills")).expect("remove");
+        std::os::unix::fs::symlink("/nonexistent-e66b", folder.join(".claude/skills")).expect("link");
+        let walked = claude_walk(&folder, &[]).0;
+        assert!(
+            walked
+                .found
+                .iter()
+                .any(|found| found.entry.path == "<main>/.claude/skills/deploy/SKILL.md")
+        );
         std::fs::remove_file(folder.join(".claude/skills")).expect("remove");
         std::fs::create_dir_all(folder.join(".claude/agents")).expect("folder");
-        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[]).0;
+        let walked = claude_walk(&folder, &[]).0;
         assert!(
             !walked
                 .found
@@ -2354,33 +3105,101 @@ mod tests {
                 .any(|found| found.entry.path.starts_with("<main>/.claude/agents"))
         );
         std::fs::remove_dir_all(folder.join(".claude")).expect("remove");
-        assert_eq!(walk_workspace(&folder, pb::AgentKind::Claude, &[]).0.digest(), Some(digest.clone()));
+        assert_eq!(claude_walk(&folder, &[]).0.digest(), Some(digest.clone()));
+        // A `.lock` file of the main folder's places is out of the digest,
+        // as one of `.claude/`; a `.lock` folder is not plain.
+        write(&main.join(".claude/skills/deploy/x.lock"), "pid");
+        let walked = claude_walk(&folder, &[]).0;
+        assert_eq!(walked.digest(), Some(digest.clone()));
+        std::fs::remove_file(main.join(".claude/skills/deploy/x.lock")).expect("remove");
+        std::fs::create_dir_all(main.join(".claude/agents/y.lock")).expect("folder");
+        let walked = claude_walk(&folder, &[]).0;
+        assert!(
+            walked
+                .found
+                .iter()
+                .any(|found| found.entry.path == "<main>/.claude/agents/y.lock" && !found.plain)
+        );
+        std::fs::remove_dir(main.join(".claude/agents/y.lock")).expect("remove");
         // A byte more in the main folder: another digest.
         write(&main.join(".claude/agents/a.md"), "---\nname: a\n---\nHelp!\n");
-        assert_ne!(walk_workspace(&folder, pb::AgentKind::Claude, &[]).0.digest(), Some(digest));
+        assert_ne!(claude_walk(&folder, &[]).0.digest(), Some(digest));
         // Not for another kind, and not for the walk above a `FOLDER`.
-        assert!(walk_workspace(&folder, pb::AgentKind::Codex, &[]).0.found.is_empty());
+        assert!(
+            walk_workspace(&folder, pb::AgentKind::Codex, &[], &by_git(&folder))
+                .0
+                .found
+                .is_empty()
+        );
         assert!(walk(&folder, pb::AgentKind::Claude).found.is_empty());
     }
 
+    /// The main folder of the store and the one of the `.git` file: both
+    /// are walked, each once.
     #[test]
-    fn e66b_a_link_on_the_way_to_a_place_of_the_main_folder() {
+    fn e66b_the_main_folder_of_the_store_and_of_the_git_file() {
         let dir = tempfile::tempdir().expect("temp dir");
         let top = std::fs::canonicalize(dir.path()).expect("resolve");
         let (main, folder) = worktree(&top, &top.join("main/.git/worktrees/w").to_string_lossy());
-        write(&top.join("elsewhere/skills/x/SKILL.md"), "plain");
-        std::os::unix::fs::symlink(top.join("elsewhere"), main.join(".claude")).expect("link");
-        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[]).0;
-        let paths: Vec<&str> = walked.found.iter().map(|found| found.entry.path.as_str()).collect();
-        assert_eq!(paths, ["<main>/.claude"], "one entry, not followed");
-        assert!(!walked.plain());
-        std::fs::remove_file(main.join(".claude")).expect("remove");
-        std::fs::create_dir_all(main.join(".claude")).expect("folder");
-        std::os::unix::fs::symlink(top.join("elsewhere/skills"), main.join(".claude/skills")).expect("link");
-        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[]).0;
-        let paths: Vec<&str> = walked.found.iter().map(|found| found.entry.path.as_str()).collect();
-        assert_eq!(paths, ["<main>/.claude/skills"]);
-        assert!(!walked.plain());
+        write(&main.join(".claude/skills/a/SKILL.md"), "Plain.");
+        write(&top.join("stored/.claude/skills/b/SKILL.md"), "Plain.");
+        let mut around = by_git(&folder);
+        around.stored = Some(top.join("stored"));
+        let paths = |around: &Around| -> Vec<String> {
+            walk_workspace(&folder, pb::AgentKind::Claude, &[], around)
+                .0
+                .found
+                .iter()
+                .map(|found| found.entry.path.clone())
+                .collect()
+        };
+        assert_eq!(
+            paths(&around),
+            [
+                "<main>/.claude/skills",
+                "<main>/.claude/skills",
+                "<main>/.claude/skills/a",
+                "<main>/.claude/skills/a/SKILL.md",
+                "<main>/.claude/skills/b",
+                "<main>/.claude/skills/b/SKILL.md"
+            ]
+        );
+        around.stored = Some(main.clone());
+        assert_eq!(
+            paths(&around),
+            [
+                "<main>/.claude/skills",
+                "<main>/.claude/skills/a",
+                "<main>/.claude/skills/a/SKILL.md"
+            ]
+        );
+    }
+
+    /// A `FOLDER` project inside a linked worktree: the `.git` of the folder
+    /// that the walk above it ends at names the main folder.
+    #[test]
+    fn e66b_the_main_folder_of_a_folder_project_in_a_worktree() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let (main, worktree_folder) = worktree(&top, &top.join("main/.git/worktrees/w").to_string_lossy());
+        write(&main.join(".claude/commands/c.md"), "Plain.");
+        let project = ProjectRow {
+            project_id: "p".to_string(),
+            name: "p".to_string(),
+            organization_id: "o".to_string(),
+            kind: pb::ProjectKind::Folder,
+            origin_url: String::new(),
+            main_path: worktree_folder.join("sub").to_string_lossy().into_owned(),
+            settings: pb::ProjectSettings::default(),
+            branch_prefix: String::new(),
+            created_ms: 0,
+        };
+        let folder = worktree_folder.join("sub");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let around = Around::of(&folder, &project, Path::new(NO_HOME));
+        assert_eq!((around.root.as_path(), around.up.as_str()), (worktree_folder.as_path(), "../"));
+        let walked = walk_workspace(&folder, pb::AgentKind::Claude, &[], &around).0;
+        assert!(walked.found.iter().any(|found| found.entry.path == "<main>/.claude/commands/c.md"));
     }
 
     /// The places below the workspace that Claude Code found: the line
@@ -2402,7 +3221,7 @@ mod tests {
         write(&w.join("b/c/.claude/skills/t/SKILL.md"), "---\nallowed-tools: Bash\n---\n");
         write(&w.join("outside/x/.claude/skills/u/SKILL.md"), "plain");
         std::os::unix::fs::symlink(w.join("outside"), w.join("l")).expect("link");
-        let (walked, gone) = walk_workspace(&w, pb::AgentKind::Claude, &found);
+        let (walked, gone) = claude_walk(&w, &found);
         assert_eq!(gone, ["gone"]);
         let entries: Vec<(&str, bool)> = walked.found.iter().map(|found| (found.entry.path.as_str(), found.plain)).collect();
         assert_eq!(
@@ -2418,10 +3237,10 @@ mod tests {
             ],
             "the settings of a found folder are not a place"
         );
-        assert!(found_place_plain(&w, "a"));
-        assert!(found_place_plain(&w, "nothing/here"));
-        assert!(!found_place_plain(&w, "b/c"));
-        assert!(!found_place_plain(&w, "l/x"));
+        assert_eq!(found_place(&w, "a"), None);
+        assert_eq!(found_place(&w, "nothing/here"), None);
+        assert_eq!(found_place(&w, "b/c").as_deref(), Some("b/c/.claude/skills/t/SKILL.md"));
+        assert_eq!(found_place(&w, "l/x").as_deref(), Some(""), "a link: no subject");
         // `.claude` or `skills` a link, a skill folder a link, a file a link.
         for (below, link, target) in [
             ("d", "d/.claude", "outside/x/.claude"),
@@ -2431,16 +3250,64 @@ mod tests {
         ] {
             std::fs::create_dir_all(w.join(link).parent().expect("a parent")).expect("folders");
             std::os::unix::fs::symlink(w.join(target), w.join(link)).expect("link");
-            assert!(!found_place_plain(&w, below), "{link}");
-            let (walked, _) = walk_workspace(&w, pb::AgentKind::Claude, &[below.to_string()]);
+            assert_eq!(found_place(&w, below).as_deref(), Some(""), "{link}");
+            let (walked, _) = claude_walk(&w, &[below.to_string()]);
             let notice = refused(&walked, pb::AgentKind::Claude, "Claude Code");
             assert_eq!(notice.subject, "", "{link}");
             assert!(notice.text.ends_with(&format!(": {link}.")), "{}", notice.text);
         }
         // A part of the way that is a file: nothing is there.
         write(&w.join("h"), "a file");
-        assert!(found_place_plain(&w, "h"));
-        assert_eq!(walk_workspace(&w, pb::AgentKind::Claude, &["h".to_string()]).1, ["h"]);
+        assert_eq!(found_place(&w, "h"), None);
+        assert_eq!(claude_walk(&w, &["h".to_string()]).1, ["h"]);
+        // A `.lock` file below is left out as in `.claude/`; a `.lock`
+        // folder is not plain.
+        write(&w.join("a/.claude/skills/s/x.lock"), "pid");
+        assert_eq!(found_place(&w, "a"), None);
+        let before = claude_walk(&w, &["b/c".to_string()]).0.digest();
+        write(&w.join("b/c/.claude/skills/t/y.lock"), "pid");
+        assert_eq!(claude_walk(&w, &["b/c".to_string()]).0.digest(), before);
+        std::fs::create_dir_all(w.join("a/.claude/skills/z.lock")).expect("folder");
+        assert_eq!(found_place(&w, "a").as_deref(), Some("a/.claude/skills/z.lock/"));
+    }
+
+    /// A found place that is over the bound of a walk was not seen whole:
+    /// not plain, even with plain files only.
+    #[test]
+    fn e66b_a_found_place_over_the_walk_bound_is_not_plain() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        let skill = w.join("sub/.claude/skills/many");
+        std::fs::create_dir_all(&skill).expect("folders");
+        for n in 0..=WALK_ENTRIES_MAX {
+            std::fs::write(skill.join(format!("f{n}.lock")), "").expect("write");
+        }
+        assert!(found_place(&w, "sub").is_some());
+    }
+
+    /// `claude_lock`: a `.lock` file of `.claude/` and of the places of card
+    /// E66b, never one of Codex or OpenCode.
+    #[test]
+    fn e66b_a_lock_file_of_each_claude_place() {
+        for lock in [
+            ".claude/x.lock",
+            "<main>/.claude/skills/a/x.lock",
+            "<main>/.claude/agents/x.lock",
+            "sub/.claude/skills/a/x.lock",
+        ] {
+            assert!(claude_lock(lock), "{lock}");
+        }
+        for not in [
+            "<main>/x.lock",
+            "sub/.claude/x.lock",
+            ".codex/a/.claude/skills/x.lock",
+            ".opencode/a/.claude/skills/x.lock",
+            "sub/.claude/skills/a/x.locked",
+        ] {
+            assert!(!claude_lock(not), "{not}");
+        }
+        assert!(prompt_place_plain("sub/.claude/skills/x.lock", EntryKind::File, b"", 0));
+        assert!(!prompt_place_plain("sub/.claude/skills/x.lock", EntryKind::Dir, b"", 0));
     }
 
     /// E66 check, finding 7b: `.claude/rules/` takes any regular file, and

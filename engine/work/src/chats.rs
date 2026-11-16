@@ -232,8 +232,8 @@ pub(crate) struct Chats {
     /// by workspace ID.
     nested: Mutex<HashMap<String, nested::KeptRepos>>,
     /// The places `<D>/.claude/skills/` below each workspace that Claude
-    /// Code found while this engine runs and that were not plain, as their
-    /// `D`, by workspace ID (CONTRACTS-5.md 5.10, card E66b): places of the
+    /// Code found while this engine runs, plain or not, as their `D`, by
+    /// workspace ID (CONTRACTS-5.md 5.10, card E66b): places of the
     /// workspace for Claude until they are gone from the disk. In memory
     /// only: after a restart Claude Code finds them again the same way.
     found: Mutex<HashMap<String, BTreeSet<String>>>,
@@ -478,11 +478,12 @@ struct Run {
     /// That check failed since: the process stops at the end of its turn,
     /// by `SIGKILL` to its group (`begin_stop`), and the prompts wait.
     config_refused: bool,
-    /// The last list of the commands of a Claude process, name to
-    /// description (CONTRACTS-5.md 5.10, card E66b): its first list (the
-    /// answer to `initialize`, or `init`), then each list after it. `None`
-    /// before the first.
-    commands: Option<HashMap<String, String>>,
+    /// The paths of the `Read`, `Write`, `Edit`, `MultiEdit` and
+    /// `NotebookEdit` calls of a Claude process, as the decoder gives them,
+    /// and the `@` paths of the prompts delivered to it (CONTRACTS-5.md
+    /// 5.10, card E66b): Claude Code walks their folders for skills, and so
+    /// does the check of each `commands_changed` frame.
+    paths: BTreeSet<String>,
 }
 
 struct Turn {
@@ -522,9 +523,9 @@ struct Recorded {
     /// The record gave an `approval_requested`: a request that waits for
     /// the owner (CONTRACTS-5.md 9.1).
     approval: bool,
-    /// The record gave a `session_started` or the `raw` event of a Claude
-    /// `system` / `commands_changed` frame: a frame with a list of the
-    /// agent's commands (CONTRACTS-5.md 5.10, card E66b).
+    /// The record gave the `raw` event of a Claude `system` /
+    /// `commands_changed` frame: the list of the agent's commands after a
+    /// change (CONTRACTS-5.md 5.10, card E66b).
     listed: bool,
 }
 
@@ -1267,6 +1268,20 @@ impl Engine {
             Some(at)
         };
         let events = st.decoder.push(source, ts, payload, at);
+        // CONTRACTS-5.md 5.10, card E66b: the paths that a Claude process
+        // reads, writes and edits.
+        if source == Source::Agent
+            && st.decoder.kind() == AgentKind::Claude
+            && let Some(run) = st.run.as_mut()
+        {
+            let items = events.iter().filter_map(|event| match &event.body {
+                Some(EventBody::ItemStarted(pb::ItemStarted { item }))
+                | Some(EventBody::ItemUpdated(pb::ItemUpdated { item }))
+                | Some(EventBody::ItemCompleted(pb::ItemCompleted { item })) => item.as_ref(),
+                _ => None,
+            });
+            run.paths.extend(items.filter_map(|item| project_config::tool_path(item, payload)));
+        }
         let was_in_turn = st.turn.is_some();
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut builtins = None;
@@ -1290,7 +1305,6 @@ impl Engine {
                     }
                     st.agent_version = started.agent_version.clone();
                     builtins = Some(start::builtins_of(&started.tools));
-                    listed = true;
                     // CONTRACTS-5.md 3.6: after each handshake the answer of
                     // the agent. Claude keeps its list of part 3.
                     if st.decoder.kind() != AgentKind::Claude {
@@ -1760,62 +1774,38 @@ impl Engine {
         false
     }
 
-    /// CONTRACTS-5.md 5.10, card E66b: a list of the commands of a live
-    /// Claude process (the answer to `initialize`, `init`, or
-    /// `commands_changed`). The first list of the process is kept as it is.
-    /// Of a later one, each command whose name was not in the list before
-    /// is looked at, and so is each whose description now names a place
-    /// below the workspace and was another one before (a skill found there
-    /// with the name of a command of before); `Engine::claude_found` checks
-    /// them. When that check fails, the process is stopped at once, also in
-    /// the middle of a turn: `SIGKILL` to its group with the reason
-    /// `stopped` (`begin_stop`; the note `exit` ends its turn), the notice
-    /// of a refused start, and the prompts wait for `retry_chat`. The
-    /// answer: false when the process was stopped. A list with names only
-    /// keeps the descriptions of before.
+    /// CONTRACTS-5.md 5.10, card E66b: a `commands_changed` frame of a live
+    /// Claude process, with its commands `listed`. Its places are checked
+    /// with the paths of the process (`Engine::claude_listed`); when that
+    /// check fails, the process is stopped at once (`stop_at_once`). The
+    /// answer: false when the process was stopped. The lock of the chat is
+    /// held from the frame to here: the process is the same.
     async fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State, listed: Vec<ListedCommand>) -> bool {
-        if st.process.is_none() {
-            return true;
-        }
-        let Some(run) = st.run.as_mut().filter(|run| !run.config_refused) else {
+        let Some(run) = st.run.as_ref().filter(|run| st.process.is_some() && !run.config_refused) else {
             return true;
         };
-        let before = run.commands.take();
-        let described = |command: &ListedCommand| match (&before, command.description.is_empty()) {
-            (Some(before), true) => before.get(&command.name).cloned().unwrap_or_default(),
-            _ => command.description.clone(),
-        };
-        run.commands = Some(listed.iter().map(|command| (command.name.clone(), described(command))).collect());
-        let Some(before) = before else {
-            return true;
-        };
-        let looked: Vec<(ListedCommand, bool)> = listed
-            .into_iter()
-            .filter_map(|command| match before.get(&command.name) {
-                None => Some((command, true)),
-                Some(old) if *old != command.description && !project_config::found_below(&command.description).is_empty() => {
-                    Some((command, false))
-                }
-                Some(_) => None,
-            })
-            .collect();
-        if looked.is_empty() {
-            return true;
-        }
+        let paths: Vec<String> = run.paths.iter().cloned().collect();
         let agent = st.row.agent.clone();
-        let Err(refused) = self.claude_found(&chat.workspace_id, &agent, looked).await else {
+        let Err(refused) = self.claude_listed(&chat.workspace_id, &agent, &listed, &paths).await else {
             return true;
         };
-        // The lock of the chat is held from the frame to here: the process
-        // is the same.
-        tracing::info!(chat = %chat.chat_id, text = %refused.text, "Claude Code found a command whose place is not plain: SIGKILL to the process group (CONTRACTS-5.md 5.10)");
+        self.stop_at_once(chat, st, &refused);
+        false
+    }
+
+    /// CONTRACTS-5.md 5.10, card E66b: a live Claude process whose found
+    /// commands failed the check is stopped at once, also in the middle of
+    /// a turn: `SIGKILL` to its group with the reason `stopped`
+    /// (`config_refused`, `begin_stop`; the note `exit` ends its turn), the
+    /// notice `refused`, and the prompts wait for `retry_chat`.
+    fn stop_at_once(&self, chat: &Chat, st: &mut State, refused: &Failed) {
+        tracing::info!(chat = %chat.chat_id, text = %refused.text, "Claude Code found a command that failed the check: SIGKILL to the process group (CONTRACTS-5.md 5.10)");
         if let Some(run) = st.run.as_mut() {
             run.config_refused = true;
         }
         self.notice_with(chat, st, pb::NoticeLevel::Error, &refused.text, refused.action, &refused.subject);
         st.want_start = false;
         self.begin_stop(chat, st, "stopped");
-        false
     }
 
     /// A process of the chat started, of any kind (CONTRACTS-3.md 6.2): it
@@ -1857,7 +1847,7 @@ impl Engine {
             stale: false,
             config_checked: false,
             config_refused: false,
-            commands: None,
+            paths: BTreeSet::new(),
         });
         st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
@@ -1872,7 +1862,7 @@ impl Engine {
         while let Some(output) = output.recv().await {
             match output {
                 Output::Line(line) => self.on_frame(&chat, &line).await,
-                Output::TooLong => tracing::warn!(chat = %chat.chat_id, "a line of the agent above the limit of a record was dropped"),
+                Output::TooLong => self.on_too_long(&chat, generation).await,
                 Output::NotWritten => self.on_not_written(&chat, generation).await,
                 Output::Exit { code, signal } => {
                     self.on_exit(&chat, generation, code, signal).await;
@@ -1981,13 +1971,10 @@ impl Engine {
         if let Some(builtins) = recorded.builtins.clone() {
             self.keep_builtins(&st.row, builtins).await;
         }
-        // CONTRACTS-5.md 5.10, card E66b: a list of its commands, before
-        // the answer to `initialize` delivers a prompt below. Only a frame
-        // that can hold one is read again.
-        if (recorded.listed || recorded.response.is_some())
-            && let Some(listed) = listed_commands(line)
-            && !self.claude_commands(chat, st, listed).await
-        {
+        // CONTRACTS-5.md 5.10, card E66b: the list of its commands after a
+        // change. A frame with no list that can be read is still a change:
+        // the places of the paths of the process are checked.
+        if recorded.listed && !self.claude_commands(chat, st, listed_commands(line).unwrap_or_default()).await {
             return;
         }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
@@ -2018,6 +2005,28 @@ impl Engine {
             }
             None => {}
         }
+    }
+
+    /// A line of the agent above the limit of a record was dropped
+    /// (CONTRACTS-3.md 6.2: a warning in the log). The driver does not say
+    /// what it was, so for a live Claude process it may be a
+    /// `commands_changed` frame whose commands cannot be checked
+    /// (CONTRACTS-5.md 5.10, card E66b): the process is stopped at once.
+    /// This is the reader task: it does not wait.
+    async fn on_too_long(&self, chat: &Arc<Chat>, generation: u64) {
+        tracing::warn!(chat = %chat.chat_id, "a line of the agent above the limit of a record was dropped");
+        let mut st = chat.state.lock().await;
+        let live = st.process.is_some()
+            && st.decoder.kind() == AgentKind::Claude
+            && st
+                .run
+                .as_ref()
+                .is_some_and(|run| run.generation == generation && !run.config_refused);
+        if !live {
+            return;
+        }
+        self.stop_at_once(chat, &mut st, &project_config::too_long());
+        self.publish_chat(&mut st);
     }
 
     /// A line was not written within `AGENT_STOP_WAIT`: the agent does not
@@ -2514,6 +2523,16 @@ impl Engine {
         };
         match kind {
             AgentKind::Claude => {
+                // CONTRACTS-5.md 5.10, card E66b: Claude Code reads the files
+                // that the prompt names with `@`, and walks their folders
+                // for skills.
+                if let Some(run) = st.run.as_mut() {
+                    for block in &blocks {
+                        if let Some(Block::Text(text)) = &block.block {
+                            run.paths.extend(project_config::at_paths(text));
+                        }
+                    }
+                }
                 let (line, journaled) = user_frame(&blocks, &pictures);
                 self.send_line(chat, st, &line, journaled.as_deref()).await
             }
@@ -3190,8 +3209,16 @@ impl Engine {
         if let Ok(mut lines) = self.chats().lines.lock() {
             lines.remove(workspace_id);
         }
-        if let Ok(mut found) = self.chats().found.lock() {
-            found.remove(workspace_id);
+        match self.chats().found.lock() {
+            Ok(mut found) => {
+                found.remove(workspace_id);
+            }
+            // A panic elsewhere must not keep the places of a workspace that
+            // is gone.
+            Err(error) => {
+                tracing::error!(%error, workspace = %workspace_id, "the lock of the places that Claude Code found was poisoned");
+                error.into_inner().remove(workspace_id);
+            }
         }
     }
 

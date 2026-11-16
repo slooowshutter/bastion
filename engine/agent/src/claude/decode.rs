@@ -1280,35 +1280,25 @@ pub struct ListedCommand {
     pub description: String,
 }
 
-/// The commands that a frame of Claude Code lists, or `None` for a frame
-/// that lists none (CONTRACTS-5.md 5.10, card E66b). Three frames list
-/// them, and each gives the whole list of that moment: the answer to
-/// `initialize` (`response.response.commands`), `system` / `init`
-/// (`slash_commands`, names only) and `system` / `commands_changed`
-/// (`commands`, after a change while the process runs, such as a skill
-/// that it found in a folder below its start folder). An entry of
-/// `commands` is an object with a text `name` and a text `description`; an
-/// entry that is a text is a name; an entry with no text name is left out.
+/// The commands of a `system` / `commands_changed` frame of Claude Code
+/// (`commands`: the whole list after a change while the process runs, such
+/// as a skill that it found in a folder below its start folder), or `None`
+/// for another frame or one with no list (CONTRACTS-5.md 5.10, card E66b).
+/// An entry of `commands` is an object with a text `name` and a text
+/// `description`; an entry that is a text is a name; an entry with no text
+/// name is left out.
 ///
-/// The decoder's own events of these frames do not change: the answer to
-/// `initialize` gives none, `init` gives `session_started`, and
-/// `commands_changed` stays a `raw` event with the native type
-/// `system/commands_changed`, as the last row of CONTRACTS-3.md 5.3 makes
-/// it. So no stored event changes, and `DECODER_VERSION` stays. The
-/// session manager reads the list with this function. Pure.
+/// The decoder's own event of this frame does not change: it stays a `raw`
+/// event with the native type `system/commands_changed`, as the last row of
+/// CONTRACTS-3.md 5.3 makes it. So no stored event changes, and
+/// `DECODER_VERSION` stays. The session manager reads the list with this
+/// function. Pure.
 pub fn listed_commands(payload: &[u8]) -> Option<Vec<ListedCommand>> {
     let frame: Value = serde_json::from_slice(payload).ok()?;
-    let list = match (get_str(&frame, "type"), get_str(&frame, "subtype")) {
-        ("system", "init") => frame.get("slash_commands"),
-        ("system", "commands_changed") => frame.get("commands"),
-        ("control_response", _) => frame
-            .get("response")
-            .filter(|response| get_str(response, "subtype") == "success")
-            .and_then(|response| response.get("response"))
-            .and_then(|answer| answer.get("commands")),
-        _ => None,
-    }?;
-    let entries = list.as_array()?;
+    if (get_str(&frame, "type"), get_str(&frame, "subtype")) != ("system", "commands_changed") {
+        return None;
+    }
+    let entries = frame.get("commands")?.as_array()?;
     Some(
         entries
             .iter()
@@ -1661,10 +1651,10 @@ mod tests {
     }
 
     /// Card E66b: `commands_changed` stays a stored `raw` event, so no
-    /// stored event changes; `listed_commands` gives its list, and the
-    /// lists of `init` and of the answer to `initialize`.
+    /// stored event changes; `listed_commands` gives its list, and nothing
+    /// for another frame.
     #[test]
-    fn e66b_the_lists_of_commands_of_a_frame() {
+    fn e66b_the_list_of_commands_of_a_frame() {
         let nested = "Writes a marker file. (from sub/.claude/skills — applies when working on files under sub/) (project)";
         let changed = json!({
             "type": "system",
@@ -1694,28 +1684,12 @@ mod tests {
             named,
             [("init", "Initialize a new CLAUDE.md file"), ("mark", nested), ("plain-name", "")]
         );
-        let init = json!({ "type": "system", "subtype": "init", "slash_commands": ["a", "b"] });
-        let names: Vec<String> = listed_commands(init.to_string().as_bytes())
-            .expect("a list")
-            .into_iter()
-            .map(|command| command.name)
-            .collect();
-        assert_eq!(names, ["a", "b"]);
-        let answer = json!({
-            "type": "control_response",
-            "response": { "subtype": "success", "request_id": "r", "response": { "commands": [{ "name": "x", "description": "y" }] } }
-        });
-        assert_eq!(
-            listed_commands(answer.to_string().as_bytes()),
-            Some(vec![ListedCommand {
-                name: "x".into(),
-                description: "y".into()
-            }])
-        );
         for frame in [
+            json!({ "type": "system", "subtype": "init", "slash_commands": ["a", "b"] }),
             json!({ "type": "system", "subtype": "status" }),
             json!({ "type": "system", "subtype": "commands_changed" }),
-            json!({ "type": "control_response", "response": { "subtype": "error", "response": { "commands": [] } } }),
+            json!({ "type": "system", "subtype": "commands_changed", "commands": {} }),
+            json!({ "type": "control_response", "response": { "subtype": "success", "response": { "commands": [] } } }),
             json!({ "type": "result", "subtype": "success" }),
         ] {
             assert_eq!(listed_commands(frame.to_string().as_bytes()), None, "{frame}");
