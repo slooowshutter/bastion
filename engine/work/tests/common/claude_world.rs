@@ -7,10 +7,13 @@
 //! Claude Code or another chat that writes a skill during the turn); a
 //! `commands_changed` frame over the journal limit with `bin/too-long`, and
 //! a `commands_changed` frame with the commands of `bin/changed.json` (by
-//! name over the first list). With `bin/hold` it then waits, as a model that
-//! would use the skill at its next step. It writes each start to
-//! `bin/claude-starts.jsonl` and each prompt that reaches it to
-//! `bin/prompts.jsonl`. No real agent runs.
+//! name over the first list): right before that frame it writes the file
+//! whose path `bin/before-changed` holds (`git_hold_at_frame`), and right
+//! after it, with `bin/ask`, it asks for an approval (`can_use_tool`) and
+//! waits for the answer, which it writes to `bin/answers.jsonl`. With
+//! `bin/hold` it then waits, as a model that would use the skill at its
+//! next step. It writes each start to `bin/claude-starts.jsonl` and each
+//! prompt that reaches it to `bin/prompts.jsonl`. No real agent runs.
 
 use std::path::PathBuf;
 
@@ -91,10 +94,23 @@ for line in sys.stdin:
             emit({"type": "system", "subtype": "commands_changed", "commands": BASE + [{"name": "big", "description": big}]})
         found = load("changed.json")
         if found is not None:
+            if os.path.exists(at("before-changed")):
+                with open(at("before-changed")) as f:
+                    with open(f.read(), "w") as out:
+                        out.write("1")
             listed = {command["name"]: command for command in BASE}
             for command in found:
                 listed[command["name"]] = command
             emit({"type": "system", "subtype": "commands_changed", "commands": list(listed.values())})
+            if os.path.exists(at("ask")):
+                ask = "ask-%d-%d" % (os.getpid(), turns)
+                emit({"type": "control_request", "request_id": ask, "request": {"subtype": "can_use_tool", "tool_name": "Bash", "display_name": "Bash", "input": {"command": "touch marker"}, "description": "touch marker", "tool_use_id": "toolu_" + ask}})
+                for answer in sys.stdin:
+                    got = json.loads(answer)
+                    if got.get("type") == "control_response":
+                        with open(at("answers.jsonl"), "a") as out:
+                            out.write(json.dumps(got) + "\n")
+                        break
         if (found is not None or too_long) and os.path.exists(at("hold")):
             deadline = time.time() + 120
             while time.time() < deadline and not os.path.exists(at("release")):
@@ -195,6 +211,17 @@ impl ClaudeWorld {
     /// The stand-in waits after `commands_changed`, or does not.
     pub fn hold(&self, hold: bool) {
         self.flag("hold", hold);
+    }
+
+    /// The stand-in turns `git_hold` on itself right before its next
+    /// `commands_changed` frame (after the listing before its prompt).
+    pub fn git_hold_at_frame(&self) {
+        write(&self.c.bin.join("before-changed"), &self.git_bin().join("hold").to_string_lossy());
+    }
+
+    /// The answers to its approvals that reached the stand-in (`bin/ask`).
+    pub fn answers(&self) -> Vec<Value> {
+        self.lines("answers.jsonl")
     }
 
     /// The folder of the stand-in git (`new_with`).

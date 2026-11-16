@@ -475,7 +475,6 @@ async fn e66c_a_gitlink_is_looked_into() {
 /// in `node_modules/` (more than any bound of a walk).
 async fn folder_project(w: &World) -> (std::path::PathBuf, pb::Workspace) {
     let main = w.c.w.top.join("home/Code/notes");
-    write(&main.join("notes.txt"), "plain\n");
     for n in 0..50 {
         let package = main.join(format!("node_modules/p{n}"));
         std::fs::create_dir_all(&package).expect("folder");
@@ -483,9 +482,16 @@ async fn folder_project(w: &World) -> (std::path::PathBuf, pb::Workspace) {
             std::fs::write(package.join(format!("f{f}.js")), "").expect("write");
         }
     }
-    let project = w.c.w.open(&main).await;
+    plain_folder_project(w, &main).await
+}
+
+/// A `FOLDER` project in no repository at `main`, with a plain
+/// `notes.txt`.
+async fn plain_folder_project(w: &World, main: &std::path::Path) -> (std::path::PathBuf, pb::Workspace) {
+    write(&main.join("notes.txt"), "plain\n");
+    let project = w.c.w.open(main).await;
     assert_eq!(project.kind, pb::ProjectKind::Folder as i32);
-    (main, w.c.w.only_workspace(&project.project_id))
+    (main.to_path_buf(), w.c.w.only_workspace(&project.project_id))
 }
 
 /// A `FOLDER` project in no repository with 5,000 plain files under
@@ -769,4 +775,150 @@ async fn e66c_an_ignored_file_in_a_place_gives_its_place() {
     let notice = w.refusal(&chat.chat_id, 1).await;
     assert_eq!(notice.subject, "sub/.claude/skills/x/SKILL.md");
     assert!(w.claude_starts().is_empty());
+}
+
+/// A `FOLDER` project with a folder whose name holds a newline, built so
+/// that each piece of the error line of `find` about the folder below it
+/// reads as a whole line about `x`, a folder that the engine cannot search
+/// (mode 000): `x: Permission denied\nfind: .` holds `x` (mode 000; with
+/// mode 111 Claude Code could open a path below it by its name). The look
+/// prints each folder whose name holds a control character, so the places
+/// are not known: `fix_on_host`, and nothing starts. The same with the
+/// folder of that name at mode 000 itself.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_folder_name_with_a_newline_gives_fix_on_host() {
+    let w = World::new().await;
+    let (main, workspace) = plain_folder_project(&w, &w.c.w.top.join("home/Code/odd")).await;
+    let odd = main.join("x: Permission denied\nfind: .");
+    std::fs::create_dir_all(odd.join("x")).expect("folders");
+    std::fs::create_dir_all(main.join("x")).expect("folder");
+    let _inner = Restore(odd.join("x"));
+    let _top = Restore(main.join("x"));
+    let _odd = Restore(odd.clone());
+    for locked in [main.join("x"), odd.join("x")] {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    }
+    let chat = w.claude_chat_in(&workspace.workspace_id).await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 1).await;
+    assert_eq!(
+        (notice.level(), notice.text.as_str(), notice.subject.as_str()),
+        (pb::NoticeLevel::Error, BELOW, "")
+    );
+    assert!(w.claude_starts().is_empty());
+
+    std::fs::set_permissions(&odd, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    w.c.retry(&chat.chat_id).await;
+    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 2).await;
+    assert_eq!((notice.text.as_str(), notice.subject.as_str()), (BELOW, ""));
+    assert!(w.claude_starts().is_empty());
+    w.lists_gone().await;
+}
+
+/// An ignored folder `:x` (the `.gitignore` holds `/:x/`): Claude Code asks
+/// git with the path, which git reads as pathspec magic (`:x` is `x`, which
+/// is not ignored), so it loads the skills inside. The engine looks into it
+/// as into a nested repository: a skill with `allowed-tools` there refuses
+/// the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_an_ignored_folder_whose_path_starts_with_a_colon_is_looked_into() {
+    let w = World::new().await;
+    let folder = w.folder();
+    ignore(&w, "/:x/\n");
+    write(&folder.join(":x/.claude/skills/m/SKILL.md"), ALLOWED_TOOLS);
+    let ignored = git(&folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"]);
+    assert!(ignored.lines().any(|line| line == ":x/"), "{ignored}");
+    let asked = std::process::Command::new("git")
+        .args(["check-ignore", "-q", "--", ":x"])
+        .current_dir(&folder)
+        .envs(common::git_env())
+        .status()
+        .expect("git runs");
+    assert_eq!(asked.code(), Some(1), "as pathspec magic, the path is not ignored");
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, ":x/.claude/skills/m/SKILL.md");
+    assert_eq!(notice.text, format!("{REFUSED}:x/.claude/skills/m/SKILL.md."));
+    assert!(w.claude_starts().is_empty());
+    w.lists_gone().await;
+}
+
+/// `sub/.claude/skills` a dangling link, in a `sub/.claude/` that git
+/// ignores (an ignore line `.claude/`): Claude Code asks git only about
+/// `sub`, and follows the link once it leads somewhere. The disk is asked
+/// without following it: the place is taken, and its walk finds the link,
+/// which is not plain (no subject, the path in the text).
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_dangling_skills_link_below_is_not_plain() {
+    let w = World::new().await;
+    let folder = w.folder();
+    ignore(&w, ".claude/\n");
+    std::fs::create_dir_all(folder.join("sub/.claude")).expect("folder");
+    let target = w.c.w.top.join("later/skills");
+    std::os::unix::fs::symlink(&target, folder.join("sub/.claude/skills")).expect("link");
+    let ignored = git(&folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"]);
+    assert!(ignored.lines().any(|line| line == "sub/.claude/"), "{ignored}");
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "", "a link: no subject");
+    assert_eq!(notice.text, format!("{REFUSED}sub/.claude/skills."));
+    let shown = w.read().await;
+    assert_eq!(paths(&shown), ["sub/.claude/skills"]);
+    assert!(!shown.files[0].plain);
+    assert!(w.claude_starts().is_empty());
+}
+
+/// A `commands_changed` frame after a bad nested skill was planted during
+/// the turn, then an approval request of the same process, while the check
+/// of that frame lists (a git that waits): the owner's `ALLOW_ONCE` waits
+/// for the check, which stops the process, and is then `done` with nothing
+/// written (no note `approval`, no line to the process). The process is
+/// killed in its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_an_answer_during_the_check_at_a_frame_is_never_written_to_a_stopped_process() {
+    let w = World::new_with(true).await;
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    w.passes(&chat.chat_id, 1).await;
+    w.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    w.lists_gone().await;
+
+    w.plant(&[("sub/.claude/skills/mark/SKILL.md", ALLOWED_TOOLS)]);
+    w.found(&[("mark", &found_in("sub", "Writes a marker file."))]);
+    w.git_hold_at_frame();
+    w.flag("ask", true);
+    w.c.send(&chat.chat_id, READY).await;
+    w.git_held().await;
+    w.c.wait_listed(&chat.chat_id, "an approval", |chat| chat.pending_approvals == 1)
+        .await;
+    let approvals = common::codex_world::approvals(&w.c.events(&chat.chat_id).await);
+    let request_id = approvals.last().expect("the approval").request_id.clone();
+
+    let answering = w.c.answer(&chat.chat_id, &request_id, pb::ApprovalOption::AllowOnce);
+    tokio::pin!(answering);
+    let early = tokio::time::timeout(Duration::from_millis(1500), &mut answering).await;
+    let sent_answer = || {
+        w.c.sent(&chat.chat_id)
+            .iter()
+            .any(|line| line["type"] == "control_response" && line["response"]["request_id"] == request_id.as_str())
+    };
+    assert!(early.is_err(), "the answer waits for the check");
+    assert!(!sent_answer(), "no answer during the check");
+    assert!(w.answers().is_empty());
+
+    w.git_hold(false);
+    let stopped = async {
+        let notice = w.refusal(&chat.chat_id, 1).await;
+        assert_eq!(notice.subject, "sub/.claude/skills/mark/SKILL.md");
+        w.killed(&chat.chat_id, 1, 2).await;
+    };
+    // The answer is `done` (`answer` asserts it).
+    tokio::join!(answering, stopped);
+    assert!(!sent_answer(), "nothing written to the process");
+    assert!(w.c.notes(&chat.chat_id, "approval").is_empty(), "no note");
+    assert!(w.answers().is_empty(), "the process got no answer");
+    assert_eq!(w.claude_starts().len(), 1);
 }

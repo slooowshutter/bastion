@@ -963,9 +963,37 @@ const FIND: &str = "/usr/bin/find";
 /// The look of 5.10 (card E66c), run in the folder that is looked into:
 /// every folder named `.claude` (with no case), which it does not enter,
 /// and every link, with no link followed: `find . \( -type d -iname
-/// .claude -prune -print0 \) -o \( -type l -print0 \)`.
-const LOOK: [&str; 15] = [
-    ".", "(", "-type", "d", "-iname", ".claude", "-prune", "-print0", ")", "-o", "(", "-type", "l", "-print0", ")",
+/// .claude -prune -print0 \) -o \( -type l -print0 \)`. And every folder
+/// whose name holds a control character (`LC_ALL=C`: a byte below 32, or
+/// 127), which it does not enter either: a newline in a name can split an
+/// error line of `find` into lines that each read as whole
+/// (`find_skipped_only`), so such a name makes the look not whole
+/// (`take_looked`).
+const LOOK: [&str; 24] = [
+    ".",
+    "(",
+    "-type",
+    "d",
+    "-iname",
+    ".claude",
+    "-prune",
+    "-print0",
+    ")",
+    "-o",
+    "(",
+    "-type",
+    "l",
+    "-print0",
+    ")",
+    "-o",
+    "(",
+    "-type",
+    "d",
+    "-name",
+    "*[[:cntrl:]]*",
+    "-prune",
+    "-print0",
+    ")",
 ];
 
 /// The places `<D>/.claude/skills/` below the workspace folder for Claude
@@ -1052,11 +1080,6 @@ impl Base {
         };
         Some(FileType::from_raw_mode(mode))
     }
-
-    /// Something is at `rel` on the disk, with every link followed.
-    fn has(&self, rel: &[u8]) -> bool {
-        self.kind(rel, true).is_some()
-    }
 }
 
 /// True when `part`, a name of a path, is `name` with the case of its ASCII
@@ -1105,9 +1128,11 @@ fn take_place(places: &mut BTreeSet<Vec<u8>>, place: Vec<u8>) {
 
 /// `<D>/.claude/skills` for each part of `path` named `.claude` with a
 /// folder `D` before it (5.10, card E66c; `D` not empty: the workspace's
-/// own is rule 1's), when the disk has it (`metadata`, links followed as
-/// Claude Code follows them): git lists `sub/.claude/ſkills/…` as it is
-/// written, and the disk of a Mac opens it as `sub/.claude/skills`. For a
+/// own is rule 1's), when the disk has an entry there, asked with no link
+/// followed at its end (`lstat`, as `take_link` asks): a dangling `skills`
+/// link, or one that leads somewhere only later, is a place, whose walk
+/// finds the link. Git lists `sub/.claude/ſkills/…` as it is written, and
+/// the disk of a Mac opens it as `sub/.claude/skills`. For a
 /// path of `LISTING`, an entry of `IGNORED` (git lists an ignored folder
 /// whole, so a `D` seen inside an entry is not ignored itself, and Claude
 /// Code loads its `.claude/skills`), a nested repository and a look. Not
@@ -1119,7 +1144,7 @@ fn take_dot_claude(base: &Base, path: &[u8], below: &mut Below) {
             continue;
         }
         let place = [&parts[..=at].join(&b'/'), b"/skills".as_slice()].concat();
-        if below.asked.insert(place.clone()) && base.has(&place) {
+        if below.asked.insert(place.clone()) && base.kind(&place, false).is_some() {
             take_place(&mut below.places, place);
         }
     }
@@ -1198,18 +1223,20 @@ fn take_listed(base: &Base, path: &[u8], below: &mut Below) {
     }
 }
 
-/// True when git reads `path` as a pattern: it holds `*`, `?`, `[` or `\`.
+/// True when git reads `path` as a pattern: it holds `*`, `?`, `[` or `\`,
+/// or it starts with `:`, where git reads pathspec magic (`:(…)`, `:!`,
+/// `:^`, `:/`; `:x` is `x`).
 fn pattern(path: &[u8]) -> bool {
-    path.iter().any(|byte| matches!(byte, b'*' | b'?' | b'[' | b'\\'))
+    path.first() == Some(&b':') || path.iter().any(|byte| matches!(byte, b'*' | b'?' | b'[' | b'\\'))
 }
 
 /// The places that one entry of `IGNORED` leads to, into `below` (5.10,
 /// card E66c): the places of its `.claude` parts (`take_dot_claude`), and
-/// for an entry whose path git reads as a pattern (`pattern`), what a
-/// nested repository gives: Claude Code asks git with the path as a
-/// pattern, which then matches paths that are not ignored, so it loads
-/// what is inside. Such a folder goes into `looks`, and such a link gives
-/// the places of `take_link`. Not async.
+/// for an entry whose path git reads as a pattern or as pathspec magic
+/// (`pattern`), what a nested repository gives: Claude Code asks git with
+/// the path as a pattern, which then matches paths that are not ignored,
+/// so it loads what is inside. Such a folder goes into `looks`, and such a
+/// link gives the places of `take_link`. Not async.
 fn take_ignored(base: &Base, path: &[u8], below: &mut Below) {
     take_dot_claude(base, path, below);
     if !pattern(path) {
@@ -1227,8 +1254,15 @@ fn take_ignored(base: &Base, path: &[u8], below: &mut Below) {
 /// the workspace folder leads to (`./…`, relative to `rel`), into `below`
 /// (5.10, card E66c): a folder named `.claude` gives `<D>/.claude/skills`
 /// when the disk has it (`take_dot_claude`; `D` not empty: the workspace's
-/// own is rule 1's), and a link the places of `take_link`. Not async.
+/// own is rule 1's), and a link the places of `take_link`. A path with a
+/// control character (a folder that `LOOK` prints for its name, or a link
+/// or a `.claude` below one) makes the places not known: the errors of
+/// `find` cannot be read whole (`find_skipped_only`). Not async.
 fn take_looked(base: &Base, rel: &[u8], path: &[u8], below: &mut Below) {
+    if String::from_utf8_lossy(path).chars().any(char::is_control) {
+        *below = unlisted("a path that the look printed", &"a control character in a name");
+        return;
+    }
     let Some(inner) = path.strip_prefix(b"./") else {
         return;
     };
@@ -1267,6 +1301,9 @@ fn read_list(list: &Path, below: &mut Below, take: &mut dyn FnMut(&[u8], &mut Be
             continue;
         }
         take(&path, below);
+        if below.unlisted {
+            return;
+        }
         if below.places.len() > PROJECT_CONFIG_FILES_MAX {
             *below = unlisted(
                 "a list of the places below",
@@ -1305,18 +1342,23 @@ fn cut(text: &str) -> bool {
 }
 
 /// The look ended with the status 1 of `find` and its errors on stderr: it
-/// is whole when each line of them is `find: ./<path>: Permission denied`
-/// for a folder below `cwd` that the engine cannot search (`unsearchable`),
-/// which it then skips (5.10, card E66c). Any other line, or a cut stderr,
-/// and it is not.
+/// is whole when each line of them (split at each newline only) is `find:
+/// ./<path>: Permission denied` for a folder below `cwd` that the engine
+/// cannot search (`unsearchable`), which it then skips (5.10, card E66c).
+/// Any other line, a line with another control character (a name can hold
+/// one), or a cut stderr, and it is not. A newline in a name splits its
+/// line into lines that can each read as whole: `LOOK` prints such a name,
+/// which makes the look not whole (`take_looked`).
 fn find_skipped_only(stderr: &str, cwd: &Path) -> bool {
-    let lines: Vec<&str> = stderr.lines().filter(|line| !line.is_empty()).collect();
+    let lines: Vec<&str> = stderr.split('\n').filter(|line| !line.is_empty()).collect();
     !lines.is_empty()
         && !cut(stderr)
         && lines.iter().all(|line| {
-            line.strip_prefix("find: ./")
-                .and_then(|rest| rest.strip_suffix(": Permission denied"))
-                .is_some_and(|path| unsearchable(&cwd.join(path)))
+            !line.chars().any(char::is_control)
+                && line
+                    .strip_prefix("find: ./")
+                    .and_then(|rest| rest.strip_suffix(": Permission denied"))
+                    .is_some_and(|path| unsearchable(&cwd.join(path)))
         })
 }
 
@@ -1408,7 +1450,8 @@ async fn look(tmp: &Path, base: Arc<Base>, rel: &[u8], deadline: std::time::Inst
     let from = rel.to_vec();
     let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, &inside));
     let take = move |path: &[u8], below: &mut Below| take_looked(&base, &from, path, below);
-    list_with(Path::new(FIND), &LOOK, &inside, &[], deadline, tmp, "find", below, whole, take).await
+    let env = [("LC_ALL".to_string(), "C".to_string())];
+    list_with(Path::new(FIND), &LOOK, &inside, &env, deadline, tmp, "find", below, whole, take).await
 }
 
 /// The places below the workspace folder of `base` in a repository (5.10,
@@ -3769,6 +3812,124 @@ mod tests {
             std::fs::set_permissions(w.join(folder), std::fs::Permissions::from_mode(0o755)).expect("mode");
         }
         assert_eq!(results, (true, false, false, false, false, false, true, true, false, false, true));
+    }
+
+    /// Card E66c, fix round 3: an error line of `find` with a control
+    /// character other than the newline that ends it (a `\r` before it, a
+    /// tab in a name) is not whole, even about a folder that the engine
+    /// cannot search.
+    #[test]
+    fn e66c_a_control_character_in_an_error_of_find_is_not_whole() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        for folder in ["shut", "sh\tut"] {
+            std::fs::create_dir_all(w.join(folder)).expect("folder");
+            std::fs::set_permissions(w.join(folder), std::fs::Permissions::from_mode(0o000)).expect("mode");
+        }
+        let results = (
+            find_skipped_only("find: ./shut: Permission denied\n", &w),
+            find_skipped_only("find: ./shut: Permission denied\r\n", &w),
+            find_skipped_only("find: ./sh\tut: Permission denied\n", &w),
+        );
+        for folder in ["shut", "sh\tut"] {
+            std::fs::set_permissions(w.join(folder), std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        assert_eq!(results, (true, false, false));
+    }
+
+    /// Card E66c, fix round 3: the look prints every folder whose name holds
+    /// a control character, and a path that it printed with one (a folder,
+    /// a link, a `.claude` below such a folder) makes the places not known:
+    /// a newline in a name can split an error line of `find` into lines
+    /// that each read as whole.
+    #[tokio::test]
+    async fn e66c_a_name_with_a_control_character_stops_the_look() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let tmp = top.join("tmp");
+        std::fs::create_dir_all(&tmp).expect("folder");
+        let deadline = || std::time::Instant::now() + TOOL_TIMEOUT;
+        let w = top.join("plain");
+        write(&w.join("a/.claude/skills/s/SKILL.md"), "plain");
+        let below = look(&tmp, Arc::new(Base::of(&w)), b"", deadline(), Below::default())
+            .await
+            .expect("the look");
+        assert!(!below.unlisted && texts(&below.places) == ["a/.claude/skills"]);
+        for (name, made) in [
+            ("folder", "x: Permission denied\nfind: ./x"),
+            ("tab", "t\tu/v"),
+            ("claude", "n\x7fm/.claude/skills"),
+        ] {
+            let w = top.join(name);
+            std::fs::create_dir_all(w.join(made)).expect("folders");
+            let below = look(&tmp, Arc::new(Base::of(&w)), b"", deadline(), Below::default())
+                .await
+                .expect("the look");
+            assert!(below.unlisted && below.places.is_empty(), "{name}");
+        }
+        let w = top.join("link");
+        std::fs::create_dir_all(&w).expect("folder");
+        std::os::unix::fs::symlink("/nonexistent-e66c", w.join("l\nk")).expect("link");
+        let below = look(&tmp, Arc::new(Base::of(&w)), b"", deadline(), Below::default())
+            .await
+            .expect("the look");
+        assert!(below.unlisted, "a link");
+        assert!(std::fs::read_dir(&tmp).expect("tmp").next().is_none(), "the lists are removed");
+    }
+
+    /// Card E66c, fix round 3: an ignored entry whose path starts with `:`
+    /// (git reads pathspec magic there) is looked into when it is a folder,
+    /// as one whose path holds `*`, `?`, `[` or `\\`; a `:` further on is
+    /// no magic.
+    #[test]
+    fn e66c_an_ignored_entry_that_starts_with_a_colon_is_looked_into() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        for folder in [":x", ":(top)y", "a/:b", "c:d"] {
+            std::fs::create_dir_all(w.join(folder)).expect("folders");
+        }
+        let base = Base::of(&w);
+        let mut below = Below::default();
+        for entry in [":x/", ":(top)y/", "a/:b/", "c:d/"] {
+            take_ignored(&base, entry.as_bytes(), &mut below);
+        }
+        assert_eq!(looks(&below), [":x", ":(top)y"]);
+        assert!(pattern(b":") && pattern(b":!x") && !pattern(b"x:") && !pattern(b""));
+    }
+
+    /// Card E66c, fix round 3: `<D>/.claude/skills` a dangling link is a
+    /// place (the disk is asked with no link followed at its end, as
+    /// `take_link` asks), from an ignored `.claude/` and from a look; its
+    /// walk finds the link, which is not plain. A `.claude` with no
+    /// `skills` is none.
+    #[tokio::test]
+    async fn e66c_a_dangling_skills_link_is_a_place() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let (w, tmp) = (top.join("w"), top.join("tmp"));
+        std::fs::create_dir_all(w.join("h/.claude")).expect("folders");
+        std::fs::create_dir_all(w.join("e/.claude")).expect("folders");
+        std::fs::create_dir_all(&tmp).expect("folder");
+        std::os::unix::fs::symlink(top.join("later/skills"), w.join("h/.claude/skills")).expect("link");
+        let base = Arc::new(Base::of(&w));
+        let mut below = Below::default();
+        for entry in ["h/.claude/", "e/.claude/"] {
+            take_ignored(&base, entry.as_bytes(), &mut below);
+        }
+        assert_eq!(texts(&below.places), ["h/.claude/skills"]);
+        let looked = look(&tmp, base, b"", std::time::Instant::now() + TOOL_TIMEOUT, Below::default())
+            .await
+            .expect("the look");
+        assert_eq!(texts(&looked.places), ["h/.claude/skills"]);
+        let walked = walk_workspace(&w, pb::AgentKind::Claude, &below, &by_git(&w));
+        let entries: Vec<(&str, EntryKind, bool)> = walked
+            .found
+            .iter()
+            .map(|found| (found.entry.path.as_str(), found.entry.kind, found.plain))
+            .collect();
+        assert_eq!(entries, [("h/.claude/skills", EntryKind::Link, false)]);
+        assert!(!walked.plain());
     }
 
     /// Card E66c: a list, read from its file as it goes: a path of any

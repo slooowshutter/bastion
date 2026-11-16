@@ -275,6 +275,11 @@ pub(crate) struct Chat {
     /// program runs, and starts nothing after a stop (lead additions 2 and
     /// 20; E61 round 2, items 2, 8 and 9).
     stops: AtomicU64,
+    /// How many checks at a `commands_changed` frame of a Claude process
+    /// ended (`State::frame_check`, card E66c): an answer of the owner to
+    /// an approval of that process waits for the end of such a check
+    /// (`Engine::answer_approval`).
+    frames_checked: watch::Sender<u64>,
     state: AsyncMutex<State>,
 }
 
@@ -374,7 +379,9 @@ pub(crate) struct State {
     listing: Option<u64>,
     /// A check of 5.10 at a `commands_changed` frame runs beside the lock
     /// for the live Claude process with this number (card E66c); `true`:
-    /// another frame came meanwhile, so one more check follows it.
+    /// another frame came meanwhile, so one more check follows it. Until
+    /// it ends, no prompt goes to that process (`start_head_listed`) and
+    /// no answer of the owner to its approvals (`answer_approval`).
     frame_check: Option<(u64, bool)>,
     /// The highest number of a stop of the owner that took the lock
     /// (`owner_stop`). A start begins with it, not with the count of now:
@@ -1141,6 +1148,7 @@ impl Engine {
             turns_begun: AtomicU64::new(0),
             exited: watch::channel(0).0,
             stops: AtomicU64::new(0),
+            frames_checked: watch::channel(0).0,
             state: AsyncMutex::new(state),
         });
         self.chats()
@@ -1815,9 +1823,11 @@ impl Engine {
     /// Claude process. The places of the workspace for Claude are checked
     /// with the files of now in a task of its own (`check_at_frame`), which
     /// lists the places below the workspace folder with no lock of the chat
-    /// held; the reader of the process goes on meanwhile. One such check at
-    /// a time for a process: a frame that comes during one asks for one
-    /// more after it. Nothing is matched by the names that the frame lists.
+    /// held; the reader of the process goes on meanwhile, but no prompt and
+    /// no answer of the owner to an approval goes to the process before the
+    /// check ends (`State::frame_check`). One such check at a time for a
+    /// process: a frame that comes during one asks for one more after it.
+    /// Nothing is matched by the names that the frame lists.
     fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State) {
         let Some(generation) = st
             .run
@@ -1836,14 +1846,34 @@ impl Engine {
         }
     }
 
-    /// The check of `claude_commands` for the process `generation`: the
+    /// The check of `claude_commands` for the process `generation`
+    /// (`checks_at_frame`), in a task of its own: one that ends in a panic
+    /// fails closed, the process is stopped at once, and the answers and
+    /// the prompts that wait for the check go on (`frame_checked`).
+    async fn check_at_frame(self, chat: Arc<Chat>, generation: u64) {
+        let checked = tokio::spawn(self.clone().checks_at_frame(chat.clone(), generation)).await;
+        let Err(error) = checked else { return };
+        tracing::error!(%error, chat = %chat.chat_id, "a check at a commands_changed frame ended in a panic: the process is stopped");
+        let mut st = chat.state.lock().await;
+        if st.frame_check.is_some_and(|(running, _)| running == generation) {
+            let live = st.process.is_some() && st.run.as_ref().is_some_and(|run| run.generation == generation);
+            if live {
+                let failed = Failed::retry(EngineError::internal("the check of 5.10 at a commands_changed frame", "a panic"));
+                self.stop_at_once(&chat, &mut st, &failed);
+            }
+            self.frame_checked(&chat, &mut st, generation).await;
+        }
+    }
+
+    /// The checks of `check_at_frame` for the process `generation`: the
     /// listing with no lock held, then, under the lock again, the rest of
     /// the check with that list, when the process is still the same and
     /// live (a stop of the owner meanwhile stopped it already). When the
     /// check fails, the process is stopped at once (`stop_at_once`); the
     /// notice of rule 3 has as `subject` the first entry below the
-    /// workspace folder that is not plain.
-    async fn check_at_frame(self, chat: Arc<Chat>, generation: u64) {
+    /// workspace folder that is not plain. Then `frame_checked`, under the
+    /// same lock.
+    async fn checks_at_frame(self, chat: Arc<Chat>, generation: u64) {
         loop {
             let listed = self.claude_below(&chat.workspace_id).await;
             let mut st = chat.state.lock().await;
@@ -1860,16 +1890,29 @@ impl Engine {
                 let agent = st.row.agent.clone();
                 if let Err(refused) = self.claude_checked(&chat.workspace_id, &agent, listed, true).await {
                     self.stop_at_once(&chat, &mut st, &refused);
-                    self.publish_chat(&mut st);
                 } else if again {
                     continue;
                 }
             }
             if st.frame_check.is_some_and(|(running, _)| running == generation) {
-                st.frame_check = None;
+                self.frame_checked(&chat, &mut st, generation).await;
             }
             return;
         }
+    }
+
+    /// The check at a `commands_changed` frame of the process `generation`
+    /// ended, under the lock (card E66c): the answers of the owner that
+    /// wait for it go on (`Chat::frames_checked`; each sends only to a
+    /// process that still lives), and the head of the queue goes to the
+    /// process when it is ready and still lives.
+    async fn frame_checked(&self, chat: &Arc<Chat>, st: &mut State, generation: u64) {
+        st.frame_check = None;
+        chat.frames_checked.send_modify(|ended| *ended += 1);
+        if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.generation == generation) {
+            self.start_head(chat, st, false).await;
+        }
+        self.publish_chat(st);
     }
 
     /// CONTRACTS-5.md 5.10, cards E66b and E66c: a live Claude process whose
@@ -2415,6 +2458,13 @@ impl Engine {
                 // the places below the workspace folder are listed beside the
                 // lock first (card E66c), and the listing comes back here.
                 let claude = st.decoder.kind() == AgentKind::Claude;
+                // A check at a `commands_changed` frame of this process runs
+                // beside the lock: no prompt goes to it before that check
+                // ends, which comes back here (`frame_checked`, card E66c).
+                let generation = st.run.as_ref().map(|run| run.generation);
+                if claude && st.frame_check.is_some_and(|(running, _)| Some(running) == generation) {
+                    return;
+                }
                 let mut listed = listed;
                 if claude && listed.is_none() && !st.run.as_ref().is_some_and(|run| run.config_refused) {
                     self.list_before_prompt(chat, st);
@@ -3072,7 +3122,12 @@ impl Engine {
     /// and changes nothing. For a pending one the note `approval`, with
     /// the key `choice` (the option ID of ACP, else empty), comes first,
     /// then the answer to the agent (9.1 rule 2). `message` is read only
-    /// for a chat with the capability `deny_message` (9.1 rule 4).
+    /// for a chat with the capability `deny_message` (9.1 rule 4). For a
+    /// Claude chat whose live process has a check at a `commands_changed`
+    /// frame that runs (CONTRACTS-5.md 5.10, card E66c), the answer waits
+    /// for the end of that check, with no lock held; when the process no
+    /// longer lives then (the check stopped it), it is `done`, and nothing
+    /// is written.
     pub(crate) async fn answer_approval(&self, answer: pb::AnswerApproval) -> Result<(), EngineError> {
         // A question of the engine writes no line to the agent: it is told
         // apart before anything is written (CONTRACTS-4.md 9 rule 3).
@@ -3105,6 +3160,22 @@ impl Engine {
                 AgentKind::Codex => "an approval of Codex is answered with ALLOW_ONCE, DENY or DENY_AND_STOP",
                 AgentKind::Acp => "an approval of an ACP agent is answered with a choice, or ALLOW_ONCE, ALLOW_SESSION or DENY",
             }));
+        }
+        if kind == AgentKind::Claude {
+            let live = |st: &State| st.run.as_ref().filter(|_| st.process.is_some()).map(|run| run.generation);
+            let process = live(&st);
+            let mut waited = false;
+            while process.is_some() && live(&st) == process && st.frame_check.is_some_and(|(running, _)| Some(running) == process) {
+                waited = true;
+                let mut ended = chat.frames_checked.subscribe();
+                drop(st);
+                // The sender lives as long as the chat.
+                let _ = ended.changed().await;
+                st = chat.state.lock().await;
+            }
+            if waited && live(&st) != process {
+                return Ok(());
+            }
         }
         // Not pending: another device was first, or the request is over.
         let Some(index) = st.pending.iter().position(|pending| pending.request_id == answer.request_id) else {
@@ -3621,6 +3692,7 @@ mod tests {
             turns_begun: AtomicU64::new(0),
             exited: watch::channel(0).0,
             stops: AtomicU64::new(0),
+            frames_checked: watch::channel(0).0,
             state: AsyncMutex::new(State::new(row, journal, AgentKind::Codex)),
         })
     }
