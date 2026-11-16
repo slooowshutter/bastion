@@ -123,6 +123,7 @@ step() {  # step <name> <command...>
 step "e710_selftest" python3 scripts/proto-compat.py selftest
 step "changed-scope selftest" python3 scripts/changed-scope.py selftest
 step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+step "the schema only adds to protocol 2" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v2/pitwall.proto --new proto/pitwall/v1/pitwall.proto
 step "migrations selftest" python3 scripts/migrations-check.py selftest
 step "migration files only add" python3 scripts/migrations-check.py check
 
