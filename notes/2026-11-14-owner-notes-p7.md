@@ -164,3 +164,7 @@ The App ID `com.marclamy.bastion` was registered with Push. The lead then said t
 
 > done
 
+## p7-17, 17 Nov 2026, about 00:31: after the lead said that the Sandbox key is stored and the Production key waits for his click
+
+> status?
+
