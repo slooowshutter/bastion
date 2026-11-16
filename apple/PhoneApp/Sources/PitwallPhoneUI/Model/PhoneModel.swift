@@ -404,6 +404,10 @@ public final class PhoneModel {
     /// Called with every event of a `session:` stream of a current
     /// connection, of the chat on screen or not, before the model reads it.
     @ObservationIgnored var notifyChatEvent: (@MainActor (_ recordID: String, _ event: ChatEvent) -> Void)?
+    /// Card A719 (7.3): called with the record each time its connection
+    /// becomes `ready`, as `sendPresence` is, so push tells each new connection
+    /// by its own event and not by a state that a pass may miss.
+    @ObservationIgnored var connectionReady: (@MainActor (_ recordID: String) -> Void)?
     /// The chats that the notifications subscribed (`watchForNotification`),
     /// by record: the chat on screen does not unwatch them, and a watch of
     /// the screen subscribes them again so that it gets its own reset.
@@ -852,6 +856,7 @@ extension PhoneModel {
         if state == .ready, presence.active {
             Task { await self.sendPresence(on: connection) }
         }
+        if state == .ready { connectionReady?(recordID) }
         notifyChanged?()
     }
 

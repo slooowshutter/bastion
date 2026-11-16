@@ -21,25 +21,31 @@ private struct A710Failure: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// The bodies of `payload` for each kind, byte for byte as the engine writes them.
-private let a710_needsDeny =
-    #"{"aps":{"alert":{"title":"caracas","body":"Asks to use Bash"},"sound":"default","thread-id":"chat-1","category":"PW_DENY_ONLY"},"pw":{"v":1,"h":"host-1","c":"chat-1","k":"needsYou","r":"req-1"}}"#
-private let a710_needs =
-    #"{"aps":{"alert":{"title":"New workspace","body":"Needs you"},"sound":"default","thread-id":"chat-1"},"pw":{"v":1,"h":"host-1","c":"chat-1","k":"needsYou"}}"#
-private let a710_finished =
-    #"{"aps":{"alert":{"title":"lima","body":"Finished"},"sound":"default","thread-id":"chat-2"},"pw":{"v":1,"h":"host-1","c":"chat-2","k":"finished"}}"#
-private let a710_failed =
-    #"{"aps":{"alert":{"title":"lima","body":"Failed"},"sound":"default","thread-id":"chat-2"},"pw":{"v":1,"h":"host-1","c":"chat-2","k":"failed"}}"#
+/// The host ID of the shared file.
+private let a710_host = "11111111-2222-4333-8444-555555555555"
+
+/// The bodies of `payload` for each kind, byte for byte as the engine writes
+/// them: read from the file that the engine's own test (`a719_push_bodies`)
+/// checks against `payload`, so the two sides share one set of bytes.
+private func a710_body(_ name: String) throws -> String {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    let data = try Data(contentsOf: root.appendingPathComponent("tests/fixtures/push/bodies.json"))
+    guard let file = try JSONSerialization.jsonObject(with: data) as? [String: Any], let cases = file["cases"] as? [[String: Any]],
+        let found = cases.first(where: { $0["name"] as? String == name }), let body = found["body"] as? String
+    else { throw A710Failure("no body named \(name) in the shared file") }
+    return body
+}
 
 @Test func a710_payloadParse() throws {
     #expect(
-        PushPayload.parse(try a710_userInfo(a710_needsDeny))
-            == PushPayload(hostID: "host-1", chatID: "chat-1", kind: .needsYou, requestID: "req-1", isPush: true))
+        PushPayload.parse(try a710_userInfo(a710_body("needsYouWithDeny")))
+            == PushPayload(hostID: a710_host, chatID: "chat-1", kind: .needsYou, requestID: "req-1", isPush: true))
     #expect(
-        PushPayload.parse(try a710_userInfo(a710_needs))
-            == PushPayload(hostID: "host-1", chatID: "chat-1", kind: .needsYou, requestID: nil, isPush: true))
-    #expect(PushPayload.parse(try a710_userInfo(a710_finished))?.kind == .finished)
-    #expect(PushPayload.parse(try a710_userInfo(a710_failed))?.kind == .failed)
+        PushPayload.parse(try a710_userInfo(a710_body("needsYouNoRequest")))
+            == PushPayload(hostID: a710_host, chatID: "chat-1", kind: .needsYou, requestID: nil, isPush: true))
+    #expect(PushPayload.parse(try a710_userInfo(a710_body("finished")))?.kind == .finished)
+    #expect(PushPayload.parse(try a710_userInfo(a710_body("failed")))?.kind == .failed)
 
     // A local notification of 7.2: `h`, `c` and `r` at the top level.
     let local: [AnyHashable: Any] = ["h": "host-1", "c": "chat-1", "r": "req-1"]
