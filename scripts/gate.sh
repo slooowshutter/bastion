@@ -138,6 +138,13 @@ if [ "$only" != "--swift" ]; then
     # The tests start the new pitwalld and pitwall: built first and run once,
     # so the first-run check of macOS is not inside their waits (see below).
     step "cargo test"   bash -c 'cd engine && cargo test -q $PITWALL_GATE_SCOPE --no-run && { target/debug/pitwalld --help; target/debug/pitwall --help; } >/dev/null 2>&1; cargo test $PITWALL_GATE_SCOPE --no-fail-fast -- "$@"' _ ${rust_skip[@]+"${rust_skip[@]}"}
+    # Test 11 and test 15 (CONTRACTS-5.md 19.2 and 12.5, card E63): every row
+    # of both tables by the name of its test, with the replay agents. After
+    # `cargo test`, so its build is reused.
+    case " $rust_scope " in
+    *" --workspace "*|*" -p pitwall-work "*|*" -p pitwall-agent "*)
+    step "test 11 and test 15" bash -c 'tests/chat/test11.sh && tests/chat/test15.sh' ;;
+    esac
     # The conformance cases again, against the real binary on its local socket
     # (card E11). The cases of the WebSocket need a tailnet: test I2.
     # macOS scans a new program before its first run (XProtect); with builds

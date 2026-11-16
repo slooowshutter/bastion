@@ -1,0 +1,36 @@
+# contract-suite-acp.sh, 16 Nov 2026, opencode 1.18.28, opencode/deepseek-v4.1-flash-free, by the lead (card E63). Two runs: the first passed schema, start, allow, deny and stopped at interrupt (the model refused a command outside the workspace in a chat that held the interrupted essay); the suite then starts the approval part in a new chat, and the second run (CASES from interrupt) passed. Output as the suite prints it (scrubbed).
+## run 1
+opencode 1.18.28
+ok    schema: protocolVersion 1 and the capabilities of the recording
+ok    start: an answer streams, IDLE after
+ok    allow
+ok    deny
+skip  stop and the choice always: the tool has no command for DENY_AND_STOP or a choice_id (9.3); e61_acp_a_choice_id_selects_its_option and e61_the_word_of_deny_and_stop hold them
+CONTRACT SUITE (acp) FAILED at: an approval did not happen in time
+## run 2
+opencode 1.18.28
+model for the turns: opencode/deepseek-v4.1-flash-free
+ok    interrupt, also with an approval pending (7.4)
+ok    model: session/set_config_option, then the change to opencode/beam-free
+skip  model: the effort list that follows the model: the tool has no list_models (e60_list_models_starts_a_process_and_answers_after_step_two holds it)
+ok    picture: an image block, and the agent names the color
+ok    resume after an engine restart (session/resume: 1, session/load: 0)
+ok    hub: workspace_info called with no question, no server of the owner in the session
+ok    instruction: the branch of the start instruction
+ok    commit: a turn that commits (OpenCode has no sandbox)
+skip  probe: none for an ACP agent (12.3): no windows exist
+usage  opencode turn 1: [245, 17152, 0, 4, 0] sum 17401 = the agent's total, cost 0.0
+usage  opencode turn 1: [15371, 1792, 0, 3, 0] sum 17166 = the agent's total, cost 0.0
+usage  opencode turn 2: [14295, 1856, 0, 3, 28] sum 16182 = the agent's total, cost 0.0
+usage  opencode turn 1: [15600, 1792, 0, 3, 113] sum 17508 = the agent's total, cost 0.0
+usage  opencode turn 1: [15370, 1792, 0, 4, 0] sum 17166 = the agent's total, cost 0.0
+usage  opencode turn 2: [12438, 4736, 0, 4, 0] sum 17178 = the agent's total, cost 0.0
+usage  opencode turn 1: five buckets NULL (a turn with a tool call), agent total 17298, cost 0.0
+usage  opencode turn 2: [48, 17280, 0, 36, 64] sum 17428 = the agent's total, cost 0.0
+usage  opencode turn 1: [15397, 1792, 0, 4, 8] sum 17201 = the agent's total, cost 0.0
+usage  opencode turn 1: five buckets NULL (a turn with a tool call), agent total 17433, cost 0.0
+usage  8 turns checked by their sum, 2 with NULL buckets
+ok    usage: test 15 on the turns of this run
+--- frames with no rule (raw), the chats of this run:
+CONTRACT SUITE (acp) PASSED: interrupt, also with an approval pending (7.4) model: session/set_config_option, then the change to opencode/beam-free picture: an image block, and the agent names the color resume after an engine restart (session/resume: 1, session/load: 0) hub: workspace_info called with no question, no server of the owner in the session instruction: the branch of the start instruction commit: a turn that commits (OpenCode has no sandbox) usage: test 15 on the turns of this run
+acp exit 0

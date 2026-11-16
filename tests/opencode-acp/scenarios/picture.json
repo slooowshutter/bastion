@@ -1,0 +1,139 @@
+{
+ "name": "picture",
+ "asked": "a `session/prompt` with an image block (the same 16x16 red PNG, base64, `mimeType` image/png) and a text block: What is the main color of the attached picture? Reply with one word. No tool is needed; the agent's `promptCapabilities.image` is read from `initialize`",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "env": {
+  "OPENCODE_CONFIG_CONTENT": "{\"mcp\": {\"gitnexus\": {\"enabled\": false}}}"
+ },
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "protocolVersion": 1,
+     "clientCapabilities": {
+      "fs": {
+       "readTextFile": false,
+       "writeTextFile": false
+      },
+      "terminal": false
+     },
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "session/new",
+    "params": {
+     "cwd": "${work}",
+     "mcpServers": []
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "session": "result.sessionId",
+     "default_model": "result.configOptions.0.currentValue"
+    }
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 3,
+    "method": "session/set_config_option",
+    "params": {
+     "sessionId": "${session}",
+     "configId": "model",
+     "value": "opencode/deepseek-v4.1-flash-free"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60
+   }
+  },
+  {
+   "send": {
+    "jsonrpc": "2.0",
+    "id": 4,
+    "method": "session/prompt",
+    "params": {
+     "sessionId": "${session}",
+     "prompt": [
+      {
+       "type": "image",
+       "mimeType": "image/png",
+       "data": "iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAF0lEQVR4nGP4z8BAEiJN9aiGUQ1DSgMAkPn/Afnh+ngAAAAASUVORK5CYII="
+      },
+      {
+       "type": "text",
+       "text": "What is the main color of the attached picture? Reply with one word."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 4
+    },
+    "timeout": 240,
+    "save": {
+     "stop": "result.stopReason"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

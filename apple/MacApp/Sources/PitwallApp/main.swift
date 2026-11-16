@@ -24,6 +24,7 @@ import PitwallMacUI
 //                                              list, add, project or organization
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
 //   PitwallApp --fixture --nested              the chat also has an engine question and a nested run, with its tab
+//   PitwallApp --fixture --agents              the workspace also has a Codex chat and an OpenCode chat (part 5); the Codex chat shows
 
 let arguments = CommandLine.arguments
 
@@ -75,6 +76,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
     @objc func nextUnread(_ sender: Any?) { model.showNextUnread() }
     @objc func showUsage(_ sender: Any?) { model.usage.open() }
     @objc func archiveWorkspace(_ sender: Any?) { model.archive.open() }
+    // Part 5 (card A42): the agents sheet (CONTRACTS-5.md 18.4).
+    @objc func showAgents(_ sender: Any?) { model.openAgentsSheet() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
@@ -152,6 +155,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             menu(
                 "Pitwall",
                 [
+                    item("Agents…", #selector(showAgents(_:)), ""),
+                    .separator(),
                     item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h", target: false),
                     .separator(),
                     item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q", target: false),
@@ -326,7 +331,8 @@ MainActor.assumeIsolated {
             panel = kind
         }
         // The window of design 15, with the chat in the middle (card A23).
-        let fixture = try Fixture.chatWindow(drawer: drawer, panel: panel, nested: arguments.contains("--nested"))
+        let fixture = try Fixture.chatWindow(
+            drawer: drawer, panel: panel, nested: arguments.contains("--nested"), agents: arguments.contains("--agents"))
         let shell = fixture.shell
 
         if let path = value(after: "--screenshot") {

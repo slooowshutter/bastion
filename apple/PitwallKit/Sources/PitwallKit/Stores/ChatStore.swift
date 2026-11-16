@@ -172,6 +172,9 @@ public enum ChatStore {
     ///   `CANCELLED` take it out.
     /// - `approval_requested` adds a waiting approval. `approval_resolved`
     ///   removes it, whatever the outcome. `session_exited` removes all.
+    /// - Card A38. `item_delta` of the channel `OUTPUT` (the output of a tool
+    ///   call while it runs, CONTRACTS-5.md section 22): see
+    ///   `output(_:_:to:)`.
     /// - `nested_run` is kept in `nestedRuns`, unless one of the same nested
     ///   chat is held already.
     /// - `raw`, `session_started` and `turn_started` add nothing. A transient
@@ -270,6 +273,8 @@ public enum ChatStore {
         switch event.body {
         case .itemStarted(let started)?:
             put(&state, started.item, event)
+        case .itemDelta(let delta)? where delta.channel == .output:
+            output(&state, delta, to: event.itemID)
         case .itemDelta(let delta)?:
             append(&state, delta, to: event.itemID)
         case .itemUpdated(let updated)? where stored:
@@ -349,6 +354,17 @@ public enum ChatStore {
             return
         }
         let old = state.entries[index]
+        // Rule 3 of `output(_:_:to:)`: an item with no output does not wipe
+        // what streamed. `item_completed` replaces it.
+        if !entry.isStreaming, !isCompleted(event), item.kind == .toolCall, item.output.isEmpty, case .item(let held) = old.body,
+            held.kind == .toolCall, !held.output.isEmpty
+        {
+            var kept = item
+            kept.output = held.output
+            kept.outputCut = held.outputCut
+            entry.body = .item(kept)
+            entry.held[.output] = old.held[.output]
+        }
         if entry.isStreaming {
             // The start of an item that streams came again, with its text so
             // far after it (CONTRACTS-3.md 11.2 rule 5). A stored item stays.
@@ -361,8 +377,7 @@ public enum ChatStore {
             state.entries.append(entry)
         } else {
             // CONTRACTS-3.md 5.10 rule 1.
-            if case .item(let held) = old.body, item.inputJson.isEmpty {
-                var kept = item
+            if case .item(let held) = old.body, item.inputJson.isEmpty, case .item(var kept) = entry.body {
                 kept.inputJson = held.inputJson
                 kept.inputCut = held.inputCut
                 entry.body = .item(kept)
@@ -371,6 +386,77 @@ public enum ChatStore {
             entry.tsMs = old.tsMs
             state.entries[index] = entry
         }
+    }
+
+    private static func isCompleted(_ event: PWAgentEvent) -> Bool {
+        if case .itemCompleted? = event.body { return true }
+        return false
+    }
+
+    /// Card A38. An `item_delta` of the channel `OUTPUT`, stored or
+    /// transient (Codex sends it transient: CONTRACTS-5.md 4.2).
+    ///
+    /// 1. It is for the row with the ID `itemID` when that row holds an
+    ///    item of the kind `toolCall` whose status is not final: not
+    ///    `COMPLETED`, `FAILED`, `DECLINED` or `CANCELLED`. The row may be
+    ///    stored (its `item_started` was stored, as Codex does) or known
+    ///    only from transient events. Any other delta of this channel
+    ///    changes nothing.
+    /// 2. It is taken when `offset` is the count of bytes of this channel
+    ///    held for the row (`held[.output]`, 0 when none), or when the
+    ///    delta is `cut` and nothing is held yet (a late subscriber,
+    ///    CONTRACTS-3.md 11.2 rule 5). Then `held[.output]` becomes
+    ///    `offset` + the count of UTF-8 bytes of the text, and the text is
+    ///    added at the end of the `output` of the item. The `output` holds
+    ///    at most `Limits.toolOutputEventMaxBytes` UTF-8 bytes, and its
+    ///    start is kept, as in an event: a text that does not fit is cut
+    ///    where a character starts, `outputCut` becomes true, and while it
+    ///    is true no text is added. `held[.output]` still counts every byte
+    ///    of a delta that is taken, so the next delta at its offset is not
+    ///    a gap. Any other offset: the delta is dropped (a repeat, or a
+    ///    gap). An empty text changes nothing.
+    /// 3. A stored `item_started` or `item_updated` that replaces a tool
+    ///    call whose new `output` is empty keeps the output and the count
+    ///    that the row held: the output streams on. `item_completed`
+    ///    replaces the item with its output, whatever was held, and the
+    ///    count held for the channel goes back to 0.
+    /// 4. The row does not move, and `isStreaming` of the row does not
+    ///    change. `estimated_tokens` of the delta is not read.
+    ///
+    /// So at the end of a call, a client that saw the transient deltas and
+    /// one that did not hold the same output: the one of `item_completed`.
+    static func output(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
+        guard let index = index(state, itemID), case .item(var item) = state.entries[index].body, item.kind == .toolCall else { return }
+        switch item.status {
+        case .completed, .failed, .declined, .cancelled: return
+        default: break
+        }
+        let held = state.entries[index].held[.output] ?? 0
+        guard !delta.text.isEmpty, delta.offset == held || (delta.cut && held == 0) else { return }
+        state.entries[index].held[.output] = delta.offset + UInt64(delta.text.utf8.count)
+        // Text after a cut would leave a hole in the output.
+        guard !item.outputCut else { return }
+        // The row lets go of the item, so that the output grows in place.
+        state.entries[index].body = .item(PWItem())
+        let room = max(0, Limits.toolOutputEventMaxBytes - item.output.utf8.count)
+        if delta.text.utf8.count <= room {
+            item.output += delta.text
+        } else {
+            item.output += start(of: delta.text, maxBytes: room)
+            item.outputCut = true
+        }
+        state.entries[index].body = .item(item)
+    }
+
+    /// The start of `text` in at most `maxBytes` UTF-8 bytes, cut where a
+    /// character starts, never inside one.
+    private static func start(of text: String, maxBytes: Int) -> String {
+        let bytes = text.utf8
+        var end = bytes.index(bytes.startIndex, offsetBy: maxBytes, limitedBy: bytes.endIndex) ?? bytes.endIndex
+        while end != bytes.startIndex, end != bytes.endIndex, UTF8.isContinuation(bytes[end]) {
+            bytes.formIndex(before: &end)
+        }
+        return String(decoding: bytes[..<end], as: UTF8.self)
     }
 
     private static func append(_ state: inout ChatState, _ delta: PWItemDelta, to itemID: String) {
@@ -406,9 +492,17 @@ public enum ChatStore {
         }
     }
 
-    /// One row from its older part and its newer part.
+    /// One row from its older part and its newer part: the place, `turnID`
+    /// and `tsMs` of the older part, the body of the newer part.
+    ///
+    /// Card A38: the joined row also takes `held` of the newer part
+    /// (`isStreaming` stays the one of the older part, which is stored).
+    /// The stream goes on from the newer part, so after
+    /// `prepend` the next `OUTPUT` delta at the offset that the row held
+    /// is kept, not dropped as a gap.
     private static func joined(_ older: ChatEntry, _ newer: ChatEntry) -> ChatEntry {
         var entry = older
+        entry.held = newer.held
         switch (older.body, newer.body) {
         case (.item(let held), .item(var item)):
             if item.inputJson.isEmpty {

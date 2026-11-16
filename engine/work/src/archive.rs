@@ -697,6 +697,16 @@ impl Engine {
         Ok(())
     }
 
+    /// The commit of checkpoint `n` of a workspace, from its row: the
+    /// engine never learns it from a ref (CONTRACTS-5.md section 16 rule
+    /// 5). `None`: no such row (0 is no checkpoint).
+    fn checkpoint_commit(&self, workspace_id: &str, n: u32) -> Result<Option<String>, EngineError> {
+        if n == 0 {
+            return Ok(None);
+        }
+        Ok(self.store(|s| s.checkpoint(workspace_id, n))?.map(|row| row.commit_id))
+    }
+
     /// The index of the owner, kept beside checkpoint `n`
     /// (`checkpoint::keep_index`). One that cannot be kept (an index with
     /// a conflict in it, a ref that cannot be written) stops the archive
@@ -749,12 +759,27 @@ impl Engine {
             self.crash_point("archive:7:checkpoint").await;
             // The checkpoint of the row must be there before anything goes:
             // it is what keeps the work that git tracks.
+            // Its commit is the one of its row, never of its ref, and its
+            // objects are hashed again within the tool limit (CONTRACTS-5.md
+            // section 16 rule 5).
             let n = self.store(|s| s.archive_of(id))?.0;
-            if n == 0 || checkpoint::head_of(tools, main, &env, id, n).await?.is_none() {
+            let commit = self.checkpoint_commit(id, n)?;
+            let there = match &commit {
+                Some(commit) => checkpoint::head_of(tools, main, &env, n, commit).await?.is_some(),
+                None => false,
+            };
+            if !there {
                 return Err(EngineError::internal(
                     "the removal of a worktree",
                     "the checkpoint of the archive is not there: nothing was removed",
                 ));
+            }
+            if let Some(commit) = &commit {
+                checkpoint::check_objects_within(tools, main, &env, n, commit, TOOL_TIMEOUT)
+                    .await
+                    .map_err(|error| {
+                        EngineError::internal("the removal of a worktree", format!("{}: nothing was removed", error.message))
+                    })?;
             }
             let marked = (|| {
                 std::fs::create_dir_all(&kept)?;
@@ -879,16 +904,30 @@ impl Engine {
         let (tools, env) = (self.tools()?, self.project_env(&project)?);
         let main = Path::new(&project.main_path);
         let n = self.store(|s| s.archive_of(workspace_id))?.0;
-        let head = match n {
-            0 => None,
-            n => checkpoint::head_of(tools, main, &env, workspace_id, n).await.map_err(&look)?,
+        // The commit of the row, never of the ref (CONTRACTS-5.md section 16 rule 5).
+        let head = match self.checkpoint_commit(workspace_id, n)? {
+            Some(commit) => checkpoint::head_of(tools, main, &env, n, &commit)
+                .await
+                .map_err(&look)?
+                .map(|head| (head, commit)),
+            None => None,
         };
-        let Some(head) = head else {
+        let Some((head, commit)) = head else {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
                 "the checkpoint of this archive is not in the repository any more",
             ));
         };
+        match checkpoint::check_objects_within(tools, main, &env, n, &commit, TOOL_TIMEOUT).await {
+            Ok(_) => {}
+            Err(error) if error.code == ErrorCode::FailedPrecondition => {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "the checkpoint of this archive is damaged in the repository",
+                ));
+            }
+            Err(error) => return Err(look(error)),
+        }
         let branch_ref = format!("refs/heads/{}", workspace.branch);
         if git::commit_of(tools, main, &branch_ref, &env).await.map_err(&look)?.is_some() {
             let known = run(
@@ -1022,7 +1061,10 @@ impl Engine {
             }
             let branch_ref = format!("refs/heads/{}", workspace.branch);
             if git::commit_of(tools, &main, &branch_ref, &env).await?.is_none() {
-                let head = checkpoint::head_of(tools, &main, &env, &id, n)
+                let commit = self
+                    .checkpoint_commit(&id, n)?
+                    .ok_or_else(|| EngineError::internal("the restore", "the checkpoint of the archive has no row"))?;
+                let head = checkpoint::head_of(tools, &main, &env, n, &commit)
                     .await?
                     .ok_or_else(|| EngineError::internal("the restore", "the checkpoint of the archive is gone"))?;
                 run(
@@ -1055,7 +1097,10 @@ impl Engine {
         if from <= 3 {
             step(3)?;
             self.crash_point("restore:3").await;
-            checkpoint::checkout(tools, &folder, &env, &id, n).await?;
+            let commit = self
+                .checkpoint_commit(&id, n)?
+                .ok_or_else(|| EngineError::internal("the restore", "the checkpoint of the archive has no row"))?;
+            checkpoint::checkout(tools, &folder, &env, n, &commit).await?;
         }
         if from <= 4 {
             step(4)?;

@@ -710,6 +710,19 @@ public final class ReviewController {
         }
     }
 
+    /// Card A42. "Show the folder" of a blocked chat (CONTRACTS-5.md 18.6):
+    /// the Files drawer, with that folder and every folder above it open.
+    /// `path` is relative to the workspace, with or without "/" at its end.
+    public func showFolder(_ path: String) {
+        var folder = ""
+        for part in path.split(separator: "/") {
+            folder = folder.isEmpty ? String(part) : folder + "/" + part
+            expanded.insert(folder)
+        }
+        filter = ""
+        openDrawer(.files)
+    }
+
     func send(_ action: FilesDrawerAction) {
         switch action {
         case .toggleFolder(let path):

@@ -124,7 +124,7 @@ pub fn mcp_config(tool: &Path, root: &Path, chat_id: &str) -> String {
 ///      `params`) it is `PROTOCOL_VERSION_DEFAULT`.
 ///    - `ping`: the result `{}`.
 ///    - `tools/list`: the result `{"tools":[<tool>]}` with the one tool
-///      `{"name":"workspace_info","description":<WORKSPACE_INFO_DESCRIPTION>,"inputSchema":{"type":"object","properties":{}}}`.
+///      `{"name":"workspace_info","description":<WORKSPACE_INFO_DESCRIPTION>,"inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}`.
 ///      No `nextCursor`. `params` is not read.
 ///    - `tools/call` with `params.name` = `workspace_info`: the result
 ///      `{"content":[{"type":"text","text":<the text below>}],"isError":false}`.
@@ -200,6 +200,8 @@ pub fn handle(message: &str, ctx: &HubContext) -> Option<String> {
                     "name": WORKSPACE_INFO,
                     "description": WORKSPACE_INFO_DESCRIPTION,
                     "inputSchema": {"type": "object", "properties": {}},
+                    // Codex asks before a tool with no `readOnlyHint` (CONTRACTS-5.md 14).
+                    "annotations": {"readOnlyHint": true},
                 }],
             },
         }),

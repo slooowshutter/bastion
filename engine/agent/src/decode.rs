@@ -200,12 +200,13 @@ impl AnyDecoder {
     }
 
     /// The newest turn when it ended at a usage limit (CONTRACTS-6.md 9.2).
-    /// Only Claude has the limit rule until the cards of Codex (12.4): the
-    /// other kinds give `None`.
+    /// Claude and Codex have the limit rule (12.4); an ACP agent never
+    /// ends a turn at a limit and gives `None`.
     pub fn limit_turn(&self) -> Option<LimitTurn> {
         match self {
             AnyDecoder::Claude(decoder) => decoder.limit_turn(),
-            AnyDecoder::Codex(_) | AnyDecoder::Acp(_) => None,
+            AnyDecoder::Codex(decoder) => decoder.limit_turn(),
+            AnyDecoder::Acp(_) => None,
         }
     }
 }

@@ -193,7 +193,9 @@ fn note_notice(state: &impl NoteState, obj: &Value, ts_ms: u64, raw_ref: Option<
     let notice = pb::Notice {
         level: notes::level_of(get_str(obj, "level")) as i32,
         text: get_str(obj, "text").to_string(),
-        ..Default::default()
+        // A note of part 3 has neither: both stay empty.
+        action: get_str(obj, "action").to_string(),
+        subject: get_str(obj, "subject").to_string(),
     };
     vec![make(ts_ms, &state.turn_id(), "", raw_ref, Body::Notice(notice))]
 }

@@ -393,6 +393,10 @@ public enum Theme {
         /// The small arrow of a pill, in `mute`, and the space before it. 459, 461.
         public static let pillChevron: CGFloat = 14
         public static let pillGap: CGFloat = 6
+        /// The model pill is at most this wide, its name cut with "…": the
+        /// name of a model of an ACP agent can be long
+        /// ("OpenCode/DeepSeek V4.1 Flash Free"). Card A42.
+        public static let modelPillMaxWidth: CGFloat = 160
         /// The attach button: round, with an icon of 16 in `mute`. 467, 468.
         public static let attachButton: CGFloat = 28
         public static let attachIcon: CGFloat = 16
@@ -464,6 +468,44 @@ public enum Theme {
         /// "+": round, with an icon of 16 in `mute`. 977, 978.
         public static let tabAddButton: CGFloat = 28
         public static let tabAddIcon: CGFloat = 16
+
+        // MARK: Part 5 (ours): the agent of a chat, cards A37 to A41
+
+        /// The arrow after "+" that opens the agent menu: this wide, as
+        /// high as "+", a `chevron.down` of 10 in `mute`, corners of 8
+        /// under the wash of the pointer. Card A37.
+        public static let tabAgentArrowWidth: CGFloat = 16
+        public static let tabAgentArrowIcon: CGFloat = 10
+        public static let tabAgentArrowRadius: CGFloat = 8
+        /// The note under a line of the agent menu: 12. Card A37.
+        public static let agentNoteSize: CGFloat = 12
+        /// The agent chip of the composer: a pill of `pillHeight` on
+        /// `raised` with corners of 8, its name at most 140 wide. Card A37.
+        public static let agentChipRadius: CGFloat = 8
+        public static let agentChipMaxWidth: CGFloat = 140
+        /// The line "This agent ends its turn after a deny." under the
+        /// buttons of an approval card of an ACP agent, this far under
+        /// them. Card A38.
+        public static let approvalDenyNoteTop: CGFloat = 6
+        /// The buttons under a notice of a blocked chat: 8 under its text,
+        /// 26 high, corners of 8, 12 at each side of the title, 12.5
+        /// medium, 8 apart. Card A41.
+        public static let noticeButtonsTop: CGFloat = 8
+        public static let noticeButtonHeight: CGFloat = 26
+        public static let noticeButtonRadius: CGFloat = 8
+        public static let noticeButtonPaddingX: CGFloat = 12
+        public static let noticeButtonSize: CGFloat = 12.5
+        public static let noticeButtonGap: CGFloat = 8
+        /// The line above the login terminal: 32 high, 16 from the left,
+        /// 12.5. Card A41.
+        public static let loginBarHeight: CGFloat = 32
+        public static let loginBarPaddingX: CGFloat = 16
+        public static let loginBarSize: CGFloat = 12.5
+        /// The menu of the model picker with the list of the engine: its
+        /// rows that are views are this wide, and its spinner this big.
+        /// Card A39.
+        public static let modelMenuWidth: CGFloat = 280
+        public static let modelSpinnerSize: CGFloat = 14
     }
 
     /// The colors and sizes of code: the peek and the editor (cards A25,
@@ -788,6 +830,32 @@ public enum Theme {
         public static let metaSize: CGFloat = 11.5
         /// The line of a problem: 13 in `del`.
         public static let problemSize: CGFloat = 13
+
+        // MARK: Part 5 (ours): the agents sheet and the sheets of a blocked chat
+
+        /// A row of the agents sheet: 10 above and under its lines, lines
+        /// of 16, 8 between the name and the kind, the command 12
+        /// monospaced, and the line of small buttons 22 high. Card A40.
+        public static let agentRowPaddingY: CGFloat = 10
+        public static let agentLineHeight: CGFloat = 16
+        public static let agentRowGap: CGFloat = 8
+        public static let agentRowButtonHeight: CGFloat = 22
+        public static let agentCommandSize: CGFloat = 12
+        /// The variables of the form of an agent: a box of 4 lines, 6 above
+        /// and under them. Card A40.
+        public static let agentVariablesLines = 4
+        public static let agentVariablesPaddingY: CGFloat = 6
+        /// A file in the confirmation of "Start anyway": its path 12.5
+        /// monospaced, its text 12 monospaced with lines of 17, 8 above
+        /// and under the block. Card A41.
+        public static let configPathSize: CGFloat = 12.5
+        public static let configTextSize: CGFloat = 12
+        public static let configTextLineHeight: CGFloat = 17
+        public static let configBlockPaddingY: CGFloat = 8
+        /// The question of a restore that needs the owner: 560 wide, so
+        /// the three buttons of a damaged checkpoint fit in one row
+        /// between the paddings; 220 high. Card A41.
+        public static let checkpointCheckSize = NSSize(width: 560, height: 220)
     }
 
     /// The usage sheet (card A32b). Ours: design 15 draws no usage view.

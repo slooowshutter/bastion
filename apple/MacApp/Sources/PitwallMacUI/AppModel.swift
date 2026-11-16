@@ -226,6 +226,23 @@ public final class AppModel {
                 || self?.archive.hasSheet == true || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
+        // Card A42: the terminals, the editor and the Files drawer that the
+        // buttons of part 5 open.
+        chat.showTerminal = { [weak self] _, terminalID in
+            self?.openedTabID = terminalID
+            self?.render()
+        }
+        chat.openTerminalThere = { [weak self] hostID, workspaceID in
+            Task { [weak self] in
+                do {
+                    try await self?.newTerminal(onHost: hostID, workspaceID: workspaceID)
+                } catch {
+                    self?.notice("No terminal was opened in the workspace: \(error)")
+                }
+            }
+        }
+        chat.openFile = { [weak self] path in self?.review.openEditor(path) }
+        chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
         review.selection = { [weak self] in self?.work.selected }
         review.hosts = { [weak self] in self?.workHosts() ?? [] }
         review.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -287,6 +304,11 @@ public final class AppModel {
             self.showChat(chatID, inWorkspace: chat.workspaceID)
         }
         usage.changed = { [weak self] in self?.render() }
+        // Card A42: the limit lines follow the capability `limits` (CONTRACTS-5.md 18.2).
+        usage.chatsAndAgents = { [weak self] hostID in
+            let work = self?.hosts[hostID]?.work
+            return (work?.chats ?? [], work?.agents ?? [])
+        }
         shell.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
     }
@@ -523,8 +545,23 @@ public final class AppModel {
         return record
     }
 
+    /// How the app reaches a host. A test gives a host in memory.
+    var dialer: @MainActor (HostRecord) -> any TransportDialer = { record in
+        switch record.endpoint {
+        case .local(let socketPath): LocalSocketDialer(path: socketPath)
+        case .webSocket(let url): WebSocketDialer(url: url)
+        }
+    }
+
     /// Tests only (card A713): the connection of a host, in place of one to its endpoint.
     var makeConnection: (@MainActor (HostRecord) -> Connection)?
+
+    /// Connects one more host, after those of the start. For a test with a
+    /// host in memory (`dialer`): the Local engine is not started.
+    func addHost(_ record: HostRecord) async throws {
+        try await connect(record)
+        render()
+    }
 
     /// Connects to a host. A test calls it with `makeConnection` set: a host in memory, no engine.
     func connect(_ record: HostRecord) async throws {
@@ -533,11 +570,7 @@ public final class AppModel {
             notice("\(record.name) has no token on this Mac. Pair it again.")
             return
         }
-        let dialer: any TransportDialer
-        switch record.endpoint {
-        case .local(let socketPath): dialer = LocalSocketDialer(path: socketPath)
-        case .webSocket(let url): dialer = WebSocketDialer(url: url)
-        }
+        let dialer = dialer(record)
         // A host takes only a client of its own build. The Local engine is
         // the one of this app. A remote host gets the same programs from the
         // same deploy, so its build is the build of this engine too.
@@ -710,6 +743,8 @@ public final class AppModel {
         host.watched = now
         hosts[hostID] = host
         views.keep(only: Set(hosts.values.flatMap(\.watched)))
+        // A login tab that closed: the agent is checked again (card A42).
+        chat.terminalsListed(now, onHost: hostID)
     }
 
     /// The connection to the Local engine is down. When its process is gone
@@ -1189,9 +1224,11 @@ public final class AppModel {
         // terminals are in the Terminal drawer then.
         chat.follow()
         review.follow()
+        // A terminal of `open_agent_login` belongs to no workspace: it shows
+        // in every one while it is open (card A42).
         let shown = inputs.map { input in
             var input = input
-            input.state.terminals.removeAll { $0.workspaceID != workspaceID }
+            input.state.terminals.removeAll { $0.workspaceID != workspaceID && !chat.isAgentTerminal($0.id) }
             return input
         }
         // A terminal that the host named ("Setup", "GitHub login") shows that name.
@@ -1274,9 +1311,10 @@ public final class AppModel {
             shell.window?.makeFirstResponder(shownView)
         }
         let view = selected.flatMap { surface(of: $0.id) }
+        loginViews = loginViews.filter { chat.isAgentTerminal($0.key) }
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
-            shell.setTerminalView(view)
+            shell.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
             if let view, view.window != nil, work.sheet == nil, !chat.hasSheet, !pairing.hasSheet {
@@ -1288,6 +1326,30 @@ public final class AppModel {
 
     /// The "Setup" terminals that showed by themselves already.
     private var setupsShown: Set<String> = []
+    /// Card A42: the terminals of `open_agent_login` with their line.
+    private var loginViews: [String: LoginTerminalView] = [:]
+
+    /// The view of a terminal in the slot: a terminal of `open_agent_login`
+    /// has its line above it (CONTRACTS-5.md 18.5).
+    private func terminalView(_ terminalID: String?, _ surface: NSView?) -> NSView? {
+        guard let terminalID, let surface, let line = chat.loginLine(ofTerminal: terminalID) else { return surface }
+        if let known = loginViews[terminalID], known.terminal === surface { return known }
+        let view = LoginTerminalView(terminal: surface, line: line)
+        loginViews[terminalID] = view
+        return view
+    }
+
+    /// Card A42. The agents sheet of the host whose work the window shows:
+    /// the menu of the app (CONTRACTS-5.md 18.4). Not while another sheet
+    /// is over the window.
+    public func openAgentsSheet() {
+        let otherSheet = work.sheet != nil || review.hasSheet || usage.hasSheet || archive.hasSheet || serversSheet != nil
+        guard !otherSheet, let hostID = work.currentHostID ?? order.first else {
+            NSSound.beep()
+            return
+        }
+        chat.openAgentsSheet(onHost: hostID)
+    }
     private var shownTerminalID: String?
     /// The tab that was selected last in each workspace. The key "" is for
     /// the terminals of no workspace.

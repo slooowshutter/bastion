@@ -1,0 +1,1 @@
+host_event { handle: 1 seq: 79 agent_removed { id: "gemini" } }
