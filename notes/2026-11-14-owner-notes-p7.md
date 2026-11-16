@@ -142,3 +142,9 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 
 > can youuse my browser to set/get them?
 
+## p7-13, 17 Nov 2026, about 00:00: after the lead said that Chrome was not signed in to the Apple developer account
+
+With a screenshot of the page "Certificates, Identifiers & Profiles" of his Apple developer account, signed in, in the tab that the lead had opened.
+
+> its connected
+
