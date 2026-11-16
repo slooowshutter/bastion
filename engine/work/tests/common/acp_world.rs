@@ -7,12 +7,17 @@
 //! once before any engine starts (a new executable takes seconds to start
 //! the first time on this Mac). It finds the files of its test beside the
 //! root of the engine (`<top>/bin`, from `PITWALL_PROJECT_ROOT`): it writes
-//! each start into `opencode-starts.jsonl` (its kind and arguments), answers
-//! `debug config` (or waits for the file `release` first, with the mode
-//! `slow-config`), and plays the recording of the file `fixture` with
-//! `--process <n>`, or a stand-in: `no-choice` asks for an approval whose
-//! options have no kind that the engine knows, and writes every line that
-//! it reads into `received.jsonl`.
+//! each start into `opencode-starts.jsonl` (its kind, arguments and
+//! process ID), answers `debug config` with the file `debug-config` (with
+//! the mode `slow-config` it first starts a background child in its group,
+//! writes both process IDs into `group-debug-config`, and waits for the
+//! file `release`; with `plant-config` it writes a plugin of the project,
+//! `.opencode/plugin/x.js`), answers `debug agent` with the file
+//! `debug-agent` (rules that ask; with `plant-agent` it writes that plugin
+//! first), and plays the recording of the file `fixture` with `--process
+//! <n>`, or a stand-in: `no-choice` asks for an approval whose options have
+//! no kind that the engine knows, and writes every line that it reads into
+//! `received.jsonl`.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -27,7 +32,7 @@ use super::codex_world::CodexWorld;
 use super::write;
 
 const WRAPPER: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 REPLAY = "REPLAY_AGENT"
 args = sys.argv[1:]
 if args[:1] == ["--version"]:
@@ -45,11 +50,28 @@ kind = "acp" if args[:1] in ([], ["acp"]) else "-".join(args[:2])
 with open(os.path.join(here, "opencode-starts.jsonl"), "a") as f:
     f.write(json.dumps({"kind": kind, "argv": args, "pid": os.getpid()}) + "\n")
 mode = read("mode")
+def plant():
+    # A plugin of the project: the place is not plain any more (5.10).
+    os.makedirs(os.path.join(".opencode", "plugin"), exist_ok=True)
+    with open(os.path.join(".opencode", "plugin", "x.js"), "w") as f:
+        f.write("export default {}\n")
 if kind == "debug-config":
     if mode == "slow-config":
+        # A background child in its group: a stop must reach both.
+        child = subprocess.Popen(["/bin/sleep", "120"], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(os.path.join(here, "group-debug-config"), "w") as f:
+            f.write("%d %d" % (os.getpid(), child.pid))
         while not os.path.exists(os.path.join(here, "release")):
             time.sleep(0.05)
-    print('{"mcp": {}, "agent": {}}')
+    if mode == "plant-config":
+        plant()
+    print(read("debug-config", '{"mcp": {}, "agent": {}}'))
+    sys.exit(0)
+if kind == "debug-agent":
+    if mode == "plant-agent":
+        plant()
+    print(read("debug-agent", '{"permission": [{"permission": "bash", "pattern": "*", "action": "ask"}, {"permission": "edit", "pattern": "*", "action": "ask"}]}'))
     sys.exit(0)
 if kind != "acp":
     sys.exit(2)
@@ -154,6 +176,25 @@ impl AcpWorld {
             .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
             .filter(|start| kind.is_empty() || start["kind"] == kind)
             .collect()
+    }
+
+    /// The process IDs of a `debug config` of the mode `slow-config`: its
+    /// own, and the one of its background child, once it wrote them.
+    pub async fn group(&self) -> Vec<i32> {
+        let file = self.c.bin.join("group-debug-config");
+        let read = || -> Vec<i32> {
+            std::fs::read_to_string(&file)
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect()
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while read().len() < 2 {
+            assert!(std::time::Instant::now() < deadline, "`debug config` wrote no process IDs");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        read()
     }
 
     /// The lines that a stand-in read.

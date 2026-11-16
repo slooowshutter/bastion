@@ -158,19 +158,22 @@ pub fn agent_env(engine_env: &[(String, String)], agent: &pb::Agent, home: &Path
 /// The whole environment of a process of a chat or a side process of an
 /// agent (CONTRACTS-3.md 6.2, CONTRACTS-5.md 5.1, 5.9, 7.1), built on
 /// `agent_env`, the one rule of the variables of the engine (card E61):
-/// the variables of the engine with `workspace` (the variables of the
-/// workspace, empty for a side process) in place of the ones with the same
-/// name, then `agent_env` of that list for the entry and the account, then
-/// `extra` (for OpenCode `OPENCODE_CONFIG_CONTENT`), each in place of the
-/// one with the same name.
+/// `engine` (the variables of the engine, `engine_env`) with `workspace`
+/// (the variables of the workspace, empty for a side process) in place of
+/// the ones with the same name, then `agent_env` of that list for the entry
+/// and the account, then `extra` (for OpenCode `OPENCODE_CONFIG_CONTENT`),
+/// each in place of the one with the same name. So the `CODEX_` variables
+/// of the engine never reach Codex, nor its `OPENCODE_` ones (but
+/// `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`) OpenCode.
 pub(crate) fn chat_env(
+    engine: &[(String, String)],
     agent: &pb::Agent,
     home: &Path,
     account: &str,
     workspace: &[(String, String)],
     extra: &[(String, String)],
 ) -> Vec<(String, String)> {
-    let mut base = engine_env();
+    let mut base = engine.to_vec();
     base.retain(|(name, _)| !workspace.iter().any(|(own, _)| own == name));
     base.extend(workspace.iter().cloned());
     let mut env = agent_env(&base, agent, home, account);
@@ -567,6 +570,142 @@ mod tests {
         ];
         let env = agent_env(&engine, &entry("codex", pb::AgentKind::Codex, "codex"), Path::new("/h"), "a");
         assert_eq!(env, vec![("OPENCODE_CONFIG_DIR".to_string(), "/Users/owner/oc".to_string())]);
+    }
+
+    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+        list.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
+    }
+
+    /// The variables of an engine started inside Codex and OpenCode.
+    fn planted_engine() -> Vec<(String, String)> {
+        pairs(&[
+            ("PATH", "/usr/bin:/bin"),
+            ("CODEX_X", "1"),
+            ("CODEX_HOME", "/home/ana/.codex-x"),
+            ("CODEX_SANDBOX", "seatbelt"),
+            ("OPENCODE_X", "1"),
+            ("OPENCODE_PERMISSION", "{\"bash\":\"allow\"}"),
+            ("OPENCODE_CONFIG", "/home/ana/oc.json"),
+            ("OPENCODE_CONFIG_DIR", "/home/ana/oc"),
+            ("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}"),
+            ("opencode_lower", "kept: names compare with their case"),
+            ("LANG", "fr"),
+            ("HOME", "/home/ana"),
+        ])
+    }
+
+    /// E61 round 2, item 6 (with the cases of E59's
+    /// `e59_no_codex_variable_of_the_engine_reaches_the_agent`): a Codex
+    /// process gets no `CODEX_` variable of the engine, the workspace and
+    /// then the entry win, and `CODEX_HOME` is the folder of its account;
+    /// for `a` and a model provider it is not set at all.
+    #[test]
+    fn e61_chat_env_of_codex_drops_the_codex_variables_of_the_engine() {
+        let mut codex = entry("codex", pb::AgentKind::Codex, "codex");
+        codex.env = vec![pb::AgentEnv {
+            name: "PITWALL_WORKSPACE".into(),
+            value: "entry".into(),
+        }];
+        let workspace = pairs(&[("PITWALL_PORT", "4010"), ("LANG", "C"), ("PITWALL_WORKSPACE", "w")]);
+        let home = Path::new("/home/ana");
+        let env = chat_env(&planted_engine(), &codex, home, "b", &workspace, &[]);
+        assert_eq!(
+            env,
+            pairs(&[
+                ("PATH", "/usr/bin:/bin"),
+                ("OPENCODE_X", "1"),
+                ("OPENCODE_PERMISSION", "{\"bash\":\"allow\"}"),
+                ("OPENCODE_CONFIG", "/home/ana/oc.json"),
+                ("OPENCODE_CONFIG_DIR", "/home/ana/oc"),
+                ("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}"),
+                ("opencode_lower", "kept: names compare with their case"),
+                ("HOME", "/home/ana"),
+                ("PITWALL_PORT", "4010"),
+                ("LANG", "C"),
+                ("PITWALL_WORKSPACE", "entry"),
+                ("CODEX_HOME", "/home/ana/.codex-b"),
+            ])
+        );
+        for account in ["a", "provider:local"] {
+            let env = chat_env(&planted_engine(), &codex, home, account, &[], &[]);
+            assert!(env.iter().all(|(name, _)| !name.starts_with("CODEX_")), "{account}: {env:?}");
+        }
+    }
+
+    /// E61 round 2, item 6 (with the cases of E60's
+    /// `e60_the_environment_drops_the_opencode_variables_of_the_engine` and
+    /// `e60_the_config_variable_is_the_one_of_opencode_config`): an
+    /// OpenCode process gets no `OPENCODE_` variable of the engine but
+    /// `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR` (names compare with their
+    /// case); the workspace, then the entry, then `OPENCODE_CONFIG_CONTENT`
+    /// of the engine's own, last.
+    #[test]
+    fn e61_chat_env_of_opencode_drops_the_opencode_variables_of_the_engine() {
+        let mut opencode = entry("opencode", pb::AgentKind::Acp, "opencode");
+        opencode.flavor = "opencode".into();
+        opencode.env = vec![
+            pb::AgentEnv {
+                name: "LOG".into(),
+                value: "1".into(),
+            },
+            pb::AgentEnv {
+                name: "PITWALL_WORKSPACE".into(),
+                value: "entry".into(),
+            },
+        ];
+        let workspace = pairs(&[("PITWALL_WORKSPACE", "w"), ("HOME", "/home/ws")]);
+        let content = pairs(&[("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}")]);
+        let env = chat_env(&planted_engine(), &opencode, Path::new("/home/ana"), "a", &workspace, &content);
+        assert_eq!(
+            env,
+            pairs(&[
+                ("PATH", "/usr/bin:/bin"),
+                ("CODEX_X", "1"),
+                ("CODEX_HOME", "/home/ana/.codex-x"),
+                ("CODEX_SANDBOX", "seatbelt"),
+                ("OPENCODE_CONFIG", "/home/ana/oc.json"),
+                ("OPENCODE_CONFIG_DIR", "/home/ana/oc"),
+                ("opencode_lower", "kept: names compare with their case"),
+                ("LANG", "fr"),
+                ("HOME", "/home/ws"),
+                ("LOG", "1"),
+                ("PITWALL_WORKSPACE", "entry"),
+                ("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}"),
+            ])
+        );
+        // `debug config` and a plain ACP agent: no such variable at all.
+        let plain = chat_env(&planted_engine(), &opencode, Path::new("/home/ana"), "a", &workspace, &[]);
+        assert!(plain.iter().all(|(name, _)| name != "OPENCODE_CONFIG_CONTENT"), "{plain:?}");
+    }
+
+    /// E61 round 2, item 6 (E59's `e59_the_process_gets_exactly_its_environment`
+    /// on the path of the engine): a process started as the engine starts a
+    /// Codex process (`AgentProcess::start_command` with the list of
+    /// `chat_env`) gets the variables of its workspace, and no `CODEX_`
+    /// variable but the `CODEX_HOME` of its account.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e61_a_codex_process_gets_exactly_the_environment_of_chat_env() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let program = dir.path().join("codex");
+        script(&program, "env > env.txt; read line");
+        let codex = entry("codex", pb::AgentKind::Codex, "codex");
+        let workspace = pairs(&[("PITWALL_WORKSPACE", "lima")]);
+        let env = chat_env(&planted_engine(), &codex, dir.path(), "b", &workspace, &[]);
+        let argv = [program.to_string_lossy().into_owned(), "app-server".to_string()];
+        let (mut process, mut output) =
+            pitwall_agent::claude::driver::AgentProcess::start_command(&argv, dir.path(), &env, "test").expect("started");
+        let file = dir.path().join("env.txt");
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("CODEX_HOME")) {
+            assert!(std::time::Instant::now() < deadline, "the stand-in wrote no environment");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        process.stop().await;
+        while output.recv().await.is_some() {}
+        let text = std::fs::read_to_string(&file).expect("env");
+        assert!(text.lines().any(|line| line == "PITWALL_WORKSPACE=lima"), "{text}");
+        let codex_lines: Vec<String> = text.lines().filter(|line| line.starts_with("CODEX_")).map(str::to_string).collect();
+        assert_eq!(codex_lines, [format!("CODEX_HOME={}", dir.path().join(".codex-b").display())]);
     }
 
     #[tokio::test(flavor = "multi_thread")]

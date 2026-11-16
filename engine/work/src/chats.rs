@@ -181,6 +181,10 @@ const AGENT: &str = "claude";
 /// agent before it is forgotten.
 const NEW_SESSION: &str = "A new session of the agent starts here. The agent does not remember the turns above.";
 
+/// The notice of the engine after an error answer of Claude to the start
+/// request, whose words the decoder wrote (CONTRACTS-5.md 18.6).
+const REFUSED_START: &str = "The agent did not start: it refused the start request. The prompt waits in the queue.";
+
 /// Why a process of a chat of an agent that the registry does not hold
 /// does not start (CONTRACTS-5.md section 21 rule 2).
 const NO_AGENT: &str = "This chat's agent is not in the list of agents";
@@ -249,8 +253,9 @@ pub(crate) struct Chat {
     exited: watch::Sender<u64>,
     /// How many times the owner stopped the chat (`stop_chat`, an archive).
     /// It counts before the stop takes the lock: a start that holds the
-    /// lock, or that runs beside it, compares it right before its program
-    /// runs, and starts nothing after a stop (lead additions 2 and 20).
+    /// lock, or that runs beside it, compares it before each of its side
+    /// commands and right before its program runs, and starts nothing after
+    /// a stop (lead additions 2 and 20; E61 round 2, items 2, 8 and 9).
     stops: AtomicU64,
     state: AsyncMutex<State>,
 }
@@ -338,10 +343,17 @@ pub(crate) struct State {
     /// The conversation of an ACP chat (section 7, card E60).
     acp: acp::AcpState,
     /// A start of a Codex or ACP process runs beside the lock (its check of
-    /// 5.10, its side commands): its number. `stop_chat` takes it back.
-    starting: Option<u64>,
+    /// 5.10, its side commands): its number, and `Chat::stops` when it
+    /// began. A stop of the owner counts `stops`, which takes it back
+    /// (`Engine::start_runs`); a newer start takes its place.
+    starting: Option<(u64, u64)>,
     /// The number of the newest start beside the lock.
     start_tokens: u64,
+    /// `Chat::stops` as the newest stop of the owner left it, under the
+    /// lock (`owner_stop`). A start begins with this count, not with the
+    /// one of now: a stop that counted before the start began, and takes
+    /// the lock after it, takes it back too.
+    stops_seen: u64,
     /// The entry of the chat names a model provider (CONTRACTS-5.md 13.1,
     /// 17.2): no account to change, no limit windows, no limit rule. Read
     /// from the entry at `create_chat` and at each start.
@@ -353,6 +365,40 @@ pub(crate) struct State {
 enum Prepared {
     Codex(codex::CodexPrep),
     Acp(acp::AcpPrep),
+}
+
+/// Frees `starting` when a start beside the lock ends while it is still
+/// the chat's start: at its end, at a stop that took it back, and at a
+/// panic (lead item 16), which would else leave the chat with a start that
+/// never ends, so that no prompt starts a process until a stop.
+struct StartGuard {
+    chat: Arc<Chat>,
+    token: u64,
+}
+
+impl Drop for StartGuard {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            tracing::error!(chat = %self.chat.chat_id, "a start of an agent process ended in a panic");
+        }
+        let token = self.token;
+        let free = move |st: &mut State| {
+            if st.starting.is_some_and(|(started, _)| started == token) {
+                st.starting = None;
+            }
+        };
+        if let Ok(mut st) = self.chat.state.try_lock() {
+            return free(&mut st);
+        }
+        // The lock is busy: a task frees it as soon as it can.
+        let chat = self.chat.clone();
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move { free(&mut *chat.state.lock().await) });
+            }
+            Err(error) => tracing::error!(%error, chat = %self.chat.chat_id, "the start of a chat could not be freed"),
+        }
+    }
 }
 
 /// A prompt that the engine makes: the blocks of the turn that ended at a
@@ -1397,11 +1443,9 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts the agent process of a chat (6.2), by the kind of its agent,
-    /// with the lock of the chat held throughout: the Claude start below,
-    /// or a Codex or ACP start (`prepare_start`, then `spawn_prepared`;
-    /// CONTRACTS-5.md sections 5 and 7). `start_head` starts Codex and ACP
-    /// beside the lock instead (`begin_start`); this form is for
+    /// Starts the Claude process of a chat (6.2), with the lock of the
+    /// chat held throughout. A Codex or ACP chat gets a start beside the
+    /// lock (`begin_start`; CONTRACTS-5.md sections 5 and 7), also for
     /// `list_models` (11.2). A start that failed is the notice of 18.6.
     ///
     /// A boxed future: the reader task that it starts comes back here for
@@ -1419,16 +1463,15 @@ impl Engine {
         if self.chats_stopping() {
             return Err(Failed::stopped());
         }
-        let stops = chat.stops.load(Ordering::SeqCst);
-        let agent = self.entry_of(st)?;
-        match st.decoder.kind() {
-            AgentKind::Claude => self.start_claude(chat, st, &agent, stops).await,
-            _ => {
-                let account = st.row.account.clone();
-                let prepared = self.prepare_start(chat, &agent, &account).await?;
-                self.spawn_prepared(chat, st, prepared, stops).await
-            }
+        // Codex and ACP never start under the lock: their side commands run
+        // beside it (`begin_start`).
+        if st.decoder.kind() != AgentKind::Claude {
+            self.begin_start(chat, st);
+            return Ok(());
         }
+        let stops = st.stops_seen;
+        let agent = self.entry_of(st)?;
+        self.start_claude(chat, st, &agent, stops).await
     }
 
     /// The entry of the chat's agent, read at each start: a change of its
@@ -1448,25 +1491,59 @@ impl Engine {
     /// A start of a Codex or ACP process beside the lock of the chat (lead
     /// additions 2 and 20 of card E61): the check of 5.10 and the side
     /// commands of the agent (`config/read`, `debug config`, `debug agent`)
-    /// run with no lock held, so `stop_chat`, an interrupt and the snapshot
-    /// of the host never wait for them. Then, under the lock again, the
-    /// start goes on only when it is still the chat's start (`stop_chat`
-    /// takes it back), no stop was asked, the engine does not stop, and the
-    /// place passes the check of 5.10 with its files of that moment.
+    /// run with no lock held, so `stop_chat`, an interrupt, `send_prompt`
+    /// and the snapshot of the host never wait for them. Each side command
+    /// of OpenCode starts only while the start holds (`start_holds`), and
+    /// `stop_chat` and an archive kill its group (`AcpState::kill_side`).
+    /// Then, under the lock again, the start goes on only when it still
+    /// holds, and the place passes the check of 5.10 with its files of
+    /// that moment; the stop of the owner is compared once more right
+    /// before the program runs.
     fn begin_start(&self, chat: &Arc<Chat>, st: &mut State) {
         st.start_tokens += 1;
         let token = st.start_tokens;
-        st.starting = Some(token);
-        let stops = chat.stops.load(Ordering::SeqCst);
+        st.starting = Some((token, st.stops_seen));
         let (engine, chat) = (self.clone(), chat.clone());
-        tokio::spawn(async move { engine.start_beside(chat, token, stops).await });
+        tokio::spawn(async move { engine.start_beside(chat, token).await });
     }
 
-    async fn start_beside(self, chat: Arc<Chat>, token: u64, stops: u64) {
+    /// A start beside the lock runs for the chat, and no stop of the owner
+    /// came since it began: it gives the head of the queue when it is
+    /// ready.
+    fn start_runs(&self, chat: &Chat, st: &State) -> bool {
+        st.starting.is_some_and(|(_, stops)| stops == chat.stops.load(Ordering::SeqCst))
+    }
+
+    /// The start beside the lock with the number `token` may go on: it is
+    /// still the chat's start, no stop of the owner or archive came since
+    /// it began (`Chat::stops`), the engine does not stop, no process
+    /// runs, and the workspace is not archived nor on its way there. Under
+    /// the lock: before each side command of OpenCode, after the side
+    /// commands, and right before the program runs.
+    fn start_holds(&self, chat: &Chat, st: &State, token: u64) -> bool {
+        let own = st
+            .starting
+            .is_some_and(|(started, stops)| started == token && stops == chat.stops.load(Ordering::SeqCst));
+        if !own || self.chats_stopping() || st.run.is_some() {
+            return false;
+        }
+        match self.workspace(&chat.workspace_id) {
+            Ok(workspace) => self.not_archived(&workspace).is_ok(),
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the workspace of a chat that starts could not be read: the start stops");
+                false
+            }
+        }
+    }
+
+    async fn start_beside(self, chat: Arc<Chat>, token: u64) {
+        // A panic below must not leave the chat with a start that never
+        // ends (lead item 16).
+        let _free = StartGuard { chat: chat.clone(), token };
         let begun = {
             let mut st = chat.state.lock().await;
-            if st.starting != Some(token) {
-                return;
+            if !self.start_holds(&chat, &st, token) {
+                return self.start_taken_back(&chat, &mut st, token);
             }
             match self.entry_of(&mut st) {
                 Ok(agent) => Ok((agent, st.row.account.clone())),
@@ -1475,17 +1552,18 @@ impl Engine {
         };
         let prepared = match begun {
             Ok((agent, account)) => self
-                .prepare_start(&chat, &agent, &account)
+                .prepare_start(&chat, token, &agent, &account)
                 .await
                 .map(|prepared| (prepared, account)),
             Err(failed) => Err(failed),
         };
         let mut st = chat.state.lock().await;
-        // `stop_chat`, or a newer start, took this one back.
-        if st.starting != Some(token) {
-            return;
+        // `stop_chat`, an archive, the planned stop of the engine, or a
+        // newer start took this one back: no notice, whatever the side
+        // commands answered (a killed one fails).
+        if !self.start_holds(&chat, &st, token) {
+            return self.start_taken_back(&chat, &mut st, token);
         }
-        st.starting = None;
         let started = match prepared {
             // The account changed while the side commands ran: they read
             // the config of the other one, so the start begins again.
@@ -1493,11 +1571,19 @@ impl Engine {
                 self.begin_start(&chat, &mut st);
                 return;
             }
-            Ok((prepared, _)) => self.spawn_prepared(&chat, &mut st, prepared, stops).await,
+            Ok((prepared, _)) => self.spawn_prepared(&chat, &mut st, prepared, token).await,
             Err(failed) => Err(failed),
         };
+        st.starting = None;
+        // `acp_spawn` took it; a start that did not get there leaves no
+        // start of `list_models` behind.
+        st.acp.models_only = false;
         if let Err(failed) = started {
             self.notice_with(&chat, &mut st, pb::NoticeLevel::Error, &failed.text, failed.action, &failed.subject);
+            // `list_models` answers with the text of the notice (11.2).
+            if st.decoder.kind() == AgentKind::Acp && !failed.text.is_empty() {
+                st.acp.failed = Some(failed.text.clone());
+            }
             if st.run.is_none() {
                 self.park_again(&chat, &mut st);
             }
@@ -1505,31 +1591,37 @@ impl Engine {
         self.publish_chat(&mut st);
     }
 
+    /// A start beside the lock that a stop took back: nothing starts, and
+    /// that is no notice. Still the chat's start: it ends here, and the
+    /// prompt of the engine after a limit waits. A newer start has the chat
+    /// now: nothing changes.
+    fn start_taken_back(&self, chat: &Chat, st: &mut State, token: u64) {
+        if !st.starting.is_some_and(|(started, _)| started == token) {
+            return;
+        }
+        st.starting = None;
+        st.acp.models_only = false;
+        self.park_again(chat, st);
+        self.publish_chat(st);
+    }
+
     /// What a start of a Codex or ACP process does before its program runs,
     /// with no lock of the chat (5.10, 5.8, 7.1).
-    async fn prepare_start(&self, chat: &Chat, agent: &pb::Agent, account: &str) -> Result<Prepared, Failed> {
+    async fn prepare_start(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<Prepared, Failed> {
         match kind_of_entry(agent) {
-            Some(AgentKind::Codex) => self.codex_prepare(chat, agent, account).await.map(Prepared::Codex),
-            Some(AgentKind::Acp) => self.acp_prepare(chat, agent).await.map(Prepared::Acp),
+            Some(AgentKind::Codex) => self.codex_prepare(chat, token, agent, account).await.map(Prepared::Codex),
+            Some(AgentKind::Acp) => self.acp_prepare(chat, token, agent).await.map(Prepared::Acp),
             _ => Err(Failed::new(format!("{NO_AGENT}."), "manage_agents")),
         }
     }
 
-    /// The checks right before a program of a prepared start runs, under
-    /// the lock of the chat, then the start itself. A stop that came since
-    /// the start began, a planned stop of the engine, an archive, or a
-    /// process that runs already: nothing starts, and that is no notice.
-    async fn spawn_prepared(&self, chat: &Arc<Chat>, st: &mut State, prepared: Prepared, stops: u64) -> Result<(), Failed> {
-        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != stops || st.run.is_some() {
-            return Err(Failed::stopped());
-        }
-        let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
-        if self.not_archived(&workspace).is_err() {
-            return Err(Failed::stopped());
-        }
+    /// The start of a prepared Codex or ACP process, under the lock of the
+    /// chat, after `start_holds`: each kind checks 5.10 again and the stop
+    /// of the owner once more right before its program runs.
+    async fn spawn_prepared(&self, chat: &Arc<Chat>, st: &mut State, prepared: Prepared, token: u64) -> Result<(), Failed> {
         match prepared {
-            Prepared::Codex(prepared) => self.codex_spawn(chat, st, prepared).await,
-            Prepared::Acp(prepared) => self.acp_spawn(chat, st, prepared).await,
+            Prepared::Codex(prepared) => self.codex_spawn(chat, st, prepared, token).await,
+            Prepared::Acp(prepared) => self.acp_spawn(chat, st, prepared, token).await,
         }
     }
 
@@ -1799,10 +1891,13 @@ impl Engine {
                 self.set_slot(&chat.chat_id, Some(Instant::now()));
                 self.start_head(chat, st, false).await;
             }
-            // The decoder made the notice of the error. The start failed.
-            // This is the reader task, which writes the note `exit`: it
-            // must not wait for that note.
+            // The decoder made the notice of the error, with the words of
+            // the agent and no action; the notice of the engine after it
+            // has `retry` (18.6, lead decision of E61 round 2). The start
+            // failed. This is the reader task, which writes the note
+            // `exit`: it must not wait for that note.
             Some(false) => {
+                self.notice_with(chat, st, pb::NoticeLevel::Error, REFUSED_START, "retry", "");
                 self.begin_stop(chat, st, "stopped");
             }
             None => {}
@@ -2080,7 +2175,7 @@ impl Engine {
         match (&st.run, st.process.is_some()) {
             (None, _) if !asked => {}
             // A start beside the lock runs: it gives the head when it is ready.
-            (None, _) if st.starting.is_some() => {}
+            (None, _) if self.start_runs(chat, st) => {}
             // Codex and ACP run their side commands beside the lock.
             (None, _) if st.decoder.kind() != AgentKind::Claude => self.begin_start(chat, st),
             (None, _) => {
@@ -2751,10 +2846,10 @@ impl Engine {
     /// (9.2); ACP a `choice_id` of the pending request, or the first choice
     /// whose kind is the decision (9.3). Else `INVALID_ARGUMENT`, and
     /// nothing is written. A request that is not pending answers `done`
-    /// and changes nothing. For a pending one the note `approval` (for
-    /// Codex and ACP with the key `choice`: the option ID, or empty) comes
-    /// first, then the answer to the agent (9.1 rule 2). `message` is read only for a chat with
-    /// the capability `deny_message` (9.1 rule 4).
+    /// and changes nothing. For a pending one the note `approval`, with
+    /// the key `choice` (the option ID of ACP, else empty), comes first,
+    /// then the answer to the agent (9.1 rule 2). `message` is read only
+    /// for a chat with the capability `deny_message` (9.1 rule 4).
     pub(crate) async fn answer_approval(&self, answer: pb::AnswerApproval) -> Result<(), EngineError> {
         // A question of the engine writes no line to the agent: it is told
         // apart before anything is written (CONTRACTS-4.md 9 rule 3).
@@ -2811,11 +2906,10 @@ impl Engine {
                     "type": "control_response",
                     "response": { "subtype": "success", "request_id": answer.request_id, "response": response },
                 });
-                // The note first, then the line (section 8 rule 2). It keeps
-                // its form of part 3 (the test `e37_an_approval_that_the_owner_allows`
-                // holds it): no key `choice`.
-                let note = notes::approval(&answer.request_id, outcome, pb::ApprovalBy::User);
-                self.record(&chat, &mut st, Source::Engine, &note)?;
+                // The note first, then the line (section 8 rule 2), with the
+                // key `choice`, empty, as for every kind (9.1 rule 5,
+                // section 22; lead decision of E61 round 2).
+                self.record(&chat, &mut st, Source::Engine, &approval_note(&answer.request_id, outcome, ""))?;
                 self.send_line(&chat, &mut st, line.to_string().as_bytes(), None).await?;
             }
             AgentKind::Codex => {
@@ -2847,19 +2941,41 @@ impl Engine {
 
     pub(crate) async fn stop_chat(&self, chat_id: &str) -> Result<(), EngineError> {
         let chat = self.chat(chat_id)?;
-        // Before the lock: a start that holds it starts nothing after this.
+        // Before the lock: a start that holds it, or that runs beside it,
+        // starts nothing after this.
         chat.stops.fetch_add(1, Ordering::SeqCst);
         let mut st = chat.state.lock().await;
-        // The owner stops the chat: the engine starts no process for it
-        // after the end of this one (the change of account at a limit asks
-        // for one, CONTRACTS-6.md 9.2). What waits stays for `retry_chat`.
-        // A start beside the lock is taken back.
-        st.want_start = false;
-        st.starting = None;
-        self.park_again(&chat, &mut st);
+        let side = self.owner_stop(&chat, &mut st);
         self.publish_chat(&mut st);
-        self.stop_process(&chat, st, "stopped").await;
+        tokio::join!(self.stop_process(&chat, st, "stopped"), self.end_side(&chat, side));
         Ok(())
+    }
+
+    /// A stop of the owner (`stop_chat`, step 1 of an archive), under the
+    /// lock, after `Chat::stops` counted it: the engine starts no process
+    /// for the chat after the end of this one (the change of account at a
+    /// limit asks for one, CONTRACTS-6.md 9.2), nor the one start more of a
+    /// process that it stopped for a server (5.8 rule 5, item 1). What
+    /// waits stays for `retry_chat`. A start beside the lock is taken back
+    /// (`start_runs`), and the side command that it runs is killed: the
+    /// answer is that command, for `end_side`.
+    fn owner_stop(&self, chat: &Chat, st: &mut State) -> Option<AgentProcess> {
+        st.stops_seen = chat.stops.load(Ordering::SeqCst);
+        st.want_start = false;
+        st.codex.restart = false;
+        st.acp.models_only = false;
+        self.park_again(chat, st);
+        st.acp.kill_side()
+    }
+
+    /// Waits for the end of a side command that a stop killed, with its
+    /// group, at most `AGENT_STATUS_WAIT` (CONTRACTS-6.md 7.4: no program of
+    /// the agent writes into the worktree after the stop returned).
+    async fn end_side(&self, chat: &Chat, side: Option<AgentProcess>) {
+        let Some(mut side) = side else { return };
+        if tokio::time::timeout(self.agent_waits().status, side.stop()).await.is_err() {
+            tracing::error!(chat = %chat.chat_id, "a command of OpenCode did not end in time after a stop");
+        }
     }
 
     pub(crate) async fn retry_chat(&self, chat_id: &str) -> Result<(), EngineError> {
@@ -2901,8 +3017,9 @@ impl Engine {
     /// line, and the process is stopped with the reason `stopped`. From
     /// the first moment the chat is being stopped, so its queue does not
     /// start (CONTRACTS-3.md 7.4), and the queue stays. Returns when the
-    /// note `exit` of each process is written: no agent writes into the
-    /// worktree after that.
+    /// note `exit` of each process is written, and the side command of a
+    /// start beside the lock is gone with its group: no agent writes into
+    /// the worktree after that.
     pub(crate) async fn stop_chats_of(&self, workspace_id: &str) {
         let stops: Vec<_> = self
             .all_chats()
@@ -2913,9 +3030,7 @@ impl Engine {
                 chat.stops.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut st = chat.state.lock().await;
-                    st.want_start = false;
-                    st.starting = None;
-                    engine.park_again(&chat, &mut st);
+                    let side = engine.owner_stop(&chat, &mut st);
                     let open = st.turn.as_ref().is_some_and(|turn| !turn.interrupted);
                     if open && st.process.is_some() {
                         // The stop below ends the turn in any case.
@@ -2927,7 +3042,7 @@ impl Engine {
                         }
                     }
                     engine.publish_chat(&mut st);
-                    engine.stop_process(&chat, st, "stopped").await;
+                    tokio::join!(engine.stop_process(&chat, st, "stopped"), engine.end_side(&chat, side));
                 })
             })
             .collect();
@@ -3069,7 +3184,7 @@ impl Engine {
     /// makes the prompt again.
     fn park_again(&self, chat: &Chat, st: &mut State) {
         // A start beside the lock takes the prompt to its new process.
-        if st.starting.is_some() {
+        if self.start_runs(chat, st) {
             return;
         }
         if st.again.take().is_some() && st.limit_wait().is_none() {
@@ -3155,11 +3270,22 @@ impl Engine {
     /// there is a warning: the resume under `to` then fails with that
     /// notice. Step 3 is the next start, with `thread/resume`.
     fn copy_codex_session(&self, chat: &Chat, st: &mut State, from: &str, to: &str, session: &str) {
-        let name = self
-            .store(|s| s.agent(&st.row.agent))
-            .ok()
-            .flatten()
-            .map_or_else(|| st.row.agent.clone(), |agent| agent.name);
+        let not_copied = |name: &str| {
+            format!(
+                "The session file of this chat could not be copied to account {to}. \
+                 {name} may not find the conversation. The log of the engine has the cause."
+            )
+        };
+        let name = match self.store(|s| s.agent(&st.row.agent)) {
+            Ok(Some(agent)) => agent.name,
+            // An entry that the registry does not hold any more: its ID.
+            Ok(None) => st.row.agent.clone(),
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the entry of a Codex chat could not be read: its session file is not copied");
+                let text = not_copied("The agent");
+                return self.notice(chat, st, pb::NoticeLevel::Warning, &text);
+            }
+        };
         if !accounts::is_uuid(session) {
             tracing::warn!(chat = %chat.chat_id, "the session of a Codex chat is no UUID: it is not copied to the new account");
             let text = format!("{name} could not find the session of this chat.");
@@ -3182,10 +3308,7 @@ impl Engine {
             )),
             Err(error) => {
                 tracing::error!(%error, chat = %chat.chat_id, "the session file of a Codex chat could not be copied to its new account");
-                Some(format!(
-                    "The session file of this chat could not be copied to account {to}. \
-                     {name} may not find the conversation. The log of the engine has the cause."
-                ))
+                Some(not_copied(&name))
             }
         };
         if let Some(text) = warning {
@@ -3232,6 +3355,7 @@ impl State {
             acp: acp::AcpState::default(),
             starting: None,
             start_tokens: 0,
+            stops_seen: 0,
             model_provider: false,
         }
     }
@@ -3240,6 +3364,74 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chat with no engine, its journal in `dir`.
+    fn bare_chat(dir: &std::path::Path) -> Arc<Chat> {
+        let row = ChatRow {
+            chat_id: "c".into(),
+            workspace_id: "w".into(),
+            agent: "codex".into(),
+            account: "a".into(),
+            title: String::new(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: String::new(),
+            last_seq: 0,
+            cuts: 0,
+            created_ms: 1,
+            active_ms: 1,
+        };
+        let journal = Journal::open(dir).expect("a journal");
+        Arc::new(Chat {
+            chat_id: "c".into(),
+            workspace_id: "w".into(),
+            dir: dir.to_path_buf(),
+            events: broadcast::channel(SESSION_SUBSCRIBER_QUEUE).0,
+            in_turn: AtomicBool::new(false),
+            turns_begun: AtomicU64::new(0),
+            exited: watch::channel(0).0,
+            stops: AtomicU64::new(0),
+            state: AsyncMutex::new(State::new(row, journal, AgentKind::Codex)),
+        })
+    }
+
+    /// Lead item 16: a start beside the lock that ends in a panic frees
+    /// `starting` (else no prompt would start a process until a stop); a
+    /// newer start keeps its own; a busy lock is freed by a task.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e61_a_start_that_panics_frees_the_chat() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chat = bare_chat(dir.path());
+        chat.state.lock().await.starting = Some((7, 0));
+        let start = {
+            let chat = chat.clone();
+            tokio::spawn(async move {
+                let _free = StartGuard { chat, token: 7 };
+                panic!("a fault in a start of a chat");
+            })
+        };
+        assert!(start.await.expect_err("it panicked").is_panic());
+        assert_eq!(chat.state.lock().await.starting, None);
+
+        chat.state.lock().await.starting = Some((8, 0));
+        drop(StartGuard {
+            chat: chat.clone(),
+            token: 7,
+        });
+        assert_eq!(chat.state.lock().await.starting, Some((8, 0)), "the newer start stays");
+
+        let held = chat.state.lock().await;
+        drop(StartGuard {
+            chat: chat.clone(),
+            token: 8,
+        });
+        drop(held);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while chat.state.lock().await.starting.is_some() {
+            assert!(Instant::now() < deadline, "a busy lock was never freed");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
 
     fn project(kind: pb::ProjectKind, shared: &[&str]) -> ProjectRow {
         ProjectRow {

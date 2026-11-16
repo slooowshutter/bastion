@@ -50,7 +50,7 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use super::nested::NestedRepos;
 use super::project_config::Check;
 use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, hub_tool};
-use crate::agent_check::{chat_env, find_program};
+use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
 /// The notice of 5.8 rule 6, with the first process of a chat.
@@ -79,8 +79,9 @@ pub(crate) struct CodexState {
     /// `retry_chat`, count from 0 again.
     pub(super) server_stops: u32,
     /// The process that ends was stopped for such a server the first time:
-    /// it starts once more, with the names read again.
-    restart: bool,
+    /// it starts once more, with the names read again. A stop of the owner
+    /// takes it back (E61 round 2, item 1).
+    pub(super) restart: bool,
     /// The repositories inside the workspace at the start of the open turn
     /// (5.7 rule 8). `None`: no turn, or a project with no git.
     nested: Option<NestedRepos>,
@@ -300,7 +301,13 @@ impl Engine {
     /// and the environment (`agent_check::chat_env`: the one rule of the
     /// variables, with `CODEX_HOME` of the account, 13.1). Each failure is
     /// a notice with its action (18.6).
-    pub(super) async fn codex_prepare(&self, chat: &Chat, agent: &pb::Agent, account: &str) -> Result<CodexPrep, Failed> {
+    ///
+    /// The side process runs in `<root>/state/probe/` with no variable of
+    /// the workspace, and other chats of the account can share it (5.9): a
+    /// stop of the owner does not kill it, it never writes into the
+    /// worktree, and it ends at its answer or at `PROBE_WAIT`. A start that
+    /// a stop took back before it starts none (`start_holds`).
+    pub(super) async fn codex_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<CodexPrep, Failed> {
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
@@ -318,6 +325,9 @@ impl Engine {
             .await
             .map_err(Failed::retry)?
             .ok_or_else(|| Failed::new(format!("{} is not installed on this host.", agent.name), "install"))?;
+        if !self.start_holds(chat, &*chat.state.lock().await, token) {
+            return Err(Failed::stopped());
+        }
         let names = match self.side_ask(agent, account, Ask::McpNames).await {
             Ok(result) => codex_side::parse_mcp_names(&result),
             Err(cause) => {
@@ -363,7 +373,7 @@ impl Engine {
         })?;
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
         let place = workspace_env(self.paths(), &project, &workspace, &login);
-        let env = chat_env(agent, &self.inner.options.home, account, &place, &[]);
+        let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &place, &[]);
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(args);
         Ok(CodexPrep {
@@ -377,11 +387,12 @@ impl Engine {
     /// The start of a prepared Codex process, under the lock of the chat,
     /// right before its program runs (5.2 step 1): the check of 5.10 again
     /// with the files of now (a place that turned not plain since the first
-    /// check refuses the start), then the process with exactly the
-    /// environment of `codex_prepare`, its note `process`, the line of 5.8
-    /// rule 6 with the first process of the chat, and `initialize`. The
-    /// answer comes to `codex_frame`.
-    pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep) -> Result<(), Failed> {
+    /// check refuses the start), the stop of the owner once more (it counts
+    /// `Chat::stops` before it waits for this lock, item 9), then the
+    /// process with exactly the environment of `codex_prepare`, its note
+    /// `process`, the line of 5.8 rule 6 with the first process of the
+    /// chat, and `initialize`. The answer comes to `codex_frame`.
+    pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep, token: u64) -> Result<(), Failed> {
         let CodexPrep { agent, argv, cwd, env } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
@@ -394,6 +405,9 @@ impl Engine {
             Check::Allowed => true,
             Check::Refused(failed) => return Err(failed),
         };
+        if !self.start_holds(chat, st, token) {
+            return Err(Failed::stopped());
+        }
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
         let (process, output) = match AgentProcess::start_command(&argv, &cwd, &env, &chat.chat_id) {
             Ok(started) => started,
@@ -929,8 +943,8 @@ impl Engine {
             st.codex.server_stops = 0;
         }
         // The one start more, with the names read again: beside the lock,
-        // as every start of Codex.
-        if std::mem::take(&mut st.codex.restart) && !self.chats_stopping() && st.run.is_none() && st.starting.is_none() {
+        // as every start of Codex. A stop of the owner took it back.
+        if std::mem::take(&mut st.codex.restart) && !self.chats_stopping() && st.run.is_none() && !self.start_runs(chat, st) {
             self.begin_start(chat, st);
         }
     }
@@ -1081,7 +1095,7 @@ impl Engine {
         let mut argv = vec![program.to_string_lossy().into_owned()];
         argv.extend(wire::side_args(&rest, provider_of(agent)));
         // The environment of 5.1 for the account, with no workspace (5.9).
-        let env = chat_env(agent, &self.inner.options.home, account, &[], &[]);
+        let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &[], &[]);
         let mut side = Side::start_command(&argv, &folder, &env, pitwall_core::BUILD, self.agent_waits().probe)
             .await
             .map_err(|error| error.to_string())?;

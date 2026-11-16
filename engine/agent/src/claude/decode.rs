@@ -412,14 +412,6 @@ impl Decoder {
                     .and_then(Value::as_str)
                     .or_else(|| response.and_then(|response| response.get("response")).and_then(Value::as_str))
                     .unwrap_or("");
-                // With no turn open it is the answer to the start request
-                // (`initialize`): the start failed, the process is stopped,
-                // and the prompt waits. Its button is `retry`
-                // (CONTRACTS-5.md 18.6, the last paragraph; card E61).
-                let action = match self.state.turn {
-                    None => "retry",
-                    Some(_) => "",
-                };
                 vec![make(
                     ts_ms,
                     &self.turn_id(),
@@ -428,7 +420,6 @@ impl Decoder {
                     Body::Notice(pb::Notice {
                         level: pb::NoticeLevel::Error as i32,
                         text: text.to_string(),
-                        action: action.to_string(),
                         ..Default::default()
                     }),
                 )]

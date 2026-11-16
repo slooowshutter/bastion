@@ -891,9 +891,11 @@ async fn e37_an_approval_that_the_owner_allows() {
         .position(|record| record.source == Source::Sent && String::from_utf8_lossy(&record.payload).contains("updatedInput"))
         .expect("the line");
     let note: Value = serde_json::from_slice(&records[line - 1].payload).expect("JSON");
+    // With the key `choice`, empty, as for every kind (CONTRACTS-5.md 9.1
+    // rule 5, section 22; card E61).
     assert_eq!(
         note,
-        json!({ "pitwall": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user" })
+        json!({ "pitwall": "approval", "request_id": request_id, "outcome": "allow_once", "by": "user", "choice": "" })
     );
     assert_eq!(
         kinds(&events)
@@ -2608,11 +2610,20 @@ async fn e37_an_error_answer_to_initialize_stops_the_process_and_nothing_hangs()
             "prompt:accepted",
             "state:starting",
             "notice:error",
+            "notice:error",
             "session_exited:stopped",
             "state:exited"
         ]
     );
-    assert_eq!(notices(&events, pb::NoticeLevel::Error), ["not today"]);
+    // The words of the agent, then the notice of the engine with its
+    // action (CONTRACTS-5.md 18.6; card E61, lead decision of round 2).
+    assert_eq!(
+        notices(&events, pb::NoticeLevel::Error),
+        [
+            "not today",
+            "The agent did not start: it refused the start request. The prompt waits in the queue."
+        ]
+    );
     assert_eq!(w.listed(&chat_id).queued, 1, "the prompt stays at the head of the queue");
     assert_eq!(
         w.stored(|s| s.chat_prompt(&chat_id, &prompt_id)).expect("the prompt").state,

@@ -953,25 +953,64 @@ async fn checkpoint(paths: &Paths, command: CheckpointCommand) -> Result<(), Str
                 chat_id: String::new(),
                 check: pb::CheckpointCheck::Unspecified as i32,
             });
-            match tool::command(&mut client, body).await? {
-                Outcome::Checkpoint(saved) => println!("restored to {n}. The state before is checkpoint {}", saved.n),
-                // CONTRACTS-5.md section 16 rule 5: nothing was restored.
-                // This cli has no flag for a restore without the check.
-                Outcome::CheckNeeded(needed) => {
-                    let about = match needed.estimated_ms {
-                        0 => String::new(),
-                        ms => format!(" (about {} seconds)", ms.div_ceil(1_000)),
-                    };
-                    return Err(format!(
-                        "checkpoint {} was not restored: the check of its files would take longer than the engine waits{about}. \
-                         Restore it from the app, which offers to restore without the check",
-                        needed.n
-                    ));
-                }
-                other => return Err(format!("the engine answered {other:?}")),
-            }
+            println!("{}", restored(n, tool::command(&mut client, body).await?)?);
         }
     }
     client.close().await;
     Ok(())
+}
+
+/// What `checkpoint restore` prints for the answer of the engine, or the
+/// error that `run` prints with a status that is not 0. The result
+/// `check_needed` restored nothing (CONTRACTS-5.md section 16 rule 5), and
+/// this cli has no flag for a restore without the check: it says so, and
+/// is never taken for a success.
+fn restored(n: u32, outcome: pb::command_result::Result) -> Result<String, String> {
+    use pb::command_result::Result as Outcome;
+    match outcome {
+        Outcome::Checkpoint(saved) => Ok(format!("restored to {n}. The state before is checkpoint {}", saved.n)),
+        Outcome::CheckNeeded(needed) => {
+            let about = match needed.estimated_ms {
+                0 => String::new(),
+                ms => format!(" (about {} seconds)", ms.div_ceil(1_000)),
+            };
+            Err(format!(
+                "checkpoint {} was not restored: the check of its files would take longer than the engine waits{about}. \
+                 Restore it from the app, which offers to restore without the check",
+                needed.n
+            ))
+        }
+        other => Err(format!("the engine answered {other:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// E61 round 2, item 14: `check_needed` is an error of the command
+    /// (`run` prints it on stderr and ends with a status that is not 0),
+    /// with what it means and how to go on.
+    #[test]
+    fn e61_checkpoint_restore_with_check_needed_fails_and_says_why() {
+        use pb::command_result::Result as Outcome;
+        let needed = |estimated_ms| Outcome::CheckNeeded(pb::CheckNeeded { n: 4, estimated_ms });
+        let text = restored(4, needed(0)).expect_err("nothing was restored");
+        assert_eq!(
+            text,
+            "checkpoint 4 was not restored: the check of its files would take longer than the engine waits. \
+             Restore it from the app, which offers to restore without the check"
+        );
+        let text = restored(4, needed(41_200)).expect_err("nothing was restored");
+        assert!(text.contains("longer than the engine waits (about 42 seconds)"), "{text}");
+        assert_eq!(format!("{:?}", fail(&text)), format!("{:?}", ExitCode::FAILURE));
+        let done = Outcome::Checkpoint(pb::Checkpoint {
+            n: 9,
+            ..Default::default()
+        });
+        assert_eq!(
+            restored(4, done).expect("a restore"),
+            "restored to 4. The state before is checkpoint 9"
+        );
+    }
 }

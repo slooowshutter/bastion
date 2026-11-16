@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use common::acp_world::AcpWorld;
+use common::archive_world::{archive, choices, preview};
 use common::codex_world::{CodexWorld, items, notices, turn_completed};
 use common::{git, write};
 use pitwall_protocol::ids::new_id;
@@ -639,10 +640,24 @@ async fn e61_each_failed_start_of_claude_has_its_action() {
     let notice = error_notice(&c, &chat.chat_id, "The agent ended before it answered the start request", 1).await;
     assert_eq!(notice.action, "retry");
 
+    // An error answer to the start request: the agent's own words (the
+    // notice of the decoder) have no action, and the notice of the engine
+    // right after them has `retry` (lead decision, E61 round 2, item 11).
     claude(&c, REFUSING_AGENT);
     c.retry(&chat.chat_id).await;
-    let notice = error_notice(&c, &chat.chat_id, "not today", 1).await;
+    let notice = error_notice(&c, &chat.chat_id, "The agent did not start: it refused the start request.", 1).await;
     assert_eq!(notice.action, "retry", "the answer to the start request");
+    let events = c.events(&chat.chat_id).await;
+    let errors: Vec<pb::Notice> = notices(&events)
+        .into_iter()
+        .filter(|notice| notice.level() == pb::NoticeLevel::Error)
+        .collect();
+    let words = errors
+        .iter()
+        .position(|notice| notice.text == "not today")
+        .expect("the words of the agent");
+    assert_eq!(errors[words].action, "", "the decoder's notice keeps its form");
+    assert_eq!(errors[words + 1].text, notice.text, "the engine's notice comes right after");
 
     claude(&c, "#!/bin/sh\nexec cat > /dev/null\n");
     c.w.engine.set_agent_waits(short(|waits| waits.init = Duration::from_millis(800)));
@@ -651,11 +666,12 @@ async fn e61_each_failed_start_of_claude_has_its_action() {
     assert_eq!(notice.action, "retry");
     assert_eq!(c.listed(&chat.chat_id).queued, 1, "the prompt waits");
 
-    // Every notice of the level `error` of the chat has its action.
+    // Every notice of the level `error` that the engine wrote has its
+    // action (the agent's own words are followed by one that has).
     let events = c.events(&chat.chat_id).await;
     for notice in notices(&events)
         .into_iter()
-        .filter(|notice| notice.level() == pb::NoticeLevel::Error)
+        .filter(|notice| notice.level() == pb::NoticeLevel::Error && notice.text != "not today")
     {
         assert!(!notice.action.is_empty(), "{}", notice.text);
     }
@@ -1007,12 +1023,14 @@ async fn e61_the_stop_of_the_engine() {
 // -------------------------------- a start beside the lock (items 2, 20)
 
 /// The lines of `sides.jsonl`: one for each ask of a side process of the
-/// stand-in.
+/// stand-in, but the limit probes (`account/rateLimits/read`), which a
+/// send starts too.
 fn sides(c: &CodexWorld) -> Vec<Value> {
     std::fs::read_to_string(c.bin.join("sides.jsonl"))
         .unwrap_or_default()
         .lines()
-        .map(|line| serde_json::from_str(line).expect("JSON"))
+        .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
+        .filter(|side| side["asked"] != "account/rateLimits/read")
         .collect()
 }
 
@@ -1234,4 +1252,356 @@ async fn e61_a_picture_goes_to_codex_as_a_local_image() {
     );
     let items = items(&c.events(&chat.chat_id).await);
     assert!(!items.is_empty());
+}
+
+// ------------------------------------- the fix round of 16 Nov (round 2)
+
+/// The model of the ACP recordings.
+const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
+
+/// An OpenCode config with one agent whose rule has a wildcard: a start
+/// runs `debug agent review` after `debug config` (7.1).
+const WILDCARD: &str = r#"{"mcp": {}, "agent": {"review": {"permission": {"*": "allow"}}}}"#;
+
+/// Waits until `done` holds, at most 30 seconds.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// True while the process lives.
+fn alive(pid: i32) -> bool {
+    rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// `list_models` in a task of its own.
+fn list_models(c: &CodexWorld, chat_id: &str) -> tokio::task::JoinHandle<Result<pb::ModelList, pb::Error>> {
+    let command = pb::Command {
+        command_id: new_id(),
+        body: Some(Body::ListModels(pb::ListModels {
+            chat_id: chat_id.to_string(),
+        })),
+    };
+    let engine = c.w.engine.clone();
+    tokio::spawn(async move {
+        match Upper::execute(&engine, command, true).await.result {
+            Some(Outcome::Models(models)) => Ok(models),
+            Some(Outcome::Error(error)) => Err(error),
+            other => panic!("list_models: {other:?}"),
+        }
+    })
+}
+
+/// The notices of the level `error` of a chat.
+async fn errors(c: &CodexWorld, chat_id: &str) -> Vec<pb::Notice> {
+    notices(&c.events(chat_id).await)
+        .into_iter()
+        .filter(|notice| notice.level() == pb::NoticeLevel::Error)
+        .collect()
+}
+
+/// Item 1: a server of the owner starts, the engine stops the process
+/// (5.8 rule 5), and `stop_chat` comes while that process ends (the
+/// stand-in ends 3 seconds after its stdin closed): the one start more of
+/// rule 5 is taken back with the rest, so no process starts after
+/// `stop_chat` returned.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_stop_chat_while_a_process_stopped_for_a_server_ends_starts_no_process() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    c.set("mode", "owner-server-slow-exit");
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    until("the stop of the process for the server", || c.bin.join("eof").exists()).await;
+    c.stop_chat(&chat.chat_id).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(c.chat_starts().len(), 1, "no start after stop_chat");
+    assert_eq!(c.listed(&chat.chat_id).queued, 1, "the prompt waits for retry_chat");
+}
+
+/// Item 2: `stop_chat` while `debug config` runs beside the lock kills the
+/// group of the command and waits for its end: when it returns, the command
+/// and its background child are gone, and no `debug agent` and no `acp`
+/// start after it, with no notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_stop_chat_ends_the_debug_config_of_a_start_and_its_group() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "slow-config");
+    a.c.set("debug-config", WILDCARD);
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let group = a.group().await;
+    a.c.stop_chat(&chat.chat_id).await;
+    for pid in &group {
+        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after stop_chat");
+    }
+    a.c.set("release", "");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(a.starts("debug-agent").is_empty(), "{:?}", a.starts(""));
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+    assert_eq!(a.c.listed(&chat.chat_id).queued, 1);
+    assert!(errors(&a.c, &chat.chat_id).await.is_empty());
+}
+
+/// Item 2: the same for step 1 of an archive (CONTRACTS-6.md 7.4): when the
+/// archive returns, `debug config` and its child are gone, and nothing of
+/// the agent started.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_an_archive_ends_the_debug_config_of_a_start_and_its_group() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "slow-config");
+    a.c.set("debug-config", WILDCARD);
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let group = a.group().await;
+    let id = a.c.workspace.workspace_id.clone();
+    let seen = preview(&a.c.w, &id).await.expect("the preview");
+    let archived = archive(&a.c.w, &id, choices(&seen, &[])).await.expect("the archive");
+    assert_eq!(archived.state, pb::WorkspaceState::Archived as i32);
+    for pid in &group {
+        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after the archive");
+    }
+    a.c.set("release", "");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(a.starts("debug-agent").is_empty(), "{:?}", a.starts(""));
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+}
+
+/// Item 3: `debug config` writes a plugin of the project (it loads the
+/// project's config and plugins): the check of 5.10 runs again before each
+/// `debug agent`, so no `debug agent` loads it, and the notice is the one
+/// of a refused start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_a_plugin_that_debug_config_writes_stops_the_start_before_debug_agent() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "plant-config");
+    a.c.set("debug-config", WILDCARD);
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let notice = error_notice(&a.c, &chat.chat_id, "This workspace has config of OpenCode", 1).await;
+    assert_eq!(notice.action, "project_config");
+    assert!(notice.subject.starts_with(".opencode/plugin"), "{}", notice.subject);
+    assert_eq!(a.starts("debug-config").len(), 1);
+    assert!(a.starts("debug-agent").is_empty(), "{:?}", a.starts(""));
+    assert!(a.starts("acp").is_empty());
+}
+
+/// Item 7: the check of 5.10 right before `acp` (the ACP form of
+/// `e61_a_place_that_turns_not_plain_during_the_start_refuses_it`): a
+/// plugin that `debug config` writes when no agent needs `debug agent`,
+/// then one that the last `debug agent` writes. Each start is refused with
+/// `project_config`, and `acp` never starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_a_place_that_turns_not_plain_during_an_acp_start_refuses_it() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "plant-config");
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let notice = error_notice(&a.c, &chat.chat_id, "This workspace has config of OpenCode", 1).await;
+    assert_eq!(notice.action, "project_config");
+    assert!(a.starts("debug-agent").is_empty());
+    assert!(a.starts("acp").is_empty());
+
+    std::fs::remove_dir_all(a.c.folder().join(".opencode")).expect("plain again");
+    a.c.set("mode", "plant-agent");
+    a.c.set("debug-config", WILDCARD);
+    a.c.retry(&chat.chat_id).await;
+    let notice = error_notice(&a.c, &chat.chat_id, "This workspace has config of OpenCode", 2).await;
+    assert_eq!(notice.action, "project_config");
+    assert_eq!(a.starts("debug-config").len(), 2);
+    assert_eq!(a.starts("debug-agent").len(), 1, "the plugin came after the last `debug agent`");
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+}
+
+/// Items 4, 8 and 10 (and lead addition 20): `list_models` of an ACP chat
+/// with no process starts it beside the lock, so `stop_chat` during its
+/// `debug config` answers at once (well under the wait of the command),
+/// `list_models` answers that the start was stopped, no `acp` starts after
+/// it, and nothing says that the start failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_stop_chat_during_the_start_of_list_models_answers_at_once() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "slow-config");
+    a.c.w.engine.set_agent_waits(short(|waits| waits.status = Duration::from_secs(40)));
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    let listed = list_models(&a.c, &chat.chat_id);
+    let group = a.group().await;
+    let asked = Instant::now();
+    a.c.stop_chat(&chat.chat_id).await;
+    assert!(asked.elapsed() < Duration::from_secs(10), "stop_chat waited {:?}", asked.elapsed());
+    let error = listed.await.expect("the task").expect_err("no list");
+    assert_eq!(code(error.clone()), pb::ErrorCode::FailedPrecondition);
+    assert_eq!(error.message, "OpenCode was stopped before it listed its models.");
+    for pid in &group {
+        assert!(!alive(*pid), "{pid} lives");
+    }
+    a.c.set("release", "");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+    assert!(
+        errors(&a.c, &chat.chat_id).await.is_empty(),
+        "{:?}",
+        errors(&a.c, &chat.chat_id).await
+    );
+    // `send_prompt` starts it again, beside the lock too.
+    a.c.send(&chat.chat_id, "Reply with the single word pong").await;
+    a.c.turns(&chat.chat_id, 1).await;
+}
+
+/// E59 checker, finding 9 (lead item 14): a Codex process whose note
+/// `process` cannot be written (the journal of the chat is at the end of a
+/// segment, and its folder takes no new file) has no conversation and no
+/// timer: it is stopped at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_a_codex_process_whose_note_cannot_be_written_is_stopped() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    c.set("mode", "pad");
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    c.wait_listed(&chat.chat_id, "a turn runs", |chat| chat.state() == pb::SessionState::Running)
+        .await;
+    // A prompt that waits, so that `retry_chat` has one to start.
+    c.send(&chat.chat_id, "two").await;
+    let dir = c.w.top.join("root/state/chats").join(&chat.chat_id);
+    let size = || std::fs::metadata(dir.join("000001.seg")).map_or(0, |meta| meta.len());
+    c.set("pad", "");
+    until("a full segment", || size() >= pitwall_core::limits::JOURNAL_SEGMENT_MAX_BYTES).await;
+    assert!(!dir.join("000002.seg").exists());
+    let _read_only = ReadOnly::new(&dir);
+    c.set("release", "");
+    c.wait_listed(&chat.chat_id, "the end of the first process", |chat| {
+        chat.state() == pb::SessionState::Exited
+    })
+    .await;
+    c.retry(&chat.chat_id).await;
+    until("the second start", || c.chat_starts().len() == 2).await;
+    let pid = c.chat_starts()[1]["pid"].as_i64().expect("a process ID") as i32;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while alive(pid) {
+        assert!(Instant::now() < deadline, "the process whose note was not written lives on");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Gives a folder the mode 0500 while it lives, and 0700 back.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(folder: &Path) -> ReadOnly {
+        std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o500)).expect("mode");
+        ReadOnly(folder.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+}
+
+/// A Claude agent that answers the start request and the first prompt,
+/// then closes its stdin and lives on: the next line that the engine
+/// writes fails, and the writer of the process ends.
+const CLOSING_AGENT: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+def emit(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+if "-p" in sys.argv:
+    sys.stdin.readline()
+    emit({"type": "result", "subtype": "success", "result": ""})
+    sys.exit(0)
+got = json.loads(sys.stdin.readline())
+emit({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"]}})
+sys.stdin.readline()
+emit({"type": "system", "subtype": "init", "session_id": "5c7e2f0a-1111-4222-8333-444455556666", "claude_code_version": "0.0.1", "model": "script"})
+emit({"type": "result", "subtype": "success", "uuid": "r-1", "duration_ms": 5, "num_turns": 1})
+os.close(0)
+time.sleep(600)
+"#;
+
+/// Lead item 14 (18.6): "The prompt could not be given to the agent." has
+/// `retry`. The agent closed its stdin after the first turn; the next
+/// prompt, with a new model, writes `set_model` (whose write fails and ends
+/// the writer of the process), then the prompt, which cannot be written.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_a_prompt_that_cannot_be_given_to_the_agent_has_retry() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    claude(&c, CLOSING_AGENT);
+    let chat = create(&c, "claude", "", "").await.expect("a chat");
+    c.send(&chat.chat_id, "one").await;
+    c.turns(&chat.chat_id, 1).await;
+    update(
+        &c,
+        pb::UpdateChat {
+            chat_id: chat.chat_id.clone(),
+            model: Some("sonnet".into()),
+            ..Default::default()
+        },
+    )
+    .await
+    .expect("a model");
+    c.send(&chat.chat_id, "two").await;
+    let notice = error_notice(&c, &chat.chat_id, "The prompt could not be given to the agent.", 1).await;
+    assert_eq!(notice.action, "retry");
+    c.stop_chat(&chat.chat_id).await;
+}
+
+/// E59 checker, finding 13 (lead item 14): a move to the trash that fails
+/// (the folder of the workspace takes no change) answers `TOOL_FAILED`; the
+/// `.git` of the repository was renamed before the move, so no live `.git`
+/// can be in the trash; and the list offers the repository again, so a
+/// second click moves it. Two clicks at the same moment: one moves it, the
+/// other is `INVALID_ARGUMENT` (the list does not hold it any more), never
+/// `NOT_FOUND`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_remove_nested_repo_renames_git_first_and_keeps_the_list_right() {
+    let c = CodexWorld::new("text", &FLAGS).await;
+    c.set("mode", "nested");
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    c.turns(&chat.chat_id, 1).await;
+    let id = c.workspace.workspace_id.clone();
+    let reported = || c.w.store.lock().expect("lock").nested_reported(&id).expect("read");
+    until("the report of inner", || reported().contains(&"inner".to_string())).await;
+    let remove = || {
+        Body::RemoveNestedRepo(pb::RemoveNestedRepo {
+            workspace_id: id.clone(),
+            path: "inner".into(),
+        })
+    };
+    let folder = c.folder();
+    let trash = c.w.top.join("root/state/trash");
+    {
+        let _read_only = ReadOnly::new(&folder);
+        let error = c.run(remove()).await.expect_err("the move fails");
+        assert_eq!(code(error), pb::ErrorCode::ToolFailed);
+    }
+    assert!(folder.join("inner/git-removed").is_dir(), "the .git was renamed before the move");
+    assert!(!folder.join("inner/.git").exists());
+    let live_git = walk_names(&trash).into_iter().any(|name| name == ".git");
+    assert!(!live_git, "a live .git in the trash");
+    assert!(reported().contains(&"inner".to_string()), "offered again");
+
+    let (one, two) = tokio::join!(c.run(remove()), c.run(remove()));
+    let mut outcomes = [one.map(|_| ()).map_err(code), two.map(|_| ()).map_err(code)];
+    outcomes.sort_by_key(|outcome| outcome.is_err());
+    assert_eq!(outcomes, [Ok(()), Err(pb::ErrorCode::InvalidArgument)]);
+    assert!(!folder.join("inner").exists());
+    assert!(!reported().contains(&"inner".to_string()));
+}
+
+/// Every name of a folder tree (no link followed).
+fn walk_names(folder: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    let Ok(entries) = std::fs::read_dir(folder) else { return names };
+    for entry in entries.flatten() {
+        names.push(entry.file_name().to_string_lossy().into_owned());
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            names.extend(walk_names(&entry.path()));
+        }
+    }
+    names
 }

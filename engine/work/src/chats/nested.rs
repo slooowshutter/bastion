@@ -173,9 +173,12 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Moves the folder `from` into the trash of its workspace (5.7 rule 8):
 /// `<trash>/<ms>-<n>/repository`, with `<n>` from 1 (the name of the
-/// folder is no part of the path), its `.git` renamed `git-removed`, and
-/// `origin.txt` beside it with `path`. Every folder of the trash has the
-/// mode 0700. Not async. The answer is the new place of the folder.
+/// folder is no part of the path), its `.git` renamed `git-removed` before
+/// the move, and `origin.txt` beside it with `path`. Every folder of the
+/// trash has the mode 0700. Not async. The answer is the new place of the
+/// folder. A move that fails leaves the folder where it was, no longer a
+/// repository: the owner asked for its removal, and the button is offered
+/// again.
 fn move_to_trash(from: &Path, trash: &Path, path: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(trash)?;
     if let Some(parent) = trash.parent() {
@@ -367,6 +370,15 @@ impl Engine {
         let _one_at_a_time = line.lock().await;
         if !self.running_chats_of(&workspace.workspace_id).is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "a turn of a chat of this workspace runs"));
+        }
+        // Again in the line: a click that came at the same moment moved it
+        // already, and took it out of the list first (E59 checker, finding
+        // 13). That is the answer of a path that the list does not hold,
+        // never `NOT_FOUND` for a folder that the engine moved itself.
+        if !self.store(|s| s.nested_reported(&workspace.workspace_id))?.contains(&path) {
+            return Err(EngineError::invalid(
+                "this path is not a git repository that the engine reported in this workspace",
+            ));
         }
         // Again at the click: a later turn can have swapped a part for a link.
         let resolved = {

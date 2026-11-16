@@ -746,6 +746,60 @@ mod tests {
         assert_eq!(codex_folder(Path::new("/h"), "../x"), None);
     }
 
+    /// E61 round 2, item 14 (13.2: a new file and a rename): a session
+    /// file of the new account that is a link to another file, symbolic or
+    /// hard, is replaced by the copy; the file that it named stays as it
+    /// was. A copy in place would write through the link.
+    #[test]
+    fn e61_the_copy_never_writes_through_a_link_of_the_new_account() {
+        for hard in [false, true] {
+            let temp = tempfile::tempdir().expect("temp dir");
+            let (from, to) = (temp.path().join(".codex"), temp.path().join(".codex-b"));
+            let relative = format!("sessions/2026/11/12/rollout-t-{THREAD}.jsonl");
+            write(&from.join(&relative), "turn 1\nturn 2\n");
+            let sentinel = temp.path().join("sentinel.txt");
+            write(&sentinel, "keep me\n");
+            std::fs::create_dir_all(to.join("sessions/2026/11/12")).expect("folders");
+            match hard {
+                false => std::os::unix::fs::symlink(&sentinel, to.join(&relative)).expect("a link"),
+                true => std::fs::hard_link(&sentinel, to.join(&relative)).expect("a hard link"),
+            }
+            assert_eq!(copy_codex_session(&from, &to, THREAD).expect("copy"), Copied::Done);
+            assert_eq!(
+                std::fs::read_to_string(&sentinel).expect("read"),
+                "keep me\n",
+                "written through the link (hard: {hard})"
+            );
+            let meta = std::fs::symlink_metadata(to.join(&relative)).expect("the copy");
+            assert!(meta.is_file(), "the link is replaced by a file");
+            assert_eq!(std::fs::read_to_string(to.join(&relative)).expect("read"), "turn 1\nturn 2\n");
+        }
+    }
+
+    /// E61 round 2, item 14 (13.2: the walk follows no link): a link to a
+    /// real folder of digits, at each of the three levels, and a link to a
+    /// real file with the name of the session, are not the session file.
+    #[test]
+    fn e61_the_walk_of_the_sessions_follows_no_link() {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let home = temp.path().join(".codex");
+        let name = format!("rollout-2026-11-12T09-00-00-{THREAD}.jsonl");
+        // Real folders and a real file outside `sessions`.
+        let elsewhere = temp.path().join("elsewhere");
+        write(&elsewhere.join(format!("2026/11/12/{name}")), "a year by a link");
+        write(&elsewhere.join("file.jsonl"), "a file by a link");
+        std::fs::create_dir_all(home.join("sessions/2025/01/02")).expect("folders");
+        std::os::unix::fs::symlink(elsewhere.join("2026"), home.join("sessions/2026")).expect("a year");
+        std::os::unix::fs::symlink(elsewhere.join("2026/11"), home.join("sessions/2025/11")).expect("a month");
+        std::os::unix::fs::symlink(elsewhere.join("2026/11/12"), home.join("sessions/2025/01/12")).expect("a day");
+        std::os::unix::fs::symlink(elsewhere.join("file.jsonl"), home.join(format!("sessions/2025/01/02/{name}"))).expect("a file");
+        assert_eq!(find_codex_session(&home, THREAD).expect("read"), None, "a link was followed");
+        assert!(matches!(
+            copy_codex_session(&home, &temp.path().join(".codex-b"), THREAD),
+            Ok(Copied::Missing)
+        ));
+    }
+
     #[test]
     fn e64_kind_samples_keeps_two_samples_of_one_window_at_the_same_moment() {
         let mut one = sample("codex:primary:300", NOW - 1_000, Some(20.0), "allowed", None);

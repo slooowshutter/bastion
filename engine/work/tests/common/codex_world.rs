@@ -3,8 +3,8 @@
 //!
 //! The program of the agent (`agent_paths.codex` of `state/settings.json`)
 //! is a small wrapper in the temp root. It writes each start into
-//! `starts.jsonl` (its arguments, its folder, and its `CODEX_` and
-//! `PITWALL_` variables), counts the starts of the chat processes and gives
+//! `starts.jsonl` (its arguments, its folder, its `CODEX_` and `PITWALL_`
+//! variables, and its process ID), counts the starts of the chat processes and gives
 //! `--process <n>` to the replay agent, so the start after a restart of the
 //! engine plays process 2. A side process (5.9) plays `config-read-two`,
 //! or the recording that a test names. A test can put a scripted stand-in
@@ -45,7 +45,7 @@ if args[:2] == ["login", "status"]:
 chat = "features.multi_agent=false" in args
 env = {k: v for k, v in os.environ.items() if k.startswith(("CODEX_", "PITWALL_"))}
 with open(os.path.join(here, "starts.jsonl"), "a") as f:
-    f.write(json.dumps({"chat": chat, "argv": args, "cwd": os.getcwd(), "env": env}) + "\n")
+    f.write(json.dumps({"chat": chat, "argv": args, "cwd": os.getcwd(), "env": env, "pid": os.getpid()}) + "\n")
 python = sys.executable
 if chat:
     n = int(read("count", "0")) + 1
@@ -63,7 +63,9 @@ os.execv(python, [python, REPLAY, "--fixture", read("side-fixture", "config-read
 "#;
 
 /// A scripted Codex for the waits and the requests that no recording has.
-/// Every line that it reads goes into `received.jsonl`.
+/// Every line that it reads goes into `received.jsonl`; each request of a
+/// side process (`config/read`, `model/list`, `account/rateLimits/read`)
+/// is one line of `sides.jsonl`, with what it asked.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
 import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
@@ -76,8 +78,8 @@ def hub(status="ready"):
     emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": status}})
 def git(*args, cwd="."):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", *args], cwd=cwd, check=True, capture_output=True)
-def released():
-    while not os.path.exists(os.path.join(here, "release")):
+def released(name="release"):
+    while not os.path.exists(os.path.join(here, name)):
         time.sleep(0.05)
 def read(name, default=""):
     try:
@@ -117,7 +119,7 @@ for line in sys.stdin:
             # The start after the stop: no server, and no hub either, so it
             # never takes the prompt.
             continue
-        if mode in ("owner-server", "owner-server-once"):
+        if mode in ("owner-server", "owner-server-once", "owner-server-slow-exit"):
             # A server of the owner starts before the hub is ready: the
             # process stops before it takes the prompt.
             with open(served, "w") as f:
@@ -138,6 +140,16 @@ for line in sys.stdin:
         emit({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": turn}}})
         if mode in ("no-turn-end", "held-turn", "deaf-interrupt"):
             continue
+        if mode == "pad":
+            # After the file `pad`: lines that end just past a segment of
+            # the journal (JOURNAL_SEGMENT_MAX_BYTES, 64 MiB), then the end
+            # of the process at the file `release`, with the turn open.
+            released("pad")
+            for _ in range(16):
+                sys.stdout.write("x" * 4194304 + "\n")
+            sys.stdout.flush()
+            released()
+            sys.exit(0)
         limited = os.path.join(here, "limited")
         if mode == "limit-once" and not os.path.exists(limited):
             with open(limited, "w") as f:
@@ -183,7 +195,14 @@ for line in sys.stdin:
             released()
         emit({"id": id_, "result": {"data": [{"model": "gpt-5.6", "displayName": "GPT-5.6", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}], "nextCursor": None}})
     elif method == "account/rateLimits/read":
+        with open(os.path.join(here, "sides.jsonl"), "a") as f:
+            f.write(json.dumps({"pid": os.getpid(), "at": time.time(), "asked": method}) + "\n")
         emit({"id": id_, "error": {"code": -32601, "message": "not in this stand-in"}})
+if mode == "owner-server-slow-exit":
+    # The engine closed stdin: the process ends 3 seconds later.
+    with open(os.path.join(here, "eof"), "w") as f:
+        f.write("1")
+    time.sleep(3)
 "#;
 
 pub struct CodexWorld {
