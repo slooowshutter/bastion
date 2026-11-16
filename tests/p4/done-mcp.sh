@@ -39,8 +39,8 @@ ok "the store holds the server $server ($sid)"
 check "it is HTTP with OAuth, on, at $url" \
     test "$(q "select transport || ' ' || auth || ' ' || enabled || ' ' || url from mcp_server where server_id = '$sid'")" = "http oauth 1 $url"
 check "it has a login issuer (the login finished)" test -n "$(q "select oauth_issuer from mcp_server where server_id = '$sid'")"
-wait_until "the tools of $server are in the store" "$wait_s" \
-    test "$(q "select count(*) > 0 from mcp_tool where server_id = '$sid' and hub_name is not null")" = 1
+tools_stored() { test "$(q "select count(*) > 0 from mcp_tool where server_id = '$sid' and hub_name is not null")" = 1; }
+wait_until "the tools of $server are in the store" "$wait_s" tools_stored
 echo "      $(q "select count(*) from mcp_tool where server_id = '$sid' and hub_name is not null") tools offered"
 # The contract's example is notion__search; the real name is whatever Notion lists.
 hub="$(q "select hub_name from mcp_tool where server_id = '$sid' and substr(hub_name, 1, 8) = 'notion__' and instr(lower(hub_name), 'search') > 0 order by position limit 1")"
@@ -81,7 +81,7 @@ if [ "${PART5:-}" = 1 ]; then
     call_once codex
     call_once opencode
 else
-    echo "skip  step 3: Codex and OpenCode get outside tools with card E417, after part 5. Run again with PART5=1 then."
+    skip "step 3" "Codex and OpenCode get outside tools with card E417, after part 5. Run again with PART5=1 then."
 fi
 
 step 4 "Two switches turn off WebSearch and $hub (item 2)"

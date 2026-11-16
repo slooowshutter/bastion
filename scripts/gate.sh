@@ -20,7 +20,7 @@ set -uo pipefail
 # Nov 2026, a night of false "load" failures). Start again with the default.
 if [ -z "${PITWALL_GATE_SIGNALS:-}" ] && perl -e 1 2>/dev/null; then
     export PITWALL_GATE_SIGNALS=1
-    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- bash "$0" "$@"
+    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- "$BASH" "$0" "$@"
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
