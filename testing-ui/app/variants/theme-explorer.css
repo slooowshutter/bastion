@@ -1,0 +1,14 @@
+html[data-pitwall-theme] :is(#v11-root, [role="dialog"], [role="menu"]) :is(button, input, textarea, select)[class*="rounded"]:not([class*="rounded-full"]) {
+    border-radius: var(--theme-button-radius) !important;
+}
+
+/* Panels apart float on the window: a fine outline, a lit top edge and a soft shadow (surfacesOf). Flush panels have the line between them instead (see .dv-lines in v11). */
+html[data-pitwall-theme] .dv-graphite:not(.dv-lines) .dv-groupview {
+    box-shadow: var(--theme-depth-panel);
+}
+
+/* A flush tab in front takes the color of its own panel, so it opens into what it shows, as in VS Code. */
+html[data-pitwall-tab-fill="surface"] .dv-graphite .dv-groupview {
+    --dv-activegroup-visiblepanel-tab-background-color: var(--surface);
+    --dv-inactivegroup-visiblepanel-tab-background-color: var(--surface);
+}

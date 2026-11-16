@@ -9,3 +9,4 @@ node_modules/
 .context/
 .cargo-home/
 .swiftpm-home/
+testing-ui/app/shared/snapshots/

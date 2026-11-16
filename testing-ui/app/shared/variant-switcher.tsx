@@ -4,7 +4,7 @@ import { AnimatePresence, motion, useMotionValue, useReducedMotion } from "frame
 import { Check, ChevronLeft, ChevronRight } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
-type Item = { id: string; name: string; note: string };
+type Item = { id: string; name: string; note: string; swatches?: string[] };
 
 const DRAG_THRESHOLD = 6;
 
@@ -14,11 +14,15 @@ export function VariantSwitcher({
     items,
     activeId,
     onSelect,
+    placement = "default",
+    label,
 }: {
     feature: string;
     items: Item[];
     activeId: string;
     onSelect: (id: string) => void;
+    placement?: "default" | "beside" | "third";
+    label?: string;
 }) {
     const [mounted, setMounted] = useState(false);
     const [open, setOpen] = useState(false);
@@ -87,8 +91,9 @@ export function VariantSwitcher({
             }}
             initial={reduced ? false : { opacity: 0, y: 12 }}
             animate={{ opacity: 1 }}
-            style={{ x, y }}
-            className="fixed bottom-5 right-5 z-[1000] select-none font-inter"
+            // Above the status bar of v11, whatever its height (it sets --statusbar-h).
+            style={{ x, y, bottom: "calc(20px + var(--statusbar-h, 0px))" }}
+            className={`fixed z-[1000] select-none font-inter ${placement === "beside" ? "right-[235px]" : placement === "third" ? "right-[450px]" : "right-5"}`}
         >
             <AnimatePresence>
                 {open ? (
@@ -119,6 +124,13 @@ export function VariantSwitcher({
                                     <span className="min-w-0 flex-1">
                                         <span className="block font-medium">{item.name}</span>
                                         <span className="block text-[11.5px] leading-snug text-white/50">{item.note}</span>
+                                        {item.swatches ? (
+                                            <span className="mt-1.5 flex gap-1">
+                                                {item.swatches.map((color, swatchIndex) => (
+                                                    <span key={swatchIndex} className="size-2.5 rounded-full" style={{ background: color }} />
+                                                ))}
+                                            </span>
+                                        ) : null}
                                     </span>
                                     {selected ? <Check className="mt-0.5 size-3.5 shrink-0 text-white/80" /> : null}
                                 </button>
@@ -142,6 +154,7 @@ export function VariantSwitcher({
                 <button
                     type="button"
                     aria-haspopup="listbox"
+                    aria-label={label ? `${label}: ${active.name}` : undefined}
                     aria-expanded={open}
                     onClick={(event) => {
                         if (!moved(event)) setOpen((value) => !value);
@@ -151,7 +164,7 @@ export function VariantSwitcher({
                     <span className="font-mono text-[11px] tabular-nums text-white/45">
                         {index + 1}/{items.length}
                     </span>
-                    <span className="truncate font-medium">{active.name}</span>
+                    <span className="truncate font-medium">{label ? `${label}: ${active.name}` : active.name}</span>
                 </button>
                 <button
                     type="button"

@@ -1,0 +1,46 @@
+/*
+ * Habits: affectUI's screen "Agent / Schedules" sits in its own app shell. In the Dashboard's tab the shell loses its
+ * sidebar (the page list above is the way around) and its grey page, so the habits and the habit in front stand on the sheet.
+ */
+
+.aui-theme.aui-theme [data-dashboard-page="habits"] .ui-as {
+    --ui-as-sw: 0px !important;
+    /* A narrow tab: no room kept for the button that would open the sidebar. */
+    --ui-as-reserve-start: 0px !important;
+    background: transparent;
+}
+.aui-theme.aui-theme [data-dashboard-page="habits"] :is(.ui-as__side, .ui-as__edge--side, .ui-as__corner--start) {
+    display: none;
+}
+.aui-theme.aui-theme [data-dashboard-page="habits"] .ui-as[data-narrow] .ui-as__page {
+    margin: 8px 0;
+}
+
+/* A run's cost is not shown (the Dashboard counts in tokens and dollars on the page Usage): its column gives its room to the names. */
+.aui-theme.aui-theme [data-dashboard-page="habits"] .ui-asch-row__cost {
+    display: none;
+}
+
+/* New habit: the Stepper Form is the content of the Dialog, not a second card inside it. Its four tasks sit two by two. */
+.aui-theme.aui-theme .dash-habit-dialog .ui-stfc {
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+.aui-theme.aui-theme .dash-habit-dialog .ui-stfc__nav {
+    padding: 4px 0 0;
+}
+.aui-theme.aui-theme .dash-habit-dialog .ui-stfc__pane {
+    padding: 20px 0 18px;
+}
+.aui-theme.aui-theme .dash-habit-dialog .ui-stfc__foot {
+    padding: 12px 0 0;
+    border-radius: 0;
+    background: var(--ui-dlgc-surface);
+}
+.aui-theme.aui-theme .dash-habit-dialog .ui-stfc__field-head {
+    padding: 0;
+}
+.aui-theme.aui-theme .dash-habit-dialog .ui-stfc__choices {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
