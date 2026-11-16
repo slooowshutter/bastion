@@ -130,7 +130,14 @@ fn e37_a_chat_from_the_command_line_with_the_real_engine() {
     wait_until("the chat is idle", || ok(top, &["chat", "list"]).contains("idle"));
     let read = ok(top, &["chat", "read", &chat]);
     assert!(read.starts_with("     1  prompt"), "{read}");
-    assert!(read.starts_with(followed.trim_end()), "the same lines again:\n{followed}\n{read}");
+    // The parts of an answer that streamed (number 0) are printed by
+    // `--follow` only: they are not stored.
+    let stored: String = followed
+        .lines()
+        .filter(|line| first_word(line) != "0")
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert!(read.starts_with(stored.trim_end()), "the same lines again:\n{followed}\n{read}");
     let numbers: Vec<usize> = read.lines().map(|line| first_word(line).parse().expect("a number")).collect();
     assert_eq!(numbers, (1..=numbers.len()).collect::<Vec<_>>(), "no gap");
     assert!(ok(top, &["chat", "list"]).contains("Say ready"), "the title");
