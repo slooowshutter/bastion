@@ -148,8 +148,8 @@ fn places(records: &[Rec]) -> Vec<Option<RecordRef>> {
 fn s5e_each_kind_has_its_decoder_version() {
     assert_eq!(decoder_version(AgentKind::Claude), 4);
     assert_eq!(decoder_version(AgentKind::Claude), DECODER_VERSION);
-    assert_eq!(decoder_version(AgentKind::Codex), 1);
-    assert_eq!(decoder_version(AgentKind::Acp), 1);
+    assert_eq!(decoder_version(AgentKind::Codex), 2);
+    assert_eq!(decoder_version(AgentKind::Acp), 2);
     assert_eq!(
         [AgentKind::Claude, AgentKind::Codex, AgentKind::Acp].map(AgentKind::name),
         ["claude", "codex", "acp"]

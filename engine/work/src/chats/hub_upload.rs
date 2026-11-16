@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use pitwall_agent::hub::{self, CallOutcome, HubContext, HubStep};
-use pitwall_agent::tools::{self, Family, HubToolKind};
+use pitwall_agent::tools::{self, HubToolKind};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
 use pitwall_protocol::pb;
@@ -135,18 +135,9 @@ impl Engine {
         Ok((chat, context))
     }
 
-    /// What `ToolMemory::input_for` needs to know of a chat (21.2). Before
-    /// part 5 every chat is of the agent `claude`.
+    /// What `ToolMemory::input_for` needs to know of a chat (21.2), with its
+    /// family from the entry of its agent (`Engine::tool_facts`).
     fn chat_facts(&self, chat: &pb::Chat) -> Result<ChatFacts, EngineError> {
-        let workspace = self.workspace(&chat.workspace_id)?;
-        let project = self.project(&workspace.project_id)?;
-        let parent = self.store(|s| s.parent_chat_id(&chat.chat_id))?;
-        Ok(ChatFacts {
-            chat_id: chat.chat_id.clone(),
-            organization_id: project.organization_id.clone(),
-            workspace_id: chat.workspace_id.clone(),
-            family: Family::of(&chat.agent, ""),
-            nested: !parent.is_empty(),
-        })
+        self.tool_facts(&chat.chat_id, &chat.workspace_id, &chat.agent)
     }
 }

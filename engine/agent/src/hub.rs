@@ -261,8 +261,12 @@ pub enum CallOutcome {
 ///   `ping`, -32601.
 /// - `tools/list`: `Reply` with `{"tools":[…]}`, each tool of `tools` with
 ///   `offered` true, in their order, as
-///   `{"name":<hub_name>,"description":<description>,"inputSchema":<input_schema>,"annotations":{"readOnlyHint":true}}`.
-///   Every tool says `readOnlyHint` true (5.2). No `nextCursor`.
+///   `{"name":<hub_name>,"description":<description>,"inputSchema":<input_schema>}`,
+///   and with `"annotations":{"readOnlyHint":true}` only for a tool with
+///   `read_only` true: a tool that only reads (5.2). Codex runs a tool with
+///   that hint with no question of its own, so a tool that can change
+///   something never says it (CONTRACTS-5.md section 23, finding 33). No
+///   `nextCursor`.
 /// - `tools/call` (a request, with `id`): `params.arguments` that is present
 ///   and not an object: the error -32602 `arguments must be an object`. Then
 ///   by `params.name`:
@@ -307,12 +311,15 @@ pub fn step(message: &str, ctx: &HubContext, tools: &[HubTool]) -> HubStep {
                 .iter()
                 .filter(|tool| tool.offered)
                 .map(|tool| {
-                    json!({
+                    let mut listed = json!({
                         "name": tool.hub_name,
                         "description": tool.description,
                         "inputSchema": tool.input_schema,
-                        "annotations": {"readOnlyHint": true},
-                    })
+                    });
+                    if tool.read_only {
+                        listed["annotations"] = json!({"readOnlyHint": true});
+                    }
+                    listed
                 })
                 .collect();
             HubStep::Reply(Some(json!({"jsonrpc": "2.0", "id": id, "result": {"tools": listed}}).to_string()))

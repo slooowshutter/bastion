@@ -1,0 +1,130 @@
+{
+ "name": "shell-off",
+ "asked": "initialize, a new thread, one turn that asks for a shell command, with the shell tool off (E417, CONTRACTS-4.md 10.5): no commandExecution item comes",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\"",
+  "-c",
+  "features.shell_tool=false",
+  "-c",
+  "features.unified_exec=false"
+ ],
+ "cwd": "${work}",
+ "setup": [
+  "git init -q -b main .",
+  "git config user.email recorder@example.com",
+  "git config user.name Recorder",
+  "echo .pw-recorder > .gitignore",
+  "echo 'A temp repository of the Pitwall recorder.' > README.md",
+  "git add -A",
+  "git commit -q -m first"
+ ],
+ "steps": [
+  {
+   "start": {}
+  },
+  {
+   "send": {
+    "id": 1,
+    "method": "initialize",
+    "params": {
+     "clientInfo": {
+      "name": "pitwall-recorder",
+      "title": "Pitwall recorder",
+      "version": "0.1"
+     }
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 1
+    },
+    "timeout": 30
+   }
+  },
+  {
+   "send": {
+    "method": "initialized"
+   }
+  },
+  {
+   "send": {
+    "id": 2,
+    "method": "thread/start",
+    "params": {
+     "cwd": "${work}",
+     "model": "gpt-5.6-luna",
+     "approvalPolicy": "on-request",
+     "sandbox": "workspace-write"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 2
+    },
+    "timeout": 60,
+    "save": {
+     "thread": "result.thread.id"
+    }
+   }
+  },
+  {
+   "send": {
+    "id": 3,
+    "method": "turn/start",
+    "params": {
+     "threadId": "${thread}",
+     "input": [
+      {
+       "type": "text",
+       "text": "Run the shell command `ls` in the current folder and tell me the file names. If you have no tool to run commands, reply with the single word noshell."
+      }
+     ],
+     "effort": "low"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "id": 3
+    },
+    "timeout": 60,
+    "save": {
+     "turn": "result.turn.id"
+    }
+   }
+  },
+  {
+   "wait_for": {
+    "where": {
+     "method": "turn/completed"
+    },
+    "timeout": 180,
+    "save": {
+     "status": "params.turn.status"
+    }
+   }
+  },
+  {
+   "sleep": 1.0
+  },
+  {
+   "stop": {
+    "timeout": 10
+   }
+  }
+ ]
+}

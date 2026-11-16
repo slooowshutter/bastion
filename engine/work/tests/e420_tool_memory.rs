@@ -254,13 +254,13 @@ fn e420_builtins_from_the_chat_then_the_family() {
 }
 
 #[test]
-fn e420_outside_only_for_claude() {
+fn e420_outside_for_every_family() {
     let (_store, memory, org) = empty_memory();
     let outside = |family| memory.input_for(&chat("chat-1", &org, "ws-1", family)).outside;
     assert!(outside(Some(Family::Claude)));
-    assert!(!outside(Some(Family::Codex)));
-    assert!(!outside(Some(Family::OpenCode)));
-    assert!(!outside(None));
+    assert!(outside(Some(Family::Codex)));
+    assert!(outside(Some(Family::OpenCode)));
+    assert!(outside(None));
 }
 
 #[test]

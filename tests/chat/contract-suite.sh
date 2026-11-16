@@ -204,7 +204,8 @@ if want hub-outside; then
 # answer an engine question ("Use the app."), so: (a) the state "on" gives
 # one card and nothing runs without an answer; (b) the state "always", the
 # row that the owner's "Always" writes, runs the tool once with no card.
-echo "skip  hub-outside of Codex and OpenCode: their suites come with part 5, and their chats get outside tools with card E417"
+# The same case for Codex and OpenCode is in their suites
+# (contract-suite-codex.sh, contract-suite-acp.sh; card E417).
 echo_log="$top/echo.log"
 db="$root/state/pitwall.db"
 calls() { if [ -f "$echo_log" ]; then grep -c '"tools/call"' "$echo_log" || true; else echo 0; fi; }
