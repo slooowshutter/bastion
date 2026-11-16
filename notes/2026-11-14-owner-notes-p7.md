@@ -130,3 +130,11 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 
 > continue
 
+## p7-10, 16 Nov 2026: after the builder of A718 stopped on a network error
+
+> go on
+
+## p7-11, 16 Nov 2026, about 20:35: while the builder of A718 runs its last rounds in the Simulator
+
+> A718: this is the last round. Merge what passes, and list whatever is still open as known gaps for the UX pass. Then do E713 and finish part 7.
+

@@ -87,6 +87,8 @@ public final class LocalNotifier {
     @ObservationIgnored private var center: (any PhoneNotificationCenter)?
     @ObservationIgnored private var begun = false
     @ObservationIgnored private var asked = false
+    /// A pairing of this run ended well and the workspaces did not show yet.
+    @ObservationIgnored private var pairedNow = false
     /// The scene is active (7.1: `appActive`).
     @ObservationIgnored private(set) var sceneActive = false
     /// What the rule remembers, by record.
@@ -353,12 +355,25 @@ extension LocalNotifier {
             body: body, category: category, userInfo: payload.localUserInfo)
     }
 
-    /// Shows `notification`; true when it was shown. Nothing with no center
-    /// (no bundle identifier). The first post of the run asks iOS for the
-    /// permission when it was never asked (7.2); refused or not allowed: not
-    /// shown, row 25, and nothing asks again. An error of the center is logged.
-    func post(_ notification: PhoneLocalNotification) async -> Bool {
-        guard isOn, let center else { return false }
+    /// A pairing ended well (`PairingActions.paired`, card A718 round two).
+    public func paired() {
+        pairedNow = true
+    }
+
+    /// The workspaces show (`PhoneRoot`). The first time after a pairing of
+    /// this run that ended well, iOS is asked for the permission when it was
+    /// never asked, so that a push can show before any local notification
+    /// (card A718 round two). Never before a pairing; a phone that was
+    /// paired before still asks at its first post.
+    public func workspacesShown() async {
+        guard pairedNow, isOn, let center else { return }
+        pairedNow = false
+        _ = await askOnce(center)
+    }
+
+    /// Asks iOS once in a run when it was never asked, then reads the
+    /// permission into row 25 and tells push.
+    private func askOnce(_ center: any PhoneNotificationCenter) async -> PhoneNotificationPermission {
         if !asked {
             asked = true
             if await center.permission() == .notAsked { _ = await center.askPermission() }
@@ -366,7 +381,16 @@ extension LocalNotifier {
         let permission = await center.permission()
         notificationsOff = permission == .denied
         push?.permissionChanged()
-        guard permission == .allowed else { return false }
+        return permission
+    }
+
+    /// Shows `notification`; true when it was shown. Nothing with no center
+    /// (no bundle identifier). The first post of the run asks iOS for the
+    /// permission when it was never asked (7.2); refused or not allowed: not
+    /// shown, row 25, and nothing asks again. An error of the center is logged.
+    func post(_ notification: PhoneLocalNotification) async -> Bool {
+        guard isOn, let center else { return false }
+        guard await askOnce(center) == .allowed else { return false }
         do {
             try await center.post(notification)
             return true
@@ -632,22 +656,35 @@ extension SystemPhoneNotificationCenter: UNUserNotificationCenterDelegate {
     /// Every tap and every action, of a local notification and of a push.
     /// Only the payload crosses to the main actor; a payload that does not
     /// parse, and a dismissal, do nothing.
-    public nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+    ///
+    /// The form with a completion handler, which runs on the main thread:
+    /// the `async` form returned to UIKit from a thread of the concurrency
+    /// pool, and UIKit stopped the app ("Call must be made on main thread")
+    /// after an action that woke it in the background (card A718, in the
+    /// Simulator, the "Deny" of a push).
+    public nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
         let request = response.notification.request
-        guard
-            let answer = LocalNotifier.response(
-                actionIdentifier: response.actionIdentifier, isTap: response.actionIdentifier == UNNotificationDefaultActionIdentifier,
-                userInfo: request.content.userInfo, isPush: request.trigger is UNPushNotificationTrigger)
-        else { return }
-        await handle(answer)
+        let answer = LocalNotifier.response(
+            actionIdentifier: response.actionIdentifier, isTap: response.actionIdentifier == UNNotificationDefaultActionIdentifier,
+            userInfo: request.content.userInfo, isPush: request.trigger is UNPushNotificationTrigger)
+        Task { @MainActor in
+            if let answer { await self.handle(answer) }
+            completionHandler()
+        }
     }
 
     /// In front, a notification still shows: the rule already left out the
     /// chat that the owner looks at.
+    /// The completion-handler form, called on the main thread, as for
+    /// `didReceive` (card A718 round three).
     public nonisolated func userNotificationCenter(
-        _ center: UNUserNotificationCenter, willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        [.banner, .list, .sound]
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
+        Task { @MainActor in completionHandler([.banner, .list, .sound]) }
     }
 }
 #endif

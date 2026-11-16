@@ -211,6 +211,42 @@ final class PhoneLiveTerminal: PhoneTerminalSink {
     var opener: @MainActor (URL) -> Void = PhoneLiveTerminal.openURL
     /// How many clipboard writes and title changes of the program were ignored.
     var ignoredRequests = 0
+    /// The terminal takes keys (the keyboard is up, or a hardware key goes
+    /// to it): only then does its caret blink. A caret that blinks for
+    /// nothing keeps the screen animating (card A718 round three).
+    private(set) var takesKeys = false
+
+    /// What VoiceOver reads of this terminal, and what a Simulator test
+    /// reads: its size, then the end of its text (card A718 round three).
+    var spoken: String {
+        let text = String(decoding: terminal.getBufferAsData(), as: UTF8.self)
+        return "\(cols) columns, \(rows) rows. " + String(text.suffix(2000))
+    }
+
+    func setTakesKeys(_ on: Bool) {
+        takesKeys = on
+        applyCaret()
+    }
+
+    /// The caret that was asked for last.
+    private(set) var caretStyle: CursorStyle = .steadyBlock
+
+    /// Set at once, and again through the parser (DECSCUSR) so that it also
+    /// comes after what was fed before: a reset (RIS) gives back the
+    /// default caret, which blinks. A view that has no feed yet drops the
+    /// second; the first holds.
+    private func applyCaret() {
+        caretStyle = takesKeys ? .blinkBlock : .steadyBlock
+        terminal.setCursorStyle(caretStyle)
+        terminal.feed(text: takesKeys ? "\u{1b}[1 q" : "\u{1b}[2 q")
+        #if canImport(UIKit)
+        // The caret view of SwiftTerm blinks whenever it does not track the
+        // focus of its own view, which never has it (the surface takes the
+        // keys): so it tracks it, and stays still, unless this terminal
+        // takes keys. It exists only once the view is in a window.
+        terminal.caretViewTracksFocus = !takesKeys
+        #endif
+    }
 
     init() {
         terminal = PhoneLiveSwiftTermView(frame: .zero, font: PhoneTheme.terminalFont())
@@ -225,6 +261,7 @@ final class PhoneLiveTerminal: PhoneTerminalSink {
         #endif
         content.addSubview(terminal)
         applyGrid()
+        applyCaret()
     }
 
     // MARK: PhoneTerminalSink
@@ -241,6 +278,8 @@ final class PhoneLiveTerminal: PhoneTerminalSink {
             terminal.resize(cols: self.cols, rows: self.rows)
         }
         terminal.resetToInitialState()
+        // A reset gives back the default caret, which blinks.
+        applyCaret()
         terminal.feed(text: "\u{1b}[H")
         terminal.changeScrollback(Limits.clientScrollbackLines)
         refresh()
@@ -528,9 +567,12 @@ final class PhoneTerminalSurface: UIView, UIKeyInput, UIGestureRecognizerDelegat
         guard live !== terminal else { return }
         live?.content.removeFromSuperview()
         live?.onLink = nil
+        live?.setTakesKeys(false)
         live = terminal
         terminal.onLink = { [weak self] in self?.hooks?.link($0) }
         addSubview(terminal.content)
+        // In the window first: SwiftTerm makes its caret there, from the style.
+        terminal.setTakesKeys(isFirstResponder)
         // SwiftTerm's own long press, double tap, triple tap, drag and pinch
         // are off: each gesture has one owner, this view. Its single tap
         // stays: it finds the link under the finger.
@@ -551,11 +593,19 @@ final class PhoneTerminalSurface: UIView, UIKeyInput, UIGestureRecognizerDelegat
     var resets: Int { core?.resets ?? 0 }
     var text: String { core?.text ?? "" }
 
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // SwiftTerm makes its caret when it gets a window, from the style.
+        if window != nil { live?.setTakesKeys(isFirstResponder) }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         if let live {
             live.layout(viewport: bounds.size)
             live.settleSharpness()
+            // The caret of SwiftTerm is made at its first layout in a window.
+            if !live.takesKeys { live.terminal.caretViewTracksFocus = true }
             // Not from inside the layout: the screen writes state in answer.
             if reported != bounds.size {
                 reported = bounds.size
@@ -619,6 +669,11 @@ final class PhoneTerminalSurface: UIView, UIKeyInput, UIGestureRecognizerDelegat
 
     // MARK: Typing
 
+    override var accessibilityValue: String? {
+        get { live?.spoken }
+        set {}
+    }
+
     override var canBecomeFirstResponder: Bool { live != nil }
     var hasText: Bool { true }
     func insertText(_ text: String) { hooks?.typed(text) }
@@ -631,9 +686,18 @@ final class PhoneTerminalSurface: UIView, UIKeyInput, UIGestureRecognizerDelegat
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
     var keyboardType: UIKeyboardType = .asciiCapable
 
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { live?.setTakesKeys(true) }
+        return became
+    }
+
     override func resignFirstResponder() -> Bool {
         let resigned = super.resignFirstResponder()
-        if resigned { hooks?.keyboard(false) }
+        if resigned {
+            live?.setTakesKeys(false)
+            hooks?.keyboard(false)
+        }
         return resigned
     }
 
@@ -766,7 +830,9 @@ final class PhoneTerminalSurface: NSView {
         guard live !== terminal else { return }
         live?.content.removeFromSuperview()
         live?.onLink = nil
+        live?.setTakesKeys(false)
         live = terminal
+        terminal.setTakesKeys(false)
         terminal.onLink = { [weak self] in self?.hooks?.link($0) }
         addSubview(terminal.content, positioned: .below, relativeTo: barsView)
         terminal.layout(viewport: bounds.size)

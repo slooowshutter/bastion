@@ -247,6 +247,9 @@ struct PhoneLiveRoot: View {
         .onChange(of: screen) { old, new in
             if old == .pairing, new == .workspaces { flow.close() }
         }
+        .onChange(of: loaded && screen == .workspaces, initial: true) { _, shown in
+            if shown { Task { await notifier.workspacesShown() } }
+        }
         .onChange(of: model.chat?.chatID) { _, chatID in
             PhoneRoot.presenceFollows(model: model, phase: scenePhase, chatID: chatID)
         }
@@ -710,7 +713,9 @@ extension PhoneRoot {
     /// cards A709 and A707), `done` to `endPairing`, `resolve` to
     /// `PairingAddress.resolve`, `camera` to `PairingScanner.access()` on iOS
     /// and `.none` on macOS.
-    static func pairingActions(of model: PhoneModel) -> PairingActions {
+    /// `onPaired` runs after `PhoneModel.add` (the notifier asks for the
+    /// permission when the workspaces show, card A718 round two).
+    static func pairingActions(of model: PhoneModel, onPaired: @escaping @MainActor @Sendable () -> Void = {}) -> PairingActions {
         PairingActions(
             pair: { [model] ask in
                 try model.pair(
@@ -720,7 +725,10 @@ extension PhoneRoot {
             cancel: { [model] in model.cancelPairing() },
             tryAgain: { [model] in model.tryAgainPairing() },
             confirmOtherHost: { [model] in model.confirmOtherHost($0) },
-            paired: { [model] in model.add($0) },
+            paired: { [model] in
+                model.add($0)
+                onPaired()
+            },
             done: { [model] in model.endPairing() },
             openSettings: { PhoneRoot.openSettings() },
             camera: {
@@ -916,7 +924,8 @@ extension PhoneRoot {
             let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
             notifier.push = pushHandler(model: model, notifier: notifier)
             return .ready(
-                model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model)), notifier: notifier)
+                model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model, onPaired: { notifier.paired() })),
+                notifier: notifier)
         } catch {
             rootLog.error("the app cannot start: \(String(describing: error), privacy: .public)")
             return .failed
