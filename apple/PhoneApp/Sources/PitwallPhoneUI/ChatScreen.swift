@@ -237,6 +237,31 @@ struct ChatScroll {
     mutating func appeared(_ id: String) { visible.insert(id) }
     mutating func disappeared(_ id: String) { visible.remove(id) }
 
+    /// Another chat took the list (a tab): it goes to its newest, as a chat
+    /// that opens, and stays there while its rows settle, until the owner
+    /// scrolls (card A718 round two: the list kept the place of the chat
+    /// before, and with the keyboard up the newest stayed hidden).
+    private(set) var goesToNewest = false
+
+    /// `ownerScrollIsSeen`: the system tells when the owner scrolls (iOS 18,
+    /// `ownerScrolled`). Without that nothing could end the go, and rule 2
+    /// would break, so on iOS 17 a change of chat changes nothing here.
+    mutating func chatChanged(ownerScrollIsSeen: Bool) {
+        guard ownerScrollIsSeen else { return }
+        visible = []
+        goesToNewest = true
+    }
+
+    /// True where `onScrollPhaseChange` exists (iOS 18, macOS 15).
+    static var ownerScrollIsSeen: Bool {
+        if #available(iOS 18, macOS 15, *) { true } else { false }
+    }
+
+    /// The owner moved the list himself.
+    mutating func ownerScrolled() {
+        goesToNewest = false
+    }
+
     /// The owner is at the bottom: the newest block is in view (or nothing
     /// was in view yet, as when the chat opens).
     func atBottom(newest: String?) -> Bool {
@@ -248,6 +273,15 @@ struct ChatScroll {
     /// the owner was at the bottom.
     static func follow(atBottom: Bool, newestChanged: Bool) -> Bool {
         atBottom && newestChanged
+    }
+
+    /// Rule 1 for the owner's own message: the list goes to it wherever the
+    /// owner was, because he just sent it (card A718: in the Simulator the
+    /// keyboard hid the bottom, so the list was not "at the bottom" and the
+    /// sent message stayed out of view).
+    /// `ownerSent`: the newest block is a new message of the owner.
+    static func follow(atBottom: Bool, newestChanged: Bool, ownerSent: Bool) -> Bool {
+        ownerSent || follow(atBottom: atBottom, newestChanged: newestChanged)
     }
 
     /// The first of `ids` that is in view: the row that the owner reads at
@@ -403,10 +437,18 @@ private struct ChatList: View {
             // is asked before the change: the new row is not in view yet).
             .onChange(of: blocks.last) { old, new in
                 guard live != nil, let new else { return }
-                if ChatScroll.follow(atBottom: scroll.atBottom(newest: old?.id), newestChanged: true) {
+                let owner = if case .owner = new.block { new.id != old?.id } else { false }
+                let atBottom = scroll.goesToNewest || scroll.atBottom(newest: old?.id)
+                if ChatScroll.follow(atBottom: atBottom, newestChanged: true, ownerSent: owner) {
                     proxy.scrollTo(new.id, anchor: .bottom)
                 }
             }
+            // Another chat opens at its newest (`ChatScroll.chatChanged`).
+            .onChange(of: live?.values.chatID) { _, _ in scroll.chatChanged(ownerScrollIsSeen: ChatScroll.ownerScrollIsSeen) }
+            // While the new chat settles (its rows get their real heights, a
+            // bar comes and goes), it stays at its newest until the owner
+            // touches the list.
+            .keepsNewest(while: scroll.goesToNewest, last: blocks.last?.id, proxy: proxy) { scroll.ownerScrolled() }
             // Older events came in above: the row that was read stays.
             .onChange(of: blocks.first?.id) { old, _ in
                 guard live != nil else { return }
@@ -441,6 +483,26 @@ private struct ChatList: View {
         if case .owner = blocks[index].block { return K.turnGap }
         if case .owner = blocks[index - 1].block { return K.turnGap }
         return K.blockGap
+    }
+}
+
+extension View {
+    /// While `on`, each change of the height of the content or of the list
+    /// goes to `last`; the owner's own scroll calls `touched`. Before iOS 18
+    /// nothing is added (`ChatScroll.chatChanged` sets nothing there).
+    @ViewBuilder fileprivate func keepsNewest(
+        while on: Bool, last: String?, proxy: ScrollViewProxy, touched: @escaping () -> Void
+    ) -> some View {
+        if #available(iOS 18, macOS 15, *) {
+            onScrollGeometryChange(for: CGSize.self, of: { CGSize(width: $0.containerSize.height, height: $0.contentSize.height) }) { _, _ in
+                if on, let last { proxy.scrollTo(last, anchor: .bottom) }
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .interacting { touched() }
+            }
+        } else {
+            self
+        }
     }
 }
 
