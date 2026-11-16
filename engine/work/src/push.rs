@@ -707,21 +707,46 @@ fn follow_chat(engine: &Engine, chat_id: &str, tx: &mpsc::Sender<SessionMessage>
 }
 
 /// The sender of the engine, seen by `deliver`, that remembers whether
-/// `deliver` handed it a push. `deliver` sends nothing when a device shows
-/// the chat in front (7.3 rule 2); such a notification does not start the
-/// gap (7.1 rule 3). The other cases where nothing is sent (no row, every
-/// device in its own gap or active elsewhere) send nothing whether the gap
-/// starts or not.
+/// Apple took a push of this notification (the sender answered `Sent`).
+/// A notification that no device was shown, for any reason (a device shows
+/// the chat in front, no row, every device in its own gap, or every send
+/// failed), does not start the gap (7.1 rule 3, and the lead's reading of
+/// it in the notes of the second round of E707b, point 4).
 struct Counted<'a, S> {
     sender: &'a S,
     sent: AtomicBool,
 }
 
 impl<S: PushSender> PushSender for Counted<'_, S> {
-    fn send(&self, push: Push) -> impl Future<Output = Result<PushAnswer, PushError>> + Send {
-        self.sent.store(true, Ordering::SeqCst);
-        self.sender.send(push)
+    async fn send(&self, push: Push) -> Result<PushAnswer, PushError> {
+        let answer = self.sender.send(push).await;
+        if answer == Ok(PushAnswer::Sent) {
+            self.sent.store(true, Ordering::SeqCst);
+        }
+        answer
     }
+}
+
+/// One notification made at `at` to `push_rows::deliver` through `Counted`:
+/// true when Apple took a push of it. `deliver` takes `at` as its `now`, so
+/// the gap of the chat (`HostDots`) and the gap of each device run on one
+/// clock (the notes of the second round of E707b, point 1): a delivery that
+/// runs late never makes a held "needs you" fall inside the gap of a device.
+async fn deliver_counted<S: PushSender>(
+    sender: &S,
+    state: &crate::push_rows::PushState,
+    store: &pitwall_store::SharedStore,
+    devices: &DeviceStore,
+    host_id: &str,
+    notification: &Notification,
+    at: Instant,
+) -> bool {
+    let counted = Counted {
+        sender,
+        sent: AtomicBool::new(false),
+    };
+    crate::push_rows::deliver(&counted, state, store, devices, host_id, notification, at).await;
+    counted.sent.load(Ordering::SeqCst)
 }
 
 /// `Inner::push_watches_host` is true while the task holds its
@@ -777,15 +802,15 @@ async fn wait_until<C: Clock>(clock: &C, due: Option<Instant>) {
 /// and whether a push was handed to the sender.
 type Delivered = (String, Instant, bool);
 
-/// Hands one notification made at `at` to `deliver` on its own task (7.3),
-/// so a slow `curl` never holds the stream.
+/// Hands one notification made at `at` to `deliver`, with that `at`, on its
+/// own task (7.3), so a slow `curl` never holds the stream.
 fn hand<D, F>(deliver: &D, deliveries: &mut JoinSet<Delivered>, notification: Notification, at: Instant)
 where
-    D: Fn(Notification) -> F,
+    D: Fn(Notification, Instant) -> F,
     F: Future<Output = bool> + Send + 'static,
 {
     let chat_id = notification.chat_id.clone();
-    let delivery = deliver(notification);
+    let delivery = deliver(notification, at);
     deliveries.spawn(async move { (chat_id, at, delivery.await) });
 }
 
@@ -895,22 +920,16 @@ async fn push_task(engine: Engine) {
 
     // 2 and 3. The streams, and each notification to `deliver`.
     let deliverer = engine.clone();
-    let deliver = move |notification: Notification| {
+    let deliver = move |notification: Notification, at: Instant| {
         let engine = deliverer.clone();
         let devices = devices.clone();
         async move {
             let Some(sender) = engine.inner.apns.get() else {
                 return false;
             };
-            let counted = Counted {
-                sender,
-                sent: AtomicBool::new(false),
-            };
             let store = engine.inner.options.store.clone();
             let host_id = engine.registry().host_id();
-            let at = SystemClock.now();
-            crate::push_rows::deliver(&counted, &engine.inner.push, &store, &devices, &host_id, &notification, at).await;
-            counted.sent.load(Ordering::SeqCst)
+            deliver_counted(sender, &engine.inner.push, &store, &devices, &host_id, &notification, at).await
         }
     };
     watch(&engine, &engine.inner.push_watches_host, &SystemClock, deliver).await;
@@ -919,8 +938,9 @@ async fn push_task(engine: Engine) {
 /// Steps 2 and 3 of `start`: follows the `host` stream and the session
 /// stream of each chat into `HostDots`, wakes at the end of a gap that
 /// holds a "needs you" back (7.1 rule 1), and hands each notification to
-/// `deliver`, whose future answers whether a push went to a device (when
-/// none did, the notification does not start the gap, 7.1 rule 3).
+/// `deliver` with the time of the notification, whose future answers
+/// whether Apple took a push of it (when not, the notification does not
+/// start the gap, 7.1 rule 3).
 /// `watching` is true while the subscription to the `host` stream is held.
 /// `clock` gives every `now` and the wait for the end of a gap. A follower
 /// of a chat that is removed ends. It returns only when the `host` stream
@@ -928,7 +948,7 @@ async fn push_task(engine: Engine) {
 async fn watch<C, D, F>(engine: &Engine, watching: &AtomicBool, clock: &C, deliver: D)
 where
     C: Clock,
-    D: Fn(Notification) -> F,
+    D: Fn(Notification, Instant) -> F,
     F: Future<Output = bool> + Send + 'static,
 {
     let host = engine.registry().subscribe_host();
@@ -1670,9 +1690,178 @@ mod tests {
         assert!(counted.sent.load(Ordering::SeqCst));
     }
 
+    /// A sender that gives the same answer to every push.
+    struct Answering(Result<PushAnswer, PushError>);
+
+    impl PushSender for Answering {
+        async fn send(&self, _push: Push) -> Result<PushAnswer, PushError> {
+            self.0.clone()
+        }
+    }
+
+    /// The notes of the second round of E707b, point 4: `Counted` says that
+    /// a push was shown only when Apple took it (`Sent`); a token that is
+    /// gone, no key, a refusal or no answer is not shown, and the answer
+    /// passes through.
+    #[tokio::test]
+    async fn e707b_counted_counts_only_what_apple_took() {
+        for (answer, took) in [
+            (Ok(PushAnswer::Sent), true),
+            (Ok(PushAnswer::Gone), false),
+            (Err(PushError::NoKey), false),
+            (
+                Err(PushError::KeyRefused {
+                    reason: "InvalidProviderToken".into(),
+                }),
+                false,
+            ),
+            (
+                Err(PushError::Refused {
+                    status: 500,
+                    reason: String::new(),
+                }),
+                false,
+            ),
+            (Err(PushError::Connection("timed out".into())), false),
+        ] {
+            let sender = Answering(answer.clone());
+            let counted = Counted {
+                sender: &sender,
+                sent: AtomicBool::new(false),
+            };
+            let push = Push {
+                device_id: "d".into(),
+                token: "ab".repeat(32),
+                environment: pb::PushEnvironment::Sandbox,
+                topic: "dev.pitwall.phone".into(),
+                collapse_id: "c:failed".into(),
+                payload: "{}".into(),
+            };
+            assert_eq!(counted.send(push).await, answer);
+            assert_eq!(counted.sent.load(Ordering::SeqCst), took, "{answer:?}");
+        }
+    }
+
     // ------------------------------------------------- the task, on an engine
 
     use std::sync::{Arc, Mutex};
+
+    /// A sender that records the device of each push, and answers `Sent`.
+    #[derive(Default)]
+    struct Kept(Mutex<Vec<String>>);
+
+    impl PushSender for Kept {
+        async fn send(&self, push: Push) -> Result<PushAnswer, PushError> {
+            if let Ok(mut kept) = self.0.lock() {
+                kept.push(push.device_id);
+            }
+            Ok(PushAnswer::Sent)
+        }
+    }
+
+    impl Kept {
+        /// Waits up to 5 seconds until `count` pushes went.
+        async fn reach(&self, count: usize) -> bool {
+            for _ in 0..500 {
+                if self.0.lock().map(|kept| kept.len()).unwrap_or(0) >= count {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+
+        fn count(&self) -> usize {
+            self.0.lock().map(|kept| kept.len()).unwrap_or(0)
+        }
+    }
+
+    /// The notes of the second round of E707b, point 1 (finding 1 of its
+    /// check): the gap of the chat and the gap of the device run on one
+    /// clock. The first delivery starts late (the clock has moved on); the
+    /// "needs you" that the gap of the chat held comes at the end of that
+    /// gap, and the phone gets it: the device's gap counts from the time of
+    /// the notification, not from when its delivery ran.
+    #[tokio::test]
+    async fn e707b_one_clock_for_the_two_gaps() {
+        let (dir, engine) = test_engine().await;
+        ready_workspace(&engine);
+        publish_chat(&engine, chat("c", S::Running, 0, 0));
+        let devices = DeviceStore::open(&dir.path().join("phone/devices.json")).expect("the devices");
+        let phone = pitwall_protocol::ids::new_id();
+        devices
+            .store_paired(&pitwall_net::devices::PairedDevice {
+                device_id: phone.clone(),
+                name: "phone".into(),
+                kind: pb::DeviceKind::Phone,
+                public_key: [vec![4u8], vec![7u8; 64]].concat(),
+                paired_ms: 1,
+                approved_by: pitwall_net::devices::CLI_DEVICE_ID.into(),
+            })
+            .expect("a keyed device");
+        let store: pitwall_store::SharedStore = Arc::new(Mutex::new(pitwall_store::Store::open_in_memory(1).expect("the store")));
+        crate::push_rows::register_push(
+            &store,
+            &devices,
+            &pitwall_term::registry::Caller {
+                device_id: phone.clone(),
+                local: false,
+                connection: 1,
+            },
+            &pb::RegisterPush {
+                token: "ab".repeat(32),
+                environment: pb::PushEnvironment::Production as i32,
+                topic: "dev.pitwall.phone".into(),
+            },
+            1,
+        )
+        .expect("registered");
+        let state = Arc::new(crate::push_rows::PushState::default());
+        let sender = Arc::new(Kept::default());
+        let flag = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new(TestClock::at(Instant::now()));
+        let t0 = clock.now();
+        let late = Duration::from_millis(10);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let deliver = {
+            let (clock, state, store, devices, sender) = (clock.clone(), state.clone(), store.clone(), devices.clone(), sender.clone());
+            move |notification: Notification, at: Instant| {
+                let (clock, state, store, devices, sender) = (clock.clone(), state.clone(), store.clone(), devices.clone(), sender.clone());
+                let first = calls.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        clock.sleep_until(at + late).await;
+                    }
+                    deliver_counted(&*sender, &state, &store, &devices, "h", &notification, at).await
+                }
+            }
+        };
+        let task = {
+            let (engine, flag, clock) = (engine.clone(), flag.clone(), clock.clone());
+            tokio::spawn(async move { watch(&engine, &flag, &*clock, deliver).await })
+        };
+        for _ in 0..500 {
+            if flag.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(flag.load(Ordering::SeqCst), "the task holds the host stream");
+
+        publish_chat(&engine, chat("c", S::RequiresAction, 0, 0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        clock.set(t0 + late);
+        assert!(sender.reach(1).await, "the first push went, late");
+        publish_chat(&engine, chat("c", S::Running, 0, 0));
+        clock.set(t0 + SECOND * 20);
+        publish_chat(&engine, chat("c", S::RequiresAction, 0, 0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(sender.count(), 1, "held by the gap of the chat");
+        clock.set(t0 + NOTIFY_MIN_GAP);
+        assert!(sender.reach(2).await, "the held needs you reached the phone");
+        assert_eq!(*sender.0.lock().expect("lock"), vec![phone.clone(), phone]);
+        task.abort();
+    }
 
     /// A clock that the test moves.
     struct TestClock(tokio::sync::watch::Sender<Instant>);
@@ -1765,7 +1954,7 @@ mod tests {
         let answers = Arc::new(Mutex::new(VecDeque::from(shown)));
         let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let store = engine.inner.options.store.clone();
-        let deliver = move |notification: Notification| {
+        let deliver = move |notification: Notification, _at: Instant| {
             let tx = tx.clone();
             let store = store.clone();
             let call = calls.fetch_add(1, Ordering::SeqCst);
