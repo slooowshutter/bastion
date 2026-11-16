@@ -404,6 +404,10 @@ struct ChatActions: Sendable {
     ) -> Void
     /// Older events (`read_events`, `PhoneModel.loadOlder`).
     var loadOlder: @MainActor @Sendable () -> Void
+    /// The buttons of the row of the host, when `ChatValues.hostRow` is set:
+    /// "Try again" and "Pair again" do what they do on the list, and the chat
+    /// stays open (`PhoneRoot` fills it).
+    var hostRow: WorkspacesActions = .none
 
     /// Actions that do nothing: the pictures.
     static let none = ChatActions(
@@ -482,6 +486,9 @@ struct TerminalActions: Sendable {
     /// (`PhoneTerminalModel.fit`). The only `resize_terminal` that the phone
     /// ever sends.
     var fit: @MainActor @Sendable (_ cols: Int, _ rows: Int) -> Void
+    /// The buttons of the row of the host, when `TerminalValues.hostRow` is
+    /// set: as on the list, and the terminal stays open (`PhoneRoot` fills it).
+    var hostRow: WorkspacesActions = .none
 
     /// Actions that do nothing: the pictures.
     static let none = TerminalActions(back: {}, selectTerminal: { _ in }, input: { _ in }, fit: { _, _ in })
@@ -630,7 +637,7 @@ struct PairedHostRowView: View {
                 .foregroundStyle(filled ? PhoneTheme.Color.bg : PhoneTheme.Color.body)
                 .lineLimit(1)
                 .padding(.horizontal, A.inside)
-                .phoneMinHeight(W.pillHeight, text: W.pillSize)
+                .phoneMinHeight(W.pillHeight * max(1, PhoneTheme.factor(setting)), text: W.pillSize)
                 .background {
                     Capsule().fill(filled ? PhoneTheme.Color.text : PhoneTheme.Color.raised)
                     Capsule().strokeBorder(filled ? PhoneTheme.Color.text : PhoneTheme.Color.faint, lineWidth: PhoneTheme.Metric.hairline)

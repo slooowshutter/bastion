@@ -281,9 +281,9 @@ struct PhoneLiveRoot: View {
         case .chat(let recordID, let id):
             PhoneChatLive(
                 model: model, recordID: recordID, workspaceID: id, back: back,
-                openTerminal: { path.append(.terminal(recordID: recordID, workspaceID: id)) })
+                openTerminal: { path.append(.terminal(recordID: recordID, workspaceID: id)) }, hostRow: actions)
         case .terminal(let recordID, let id):
-            PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back)
+            PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back, hostRow: actions)
         }
     }
 
@@ -300,6 +300,8 @@ private struct PhoneChatLive: View {
     let workspaceID: String
     let back: @MainActor @Sendable () -> Void
     let openTerminal: @MainActor @Sendable () -> Void
+    /// The buttons of the row of the host, as the list has them.
+    let hostRow: WorkspacesActions
 
     @State private var opened = false
 
@@ -308,7 +310,7 @@ private struct PhoneChatLive: View {
             if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
                 ChatScreen(
                     values: values,
-                    actions: PhoneRoot.chatActions(of: model, recordID: recordID, back: back, openTerminal: openTerminal))
+                    actions: PhoneRoot.chatActions(of: model, recordID: recordID, back: back, openTerminal: openTerminal, hostRow: hostRow))
             } else if opened {
                 PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
             } else {
@@ -329,13 +331,15 @@ private struct PhoneTerminalLive: View {
     let recordID: String
     let workspaceID: String
     let back: @MainActor @Sendable () -> Void
+    /// The buttons of the row of the host, as the list has them.
+    let hostRow: WorkspacesActions
 
     @State private var opened = false
 
     var body: some View {
         Group {
             if let values = PhoneRoot.terminalValues(of: model, recordID: recordID, workspaceID: workspaceID) {
-                TerminalScreen(values: values, actions: PhoneRoot.terminalActions(of: model, recordID: recordID, back: back))
+                TerminalScreen(values: values, actions: PhoneRoot.terminalActions(of: model, recordID: recordID, back: back, hostRow: hostRow))
             } else if opened {
                 PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
             } else {
@@ -644,7 +648,7 @@ extension PhoneRoot {
     /// record that lists the chat; never on a record by its place in the list.
     static func chatActions(
         of model: PhoneModel, recordID: String? = nil, back: @escaping @MainActor @Sendable () -> Void,
-        openTerminal: @escaping @MainActor @Sendable () -> Void
+        openTerminal: @escaping @MainActor @Sendable () -> Void, hostRow: WorkspacesActions = .none
     ) -> ChatActions {
         ChatActions(
             back: back, openTerminal: openTerminal,
@@ -658,7 +662,7 @@ extension PhoneRoot {
             answer: { [model] chatID, requestID, decision, choiceID in
                 model.answer(chatID: chatID, requestID: requestID, decision: decision, choiceID: choiceID)
             },
-            loadOlder: { [model] in model.loadOlder() })
+            loadOlder: { [model] in model.loadOlder() }, hostRow: hostRow)
     }
 
     /// The actions of the terminal screen on `model`: `selectTerminal` to
@@ -668,7 +672,8 @@ extension PhoneRoot {
     /// none (a new terminal), on the only record there is. Never on the first
     /// of several.
     static func terminalActions(
-        of model: PhoneModel, recordID: String? = nil, back: @escaping @MainActor @Sendable () -> Void
+        of model: PhoneModel, recordID: String? = nil, back: @escaping @MainActor @Sendable () -> Void,
+        hostRow: WorkspacesActions = .none
     ) -> TerminalActions {
         TerminalActions(
             back: back,
@@ -678,7 +683,7 @@ extension PhoneRoot {
                 }
             },
             input: { [model] in model.terminal?.input($0) },
-            fit: { [model] cols, rows in model.terminal?.fit(cols: cols, rows: rows) })
+            fit: { [model] cols, rows in model.terminal?.fit(cols: cols, rows: rows) }, hostRow: hostRow)
     }
 
     /// The actions of the pairing screens on `model` (`PairingActions`):
