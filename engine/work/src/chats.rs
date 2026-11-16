@@ -42,13 +42,12 @@ mod read;
 mod run_agent;
 mod start;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::claude::decode::{ListedCommand, listed_commands};
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
 use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
 use pitwall_agent::hub;
@@ -231,12 +230,6 @@ pub(crate) struct Chats {
     /// The lists of the repositories inside each workspace (5.7 rule 8),
     /// by workspace ID.
     nested: Mutex<HashMap<String, nested::KeptRepos>>,
-    /// The places `<D>/.claude/skills/` below each workspace that Claude
-    /// Code found while this engine runs, plain or not, as their `D`, by
-    /// workspace ID (CONTRACTS-5.md 5.10, card E66b): places of the
-    /// workspace for Claude until they are gone from the disk. In memory
-    /// only: after a restart Claude Code finds them again the same way.
-    found: Mutex<HashMap<String, BTreeSet<String>>>,
     /// The waits of section 20 of CONTRACTS-5.md.
     waits: Mutex<AgentWaits>,
     /// One part of an upload at a time (section 15).
@@ -478,12 +471,6 @@ struct Run {
     /// That check failed since: the process stops at the end of its turn,
     /// by `SIGKILL` to its group (`begin_stop`), and the prompts wait.
     config_refused: bool,
-    /// The paths of the `Read`, `Write`, `Edit`, `MultiEdit` and
-    /// `NotebookEdit` calls of a Claude process, as the decoder gives them,
-    /// and the `@` paths of the prompts delivered to it (CONTRACTS-5.md
-    /// 5.10, card E66b): Claude Code walks their folders for skills, and so
-    /// does the check of each `commands_changed` frame.
-    paths: BTreeSet<String>,
 }
 
 struct Turn {
@@ -524,8 +511,8 @@ struct Recorded {
     /// the owner (CONTRACTS-5.md 9.1).
     approval: bool,
     /// The record gave the `raw` event of a Claude `system` /
-    /// `commands_changed` frame: the list of the agent's commands after a
-    /// change (CONTRACTS-5.md 5.10, card E66b).
+    /// `commands_changed` frame: the agent's commands changed while it runs
+    /// (CONTRACTS-5.md 5.10, cards E66b and E66c).
     listed: bool,
 }
 
@@ -1268,20 +1255,6 @@ impl Engine {
             Some(at)
         };
         let events = st.decoder.push(source, ts, payload, at);
-        // CONTRACTS-5.md 5.10, card E66b: the paths that a Claude process
-        // reads, writes and edits.
-        if source == Source::Agent
-            && st.decoder.kind() == AgentKind::Claude
-            && let Some(run) = st.run.as_mut()
-        {
-            let items = events.iter().filter_map(|event| match &event.body {
-                Some(EventBody::ItemStarted(pb::ItemStarted { item }))
-                | Some(EventBody::ItemUpdated(pb::ItemUpdated { item }))
-                | Some(EventBody::ItemCompleted(pb::ItemCompleted { item })) => item.as_ref(),
-                _ => None,
-            });
-            run.paths.extend(items.filter_map(|item| project_config::tool_path(item, payload)));
-        }
         let was_in_turn = st.turn.is_some();
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut builtins = None;
@@ -1774,32 +1747,34 @@ impl Engine {
         false
     }
 
-    /// CONTRACTS-5.md 5.10, card E66b: a `commands_changed` frame of a live
-    /// Claude process, with its commands `listed`. Its places are checked
-    /// with the paths of the process (`Engine::claude_listed`); when that
-    /// check fails, the process is stopped at once (`stop_at_once`). The
-    /// answer: false when the process was stopped. The lock of the chat is
-    /// held from the frame to here: the process is the same.
-    async fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State, listed: Vec<ListedCommand>) -> bool {
-        let Some(run) = st.run.as_ref().filter(|run| st.process.is_some() && !run.config_refused) else {
+    /// CONTRACTS-5.md 5.10, card E66c: a `commands_changed` frame of a live
+    /// Claude process. The places of the workspace for Claude are checked
+    /// with the files of now (`Engine::claude_listing`: the places below the
+    /// workspace folder are listed again); when that check fails, the
+    /// process is stopped at once (`stop_at_once`). Nothing is matched by
+    /// the names that the frame lists. The answer: false when the process
+    /// was stopped. The lock of the chat is held from the frame to here: the
+    /// process is the same.
+    async fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+        if !st.run.as_ref().is_some_and(|run| st.process.is_some() && !run.config_refused) {
             return true;
-        };
-        let paths: Vec<String> = run.paths.iter().cloned().collect();
+        }
         let agent = st.row.agent.clone();
-        let Err(refused) = self.claude_listed(&chat.workspace_id, &agent, &listed, &paths).await else {
+        let Err(refused) = self.claude_listing(&chat.workspace_id, &agent).await else {
             return true;
         };
         self.stop_at_once(chat, st, &refused);
         false
     }
 
-    /// CONTRACTS-5.md 5.10, card E66b: a live Claude process whose found
-    /// commands failed the check is stopped at once, also in the middle of
-    /// a turn: `SIGKILL` to its group with the reason `stopped`
+    /// CONTRACTS-5.md 5.10, cards E66b and E66c: a live Claude process whose
+    /// places failed the check at a `commands_changed` frame, or that sent a
+    /// line too long to read, is stopped at once, also in the middle of a
+    /// turn: `SIGKILL` to its group with the reason `stopped`
     /// (`config_refused`, `begin_stop`; the note `exit` ends its turn), the
     /// notice `refused`, and the prompts wait for `retry_chat`.
     fn stop_at_once(&self, chat: &Chat, st: &mut State, refused: &Failed) {
-        tracing::info!(chat = %chat.chat_id, text = %refused.text, "Claude Code found a command that failed the check: SIGKILL to the process group (CONTRACTS-5.md 5.10)");
+        tracing::info!(chat = %chat.chat_id, text = %refused.text, "a live Claude process failed the check of its places: SIGKILL to the process group (CONTRACTS-5.md 5.10)");
         if let Some(run) = st.run.as_mut() {
             run.config_refused = true;
         }
@@ -1847,7 +1822,6 @@ impl Engine {
             stale: false,
             config_checked: false,
             config_refused: false,
-            paths: BTreeSet::new(),
         });
         st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
@@ -1971,10 +1945,10 @@ impl Engine {
         if let Some(builtins) = recorded.builtins.clone() {
             self.keep_builtins(&st.row, builtins).await;
         }
-        // CONTRACTS-5.md 5.10, card E66b: the list of its commands after a
-        // change. A frame with no list that can be read is still a change:
-        // the places of the paths of the process are checked.
-        if recorded.listed && !self.claude_commands(chat, st, listed_commands(line).unwrap_or_default()).await {
+        // CONTRACTS-5.md 5.10, card E66c: its commands changed (a skill
+        // found below the workspace folder, among others): every place is
+        // checked again, and the process stops at once when one fails.
+        if recorded.listed && !self.claude_commands(chat, st).await {
             return;
         }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
@@ -2010,9 +1984,9 @@ impl Engine {
     /// A line of the agent above the limit of a record was dropped
     /// (CONTRACTS-3.md 6.2: a warning in the log). The driver does not say
     /// what it was, so for a live Claude process it may be a
-    /// `commands_changed` frame whose commands cannot be checked
-    /// (CONTRACTS-5.md 5.10, card E66b): the process is stopped at once.
-    /// This is the reader task: it does not wait.
+    /// `commands_changed` frame, a moment of the check that the engine
+    /// would miss (CONTRACTS-5.md 5.10, cards E66b and E66c): the process is
+    /// stopped at once. This is the reader task: it does not wait.
     async fn on_too_long(&self, chat: &Arc<Chat>, generation: u64) {
         tracing::warn!(chat = %chat.chat_id, "a line of the agent above the limit of a record was dropped");
         let mut st = chat.state.lock().await;
@@ -2154,7 +2128,8 @@ impl Engine {
     /// walk), is the same `SIGKILL`; else, and for the other kinds, it is
     /// the stop of CONTRACTS-3.md 7. It holds a stop of the engine up for
     /// the time of one check, whose walks are bounded (`WALK_ENTRIES_MAX`
-    /// entries each, rule 6).
+    /// entries each, rule 6) and whose listing of the places below the
+    /// workspace folder ends within `TOOL_TIMEOUT` (card E66c).
     fn stop_taken(&self, chat: &Chat, st: &State, mut process: AgentProcess) {
         if st.run.as_ref().is_some_and(|run| run.config_refused) {
             process.kill();
@@ -2523,16 +2498,6 @@ impl Engine {
         };
         match kind {
             AgentKind::Claude => {
-                // CONTRACTS-5.md 5.10, card E66b: Claude Code reads the files
-                // that the prompt names with `@`, and walks their folders
-                // for skills.
-                if let Some(run) = st.run.as_mut() {
-                    for block in &blocks {
-                        if let Some(Block::Text(text)) = &block.block {
-                            run.paths.extend(project_config::at_paths(text));
-                        }
-                    }
-                }
                 let (line, journaled) = user_frame(&blocks, &pictures);
                 self.send_line(chat, st, &line, journaled.as_deref()).await
             }
@@ -3208,17 +3173,6 @@ impl Engine {
         }
         if let Ok(mut lines) = self.chats().lines.lock() {
             lines.remove(workspace_id);
-        }
-        match self.chats().found.lock() {
-            Ok(mut found) => {
-                found.remove(workspace_id);
-            }
-            // A panic elsewhere must not keep the places of a workspace that
-            // is gone.
-            Err(error) => {
-                tracing::error!(%error, workspace = %workspace_id, "the lock of the places that Claude Code found was poisoned");
-                error.into_inner().remove(workspace_id);
-            }
         }
     }
 
