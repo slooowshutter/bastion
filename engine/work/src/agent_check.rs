@@ -406,7 +406,7 @@ pub fn engine_env() -> Vec<(String, String)> {
 /// `state/settings.json`, parsed. A file that is not there, or that is not
 /// JSON, is `None`: never an error of the command (the second one is in the
 /// log).
-async fn read_settings(file: &Path) -> Option<Value> {
+pub(crate) async fn read_settings(file: &Path) -> Option<Value> {
     let raw = match tokio::fs::read(file).await {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
@@ -465,7 +465,7 @@ impl Engine {
     }
 
     /// Step 2 of `check_agent`: whether `agent` takes `account` (13.1).
-    fn takes_account(&self, agent: &pb::Agent, account: &str) -> Result<bool, EngineError> {
+    pub(crate) fn takes_account(&self, agent: &pb::Agent, account: &str) -> Result<bool, EngineError> {
         if account == "a" {
             return Ok(true);
         }

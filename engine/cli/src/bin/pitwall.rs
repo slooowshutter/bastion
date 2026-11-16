@@ -439,6 +439,10 @@ async fn run_doctor(paths: &Paths) -> ExitCode {
     let mut checks = doctor::run_checks(paths).await;
     checks.extend(doctor::run_checks_part2(paths).await);
     checks.extend(doctor::run_checks_part3(paths).await);
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map_or_else(|| PathBuf::from("/"), PathBuf::from);
+    checks.extend(doctor::run_checks_part5(paths, &home).await);
     for check in &checks {
         println!("{:<4} {:<15} {}", if check.ok { "ok" } else { "FAIL" }, check.name, check.detail);
     }
