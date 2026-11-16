@@ -42,12 +42,13 @@ mod read;
 mod run_agent;
 mod start;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use pitwall_agent::claude::decode::{ListedCommand, listed_commands};
 use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
 use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
 use pitwall_agent::hub;
@@ -230,6 +231,12 @@ pub(crate) struct Chats {
     /// The lists of the repositories inside each workspace (5.7 rule 8),
     /// by workspace ID.
     nested: Mutex<HashMap<String, nested::KeptRepos>>,
+    /// The places `<D>/.claude/skills/` below each workspace that Claude
+    /// Code found while this engine runs and that were not plain, as their
+    /// `D`, by workspace ID (CONTRACTS-5.md 5.10, card E66b): places of the
+    /// workspace for Claude until they are gone from the disk. In memory
+    /// only: after a restart Claude Code finds them again the same way.
+    found: Mutex<HashMap<String, BTreeSet<String>>>,
     /// The waits of section 20 of CONTRACTS-5.md.
     waits: Mutex<AgentWaits>,
     /// One part of an upload at a time (section 15).
@@ -471,6 +478,11 @@ struct Run {
     /// That check failed since: the process stops at the end of its turn,
     /// by `SIGKILL` to its group (`begin_stop`), and the prompts wait.
     config_refused: bool,
+    /// The last list of the commands of a Claude process, name to
+    /// description (CONTRACTS-5.md 5.10, card E66b): its first list (the
+    /// answer to `initialize`, or `init`), then each list after it. `None`
+    /// before the first.
+    commands: Option<HashMap<String, String>>,
 }
 
 struct Turn {
@@ -510,6 +522,10 @@ struct Recorded {
     /// The record gave an `approval_requested`: a request that waits for
     /// the owner (CONTRACTS-5.md 9.1).
     approval: bool,
+    /// The record gave a `session_started` or the `raw` event of a Claude
+    /// `system` / `commands_changed` frame: a frame with a list of the
+    /// agent's commands (CONTRACTS-5.md 5.10, card E66b).
+    listed: bool,
 }
 
 /// What the manager reads of a frame of the agent itself.
@@ -1255,6 +1271,7 @@ impl Engine {
         let (mut turn_completed, mut limit, mut failed) = (false, false, false);
         let mut builtins = None;
         let mut approval = false;
+        let mut listed = false;
         let mut stored = Vec::new();
         for mut event in events {
             if event.raw_ref.is_none() {
@@ -1273,6 +1290,7 @@ impl Engine {
                     }
                     st.agent_version = started.agent_version.clone();
                     builtins = Some(start::builtins_of(&started.tools));
+                    listed = true;
                     // CONTRACTS-5.md 3.6: after each handshake the answer of
                     // the agent. Claude keeps its list of part 3.
                     if st.decoder.kind() != AgentKind::Claude {
@@ -1320,6 +1338,7 @@ impl Engine {
                     st.open.clear();
                 }
                 Some(EventBody::SessionExited(_)) => st.open.clear(),
+                Some(EventBody::Raw(raw)) if raw.native_type == "system/commands_changed" => listed = true,
                 Some(EventBody::ItemCompleted(completed)) => {
                     let id = completed.item.as_ref().map(|item| item.item_id.as_str()).unwrap_or_default();
                     st.open.retain(|item| item.started.item_id != id);
@@ -1347,6 +1366,7 @@ impl Engine {
             response: head.response.map(|response| (response.request_id, response.subtype)),
             builtins,
             approval,
+            listed,
         })
     }
 
@@ -1740,6 +1760,64 @@ impl Engine {
         false
     }
 
+    /// CONTRACTS-5.md 5.10, card E66b: a list of the commands of a live
+    /// Claude process (the answer to `initialize`, `init`, or
+    /// `commands_changed`). The first list of the process is kept as it is.
+    /// Of a later one, each command whose name was not in the list before
+    /// is looked at, and so is each whose description now names a place
+    /// below the workspace and was another one before (a skill found there
+    /// with the name of a command of before); `Engine::claude_found` checks
+    /// them. When that check fails, the process is stopped at once, also in
+    /// the middle of a turn: `SIGKILL` to its group with the reason
+    /// `stopped` (`begin_stop`; the note `exit` ends its turn), the notice
+    /// of a refused start, and the prompts wait for `retry_chat`. The
+    /// answer: false when the process was stopped. A list with names only
+    /// keeps the descriptions of before.
+    async fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State, listed: Vec<ListedCommand>) -> bool {
+        if st.process.is_none() {
+            return true;
+        }
+        let Some(run) = st.run.as_mut().filter(|run| !run.config_refused) else {
+            return true;
+        };
+        let before = run.commands.take();
+        let described = |command: &ListedCommand| match (&before, command.description.is_empty()) {
+            (Some(before), true) => before.get(&command.name).cloned().unwrap_or_default(),
+            _ => command.description.clone(),
+        };
+        run.commands = Some(listed.iter().map(|command| (command.name.clone(), described(command))).collect());
+        let Some(before) = before else {
+            return true;
+        };
+        let looked: Vec<(ListedCommand, bool)> = listed
+            .into_iter()
+            .filter_map(|command| match before.get(&command.name) {
+                None => Some((command, true)),
+                Some(old) if *old != command.description && !project_config::found_below(&command.description).is_empty() => {
+                    Some((command, false))
+                }
+                Some(_) => None,
+            })
+            .collect();
+        if looked.is_empty() {
+            return true;
+        }
+        let agent = st.row.agent.clone();
+        let Err(refused) = self.claude_found(&chat.workspace_id, &agent, looked).await else {
+            return true;
+        };
+        // The lock of the chat is held from the frame to here: the process
+        // is the same.
+        tracing::info!(chat = %chat.chat_id, text = %refused.text, "Claude Code found a command whose place is not plain: SIGKILL to the process group (CONTRACTS-5.md 5.10)");
+        if let Some(run) = st.run.as_mut() {
+            run.config_refused = true;
+        }
+        self.notice_with(chat, st, pb::NoticeLevel::Error, &refused.text, refused.action, &refused.subject);
+        st.want_start = false;
+        self.begin_stop(chat, st, "stopped");
+        false
+    }
+
     /// A process of the chat started, of any kind (CONTRACTS-3.md 6.2): it
     /// is a root of the process trees of CONTRACTS-6.md 11.1, it gets its
     /// number, its run (not ready), its reader task and its idle watcher,
@@ -1779,6 +1857,7 @@ impl Engine {
             stale: false,
             config_checked: false,
             config_refused: false,
+            commands: None,
         });
         st.had_process = true;
         tokio::spawn(self.clone().read_process(chat.clone(), generation, output));
@@ -1901,6 +1980,15 @@ impl Engine {
     async fn claude_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
         if let Some(builtins) = recorded.builtins.clone() {
             self.keep_builtins(&st.row, builtins).await;
+        }
+        // CONTRACTS-5.md 5.10, card E66b: a list of its commands, before
+        // the answer to `initialize` delivers a prompt below. Only a frame
+        // that can hold one is read again.
+        if (recorded.listed || recorded.response.is_some())
+            && let Some(listed) = listed_commands(line)
+            && !self.claude_commands(chat, st, listed).await
+        {
+            return;
         }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
             run.last_line = Instant::now();
@@ -3101,6 +3189,9 @@ impl Engine {
         }
         if let Ok(mut lines) = self.chats().lines.lock() {
             lines.remove(workspace_id);
+        }
+        if let Ok(mut found) = self.chats().found.lock() {
+            found.remove(workspace_id);
         }
     }
 
