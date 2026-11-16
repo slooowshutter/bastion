@@ -1330,40 +1330,82 @@ impl Engine {
             return Err(Failed::new(format!("{NO_AGENT}."), "manage_agents"));
         };
         match kind {
-            AgentKind::Claude => self.start_claude(chat, st).await.map_err(Failed::claude),
+            AgentKind::Claude => self.start_claude(chat, st).await,
             AgentKind::Codex => self.codex_start(chat, st, &agent).await,
             AgentKind::Acp => self.acp_start(chat, st, &agent).await,
         }
     }
 
     /// Starts the Claude process of a chat and writes `initialize` (6.2).
-    /// The answer comes to the reader task.
-    async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
-        let tools = self.tool_start(&st.row).await?;
-        let spec = self.agent_spec(st, &tools)?;
-        self.take_slot(&chat.chat_id)?;
+    /// The answer comes to the reader task. First the check of the
+    /// project's own config of Claude Code (CONTRACTS-5.md 5.10, decision
+    /// 41): not plain and not allowed, no program runs, and the notice is
+    /// the one of a refused start.
+    async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), Failed> {
+        self.claude_config(&chat.workspace_id, &st.row.agent).await?;
+        let tools = self.tool_start(&st.row).await.map_err(Failed::claude)?;
+        let spec = self.agent_spec(st, &tools).map_err(Failed::claude)?;
+        self.take_slot(&chat.chat_id).map_err(Failed::claude)?;
         let (process, output) = match AgentProcess::start(&spec, &chat.chat_id) {
             Ok(started) => started,
             Err(error) => {
                 self.free_slot(&chat.chat_id);
                 tracing::error!(%error, chat = %chat.chat_id, "an agent process did not start");
                 // The message names the program by its path: not for a client.
-                return Err(EngineError::new(error.code, error.message.replace(&spec.program[0], AGENT)));
+                return Err(Failed::claude(EngineError::new(
+                    error.code,
+                    error.message.replace(&spec.program[0], AGENT),
+                )));
             }
         };
         let init_id = new_id();
-        let generation = self.process_started(chat, st, process, output, spec.model.clone(), !spec.resume.is_empty())?;
+        let generation = self
+            .process_started(chat, st, process, output, spec.model.clone(), !spec.resume.is_empty())
+            .map_err(Failed::claude)?;
         if let Some(run) = st.run.as_mut() {
             run.init_id = init_id.clone();
             // CONTRACTS-4.md 10.6: what the tools put on its command line.
             run.digest = tools.digest();
+            // Its place passed the check above: the end of each turn of the
+            // workspace checks it again (5.10).
+            run.config_checked = true;
         }
         tokio::spawn(self.clone().init_timer(chat.clone(), generation));
         if tools.too_large {
             self.notice(chat, st, pb::NoticeLevel::Warning, start::AGENTS_TOO_LARGE);
         }
         let line = json!({ "type": "control_request", "request_id": init_id, "request": { "subtype": "initialize" } });
-        self.send_line(chat, st, line.to_string().as_bytes(), None).await
+        self.send_line(chat, st, line.to_string().as_bytes(), None)
+            .await
+            .map_err(Failed::claude)
+    }
+
+    /// CONTRACTS-5.md 5.10, before a prompt is delivered to a live Claude
+    /// process (CONTRACTS-3.md 6.4, before the note `turn`): true when the
+    /// place of the workspace passes the check with its files of now. Else
+    /// the process, which is idle, is stopped with the reason `stopped`,
+    /// the notice of a refused start is written (once for this process),
+    /// and the prompt stays `ACCEPTED` until `retry_chat` starts a process
+    /// whose check passes.
+    async fn claude_config_holds(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+        let already = st.run.as_ref().is_some_and(|run| run.config_refused);
+        let refused = match already {
+            // The check failed during its turn: the notice is written.
+            true => None,
+            false => match self.claude_config(&chat.workspace_id, &st.row.agent).await {
+                Ok(()) => return true,
+                Err(refused) => Some(refused),
+            },
+        };
+        if let Some(run) = st.run.as_mut() {
+            run.config_refused = true;
+        }
+        if let Some(refused) = refused {
+            self.notice_with(chat, st, pb::NoticeLevel::Error, &refused.text, refused.action, &refused.subject);
+        }
+        st.want_start = false;
+        self.begin_stop(chat, st, "stopped");
+        false
     }
 
     /// A process of the chat started, of any kind (CONTRACTS-3.md 6.2): it
@@ -1507,6 +1549,12 @@ impl Engine {
                 st.want_start = !st.queue.is_empty();
             } else {
                 self.start_head(chat, &mut st, false).await;
+            }
+            // 5.10: whatever the branch above did (a limit with no other
+            // account keeps the process), a process whose place failed the
+            // check during this turn stops at its end.
+            if st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_refused) {
+                self.begin_stop(chat, &mut st, "stopped");
             }
         }
         // A partial frame changes nothing that the `host` stream holds.
@@ -1802,6 +1850,11 @@ impl Engine {
                 // Codex takes a picture as its path (CONTRACTS-5.md 5.3):
                 // its bytes are not read.
                 if st.decoder.kind() != AgentKind::Codex && !self.pictures_ready(chat, st) {
+                    return;
+                }
+                // CONTRACTS-5.md 5.10: a live Claude process reads its
+                // settings again, so its place is checked before each prompt.
+                if st.decoder.kind() == AgentKind::Claude && !self.claude_config_holds(chat, st).await {
                     return;
                 }
                 // Before the checkpoint: a restore must see the turn.

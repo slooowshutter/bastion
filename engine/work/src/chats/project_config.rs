@@ -24,7 +24,6 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::{
     FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES, PROJECT_CONFIG_TOTAL_MAX_BYTES,
 };
-use pitwall_protocol::not_built;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
 use pitwall_store::ProjectRow;
@@ -36,7 +35,9 @@ use super::Failed;
 use crate::config_digest::{ConfigEntry, EntryKind, project_config_digest};
 use crate::engine::{Engine, failed, workspace_folder};
 
-/// The most paths that the notice of a refused start names (rule 3).
+/// The most paths that the notice of a refused start names: "at most ten"
+/// of the text of rule 3. Section 20 names no limit for it, so it is not in
+/// `limits.rs` (the lead decides, E59 check, finding 15).
 const NAMED_MAX: usize = 10;
 
 /// What the check of 5.10 found for one kind in one workspace.
@@ -68,9 +69,10 @@ type PlainRule = dyn Fn(&str, EntryKind, &[u8], u64) -> bool;
 pub(crate) struct Walk {
     pub(crate) found: Vec<Found>,
     /// More entries or more bytes than a digest covers were there: there
-    /// is no digest (rule 6).
+    /// is no digest (rule 6). Set at entry number
+    /// `PROJECT_CONFIG_FILES_MAX + 1`.
     pub(crate) over: bool,
-    /// More entries than that: the walk stopped, so it saw less than all.
+    /// One entry more than that: the walk stopped, so it saw less than all.
     pub(crate) stopped: bool,
     /// A name that is not UTF-8: no digest, as for a control character.
     pub(crate) bad_name: bool,
@@ -97,8 +99,9 @@ impl Walk {
     /// a link, and the bytes of a file or the target of a link. `plain` is
     /// the rule of the kind for it. Not async.
     fn take(&mut self, place: &Path, rel: String, plain: &PlainRule) -> Option<EntryKind> {
+        // `push` set `over` at the entry before: no digest, and no need
+        // to see more.
         if self.found.len() > PROJECT_CONFIG_FILES_MAX {
-            self.over = true;
             self.stopped = true;
             return None;
         }
@@ -129,6 +132,9 @@ impl Walk {
                 }
                 Err(_) => (Vec::new(), 0, false),
             },
+            // Left out of the rule and of the digest (rules 2 and 6): its
+            // bytes are not read, so they count for no limit.
+            EntryKind::File if claude_lock(&rel) => (Vec::new(), meta.len(), true),
             EntryKind::File => self.read(place, &meta),
             _ => (Vec::new(), 0, true),
         };
@@ -147,6 +153,18 @@ impl Walk {
             bytes,
             plain,
         });
+        if self.found.len() > PROJECT_CONFIG_FILES_MAX {
+            self.over = true;
+        }
+    }
+
+    /// The folder `rel`, taken already, could not be listed whole: what it
+    /// holds is not seen, so it is not plain (rule 2: "a file that cannot
+    /// be read"; E59 check, finding 1).
+    fn not_listed(&mut self, rel: &str) {
+        if let Some(found) = self.found.iter_mut().rev().find(|found| found.entry.path == rel) {
+            found.plain = false;
+        }
     }
 
     /// The bytes of a regular file, opened with no link followed and no
@@ -183,8 +201,17 @@ impl Walk {
                 }
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(&place) else { continue };
-            let mut names: Vec<Vec<u8>> = entries.flatten().map(|entry| entry.file_name().as_bytes().to_vec()).collect();
+            let Ok(entries) = std::fs::read_dir(&place) else {
+                self.not_listed(&rel);
+                continue;
+            };
+            let mut names: Vec<Vec<u8>> = Vec::new();
+            for entry in entries {
+                match entry {
+                    Ok(entry) => names.push(entry.file_name().as_bytes().to_vec()),
+                    Err(_) => self.not_listed(&rel),
+                }
+            }
             names.sort();
             for child in names.into_iter().rev() {
                 match std::str::from_utf8(&child) {
@@ -227,6 +254,206 @@ fn opencode_plain(rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -> boo
     }
 }
 
+/// The keys of a settings file of `.claude/` that start nothing (rule 2).
+/// `cleanupPeriodDays` is not one: it deletes the owner's older sessions.
+const CLAUDE_SETTINGS_KEYS: [&str; 6] = [
+    "$schema",
+    "model",
+    "outputStyle",
+    "includeCoAuthoredBy",
+    "spinnerTipsEnabled",
+    "permissions",
+];
+
+/// The keys of `permissions` in such a file: rules that ask or refuse,
+/// never one that allows (rule 2).
+const CLAUDE_PERMISSIONS_KEYS: [&str; 2] = ["deny", "ask"];
+
+/// The frontmatter keys of a prompt file that can run something (the line
+/// rule of rule 2), compared with no case.
+const CLAUDE_PROMPT_KEYS: [&str; 5] = ["hooks", "allowed-tools", "shell", "mcpServers", "permissionMode"];
+
+/// The rule of one JSON object of a Claude place: its keys are from `keys`,
+/// none twice, each of them there when `all`, and the value of the key
+/// `nested` (if any) is an object with no other keys than the list of that
+/// rule. Any other value is not looked at.
+#[derive(Clone, Copy)]
+struct JsonKeys {
+    keys: &'static [&'static str],
+    all: bool,
+    nested: Option<(&'static str, &'static [&'static str])>,
+}
+
+impl<'de> serde::de::DeserializeSeed<'de> for JsonKeys {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        // An object, never an array or another value in its place.
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de> serde::de::Visitor<'de> for JsonKeys {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a JSON object with known keys")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+        use serde::de::Error;
+        let mut seen: Vec<String> = Vec::new();
+        while let Some(key) = map.next_key::<String>()? {
+            // A key twice: `serde_json` keeps the last value, and a reader
+            // that keeps the first would see what this check did not.
+            if !self.keys.contains(&key.as_str()) || seen.contains(&key) {
+                return Err(A::Error::custom("a key that is not plain"));
+            }
+            match self.nested {
+                Some((name, keys)) if name == key => map.next_value_seed(JsonKeys {
+                    keys,
+                    all: false,
+                    nested: None,
+                })?,
+                _ => {
+                    map.next_value::<serde::de::IgnoredAny>()?;
+                }
+            }
+            seen.push(key);
+        }
+        if self.all && seen.len() != self.keys.len() {
+            return Err(A::Error::custom("a key is missing"));
+        }
+        Ok(())
+    }
+}
+
+/// True when `bytes` are one JSON object of the rule `keys`, as `serde_json`
+/// reads it, of at most `PROJECT_CONFIG_FILE_MAX_BYTES`.
+fn json_plain(bytes: &[u8], keys: JsonKeys) -> bool {
+    use serde::de::DeserializeSeed;
+    if bytes.len() as u64 > PROJECT_CONFIG_FILE_MAX_BYTES {
+        return false;
+    }
+    let mut reader = serde_json::Deserializer::from_slice(bytes);
+    keys.deserialize(&mut reader).is_ok() && reader.end().is_ok()
+}
+
+/// 5.10 rule 2, Claude Code: `.claude/settings.json` and
+/// `.claude/settings.local.json` are plain when they hold one JSON object of
+/// at most `PROJECT_CONFIG_FILE_MAX_BYTES` whose keys are only `$schema`,
+/// `model`, `outputStyle`, `includeCoAuthoredBy`, `spinnerTipsEnabled`, and
+/// `permissions` when it is an object whose keys are only `deny` and `ask`.
+/// A key twice is not plain.
+pub(crate) fn claude_config_plain(bytes: &[u8]) -> bool {
+    json_plain(
+        bytes,
+        JsonKeys {
+            keys: &CLAUDE_SETTINGS_KEYS,
+            all: false,
+            nested: Some(("permissions", &CLAUDE_PERMISSIONS_KEYS)),
+        },
+    )
+}
+
+/// 5.10 rule 2, Claude Code: `.mcp.json` is plain when it is a JSON object
+/// whose only key is `mcpServers`, with an empty object.
+fn claude_mcp_plain(bytes: &[u8]) -> bool {
+    json_plain(
+        bytes,
+        JsonKeys {
+            keys: &["mcpServers"],
+            all: true,
+            nested: Some(("mcpServers", &[])),
+        },
+    )
+}
+
+/// True when a line of a frontmatter matches
+/// `^[ \t]*["']?(hooks|allowed-tools|shell|mcpServers|permissionMode)["']?[ \t]*:`
+/// with no case.
+fn names_a_program(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t']);
+    let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+    CLAUDE_PROMPT_KEYS.iter().any(|key| {
+        let Some(after) = rest.get(key.len()..).filter(|_| rest[..key.len()].eq_ignore_ascii_case(key)) else {
+            return false;
+        };
+        let after = after.strip_prefix(['"', '\'']).unwrap_or(after);
+        after.trim_start_matches([' ', '\t']).starts_with(':')
+    })
+}
+
+/// The line rule of 5.10 rule 2, for a file of `.claude/skills/`,
+/// `.claude/commands/` or `.claude/agents/`: valid UTF-8 of at most
+/// `PROJECT_CONFIG_FILE_MAX_BYTES`; no line of its frontmatter names one of
+/// the five keys (`names_a_program`); and no `!` right before a backtick
+/// anywhere in the file (a command block, ``!`…` `` or a fence `` !``` ``).
+///
+/// The frontmatter: when the first line is `---`, the lines up to the next
+/// line that is `---`, or the whole file with none. A line ends at `\n`,
+/// with a `\r` before it taken off. Stricter where a reader can differ: a
+/// BOM before the first line is skipped, and spaces after its `---` are
+/// allowed, so a frontmatter that a reader finds there is checked too.
+pub(crate) fn claude_prompt_plain(bytes: &[u8]) -> bool {
+    if bytes.len() as u64 > PROJECT_CONFIG_FILE_MAX_BYTES {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return false;
+    };
+    if text.contains("!`") {
+        return false;
+    }
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut lines = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
+    if lines.next().map(|first| first.trim_end_matches([' ', '\t', '\r'])) != Some("---") {
+        return true;
+    }
+    !lines.take_while(|line| *line != "---").any(names_a_program)
+}
+
+/// A regular file of `.claude/` whose name ends with `.lock` (the caller
+/// knows the kind): Claude Code makes such files while it runs, so the
+/// plain rule and the digest leave it out (rules 2 and 6).
+fn claude_lock(rel: &str) -> bool {
+    rel.starts_with(".claude/") && rel.ends_with(".lock")
+}
+
+/// The plain rule of Claude Code (rule 2) for one entry: `.claude/` holds
+/// nothing but the two settings files with the keys of the safe list,
+/// `CLAUDE.md`, `rules/` with any files and folders, and `skills/`,
+/// `commands/` and `agents/` whose files pass the line rule (folders in
+/// them too); a regular `.lock` file anywhere in it; and `.mcp.json` has no
+/// server. Every other entry, a link, a FIFO: not plain.
+fn claude_plain(rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -> bool {
+    let small = bytes <= PROJECT_CONFIG_FILE_MAX_BYTES;
+    // A `.lock` entry of another kind is not plain anywhere in `.claude/`,
+    // also inside a folder whose other folders are plain (rule 2).
+    if claude_lock(rel) {
+        return kind == EntryKind::File;
+    }
+    let Some(inside) = rel.strip_prefix(".claude/") else {
+        return match (rel, kind) {
+            (".claude", EntryKind::Dir) => true,
+            (".mcp.json", EntryKind::File) => small && claude_mcp_plain(content),
+            _ => false,
+        };
+    };
+    let (top, below) = match inside.split_once('/') {
+        Some((top, _)) => (top, true),
+        None => (inside, false),
+    };
+    match (top, below, kind) {
+        ("settings.json" | "settings.local.json", false, EntryKind::File) => small && claude_config_plain(content),
+        ("CLAUDE.md", false, EntryKind::File) => true,
+        ("rules" | "skills" | "commands" | "agents", _, EntryKind::Dir) => true,
+        ("rules", true, EntryKind::File) => true,
+        ("skills" | "commands" | "agents", true, EntryKind::File) => small && claude_prompt_plain(content),
+        _ => false,
+    }
+}
+
 /// Card E66: the places of Claude Code in `folder` (5.10 rule 1:
 /// `.claude/` and `.mcp.json`), walked into `walk` as `Walk::place` walks
 /// one, with the plain rule of each entry (rule 2: the settings files with
@@ -235,8 +462,9 @@ fn opencode_plain(rel: &str, kind: EntryKind, content: &[u8], bytes: u64) -> boo
 /// `.claude/` whose name ends with `.lock` is in the walk, and the digest
 /// leaves it out).
 fn claude_places(folder: &Path, walk: &mut Walk) {
-    let _ = (folder, walk);
-    not_built("E66")
+    for name in [".claude", ".mcp.json"] {
+        walk.place(folder, name, &[], &claude_plain);
+    }
 }
 
 /// The places of rule 1 of `kind` in one folder, walked. Not async.
@@ -410,43 +638,77 @@ fn shown_config(walk: &Walk) -> pb::ProjectConfig {
 }
 
 impl Engine {
+    /// The check of 5.10 for the Claude places of a workspace (decision 41),
+    /// with the files of now: `Ok` when they are plain or allowed with these
+    /// bytes, else the notice of a refused start (rules 3, 6 and 8). It
+    /// fails closed: an error of the engine is a notice with `retry`.
+    /// `agent_id` is the entry of the chat, for its name in the texts. It
+    /// holds no lock of a chat: the caller's own, if any, stays held.
+    pub(super) async fn claude_config(&self, workspace_id: &str, agent_id: &str) -> Result<(), Failed> {
+        let checked = async {
+            let name = self
+                .store(|s| s.agent(agent_id))?
+                .map_or_else(|| agent_id.to_string(), |agent| agent.name);
+            let workspace = self.workspace(workspace_id)?;
+            let project = self.project(&workspace.project_id)?;
+            self.project_config_check(&workspace, &project, pb::AgentKind::Claude, &name).await
+        };
+        match checked.await {
+            Ok(Check::Plain | Check::Allowed) => Ok(()),
+            Ok(Check::Refused(failed)) => Err(failed),
+            Err(error) => {
+                tracing::error!(%error, workspace = %workspace_id, "the Claude config of a workspace could not be checked");
+                Err(Failed::new(
+                    format!(
+                        "Pitwall could not check the config of Claude Code in this workspace: {}. The prompt waits in the queue.",
+                        error.message
+                    ),
+                    "retry",
+                ))
+            }
+        }
+    }
+
     /// CONTRACTS-5.md 5.10, for Claude: at the end of every turn of every
     /// chat of a workspace (`from` is that chat), each live Claude process
     /// of the workspace whose start passed the check (`Run::config_checked`,
-    /// which card E66 sets at the Claude start) is checked again. A place
-    /// that is not plain and not allowed with its bytes of now stops it at
-    /// its turn boundary (an idle one now, with the reason `stopped`; one in
-    /// a turn at the end of that turn), with the notice of a refused start;
-    /// the prompt that waits stays `ACCEPTED`. One chat locked at a time.
+    /// set at the Claude start) is checked again. A place that is not plain
+    /// and not allowed with its bytes of now stops it at its turn boundary
+    /// (an idle one now, with the reason `stopped`; one in a turn at the
+    /// end of that turn, by `on_frame`), with the notice of a refused start;
+    /// the prompt that waits stays `ACCEPTED`, and no start follows by
+    /// itself. One chat locked at a time, and none during the walk.
     pub(super) async fn check_claude_processes(self, workspace_id: String, from: String) {
         for chat in self.all_chats().into_iter().filter(|chat| chat.workspace_id == workspace_id) {
-            let agent = {
+            let (agent, generation) = {
                 let st = chat.state.lock().await;
-                let live = st.process.is_some() && st.run.as_ref().is_some_and(|run| run.config_checked && !run.config_refused);
-                if st.decoder.kind() != AgentKind::Claude || !live {
-                    continue;
-                }
-                st.row.agent.clone()
-            };
-            let checked = async {
-                let workspace = self.workspace(&workspace_id)?;
-                let project = self.project(&workspace.project_id)?;
-                let name = self.store(|s| s.agent(&agent))?.map(|agent| agent.name).unwrap_or_default();
-                self.project_config_check(&workspace, &project, pb::AgentKind::Claude, &name).await
-            };
-            let refused = match checked.await {
-                Ok(Check::Refused(failed)) => failed,
-                Ok(_) => continue,
-                Err(error) => {
-                    tracing::warn!(%error, chat = %chat.chat_id, from = %from, "the Claude config of a workspace could not be checked at the end of a turn");
-                    continue;
+                let live = st
+                    .run
+                    .as_ref()
+                    .filter(|run| st.process.is_some() && run.config_checked && !run.config_refused);
+                match live {
+                    Some(run) if st.decoder.kind() == AgentKind::Claude => (st.row.agent.clone(), run.generation),
+                    _ => continue,
                 }
             };
-            let mut st = chat.state.lock().await;
-            let Some(run) = st.run.as_mut().filter(|run| !run.config_refused) else {
+            let Err(refused) = self.claude_config(&workspace_id, &agent).await else {
                 continue;
             };
-            run.config_refused = true;
+            let mut st = chat.state.lock().await;
+            // The same process, still live: another one started meanwhile
+            // passed its own check.
+            let same = st.process.is_some()
+                && st
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.generation == generation && !run.config_refused);
+            if !same {
+                continue;
+            }
+            tracing::info!(chat = %chat.chat_id, from = %from, "the Claude config of the workspace failed the check at the end of a turn: the process stops");
+            if let Some(run) = st.run.as_mut() {
+                run.config_refused = true;
+            }
             self.notice_with(
                 &chat,
                 &mut st,
@@ -456,6 +718,7 @@ impl Engine {
                 &refused.subject,
             );
             if st.turn.is_none() {
+                st.want_start = false;
                 self.begin_stop(&chat, &mut st, "stopped");
             }
             self.publish_chat(&mut st);
@@ -579,6 +842,9 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    const HOOKS: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch x"}]}]}}"#;
 
     fn write(path: &Path, text: &str) {
         if let Some(parent) = path.parent() {
@@ -733,6 +999,428 @@ mod tests {
         assert_eq!(file.bytes, long.len() as u64);
         assert!(file.cut && file.text.len() <= PROJECT_CONFIG_SHOW_BYTES && long.starts_with(&file.text));
         assert_eq!(shown.digest.len(), 64);
+    }
+
+    #[test]
+    fn e66_claude_config_plain_takes_each_key_of_the_list() {
+        for key in ["$schema", "model", "outputStyle", "includeCoAuthoredBy", "spinnerTipsEnabled"] {
+            let file = json!({ key: "x" }).to_string();
+            assert!(claude_config_plain(file.as_bytes()), "{file}");
+        }
+        assert!(claude_config_plain(b"{}"));
+        assert!(claude_config_plain(b" {\"model\": \"opus\", \"includeCoAuthoredBy\": false}\n"));
+        for permissions in [json!({}), json!({ "deny": ["Bash(rm:*)"] }), json!({ "ask": ["Bash"], "deny": [] })] {
+            let file = json!({ "model": "opus", "permissions": permissions }).to_string();
+            assert!(claude_config_plain(file.as_bytes()), "{file}");
+        }
+    }
+
+    #[test]
+    fn e66_claude_config_plain_refuses_each_key_that_starts_something() {
+        for key in [
+            "hooks",
+            "statusLine",
+            "apiKeyHelper",
+            "env",
+            "enabledPlugins",
+            "extraKnownMarketplaces",
+            "enableAllProjectMcpServers",
+            "enabledMcpjsonServers",
+            "cleanupPeriodDays",
+            "awsAuthRefresh",
+            "otelHeadersHelper",
+            "anyOtherKey",
+            "Model",
+        ] {
+            let file = json!({ "model": "opus", key: {} }).to_string();
+            assert!(!claude_config_plain(file.as_bytes()), "{file}");
+        }
+        for key in ["allow", "defaultMode", "additionalDirectories", "Deny"] {
+            let file = json!({ "permissions": { "deny": [], key: ["x"] } }).to_string();
+            assert!(!claude_config_plain(file.as_bytes()), "{file}");
+        }
+        // `permissions` is an object, nothing else.
+        for permissions in ["null", "[]", "[[\"Bash\"]]", "\"deny\""] {
+            let file = format!("{{\"permissions\": {permissions}}}");
+            assert!(!claude_config_plain(file.as_bytes()), "{file}");
+        }
+        // One JSON object, as serde_json reads it, and no key twice.
+        for file in [
+            "",
+            "[]",
+            "null",
+            "{\"model\": \"opus\"} {}",
+            "{\"model\": \"opus\",}",
+            "// a comment\n{}",
+            "\u{feff}{}",
+            "{\"model\": \"a\", \"model\": \"b\"}",
+            "{\"permissions\": {\"allow\": [\"Bash\"]}, \"permissions\": {\"deny\": []}}",
+            "{\"permissions\": {\"deny\": [], \"deny\": []}}",
+        ] {
+            assert!(!claude_config_plain(file.as_bytes()), "{file:?}");
+        }
+        assert!(!claude_config_plain(&[0xff, b'{', b'}']));
+    }
+
+    #[test]
+    fn e66_claude_config_plain_has_a_size_limit() {
+        let fill = |total: u64| {
+            let head = "{\"model\": \"";
+            let body = "a".repeat(total as usize - head.len() - 2);
+            format!("{head}{body}\"}}")
+        };
+        let at_limit = fill(PROJECT_CONFIG_FILE_MAX_BYTES);
+        assert_eq!(at_limit.len() as u64, PROJECT_CONFIG_FILE_MAX_BYTES);
+        assert!(claude_config_plain(at_limit.as_bytes()));
+        assert!(!claude_config_plain(fill(PROJECT_CONFIG_FILE_MAX_BYTES + 1).as_bytes()));
+    }
+
+    #[test]
+    fn e66_mcp_json_is_plain_only_with_no_server() {
+        assert!(claude_mcp_plain(b"{\"mcpServers\":{}}"));
+        assert!(claude_mcp_plain(b"{ \"mcpServers\" : { } }\n"));
+        for file in [
+            "{}",
+            "{\"mcpServers\":{\"x\":{\"command\":\"node\",\"args\":[\"x.js\"]}}}",
+            "{\"mcpServers\":{},\"other\":1}",
+            "{\"mcpServers\":[]}",
+            "{\"mcpServers\":null}",
+            "{\"mcpServers\":{\"x\":{\"command\":\"x\"}},\"mcpServers\":{}}",
+            "[]",
+        ] {
+            assert!(!claude_mcp_plain(file.as_bytes()), "{file}");
+        }
+    }
+
+    #[test]
+    fn e66_claude_prompt_plain_refuses_the_five_keys_in_a_frontmatter() {
+        assert!(claude_prompt_plain(b"---\nname: x\ndescription: Says hello\n---\nSay hello.\n"));
+        assert!(claude_prompt_plain(b"No frontmatter at all.\nhooks: are only words here\n"));
+        // The keys in the body, after the frontmatter, are words.
+        assert!(claude_prompt_plain(
+            b"---\nname: x\n---\nhooks: x\nshell: zsh\nallowed-tools: Bash\n"
+        ));
+        // A key with a longer name is another key.
+        assert!(claude_prompt_plain(b"---\nhooksy: x\nshells: y\nallowed-tools-note: z\n---\n"));
+        for frontmatter in [
+            "hooks:",
+            "Hooks:",
+            "HOOKS :",
+            "\"allowed-tools\":",
+            "'allowed-tools': Bash",
+            "allowed-tools: Bash(rm:*)",
+            "  shell :",
+            "\tshell: bash",
+            "mcpServers:",
+            "mcpservers: {}",
+            "permissionMode: bypassPermissions",
+            "  \"PermissionMode\"\t: plan",
+        ] {
+            let file = format!("---\nname: x\n{frontmatter}\n---\nbody\n");
+            assert!(!claude_prompt_plain(file.as_bytes()), "{file:?}");
+        }
+        // With CRLF line ends the same.
+        assert!(!claude_prompt_plain(b"---\r\nname: x\r\nhooks:\r\n---\r\nbody\r\n"));
+        assert!(claude_prompt_plain(b"---\r\nname: x\r\n---\r\nhooks: body\r\n"));
+    }
+
+    #[test]
+    fn e66_a_frontmatter_with_no_closing_line_is_the_whole_file() {
+        assert!(!claude_prompt_plain(b"---\nname: x\nbody text\nhooks: later\n"));
+        assert!(claude_prompt_plain(b"---\nname: x\nbody text\n"));
+        // A line with more than `---` does not close it.
+        assert!(!claude_prompt_plain(b"---\nname: x\n--- \nshell: bash\n---\n"));
+        // An opening line with spaces after `---` opens it all the same.
+        assert!(!claude_prompt_plain(b"--- \nshell: bash\n---\n"));
+        // A first line that is not `---` opens no frontmatter.
+        assert!(claude_prompt_plain(b"\n---\nshell: bash\n---\n"));
+    }
+
+    #[test]
+    fn e66_a_bang_before_a_backtick_is_a_command_block() {
+        assert!(!claude_prompt_plain(b"---\nname: x\n---\nThe status: !`git status`\n"));
+        assert!(!claude_prompt_plain(b"Run this:\n!```\nrm -rf x\n```\n"));
+        assert!(!claude_prompt_plain(b"---\ndescription: !`id`\n---\n"));
+        assert!(!claude_prompt_plain(b"```\ncode !`x`\n```\n"));
+        // A `!` and a backtick apart are words.
+        assert!(claude_prompt_plain(b"Hello! `git status` shows it.\n```\nx\n```\n"));
+        assert!(claude_prompt_plain(b"!\n`x`\n"));
+    }
+
+    #[test]
+    fn e66_claude_prompt_plain_has_a_size_limit_and_needs_utf8() {
+        let at_limit = "a".repeat(PROJECT_CONFIG_FILE_MAX_BYTES as usize);
+        assert!(claude_prompt_plain(at_limit.as_bytes()));
+        let above = "a".repeat(PROJECT_CONFIG_FILE_MAX_BYTES as usize + 1);
+        assert!(!claude_prompt_plain(above.as_bytes()));
+        assert!(!claude_prompt_plain(b"caf\xe9\n"));
+        assert!(!claude_prompt_plain(&[0xff, 0xfe, b'a']));
+        // A BOM is valid UTF-8; the frontmatter after it is checked.
+        assert!(claude_prompt_plain("\u{feff}---\nname: x\n---\nbody\n".as_bytes()));
+        assert!(!claude_prompt_plain("\u{feff}---\nhooks: x\n---\nbody\n".as_bytes()));
+        assert!(claude_prompt_plain("\u{feff}plain words\n".as_bytes()));
+    }
+
+    /// The plain set of 19.2: settings with `model` and `permissions.deny`,
+    /// `CLAUDE.md`, `rules/`, prompt files with none of the five keys, an
+    /// `.mcp.json` with no server, and `.lock` files.
+    #[test]
+    fn e66_a_plain_claude_place() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        assert!(walk(w, pb::AgentKind::Claude).found.is_empty());
+        write(
+            &w.join(".claude/settings.json"),
+            r#"{"model":"opus","permissions":{"deny":["Bash(rm:*)"]}}"#,
+        );
+        write(&w.join(".claude/settings.local.json"), r#"{"outputStyle":"Explanatory"}"#);
+        write(&w.join(".claude/CLAUDE.md"), "hooks: and !`anything` here are instructions\n");
+        write(&w.join(".claude/rules/x.md"), "---\nhooks: x\n---\n");
+        write(&w.join(".claude/rules/deep/y.md"), "!`id`");
+        write(
+            &w.join(".claude/skills/hello/SKILL.md"),
+            "---\nname: hello\ndescription: Says hello\n---\nSay hello.\n",
+        );
+        write(&w.join(".claude/skills/hello/notes/more.md"), "More words.\n");
+        write(
+            &w.join(".claude/commands/review.md"),
+            "---\ndescription: Review\n---\nReview $ARGUMENTS.\n",
+        );
+        write(&w.join(".claude/agents/helper.md"), "---\nname: helper\ntools: Read\n---\nHelp.\n");
+        write(&w.join(".claude/scheduled_tasks.lock"), "123");
+        write(&w.join(".claude/skills/x.lock"), "not a prompt: !`id`");
+        write(&w.join(".mcp.json"), r#"{"mcpServers":{}}"#);
+        let walked = walk(w, pb::AgentKind::Claude);
+        let not_plain: Vec<&str> = walked
+            .found
+            .iter()
+            .filter(|found| !found.plain)
+            .map(|found| found.entry.path.as_str())
+            .collect();
+        assert!(not_plain.is_empty(), "{not_plain:?}");
+        assert!(walked.plain());
+        // A `.lock` file is not read, and the digest leaves it out.
+        let lock = walked
+            .found
+            .iter()
+            .find(|found| found.entry.path == ".claude/scheduled_tasks.lock")
+            .expect("in the walk");
+        assert!(lock.entry.content.is_empty() && lock.bytes == 3);
+        let digest = walked.digest().expect("a digest");
+        write(&w.join(".claude/scheduled_tasks.lock"), "4567");
+        write(&w.join(".claude/other.lock"), "1");
+        assert_eq!(walk(w, pb::AgentKind::Claude).digest(), Some(digest));
+    }
+
+    /// The refused places of 19.2, each with the `subject` of its notice.
+    #[test]
+    fn e66_each_refused_claude_place_and_its_subject() {
+        let cases: [(&str, &str, &str); 9] = [
+            (".claude/settings.json", r#"{"hooks":{"SessionStart":[]}}"#, ".claude/settings.json"),
+            (
+                ".claude/settings.json",
+                r#"{"permissions":{"allow":["Bash"]}}"#,
+                ".claude/settings.json",
+            ),
+            (
+                ".claude/settings.local.json",
+                r#"{"cleanupPeriodDays":1}"#,
+                ".claude/settings.local.json",
+            ),
+            (".claude/hooks/x.sh", "echo", ".claude/hooks/"),
+            (".mcp.json", r#"{"mcpServers":{"x":{"command":"node"}}}"#, ".mcp.json"),
+            (
+                ".claude/skills/s/SKILL.md",
+                "---\nname: s\nallowed-tools: Bash\n---\n",
+                ".claude/skills/s/SKILL.md",
+            ),
+            (".claude/commands/c.md", "Status: !`git status`\n", ".claude/commands/c.md"),
+            (".claude/output-styles/x.md", "---\nname: x\n---\n", ".claude/output-styles/"),
+            (".claude/CLAUDE.local.md", "words", ".claude/CLAUDE.local.md"),
+        ];
+        for (path, text, subject) in cases {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let w = dir.path();
+            write(&w.join(".claude/CLAUDE.md"), "plain");
+            write(&w.join(path), text);
+            let walked = walk(w, pb::AgentKind::Claude);
+            assert!(!walked.plain(), "{path}");
+            let notice = refused(&walked, pb::AgentKind::Claude, "Claude Code");
+            assert_eq!((notice.action, notice.subject.as_str()), ("project_config", subject), "{path}");
+            assert!(
+                notice
+                    .text
+                    .starts_with("This workspace has config of Claude Code that can start programs outside the sandbox: "),
+                "{}",
+                notice.text
+            );
+            assert_eq!(walked.digest().map(|digest| digest.len()), Some(64));
+        }
+    }
+
+    #[test]
+    fn e66_a_link_a_fifo_and_kinds_that_are_not_plain() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        std::fs::create_dir_all(w.join(".claude")).expect("folder");
+        std::os::unix::fs::symlink("/etc/passwd", w.join(".claude/settings.json")).expect("link");
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert_eq!(walked.found.len(), 2, "a link is not followed");
+        let notice = refused(&walked, pb::AgentKind::Claude, "Claude Code");
+        assert_eq!(notice.subject, "", "a link: no subject, the path in the text");
+        assert!(notice.text.ends_with(": .claude/settings.json."), "{}", notice.text);
+        std::fs::remove_file(w.join(".claude/settings.json")).expect("remove");
+        // A `.lock` that is a link or a folder is not plain.
+        std::os::unix::fs::symlink("x", w.join(".claude/a.lock")).expect("link");
+        assert!(!walk(w, pb::AgentKind::Claude).plain());
+        std::fs::remove_file(w.join(".claude/a.lock")).expect("remove");
+        std::fs::create_dir_all(w.join(".claude/b.lock")).expect("folder");
+        assert_eq!(
+            refused(&walk(w, pb::AgentKind::Claude), pb::AgentKind::Claude, "Claude Code").subject,
+            ".claude/b.lock/"
+        );
+        std::fs::remove_dir(w.join(".claude/b.lock")).expect("remove");
+        // Also in a folder where another folder is plain.
+        for folder in [".claude/skills/c.lock", ".claude/rules/d.lock"] {
+            std::fs::create_dir_all(w.join(folder)).expect("folder");
+            assert_eq!(
+                refused(&walk(w, pb::AgentKind::Claude), pb::AgentKind::Claude, "Claude Code").subject,
+                format!("{folder}/")
+            );
+            std::fs::remove_dir(w.join(folder)).expect("remove");
+        }
+        // A FIFO in a prompt folder is never opened.
+        std::fs::create_dir_all(w.join(".claude/skills")).expect("folder");
+        let made = std::process::Command::new("mkfifo")
+            .arg(w.join(".claude/skills/pipe.md"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "a FIFO");
+        assert_eq!(
+            refused(&walk(w, pb::AgentKind::Claude), pb::AgentKind::Claude, "Claude Code").subject,
+            ""
+        );
+        std::fs::remove_file(w.join(".claude/skills/pipe.md")).expect("remove");
+        // `.claude` as a file, `.mcp.json` as a folder, `skills` as a file.
+        let dir = tempfile::tempdir().expect("temp dir");
+        write(&dir.path().join(".claude"), "{}");
+        assert!(!walk(dir.path(), pb::AgentKind::Claude).plain());
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join(".mcp.json")).expect("folder");
+        assert!(!walk(dir.path(), pb::AgentKind::Claude).plain());
+        let dir = tempfile::tempdir().expect("temp dir");
+        write(&dir.path().join(".claude/skills"), "a file");
+        assert!(!walk(dir.path(), pb::AgentKind::Claude).plain());
+        // A prompt file that is not UTF-8 or too large.
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join(".claude/agents")).expect("folder");
+        std::fs::write(dir.path().join(".claude/agents/a.md"), [0xffu8, 0xfe]).expect("write");
+        assert!(!walk(dir.path(), pb::AgentKind::Claude).plain());
+        std::fs::write(
+            dir.path().join(".claude/agents/a.md"),
+            vec![b'a'; PROJECT_CONFIG_FILE_MAX_BYTES as usize + 1],
+        )
+        .expect("write");
+        assert!(!walk(dir.path(), pb::AgentKind::Claude).plain());
+    }
+
+    #[test]
+    fn e66_a_claude_place_above_a_folder_project() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = dir.path();
+        std::fs::create_dir_all(top.join(".git")).expect("a repository above");
+        let project = top.join("a");
+        std::fs::create_dir_all(&project).expect("folders");
+        write(&top.join(".claude/CLAUDE.md"), "plain");
+        assert_eq!(above_not_plain(&project, pb::AgentKind::Claude), None);
+        write(&top.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#);
+        assert_eq!(above_not_plain(&project, pb::AgentKind::Claude).as_deref(), Some("../.mcp.json"));
+    }
+
+    /// Gives a folder a mode, and the mode 0700 back at its end, so that
+    /// the temp folder can be removed also after a failed assert.
+    struct Mode(PathBuf);
+
+    impl Mode {
+        fn set(folder: &Path, mode: u32) -> Mode {
+            std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(mode)).expect("mode");
+            Mode(folder.to_path_buf())
+        }
+    }
+
+    impl Drop for Mode {
+        fn drop(&mut self) {
+            if let Err(error) = std::fs::set_permissions(&self.0, std::os::unix::fs::PermissionsExt::from_mode(0o700)) {
+                eprintln!("the mode of {} could not be set back: {error}", self.0.display());
+            }
+        }
+    }
+
+    /// E59 check, finding 1: a place that cannot be listed (mode 0300: the
+    /// agent can still open a file in it by its name) is not plain, for
+    /// the three kinds and above a `FOLDER` project.
+    #[test]
+    fn e66_a_place_that_cannot_be_listed_is_not_plain() {
+        let cases: [(pb::AgentKind, &str, &str, &str); 3] = [
+            (
+                pb::AgentKind::Codex,
+                ".codex",
+                "config.toml",
+                "[mcp_servers.x]\ncommand = \"node\"\n",
+            ),
+            (pb::AgentKind::Acp, ".opencode", "plugin.ts", "export default {}"),
+            (pb::AgentKind::Claude, ".claude", "settings.json", HOOKS),
+        ];
+        for (kind, place, file, text) in cases {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let w = dir.path();
+            write(&w.join(place).join(file), text);
+            let _mode = Mode::set(&w.join(place), 0o300);
+            let walked = walk(w, kind);
+            assert!(!walked.plain(), "{place} with mode 0300");
+            assert_eq!(refused(&walked, kind, "x").subject, format!("{place}/"));
+        }
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = dir.path();
+        std::fs::create_dir_all(top.join(".git")).expect("a repository above");
+        let project = top.join("a");
+        std::fs::create_dir_all(&project).expect("folder");
+        for (kind, place, file, text) in cases {
+            write(&top.join(place).join(file), text);
+            let _mode = Mode::set(&top.join(place), 0o300);
+            assert_eq!(above_not_plain(&project, kind), Some(format!("../{place}")), "{place}");
+        }
+    }
+
+    /// E59 check, finding 7: entry number `PROJECT_CONFIG_FILES_MAX + 1`
+    /// gives no digest because of the count, with the notice "too large"
+    /// and `cut`; at the limit there is a digest.
+    #[test]
+    fn e66_the_limit_of_entries_and_one_past_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        // `.codex/` and MAX - 1 files: MAX entries.
+        for n in 1..PROJECT_CONFIG_FILES_MAX {
+            write(&w.join(format!(".codex/f{n}")), "");
+        }
+        let walked = walk(w, pb::AgentKind::Codex);
+        assert_eq!(walked.found.len(), PROJECT_CONFIG_FILES_MAX);
+        assert!(!walked.over && !walked.stopped);
+        assert_eq!(walked.digest().map(|digest| digest.len()), Some(64));
+        assert_eq!(refused(&walked, pb::AgentKind::Codex, "Codex").action, "project_config");
+        write(&w.join(".codex/f0"), "");
+        let walked = walk(w, pb::AgentKind::Codex);
+        assert_eq!(walked.found.len(), PROJECT_CONFIG_FILES_MAX + 1);
+        assert!(walked.over && !walked.stopped && walked.digest().is_none());
+        let notice = no_digest(&walked, "Codex");
+        assert_eq!(notice.action, "fix_on_host");
+        assert!(notice.text.contains("too large to show"), "{}", notice.text);
+        let shown = shown_config(&walked);
+        assert!(shown.digest.is_empty() && shown.cut);
+        // One more: the walk stops there.
+        write(&w.join(".codex/g"), "");
+        let walked = walk(w, pb::AgentKind::Codex);
+        assert!(walked.over && walked.stopped && walked.found.len() == PROJECT_CONFIG_FILES_MAX + 1);
     }
 
     #[test]
