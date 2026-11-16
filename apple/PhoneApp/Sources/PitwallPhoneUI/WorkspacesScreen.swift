@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 // Screen 1 (card A701): the workspaces, the open rail of design 15 as a full
@@ -54,6 +55,22 @@ struct WorkspacesScreen: View {
         .phoneKeepsSwipeBack()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.workspaces")
+    }
+}
+
+// MARK: The workspaces of the hosts (card A708)
+
+extension WorkspacesScreen {
+    /// The workspaces of every paired host (9.1, 9.3): the same views as the
+    /// sample, from `values`, with `actions`. Under the head, in this order:
+    /// `CatchingUpBar` while `values.catchingUp`, one `PairedHostRowView` for
+    /// each of `values.hostRows`, and `NotificationsOffBar` when
+    /// `values.notificationsOff`. A tap on a row calls `actions.open`. The
+    /// line under the organization is `values.account`, and is left out
+    /// when it is nil. The init of card A701 above stays for the
+    /// pictures. Simulator test of card A718: `a718_simWorkspaceRowOpensChat`.
+    init(values: WorkspacesValues, actions: WorkspacesActions) {
+        notBuilt("A708")
     }
 }
 

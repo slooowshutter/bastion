@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 // Screen 2 (card A701): a chat with an approval, `v15-chat.png` on a phone.
@@ -31,6 +32,53 @@ struct ChatScreen: View {
         .phoneKeepsSwipeBack()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.chat")
+    }
+}
+
+// MARK: The chat of a host (card A722)
+
+extension ChatScreen {
+    /// The chat of a host (9.1, 9.3): the same views as the sample, from
+    /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
+    /// composer while `values.catchingUp`; Send and the buttons of an
+    /// approval (`ApprovalButtons(chatID:request:catchingUp:answering:answerFailed:answer:)`,
+    /// card A716, for an approval whose `request` is set, with its
+    /// `answering` and `answerFailed`) are off then. The stop
+    /// button shows in place of Send while `values.running`. The back button
+    /// calls `actions.back`, the terminal button `actions.openTerminal`.
+    /// A tap on a tab calls `actions.selectChat`; the top of the list calls
+    /// `actions.loadOlder` while `values.hasOlder`. Each control calls the
+    /// static function below that holds its rule; the view holds no rule of
+    /// its own. Text of the host is drawn from `PhoneRun` values only
+    /// (`ChatText.runs`). `PhoneRoot` (card A708) calls
+    /// `PhoneModel.watchChat` when this screen opens and `unwatchChat` when
+    /// it closes. The init of card A701 above stays for the pictures.
+    /// What only a tap shows is in the Simulator tests of card A718:
+    /// `a718_simSendButtonSends`, `a718_simStopButtonStops`,
+    /// `a718_simChatTabSwitches`, `a718_simOlderEventsLoad`.
+    init(values: ChatValues, actions: ChatActions) {
+        notBuilt("A722")
+    }
+
+    /// True when Send is on for `text` (9.1, section 10): the text holds
+    /// more than white space, the chat does not catch up, and the stop button
+    /// does not show.
+    static func canSend(_ text: String, values: ChatValues) -> Bool {
+        notBuilt("A722")
+    }
+
+    /// Send of the composer with `text`: when `canSend`, calls
+    /// `actions.send(text)` once and answers true (the composer then empties
+    /// itself; a throw leaves the text and shows the error); else calls
+    /// nothing and answers false.
+    static func send(_ text: String, values: ChatValues, actions: ChatActions) async throws -> Bool {
+        notBuilt("A722")
+    }
+
+    /// The stop button: calls `actions.stop()` once when `values.running`,
+    /// else nothing.
+    static func stop(values: ChatValues, actions: ChatActions) {
+        notBuilt("A722")
     }
 }
 
@@ -389,34 +437,7 @@ struct PhoneSplitLayout: Layout {
     }
 }
 
-private struct ApprovalButtons: View {
-    var body: some View {
-        // Deny has a third of the width, Allow the rest.
-        PhoneSplitLayout(share: A.denyShare, gap: A.buttonGap) {
-            Button {} label: {
-                Text("Deny")
-                    .phoneFont(A.buttonSize, .medium)
-                    .foregroundStyle(C.body)
-                    .frame(maxWidth: .infinity)
-                    .phoneMinHeight(A.buttonHeight, text: A.buttonSize)
-                    .background(Capsule().fill(C.raised))
-                    .contentShape(Capsule())
-            }
-            .accessibilityIdentifier("approval.deny")
-            Button {} label: {
-                Text("Allow")
-                    .phoneFont(A.buttonSize, .semibold)
-                    .foregroundStyle(C.bg)
-                    .frame(maxWidth: .infinity)
-                    .phoneMinHeight(A.buttonHeight, text: A.buttonSize)
-                    .background(Capsule().fill(C.text))
-                    .contentShape(Capsule())
-            }
-            .accessibilityIdentifier("approval.allow")
-        }
-        .buttonStyle(PhonePlainStyle())
-    }
-}
+// `ApprovalButtons` (the buttons above, card A716) is in `Chat/ApprovalButtons.swift`.
 
 // MARK: The composer
 

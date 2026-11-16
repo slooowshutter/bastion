@@ -14,7 +14,6 @@ use std::path::Path;
 use pitwall_core::Paths;
 use pitwall_net::client::Client;
 use pitwall_net::devices::DeviceStore;
-use pitwall_protocol::not_built;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
@@ -157,16 +156,77 @@ pub async fn pair_end(client: &mut Client) -> Result<(), String> {
 /// --key-id", and nothing is sent. No check of the IDs or of the key here:
 /// the engine checks them, and its error is the error, with its message as
 /// it is. Prints nothing. The key never goes to a log, an argument or an
-/// error text.
-pub async fn push_key(_client: &mut Client, _file: &Path, _team: &str, _key_id: Option<&str>) -> Result<(), String> {
-    not_built("E717")
+/// error text. A file that is not a regular file, or larger than one frame,
+/// is refused before it is read whole (`read_key_file`).
+pub async fn push_key(client: &mut Client, file: &Path, team: &str, key_id: Option<&str>) -> Result<(), String> {
+    let key_pem = read_key_file(file).await?;
+    let key_id = match key_id {
+        Some(id) => id.to_string(),
+        None => key_id_from_name(file).ok_or_else(|| "the file name is not AuthKey_<KEY_ID>.p8: give --key-id".to_string())?,
+    };
+    tool::command(
+        client,
+        Body::SetPushKey(pb::SetPushKey {
+            key_pem,
+            key_id,
+            team_id: team.to_string(),
+        }),
+    )
+    .await?;
+    Ok(())
 }
 
 /// `pitwall push off` (7.5, 8.2), card E717: sends `set_push_key` with an
 /// empty `key_pem` (and empty IDs): the engine removes both files. Prints
 /// nothing.
-pub async fn push_off(_client: &mut Client) -> Result<(), String> {
-    not_built("E717")
+pub async fn push_off(client: &mut Client) -> Result<(), String> {
+    tool::command(
+        client,
+        Body::SetPushKey(pb::SetPushKey {
+            key_pem: String::new(),
+            key_id: String::new(),
+            team_id: String::new(),
+        }),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The `<KEY_ID>` of a file name `AuthKey_<KEY_ID>.p8` (7.5), or `None` for
+/// another name.
+fn key_id_from_name(file: &Path) -> Option<String> {
+    let name = file.file_name()?.to_str()?;
+    let key_id = name.strip_prefix("AuthKey_")?.strip_suffix(".p8")?;
+    (!key_id.is_empty()).then(|| key_id.to_string())
+}
+
+/// The text of the key file `file` for `push_key`. Only a regular file is
+/// read (a pipe or a device would never end), and at most one byte more than
+/// `MAX_MESSAGE_FRAME`: a larger file could not go in one frame, so it is
+/// "<file> is too large to be a push key". Any other error is "<file>:
+/// <cause>". No error holds a byte of the file.
+async fn read_key_file(file: &Path) -> Result<String, String> {
+    use tokio::io::AsyncReadExt;
+    let with_file = |error: std::io::Error| format!("{}: {error}", file.display());
+    let not_a_file = || format!("{} is not a regular file", file.display());
+    if !tokio::fs::metadata(file).await.map_err(with_file)?.is_file() {
+        return Err(not_a_file());
+    }
+    let opened = tokio::fs::File::open(file).await.map_err(with_file)?;
+    if !opened.metadata().await.map_err(with_file)?.is_file() {
+        return Err(not_a_file());
+    }
+    let limit = pitwall_core::limits::MAX_MESSAGE_FRAME;
+    let mut bytes = Vec::new();
+    opened
+        .take(u64::try_from(limit).unwrap_or(u64::MAX).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(with_file)?;
+    if bytes.len() > limit {
+        return Err(format!("{} is too large to be a push key", file.display()));
+    }
+    String::from_utf8(bytes).map_err(|error| format!("{}: {error}", file.display()))
 }
 
 /// The `answer_pair` of `pair_allow` and `pair_deny` (4.5): the live offer
@@ -446,5 +506,93 @@ mod tests {
             offer_line(&no_machine, 0),
             "Offer offer-1: Phone (phone) asks, device abc[31m, connected"
         );
+    }
+}
+
+#[cfg(test)]
+mod e717_tests {
+    use super::*;
+    use std::os::unix::ffi::OsStrExt;
+
+    /// 7.5, finding 9: the key ID of a name `AuthKey_<KEY_ID>.p8`, and no
+    /// key ID from any other name.
+    #[test]
+    fn e717_key_id_from_name() {
+        assert_eq!(key_id_from_name(Path::new("AuthKey_ABCDE12345.p8")).as_deref(), Some("ABCDE12345"));
+        assert_eq!(
+            key_id_from_name(Path::new("/keys/of apple/AuthKey_ABCDE12345.p8")).as_deref(),
+            Some("ABCDE12345"),
+            "the name, not the folders"
+        );
+        assert_eq!(
+            key_id_from_name(Path::new("AuthKey_X.p8")).as_deref(),
+            Some("X"),
+            "the engine checks the ID"
+        );
+        let non_utf8 = std::ffi::OsStr::from_bytes(b"AuthKey_\xffBCDE12345.p8");
+        for (what, path) in [
+            ("no ID", Path::new("AuthKey_.p8")),
+            ("another extension", Path::new("AuthKey_X.P8")),
+            ("another prefix", Path::new("authkey_ABCDE12345.p8")),
+            ("another name", Path::new("key.p8")),
+            ("a folder path", Path::new("/keys/")),
+            ("the root", Path::new("/")),
+            ("a folder of that name", Path::new("AuthKey_ABCDE12345.p8/..")),
+            ("a name that is not UTF-8", Path::new(non_utf8)),
+        ] {
+            assert_eq!(key_id_from_name(path), None, "{what}");
+        }
+    }
+
+    /// Finding 7: a file of the frame limit is read; one byte more is
+    /// refused with a text of its own, which holds nothing of the file.
+    #[tokio::test]
+    async fn e717_a_key_file_larger_than_a_frame_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let limit = pitwall_core::limits::MAX_MESSAGE_FRAME;
+        let file = dir.path().join("AuthKey_ABCDE12345.p8");
+        std::fs::write(&file, "k".repeat(limit)).expect("a file at the limit");
+        assert_eq!(read_key_file(&file).await.expect("at the limit").len(), limit);
+        std::fs::write(&file, "k".repeat(limit + 1)).expect("one byte more");
+        assert_eq!(
+            read_key_file(&file).await.expect_err("one byte more"),
+            format!("{} is too large to be a push key", file.display())
+        );
+        std::fs::write(&file, "k".repeat(limit * 4)).expect("much more");
+        assert_eq!(
+            read_key_file(&file).await.expect_err("much more"),
+            format!("{} is too large to be a push key", file.display())
+        );
+    }
+
+    /// Finding 7: what is not a regular file is refused before a byte is
+    /// read (a device that never ends, a folder).
+    #[tokio::test]
+    async fn e717_only_a_regular_file_is_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for path in [Path::new("/dev/zero"), dir.path()] {
+            assert_eq!(
+                read_key_file(path).await.expect_err("not a file"),
+                format!("{} is not a regular file", path.display())
+            );
+        }
+        let missing = dir.path().join("AuthKey_ABCDE12345.p8");
+        let error = read_key_file(&missing).await.expect_err("missing");
+        assert!(error.starts_with(&format!("{}: ", missing.display())), "{error}");
+    }
+
+    /// 7.5: a file that is not text is "<file>: <cause>", and the error holds
+    /// no line of what the file holds.
+    #[tokio::test]
+    async fn e717_a_key_file_that_is_not_text_names_no_byte() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("AuthKey_ABCDE12345.p8");
+        let body = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg";
+        let mut bytes = format!("-----BEGIN PRIVATE KEY-----\n{body}\n").into_bytes();
+        bytes.push(0xff);
+        std::fs::write(&file, &bytes).expect("a file");
+        let error = read_key_file(&file).await.expect_err("not UTF-8");
+        assert!(error.starts_with(&format!("{}: ", file.display())), "{error}");
+        assert!(!error.contains(body) && !error.contains("BEGIN"), "{error}");
     }
 }

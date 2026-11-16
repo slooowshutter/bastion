@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 // The text of the agent: words that wrap, with inline code on a rounded wash
@@ -48,7 +49,7 @@ private func tokens(of runs: [PhoneRun]) -> [FlowToken] {
                 }
             }
             flush()
-        case .code, .file:
+        case .code, .file, .link:
             open.append(run)
         }
     }
@@ -84,7 +85,7 @@ struct PhoneFlowText: View {
     private var spoken: String {
         runs.map { run in
             switch run {
-            case .plain(let text), .bold(let text), .code(let text): text
+            case .plain(let text), .bold(let text), .code(let text), .link(let text, _): text
             case .file(let name, let line): "\(name) line \(line)"
             }
         }.joined()
@@ -116,7 +117,28 @@ private struct FlowSegment: View {
                 .phoneFont(K.codeSize, mono: true)
                 .foregroundStyle(C.text)
                 .underline(true, color: C.linkLine)
+        case .link(let text, let link):
+            FlowLink(text: text, link: link)
         }
+    }
+}
+
+/// A link of the text of a host (card A722): `text` in the look of a file
+/// link, opened only through `link` (`SafeLink.open`, 9.4) with the
+/// `openURL` of the environment; a long press shows the target. Simulator
+/// test of card A718: `a718_simLinkOpensOnlyThroughSafeLink`.
+private struct FlowLink: View {
+    var text: String
+    var link: SafeLink
+
+    // `Text` until the card draws it (`some View` then): SwiftUI refuses a
+    // view whose body has the type `Never`, before the body runs.
+    var body: Text {
+        Self.notDrawn()
+    }
+
+    private static func notDrawn() -> Text {
+        notBuilt("A722")
     }
 }
 

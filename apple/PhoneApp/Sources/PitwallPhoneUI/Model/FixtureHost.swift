@@ -1,0 +1,958 @@
+import CryptoKit
+import Foundation
+import PitwallKit
+
+// Card A715. Fixture mode (CONTRACTS-7.md 9.3): `--fixture` gives `PhoneModel`
+// one record, `fixture`, and a dialer whose transport answers as a host of
+// protocol 2 from the sample data of card A701 (`SamplePhoneData.swift`). The
+// connection is keyed, as every connection of the phone, so the fixture runs
+// the same path as a real host.
+
+#if DEBUG || targetEnvironment(simulator)
+// Compiled only where `--fixture` is read (`PhoneRoot.readsArguments`): a
+// release build for a phone holds no fixture and no fixture key.
+
+/// The fixture host: its record, its keys and its folder.
+enum FixtureHost {
+    /// The ID of the one record of fixture mode.
+    static let recordID = "fixture"
+    /// The `host_id` of the pair `host` of `tests/fixtures/keys/vectors.json`.
+    static let hostID = "3f2b8c1e-5d4a-4e6f-9b7c-2a1d0e9f8c7b"
+    /// The public key of that pair (65 bytes, SEC1 uncompressed), as hex: the
+    /// `hostKey` of the record.
+    static let hostKeyHex =
+        "045f43d109913a1ba33c4d88ec0aa87aa86757fb23ae7463a70ee15770c1c407a4"
+        + "8347636f4913b029366536b5e886c7b4142492f4776eb5e1da68cb8b3f4b2c5e"
+    /// The private scalar of that pair, as hex: the fixture signs its
+    /// `key_challenge` with it. This key and the public key above are the test
+    /// vectors of the repository, not a secret; they stand here and nowhere else.
+    static let hostScalarHex = "d7f41ea14de2689ecbdbe2e9fa9d83ae8cc3999bf67aad87109736ed584b8a2a"
+    /// Where the record points: `127.0.0.1:<PORT_STABLE>`. Nothing listens
+    /// there; `FixtureDialer` never opens a socket.
+    static let endpoint = URL(string: "ws://127.0.0.1:\(Limits.portStable)\(Limits.socketPath)")
+
+    /// The record `fixture`: name "Home Mac", short name "Home", color
+    /// "#4ade80" (`PhoneMachine.home`), the endpoint above, the device ID
+    /// "00000000-0000-4000-8000-000000000001", `firstHostID` = `hostID` and
+    /// `hostKey` = `hostKeyHex`.
+    static var record: HostRecord {
+        // `endpoint` is a constant that parses; the fallback is never taken.
+        let target = endpoint.map { HostRecord.Endpoint.webSocket(url: $0) } ?? .local(socketPath: "")
+        var record = HostRecord(
+            id: recordID, name: PhoneMachine.home.name, shortName: PhoneMachine.home.shortName, colorHex: "#4ade80", endpoint: target,
+            deviceID: deviceID)
+        record.firstHostID = hostID
+        record.hostKey = hostKeyHex
+        return record
+    }
+
+    /// The model and the effort of every chat, as a host sends them: IDs.
+    /// `ChatRows` shows them as "Opus 5.5" and "Extra high".
+    static let chatModelID = "opus"
+    static let chatEffortID = "xhigh"
+    /// The model of the agent's text, as the agent reports it.
+    static let itemModel = "claude-opus-5-5"
+
+    /// The device ID of the one record.
+    static let deviceID = "00000000-0000-4000-8000-000000000001"
+
+    /// `MemoryDeviceKeys` with a key under `recordID`. The fixture host takes
+    /// any `key_proof`.
+    static func keys() throws -> MemoryDeviceKeys {
+        let keys = MemoryDeviceKeys()
+        _ = try keys.makeKey(account: recordID)
+        return keys
+    }
+
+    /// Where the app keeps the folder of fixture mode: a temporary folder,
+    /// never Application Support.
+    static let parent = FileManager.default.temporaryDirectory.appendingPathComponent("pitwall-fixture")
+
+    /// The folder `<parent>/fixture`: what an older start left there is
+    /// removed first, then the folder is made with a `hosts.json` that holds
+    /// `record` alone, and no `pairing.json`. The folder of a `PhoneModel` of
+    /// fixture mode. The app passes `parent`; tests a temp folder.
+    static func folder(in parent: URL) throws -> PhoneFolder {
+        let url = parent.appendingPathComponent(recordID)
+        let files = FileManager.default
+        if files.fileExists(atPath: url.path) { try files.removeItem(at: url) }
+        try files.createDirectory(at: url, withIntermediateDirectories: true)
+        let folder = PhoneFolder(url: url)
+        try folder.records.save([record])
+        return folder
+    }
+}
+
+
+/// A `TransportDialer` whose transport answers as a host of protocol 2 from
+/// the sample data of card A701 (9.3). It is a host without an agent: it
+/// keeps the chats, the terminals and what the owner does to them in one
+/// `FixtureWorld`, which all its connections share, so a reconnect finds what
+/// the owner did before.
+///
+/// - Handshake, as 3.2 says. `hello`: a range of versions that does not hold 2
+///   gets `reject` `UPDATE_REQUIRED` with the range; a bad range, a
+///   `client_nonce` of another length, a `device_id`, a `token` or a `resume`
+///   gets `goodbye` `BAD_FRAME`. Else a `key_challenge` signed with
+///   `hostScalarHex` that lists `127.0.0.1` in `addresses`. After it any frame
+///   but `key_proof` gets `goodbye` `BAD_FRAME`. Any `key_proof`: a `welcome`
+///   of protocol 2, host name "Home Mac", `features` `["terminals"]`. After
+///   `welcome`: `hello`, `key_proof`, `pair_request`
+///   and `pair_cancel` get `goodbye` `BAD_FRAME`.
+/// - `ping`: `pong`. Commands: `send_prompt` a `prompt { prompt_id, ACCEPTED }`
+///   and then the stored events of the prompt (accepted, delivered, the
+///   message of the owner), so that it leaves the queue and shows in the chat;
+///   nothing answers it, the fixture has no agent. `answer_approval` `done`, then
+///   `approval_resolved` and a `session_state` `IDLE` in the chat and a
+///   `chat_upserted` with no pending approval. `resize_terminal` `done`, then
+///   `terminal_upserted` with the new size. `read_events` the stored events
+///   before `before_seq` (none when there are none). Every other command of the
+///   phone (`interrupt_chat`, `set_presence`) `done`. Input of a terminal comes
+///   back as its output, as a shell echoes it.
+/// - `host`: a reset whose snapshot holds the organization
+///   `PhoneSample.organization`, one project, and one ready workspace for
+///   each of `PhoneSample.workspaces` with its `id`, `name` and `branch`,
+///   all on this one host (one record holds one machine, so the Work Mac
+///   rows of the sample show Home Mac). Each workspace has one chat, ID
+///   "chat-<workspace id>", whose record gives the state of the sample:
+///   `needsYou`: `pending_approvals` 1; `working`: state `RUNNING`;
+///   `unread`: `last_seq` 1 (one stored text); `idle` and `failed`: `last_seq` 0,
+///   idle (the phone shows "failed" only for a chat that it watched, 9.1, so
+///   the Scaleway row shows idle). The workspace `PhoneSample.chatWorkspace`
+///   has in its place the three chats of `PhoneChatSample.tabs` (IDs and
+///   titles of the tabs; the first waits for an approval, the second runs). The
+///   terminals of `PhoneTerminalSample.tabs` (IDs and titles), on that
+///   workspace, 80 by 24. The ages count back from the time when the dialer
+///   was made.
+/// - `session:<chat>`, for each chat that the snapshot lists: a reset with the
+///   record of the chat and `seq` 0, then the stored events of the chat, `last_seq`
+///   of them. For the first tab these are the conversation of
+///   `PhoneChatSample.blocks`, the last of them the `approval_requested`
+///   (`Bash`, the command of the sample, options `ALLOW_ONCE` and `DENY`) that
+///   is also in `pending_approvals`. With a position: `resume_current` at the
+///   end, the missing events after `resume_delta` behind it, a new reset
+///   (`AHEAD`, `NEW_EPOCH`) else. A chat that the snapshot does not list:
+///   `stream_error` `NOT_FOUND`.
+/// - `term:<id>`: a reset of 80 by 24 with the snapshot of the terminal (for
+///   the first tab the bytes of `PhoneTerminalSample.bytes`, split into frames
+///   of at most `Limits.maxTerminalPayload`), `resume_current` for a position at
+///   its end. Another ID: `stream_error` `NOT_FOUND`. When the sample bytes
+///   cannot be loaded: `stream_error` `INTERNAL`.
+///
+/// Its `endpoint` is `FixtureHost.endpoint`.
+struct FixtureDialer: TransportDialer {
+    let world: FixtureWorld
+
+    init() {
+        world = FixtureWorld()
+    }
+
+    init(world: FixtureWorld) {
+        self.world = world
+    }
+
+    var endpoint: URL? { FixtureHost.endpoint }
+
+    func dial() async throws -> any Transport {
+        if let failure = world.failure { throw failure }
+        return try FixtureTransport(world: world)
+    }
+}
+
+/// What the fixture host cannot answer from the sample data.
+struct FixtureError: Error, CustomStringConvertible {
+    var description: String
+}
+
+/// What one command changed, for the connection that sent it.
+struct FixtureChange: Sendable {
+    /// The chat that got `events`.
+    var chatID: String?
+    var events: [PWAgentEvent] = []
+    /// The new record of that chat.
+    var chat: PWChat?
+    /// The new record of a terminal.
+    var terminal: PWTerminalInfo?
+    /// The number of the `host` event that tells it, 0 for none.
+    var hostSeq: UInt64 = 0
+}
+
+/// The state of the fixture host, the same for all its connections.
+actor FixtureWorld {
+    /// The epoch of every stream.
+    static let epoch: UInt32 = 1
+
+    private var base: PWHostSnapshot
+    private var chats: [PWChat]
+    private var terminals: [PWTerminalInfo]
+    private var stored: [String: [PWAgentEvent]]
+    private var hostSeq: UInt64 = 1
+    private var echoed: [String: Data] = [:]
+    private let terminalSample: Result<Data, any Error>
+    /// Set when the sample cannot be built: the dial fails with it.
+    let failure: FixtureError?
+
+    init(now: Date = Date(), terminalSample: Result<Data, any Error> = PhoneTerminalSample.bytes) {
+        self.terminalSample = terminalSample
+        do {
+            let content = try FixtureContent.make(now: now)
+            base = content.snapshot
+            chats = content.snapshot.chats
+            terminals = content.snapshot.terminals
+            stored = content.stored
+            failure = nil
+        } catch {
+            base = PWHostSnapshot()
+            chats = []
+            terminals = []
+            stored = [:]
+            failure = FixtureError(description: "the fixture sample cannot be built: \(error)")
+        }
+    }
+
+    /// The snapshot of the `host` stream and the number of its last event.
+    func hostState() -> (snapshot: PWHostSnapshot, seq: UInt64) {
+        var snapshot = base
+        snapshot.chats = chats
+        snapshot.terminals = terminals
+        return (snapshot, hostSeq)
+    }
+
+    func events(chat id: String) -> [PWAgentEvent]? { stored[id] }
+
+    func record(chat id: String) -> PWChat? { chats.first { $0.chatID == id } }
+
+    /// The approvals that wait: the `approval_requested` events that no
+    /// `approval_resolved` follows.
+    func pendingApprovals(chat id: String) -> [PWAgentEvent] { FixtureContent.pending(stored[id] ?? []) }
+
+    /// The size of a terminal and its snapshot bytes: sample and echo. The
+    /// bytes are a failure when the sample cannot be read.
+    func terminal(_ id: String) -> (info: PWTerminalInfo, bytes: Result<Data, any Error>)? {
+        guard let index = terminals.firstIndex(where: { $0.terminalID == id }) else { return nil }
+        let extra = echoed[id] ?? Data()
+        if id == PhoneTerminalSample.tabs.first?.id {
+            return (terminals[index], terminalSample.map { $0 + extra })
+        }
+        return (terminals[index], .success(extra))
+    }
+
+    func answerApproval(chat id: String, request: String, now: Date) -> FixtureChange? {
+        guard let approval = pendingApprovals(chat: id).first(where: { $0.approvalRequested.requestID == request }) else { return nil }
+        var resolved = PWApprovalResolved()
+        resolved.requestID = request
+        resolved.outcome = .allowOnce
+        resolved.by = .user
+        var state = PWSessionStateChanged()
+        state.state = .idle
+        return append(
+            chat: id, [(.approvalResolved(resolved), approval.itemID), (.sessionState(state), "")], turn: approval.turnID, now: now, state: .idle)
+    }
+
+    func prompt(chat id: String, promptID: String, blocks: [PWPromptBlock], now: Date) -> FixtureChange? {
+        var accepted = PWPromptEvent()
+        accepted.promptID = promptID
+        accepted.state = .accepted
+        accepted.blocks = blocks
+        var delivered = PWPromptEvent()
+        delivered.promptID = promptID
+        delivered.state = .delivered
+        var message = PWItem()
+        message.itemID = "prompt-\(promptID)"
+        message.kind = .userMessage
+        message.blocks = blocks
+        var completed = PWItemCompleted()
+        completed.item = message
+        return append(
+            chat: id, [(.prompt(accepted), ""), (.prompt(delivered), ""), (.itemCompleted(completed), message.itemID)], turn: "turn-\(promptID)",
+            now: now, state: nil)
+    }
+
+    func resize(terminal id: String, cols: UInt32, rows: UInt32) -> FixtureChange? {
+        guard let index = terminals.firstIndex(where: { $0.terminalID == id }) else { return nil }
+        terminals[index].cols = cols
+        terminals[index].rows = rows
+        hostSeq += 1
+        return FixtureChange(terminal: terminals[index], hostSeq: hostSeq)
+    }
+
+    /// Keeps bytes that the owner typed in a terminal. Returns the offset
+    /// where they stand in its output.
+    func echo(_ bytes: Data, terminal id: String) -> UInt64? {
+        guard let held = terminal(id), let before = try? held.bytes.get() else { return nil }
+        echoed[id, default: Data()].append(bytes)
+        return UInt64(before.count)
+    }
+
+    private func append(
+        chat id: String, _ bodies: [(PWAgentEvent.OneOf_Body, String)], turn: String, now: Date, state: PWSessionState?
+    ) -> FixtureChange? {
+        guard let index = chats.firstIndex(where: { $0.chatID == id }) else { return nil }
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
+        var events = stored[id] ?? []
+        var added: [PWAgentEvent] = []
+        for (body, item) in bodies {
+            var event = PWAgentEvent()
+            event.seq = UInt64(events.count) + 1
+            event.tsMs = nowMs
+            event.turnID = turn
+            event.itemID = item
+            event.body = body
+            events.append(event)
+            added.append(event)
+        }
+        stored[id] = events
+        chats[index].lastSeq = UInt64(events.count)
+        chats[index].activeMs = nowMs
+        chats[index].pendingApprovals = UInt32(FixtureContent.pending(events).count)
+        if let state { chats[index].state = state }
+        hostSeq += 1
+        return FixtureChange(chatID: id, events: added, chat: chats[index], hostSeq: hostSeq)
+    }
+}
+
+/// The sample as a host would hold it: the snapshot and the stored events of
+/// each chat.
+enum FixtureContent {
+    struct Made {
+        var snapshot: PWHostSnapshot
+        var stored: [String: [PWAgentEvent]]
+    }
+
+    static let terminalCols: UInt32 = 80
+    static let terminalRows: UInt32 = 24
+    /// 12 Nov 2026, 2:14:12 PM in UTC: the first prompt of the sample.
+    static let firstTurnMs: UInt64 = 1_794_492_852_000
+    /// 12 Nov 2026, 2:21:05 PM in UTC: the second prompt of the sample.
+    static let secondTurnMs: UInt64 = 1_794_493_265_000
+
+    /// The ID of the one chat of a workspace that is not the chat workspace.
+    static func chatID(ofWorkspace workspaceID: String) -> String { "chat-\(workspaceID)" }
+
+    static func make(now: Date) throws -> Made {
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970) * 1000)
+        var snapshot = PWHostSnapshot()
+        var stored: [String: [PWAgentEvent]] = [:]
+        var organization = PWOrganization()
+        organization.organizationID = "org-fixture"
+        organization.name = PhoneSample.organization
+        var account = PWAgentAccount()
+        account.accountID = "account-b"
+        account.agent = "claude"
+        account.name = "Claude account b"
+        organization.accounts = [account]
+        snapshot.organizations = [organization]
+        var project = PWProject()
+        project.projectID = "proj-fixture"
+        project.name = "pitwall"
+        project.organizationID = organization.organizationID
+        snapshot.projects = [project]
+        // The workspaces of the sample are `created` 1 to 11: the time that
+        // the host gives them, `created` days after a fixed day.
+        for sample in PhoneSample.workspaces {
+            var space = PWWorkspace()
+            space.workspaceID = sample.id
+            space.projectID = project.projectID
+            space.name = sample.name
+            space.branch = sample.branch
+            space.state = .ready
+            space.createdMs = firstTurnMs - UInt64(max(0, 100 - sample.created)) * 86_400_000
+            snapshot.workspaces.append(space)
+            let tabs: [(id: String, title: String, state: PhoneAgentState)]
+            if sample.id == PhoneSample.chatWorkspace.id {
+                tabs = PhoneChatSample.tabs.map { ($0.id, $0.title, $0.state) }
+            } else {
+                tabs = [(chatID(ofWorkspace: sample.id), sample.name, sample.state)]
+            }
+            for (index, tab) in tabs.enumerated() {
+                let age = UInt64(max(0, sample.ageSeconds)) * 1000 + UInt64(index)
+                let events = try events(id: tab.id, state: tab.state, detail: sample.detail, nowMs: nowMs, ageMs: age)
+                stored[tab.id] = events
+                snapshot.chats.append(
+                    chat(id: tab.id, workspace: sample.id, title: tab.title, state: tab.state, activeMs: nowMs > age ? nowMs - age : 0, events: events))
+            }
+        }
+        for tab in PhoneTerminalSample.tabs {
+            var terminal = PWTerminalInfo()
+            terminal.terminalID = tab.id
+            terminal.title = tab.title
+            terminal.folder = PhoneSample.chatWorkspace.folder
+            terminal.workspaceID = PhoneSample.chatWorkspace.id
+            terminal.state = .running
+            terminal.epoch = FixtureWorld.epoch
+            terminal.cols = terminalCols
+            terminal.rows = terminalRows
+            snapshot.terminals.append(terminal)
+        }
+        return Made(snapshot: snapshot, stored: stored)
+    }
+
+    /// The record of a chat that shows `state` in the phone. The phone shows
+    /// "failed" only for a chat that it watched (9.1), so `failed` is idle.
+    /// `last_seq` and the approvals that wait are those of its stored events.
+    static func chat(id: String, workspace: String, title: String, state: PhoneAgentState, activeMs: UInt64, events: [PWAgentEvent]) -> PWChat {
+        var chat = PWChat()
+        chat.chatID = id
+        chat.workspaceID = workspace
+        chat.agent = "claude"
+        chat.title = title
+        chat.model = FixtureHost.chatModelID
+        chat.effort = FixtureHost.chatEffortID
+        chat.state = .idle
+        chat.activeMs = activeMs
+        chat.createdMs = activeMs
+        chat.lastSeq = events.last?.seq ?? 0
+        chat.pendingApprovals = UInt32(pending(events).count)
+        switch state {
+        case .needsYou: chat.state = .requiresAction
+        case .working: chat.state = .running
+        case .unread, .idle, .failed: break
+        }
+        return chat
+    }
+
+    /// The approvals that wait: requested, and not resolved after.
+    static func pending(_ events: [PWAgentEvent]) -> [PWAgentEvent] {
+        var waiting: [PWAgentEvent] = []
+        for event in events {
+            switch event.body {
+            case .approvalRequested?: waiting.append(event)
+            case .approvalResolved(let resolved)?: waiting.removeAll { $0.approvalRequested.requestID == resolved.requestID }
+            default: break
+            }
+        }
+        return waiting
+    }
+
+    /// The stored events of a chat. `needsYou`: the conversation of the
+    /// sample. `unread`: one text, the detail of the workspace. Else none.
+    static func events(id: String, state: PhoneAgentState, detail: String, nowMs: UInt64, ageMs: UInt64) throws -> [PWAgentEvent] {
+        switch state {
+        case .needsYou:
+            return try conversation()
+        case .unread:
+            var item = PWItem()
+            item.itemID = "text-1"
+            item.kind = .assistantText
+            item.model = FixtureHost.itemModel
+            item.text = detail
+            var completed = PWItemCompleted()
+            completed.item = item
+            var event = PWAgentEvent()
+            event.seq = 1
+            event.tsMs = nowMs > ageMs ? nowMs - ageMs : 0
+            event.turnID = "t1"
+            event.itemID = item.itemID
+            event.body = .itemCompleted(completed)
+            return [event]
+        case .working, .idle, .failed:
+            return []
+        }
+    }
+
+    /// The text of runs as Markdown: bold, inline code, and a file link as
+    /// code "name:line".
+    static func markdown(_ runs: [PhoneRun]) -> String {
+        runs.map { run -> String in
+            switch run {
+            case .plain(let text): text
+            case .bold(let text): "**\(text)**"
+            case .code(let text): "`\(text)`"
+            case .file(let name, let line): "`\(name):\(line)`"
+            case .link(let text, _): text
+            }
+        }.joined()
+    }
+
+    /// The conversation of `PhoneChatSample.blocks` as the stored events of a
+    /// host: the end of the first turn, then the second turn up to its
+    /// approval, the last event.
+    static func conversation() throws -> [PWAgentEvent] {
+        func entry(_ id: String) throws -> PhoneBlock {
+            guard let found = PhoneChatSample.blocks.first(where: { $0.id == id }) else { throw FixtureError(description: "the sample chat holds no block \(id)") }
+            return found.block
+        }
+        guard case .agentText(let answer) = try entry("answer"), case .agentList(let list) = try entry("changes"),
+            case .tool(let toolTitle, _) = try entry("tests"), case .owner(_, let ownerText) = try entry("owner"),
+            case .agentText(let ask) = try entry("ask"), case .approval(let approval) = try entry("approval")
+        else { throw FixtureError(description: "a block of the sample chat has another kind") }
+
+        var log = EventLog()
+        func item(_ id: String, _ kind: PWItemKind) -> PWItem {
+            var item = PWItem()
+            item.itemID = id
+            item.kind = kind
+            return item
+        }
+        func completed(_ item: PWItem) -> PWAgentEvent.OneOf_Body {
+            var body = PWItemCompleted()
+            body.item = item
+            return .itemCompleted(body)
+        }
+        func state(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
+            var body = PWSessionStateChanged()
+            body.state = state
+            return .sessionState(body)
+        }
+
+        // The end of the first turn.
+        log.turn = "t1"
+        log.tsMs = firstTurnMs + 26_000
+        var text = item("text-1", .assistantText)
+        text.model = FixtureHost.itemModel
+        text.text = markdown(answer) + "\n\n" + list.map { "- " + markdown($0) }.joined(separator: "\n")
+        log.add(completed(text), item: text.itemID)
+        var tool = item("tool-1", .toolCall)
+        tool.name = "Bash"
+        tool.toolKind = .execute
+        tool.title = toolTitle
+        tool.inputJson = #"{"command":"npm test -- lib/scoring","description":"\#(tool.title)"}"#
+        tool.status = .running
+        log.add(completed(tool), item: tool.itemID)
+        log.tsMs += 3_100
+        tool.inputJson = ""
+        tool.status = .completed
+        tool.output = "> web@0.1.0 test\n> vitest run lib/scoring\n\n Test Files  2 passed (2)\n      Tests  14 passed (14)\n   Duration  3.1s"
+        log.add(completed(tool), item: tool.itemID)
+        log.tsMs = firstTurnMs + 48_000
+        var usage = PWUsageUpdated()
+        var amounts = PWModelUsage()
+        amounts.model = FixtureHost.itemModel
+        amounts.inputNew = 1_840
+        amounts.output = 912
+        amounts.contextWindow = 200_000
+        usage.turn = [amounts]
+        log.add(.usageUpdated(usage))
+        var ended = PWTurnCompleted()
+        ended.status = .completed
+        ended.durationMs = 48_000
+        ended.numTurns = 7
+        log.add(.turnCompleted(ended))
+        log.add(state(.idle))
+
+        // The second turn: the owner, the agent, a tool call that waits.
+        log.turn = "t2"
+        log.tsMs = secondTurnMs
+        var started = PWTurnStarted()
+        started.promptID = "p2"
+        log.add(.turnStarted(started))
+        var delivered = PWPromptEvent()
+        delivered.promptID = "p2"
+        delivered.state = .delivered
+        log.add(.prompt(delivered))
+        var owner = item("prompt-p2", .userMessage)
+        var block = PWPromptBlock()
+        block.text = ownerText
+        owner.blocks = [block]
+        log.add(completed(owner), item: owner.itemID)
+        log.add(state(.running))
+        log.tsMs += 4_000
+        var plan = item("text-2", .assistantText)
+        plan.model = FixtureHost.itemModel
+        plan.text = markdown(ask)
+        log.add(completed(plan), item: plan.itemID)
+        let input = try JSONSerialization.data(
+            withJSONObject: ["command": approval.command, "description": approval.detail], options: [.sortedKeys, .withoutEscapingSlashes])
+        var server = item("tool-2", .toolCall)
+        server.name = "Bash"
+        server.toolKind = .execute
+        server.title = approval.detail
+        server.inputJson = String(decoding: input, as: UTF8.self)
+        server.status = .awaitingApproval
+        log.add(completed(server), item: server.itemID)
+        log.add(state(.requiresAction))
+        var request = PWApprovalRequested()
+        request.requestID = "req-1"
+        request.toolName = "Bash"
+        request.title = "Bash"
+        request.description_p = approval.detail
+        request.inputJson = server.inputJson
+        request.options = [.allowOnce, .deny]
+        log.add(.approvalRequested(request), item: server.itemID)
+        return log.events
+    }
+
+    /// Numbers the stored events of a list and gives each its time.
+    struct EventLog {
+        var turn = ""
+        var tsMs: UInt64 = 0
+        var events: [PWAgentEvent] = []
+
+        mutating func add(_ body: PWAgentEvent.OneOf_Body, item: String = "") {
+            var event = PWAgentEvent()
+            event.seq = UInt64(events.count) + 1
+            event.tsMs = tsMs
+            event.turnID = turn
+            event.itemID = item
+            event.body = body
+            events.append(event)
+        }
+    }
+}
+
+/// One connection to the fixture host: it answers each client message at once,
+/// as the host of 3.2 and 6 would, and never opens a socket.
+actor FixtureTransport: Transport {
+    private enum Phase {
+        case start, challenged, proven
+    }
+
+    private let key: P256.Signing.PrivateKey
+    private let world: FixtureWorld
+    private let maxPayload: Int
+    private var queue: [Data?] = []
+    private var waiter: CheckedContinuation<Data?, Never>?
+    private var open = true
+    private var phase = Phase.start
+    private var closeAfterAnswer = false
+    private var streams: [UInt32: String] = [:]
+
+    /// `maxPayload` is the largest payload of one frame of terminal output:
+    /// a test gives a small one to split a small snapshot.
+    init(world: FixtureWorld = FixtureWorld(), maxPayload: Int = Limits.maxTerminalPayload) throws {
+        guard let scalar = KeyProofs.bytes(hex: FixtureHost.hostScalarHex) else { throw FixtureError(description: "the fixture key does not read") }
+        guard maxPayload > 0 else { throw FixtureError(description: "a frame holds no byte") }
+        key = try P256.Signing.PrivateKey(rawRepresentation: scalar)
+        self.world = world
+        self.maxPayload = maxPayload
+    }
+
+    func send(_ frame: Data) async throws {
+        guard open else { throw TransportError.notConnected("closed") }
+        let decoded: ClientFrame
+        do {
+            decoded = try FrameCodec.decodeFromClient(frame)
+        } catch {
+            try deliver(refuse(.badFrame, "The fixture host cannot read this frame."))
+            return
+        }
+        switch decoded {
+        case .message(let message):
+            try deliver(await answer(message))
+        case .input(let header, let payload):
+            guard phase == .proven else {
+                try deliver(refuse(.badFrame, "The fixture host takes no input yet."))
+                return
+            }
+            try await input(header, payload)
+        }
+    }
+
+    func receive() async throws -> Data? {
+        if !queue.isEmpty { return queue.removeFirst() }
+        guard open else { return nil }
+        return await withCheckedContinuation { waiter = $0 }
+    }
+
+    func close() async {
+        push(nil)
+    }
+
+    private func deliver(_ frames: [HostFrame]) throws {
+        for frame in frames {
+            switch frame {
+            case .message(let reply): push(try FrameCodec.encode(reply))
+            case .output(let header, let payload): push(try FrameCodec.encodeTerminal(header, payload: payload))
+            }
+        }
+        if closeAfterAnswer { push(nil) }
+    }
+
+    private func push(_ frame: Data?) {
+        guard open else { return }
+        if frame == nil { open = false }
+        if let waiter {
+            self.waiter = nil
+            waiter.resume(returning: frame)
+        } else {
+            queue.append(frame)
+        }
+    }
+
+    private func refuse(_ code: PWErrorCode, _ text: String = "The fixture host refuses this frame.") -> [HostFrame] {
+        var reply = PWHostMessage()
+        reply.goodbye.error.code = code
+        reply.goodbye.error.message = text
+        closeAfterAnswer = true
+        return [.message(reply)]
+    }
+
+    private func answer(_ message: PWClientMessage) async -> [HostFrame] {
+        switch phase {
+        case .start:
+            guard case .hello(let hello) = message.body else { return refuse(.badFrame, "The first frame must be hello.") }
+            return keyedHello(hello)
+        case .challenged:
+            guard case .keyProof = message.body else { return refuse(.badFrame, "The next frame must be key_proof.") }
+            phase = .proven
+            var reply = PWHostMessage()
+            reply.welcome.protocol = Limits.protocolVersion
+            reply.welcome.hostID = FixtureHost.hostID
+            reply.welcome.hostName = PhoneMachine.home.name
+            reply.welcome.hostTimeMs = UInt64(Date().timeIntervalSince1970 * 1000)
+            reply.welcome.os = "macos"
+            reply.welcome.arch = "arm64"
+            reply.welcome.features = ["terminals"]
+            return [.message(reply)]
+        case .proven:
+            return await proven(message)
+        }
+    }
+
+    /// 3.2 host rules 1 to 4 and 2.2: the range of versions, the fields, the challenge.
+    private func keyedHello(_ hello: PWHello) -> [HostFrame] {
+        let cmax = hello.protocol
+        let cmin = hello.protocolMin == 0 ? cmax : hello.protocolMin
+        guard cmax != 0, cmin <= cmax else { return refuse(.badFrame, "The range of versions is not valid.") }
+        if min(cmax, Limits.protocolVersion) < max(cmin, Limits.protocolVersion) {
+            var reply = PWHostMessage()
+            reply.reject.code = .updateRequired
+            reply.reject.hostBuild = "fixture"
+            if cmax >= 2 {
+                reply.reject.protocolMin = Limits.protocolVersionMin
+                reply.reject.protocolMax = Limits.protocolVersion
+            }
+            reply.reject.message =
+                "This client speaks protocol \(cmin) to \(cmax), this host \(Limits.protocolVersionMin) to \(Limits.protocolVersion)."
+            closeAfterAnswer = true
+            return [.message(reply)]
+        }
+        guard hello.clientNonce.count == Limits.authNonceBytes, hello.deviceID.isEmpty, hello.token.isEmpty, hello.resume.isEmpty else {
+            return refuse(.badFrame, "The hello of a keyed device holds a field that it must leave empty.")
+        }
+        let hostNonce = Data((0..<Limits.authNonceBytes).map { _ in UInt8.random(in: 0...255) })
+        let addresses = [Data([127, 0, 0, 1])]
+        var reply = PWHostMessage()
+        do {
+            let input = try KeyProofs.hostProofInput(
+                hostID: FixtureHost.hostID, clientNonce: hello.clientNonce, hostNonce: hostNonce, addresses: addresses)
+            reply.keyChallenge.signature = try key.signature(for: input).rawRepresentation
+        } catch {
+            return refuse(.internal, "The fixture host cannot sign.")
+        }
+        phase = .challenged
+        reply.keyChallenge.hostID = FixtureHost.hostID
+        reply.keyChallenge.hostKey = key.publicKey.x963Representation
+        reply.keyChallenge.hostNonce = hostNonce
+        reply.keyChallenge.addresses = addresses
+        return [.message(reply)]
+    }
+
+    /// A frame after `welcome`.
+    private func proven(_ message: PWClientMessage) async -> [HostFrame] {
+        var reply = PWHostMessage()
+        switch message.body {
+        case .subscribe(let subscribe):
+            return await subscribed(subscribe)
+        case .unsubscribe(let unsubscribe):
+            streams[unsubscribe.handle] = nil
+            return []
+        case .command(let command):
+            return await run(command)
+        case .ping(let ping):
+            reply.pong.nonce = ping.nonce
+            return [.message(reply)]
+        case .hello, .keyProof, .pairRequest, .pairCancel:
+            return refuse(.badFrame, "A frame of a handshake after welcome.")
+        default:
+            return []
+        }
+    }
+
+    private func result(_ command: PWCommand) -> PWHostMessage {
+        var reply = PWHostMessage()
+        reply.commandResult.commandID = command.commandID
+        return reply
+    }
+
+    private func failed(_ command: PWCommand, _ code: PWErrorCode, _ text: String) -> [HostFrame] {
+        var reply = result(command)
+        reply.commandResult.error.code = code
+        reply.commandResult.error.message = text
+        return [.message(reply)]
+    }
+
+    private func run(_ command: PWCommand) async -> [HostFrame] {
+        var reply = result(command)
+        switch command.body {
+        case .sendPrompt(let send):
+            guard let change = await world.prompt(chat: send.chatID, promptID: send.promptID, blocks: send.blocks, now: Date()) else {
+                return failed(command, .notFound, "The fixture host holds no such chat.")
+            }
+            reply.commandResult.prompt.promptID = send.promptID
+            reply.commandResult.prompt.state = .accepted
+            return [.message(reply)] + told(change)
+        case .answerApproval(let answer):
+            guard let change = await world.answerApproval(chat: answer.chatID, request: answer.requestID, now: Date()) else {
+                return failed(command, .notFound, "The fixture host holds no such request.")
+            }
+            reply.commandResult.done = PWDone()
+            return [.message(reply)] + told(change)
+        case .resizeTerminal(let resize):
+            guard let change = await world.resize(terminal: resize.terminalID, cols: resize.cols, rows: resize.rows) else {
+                return failed(command, .notFound, "The fixture host holds no such terminal.")
+            }
+            reply.commandResult.done = PWDone()
+            return [.message(reply)] + told(change)
+        case .readEvents(let read):
+            guard let events = await world.events(chat: read.chatID) else { return failed(command, .notFound, "The fixture host holds no such chat.") }
+            let page = events.filter { $0.seq < read.beforeSeq }
+            reply.commandResult.events.events = page
+            reply.commandResult.events.firstSeq = page.first?.seq ?? 0
+            return [.message(reply)]
+        default:
+            reply.commandResult.done = PWDone()
+            return [.message(reply)]
+        }
+    }
+
+    /// What a change tells this connection: the events of a chat that it
+    /// watches, and the `host` event of the change.
+    private func told(_ change: FixtureChange) -> [HostFrame] {
+        var frames: [HostFrame] = []
+        if let chatID = change.chatID, let handle = handle(of: "session:\(chatID)") {
+            for event in change.events {
+                var message = PWHostMessage()
+                message.sessionEvent.handle = handle
+                message.sessionEvent.event = event
+                frames.append(.message(message))
+            }
+        }
+        if change.hostSeq > 0, let handle = handle(of: "host") {
+            var message = PWHostMessage()
+            message.hostEvent.handle = handle
+            message.hostEvent.seq = change.hostSeq
+            if let chat = change.chat { message.hostEvent.chatUpserted = chat }
+            if let terminal = change.terminal { message.hostEvent.terminalUpserted = terminal }
+            frames.append(.message(message))
+        }
+        return frames
+    }
+
+    private func handle(of stream: String) -> UInt32? {
+        streams.first { $0.value == stream }?.key
+    }
+
+    /// Typed bytes come back as the output of the terminal, as a shell echoes them.
+    private func input(_ header: TerminalHeader, _ payload: Data) async throws {
+        guard let stream = streams[UInt32(header.stream)], stream.hasPrefix("term:") else { return }
+        let id = String(stream.dropFirst("term:".count))
+        guard let start = await world.echo(payload, terminal: id) else { return }
+        try deliver(output(payload, stream: header.stream, from: start, snapshot: false))
+    }
+
+    private func output(_ bytes: Data, stream: UInt16, from offset: UInt64, snapshot: Bool) -> [HostFrame] {
+        var frames: [HostFrame] = []
+        var start = bytes.startIndex
+        while start < bytes.endIndex {
+            let end = bytes.index(start, offsetBy: maxPayload, limitedBy: bytes.endIndex) ?? bytes.endIndex
+            let header = TerminalHeader(
+                flags: snapshot ? FrameCodec.flagSnapshot : 0, stream: stream, epoch: FixtureWorld.epoch, offset: offset + UInt64(start - bytes.startIndex))
+            frames.append(.output(header, payload: bytes[start..<end]))
+            start = end
+        }
+        return frames
+    }
+
+    private func stop(_ subscribe: PWSubscribe, _ code: PWErrorCode, _ text: String) -> [HostFrame] {
+        var error = PWHostMessage()
+        error.streamError.handle = subscribe.handle
+        error.streamError.error.code = code
+        error.streamError.error.message = text
+        error.streamError.ended = true
+        return [.message(error)]
+    }
+
+    /// The answer to one subscribe: a reset, `resume_current`, `resume_delta`
+    /// or `stream_error`.
+    private func subscribed(_ subscribe: PWSubscribe) async -> [HostFrame] {
+        var reply = PWHostMessage()
+        reply.resumeReset.handle = subscribe.handle
+        reply.resumeReset.epoch = FixtureWorld.epoch
+        reply.resumeReset.reason = .first
+        let stream = subscribe.stream
+        if stream == "host" {
+            let held = await world.hostState()
+            streams[subscribe.handle] = stream
+            reply.resumeReset.reason = .snapshotOnly
+            reply.resumeReset.host.seq = held.seq
+            reply.resumeReset.host.snapshot = held.snapshot
+            return [.message(reply)]
+        }
+        if stream.hasPrefix("session:") {
+            let id = String(stream.dropFirst("session:".count))
+            guard let events = await world.events(chat: id), let record = await world.record(chat: id) else {
+                return stop(subscribe, .notFound, "The fixture host holds no such chat.")
+            }
+            streams[subscribe.handle] = stream
+            let last = UInt64(events.count)
+            if subscribe.hasPosition {
+                let position = subscribe.position
+                if position.epoch != FixtureWorld.epoch {
+                    reply.resumeReset.reason = .newEpoch
+                } else if position.at > last {
+                    reply.resumeReset.reason = .ahead
+                } else if position.at == last {
+                    var current = PWHostMessage()
+                    current.resumeCurrent.handle = subscribe.handle
+                    return [.message(current)]
+                } else {
+                    var delta = PWHostMessage()
+                    delta.resumeDelta.handle = subscribe.handle
+                    delta.resumeDelta.epoch = FixtureWorld.epoch
+                    delta.resumeDelta.from = position.at
+                    delta.resumeDelta.to = last
+                    return [.message(delta)] + events.filter { $0.seq > position.at }.map(sessionEvent(subscribe.handle))
+                }
+            }
+            reply.resumeReset.session.seq = 0
+            reply.resumeReset.session.chat = record
+            reply.resumeReset.session.pendingApprovals = await world.pendingApprovals(chat: id)
+            return [.message(reply)] + events.map(sessionEvent(subscribe.handle))
+        }
+        if stream.hasPrefix("term:") {
+            let id = String(stream.dropFirst("term:".count))
+            guard let held = await world.terminal(id), let handle = UInt16(exactly: subscribe.handle) else {
+                return stop(subscribe, .notFound, "The fixture host holds no such terminal.")
+            }
+            let bytes: Data
+            do {
+                bytes = try held.bytes.get()
+            } catch {
+                return stop(subscribe, .internal, "The fixture host cannot read its sample terminal.")
+            }
+            streams[subscribe.handle] = stream
+            let total = UInt64(bytes.count)
+            if subscribe.hasPosition {
+                let position = subscribe.position
+                if position.epoch != FixtureWorld.epoch {
+                    reply.resumeReset.reason = .newEpoch
+                } else if position.at > total {
+                    reply.resumeReset.reason = .ahead
+                } else if position.at == total {
+                    var current = PWHostMessage()
+                    current.resumeCurrent.handle = subscribe.handle
+                    return [.message(current)]
+                } else {
+                    reply.resumeReset.reason = .tooFarBehind
+                }
+            }
+            reply.resumeReset.terminal.offset = total
+            reply.resumeReset.terminal.cols = held.info.cols
+            reply.resumeReset.terminal.rows = held.info.rows
+            reply.resumeReset.terminal.snapshotBytes = total
+            return [.message(reply)] + output(bytes, stream: handle, from: 0, snapshot: true)
+        }
+        return stop(subscribe, .notFound, "The fixture host holds no such stream.")
+    }
+
+    private func sessionEvent(_ handle: UInt32) -> (PWAgentEvent) -> HostFrame {
+        { event in
+            var message = PWHostMessage()
+            message.sessionEvent.handle = handle
+            message.sessionEvent.event = event
+            return .message(message)
+        }
+    }
+}
+#endif
