@@ -16,6 +16,28 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private var inputHandler: (@MainActor (Data) -> Void)?
     private var resizeHandler: (@MainActor (_ cols: Int, _ rows: Int) -> Void)?
 
+    /// The notice "Sized by another device. Click to fit." over the bottom
+    /// of the view. Hidden unless `isYielded`.
+    private let banner = TerminalYieldBanner()
+
+    /// True while this surface changes its own grid (`reset`, `takeHostSize`).
+    /// SwiftTerm tells the delegate at once, and again later on the main
+    /// queue. None of these is a change of the frame, so none reaches
+    /// `onResize` (CONTRACTS-7.md 11.4).
+    private var applyingOwnGrid = false
+    /// The last grid that the owner of the surface knows: told through
+    /// `onResize`, or set by the app itself. It drops the late repeat of a
+    /// size that SwiftTerm tells twice.
+    private var knownGrid: TerminalSizeRule.Size?
+    /// True when the grid is the one that the frame fits. False after
+    /// `reset` and `takeHostSize`, until `fit` or a change of the frame.
+    private var gridFitsFrame = true
+    /// True while the terminal view has the exact size of the host's grid and
+    /// does not fill the surface.
+    private var showsHostGrid = false
+    /// What one cell and the scroller measure, found once by `measure`.
+    private var metrics: CellMetrics?
+
     /// An empty terminal with the colors and the font of `Theme`, and a
     /// scrollback of `Limits.clientScrollbackLines` lines. Its size in cells
     /// is what `frame` can show. The scrollback limit holds after every
@@ -40,6 +62,10 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         terminalView.backgroundOpacity = 0.999
         terminalView.changeScrollback(Limits.clientScrollbackLines)
         addSubview(terminalView)
+        terminalView.onOwnerUsed = { [weak self] in self?.onOwnerUsed?() }
+        banner.onClick = { [weak self] in self?.onOwnerUsed?() }
+        addSubview(banner)
+        knownGrid = TerminalSizeRule.Size(cols: cols, rows: rows)
     }
 
     @available(*, unavailable)
@@ -66,8 +92,18 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     // bitmap capture composites no layer, so the sheet paints its own black
     // first and the terminal's text sits on top of it.
     public override func draw(_ dirtyRect: NSRect) {
-        Theme.Color.bg.setFill()
+        // Showing the size of another device: the grid is a black sheet with
+        // an edge, on a back one step lighter, so its size can be seen.
+        (showsHostGrid ? Theme.Color.surface : Theme.Color.bg).setFill()
         bounds.fill()
+        if showsHostGrid {
+            let sheet = terminalView.frame
+            Theme.Color.bg.setFill()
+            sheet.fill()
+            Theme.Color.lineStrong.setFill()
+            NSRect(x: sheet.maxX, y: sheet.minY - 1, width: 1, height: sheet.height + 1).fill()
+            NSRect(x: sheet.minX, y: sheet.minY - 1, width: sheet.width, height: 1).fill()
+        }
         super.draw(dirtyRect)
     }
 
@@ -76,6 +112,9 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         // is. A resize before the reset keeps the old grid from spilling into
         // the new scrollback when the buffer is rebuilt.
         terminalView.changeScrollback(Limits.clientScrollbackLines)
+        applyingOwnGrid = true
+        defer { endOwnGrid() }
+        fillFrame()
         terminalView.resize(cols: cols, rows: rows)
         // Back to the start state: normal screen, empty scrollback, modes off.
         terminalView.resetToInitialState()
@@ -87,9 +126,138 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         terminalView.changeScrollback(Limits.clientScrollbackLines)
         refreshTerminalSnapshot()
     }
+
     public func fit() {
         // Re-run the same measurement SwiftTerm does when the frame changes.
-        terminalView.setFrameSize(terminalView.frame.size)
+        if showsHostGrid {
+            fillFrame()
+        } else {
+            terminalView.setFrameSize(terminalView.frame.size)
+        }
+        gridFitsFrame = true
+    }
+
+    /// Called when the owner uses this terminal: a click into the view or on
+    /// the banner, a key typed into it, a paste. The app answers with
+    /// `TerminalSizeRule.ownerUsed()` and sends the size that comes back
+    /// (CONTRACTS-7.md 11.4). It is called before the key reaches `onInput`.
+    public var onOwnerUsed: (@MainActor () -> Void)?
+
+    /// True while the terminal keeps the size of another device: the banner
+    /// shows. The app sets it from `TerminalSizeRule.yielded` after each
+    /// answer of the rule. It changes nothing but the banner.
+    public var isYielded = false {
+        didSet {
+            guard isYielded != oldValue else { return }
+            banner.isHidden = !isYielded
+            needsLayout = true
+        }
+    }
+
+    /// The size in cells that the frame of this view fits, also while the
+    /// view shows another size. This is `fitted` of `TerminalSizeRule`.
+    public var fittedSize: TerminalSizeRule.Size {
+        if gridFitsFrame { return TerminalSizeRule.Size(cols: cols, rows: rows) }
+        guard let metrics = measure() else { return TerminalSizeRule.Size(cols: cols, rows: rows) }
+        return TerminalSizeRule.Size(
+            cols: Int((bounds.width - metrics.scroller) / metrics.cell.width),
+            rows: Int(bounds.height / metrics.cell.height))
+    }
+
+    /// Shows the terminal at the size of the host, for a `terminal_upserted`
+    /// that the rule answers with true. The view gets exactly that grid, at
+    /// the top left, and the rest of the area stays the background. The
+    /// content and the modes of the program stay as they are, and `onResize`
+    /// is not called: this is not a change of the frame.
+    public func takeHostSize(cols: Int, rows: Int) {
+        guard cols != self.cols || rows != self.rows || !showsHostGrid else { return }
+        guard let metrics = measure() else { return }
+        applyingOwnGrid = true
+        defer { endOwnGrid() }
+        showsHostGrid = true
+        terminalView.autoresizingMask = []
+        // A little over the exact size, so rounding down never loses a cell.
+        let width = metrics.cell.width * (CGFloat(cols) + 0.01) + metrics.scroller
+        let height = metrics.cell.height * (CGFloat(rows) + 0.01)
+        terminalView.frame = NSRect(x: 0, y: bounds.height - height, width: width, height: height)
+        needsDisplay = true
+    }
+
+    /// The terminal view fills the surface again, as it does when it is not
+    /// showing the size of another device.
+    private func fillFrame() {
+        guard showsHostGrid else { return }
+        showsHostGrid = false
+        terminalView.autoresizingMask = [.width, .height]
+        terminalView.frame = bounds
+    }
+
+    /// Ends a change of the grid that the app made: the grid it has now is
+    /// the one that the owner knows.
+    private func endOwnGrid() {
+        applyingOwnGrid = false
+        gridFitsFrame = false
+        knownGrid = TerminalSizeRule.Size(cols: cols, rows: rows)
+    }
+
+    private struct CellMetrics {
+        var cell: NSSize
+        var scroller: CGFloat
+    }
+
+    /// One cell and the scroller, in points. SwiftTerm gives only the size
+    /// of a whole grid, so a view that is never shown and never fed gives
+    /// two of them. Its own resize never touches the real terminal.
+    private func measure() -> CellMetrics? {
+        if let metrics { return metrics }
+        let probe = SurfaceTerminalView(
+            frame: NSRect(origin: .zero, size: bounds.size),
+            font: Theme.Font.mono(Theme.Metric.terminalFontSize))
+        probe.resize(cols: 10, rows: 10)
+        let small = probe.getOptimalFrameSize()
+        probe.resize(cols: 20, rows: 20)
+        let large = probe.getOptimalFrameSize()
+        let cell = NSSize(width: (large.width - small.width) / 10, height: (large.height - small.height) / 10)
+        guard cell.width > 0, cell.height > 0 else { return nil }
+        let measured = CellMetrics(cell: cell, scroller: small.width - cell.width * 10)
+        metrics = measured
+        return measured
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        // AppKit sets the same size again in many passes of layout.
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        layoutBanner()
+        guard changed else { return }
+        // The owner changed the frame: the view fills it again and the grid
+        // is the one the frame fits. That is a real change of the frame, so
+        // it is reported, also when the grid is the one that it shows.
+        guard showsHostGrid else { return }
+        let before = knownGrid
+        fillFrame()
+        gridFitsFrame = true
+        if knownGrid == before { reportGrid(cols: cols, rows: rows) }
+    }
+
+    private func layoutBanner() {
+        let size = TerminalYieldBanner.fittingSize
+        let width = min(size.width, max(0, bounds.width - 16))
+        banner.frame = NSRect(
+            x: ((bounds.width - width) / 2).rounded(), y: TerminalYieldBanner.bottomInset,
+            width: width, height: size.height)
+    }
+
+    /// Tells the owner a grid that the frame gave the view.
+    private func reportGrid(cols: Int, rows: Int) {
+        knownGrid = TerminalSizeRule.Size(cols: cols, rows: rows)
+        resizeHandler?(cols, rows)
+    }
+
+    // A click on the area around a terminal that shows the size of another
+    // device is a click into the terminal for the owner.
+    public override func mouseDown(with event: NSEvent) {
+        onOwnerUsed?()
     }
 
     public func feed(_ bytes: Data) {
@@ -156,6 +324,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     /// Sends `text` as input, as a paste: inside the bracketed paste marks
     /// when the program asked for them, plain when not.
     public func paste(_ text: String) {
+        onOwnerUsed?()
         let bracketed = terminalView.terminalStateSnapshot().bracketedPasteMode
         var out = Data()
         if bracketed { out.append(contentsOf: Self.bracketedPasteStart) }
@@ -186,18 +355,27 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let consumed = MainActor.assumeIsolated { () -> Bool in
-                guard let self,
-                      event.window === self.terminalView.window,
-                      self.terminalView.window?.firstResponder === self.terminalView,
-                      let bytes = SwiftTermSurface.specialInput(
-                          keyCode: event.keyCode, modifiers: event.modifierFlags)
-                else { return false }
-                self.emitSpecialInput(bytes)
-                return true
-            }
+            let consumed = MainActor.assumeIsolated { self?.handleKeyDown(event) ?? false }
             return consumed ? nil : event
         }
+    }
+
+    /// What the key monitor does with a key: the owner used the terminal
+    /// (a key with Command is a menu shortcut and does not count, except
+    /// Command+V, a paste), and a key that this surface handles itself is
+    /// consumed. True: the key is consumed.
+    func handleKeyDown(_ event: NSEvent) -> Bool {
+        guard event.window === terminalView.window,
+              terminalView.window?.firstResponder === terminalView
+        else { return false }
+        if !event.modifierFlags.contains(.command) || event.keyCode == Self.vKeyCode {
+            onOwnerUsed?()
+        }
+        guard let bytes = SwiftTermSurface.specialInput(
+            keyCode: event.keyCode, modifiers: event.modifierFlags)
+        else { return false }
+        emitSpecialInput(bytes)
+        return true
     }
 
     private func removeKeyMonitor() {
@@ -210,12 +388,20 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private static let bracketedPasteStart: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x30, 0x7e]
     private static let bracketedPasteEnd: [UInt8] = [0x1b, 0x5b, 0x32, 0x30, 0x31, 0x7e]
     private static let returnKeyCode: UInt16 = 36
+    private static let vKeyCode: UInt16 = 9
     private static let keypadEnterKeyCode: UInt16 = 76
 }
 
 extension SwiftTermSurface: TerminalViewDelegate {
     public func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
-        resizeHandler?(newCols, newRows)
+        // SwiftTerm tells a change twice, the second time later and with the
+        // size of its moment. Only the size that the grid has now and that
+        // the owner does not know yet is news.
+        guard !applyingOwnGrid, newCols == cols, newRows == rows,
+              knownGrid != TerminalSizeRule.Size(cols: newCols, rows: newRows)
+        else { return }
+        gridFitsFrame = true
+        reportGrid(cols: newCols, rows: newRows)
     }
 
     public func send(source: TerminalView, data: ArraySlice<UInt8>) {
@@ -242,6 +428,15 @@ extension SwiftTermSurface: TerminalViewDelegate {
 /// set only while `feed` runs would not catch it: the hop is asynchronous.
 @MainActor
 private final class SurfaceTerminalView: TerminalView {
+    /// A click into the terminal. The owner of the view hears it before the
+    /// terminal does.
+    var onOwnerUsed: (@MainActor () -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onOwnerUsed?()
+        super.mouseDown(with: event)
+    }
+
     nonisolated override func send(source: Terminal, data: ArraySlice<UInt8>) {
         // A terminal query is answered by the host. The surface never sends
         // these bytes back, so drop them here, before they reach the owner.
