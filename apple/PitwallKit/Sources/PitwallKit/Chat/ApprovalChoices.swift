@@ -38,7 +38,7 @@ public struct ApprovalButton: Equatable, Sendable, Identifiable {
     }
 }
 
-public enum ApprovalButtons {
+public enum ApprovalChoices {
     /// True for a request that the card of part 3 shows as it is ("Allow"
     /// and "Deny", the hint of the keys): no `choices`, no `DENY_AND_STOP`
     /// in `options`, and `options` is not `DENY` alone. `ChatRows` gives

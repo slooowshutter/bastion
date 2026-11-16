@@ -7,7 +7,7 @@ import Testing
 // Acceptance tests of card A38: the approval card of part 5 and the output
 // of a running tool call in its card. The rules are in the doc comments of
 // `Chat/ChatBlockViews.swift` ("The buttons of part 5") and of
-// `ApprovalButtons`. CONTRACTS-5.md 18.3.
+// `ApprovalChoices`. CONTRACTS-5.md 18.3.
 
 private let width: CGFloat = 648
 private typealias Look = Theme.Chat

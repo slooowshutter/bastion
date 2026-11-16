@@ -5,7 +5,7 @@ import Testing
 
 // Acceptance tests of card A38: the buttons of an approval card of part 5,
 // and the channel `OUTPUT` of a tool call in the reducer. The rules are in
-// the doc comments of `Chat/ApprovalButtons.swift` and of
+// the doc comments of `Chat/ApprovalChoices.swift` and of
 // `ChatStore.output(_:_:to:)`. CONTRACTS-5.md 9 and 18.3.
 
 private let utc = TimeZone(identifier: "UTC") ?? .gmt
@@ -139,42 +139,42 @@ private func replaced(_ state: ChatState, completed: Bool, output: String = "", 
 
 @Test func a38_theButtonsOfEachShapeOfRequest() {
     // Choices of an ACP agent, in their order, with their styles.
-    #expect(ApprovalButtons.make(AgentSamples.choicesApproval) == [
+    #expect(ApprovalChoices.make(AgentSamples.choicesApproval) == [
         ApprovalButton(id: "once", title: "Allow once", style: .allow, answer: .choice(id: "once", kind: .allowOnce)),
         ApprovalButton(id: "always", title: "Always allow", style: .allow, answer: .choice(id: "always", kind: .allowSession)),
         ApprovalButton(id: "reject", title: "Reject", style: .deny, answer: .choice(id: "reject", kind: .deny)),
     ])
-    #expect(ApprovalButtons.denyNote(AgentSamples.choicesApproval) == "This agent ends its turn after a deny.")
+    #expect(ApprovalChoices.denyNote(AgentSamples.choicesApproval) == "This agent ends its turn after a deny.")
 
     // Codex: the options of part 3, and "Deny and stop" third.
-    #expect(ApprovalButtons.make(AgentSamples.denyAndStopApproval) == [
+    #expect(ApprovalChoices.make(AgentSamples.denyAndStopApproval) == [
         ApprovalButton(id: "allowOnce", title: "Allow", style: .allow, answer: .decision(.allowOnce)),
         ApprovalButton(id: "deny", title: "Deny", style: .deny, answer: .decision(.deny)),
         ApprovalButton(id: "denyAndStop", title: "Deny and stop", style: .deny, answer: .decision(.denyAndStop)),
     ])
-    #expect(ApprovalButtons.denyNote(AgentSamples.denyAndStopApproval) == nil)
+    #expect(ApprovalChoices.denyNote(AgentSamples.denyAndStopApproval) == nil)
 
     // No usable choice: one "Deny".
-    #expect(ApprovalButtons.make(AgentSamples.noChoiceApproval) == [ApprovalButton(id: "deny", title: "Deny", style: .deny, answer: .decision(.deny))])
-    #expect(ApprovalButtons.denyNote(AgentSamples.noChoiceApproval) == "This agent ends its turn after a deny.")
+    #expect(ApprovalChoices.make(AgentSamples.noChoiceApproval) == [ApprovalButton(id: "deny", title: "Deny", style: .deny, answer: .decision(.deny))])
+    #expect(ApprovalChoices.denyNote(AgentSamples.noChoiceApproval) == "This agent ends its turn after a deny.")
 
     // A choice with an empty label reads as its ID; a kind that is not allow has the look of deny.
     var odd = AgentSamples.choicesApproval
     odd.choices[0].label = ""
     odd.choices[1].kind = .denyAndStop
-    let buttons = ApprovalButtons.make(odd)
+    let buttons = ApprovalChoices.make(odd)
     #expect(buttons[0].title == "once" && buttons[1].style == .deny)
 
     // Never a card with no button.
     var empty = PWApprovalRequested()
     empty.requestID = "0:9"
     empty.options = [.allowSession, .denyAndStop]
-    #expect(ApprovalButtons.make(empty).map(\.id) == ["denyAndStop"])
-    #expect(ApprovalButtons.make(PWApprovalRequested()).map(\.id) == ["deny"])
+    #expect(ApprovalChoices.make(empty).map(\.id) == ["denyAndStop"])
+    #expect(ApprovalChoices.make(PWApprovalRequested()).map(\.id) == ["deny"])
 
     // A request of part 3 is shown as before.
-    #expect(ApprovalButtons.isPartThree(ChatSamples.reference().approvals[0].request))
-    #expect(!ApprovalButtons.isPartThree(AgentSamples.choicesApproval) && !ApprovalButtons.isPartThree(AgentSamples.denyAndStopApproval) && !ApprovalButtons.isPartThree(AgentSamples.noChoiceApproval))
+    #expect(ApprovalChoices.isPartThree(ChatSamples.reference().approvals[0].request))
+    #expect(!ApprovalChoices.isPartThree(AgentSamples.choicesApproval) && !ApprovalChoices.isPartThree(AgentSamples.denyAndStopApproval) && !ApprovalChoices.isPartThree(AgentSamples.noChoiceApproval))
 }
 
 @Test func a38_theRowsOfACardOfPartFive() {

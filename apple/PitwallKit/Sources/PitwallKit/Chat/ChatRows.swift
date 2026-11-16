@@ -278,10 +278,10 @@ public struct ApprovalRow: Equatable, Sendable, Identifiable {
     /// the hint of the keys.
     public var isFirst: Bool
     /// Card A38. The buttons of a request of part 5
-    /// (`ApprovalButtons.make`). Empty for a request of part 3
-    /// (`ApprovalButtons.isPartThree`): the card shows "Allow" and "Deny".
+    /// (`ApprovalChoices.make`). Empty for a request of part 3
+    /// (`ApprovalChoices.isPartThree`): the card shows "Allow" and "Deny".
     public var buttons: [ApprovalButton] = []
-    /// Card A38. `ApprovalButtons.denyNote` of a request of part 5. `nil`
+    /// Card A38. `ApprovalChoices.denyNote` of a request of part 5. `nil`
     /// for a request of part 3.
     public var denyNote: String?
     /// The request, when its `server` is set: a question of the engine
@@ -913,9 +913,9 @@ public enum ChatRows {
             isFirst: isFirst, engineQuestion: approval.request.server.isEmpty ? nil : approval.request)
         // Part 5 (card A38): only a request of part 5 gets buttons of its own.
         // A question of the engine (part 4) has its own card.
-        if row.engineQuestion == nil, !ApprovalButtons.isPartThree(approval.request) {
-            row.buttons = ApprovalButtons.make(approval.request)
-            row.denyNote = ApprovalButtons.denyNote(approval.request)
+        if row.engineQuestion == nil, !ApprovalChoices.isPartThree(approval.request) {
+            row.buttons = ApprovalChoices.make(approval.request)
+            row.denyNote = ApprovalChoices.denyNote(approval.request)
         }
         return row
     }

@@ -858,9 +858,9 @@ public final class ChatController {
         // Card A42: a card of part 5 answers with its own buttons. Return
         // takes the first that allows, Escape the first that denies; a card
         // with no usable choice has no answer for Return.
-        if !ApprovalButtons.isPartThree(approval.request) {
+        if !ApprovalChoices.isPartThree(approval.request) {
             let style: ApprovalButtonStyle = isReturn ? .allow : .deny
-            guard let button = ApprovalButtons.make(approval.request).first(where: { $0.style == style }) else { return false }
+            guard let button = ApprovalChoices.make(approval.request).first(where: { $0.style == style }) else { return false }
             answer(approval.id, with: button.answer)
             return true
         }
