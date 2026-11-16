@@ -27,7 +27,7 @@ use pitwall_protocol::pb::ErrorCode;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
-use crate::acp::wire::{self, Block, PermissionRule};
+use crate::acp::wire::{self, Block};
 use crate::claude::driver::{AgentProcess, Output};
 use crate::rpc::{self, Shape};
 
@@ -128,34 +128,62 @@ pub fn environment(
     env
 }
 
+/// One permission rule of an agent of OpenCode, as `debug agent` prints
+/// it: the permission (`bash`, `edit`, or a pattern of them), the pattern
+/// of the command or path that it is about (`*`: all of them; `None` when
+/// the rule has no such key), and its action (`allow`, `ask`, `deny`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRule {
+    pub permission: String,
+    pub pattern: Option<String>,
+    pub action: String,
+}
+
 /// The permission rules that `<program> debug agent <name>` printed (7.1),
 /// in their order: the output is one JSON object whose member `permission`
-/// is a list of objects, each with a text `permission` and a text `action`
-/// (other keys of a rule, such as `pattern`, are not read). `None` for any
-/// other output, and the agent fails the check.
-///
-/// NOTE: no recording holds this output (E55 left its parse to this card);
-/// the form is the one of `wire::PermissionRule`. The suite case `allow`
-/// (19.3) runs it on the real program.
-pub fn parse_agent_rules(output: &[u8]) -> Option<Vec<PermissionRule>> {
+/// is a list of objects, each with a text `permission` and a text `action`,
+/// and a text `pattern` or none. `None` for any other output, and the agent
+/// fails the check. The form was seen by the lead with OpenCode 1.18.28 and
+/// no model: `{"name":…,"permission":[{"permission":"*","action":"allow","pattern":"*"},…],…}`.
+pub fn parse_agent_rules(output: &[u8]) -> Option<Vec<AgentRule>> {
     let value: Value = serde_json::from_slice(output).ok()?;
     value
         .get("permission")?
         .as_array()?
         .iter()
         .map(|rule| {
-            Some(PermissionRule {
+            let pattern = match rule.get("pattern") {
+                None => None,
+                Some(pattern) => Some(pattern.as_str()?.to_string()),
+            };
+            Some(AgentRule {
                 permission: rule.get("permission")?.as_str()?.to_string(),
+                pattern,
                 action: rule.get("action")?.as_str()?.to_string(),
             })
         })
         .collect()
 }
 
-/// True when the output of `debug agent` holds rules whose last match of
-/// `bash` and of `edit` is `ask` (7.1, `wire::last_rules_ask`).
+/// The rule of 7.1 on the rules of one agent, in their order, for `name`
+/// (`bash`, `edit`): the last rule whose `permission` matches `name`
+/// (`wire::pattern_matches`) and whose `pattern` is `*` has the action
+/// `ask`, and no rule after it whose `permission` matches `name` has the
+/// action `allow`, whatever its pattern (`git *` after the `ask` would let
+/// `git` run with no card). No such rule: false.
+fn asks_for(rules: &[AgentRule], name: &str) -> bool {
+    let matches = |rule: &AgentRule| wire::pattern_matches(&rule.permission, name);
+    let Some(last) = rules.iter().rposition(|rule| matches(rule) && rule.pattern.as_deref() == Some("*")) else {
+        return false;
+    };
+    rules[last].action == "ask" && !rules[last + 1..].iter().any(|rule| matches(rule) && rule.action == "allow")
+}
+
+/// True when the output of `debug agent` holds rules that ask before every
+/// command and every edit (`asks_for` for `bash` and for `edit`). Output
+/// that does not parse: false.
 pub fn agent_asks(output: &[u8]) -> bool {
-    parse_agent_rules(output).is_some_and(|rules| wire::last_rules_ask(&rules))
+    parse_agent_rules(output).is_some_and(|rules| asks_for(&rules, "bash") && asks_for(&rules, "edit"))
 }
 
 /// The failed start when `debug config` fails, prints no JSON object, or
@@ -710,8 +738,10 @@ impl Conversation {
                 action: LOGIN,
             }
         } else {
+            // The decoder shows the message of the agent (8.1): it is not
+            // written a second time.
             Failure {
-                text: message.to_string(),
+                text: format!("{} did not start.", self.setup.name),
                 action: RETRY,
             }
         }
@@ -1148,15 +1178,78 @@ mod tests {
         let rules = parse_agent_rules(output).expect("rules");
         assert_eq!(rules.len(), 3);
         assert_eq!(rules[0].permission, "*");
+        assert_eq!(rules[0].pattern.as_deref(), Some("*"));
         assert!(agent_asks(output));
-        // A wildcard after the two rules of the engine wins (7.1, the third checker).
-        let wildcard = br#"{"permission":[{"permission":"bash","action":"ask"},{"permission":"edit","action":"ask"},{"permission":"*","action":"allow"}]}"#;
-        assert!(!agent_asks(wildcard));
         // What cannot be read fails the check.
         assert!(!agent_asks(b"not json"));
         assert!(!agent_asks(br#"{"permission":{"bash":"ask"}}"#));
-        assert!(!agent_asks(br#"{"permission":[{"permission":"bash"}]}"#));
+        assert!(!agent_asks(br#"{"permission":[{"permission":"bash","pattern":"*"}]}"#));
+        assert!(!agent_asks(br#"{"permission":[{"permission":"bash","pattern":5,"action":"ask"}]}"#));
         assert!(!agent_asks(br#"{"permission":[]}"#), "no rule for bash");
+    }
+
+    /// The rules of the engine (`ask` for `bash` and `edit`, pattern `*`),
+    /// then `more`, as `debug agent` prints them.
+    fn after_ask(more: &str) -> Vec<u8> {
+        format!(
+            r#"{{"name":"build","permission":[{{"permission":"bash","pattern":"*","action":"ask"}},{{"permission":"edit","pattern":"*","action":"ask"}}{more}]}}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn e60_a_later_narrow_allow_fails_the_check() {
+        // The lead's run: `git *` after the `ask` lets `git` run with no card.
+        assert!(!agent_asks(&after_ask(
+            r#",{"permission":"bash","pattern":"git *","action":"allow"}"#
+        )));
+        assert!(!agent_asks(&after_ask(
+            r#",{"permission":"edit","pattern":"src/*","action":"allow"}"#
+        )));
+        // A later `allow` of another permission does not count.
+        assert!(agent_asks(&after_ask(
+            r#",{"permission":"webfetch","pattern":"*","action":"allow"}"#
+        )));
+        assert!(agent_asks(&after_ask("")));
+    }
+
+    #[test]
+    fn e60_a_later_narrow_ask_or_deny_keeps_the_check() {
+        assert!(agent_asks(&after_ask(r#",{"permission":"bash","pattern":"rm *","action":"ask"}"#)));
+        assert!(agent_asks(&after_ask(r#",{"permission":"bash","pattern":"rm *","action":"deny"}"#)));
+        // A later rule with the pattern `*` is the last one: `allow` fails.
+        assert!(!agent_asks(&after_ask(r#",{"permission":"bash","pattern":"*","action":"allow"}"#)));
+    }
+
+    #[test]
+    fn e60_a_star_permission_counts_for_bash_and_for_edit() {
+        // After the rules of the engine, a `*` that allows wins (the third checker).
+        assert!(!agent_asks(&after_ask(r#",{"permission":"*","pattern":"*","action":"allow"}"#)));
+        assert!(agent_asks(&after_ask(r#",{"permission":"*","pattern":"*","action":"ask"}"#)));
+        assert!(!agent_asks(&after_ask(r#",{"permission":"b?sh","pattern":"x","action":"allow"}"#)));
+    }
+
+    #[test]
+    fn e60_a_rule_with_no_pattern_is_not_the_rule_for_every_command() {
+        // No rule with the pattern `*`: no last rule, so not `ask`.
+        assert!(!agent_asks(
+            br#"{"permission":[{"permission":"bash","action":"ask"},{"permission":"edit","action":"ask"}]}"#
+        ));
+        // And one after the `ask` that allows still counts as an `allow`.
+        assert!(!agent_asks(&after_ask(r#",{"permission":"bash","action":"allow"}"#)));
+        assert!(agent_asks(&after_ask(r#",{"permission":"bash","action":"ask"}"#)));
+    }
+
+    #[test]
+    fn e60_an_edit_rule_that_only_matches_through_a_star() {
+        let star_ask =
+            br#"{"permission":[{"permission":"*","pattern":"*","action":"ask"},{"permission":"bash","pattern":"*","action":"ask"}]}"#;
+        assert!(agent_asks(star_ask), "edit has its `ask` through `*`");
+        let star_allow =
+            br#"{"permission":[{"permission":"*","pattern":"*","action":"allow"},{"permission":"bash","pattern":"*","action":"ask"}]}"#;
+        assert!(!agent_asks(star_allow), "edit has `allow` through `*`");
+        let no_edit = br#"{"permission":[{"permission":"bash","pattern":"*","action":"ask"}]}"#;
+        assert!(!agent_asks(no_edit), "no rule for edit");
     }
 
     #[test]
@@ -1298,7 +1391,7 @@ mod tests {
         let (mut fake, _) = Fake::new(setup());
         fake.agent(initialize_answer(1, json!({})));
         let steps = fake.agent(json!({"jsonrpc":"2.0","id":2,"error":{"code":-32000,"message":"The disk is full"}}));
-        assert_eq!(failure(&steps).text, "The disk is full");
+        assert_eq!(failure(&steps).text, "OpenCode did not start.", "the decoder shows the message");
         assert_eq!(failure(&steps).action, RETRY);
     }
 

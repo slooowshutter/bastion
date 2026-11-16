@@ -3,14 +3,12 @@
 //! rows of 19.2, and the waits of section 20 that are the conversation's).
 //!
 //! The child is `tests/opencode-acp/replay_agent.py`, or a small stand-in
-//! for a wait, started by the process driver (`claude/driver.rs`). The test
-//! plays the session manager: every line in both directions goes to the
-//! ACP decoder (E52) in its order, with the notes `process`, `prompt`,
-//! `turn`, `approval` and `exit`, and the events are read from it.
-//!
-//! The driver of today adds the flags of Claude to every command line, so
-//! the child runs under `sh -c`, which drops them (the report of round 1
-//! names the change that the driver needs for `opencode acp`).
+//! for a wait, started by the process driver (`claude/driver.rs`,
+//! `AgentProcess::start_command`) with the environment of
+//! `process::environment`. The test plays the session manager: every line
+//! in both directions goes to the ACP decoder (E52) in its order, with the
+//! notes `process`, `prompt`, `turn`, `approval` and `exit`, and the events
+//! are read from it.
 
 mod replay;
 
@@ -19,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use pitwall_agent::acp::process::{self, CHOOSE_MODEL, Configured, Conversation, OutputError, RETRY, Setup, Step, Waits};
 use pitwall_agent::acp::wire::{self, Block};
-use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
+use pitwall_agent::claude::driver::{AgentProcess, Output};
 use pitwall_agent::decode::AgentKind;
 use pitwall_agent::journal::Source;
 use pitwall_agent::notes;
@@ -62,31 +60,24 @@ for line in sys.stdin:
     print(json.dumps({"jsonrpc": "2.0", "id": id, "result": result}), flush=True)
 "#;
 
-/// A program for the driver that drops the arguments that the driver adds
-/// (they are the arguments of `sh -c`) and runs `argv`. Not a script file:
-/// on the loaded Mac of this card a new script file took 3 to 12 seconds to
-/// start, which a wait of the handshake does not leave.
-fn wrapper(argv: &[&str]) -> Vec<String> {
-    let quoted: Vec<String> = argv
-        .iter()
-        .map(|arg| {
-            assert!(!arg.contains('\''), "no quote in {arg}");
-            format!("'{arg}'")
-        })
-        .collect();
-    ["/bin/sh", "-c", &format!("exec {}", quoted.join(" ")), "wrapper"]
+fn replay_agent(fixture: &str, process: u32) -> Vec<String> {
+    ["python3", REPLAY, "--fixture", fixture, "--process", &process.to_string()]
         .iter()
         .map(|arg| arg.to_string())
         .collect()
 }
 
-fn replay_agent(fixture: &str, process: u32) -> Vec<String> {
-    let n = process.to_string();
-    wrapper(&["python3", REPLAY, "--fixture", fixture, "--process", &n])
+fn stand_in(mode: &str) -> Vec<String> {
+    ["python3", "-c", STAND_IN, mode].iter().map(|arg| arg.to_string()).collect()
 }
 
-fn stand_in(mode: &str) -> Vec<String> {
-    wrapper(&["python3", "-c", STAND_IN, mode])
+/// The environment of the test as the engine would give it (7.1): the
+/// `PATH` of the test finds `python3`.
+fn env() -> Vec<(String, String)> {
+    let engine: Vec<(String, String)> = std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect();
+    process::environment(&engine, &[], &[], None)
 }
 
 fn waits() -> Waits {
@@ -134,13 +125,8 @@ impl Chat {
     /// One more process of the same chat: the note `process`, then
     /// `initialize`.
     fn spawn(&mut self, program: &[String], cwd: &Path, setup: Setup, waits: Waits) {
-        let spec = Spec {
-            program: program.to_vec(),
-            cwd: cwd.to_path_buf(),
-            ..Spec::default()
-        };
         let resume = !setup.session.is_empty();
-        let (process, output) = AgentProcess::start(&spec, "chat").expect("the agent starts");
+        let (process, output) = AgentProcess::start_command(program, cwd, &env(), "chat").expect("the agent starts");
         self.processes += 1;
         let note = notes::process(process.pid(), "", resume, "a");
         self.events.extend(self.live.note(note));
@@ -772,12 +758,8 @@ async fn e60_a_turn_that_does_not_end_after_an_interrupt_stops_the_process_at_it
 // ------------------------------------------------------------ debug config and debug agent
 
 fn short_command(script: &str) -> (AgentProcess, mpsc::Receiver<Output>) {
-    let spec = Spec {
-        program: vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string(), "sh".to_string()],
-        cwd: std::env::temp_dir(),
-        ..Spec::default()
-    };
-    AgentProcess::start(&spec, "chat").expect("the command starts")
+    let argv = ["/bin/sh".to_string(), "-c".to_string(), script.to_string()];
+    AgentProcess::start_command(&argv, &std::env::temp_dir(), &env(), "chat").expect("the command starts")
 }
 
 /// `AGENT_STATUS_WAIT` of `debug config` and `debug agent` (7.1): a
