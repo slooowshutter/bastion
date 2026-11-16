@@ -1,5 +1,7 @@
 //! Tests of card E66c: the `.claude/skills/` folders below the workspace
-//! folder, listed with git at every moment of the check and at every
+//! folder, listed with git (the entries that git does not ignore, and the
+//! ignored ones) and looked for by name in each nested repository and in a
+//! workspace in no repository, at every moment of the check and at every
 //! `commands_changed` frame of a live Claude process (CONTRACTS-5.md 5.10,
 //! "A `.claude/skills/` folder below the workspace folder"), and the main
 //! folder of a common git folder that is not named `.git` ("The main
@@ -365,39 +367,155 @@ async fn e66c_start_anyway_puts_the_nested_place_in_the_digest() {
     assert_eq!(w.c.listed(&chat.chat_id).queued, 1, "the prompt waits");
 }
 
-/// A project of kind `FOLDER` in no repository: git lists nothing there,
-/// so the folders below are walked, within the bound of a walk. A nested
-/// skill with `allowed-tools` refuses the start; over the bound, the notice
-/// of `fix_on_host`.
+/// A `.gitignore` line `.claude/` hides `sub/.claude/` from the listing of
+/// the files that git does not ignore, not from Claude Code, which asks git
+/// only about `sub`: an untracked nested skill with `allowed-tools` there
+/// refuses the start (the second listing, of the ignored entries, finds
+/// it). With `sub/` ignored too, Claude Code skips it, and the start goes
+/// on.
 #[tokio::test(flavor = "multi_thread")]
-async fn e66c_a_folder_project_in_no_repository_is_walked_below() {
+async fn e66c_an_ignore_line_on_claude_does_not_hide_a_nested_skill() {
     let w = World::new().await;
-    let main = w.c.w.top.join("home/Code/notes");
-    write(&main.join("notes.txt"), "plain\n");
-    let project = w.c.w.open(&main).await;
-    assert_eq!(project.kind, pb::ProjectKind::Folder as i32);
-    let workspace = w.c.w.only_workspace(&project.project_id);
-    write(&main.join("a/b/.claude/skills/mark/SKILL.md"), ALLOWED_TOOLS);
-    let chat = w.claude_chat_in(&workspace.workspace_id).await;
+    let folder = w.folder();
+    let ignore = std::fs::read_to_string(folder.join(".gitignore")).expect("the .gitignore of the project");
+    write(&folder.join(".gitignore"), &format!("{ignore}.claude/\n"));
+    write(&folder.join("sub/.claude/skills/x/SKILL.md"), ALLOWED_TOOLS);
+    write(&folder.join("sub/notes.txt"), "plain\n");
+    assert_eq!(git(&folder, &["check-ignore", "--", "sub/.claude"]).trim(), "sub/.claude");
+    assert!(!git(&folder, &["ls-files", "--others", "--exclude-standard"]).contains(".claude"));
+    let chat = w.claude_chat().await;
     w.c.send(&chat.chat_id, READY).await;
     let notice = w.refusal(&chat.chat_id, 1).await;
-    assert_eq!(notice.subject, "a/b/.claude/skills/mark/SKILL.md");
-    assert!(w.claude_starts().is_empty());
-    assert!(paths(&w.read_in(&workspace.workspace_id).await).contains(&"a/b/.claude/skills/mark/SKILL.md"));
-
-    std::fs::remove_dir_all(main.join("a")).expect("remove");
-    let many = main.join("many");
-    std::fs::create_dir_all(&many).expect("folder");
-    for n in 0..=2 * PROJECT_CONFIG_FILES_MAX {
-        std::fs::write(many.join(format!("f{n}")), "").expect("write");
-    }
-    w.c.retry(&chat.chat_id).await;
-    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 1).await;
-    assert_eq!(notice.text, BELOW);
+    assert_eq!(notice.subject, "sub/.claude/skills/x/SKILL.md");
+    assert_eq!(notice.text, format!("{REFUSED}sub/.claude/skills/x/SKILL.md."));
     assert!(w.claude_starts().is_empty());
 
-    std::fs::remove_dir_all(&many).expect("remove");
+    write(&folder.join(".gitignore"), &format!("{ignore}.claude/\nsub/\n"));
+    assert_eq!(git(&folder, &["check-ignore", "--", "sub"]).trim(), "sub");
     w.c.retry(&chat.chat_id).await;
     let ended = w.ended(&chat.chat_id, 1).await;
     assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
+    assert_eq!(w.claude_starts().len(), 1);
+    assert!(w.read().await.files.is_empty());
+    assert!(w.c.w.tmp_files().is_empty(), "the lists are removed: {:?}", w.c.w.tmp_files());
+}
+
+/// An untracked nested repository with its own `.git`, which ignores its
+/// `node_modules`: the workspace's git lists only `vendor/lib/`, and the
+/// engine looks inside it for every `.claude`, ignored or not. A skill with
+/// `hooks` in `node_modules/p/.claude/skills/` refuses the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_nested_repository_is_looked_into_ignored_or_not() {
+    let w = World::new().await;
+    let folder = w.folder();
+    let nested = folder.join("vendor/lib");
+    std::fs::create_dir_all(&nested).expect("folder");
+    git(&nested, &["init", "-q"]);
+    write(&nested.join(".gitignore"), "node_modules\n");
+    write(&nested.join("node_modules/p/.claude/skills/x/SKILL.md"), HOOKED_SKILL);
+    assert_eq!(git(&folder, &["ls-files", "--others", "--exclude-standard"]).trim(), "vendor/lib/");
+    assert_eq!(
+        git(&nested, &["check-ignore", "--", "node_modules/p"]).trim(),
+        "node_modules/p",
+        "ignored in the nested repository"
+    );
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "vendor/lib/node_modules/p/.claude/skills/x/SKILL.md");
+    assert_eq!(
+        notice.text,
+        format!("{REFUSED}vendor/lib/node_modules/p/.claude/skills/x/SKILL.md.")
+    );
+    assert!(w.claude_starts().is_empty());
+    assert!(w.c.w.tmp_files().is_empty(), "the lists are removed: {:?}", w.c.w.tmp_files());
+}
+
+/// A gitlink of the index (as a submodule has), whose folder holds
+/// `node_modules/p/.claude/skills/x/SKILL.md` with `hooks` and a
+/// `.gitignore` of `node_modules`: Claude Code's question to git fails
+/// inside it ("is in submodule"), so it loads that skill; the engine looks
+/// inside, and the start is refused. With the skill gone, it starts.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_gitlink_is_looked_into() {
+    let w = World::new().await;
+    let folder = w.folder();
+    let head = git(&folder, &["rev-parse", "HEAD"]);
+    git(
+        &folder,
+        &["update-index", "--add", "--cacheinfo", &format!("160000,{},smod", head.trim())],
+    );
+    write(&folder.join("smod/.gitignore"), "node_modules\n");
+    write(&folder.join("smod/node_modules/p/.claude/skills/x/SKILL.md"), HOOKED_SKILL);
+    assert!(git(&folder, &["ls-files", "-s", "smod"]).starts_with("160000 "));
+    assert_eq!(
+        git(&folder, &["ls-files", "--cached", "--others", "--exclude-standard", "smod"]).trim(),
+        "smod"
+    );
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "smod/node_modules/p/.claude/skills/x/SKILL.md");
+    assert!(w.claude_starts().is_empty());
+
+    std::fs::remove_dir_all(folder.join("smod/node_modules")).expect("remove");
+    w.c.retry(&chat.chat_id).await;
+    let ended = w.ended(&chat.chat_id, 1).await;
+    assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
+    assert_eq!(w.claude_starts().len(), 1);
+}
+
+/// A `FOLDER` project in no repository, `notes`, with 5,000 plain files
+/// in `node_modules/` (more than any bound of a walk).
+async fn folder_project(w: &World) -> (std::path::PathBuf, pb::Workspace) {
+    let main = w.c.w.top.join("home/Code/notes");
+    write(&main.join("notes.txt"), "plain\n");
+    for n in 0..50 {
+        let package = main.join(format!("node_modules/p{n}"));
+        std::fs::create_dir_all(&package).expect("folder");
+        for f in 0..100 {
+            std::fs::write(package.join(format!("f{f}.js")), "").expect("write");
+        }
+    }
+    let project = w.c.w.open(&main).await;
+    assert_eq!(project.kind, pb::ProjectKind::Folder as i32);
+    (main, w.c.w.only_workspace(&project.project_id))
+}
+
+/// A `FOLDER` project in no repository with 5,000 plain files under
+/// `node_modules/` and no `.claude`: the look from the workspace folder
+/// finds nothing, and the start goes on with no notice (no bound of a walk
+/// refuses it).
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_folder_project_with_node_modules_and_no_claude_starts() {
+    let w = World::new().await;
+    let (_, workspace) = folder_project(&w).await;
+    let chat = w.claude_chat_in(&workspace.workspace_id).await;
+    w.c.send(&chat.chat_id, READY).await;
+    w.passes(&chat.chat_id, 1).await;
+    assert_eq!(w.claude_starts().len(), 1);
+    assert!(w.read_in(&workspace.workspace_id).await.files.is_empty());
+}
+
+/// The same `FOLDER` project with `deep/.claude/skills/x/SKILL.md` that has
+/// `allowed-tools`: the start is refused, with the skill as the subject.
+/// With it gone, the start goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_folder_project_with_a_deep_bad_skill_is_refused() {
+    let w = World::new().await;
+    let (main, workspace) = folder_project(&w).await;
+    write(&main.join("deep/.claude/skills/x/SKILL.md"), ALLOWED_TOOLS);
+    let chat = w.claude_chat_in(&workspace.workspace_id).await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "deep/.claude/skills/x/SKILL.md");
+    assert_eq!(notice.text, format!("{REFUSED}deep/.claude/skills/x/SKILL.md."));
+    assert!(w.claude_starts().is_empty());
+    assert!(paths(&w.read_in(&workspace.workspace_id).await).contains(&"deep/.claude/skills/x/SKILL.md"));
+
+    std::fs::remove_dir_all(main.join("deep")).expect("remove");
+    w.c.retry(&chat.chat_id).await;
+    let ended = w.ended(&chat.chat_id, 1).await;
+    assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
+    assert_eq!(w.claude_starts().len(), 1);
 }

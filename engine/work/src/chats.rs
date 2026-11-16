@@ -2128,8 +2128,9 @@ impl Engine {
     /// walk), is the same `SIGKILL`; else, and for the other kinds, it is
     /// the stop of CONTRACTS-3.md 7. It holds a stop of the engine up for
     /// the time of one check, whose walks are bounded (`WALK_ENTRIES_MAX`
-    /// entries each, rule 6) and whose listing of the places below the
-    /// workspace folder ends within `TOOL_TIMEOUT` (card E66c).
+    /// entries each, rule 6) and whose listings and looks of the places
+    /// below the workspace folder end within `TOOL_TIMEOUT` each (card
+    /// E66c).
     fn stop_taken(&self, chat: &Chat, st: &State, mut process: AgentProcess) {
         if st.run.as_ref().is_some_and(|run| run.config_refused) {
             process.kill();
