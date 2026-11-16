@@ -4420,7 +4420,267 @@ Steps 1 to 3 answer the note: the owner sees everything that runs, and stops it.
 | Then we start our own, and several run | 41.6, one server, not two; 41.1, three Next.js servers in f1/moroni |
 | A bar with all the servers running in this workspace | 41.4, the bar; 41.5, how they are found |
 
-## 42. Still to do for this list
+## 42. See the agents at work: one canvas of every agent, sub-agent and tool call, with the live browser and the progress of each script
+
+Asked by the owner on 16 Nov, in a chat, in the owner's words (note 72):
+
+> Can you add also instead to do the Nvidia? You know one thing which is kind of like really annoying here. I'm going to conductor is that You know you have the message and then at the bottom of the message there's gonna be Waiting for taskwatch for app recording then rerun testflight. Like this is ass. Like I don't know what the fuck is going on. I don't know how much I have to wait. I don't know which, I don't see progress or anything. I should see Wech agents is being called? Which one is running? Which one has passed the process to which subagent? What is the subagent is doing? Um, Yeah, I want to see the process of the agents if it's manipulating a browser. I want to see the browser, I want to see the cursor moving. If it's raining like for example I don't know, like a script, I want to see stats about the script. I want to see how far it's being done, which group calls what. Maybe not to this detail but maybe if it's like encourage the fact to add some like logs about the process inside the steps. I can say de script maybe just so you know how long it might take. And you can see more visibility. But otherwise by default yeah just just run the script. All the things the agent does end at the sub-agent does, you should see it all together as one view. You should be able to scroll probably, you know move around like canvas or something Just like those pages from affect UI Those You know where we see the old agent? And I want to go even more detailed. Let's do the base of the tool 因为  children  the input output and then for example there's like yeah if it's for example a browsing you want to see browsing and all that stuff, you know.
+
+With six links to the owner's own library: [Agent Tree](https://affect-ui.vercel.app/#/agent-tree), [Agent Trail](https://affect-ui.vercel.app/#/agent-trail), [Agent Monitor](https://affect-ui.vercel.app/#/agent-monitor), [Agent Handoff](https://affect-ui.vercel.app/#/agent-handoff), [Agent Graph](https://affect-ui.vercel.app/#/agent-graph), [Agent Fleet](https://affect-ui.vercel.app/#/agent-fleet).
+
+**The problem.** In Conductor, when an agent hands work to the background, its message ends with one grey line, for example "Waiting for task: watch for app recording, then rerun TestFlight". Nothing else. No time, no progress, no sign of which agent runs, which sub-agent got the work, what that sub-agent does now, or what the browser that it drives shows. The owner cannot tell a wait of 2 minutes from a stuck one, so he waits blind or stops a run that was fine.
+
+**The idea.** One view, "Activity", for each chat: a canvas that pans and zooms, with the main agent at the top, each sub-agent as a card under the agent that started it, and under each agent its tool calls, in order. Every node opens to its input and its output. A browser shows its page live, with the agent's cursor moving. A script shows how long it has run, how long it usually takes, which step it is on and its last line. The grey line at the end of the message becomes a live summary of what runs. The design is the owner's affect-ui (Agent Tree, Trail, Monitor, Handoff, Graph, Fleet, and the screen Agent / Orchestration), one level deeper: down to each tool call.
+
+### 42.1 What the agents give us (checked on 16 Nov)
+
+**Claude Code 2.1.322.** Two runs of `claude -p --output-format stream-json --verbose` in `/tmp`, with Haiku: a shell command in the background, a sub-agent in the foreground, and a sub-agent in the background that ran a command of its own.
+
+| Frame | What it holds | What it gives the view |
+|---|---|---|
+| `task_started` | `task_id`, `tool_use_id` (the call that started it), `description`, `task_type` (`local_bash` or `local_agent`), `is_backgrounded`. For an agent also `subagent_type`, `spawn_depth` and the full `prompt` | A node is born, with its parent and its task |
+| `task_progress` | For an agent: one live sentence ("Running List first three entries in /tmp"), `last_tool_name`, and `usage` {`total_tokens`, `tool_uses`, `duration_ms`} | The live line of a card, and its counters |
+| `task_updated` | `patch` {`status`, `end_time`} | The status of the node |
+| `task_notification` | `status` (`completed`, …), `summary` (the answer of a sub-agent, or "completed (exit code 0)"), `output_file`, and the final `usage` | The result, and the file of the output |
+| `background_tasks_changed` | The list of the tasks that still run | "Waiting for 2 tasks", exact |
+| The frames of a sub-agent | Its `assistant` and `user` frames, in the same stream, with `parent_tool_use_id` set. True for a sub-agent in the foreground and in the background | Every tool call of every sub-agent, live, with its input and its output |
+
+Three more facts from the same runs and from the disk:
+
+- **The live output of a background command is a file.** `output_file` is `/private/tmp/claude-<uid>/<folder>/<session>/tasks/<task_id>.output`. It grows while the command runs and ends with `[exited with code 0]`. The engine can read it as it grows, without the agent reading it.
+- **Sub-agents nest.** A sub-agent that starts a command or a sub-agent of its own sends `task_started` too. On disk, beside the transcript of each session, `subagents/agent-<id>.jsonl` holds each sub-agent's frames (`isSidechain: true`), and `agent-<id>.meta.json` holds `agentType`, `description`, `toolUseId`, `parentAgentId` and `spawnDepth`. A FitFight chat of 16 Nov has sub-agents at depth 2. So the tree can be rebuilt after the fact, also for a chat that Pitwall did not start, such as a Conductor chat.
+- **Pitwall today drops all of it.** The decoder keeps the parent of each tool call of a sub-agent (`parent_item_id` of `tool_call`, CONTRACTS-3.md), but the Mac app never reads it: `parentItemID` appears only in the generated proto file. The five `task_*` frames fall into the default branch of `frame_system` (`engine/agent/src/claude/decode.rs`) and become `raw` events that nothing shows.
+
+**Codex 0.153.4.** `codex features list` shows `multi_agent` as stable and on. The program holds the events `CollabAgentSpawnBegin` and `End`, `CollabAgentInteractionBegin` and `End`, `CollabWaitingBegin`, `CollabCloseEnd`, `CollabResumeBegin` and `End` (names read in the binary; their fields not checked). Part 5's decoder maps them to the same nodes.
+
+**OpenCode 1.18.28.** Its `task` tool starts a child session. That a session holds the ID of its parent is from memory, to check.
+
+**Browsers.**
+
+- **agent-browser 0.31.1** (from its README and `--help`, not run): every session streams its viewport on a WebSocket of its own, always on. `agent-browser stream status` gives the port, and `AGENT_BROWSER_STREAM_PORT` fixes it. The frames are JPEG with the page size and the scroll, and the same socket takes mouse, keyboard and touch input. It also has a dashboard (`agent-browser dashboard start`, port 4848) with a live viewport and a feed of its commands.
+- **Playwright MCP** takes `--cdp-endpoint` to attach to a browser that someone else started, and has video tools that draw an animated cursor. **chrome-devtools-mcp** takes `--browserUrl` or `--wsEndpoint`. Neither has a live view of its own.
+- **Chrome** sends its page as JPEG frames with `Page.startScreencast`. Each frame must be acknowledged (`Page.screencastFrameAck`), else the frames stop after `maxFramesInFlight` (3 by default).
+- **Claude in Chrome and computer use** see the page through screenshots, which come back in their tool results, and each action carries its x and y.
+
+So the data is there: the frames give the tree, the files give the output of the scripts, and the browsers give their pixels. What is missing is the view.
+
+Sources: the two runs above, the files of `~/.claude/projects`, `codex features list`, `/opt/homebrew/lib/node_modules/agent-browser/README.md`, [Playwright MCP](https://github.com/microsoft/playwright-mcp), [chrome-devtools-mcp, configuration](https://raw.githubusercontent.com/ChromeDevTools/chrome-devtools-mcp/main/docs/configuration.md), [the Page domain of the DevTools protocol](https://raw.githubusercontent.com/ChromeDevTools/devtools-protocol/master/pdl/domains/Page.pdl).
+
+### 42.2 What the best do, and what we take
+
+Checked on 16 Nov from docs and search results, not by trying each product.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor | One grey line at the end of the message: "Waiting for task: …" | What we leave behind (42.6) |
+| Claude Code in a terminal | Ctrl+O opens the full transcript. `/tasks` lists the running commands and sub-agents, and Enter opens the transcript of one. The background panel shows nested sub-agents as a tree with a "(+N)" count | The tree. But in one view with the tool calls, not a list to open one at a time |
+| Devin | A workspace with tabs Shell, IDE and Desktop (a browser). The owner follows live, and takes over for a CAPTCHA or a login | Follow, and take over |
+| Cursor cloud agents | Each agent works in its own VM with a desktop and a browser. The owner takes control of the desktop and gives it back | Take over, and give back |
+| ChatGPT agent (ex Operator) | A browser seen through screenshots. "Take over browser" for a login; while the owner drives, the agent sees nothing | While the owner drives, the agent waits and sees nothing (42.4) |
+| Manus | A panel, "Manus's Computer", shows each step. A finished session can be replayed | Replay of a finished run (42.8) |
+| Browserbase | A live view of a browser session as one address to embed | A live view is one stream that any client shows: laptop, phone |
+| Langfuse | One trace in three views: a tree, a timeline and a graph. The graph can merge the calls of one name into one node with a count | The tree and the timeline, and the merge of calls that follow each other |
+| affect-ui, the owner's library | Agent Tree: who started whom, with status, cost and time on each card, costs summed by branch, branches that fold. Agent Trail: the steps of one agent, the one it is on with a live timer. Agent Monitor: one agent's current step, clock and bill. Agent Handoff: what went along at each handoff. Agent Graph: agents and their tools as a network. Agent Fleet: several agents side by side. The screen Agent / Orchestration: the tree on a canvas with a trace waterfall below | The design, card for card. The canvas of Agent / Orchestration is the base of 42.3 |
+
+What Pitwall adds: one level deeper (each tool call, with its input and output), the browser and the scripts live inside the tree, and the same view for Claude Code, Codex and OpenCode.
+
+Sources: [Claude Code, sub-agents](https://code.claude.com/docs/en/sub-agents), [Claude Code, interactive mode](https://code.claude.com/docs/en/interactive-mode), [Devin, session tools](https://docs.devin.ai/work-with-devin/devin-session-tools), [Cursor, background agents](https://cursor.com/docs/background-agents), [ChatGPT agent](https://help.openai.com/en/articles/11752874-chatgpt-agent), [Browserbase, live view](https://docs.browserbase.com/features/session-live-view), [Langfuse, agent graphs](https://langfuse.com/docs/observability/features/agent-graphs). Manus from a review by a third party, not from Manus.
+
+### 42.3 The view
+
+"Activity" opens to the right of the chat, as a split that the owner sizes (⌘⇧A), or full window with a double click on its header. Three parts: the canvas, the panel of the node that is selected, and a timeline at the bottom.
+
+```
+ lusaka · Fix onboarding, then ship to TestFlight   ● Live 9:41 · 412k tokens · $1.84   Follow ●  − 80% +  Fit  ■ Stop all
+┌─────────────────────────────────────────────────────────────────────────────┬────────────────────────────────────┐
+│                   ╭───────────────────────────────────────────╮             │ ▶ release.sh · Bash, in background │
+│                   │ ● Claude · Opus 5.5            ◐ Waiting  │             │ Started by Builder, 4 min 12 s ago │
+│                   │ Fix onboarding, then ship to TestFlight   │             │ Usually 6 min (median of 5 runs)   │
+│                   │ 38 calls · $1.84 for the branch · 9:41    │             │ ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  step 5 of 8  │
+│                   │ Waiting for 2 tasks                       │             │ Archive the app                    │
+│                   ╰─────────────────────┬─────────────────────╯             │ Now: xcodebuild > swift-frontend x6│
+│             ┌───────────────────────────┼─────────────────────┐             │ CPU 640 % · 2.1 GB                 │
+│             │ "Why is step 2 skipped?"  │ "Fix, test, release"│ "Check it"  │ ────────────────────────────────── │
+│ ╭───────────┴─────────────╮ ╭───────────┴────────────╮ ╭──────┴───────────╮ │ ::step 4/8 Build the iOS app       │
+│ │ Explore · Haiku  ✓ Done │ │ Builder · Sonnet       │ │ Tester · Sonnet  │ │ ** BUILD SUCCEEDED **              │
+│ │ 14 calls · 1:20 · $0.04 │ │ ● Running · 6:02       │ │ ● Running · 2:30 │ │ ::step 5/8 Archive the app         │
+│ │ Said: "skip is set      │ │ Running release.sh     │ │ Clicks Continue  │ │ Archiving FitFight...              │
+│ │ in two places"          │ ╰─┬──────────────────────╯ ╰──┬───────────────╯ │ ────────────────────────────────── │
+│ ╰─────────────────────────╯   ├─ Read 6 files     0.4 s   │                 │ Stop    Open as a terminal tab     │
+│                               ├─ Edit Step.swift +12 −3  ┌┴──────────────┐  │ Send the last lines to the chat    │
+│                               ├─ swift test  ✓    41 s   │   live page   │  │                                    │
+│                               └─ ▶ release.sh ▓▓▓░ 5/8   │     ↖ Tester  │  │                                    │
+│                                                          │ /onboarding/2 │  │                                    │
+│                                                          └───────────────┘  │                                    │
+│                                                          click Continue     │                                    │
+│                                                          type email         │                                    │
+├─────────────────────────────────────────────────────────────────────────────┴────────────────────────────────────┤
+│ Timeline   Tokens & cost   Events          0         2 min        4 min        6 min        8 min       now      │
+│ Claude      ████▌                                                                       ░░░░░░░░ waiting         │
+│   Explore     ███████                                                                                            │
+│   Builder            ██ ███ ██████████████   ▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓▓ release.sh                            │
+│   Tester                                   ██ ███ █ ██ █ ███▌                                                    │
+└──────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+**The canvas.** A tree from the top down, as in Agent / Orchestration. Each line from a parent to a sub-agent carries the first line of the task that it handed over; a click shows the whole prompt (`prompt` of `task_started`). When the sub-agent ends, the answer comes back up the same line, as in Agent Handoff ("Said: …"). Under each agent, its tool calls in time order. Pan with a drag or two fingers, zoom with a pinch or ⌘ and the wheel, Fit with ⌘0. The arrows move from node to node, as the keyboard of Agent / Orchestration: up to the agent that started it, down to its first call, left and right to its siblings.
+
+**Follow.** On while the chat runs: the view moves to the node that changed last, softly, as Devin's follow. Any pan or zoom of the owner turns it off; the button "Follow" turns it on again. With several agents running at once, Follow keeps all of them in view and zooms out to do so.
+
+**The panel.** The node that is selected, in full: its input and its output, its times, and its buttons (42.4). Esc closes it.
+
+**The timeline.** One row for each agent, indented as the tree, with a bar for each call as long as its time, as Trace Waterfall. A click on a bar selects its node on the canvas. Two more tabs: "Tokens & cost", one row for each agent with its own cost and the cost of its branch; and "Events", the list in time order (started, handed over, asked, failed, retried, ended).
+
+**The bar at the top.** The time, the tokens and the dollars of the whole run, and "Stop all". The dollars come from the tokens and the model price list of section 37.
+
+### 42.4 The nodes
+
+| Node | On the canvas | In the panel |
+|---|---|---|
+| **Agent** (the main one, or a sub-agent) | A card as in Agent Tree: name (the `description` of its task), its kind and model ("Explore · Haiku"), a status pill (Queued, Running, Needs you, Done, Failed, Stopped), the live sentence of `task_progress`, and its counts: calls, time, dollars (its own, and the branch when it has children). The small icons of the kinds of tools it used. A branch folds to one line | Its task in full, its answer, its tokens by bucket, its model, its depth, and the count of section 25 for it alone. "Stop this branch" stops it and every sub-agent under it |
+| **Tool call** | A short row: the icon of its kind (the kinds of section 25.2), a title ("Read decode.rs", "grep task_started", "Edit Step.swift +12 −3"), its time and its status. Calls of one kind that follow each other merge into one row ("Read 6 files"), which opens, as Langfuse's merge | Its input in full (a command, a path, JSON with colors), its output in full with a search, its size and its time. "Copy", and "Show in the chat" |
+| **Command** | A row with a live bar: elapsed time, "usually 6 min", the step, the last line of its output (42.5) | The live output, as a terminal, with the steps marked; what runs under it now; CPU and memory. "Stop" (the whole process group, as 41.8), "Open as a terminal tab", "Send the last lines to the chat" (as 41.4) |
+| **Browser** | A small live picture of the page (320 points wide), with the cursor, the address, and under it the last actions ("click Continue", "type email") | The page large, live, with the cursor; the list of actions, each with the picture at that moment; "Take over", "Give back", "Open in Chrome" (42.4.1) |
+| **Window** | A small live picture of one window of the host that the agent drives: the Simulator, or an app through `agent-desktop` | The window large, with the element of the last action outlined (its role and name from the accessibility tree) |
+| **Wait** | The grey line of Conductor, made useful: "Waiting for 2 tasks", with a dashed line to each task that it waits on. For Claude Code's Monitor tool (a watch on the output of a script; its frames not checked), the condition that it waits for, the last line it saw and when | The tasks it waits on, each with its node |
+| **Needs you** | An amber card in place, as Agent Tree's "Needs you": the approval or the question of that agent | The buttons of the approval (Allow once, Always, Deny) or the answer to the question, as in the chat |
+
+**Rule.** A node never shows a secret. The input and the output pass the same redaction as the logs (section 17.6).
+
+#### 42.4.1 The browser, live, with the cursor
+
+Three ways to see a browser, from the best:
+
+1. **The browser of the workspace.** Section 41.7 already gives the chats of a workspace one browser. The engine starts it itself: Chrome for Testing with a debugging port bound to `127.0.0.1`, and points each agent at it: `agent-browser --cdp <port>`, Playwright MCP `--cdp-endpoint`, chrome-devtools-mcp `--browserUrl`. Then the engine is a second client of that browser:
+   - **The picture:** `Page.startScreencast`, only while a client watches, at the size of the view: 2 frames a second for the small picture on the canvas, up to 15 in the panel.
+   - **The cursor:** a small script that the engine adds to each page in a world of its own (`Page.addScriptToEvaluateOnNewDocument` with `worldName`, and `Runtime.addBinding`), which the page's own code cannot see. It reports each pointer move, click, key and scroll to the engine, with the box of the element that got it. Pitwall draws the cursor over the picture, never inside the page, so the agent's own screenshots stay clean. Whether the input that an agent sends through the debugging port reaches such a script: to check (42.11, step 3).
+2. **A browser that the agent started itself,** with `agent-browser` in its own session: the engine finds the port of its stream (`agent-browser --session <name> stream status`) and reads its frames. No pointer events come with them: the action shows as a caption ("click @e3"), not as a moving cursor.
+3. **A browser seen through screenshots** (Claude in Chrome, computer use): the pictures are the screenshots of the tool results, and the cursor goes to the x and y of each action. It updates at each action, not live.
+
+**The cursor.** It glides from point to point (300 ms), shows a ripple on a click, a caret and the typed text in a small bubble while it types, and an arrow for a scroll. When two agents use the same browser in two tabs, each cursor carries the name and the color of its agent, as affect-ui's Agent Cursors.
+
+**Take over.** "Take over" sends the owner's mouse and keys to the browser (through the stream of agent-browser, or `Input.dispatchMouseEvent` and `Input.dispatchKeyEvent`). While the owner holds it, the agent's browser calls are refused with a reason that it reads: "The owner is using the browser. Wait for the message that gives it back." "Give back" sends one line to the chat: "I gave the browser back. I logged in on /onboarding/2." As ChatGPT agent, no picture goes to the agent while the owner drives. The refusal needs the hook of 41.6, step 3 (Claude Code), so it is to check.
+
+#### 42.4.2 A window of the Mac
+
+For an app that an agent drives on the host (the Simulator, Xcode, an app through `agent-desktop`): the engine captures that one window with ScreenCaptureKit, 2 frames a second, only while a client watches. Never the whole screen. It needs the Screen Recording permission for the engine on the host; whether a background process of `launchd` can get it is to check.
+
+### 42.5 Scripts: how long, and how far
+
+**By default, nothing changes for the agent: it just runs the script.** Every command that runs more than 5 seconds shows, from its start:
+
+1. **The elapsed time,** always.
+2. **"Usually 6 min":** the median of the last 10 runs of the same command in the same project, from the usage ledger. A bar of the elapsed time against that median turns amber past 1.5 times: "Slower than usual". The ledger keeps no content (ARCHITECTURE.md section 21), so it does not know the command: `tool_call` gets one column, a hash of the command with its paths and numbers taken out.
+3. **What runs under it now:** the deepest process of its tree, from the scan of 41.5 ("Now: xcodebuild > swift-frontend x6", "Now: curl"), with CPU and memory. This tells "it compiles" from "it waits on the network at 0 % CPU".
+4. **The last line of its output, live.** For a command in the background, the engine reads the `output_file` of 42.1 while it grows, and sends the last line at most every 500 ms, only while a client watches. A command in the foreground has no live output: Claude Code sends its result only at the end. So the text that the agent is told (ARCHITECTURE.md 22.3) gets one line: "Run a command that may take more than a minute in the background, so that the owner sees its output."
+5. **Progress that the output already says,** for a short list of tools, each with one recorded output as its test: `cargo` ("Building [===> ] 45/210"), `pytest` ("[ 45%]"), `git clone` ("Receiving objects: 45%"), `docker build` ("[3/8]"), `npm` and `pnpm` installs. `xcodebuild` prints no total: its steps count, with no bar.
+
+**Progress that a script says itself.** This is the part that the owner wants to encourage. Two plain ways, and the engine reads both:
+
+- **One line for each step:** `::step 5/8 Archive the app`. Plain text, in the style of GitHub's `::group::`, so the agent can read it too when it reads the output. The engine turns it into the bar, the count and the name of the step.
+- **The progress code of terminals,** OSC 9;4: `ESC ] 9 ; 4 ; <state> ; <percent> BEL`, with the states 0 (clear), 1 (normal), 2 (error), 3 (no percent known) and 4 (paused). Windows Terminal and ConEmu show it, Ghostty since 1.2, and systemd 257 tools send it. Pitwall's own terminal tabs show it too: a ring on the tab.
+
+**How agents are encouraged, without forcing:** one line in the text of 22.3: "When you write a script that runs for more than a minute, print `::step N/M <what>` at the start of each step. Do not change a script only to run it." And the same as a skill for all agents (section 27). The owner's own scripts, such as a TestFlight release, get these lines once, by hand or by an agent.
+
+**One trap.** A program writes its output in blocks when it writes to a file and not to a terminal: Python, for example, holds its lines until it has 8 KB. Then `::step` lines arrive late, all at once. The engine sets `PYTHONUNBUFFERED=1` in the environment of every agent, and the skill tells the agent to flush after each step line in other languages.
+
+**In numbers.** The panel of a command shows: elapsed, usual, step N of M with its name, the percent when known, the lines per second of the output (a small curve: a flat curve for minutes is a sign of a stuck run), CPU and memory, and the exit code at the end.
+
+### 42.6 In the chat: no more "Waiting for task"
+
+The end of the message, while something runs, becomes a live block:
+
+```
+ ───────────────────────────────────────────────────────────────────────────────────────────────
+  ◐ Waiting for 2 tasks · 4 min 12 s                                              Open Activity
+    ▶ release.sh   ▓▓▓▓▓▓▓▓▓▓▓▓▓░░░░░░░  step 5 of 8, Archive the app · 4:12 of about 6 min
+    ● Tester       Clicking Continue on /onboarding/2 · 2:30 · 9 calls            ┌───────────┐
+                                                                                  │ live page │
+                                                                                  └───────────┘
+ ───────────────────────────────────────────────────────────────────────────────────────────────
+```
+
+- One row for each task of `background_tasks_changed`: a command with its bar (42.5), a sub-agent with its live sentence, its time and its count of calls, a browser with a small live picture.
+- A click on a row opens Activity on that node.
+- When the last task ends, the block folds into the count line of section 25 ("Done in 9 min 41 s · 3 sub-agents · release.sh passed").
+
+**Sub-agents in the chat.** Today the calls of a sub-agent are mixed with those of the main agent. With `parent_item_id`, each sub-agent shows as one card in the chat, in the place of its Agent call: "Explore · Find why the step is skipped · 14 calls · 1:20", with its live sentence while it runs. A click opens its calls inside the card; a second click opens Activity. This is the same rule as 25.4, point 6, for the count.
+
+### 42.7 Where else it shows
+
+- **All the chats of all the workspaces:** one card for each chat that runs, as Agent Fleet: its sub-agents, what needs the owner, its cost. A click opens its Activity. It sits beside "Needs you" (section 30) and the stages of section 35.
+- **The phone (part 7):** the tree as a list (Agent Trail), the live block of 42.6 on the screen of a chat, and the live browser full screen. The frames go through the same stream as the rest; on the phone they come at 2 a second.
+- **Chief (section 5):** reads the same tree, so it can answer "what is the Tester doing?" and stop a branch that loops.
+- **The logs (section 17):** each node has the trace ID of its call, so a node opens its lines in the logs.
+
+### 42.8 A finished run, replayed
+
+Activity of a finished chat opens with a scrubber under the timeline. Moving it shows the tree as it was at that moment: which agents ran, which call was live, and the browser picture of that moment, as Manus's replay. The tree comes from the journal, which already holds every frame (ARCHITECTURE.md section 4.5). The pictures of the browser are kept at 1 a second while it changes, and one at each action, up to a limit for each chat (a number for the contract), and they go with the chat.
+
+### 42.9 How the engine builds it
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The five `task_*` frames become events of their own in place of `raw`: a new item `task` with `task_id`, the item of the call that started it, its kind (command, agent, watch), its description, status, usage, summary and output file. Codex's `Collab*` events and OpenCode's child sessions map to the same item with part 5 | Engine, the decoders. A change of CONTRACTS-3.md and of `proto/` |
+| 2 | The block of 42.6 and the sub-agent cards in the chat | App, the chat view |
+| 3 | The tail of the output files: read while a client watches, the parse of `::step`, OSC 9;4 and the short list of tools, the last line at most every 500 ms. The path comes from the agent, so the engine reads it only under the temp folder of Claude Code for that user, and only a regular file | Engine |
+| 4 | "Usually": the hash column of `tool_call` and the median | Engine, the ledger |
+| 5 | The canvas, the panel, the timeline, Follow, the keyboard | App |
+| 6 | The browser of the workspace with a debugging port, the agents pointed at it, the screencast and the cursor script, Take over | Engine and app, after 41.7 |
+| 7 | The stream of a browser that an agent started itself, and the screenshots of computer use | Engine |
+| 8 | The window of the Mac (ScreenCaptureKit) | Engine on the host |
+| 9 | Replay, the fleet, the phone | App, iPhone app |
+| 10 | The lines of 22.3, the skill, `PYTHONUNBUFFERED` | Engine |
+
+Steps 1 and 2 answer the worst of the note in a small change: the grey line becomes live, and the sub-agents become visible. Steps 3 and 4 answer "how long do I wait". Step 5 is the view of the note. Steps 6 to 8 are the browser and the cursor.
+
+**What it costs.** The tree is small: a few events for each call. The pictures are the heavy part: a JPEG of 1280 points is about 60 to 120 KB, so 15 a second is 1 to 2 MB a second for one client that watches the panel, and 2 small ones a second on the canvas are about 20 KB a second. The engine sends frames only to a client that shows that node, and never to a client that does not watch.
+
+### 42.10 Left out, and why
+
+- **A free graph as the main view** (Agent Graph's orbits): a tree reads in order, and the owner's question is "who handed what to whom". The graph of agents and their tools can be a second view later.
+- **Every call as a full card on the canvas:** a chat makes hundreds of calls. Rows, merged when they follow each other, and the full call in the panel.
+- **The live output of a command in the foreground:** Claude Code does not send it. The agent is told to run long commands in the background (42.5, point 4).
+- **A picture of the whole screen of the Mac:** it shows everything the owner does. One window, and only while watched.
+- **Changing the run from the canvas** (run a node again, edit a prompt): later, with the workflows of section 26.
+- **A picture inside the page for the cursor:** it would show in the agent's own screenshots. The cursor is drawn by Pitwall over the picture.
+
+### 42.11 First test, before any code
+
+1. **Done on 16 Nov:** the two runs of 42.1, which show the `task_*` frames, the sub-agent frames with their parent, and the output file.
+2. **The tree from files.** Rebuild the tree of the FitFight chat of 16 Nov (sub-agents at depth 2) from `subagents/*.meta.json` and `*.jsonl`, and print it as text with each call. This proves the tree, also for a chat of Conductor.
+3. **The browser and the cursor.** Start Chrome for Testing with a debugging port, point `agent-browser --cdp` at it, run a screencast from a second client, and check that the script in its own world sees agent-browser's clicks and their positions.
+4. **The step lines.** A script of 3 steps with `::step` lines, in Python and in bash, run by Claude Code in the background. Read the output file while it grows, and check that each line arrives at its time, with and without `PYTHONUNBUFFERED`.
+5. **A window.** Capture the Simulator from a background process with ScreenCaptureKit, at 2 frames a second.
+
+### 42.12 Open questions, each with a proposal
+
+1. **Native, or a web view with the affect-ui components?** Proposed: native, with affect-ui as the design to match card for card. The Mac app is AppKit everywhere, with the colors of `Theme` and full keyboard use, and a web view would be the only one. The other way: a web view (WebKit, part of macOS) that shows the affect-ui components as they are, and runs the same on the iPhone. The owner decides.
+2. **A split beside the chat, or a tab?** Proposed: a split to the right, ⌘⇧A, full window with a double click.
+3. **Follow on by default while a chat runs?** Proposed: yes, and any pan turns it off.
+4. **Does the engine start the browser of the workspace and point the agents at it (42.4.1, way 1)?** Proposed: yes. It is the only way to get the cursor live, and 41.7 already wants one browser for each workspace.
+5. **Does "Take over" refuse the agent's browser calls until "Give back"?** Proposed: yes, through the hook of 41.6.
+6. **Are browser pictures kept for replay?** Proposed: yes, 1 a second while the page changes and one at each action, with a limit for each chat, and they go with the chat.
+7. **The name of the step line?** Proposed: `::step N/M <what>`.
+8. **Which part of PLAN.md?** Proposed: steps 1 to 4 of 42.9 first, small, right after part 7: they end "Waiting for task". Steps 5 and 9 as a part of their own. Steps 6 to 8 after section 41.
+
+### 42.13 Every point of note 72, and where it is
+
+| Point | Where |
+|---|---|
+| In the to-do of the IDE | This section |
+| At the end of the message, "Waiting for task: …", with no idea how long | 42.6, the live block; 42.5, how long |
+| Which agents are called, which one runs | 42.3, the canvas; 42.4, the agent card |
+| Which one passed the work to which sub-agent, and what the sub-agent does | 42.3, the lines with the task handed over and the answer; the live sentence of `task_progress` (42.1) |
+| See the browser, see the cursor move | 42.4.1 |
+| A script: stats, how far it is, which one calls what | 42.5; the command node (42.4) |
+| Encourage logs of the steps inside scripts, so we know how long; by default just run the script | 42.5, "Progress that a script says itself" and "How agents are encouraged, without forcing" |
+| Everything the agent and the sub-agents do, together in one view | 42.3 |
+| A canvas to scroll and move around, like the affect-ui pages | 42.2, the last row; 42.3 |
+| Even more detail: down to each tool, its children, its input and output | 42.4, the tool call node and the panel |
+| When it browses, see the browsing | 42.4.1, and the window of 42.4.2 |
+
+## 43. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
