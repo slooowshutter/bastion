@@ -3,4 +3,3 @@
 # unless the card is named: scripts/gate.sh E1
 # The lead removes a line in the commit that merges the card.
 E417
-E708
