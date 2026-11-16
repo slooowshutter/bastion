@@ -437,6 +437,7 @@ private final class Client {
         case .event(_, let event):
             if case .itemStarted? = event.body, !started.insert(event.itemID).inserted { startedAgain += 1 }
         case .streamFailed(_, let code, let message): faults.append("the stream failed: \(code) \(message)")
+        case .catchingUp: break
         }
         chat?.receive(event)
         // The rows that stream are the newest ones.
