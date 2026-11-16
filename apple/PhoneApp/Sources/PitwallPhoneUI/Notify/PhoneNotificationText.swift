@@ -111,14 +111,18 @@ public enum PhoneNotificationText {
 
     /// `<text>` of 7.2: the string under the key `command` of the JSON object
     /// `input_json` when it has one, else `description` when not empty, else
-    /// `title`; whether it is the command; and whether `command` is the only
-    /// key of the input (no other key changes what runs unseen).
+    /// `title`; whether it is the command; and whether the input holds
+    /// `command` alone, or `command` and a string `description` (the lead's
+    /// rule of the second round of A718: a description changes nothing that
+    /// runs, and a real agent sends one); any other key changes what runs unseen.
     public static func requestText(_ request: PWApprovalRequested) -> (text: String, isCommand: Bool, onlyKey: Bool) {
         if let data = request.inputJson.data(using: .utf8),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let command = object["command"] as? String
         {
-            return (command, true, object.count == 1)
+            let others = object.filter { $0.key != "command" }
+            let onlyCommand = others.isEmpty || (others.count == 1 && others["description"] is String)
+            return (command, true, onlyCommand)
         }
         return (request.description_p.isEmpty ? request.title : request.description_p, false, false)
     }
@@ -132,14 +136,17 @@ public enum PhoneNotificationText {
 
     /// The body "<tool_name>: <text>" of an approval (7.2), cleaned and cut
     /// to `Limits.notifyApprovalTextMax`, and whether the owner reads in it
-    /// the whole of what runs: the text is the command and the only key of
-    /// the input, nothing was removed or cut, and the body is printable ASCII.
+    /// the whole of what runs: the tool is `Bash`, the text is the command, the input holds
+    /// nothing else but a description (`requestText`), nothing was removed or cut, and the body is printable ASCII.
     public static func approvalBody(_ request: PWApprovalRequested) -> (body: String, showsCommand: Bool) {
         let (text, isCommand, onlyKey) = requestText(request)
         let raw = "\(request.toolName): \(text)"
         let cleaned = clean(raw)
         let shown = cut(cleaned.text, max: Limits.notifyApprovalTextMax)
-        return (shown.text, isCommand && onlyKey && !cleaned.removed && !shown.cut && isPrintableASCII(raw))
+        // "Allow" is for the tool `Bash` only: for another tool a
+        // `description` may be an argument that matters (round three of A718).
+        let bash = request.toolName == "Bash"
+        return (shown.text, bash && isCommand && onlyKey && !cleaned.removed && !shown.cut && isPrintableASCII(raw))
     }
 
     /// The category of an approval (the table of 7.2), from the buttons that

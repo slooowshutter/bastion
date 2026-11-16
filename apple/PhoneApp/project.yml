@@ -22,6 +22,7 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_ALLOWED: "YES"
     CODE_SIGN_STYLE: Manual
     DEVELOPMENT_TEAM: ""
 targets:
@@ -43,6 +44,18 @@ targets:
         UIUserInterfaceStyle: Dark
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        # CONTRACTS-7.md 9.3, "The app bundle".
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.pitwall.phone.pair
+            CFBundleURLSchemes:
+              - pitwall
+        NSCameraUsageDescription: Pitwall uses the camera to read the pairing code that your Mac shows.
+        # As in the Mac app: WebSocketDialer.isPlainAllowed, TailnetCheck and
+        # the address rule are the checks that hold.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        # Push through Apple is off in part 7 (7.3).
+        PitwallPush: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone
