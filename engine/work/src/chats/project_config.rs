@@ -16,18 +16,18 @@
 //! **A security gate**: the engine opens each entry without following a
 //! link and without blocking, and reads at most what a rule needs.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::io::{BufRead, Read};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use pitwall_agent::acp::wire::opencode_config_plain;
 use pitwall_agent::codex::side::{codex_config_plain, codex_server_lines};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
-    FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES,
-    PROJECT_CONFIG_TOTAL_MAX_BYTES, TOOL_TIMEOUT,
+    FILE_READ_MAX_BYTES, PROJECT_CONFIG_FILE_MAX_BYTES, PROJECT_CONFIG_FILES_MAX, PROJECT_CONFIG_SHOW_BYTES, PROJECT_CONFIG_TOTAL_MAX_BYTES,
 };
 use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
@@ -92,8 +92,11 @@ pub(crate) struct Walk {
     /// One entry more than that, or a folder with more names than the walk
     /// may still take: the walk stopped, so it saw less than all.
     pub(crate) stopped: bool,
-    /// A name that is not UTF-8: no digest, as for a control character.
-    pub(crate) bad_name: bool,
+    /// The first name that cannot be shown: one that is not UTF-8 (as
+    /// the bytes give it), or a place below the workspace folder whose
+    /// first part is `<main>` (card E66c). Not plain, no digest, and the
+    /// notice of rule 6 names it.
+    pub(crate) bad_name: Option<String>,
     /// The entries that could not be looked at or read, and the folders
     /// that could not be listed (with `/` at their end): no digest (rule 6).
     pub(crate) unreadable: Vec<String>,
@@ -113,7 +116,7 @@ pub(crate) struct Walk {
 
 impl Walk {
     fn plain(&self) -> bool {
-        !self.unlisted && self.found.iter().all(|found| found.plain)
+        !self.unlisted && self.bad_name.is_none() && self.found.iter().all(|found| found.plain)
     }
 
     /// The digest of rule 6. `None` above the limits, for a name with a
@@ -121,7 +124,7 @@ impl Walk {
     /// and when the places below the workspace folder are not known: the
     /// owner would allow bytes that he cannot see.
     fn digest(&self) -> Option<String> {
-        if self.over || self.bad_name || self.unlisted || !self.unreadable.is_empty() {
+        if self.over || self.bad_name.is_some() || self.unlisted || !self.unreadable.is_empty() {
             return None;
         }
         // `project_config_digest` leaves out a `.lock` file of `.claude/`;
@@ -298,8 +301,8 @@ impl Walk {
                 match std::str::from_utf8(&child) {
                     Ok(child) => stack.push(format!("{rel}/{child}")),
                     Err(_) => {
-                        self.bad_name = true;
                         let lossy = String::from_utf8_lossy(&child).into_owned();
+                        self.bad_name.get_or_insert_with(|| format!("{shown}/{lossy}"));
                         self.take(
                             &place.join(OsStr::from_bytes(&child)),
                             format!("{shown}/{lossy}"),
@@ -722,10 +725,14 @@ fn same_place(a: &Path, b: &Path) -> bool {
 /// "The main folder, how it is found"; card E66b): the text trimmed, the
 /// part after `prefix` (`gitdir:` of a `.git` file, nothing in `commondir`
 /// and `gitdir`) trimmed again, and resolved against `base` (`normal`).
-/// `None` with no such path.
+/// The trim of JavaScript, which Claude Code runs, takes a byte order mark
+/// (U+FEFF) too (card E66c); the white space of Rust has U+0085 more, which
+/// finds a main folder where Claude Code may find none: the side that
+/// misses nothing. `None` with no such path.
 fn git_path(content: &[u8], prefix: &str, base: &Path) -> Option<PathBuf> {
-    let text = std::str::from_utf8(content).ok()?.trim();
-    let path = text.strip_prefix(prefix)?.trim();
+    let space = |c: char| c.is_whitespace() || c == '\u{FEFF}';
+    let text = std::str::from_utf8(content).ok()?.trim_matches(space);
+    let path = text.strip_prefix(prefix)?.trim_matches(space);
     (!path.is_empty()).then(|| normal(&base.join(path)))
 }
 
@@ -963,16 +970,22 @@ const LOOK: [&str; 15] = [
 
 /// The places `<D>/.claude/skills/` below the workspace folder for Claude
 /// Code, as the listings and the looks of now find them (5.10, card E66c).
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Below {
     /// Each place, as the bytes of its path relative to the workspace
-    /// folder (`.claude` and `skills` as the disk names them), none inside
-    /// another (`take_place`).
+    /// folder (`D` and `.claude` as listed, then `skills`), none inside
+    /// another (`take_place`). Each has a `.claude/skills` on the disk,
+    /// but a place that a link leads to (`take_link`), whose walk finds
+    /// the link.
     places: BTreeSet<Vec<u8>>,
-    /// The nested repositories that `LISTING` found (`take_tracked`), as
-    /// paths relative to the workspace folder: each is looked into after
-    /// the listings (`look`).
-    repos: Vec<Vec<u8>>,
+    /// Each `<D>/.claude/skills` asked of the disk already, there or not:
+    /// a folder of many listed files is asked once (`take_dot_claude`).
+    asked: HashSet<Vec<u8>>,
+    /// The folders that the listings found to look into after them
+    /// (`look`), as paths relative to the workspace folder: the nested
+    /// repositories, and the ignored folders whose path git reads as a
+    /// pattern.
+    looks: Vec<Vec<u8>>,
     /// The places are not known: git could not give its list, a look could
     /// not end, or there were more than `PROJECT_CONFIG_FILES_MAX`
     /// (`Walk::unlisted`).
@@ -984,16 +997,80 @@ pub(crate) struct Below {
 fn unlisted(why: &str, error: &dyn std::fmt::Display) -> Below {
     tracing::warn!(%error, "{why}: the places below the workspace folder are not known (CONTRACTS-5.md 5.10)");
     Below {
-        places: BTreeSet::new(),
-        repos: Vec::new(),
         unlisted: true,
+        ..Below::default()
     }
 }
 
-/// True when `part`, a name of a path, is `name` with no case: on the disk
-/// of a Mac, Claude Code's `<D>/.claude/skills` opens `.Claude/Skills` too.
+/// The workspace folder of one check of the places below it (5.10, card
+/// E66c), for the functions that take the places of a path.
+struct Base {
+    folder: PathBuf,
+    /// The workspace folder with every link resolved: a link whose target
+    /// is it, a folder above it or a folder inside it is not plain
+    /// (`take_link`). `None` when it cannot be resolved: then every link to
+    /// a folder is taken so.
+    real: Option<PathBuf>,
+    /// The workspace folder, open: a listed path is looked at from it, so
+    /// the system does not walk the folders above at each of them (on a
+    /// listing of 200,000 paths, about a third less time). `None` when it
+    /// cannot be opened: then from its path.
+    open: Option<rustix::fd::OwnedFd>,
+}
+
+impl Base {
+    fn of(folder: &Path) -> Base {
+        use rustix::fs::{Mode, OFlags};
+        Base {
+            folder: folder.to_path_buf(),
+            real: std::fs::canonicalize(folder).ok(),
+            open: rustix::fs::open(folder, OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty()).ok(),
+        }
+    }
+
+    /// The path `rel` in the workspace folder.
+    fn at(&self, rel: &[u8]) -> PathBuf {
+        self.folder.join(OsStr::from_bytes(rel))
+    }
+
+    /// The kind of the entry at `rel`, with no link followed (`lstat`), or
+    /// with every link followed; `None` when it cannot be looked at.
+    fn kind(&self, rel: &[u8], follow: bool) -> Option<rustix::fs::FileType> {
+        use rustix::fs::{AtFlags, FileType};
+        let mode = match &self.open {
+            Some(open) => {
+                let flags = if follow { AtFlags::empty() } else { AtFlags::SYMLINK_NOFOLLOW };
+                rustix::fs::statat(open, OsStr::from_bytes(rel), flags).ok()?.st_mode
+            }
+            None => {
+                let at = self.at(rel);
+                match follow {
+                    true => rustix::fs::stat(&at).ok()?.st_mode,
+                    false => rustix::fs::lstat(&at).ok()?.st_mode,
+                }
+            }
+        };
+        Some(FileType::from_raw_mode(mode))
+    }
+
+    /// Something is at `rel` on the disk, with every link followed.
+    fn has(&self, rel: &[u8]) -> bool {
+        self.kind(rel, true).is_some()
+    }
+}
+
+/// True when `part`, a name of a path, is `name` with the case of its ASCII
+/// letters left out (5.10: `.claude` and `skills` with no case). The disk
+/// of a Mac goes further (it opens `skills` for `ſkills` and for `sKills`
+/// with the Kelvin sign): where that matters the disk decides
+/// (`take_dot_claude`, `take_link`).
 fn named(part: &[u8], name: &str) -> bool {
     part.eq_ignore_ascii_case(name.as_bytes())
+}
+
+/// The parts of a relative path, split at each `/`.
+fn parts_of(path: &[u8]) -> Vec<&[u8]> {
+    path.split(|byte| *byte == b'/').collect()
 }
 
 /// Puts the place `place` into `places` (5.10, card E66c), unless the walk
@@ -1028,83 +1105,130 @@ fn take_place(places: &mut BTreeSet<Vec<u8>>, place: Vec<u8>) {
 
 /// `<D>/.claude/skills` for each part of `path` named `.claude` with a
 /// folder `D` before it (5.10, card E66c; `D` not empty: the workspace's
-/// own is rule 1's): the places of an entry of `IGNORED` (git lists a
-/// folder that it ignores whole, so a `D` seen inside an entry is not
-/// ignored itself, and Claude Code loads its `.claude/skills`), and of the
-/// path of a nested repository. They are taken from the disk.
-fn take_dot_claude(path: &[u8], places: &mut BTreeSet<Vec<u8>>) {
-    let parts: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
+/// own is rule 1's), when the disk has it (`metadata`, links followed as
+/// Claude Code follows them): git lists `sub/.claude/ſkills/…` as it is
+/// written, and the disk of a Mac opens it as `sub/.claude/skills`. For a
+/// path of `LISTING`, an entry of `IGNORED` (git lists an ignored folder
+/// whole, so a `D` seen inside an entry is not ignored itself, and Claude
+/// Code loads its `.claude/skills`), a nested repository and a look. Not
+/// async.
+fn take_dot_claude(base: &Base, path: &[u8], below: &mut Below) {
+    let parts = parts_of(path);
     for at in 1..parts.len() {
-        if named(parts[at], ".claude") {
-            take_place(places, [&parts[..=at].join(&b'/'), b"/skills".as_slice()].concat());
+        if !named(parts[at], ".claude") {
+            continue;
+        }
+        let place = [&parts[..=at].join(&b'/'), b"/skills".as_slice()].concat();
+        if below.asked.insert(place.clone()) && base.has(&place) {
+            take_place(&mut below.places, place);
         }
     }
 }
 
-/// The places that a link at `path` below the workspace folder `folder`
-/// leads to, into `places` (5.10, card E66c): for a link named `.claude`,
-/// `<it>/skills`, and for a link named `skills` in a `.claude`, itself (a
-/// link on the way into a place is not plain); for a link to a folder whose
-/// target holds `.claude/skills` (Claude Code follows it), `<it>/.claude/
-/// skills`. The walk of each place finds the link. Not async.
-fn take_link(folder: &Path, path: &[u8], places: &mut BTreeSet<Vec<u8>>) {
-    let parts: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
-    let full = folder.join(OsStr::from_bytes(path));
+/// The places that a link at `path` below the workspace folder leads to
+/// (5.10, card E66c), each one whose walk finds the link, which is not
+/// plain:
+/// - a link named `.claude`: `<it>/skills`;
+/// - a link in a `.claude` folder: that folder's `skills`, when the disk
+///   has an entry of that name (a link named `skills`, `ſkills` or
+///   `sKills`, which the disk of a Mac opens as `skills`);
+/// - a link to a folder whose target holds `.claude/skills` (Claude Code
+///   follows it), or whose target is the workspace folder, a folder above
+///   it or a folder inside it (through it, git's answer about an ignored
+///   folder is an error, and Claude Code loads it): `<it>/.claude/skills`.
+///
+/// Not async.
+fn take_link(base: &Base, path: &[u8], below: &mut Below) {
+    let parts = parts_of(path);
     let count = parts.len();
     if count >= 2 && named(parts[count - 1], ".claude") {
-        take_place(places, [path, b"/skills"].concat());
-    } else if count >= 3 && named(parts[count - 1], "skills") && named(parts[count - 2], ".claude") {
-        take_place(places, path.to_vec());
-    } else if std::fs::metadata(&full).is_ok_and(|meta| meta.is_dir()) && std::fs::metadata(full.join(".claude/skills")).is_ok() {
-        take_place(places, [path, b"/.claude/skills"].concat());
+        take_place(&mut below.places, [path, b"/skills"].concat());
+    }
+    if count >= 3 && named(parts[count - 2], ".claude") {
+        let place = [&parts[..count - 1].join(&b'/'), b"/skills".as_slice()].concat();
+        if base.kind(&place, false).is_some() {
+            take_place(&mut below.places, place);
+        }
+    }
+    let Ok(target) = std::fs::canonicalize(base.at(path)) else {
+        return;
+    };
+    if !target.is_dir() {
+        return;
+    }
+    let around = base
+        .real
+        .as_ref()
+        .is_none_or(|real| target.starts_with(real) || real.starts_with(&target));
+    if around || std::fs::metadata(target.join(".claude/skills")).is_ok() {
+        take_place(&mut below.places, [path, b"/.claude/skills"].concat());
     }
 }
 
-/// The places that one path of `LISTING` below the workspace folder
-/// `folder` leads to, into `below` (5.10, card E66c). `path` is relative to
-/// `folder`, as `git ls-files` lists it: a file, a link, a gitlink of the
+/// The places that one path of `LISTING` below the workspace folder leads
+/// to, into `below` (5.10, card E66c). `path` is relative to the workspace
+/// folder, as `git ls-files` lists it: a file, a link, a gitlink of the
 /// index, or a repository that git does not ignore with `/` at its end (git
 /// lists no folder and goes through no link). It takes:
-/// - `<D>/.claude/skills` for each such part of the path with more after
-///   it, `D` not empty (the workspace's own is rule 1's), the names with
-///   no case (`named`);
+/// - the places of its `.claude` parts (`take_dot_claude`);
 /// - for a link, the places of `take_link`;
 /// - a nested repository (the entry with `/` at its end, or an entry that
 ///   is a folder on the disk: a gitlink, or a file of the index that a
-///   folder has replaced, looked into all the same), into `repos`, with
-///   the places of the `.claude` parts of its own path: Claude Code's
-///   question to git fails inside a gitlink, so it loads every
+///   folder has replaced, looked into all the same), into `looks`: Claude
+///   Code's question to git fails inside a gitlink, so it loads every
 ///   `.claude/skills` there, ignored or not.
 ///
-/// Not async.
-fn take_tracked(folder: &Path, path: &[u8], below: &mut Below) {
-    let parts: Vec<&[u8]> = path.split(|byte| *byte == b'/').collect();
-    for at in 1..parts.len().saturating_sub(2) {
-        if named(parts[at], ".claude") && named(parts[at + 1], "skills") {
-            take_place(&mut below.places, parts[..at + 2].join(&b'/'));
-        }
-    }
+/// Each path is looked at on the disk without following a link (`lstat`):
+/// the mode that the index holds is not the disk's, and a tracked file that
+/// a link has replaced (marked `assume-unchanged`, no `git status` sees it)
+/// is a link for Claude Code. Not async.
+fn take_listed(base: &Base, path: &[u8], below: &mut Below) {
+    take_dot_claude(base, path, below);
+    use rustix::fs::FileType;
     let repo = match path.strip_suffix(b"/") {
         Some(repo) => repo,
-        None => match std::fs::symlink_metadata(folder.join(OsStr::from_bytes(path))) {
-            Ok(meta) if meta.file_type().is_symlink() => return take_link(folder, path, &mut below.places),
-            Ok(meta) if meta.is_dir() => path,
+        None => match base.kind(path, false) {
+            Some(FileType::Symlink) => return take_link(base, path, below),
+            Some(FileType::Directory) => path,
             _ => return,
         },
     };
     if !repo.is_empty() {
-        take_dot_claude(&[repo, b"/"].concat(), &mut below.places);
-        below.repos.push(repo.to_vec());
+        below.looks.push(repo.to_vec());
+    }
+}
+
+/// True when git reads `path` as a pattern: it holds `*`, `?`, `[` or `\`.
+fn pattern(path: &[u8]) -> bool {
+    path.iter().any(|byte| matches!(byte, b'*' | b'?' | b'[' | b'\\'))
+}
+
+/// The places that one entry of `IGNORED` leads to, into `below` (5.10,
+/// card E66c): the places of its `.claude` parts (`take_dot_claude`), and
+/// for an entry whose path git reads as a pattern (`pattern`), what a
+/// nested repository gives: Claude Code asks git with the path as a
+/// pattern, which then matches paths that are not ignored, so it loads
+/// what is inside. Such a folder goes into `looks`, and such a link gives
+/// the places of `take_link`. Not async.
+fn take_ignored(base: &Base, path: &[u8], below: &mut Below) {
+    take_dot_claude(base, path, below);
+    if !pattern(path) {
+        return;
+    }
+    let entry = path.strip_suffix(b"/").unwrap_or(path);
+    match base.kind(entry, false) {
+        Some(rustix::fs::FileType::Symlink) => take_link(base, entry, below),
+        Some(rustix::fs::FileType::Directory) if !entry.is_empty() => below.looks.push(entry.to_vec()),
+        _ => {}
     }
 }
 
 /// The places that one path printed by the look into the folder `rel` below
-/// the workspace folder `folder` leads to (`./…`, relative to `rel`), into
-/// `places` (5.10, card E66c): a folder named `.claude` gives
-/// `<D>/.claude/skills` (`D` not empty: the workspace's own is rule 1's), a
-/// link named `.claude` too, and another link the places of `take_link`.
-/// Not async.
-fn take_looked(folder: &Path, rel: &[u8], path: &[u8], places: &mut BTreeSet<Vec<u8>>) {
+/// the workspace folder leads to (`./…`, relative to `rel`), into `below`
+/// (5.10, card E66c): a folder named `.claude` gives `<D>/.claude/skills`
+/// when the disk has it (`take_dot_claude`; `D` not empty: the workspace's
+/// own is rule 1's), and a link the places of `take_link`. Not async.
+fn take_looked(base: &Base, rel: &[u8], path: &[u8], below: &mut Below) {
     let Some(inner) = path.strip_prefix(b"./") else {
         return;
     };
@@ -1112,14 +1236,11 @@ fn take_looked(folder: &Path, rel: &[u8], path: &[u8], places: &mut BTreeSet<Vec
         true => inner.to_vec(),
         false => [rel, b"/", inner].concat(),
     };
+    take_dot_claude(base, &path, below);
     let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or_default();
-    if named(name, ".claude") {
-        if path.len() > name.len() {
-            take_place(places, [path.as_slice(), b"/skills"].concat());
-        }
-        return;
+    if !named(name, ".claude") || base.kind(&path, false) == Some(rustix::fs::FileType::Symlink) {
+        take_link(base, &path, below);
     }
-    take_link(folder, &path, places);
 }
 
 /// Reads the NUL-ended paths of the file `list` as it goes (the list of a
@@ -1156,29 +1277,102 @@ fn read_list(list: &Path, below: &mut Below, take: &mut dyn FnMut(&[u8], &mut Be
     }
 }
 
+/// The time that is left before `deadline`, the end of all the listings and
+/// looks of one check (5.10, card E66c); an error when there is none.
+fn left(deadline: std::time::Instant) -> Result<std::time::Duration, EngineError> {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    match left.is_zero() {
+        true => Err(EngineError::new(
+            ErrorCode::ToolFailed,
+            "the listings below the workspace folder did not end in time",
+        )),
+        false => Ok(left),
+    }
+}
+
+/// True when `folder` is a folder that the engine cannot search (no `x` for
+/// it): Claude Code cannot reach anything below it either. A folder that it
+/// can search but not read is not one (Claude Code opens a path below it by
+/// its name).
+fn unsearchable(folder: &Path) -> bool {
+    std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir())
+        && rustix::fs::access(folder, rustix::fs::Access::EXEC_OK) == Err(rustix::io::Errno::ACCESS)
+}
+
+/// The output of a tool is cut: its start may be gone (`ToolRun`).
+fn cut(text: &str) -> bool {
+    text.len() >= pitwall_core::limits::TOOL_OUTPUT_MAX_BYTES
+}
+
+/// The look ended with the status 1 of `find` and its errors on stderr: it
+/// is whole when each line of them is `find: ./<path>: Permission denied`
+/// for a folder below `cwd` that the engine cannot search (`unsearchable`),
+/// which it then skips (5.10, card E66c). Any other line, or a cut stderr,
+/// and it is not.
+fn find_skipped_only(stderr: &str, cwd: &Path) -> bool {
+    let lines: Vec<&str> = stderr.lines().filter(|line| !line.is_empty()).collect();
+    !lines.is_empty()
+        && !cut(stderr)
+        && lines.iter().all(|line| {
+            line.strip_prefix("find: ./")
+                .and_then(|rest| rest.strip_suffix(": Permission denied"))
+                .is_some_and(|path| unsearchable(&cwd.join(path)))
+        })
+}
+
+/// The folders that git could not open while it listed (`warning: could
+/// not open directory '<path>/': Permission denied`, the path from the top
+/// folder of the repository, `top`): it lists nothing below them. Each must
+/// be a folder that the engine cannot search (`unsearchable`); else, and
+/// for such a line that cannot be read or a cut stderr, the list is not
+/// whole (5.10, card E66c).
+fn git_skipped_only(stderr: &str, top: &Path) -> bool {
+    const MARK: &str = "could not open directory '";
+    if !stderr.contains(MARK) {
+        return true;
+    }
+    !cut(stderr)
+        && stderr.lines().filter(|line| line.contains(MARK)).all(|line| {
+            line.strip_prefix("warning: could not open directory '")
+                .and_then(|rest| rest.strip_suffix("': Permission denied"))
+                .is_some_and(|path| unsearchable(&top.join(path.trim_end_matches('/'))))
+        })
+}
+
 /// Runs `program` with `args` in `cwd` with the engine's runner (its own
-/// process group, killed at `timeout`), its output to a new file of the
+/// process group, killed at `deadline`), its output to a new file of the
 /// folder `tmp`, which is removed after; then reads that list into `below`
-/// with `take` (`read_list`). An error: the program did not give its list
+/// with `take` (`read_list`). `whole` decides whether a run is whole from
+/// its status and its stderr. An error: the program did not give its list
 /// (`what` names it).
 #[allow(clippy::too_many_arguments)]
-async fn list_with<F>(
+async fn list_with<F, W>(
     program: &Path,
     args: &[&str],
     cwd: &Path,
     env: &[(String, String)],
-    timeout: std::time::Duration,
+    deadline: std::time::Instant,
     tmp: &Path,
     what: &str,
     below: Below,
+    whole: W,
     mut take: F,
 ) -> Result<Below, EngineError>
 where
     F: FnMut(&[u8], &mut Below) + Send + 'static,
+    W: FnOnce(&crate::tools::ToolRun) -> bool,
 {
     let list = tmp.join(format!("below-{}", new_id()));
     let listed = async {
-        crate::tools::run_to_file(program, args, cwd, env, timeout, &list).await?.ok(what)?;
+        let run = crate::tools::run_to_file(program, args, cwd, env, left(deadline)?, &list).await?;
+        if !whole(&run) {
+            let said = run.stderr.trim().to_string();
+            run.ok(what)?;
+            return Err(EngineError::new(
+                ErrorCode::ToolFailed,
+                format!("{what}: a folder below that it could not read: {said}"),
+            ));
+        }
         let file = list.clone();
         tokio::task::spawn_blocking(move || {
             let mut below = below;
@@ -1198,65 +1392,68 @@ where
 }
 
 /// The look of 5.10 (`LOOK`, card E66c) into the folder `rel` below the
-/// workspace folder `folder` (empty: the workspace folder itself), ended at
-/// `deadline`, its places into `below`. A folder that is not there now has
-/// nothing; one that is no longer a folder is an error, as a look that
-/// cannot end.
-async fn look(tmp: &Path, folder: &Path, rel: &[u8], deadline: std::time::Instant, below: Below) -> Result<Below, EngineError> {
-    let inside = folder.join(OsStr::from_bytes(rel));
+/// workspace folder of `base` (empty: the workspace folder itself), ended
+/// at `deadline`, its places into `below`. A folder that is not there now
+/// has nothing; one that is no longer a folder is an error, as a look that
+/// cannot end. A folder below that the engine cannot search is skipped
+/// (`find_skipped_only`): Claude Code cannot reach below it either.
+async fn look(tmp: &Path, base: Arc<Base>, rel: &[u8], deadline: std::time::Instant, below: Below) -> Result<Below, EngineError> {
+    let inside = base.at(rel);
     match tokio::fs::symlink_metadata(&inside).await {
         Ok(meta) if meta.is_dir() => {}
         Err(error) if absent(&error) => return Ok(below),
         Ok(_) => return Err(EngineError::internal("a nested repository", "it is no longer a folder")),
         Err(error) => return Err(EngineError::internal("a nested repository", error)),
     }
-    let left = deadline.saturating_duration_since(std::time::Instant::now());
-    if left.is_zero() {
-        return Err(EngineError::new(
-            ErrorCode::ToolFailed,
-            format!(
-                "the look below the workspace folder did not end in {} seconds",
-                TOOL_TIMEOUT.as_secs()
-            ),
-        ));
-    }
-    let (place, from) = (folder.to_path_buf(), rel.to_vec());
-    let take = move |path: &[u8], below: &mut Below| take_looked(&place, &from, path, &mut below.places);
-    list_with(Path::new(FIND), &LOOK, &inside, &[], left, tmp, "find", below, take).await
+    let from = rel.to_vec();
+    let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, &inside));
+    let take = move |path: &[u8], below: &mut Below| take_looked(&base, &from, path, below);
+    list_with(Path::new(FIND), &LOOK, &inside, &[], deadline, tmp, "find", below, whole, take).await
 }
 
-/// The places below the workspace folder `folder` in a repository (5.10,
-/// card E66c): `LISTING` and `IGNORED`, each within `TOOL_TIMEOUT`, then the
-/// look into each nested repository that `LISTING` found, all within one
-/// `TOOL_TIMEOUT`. `git` and `env` are the engine's git and the environment
-/// of the project; `tmp` the folder of the lists. An error: a list or a
-/// look did not end.
-async fn listed_below(git: &Path, env: &[(String, String)], tmp: &Path, folder: &Path) -> Result<Below, EngineError> {
-    let place = folder.to_path_buf();
-    let tracked = move |path: &[u8], below: &mut Below| take_tracked(&place, path, below);
+/// The places below the workspace folder of `base` in a repository (5.10,
+/// card E66c): `LISTING` and `IGNORED`, then the look into each folder
+/// that they found to look into, all ended at `deadline`. `git` and `env`
+/// are the engine's git and the environment of the project; `top` the top
+/// folder of the repository, from which git names a folder that it could
+/// not open; `tmp` the folder of the lists. An error: a list or a look did
+/// not end.
+async fn listed_below(
+    git: &Path,
+    env: &[(String, String)],
+    tmp: &Path,
+    base: Arc<Base>,
+    top: &Path,
+    deadline: std::time::Instant,
+) -> Result<Below, EngineError> {
+    let folder = base.folder.clone();
+    let whole = |run: &crate::tools::ToolRun| run.success() && git_skipped_only(&run.stderr, top);
+    let from = base.clone();
+    let listed = move |path: &[u8], below: &mut Below| take_listed(&from, path, below);
     let mut below = list_with(
         git,
         &LISTING,
-        folder,
+        &folder,
         env,
-        TOOL_TIMEOUT,
+        deadline,
         tmp,
         "git ls-files",
         Below::default(),
-        tracked,
+        whole,
+        listed,
     )
     .await?;
     if below.unlisted {
         return Ok(below);
     }
-    let ignored = |path: &[u8], below: &mut Below| take_dot_claude(path, &mut below.places);
-    below = list_with(git, &IGNORED, folder, env, TOOL_TIMEOUT, tmp, "git ls-files", below, ignored).await?;
-    let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
-    for repo in std::mem::take(&mut below.repos) {
+    let from = base.clone();
+    let ignored = move |path: &[u8], below: &mut Below| take_ignored(&from, path, below);
+    below = list_with(git, &IGNORED, &folder, env, deadline, tmp, "git ls-files", below, whole, ignored).await?;
+    for rel in std::mem::take(&mut below.looks) {
         if below.unlisted {
             break;
         }
-        below = look(tmp, folder, &repo, deadline, below).await?;
+        below = look(tmp, base.clone(), &rel, deadline, below).await?;
     }
     Ok(below)
 }
@@ -1265,10 +1462,9 @@ async fn listed_below(git: &Path, env: &[(String, String)], tmp: &Path, folder: 
 /// `walk` (5.10, card E66c): each with no link followed on the way from
 /// `folder` (`Walk::place_below`) and the line rule for its files, its
 /// entries marked `below`. Places that are not known make the walk
-/// `unlisted`; so does a place whose first part is `<main>` (`is_below`: it
-/// cannot be shown apart from the places of the main folder), and a name
-/// that is not UTF-8 is one entry that is not plain, with no digest. Not
-/// async.
+/// `unlisted`. A place whose first part is `<main>` (`is_below`: it cannot
+/// be shown apart from the places of the main folder) and a name that is
+/// not UTF-8 are named in `bad_name`, with no digest. Not async.
 fn below_places(folder: &Path, below: &Below, walk: &mut Walk) {
     if below.unlisted {
         walk.unlisted = true;
@@ -1285,11 +1481,12 @@ fn below_places(folder: &Path, below: &Below, walk: &mut Walk) {
             }
             Ok(rel) => {
                 tracing::warn!(place = %rel, "a place below the workspace folder cannot be shown apart from the places of the main folder (CONTRACTS-5.md 5.10)");
-                walk.unlisted = true;
+                walk.bad_name.get_or_insert_with(|| format!("./{rel}"));
             }
             Err(_) => {
-                walk.bad_name = true;
-                walk.push(String::from_utf8_lossy(place).into_owned(), EntryKind::Other, Vec::new(), 0, false);
+                let lossy = String::from_utf8_lossy(place).into_owned();
+                walk.bad_name.get_or_insert_with(|| lossy.clone());
+                walk.push(lossy, EntryKind::Other, Vec::new(), 0, false);
             }
         }
     }
@@ -1448,19 +1645,41 @@ fn refused(walk: &Walk, kind: pb::AgentKind, name: &str) -> Failed {
     }
 }
 
-/// The notice of rule 6 when there is no digest: the places below the
-/// workspace folder are not known (card E66c), the places are too large, an
-/// entry cannot be read (the first by its path), or a name holds a control
-/// character (or is not UTF-8).
+/// The notice of rule 6 when there is no digest: the places are too large,
+/// an entry cannot be read (the first by its path: a folder of a place that
+/// cannot be listed is one that git cannot list either, and its path tells
+/// more), the places below the workspace folder are not known (card E66c),
+/// a name cannot be shown (not UTF-8, or a place below named `<main>`), or
+/// a name holds a control character (the first such path, each control
+/// character as its escape).
 fn no_digest(walk: &Walk, name: &str) -> Failed {
-    let text = if walk.unlisted {
-        format!("The config of {name} in this workspace cannot be read: {BELOW_UNLISTED}. Make it readable on the host, then press Retry.")
-    } else if walk.over {
+    let text = if walk.over {
         format!("The config of {name} in this workspace is too large to show. Make it smaller on the host, then press Retry.")
     } else if let Some(path) = walk.unreadable.iter().min() {
         format!("The config of {name} in this workspace cannot be read: {path}. Make it readable on the host, then press Retry.")
+    } else if walk.unlisted {
+        format!("The config of {name} in this workspace cannot be read: {BELOW_UNLISTED}. Make it readable on the host, then press Retry.")
+    } else if let Some(path) = &walk.bad_name {
+        format!(
+            "The config of {name} in this workspace has a file name that it cannot show: {path}. Rename it on the host, then press Retry."
+        )
     } else {
-        format!("The config of {name} in this workspace has a file name with a control character. Rename it on the host, then press Retry.")
+        let path: String = walk
+            .found
+            .iter()
+            .map(|found| found.entry.path.as_str())
+            .filter(|path| path.chars().any(char::is_control))
+            .min()
+            .unwrap_or_default()
+            .chars()
+            .map(|c| match c.is_control() {
+                true => c.escape_default().to_string(),
+                false => c.to_string(),
+            })
+            .collect();
+        format!(
+            "The config of {name} in this workspace has a file name with a control character: {path}. Rename it on the host, then press Retry."
+        )
     };
     Failed::new(text, "fix_on_host")
 }
@@ -1513,52 +1732,85 @@ fn shown_config(walk: &Walk) -> pb::ProjectConfig {
     config
 }
 
+/// The notice of a check of 5.10 for Claude that the engine could not make
+/// (an error of the engine, not of the places): `retry`, and the prompt
+/// waits (it fails closed).
+fn not_checked(workspace_id: &str, error: EngineError) -> Failed {
+    tracing::error!(%error, workspace = %workspace_id, "the Claude config of a workspace could not be checked");
+    Failed::new(
+        format!(
+            "Pitwall could not check the config of Claude Code in this workspace: {}. The prompt waits in the queue.",
+            error.message
+        ),
+        "retry",
+    )
+}
+
 impl Engine {
     /// The check of 5.10 for the Claude places of a workspace (decision 41),
     /// with the files of now (the places below the workspace folder listed
     /// again, card E66c): `Ok` when they are plain or allowed with these
     /// bytes, else the notice of a refused start (rules 3, 6 and 8). It
     /// fails closed: an error of the engine is a notice with `retry`.
-    /// `agent_id` is the entry of the chat, for its name in the texts. It
-    /// holds no lock of a chat: the caller's own, if any, stays held.
+    /// `agent_id` is the entry of the chat, for its name in the texts. The
+    /// listings take up to `TOOL_TIMEOUT`: the caller holds no lock of a
+    /// chat (the end of a turn, a stop). A moment of the check that holds
+    /// the lock lists first with no lock (`claude_below`), then checks with
+    /// that list under it (`claude_checked`).
     pub(super) async fn claude_config(&self, workspace_id: &str, agent_id: &str) -> Result<(), Failed> {
-        self.claude_check(workspace_id, agent_id, false).await
+        let listed = self.claude_below(workspace_id).await;
+        self.claude_checked(workspace_id, agent_id, listed, false).await
     }
 
-    /// `claude_config` at a `commands_changed` frame of a live Claude
-    /// process (5.10, card E66c). The notice of rule 3 has as `subject` the
-    /// first entry of the places below the workspace folder that is not
-    /// plain, when there is one (card E66b): not an earlier entry that the
-    /// owner allowed.
-    pub(super) async fn claude_listing(&self, workspace_id: &str, agent_id: &str) -> Result<(), Failed> {
-        self.claude_check(workspace_id, agent_id, true).await
+    /// The places below the folder of a workspace for Claude Code, listed
+    /// with the files of now (5.10, card E66c): all the listings and looks
+    /// within one `TOOL_TIMEOUT` (`AgentWaits::listing`, which a test makes
+    /// short). The caller holds no lock of a chat. A list or a look that
+    /// cannot end is in the answer (`Below::unlisted`); an error of the
+    /// engine is the notice of `not_checked`.
+    pub(super) async fn claude_below(&self, workspace_id: &str) -> Result<Below, Failed> {
+        let deadline = std::time::Instant::now() + self.agent_waits().listing;
+        let listed = async {
+            let workspace = self.workspace(workspace_id)?;
+            let project = self.project(&workspace.project_id)?;
+            let folder = workspace_folder(self.paths(), &project, &workspace);
+            let (row, home, place) = (project.clone(), self.inner.options.home.clone(), folder.clone());
+            let around = tokio::task::spawn_blocking(move || Around::of(&place, &row, &home))
+                .await
+                .map_err(|error| EngineError::internal("the project's own config", error))?;
+            Ok(self.below(&folder, &project, &around, deadline).await)
+        };
+        listed.await.map_err(|error| not_checked(workspace_id, error))
     }
 
-    /// `claude_config`; `below_first` is the subject rule of
-    /// `claude_listing`.
-    async fn claude_check(&self, workspace_id: &str, agent_id: &str, below_first: bool) -> Result<(), Failed> {
+    /// The check of 5.10 for the Claude places of a workspace with the
+    /// places below its folder of `listed` (`claude_below`, card E66c): the
+    /// rest is walked with the files of now. As `claude_config`; with
+    /// `below_first`, at a `commands_changed` frame of a live Claude
+    /// process, the notice of rule 3 has as `subject` the first entry of
+    /// the places below the workspace folder that is not plain, when there
+    /// is one (card E66b): not an earlier entry that the owner allowed.
+    pub(super) async fn claude_checked(
+        &self,
+        workspace_id: &str,
+        agent_id: &str,
+        listed: Result<Below, Failed>,
+        below_first: bool,
+    ) -> Result<(), Failed> {
+        let below = listed?;
         let checked = async {
             let name = self
                 .store(|s| s.agent(agent_id))?
                 .map_or_else(|| agent_id.to_string(), |agent| agent.name);
             let workspace = self.workspace(workspace_id)?;
             let project = self.project(&workspace.project_id)?;
-            self.config_check(&workspace, &project, pb::AgentKind::Claude, &name, below_first)
+            self.config_check(&workspace, &project, pb::AgentKind::Claude, &name, below_first, Some(below))
                 .await
         };
         match checked.await {
             Ok(Check::Plain | Check::Allowed) => Ok(()),
             Ok(Check::Refused(failed)) => Err(failed),
-            Err(error) => {
-                tracing::error!(%error, workspace = %workspace_id, "the Claude config of a workspace could not be checked");
-                Err(Failed::new(
-                    format!(
-                        "Pitwall could not check the config of Claude Code in this workspace: {}. The prompt waits in the queue.",
-                        error.message
-                    ),
-                    "retry",
-                ))
-            }
+            Err(error) => Err(not_checked(workspace_id, error)),
         }
     }
 
@@ -1570,8 +1822,10 @@ impl Engine {
     /// (an idle one now, with the reason `stopped`; one in a turn at the
     /// end of that turn, by `on_frame`), with the notice of a refused start;
     /// the prompt that waits stays `ACCEPTED`, and no start follows by
-    /// itself. One chat locked at a time, and none during the walk.
+    /// itself. One chat locked at a time, and none during the listing and
+    /// the walk; one listing for all of them (card E66c).
     pub(super) async fn check_claude_processes(self, workspace_id: String, from: String) {
+        let mut listed = None;
         for chat in self.all_chats().into_iter().filter(|chat| chat.workspace_id == workspace_id) {
             let (agent, generation) = {
                 let st = chat.state.lock().await;
@@ -1584,7 +1838,11 @@ impl Engine {
                     _ => continue,
                 }
             };
-            let Err(refused) = self.claude_config(&workspace_id, &agent).await else {
+            if listed.is_none() {
+                listed = Some(self.claude_below(&workspace_id).await);
+            }
+            let below = listed.clone().unwrap_or_else(|| Ok(Below::default()));
+            let Err(refused) = self.claude_checked(&workspace_id, &agent, below, false).await else {
                 continue;
             };
             let mut st = chat.state.lock().await;
@@ -1625,22 +1883,30 @@ impl Engine {
     /// listings of git and the looks into the nested repositories
     /// (`listed_below`). Else, and when git failed because that `.git` entry
     /// went away meanwhile (there is none, and git lists nothing), the look
-    /// from the workspace folder (`look`), within `TOOL_TIMEOUT`: Claude
-    /// Code's question to git fails there, so it skips no folder. A list
-    /// or a look that cannot end (an error, the time limit) is not known;
-    /// the log has why. The lists go through files of `state/tmp`, which
-    /// are removed.
-    async fn below(&self, folder: &Path, project: &ProjectRow, around: &Around) -> Below {
+    /// from the workspace folder (`look`): Claude Code's question to git
+    /// fails there, so it skips no folder. All of them end at `deadline`
+    /// (one `TOOL_TIMEOUT` for one check). A list or a look that cannot end
+    /// (an error, the time limit) is not known; the log has why. The lists
+    /// go through files of `state/tmp`, which are removed. The caller holds
+    /// no lock of a chat.
+    async fn below(&self, folder: &Path, project: &ProjectRow, around: &Around, deadline: std::time::Instant) -> Below {
         let tmp = self.paths().tmp();
         if let Err(error) = tokio::fs::create_dir_all(&tmp).await {
             return unlisted("the folder state/tmp", &error);
         }
+        let base = {
+            let folder = folder.to_path_buf();
+            match tokio::task::spawn_blocking(move || Base::of(&folder)).await {
+                Ok(base) => Arc::new(base),
+                Err(error) => return unlisted("the workspace folder", &error),
+            }
+        };
         let dot_git = around.root.join(".git");
         if tokio::fs::symlink_metadata(&dot_git).await.is_ok() {
             let listed = async {
                 let tools = self.tools()?;
                 let env = self.project_env(project)?;
-                listed_below(&tools.git, &env, &tmp, folder).await
+                listed_below(&tools.git, &env, &tmp, base.clone(), &around.root, deadline).await
             };
             match listed.await {
                 Ok(below) => return below,
@@ -1650,24 +1916,24 @@ impl Engine {
                 Err(error) => return unlisted("the listing of git", &error),
             }
         }
-        let deadline = std::time::Instant::now() + TOOL_TIMEOUT;
-        look(&tmp, folder, b"", deadline, Below::default())
+        look(&tmp, base, b"", deadline, Below::default())
             .await
             .unwrap_or_else(|error| unlisted("the look below the workspace folder", &error))
     }
 
     /// The places of `kind` of a workspace, walked with the files of now
     /// (`walk_workspace`; for Claude Code the places below the workspace
-    /// folder are listed first, `below`). With `above` and for a `FOLDER`
-    /// project, the first place above it that is not plain (rule 8,
-    /// `above_not_plain`) comes too: when there is one, nothing else is
-    /// walked.
+    /// folder of `listed`, or listed first with `below` when there is no
+    /// list). With `above` and for a `FOLDER` project, the first place
+    /// above it that is not plain (rule 8, `above_not_plain`) comes too:
+    /// when there is one, nothing else is walked.
     async fn walk_now(
         &self,
         workspace: &pb::Workspace,
         project: &ProjectRow,
         kind: pb::AgentKind,
         above: bool,
+        listed: Option<Below>,
     ) -> Result<(Walk, Option<String>), EngineError> {
         let folder = workspace_folder(self.paths(), project, workspace);
         let above = above && project.kind == pb::ProjectKind::Folder;
@@ -1681,8 +1947,12 @@ impl Engine {
         if above.is_some() {
             return Ok((Walk::default(), above));
         }
-        let below = match kind {
-            pb::AgentKind::Claude => self.below(&folder, project, &around).await,
+        let below = match (kind, listed) {
+            (pb::AgentKind::Claude, Some(below)) => below,
+            (pb::AgentKind::Claude, None) => {
+                let deadline = std::time::Instant::now() + self.agent_waits().listing;
+                self.below(&folder, project, &around, deadline).await
+            }
             _ => Below::default(),
         };
         let walked = tokio::task::spawn_blocking(move || walk_workspace(&folder, kind, &below, &around))
@@ -1694,7 +1964,7 @@ impl Engine {
     /// The places of `kind` of a workspace, walked with the files of now
     /// (`walk_now`).
     async fn walk_of(&self, workspace: &pb::Workspace, project: &ProjectRow, kind: pb::AgentKind) -> Result<Walk, EngineError> {
-        Ok(self.walk_now(workspace, project, kind, false).await?.0)
+        Ok(self.walk_now(workspace, project, kind, false, None).await?.0)
     }
 
     /// The check of 5.10 for `kind` in a workspace, before any program of
@@ -1709,11 +1979,12 @@ impl Engine {
         kind: pb::AgentKind,
         name: &str,
     ) -> Result<Check, EngineError> {
-        self.config_check(workspace, project, kind, name, false).await
+        self.config_check(workspace, project, kind, name, false, None).await
     }
 
-    /// `project_config_check`; `below_first` is the subject rule of
-    /// `claude_listing`.
+    /// `project_config_check`, with the places below the workspace folder
+    /// of `listed` for Claude Code; `below_first` is the subject rule of
+    /// `claude_checked`.
     async fn config_check(
         &self,
         workspace: &pb::Workspace,
@@ -1721,8 +1992,9 @@ impl Engine {
         kind: pb::AgentKind,
         name: &str,
         below_first: bool,
+        listed: Option<Below>,
     ) -> Result<Check, EngineError> {
-        let (walked, above) = self.walk_now(workspace, project, kind, true).await?;
+        let (walked, above) = self.walk_now(workspace, project, kind, true, listed).await?;
         if let Some(path) = above {
             return Ok(Check::Refused(Failed::new(
                 format!(
@@ -1821,6 +2093,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pitwall_core::limits::TOOL_TIMEOUT;
     use serde_json::json;
 
     const HOOKS: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch x"}]}]}}"#;
@@ -2703,21 +2976,36 @@ mod tests {
         places.iter().map(|place| String::from_utf8_lossy(place).into_owned()).collect()
     }
 
-    /// What `take_tracked` takes from the paths `listed` of `LISTING`
-    /// (paths in `folder`, looked at on the disk): the places, and the
-    /// nested repositories, as text.
-    fn tracked(folder: &Path, listed: &[&str]) -> (Vec<String>, Vec<String>) {
-        let mut below = Below::default();
-        for path in listed {
-            take_tracked(folder, path.as_bytes(), &mut below);
-        }
-        let repos = below.repos.iter().map(|repo| String::from_utf8_lossy(repo).into_owned()).collect();
-        (texts(&below.places), repos)
+    /// The folders to look into of a `Below`, as text.
+    fn looks(below: &Below) -> Vec<String> {
+        below.looks.iter().map(|rel| String::from_utf8_lossy(rel).into_owned()).collect()
     }
 
-    /// The places that `take_tracked` takes from `listed`, as text.
+    /// What `take_listed` takes from the paths `listed` of `LISTING` (paths
+    /// in `folder`, looked at on the disk): the places, and the folders to
+    /// look into, as text.
+    fn tracked(folder: &Path, listed: &[&str]) -> (Vec<String>, Vec<String>) {
+        let base = Base::of(folder);
+        let mut below = Below::default();
+        for path in listed {
+            take_listed(&base, path.as_bytes(), &mut below);
+        }
+        (texts(&below.places), looks(&below))
+    }
+
+    /// The places that `take_listed` takes from `listed`, as text.
     fn places_of(folder: &Path, listed: &[&str]) -> Vec<String> {
         tracked(folder, listed).0
+    }
+
+    /// True when the disk under `folder` opens a name with another case of
+    /// its letters, as the disk of a Mac does by default.
+    fn case_folds(folder: &Path) -> bool {
+        let probe = folder.join("case-probe");
+        std::fs::create_dir_all(&probe).expect("folder");
+        let folds = std::fs::metadata(folder.join("CASE-PROBE")).is_ok();
+        std::fs::remove_dir(&probe).expect("remove");
+        folds
     }
 
     #[test]
@@ -3000,44 +3288,44 @@ mod tests {
         assert!(walked.found.iter().any(|found| found.entry.path == "<main>/.claude/commands/c.md"));
     }
 
-    /// Card E66c: the places of the listed paths. Each `<D>/.claude/skills/`
-    /// with something in it (the names with no case, `D` not empty); none
-    /// inside another place or inside the prompt folders of the workspace's
-    /// own `.claude/`; a link named `.claude`, a link named `skills` in a
-    /// `.claude`, and a link to a folder whose target holds
-    /// `.claude/skills`.
+    /// Card E66c: the places of the listed paths. Each `<D>/.claude/skills`
+    /// that the disk has, for a path with a part `.claude` (no case) and a
+    /// part after it (`D` not empty): the disk of a Mac opens `skills` for
+    /// `ſkills` and for `sKills` with the Kelvin sign, which git lists as
+    /// they are written. None inside another place or inside the prompt
+    /// folders of the workspace's own `.claude/`, and none where the disk
+    /// has no `skills`.
     #[test]
     fn e66c_the_places_of_the_listed_paths() {
         let dir = tempfile::tempdir().expect("temp dir");
         let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        let listed = [
+            "sub/.claude/skills/mark/SKILL.md",
+            "a/b c/.Claude/skills/x/SKILL.md",
+            "a/.claude/skills/y/.claude/skills/z/SKILL.md",
+            ".claude/skills/own/SKILL.md",
+            ".claude/skills/own/.claude/skills/x/SKILL.md",
+            ".claude/commands/n/.claude/skills/x/SKILL.md",
+            ".claude/rules/r/.claude/skills/x/SKILL.md",
+            "only/.claude/settings.json",
+            "docs/skills/x.md",
+            "README.md",
+        ];
+        for path in listed {
+            write(&w.join(path), "plain");
+        }
         assert_eq!(
-            places_of(
-                &w,
-                &[
-                    "sub/.claude/skills/mark/SKILL.md",
-                    "a/b c/.Claude/Skills/x/SKILL.md",
-                    "a/.claude/skills/y/.claude/skills/z/SKILL.md",
-                    "nest/.claude/skills/",
-                    ".claude/skills/own/SKILL.md",
-                    ".claude/skills/own/.claude/skills/x/SKILL.md",
-                    ".claude/commands/n/.claude/skills/x/SKILL.md",
-                    ".claude/rules/r/.claude/skills/x/SKILL.md",
-                    "only/.claude/skills",
-                    "only/.claude/settings.json",
-                    "docs/skills/x.md",
-                    "README.md",
-                ]
-            ),
+            places_of(&w, &listed),
             [
                 ".claude/rules/r/.claude/skills",
                 "a/.claude/skills",
-                "a/b c/.Claude/Skills",
-                "nest/.claude/skills",
+                "a/b c/.Claude/skills",
                 "sub/.claude/skills"
             ]
         );
         // A place inside another is not taken, and one taken before the
         // place around it goes.
+        write(&w.join("p/.claude/skills/q/.claude/skills/x/SKILL.md"), "plain");
         assert_eq!(
             places_of(&w, &["p/.claude/skills/q/.claude/skills/x/SKILL.md", "p/.claude/skills/x/SKILL.md"]),
             ["p/.claude/skills"]
@@ -3047,59 +3335,122 @@ mod tests {
         take_place(&mut places, b"p/.claude/skills".to_vec());
         assert_eq!(places.into_iter().collect::<Vec<_>>(), [b"p/.claude/skills".to_vec()]);
 
-        // Links: the place behind each, whose walk finds the link.
-        let outside = w.join("outside");
+        // The disk decides: `ſkills` (U+017F) and `sKills` (U+212A) are
+        // `skills` on the disk of a Mac.
+        if case_folds(&w) {
+            let odd = ["long/.claude/\u{17F}kills/x/SKILL.md", "kelvin/.Claude/s\u{212A}ills/x/SKILL.md"];
+            for path in odd {
+                write(&w.join(path), "plain");
+            }
+            assert_eq!(places_of(&w, &odd), ["kelvin/.Claude/skills", "long/.claude/skills"]);
+        }
+    }
+
+    /// Card E66c: the places of the listed links, each one whose walk finds
+    /// the link: a link named `.claude`; a link in a `.claude` that the disk
+    /// opens as `skills` (one named so, dangling or not, or `ſkills`); a
+    /// link to a folder whose target holds `.claude/skills`; a link to the
+    /// workspace folder, to a folder above it or to a folder inside it. And
+    /// the folders to look into: an entry with `/` at its end (git lists a
+    /// repository that it does not ignore so), and an entry that is a
+    /// folder on the disk (a gitlink of the index).
+    #[test]
+    fn e66c_the_places_of_the_listed_links_and_repositories() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let w = top.join("w");
+        let outside = top.join("outside");
         write(&outside.join("t/.claude/skills/u/SKILL.md"), "plain");
         write(&outside.join("plain/x.md"), "plain");
-        std::fs::create_dir_all(w.join("d")).expect("folder");
-        std::os::unix::fs::symlink(outside.join("t/.claude"), w.join("d/.claude")).expect("link");
-        std::fs::create_dir_all(w.join("e/.claude")).expect("folder");
-        std::os::unix::fs::symlink("/nonexistent-e66c", w.join("e/.claude/skills")).expect("link");
-        std::os::unix::fs::symlink(outside.join("t"), w.join("l")).expect("link");
-        std::os::unix::fs::symlink(outside.join("plain"), w.join("m")).expect("link");
-        std::os::unix::fs::symlink(outside.join("plain/x.md"), w.join("n.md")).expect("link");
-        std::os::unix::fs::symlink("/nonexistent-e66c", w.join("o")).expect("link");
-        std::os::unix::fs::symlink(outside.join("t/.claude"), w.join(".claude")).expect("link");
-        assert_eq!(
-            places_of(&w, &["d/.claude", "e/.claude/skills", "l", "m", "n.md", "o", ".claude"]),
-            ["d/.claude/skills", "e/.claude/skills", "l/.claude/skills"],
-            "the workspace's own `.claude` is rule 1's"
-        );
+        for folder in ["d", "e/.claude", "q/.claude", "up", "inner/x"] {
+            std::fs::create_dir_all(w.join(folder)).expect("folder");
+        }
+        symlink(outside.join("t/.claude"), w.join("d/.claude")).expect("link");
+        symlink("/nonexistent-e66c", w.join("e/.claude/skills")).expect("link");
+        symlink(outside.join("plain/x.md"), w.join("q/.claude/settings.json")).expect("link");
+        symlink(outside.join("t"), w.join("l")).expect("link");
+        symlink(outside.join("plain"), w.join("m")).expect("link");
+        symlink(outside.join("plain/x.md"), w.join("n.md")).expect("link");
+        symlink("/nonexistent-e66c", w.join("o")).expect("link");
+        symlink(outside.join("t/.claude"), w.join(".claude")).expect("link");
+        symlink("..", w.join("up/self")).expect("link");
+        symlink(&w, w.join("ws")).expect("link");
+        symlink(&top, w.join("above")).expect("link");
+        symlink("/", w.join("root")).expect("link");
+        symlink(w.join("inner/x"), w.join("in")).expect("link");
+        let mut listed = vec![
+            "d/.claude",
+            "e/.claude/skills",
+            "q/.claude/settings.json",
+            "l",
+            "m",
+            "n.md",
+            "o",
+            ".claude",
+            "up/self",
+            "ws",
+            "above",
+            "root",
+            "in",
+        ];
+        let mut expected = vec![
+            "above/.claude/skills",
+            "d/.claude/skills",
+            "e/.claude/skills",
+            "in/.claude/skills",
+            "l/.claude/skills",
+            "root/.claude/skills",
+            "up/self/.claude/skills",
+            "ws/.claude/skills",
+        ];
+        if case_folds(&w) {
+            std::fs::create_dir_all(w.join("k/.claude")).expect("folder");
+            symlink(outside.join("t/.claude/skills"), w.join("k/.claude/\u{17F}kills")).expect("link");
+            listed.push("k/.claude/\u{17F}kills");
+            expected.insert(4, "k/.claude/skills");
+        }
+        assert_eq!(places_of(&w, &listed), expected, "the workspace's own `.claude` is rule 1's");
 
-        // Nested repositories: an entry with `/` at its end (git lists a
-        // repository that it does not ignore so), and an entry that is a
-        // folder on the disk (a gitlink of the index); not a link, a file,
-        // or an entry that is not there. A repository named `.claude`, or
-        // inside a `.claude`, gives that place too.
         std::fs::create_dir_all(w.join("g/h")).expect("folder");
-        std::fs::create_dir_all(w.join("x/.Claude")).expect("folder");
-        std::fs::create_dir_all(w.join("y/.claude/skills")).expect("folder");
+        std::fs::create_dir_all(w.join("x/.claude/skills")).expect("folder");
         write(&w.join("f.txt"), "a file");
         assert_eq!(
-            tracked(&w, &["n/", "g/h", "x/.Claude", "y/.claude/skills", "l", "f.txt", "gone"]),
+            tracked(&w, &["nest/", "g/h", "x/.claude", "m", "f.txt", "gone"]),
             (
-                vec![
-                    "l/.claude/skills".to_string(),
-                    "x/.Claude/skills".to_string(),
-                    "y/.claude/skills".to_string()
-                ],
-                vec![
-                    "n".to_string(),
-                    "g/h".to_string(),
-                    "x/.Claude".to_string(),
-                    "y/.claude/skills".to_string()
-                ]
+                vec!["x/.claude/skills".to_string()],
+                vec!["nest".to_string(), "g/h".to_string(), "x/.claude".to_string()]
             )
         );
     }
 
     /// Card E66c: the entries of `IGNORED`. Each part named `.claude` with a
-    /// folder before it gives its place (git lists an ignored `.claude/`
-    /// whole, and every level of a folder that holds only ignored files);
-    /// the workspace's own, and an entry with no `.claude`, none.
+    /// folder before it gives its place when the disk has its `skills` (git
+    /// lists an ignored `.claude/` whole, and every level of a folder that
+    /// holds only ignored files, or a file alone); the workspace's own, an
+    /// entry with no `.claude`, and a `.claude` with no `skills`, none. An
+    /// entry whose path git reads as a pattern is looked into when it is a
+    /// folder, and gives the places of a link when it is a link.
     #[test]
     fn e66c_the_places_of_the_ignored_entries() {
-        let mut places = BTreeSet::new();
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        for folder in [
+            "sub/.claude/skills",
+            "a/b/.Claude/skills",
+            "c/.claude/skills/x/.claude/skills",
+            "d/.claude/skills",
+            ".claude/skills/x/.claude/skills",
+            "e/.claude",
+            ".env*/x",
+            "s[1]/.claude/skills",
+        ] {
+            std::fs::create_dir_all(w.join(folder)).expect("folders");
+        }
+        write(&w.join("a?b"), "a file");
+        std::os::unix::fs::symlink(&w, w.join("l\\x")).expect("link");
+        let base = Base::of(&w);
+        let mut below = Below::default();
         for entry in [
             "sub/.claude/",
             "a/b/.Claude/settings.local.json",
@@ -3110,14 +3461,26 @@ mod tests {
             "node_modules/",
             "ign/",
             "d/.claude",
-            "e/.claudex/",
+            "e/.claude/",
+            "f/.claudex/",
+            ".env*/",
+            "a?b",
+            "l\\x",
+            "s[1]/",
         ] {
-            take_dot_claude(entry.as_bytes(), &mut places);
+            take_ignored(&base, entry.as_bytes(), &mut below);
         }
         assert_eq!(
-            texts(&places),
-            ["a/b/.Claude/skills", "c/.claude/skills", "d/.claude/skills", "sub/.claude/skills"]
+            texts(&below.places),
+            [
+                "a/b/.Claude/skills",
+                "c/.claude/skills",
+                "d/.claude/skills",
+                "l\\x/.claude/skills",
+                "sub/.claude/skills"
+            ]
         );
+        assert_eq!(looks(&below), [".env*", "s[1]"]);
     }
 
     /// Card E66c: the places below, walked. The line rule; a link on the
@@ -3177,7 +3540,7 @@ mod tests {
             let mut alone = Below::default();
             std::fs::create_dir_all(w.join(link).parent().expect("a parent")).expect("folders");
             std::os::unix::fs::symlink(w.join(target), w.join(link)).expect("link");
-            take_tracked(&w, link.as_bytes(), &mut alone);
+            take_listed(&Base::of(&w), link.as_bytes(), &mut alone);
             let walked = walk_workspace(&w, pb::AgentKind::Claude, &alone, &by_git(&w));
             let first = walked.found.iter().find(|found| !found.plain && found.below).expect("not plain");
             assert_eq!((first.entry.path.as_str(), first.entry.kind), (link, EntryKind::Link), "{link}");
@@ -3193,17 +3556,54 @@ mod tests {
         gone.places.insert(b"h/.claude/skills".to_vec());
         let walked = walk_workspace(&w, pb::AgentKind::Claude, &gone, &by_git(&w));
         assert!(!walked.found.iter().any(|found| found.below));
+    }
 
-        // A folder named `<main>` cannot be shown apart from the main
-        // folder's places, and a name that is not UTF-8 has no digest.
+    /// Card E66c: a place below whose first part is `<main>` (it cannot be
+    /// shown apart from the main folder's places) and a name that is not
+    /// UTF-8: not plain, no digest, and the notice names the path; a
+    /// control character too, as its escape.
+    #[test]
+    fn e66c_the_notice_names_a_name_that_cannot_be_shown() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
         let mut odd = Below::default();
         odd.places.insert(b"<main>/.claude/skills".to_vec());
         let walked = walk_workspace(&w, pb::AgentKind::Claude, &odd, &by_git(&w));
-        assert!(walked.unlisted && !walked.plain() && walked.digest().is_none());
+        assert!(!walked.plain() && walked.digest().is_none());
+        assert_eq!(
+            no_digest(&walked, "Claude Code").text,
+            "The config of Claude Code in this workspace has a file name that it cannot show: ./<main>/.claude/skills. Rename it on the host, then press Retry."
+        );
         let mut odd = Below::default();
         odd.places.insert(b"x\xff/.claude/skills".to_vec());
         let walked = walk_workspace(&w, pb::AgentKind::Claude, &odd, &by_git(&w));
-        assert!(walked.bad_name && !walked.plain() && walked.digest().is_none());
+        assert!(!walked.plain() && walked.digest().is_none());
+        assert_eq!(
+            no_digest(&walked, "Claude Code").text,
+            "The config of Claude Code in this workspace has a file name that it cannot show: x\u{FFFD}/.claude/skills. Rename it on the host, then press Retry."
+        );
+        write(&w.join(".claude/a\tb"), "plain");
+        let walked = walk(&w, pb::AgentKind::Claude);
+        assert!(walked.digest().is_none());
+        assert_eq!(
+            no_digest(&walked, "Claude Code").text,
+            "The config of Claude Code in this workspace has a file name with a control character: .claude/a\\tb. Rename it on the host, then press Retry."
+        );
+    }
+
+    /// Card E66c: a `.git` file and a `commondir` with a byte order mark
+    /// (U+FEFF) around their text: the trim of JavaScript, which Claude
+    /// Code runs, takes it, so the main folder is found.
+    #[test]
+    fn e66c_a_git_file_with_a_byte_order_mark() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = std::fs::canonicalize(dir.path()).expect("resolve");
+        let gitdir = top.join("main/.git/worktrees/w");
+        let (main, folder) = worktree(&top, &gitdir.to_string_lossy());
+        write(&folder.join(".git"), &format!("\u{FEFF}gitdir: {}\u{FEFF}\n", gitdir.display()));
+        assert_eq!(main_folder(&folder).expect("read"), Some(main.clone()));
+        write(&gitdir.join("commondir"), "\u{FEFF}../..\u{FEFF}\n");
+        assert_eq!(main_folder(&folder).expect("read"), Some(main));
     }
 
     /// Card E66c: the places that are not known make the walk not plain,
@@ -3234,11 +3634,14 @@ mod tests {
     /// Card E66c: the look into a folder (a nested repository, or a
     /// workspace in no repository). It finds every folder named `.claude`
     /// at any depth (with no case, in a `.git` folder too) and not inside
-    /// one, goes into no link, and takes the places of each link; the
-    /// workspace's own `.claude` is rule 1's. Many entries are no bound.
-    /// More than `PROJECT_CONFIG_FILES_MAX` places, a folder that `find`
-    /// cannot read, a deadline that has passed, and a nested repository
-    /// that is no longer a folder: not known. Every list is removed.
+    /// one, whose `skills` the disk has; goes into no link, and takes the
+    /// places of each link; the workspace's own `.claude` is rule 1's. Many
+    /// entries are no bound, nor are many `.claude` folders with no
+    /// `skills`. A folder that the engine cannot search is skipped (Claude
+    /// Code cannot reach below it either); one that it can search and not
+    /// read, more than `PROJECT_CONFIG_FILES_MAX` places, a deadline that
+    /// has passed, and a nested repository that is no longer a folder: not
+    /// known. Every list is removed.
     #[tokio::test]
     async fn e66c_the_look_into_a_folder() {
         use std::os::unix::fs::PermissionsExt;
@@ -3249,7 +3652,8 @@ mod tests {
         write(&w.join(".claude/skills/own/SKILL.md"), "plain");
         write(&w.join("a/b/c/.claude/skills/s/SKILL.md"), "plain");
         write(&w.join("a/b/c/.claude/x/.claude/skills/s/SKILL.md"), "inside a place");
-        write(&w.join("nest/.git/x/.Claude/settings.json"), "{}");
+        write(&w.join("nest/.git/x/.Claude/skills/s/SKILL.md"), "plain");
+        write(&w.join("nest/.git/y/.claude/settings.json"), "{}");
         write(&top.join("outside/.claude/skills/s/SKILL.md"), "plain");
         std::fs::create_dir_all(w.join("in")).expect("folder");
         std::os::unix::fs::symlink(top.join("outside"), w.join("in/l")).expect("link");
@@ -3260,8 +3664,9 @@ mod tests {
         for n in 0..=WALK_ENTRIES_MAX {
             std::fs::write(many.join(format!("f{n}.js")), "").expect("write");
         }
+        let base = Arc::new(Base::of(&w));
         let deadline = || std::time::Instant::now() + TOOL_TIMEOUT;
-        let below = look(&tmp, &w, b"", deadline(), Below::default()).await.expect("the look");
+        let below = look(&tmp, base.clone(), b"", deadline(), Below::default()).await.expect("the look");
         assert!(!below.unlisted);
         assert_eq!(
             texts(&below.places),
@@ -3279,40 +3684,91 @@ mod tests {
                 .any(|found| found.entry.path == "in/l" && !found.plain && found.below)
         );
         // Into a folder below: the paths are relative to the workspace.
-        let below = look(&tmp, &w, b"a/b", deadline(), Below::default()).await.expect("the look");
+        let below = look(&tmp, base.clone(), b"a/b", deadline(), Below::default())
+            .await
+            .expect("the look");
         assert_eq!(texts(&below.places), ["a/b/c/.claude/skills"]);
-        let gone = look(&tmp, &w, b"gone", deadline(), Below::default()).await.expect("nothing");
+        let gone = look(&tmp, base.clone(), b"gone", deadline(), Below::default())
+            .await
+            .expect("nothing");
         assert!(gone.places.is_empty() && !gone.unlisted);
         write(&w.join("file"), "a file");
-        assert!(look(&tmp, &w, b"file", deadline(), Below::default()).await.is_err());
-        assert!(look(&tmp, &w, b"", std::time::Instant::now(), Below::default()).await.is_err());
+        assert!(look(&tmp, base.clone(), b"file", deadline(), Below::default()).await.is_err());
+        assert!(
+            look(&tmp, base.clone(), b"", std::time::Instant::now(), Below::default())
+                .await
+                .is_err()
+        );
 
+        // A folder that the engine cannot search: skipped. One that it can
+        // search and not read: not known.
         let closed = w.join("closed");
-        std::fs::create_dir_all(closed.join("x")).expect("folder");
+        write(&closed.join("x/.claude/skills/s/SKILL.md"), "behind a closed folder");
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o000)).expect("mode");
-        let failed = look(&tmp, &w, b"", deadline(), Below::default()).await;
+        let skipped = look(&tmp, base.clone(), b"", deadline(), Below::default()).await;
+        std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o111)).expect("mode");
+        let searchable = look(&tmp, base.clone(), b"", deadline(), Below::default()).await;
         std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        assert!(failed.is_err(), "a folder that find cannot read");
+        let skipped = skipped.expect("a folder that the engine cannot search is skipped");
+        assert_eq!(texts(&skipped.places).len(), 4, "{:?}", texts(&skipped.places));
+        assert!(searchable.is_err(), "a folder that the engine can search and not read");
 
         let places = top.join("places");
         for n in 0..=PROJECT_CONFIG_FILES_MAX {
             std::fs::create_dir_all(places.join(format!("p{n}/.claude"))).expect("folder");
         }
+        let at = Arc::new(Base::of(&places));
+        let none = look(&tmp, at.clone(), b"", deadline(), Below::default()).await.expect("the look");
+        assert!(!none.unlisted && none.places.is_empty(), "no `skills`: no place, and no bound");
+        for n in 0..=PROJECT_CONFIG_FILES_MAX {
+            std::fs::create_dir_all(places.join(format!("p{n}/.claude/skills"))).expect("folder");
+        }
         assert!(
-            look(&tmp, &places, b"", deadline(), Below::default())
+            look(&tmp, at.clone(), b"", deadline(), Below::default())
                 .await
                 .expect("the look")
                 .unlisted
         );
         std::fs::remove_dir_all(places.join("p0")).expect("remove");
         assert!(
-            !look(&tmp, &places, b"", deadline(), Below::default())
-                .await
-                .expect("the look")
-                .unlisted,
+            !look(&tmp, at, b"", deadline(), Below::default()).await.expect("the look").unlisted,
             "at the bound"
         );
         assert!(std::fs::read_dir(&tmp).expect("tmp").next().is_none(), "the lists are removed");
+    }
+
+    /// Card E66c: the errors of `find` and of git about the folders that
+    /// they could not open: whole only when each is a folder that the
+    /// engine cannot search, and every line of `find` is such an error.
+    #[test]
+    fn e66c_the_folders_that_a_listing_could_not_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        for folder in ["shut", "open", "searchable"] {
+            std::fs::create_dir_all(w.join(folder).join("x")).expect("folder");
+        }
+        std::fs::set_permissions(w.join("shut"), std::fs::Permissions::from_mode(0o000)).expect("mode");
+        std::fs::set_permissions(w.join("searchable"), std::fs::Permissions::from_mode(0o111)).expect("mode");
+        let found = |text: &str| find_skipped_only(text, &w);
+        let git = |text: &str| git_skipped_only(text, &w);
+        let results = (
+            found("find: ./shut: Permission denied\n"),
+            found("find: ./searchable: Permission denied\n"),
+            found("find: ./open: Permission denied\n"),
+            found("find: ./shut: Permission denied\nfind: fts_read: Permission denied\n"),
+            found("find: ./shut: No such file or directory\n"),
+            found(""),
+            git(""),
+            git("warning: could not open directory 'shut/': Permission denied\n"),
+            git("warning: could not open directory 'searchable/': Permission denied\n"),
+            git("warning: could not open directory 'shut\n"),
+            git("hint: something else\n"),
+        );
+        for folder in ["shut", "searchable"] {
+            std::fs::set_permissions(w.join(folder), std::fs::Permissions::from_mode(0o755)).expect("mode");
+        }
+        assert_eq!(results, (true, false, false, false, false, false, true, true, false, false, true));
     }
 
     /// Card E66c: a list, read from its file as it goes: a path of any
@@ -3322,6 +3778,8 @@ mod tests {
     fn e66c_the_places_of_a_list_read_from_its_file() {
         let dir = tempfile::tempdir().expect("temp dir");
         let w = std::fs::canonicalize(dir.path()).expect("resolve");
+        let base = Arc::new(Base::of(&w));
+        std::fs::create_dir_all(w.join("sub/.claude/skills")).expect("folders");
         let list = w.join("list");
         std::fs::write(
             &list,
@@ -3329,21 +3787,22 @@ mod tests {
         )
         .expect("write");
         let mut below = Below::default();
+        let from = base.clone();
         read_list(&list, &mut below, &mut |path: &[u8], below: &mut Below| {
-            take_tracked(&w, path, below)
+            take_listed(&from, path, below)
         });
         assert!(!below.unlisted);
-        assert_eq!(
-            below.places.into_iter().collect::<Vec<_>>(),
-            [b"sub/.claude/skills".to_vec(), b"x\xff/.claude/skills".to_vec()]
-        );
+        assert_eq!(below.places.into_iter().collect::<Vec<_>>(), [b"sub/.claude/skills".to_vec()]);
         let read = |list: &Path| {
             let mut below = Below::default();
             read_list(list, &mut below, &mut |path: &[u8], below: &mut Below| {
-                take_dot_claude(path, &mut below.places)
+                take_ignored(&base, path, below)
             });
             below
         };
+        for n in 0..=PROJECT_CONFIG_FILES_MAX {
+            std::fs::create_dir_all(w.join(format!("p{n}/.claude/skills"))).expect("folders");
+        }
         let many: Vec<u8> = (0..=PROJECT_CONFIG_FILES_MAX)
             .flat_map(|n| format!("p{n}/.claude/skills/s/SKILL.md\0").into_bytes())
             .collect();

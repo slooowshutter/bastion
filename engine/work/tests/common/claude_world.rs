@@ -20,6 +20,7 @@ use pitwall_protocol::pb::command_result::Result as Outcome;
 use serde_json::{Value, json};
 
 use super::codex_world::{CodexWorld, notices, turn_completed};
+use super::engine_world::EngineWorld;
 use super::{git, write};
 
 /// The start of the notice of a refused start (5.10 rule 3).
@@ -112,7 +113,14 @@ pub struct ClaudeWorld {
 
 impl ClaudeWorld {
     pub async fn new() -> ClaudeWorld {
-        let c = CodexWorld::new("text", &["--hub-ready", "--only-hub"]).await;
+        ClaudeWorld::new_with(false).await
+    }
+
+    /// `new`; with `stand_in_git`, the engine's git is the stand-in of
+    /// `common::stand_in_git` (`git_hold`, `git_sleep`).
+    pub async fn new_with(stand_in_git: bool) -> ClaudeWorld {
+        let w = EngineWorld::new_with("exit 1", stand_in_git).await;
+        let c = CodexWorld::new_on(w, "text", &["--hub-ready", "--only-hub"]).await;
         let claude = c.bin.join("claude");
         write(&claude, &STAND_IN.replace("BIN_FOLDER", &c.bin.to_string_lossy()));
         std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
@@ -187,6 +195,54 @@ impl ClaudeWorld {
     /// The stand-in waits after `commands_changed`, or does not.
     pub fn hold(&self, hold: bool) {
         self.flag("hold", hold);
+    }
+
+    /// The folder of the stand-in git (`new_with`).
+    fn git_bin(&self) -> PathBuf {
+        self.c.w.top.join("git-bin")
+    }
+
+    /// Each `ls-files` of the stand-in git waits while this is on.
+    pub fn git_hold(&self, hold: bool) {
+        match hold {
+            true => write(&self.git_bin().join("hold"), "1"),
+            false => {
+                let _ = std::fs::remove_file(self.git_bin().join("hold"));
+            }
+        }
+    }
+
+    /// Waits until an `ls-files` of the stand-in git waits (`git_hold`).
+    pub async fn git_held(&self) {
+        let deadline = std::time::Instant::now() + super::engine_world::PATIENCE;
+        while !self.git_bin().join("held").exists() {
+            assert!(std::time::Instant::now() < deadline, "no listing of git waited");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// Each `ls-files` of the stand-in git sleeps `seconds` first (none
+    /// with 0).
+    pub fn git_sleep(&self, seconds: f64) {
+        write(
+            &self.git_bin().join("sleep"),
+            &if seconds > 0.0 { seconds.to_string() } else { String::new() },
+        );
+    }
+
+    /// Waits up to 10 seconds for the lists of the listings below the
+    /// workspace folder to be gone from `state/tmp`: a check at the end of
+    /// a turn may still run.
+    pub async fn lists_gone(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            let left = self.c.w.tmp_files();
+            if left.is_empty() {
+                return;
+            }
+            assert!(std::time::Instant::now() < deadline, "the lists are removed: {left:?}");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     pub fn claude_starts(&self) -> Vec<Value> {

@@ -264,7 +264,11 @@ impl CodexWorld {
     /// An engine, a git project `demo` with one workspace, and the wrapper
     /// with `fixture` and the flags of the replay agent.
     pub async fn new(fixture: &str, flags: &[&str]) -> CodexWorld {
-        let w = EngineWorld::new("exit 1").await;
+        CodexWorld::new_on(EngineWorld::new("exit 1").await, fixture, flags).await
+    }
+
+    /// `new` on the engine `w`.
+    pub async fn new_on(w: EngineWorld, fixture: &str, flags: &[&str]) -> CodexWorld {
         let bin = w.top.join("bin");
         let replay = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/codex-stream/replay_agent.py");
         let replay = std::fs::canonicalize(replay).expect("the replay agent");

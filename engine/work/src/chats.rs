@@ -60,6 +60,7 @@ use pitwall_core::limits::{
     AGENT_IDLE_STOP, AGENT_INIT_MAX, AGENT_INIT_WAIT, AGENT_INTERRUPT_WAIT, AGENT_PROCESSES_MAX, AGENT_REQUEST_WAIT, AGENT_STATUS_WAIT,
     AGENTS_STOP_MAX, ATTACHMENT_IMAGE_MAX_BYTES, CHAT_TITLE_MAX, CHATS_MAX, HUB_CALL_MAX, HUB_READY_WAIT, OPEN_ITEM_TEXT_MAX_BYTES,
     PORT_BLOCK, PROBE_WAIT, PROMPT_BLOCKS_MAX, PROMPT_PREVIEW_MAX_BYTES, PROMPT_QUEUE_MAX, PROMPT_TEXT_MAX_BYTES, SESSION_SUBSCRIBER_QUEUE,
+    TOOL_TIMEOUT,
 };
 use pitwall_protocol::ids::{is_valid_id, new_id};
 use pitwall_protocol::pb;
@@ -103,6 +104,9 @@ pub struct AgentWaits {
     /// `AGENT_STATUS_WAIT`: `debug config` and `debug agent` of OpenCode
     /// (7.1, card E60).
     pub status: Duration,
+    /// `TOOL_TIMEOUT`: all the listings and looks of one check of 5.10 for
+    /// Claude Code, of the places below the workspace folder (card E66c).
+    pub listing: Duration,
 }
 
 impl Default for AgentWaits {
@@ -115,6 +119,7 @@ impl Default for AgentWaits {
             interrupt: AGENT_INTERRUPT_WAIT,
             probe: PROBE_WAIT,
             status: AGENT_STATUS_WAIT,
+            listing: TOOL_TIMEOUT,
         }
     }
 }
@@ -362,6 +367,15 @@ pub(crate) struct State {
     starting: Option<(u64, u64)>,
     /// The number of the newest start beside the lock.
     start_tokens: u64,
+    /// The places below the workspace folder are listed beside the lock
+    /// before the head of the queue goes to the live Claude process with
+    /// this number (CONTRACTS-5.md 5.10, card E66c): the listing comes back
+    /// to `start_head` with its list.
+    listing: Option<u64>,
+    /// A check of 5.10 at a `commands_changed` frame runs beside the lock
+    /// for the live Claude process with this number (card E66c); `true`:
+    /// another frame came meanwhile, so one more check follows it.
+    frame_check: Option<(u64, bool)>,
     /// The highest number of a stop of the owner that took the lock
     /// (`owner_stop`). A start begins with it, not with the count of now:
     /// a stop that counted before the start began, and takes the lock
@@ -373,11 +387,26 @@ pub(crate) struct State {
     model_provider: bool,
 }
 
-/// What a start of a Codex or ACP process made beside the lock, before its
-/// program runs (`Engine::begin_start`).
+/// What a start of a process made beside the lock, before its program runs
+/// (`Engine::begin_start`).
 enum Prepared {
     Codex(codex::CodexPrep),
     Acp(acp::AcpPrep),
+    Claude(ClaudePrep),
+}
+
+/// The places below the workspace folder for Claude Code that a listing
+/// beside the lock gave (`Engine::claude_below`, card E66c), or the notice
+/// of an engine that could not list them; `None` when none was made.
+type Listed = Option<Result<project_config::Below, Failed>>;
+
+/// What a start of a Claude process made beside the lock (CONTRACTS-5.md
+/// 5.10, card E66c): its agent entry, and the places below the workspace
+/// folder, listed with no lock held. The rest of the check is walked under
+/// the lock, right before the program runs.
+struct ClaudePrep {
+    agent: pb::Agent,
+    below: project_config::Below,
 }
 
 /// Frees `starting` when a start beside the lock ends while it is still
@@ -1480,37 +1509,6 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts the Claude process of a chat (6.2), with the lock of the
-    /// chat held throughout. A Codex or ACP chat gets a start beside the
-    /// lock (`begin_start`; CONTRACTS-5.md sections 5 and 7), also for
-    /// `list_models` (11.2). A start that failed is the notice of 18.6.
-    ///
-    /// A boxed future: the reader task that it starts comes back here for
-    /// the next prompt, and the compiler needs the type of one of the two.
-    fn start_process<'a>(
-        &'a self,
-        chat: &'a Arc<Chat>,
-        st: &'a mut State,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Failed>> + Send + 'a>> {
-        Box::pin(self.start_process_now(chat, st))
-    }
-
-    async fn start_process_now(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), Failed> {
-        // In a planned stop nothing starts, and that is no notice.
-        if self.chats_stopping() {
-            return Err(Failed::stopped());
-        }
-        // Codex and ACP never start under the lock: their side commands run
-        // beside it (`begin_start`).
-        if st.decoder.kind() != AgentKind::Claude {
-            self.begin_start(chat, st);
-            return Ok(());
-        }
-        let stops = st.stops_seen;
-        let agent = self.entry_of(st)?;
-        self.start_claude(chat, st, &agent, stops).await
-    }
-
     /// The entry of the chat's agent, read at each start: a change of its
     /// command counts from the next process (CONTRACTS-5.md 3.3). An entry
     /// that the registry does not hold, or of another kind, is the notice
@@ -1525,17 +1523,19 @@ impl Engine {
         Ok(agent)
     }
 
-    /// A start of a Codex or ACP process beside the lock of the chat (lead
-    /// additions 2 and 20 of card E61): the check of 5.10 and the side
-    /// commands of the agent (`config/read`, `debug config`, `debug agent`)
-    /// run with no lock held, so `stop_chat`, an interrupt, `send_prompt`
-    /// and the snapshot of the host never wait for them. Each side command
-    /// of OpenCode starts only while the start holds (`start_holds`), and
-    /// `stop_chat` and an archive kill its group (`AcpState::kill_side`).
-    /// Then, under the lock again, the start goes on only when it still
-    /// holds, and the place passes the check of 5.10 with its files of
-    /// that moment; the stop of the owner is compared once more right
-    /// before the program runs.
+    /// A start of a process beside the lock of the chat (lead additions 2
+    /// and 20 of card E61; for Claude Code card E66c): the check of 5.10
+    /// and the side commands of the agent (`config/read`, `debug config`,
+    /// `debug agent`), and for Claude Code the listings of the places below
+    /// the workspace folder, run with no lock held, so `stop_chat`, an
+    /// interrupt, `send_prompt` and the snapshot of the host never wait for
+    /// them. Each side command of OpenCode starts only while the start
+    /// holds (`start_holds`), and `stop_chat` and an archive kill its group
+    /// (`AcpState::kill_side`). Then, under the lock again, the start goes
+    /// on only when it still holds, and the place passes the check of 5.10
+    /// with its files of that moment (for Claude Code, with the places
+    /// below of the listing); the stop of the owner is compared once more
+    /// right before the program runs.
     fn begin_start(&self, chat: &Arc<Chat>, st: &mut State) {
         st.start_tokens += 1;
         let token = st.start_tokens;
@@ -1639,41 +1639,54 @@ impl Engine {
         self.publish_chat(st);
     }
 
-    /// What a start of a Codex or ACP process does before its program runs,
-    /// with no lock of the chat (5.10, 5.8, 7.1).
+    /// What a start of a process does before its program runs, with no
+    /// lock of the chat (5.10, 5.8, 7.1): for Claude Code the listings of
+    /// the places below the workspace folder (card E66c).
     async fn prepare_start(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<Prepared, Failed> {
         match kind_of_entry(agent) {
             Some(AgentKind::Codex) => self.codex_prepare(chat, token, agent, account).await.map(Prepared::Codex),
             Some(AgentKind::Acp) => self.acp_prepare(chat, token, agent).await.map(Prepared::Acp),
-            _ => Err(Failed::new(format!("{NO_AGENT}."), "manage_agents")),
+            Some(AgentKind::Claude) => {
+                let below = self.claude_below(&chat.workspace_id).await?;
+                Ok(Prepared::Claude(ClaudePrep {
+                    agent: agent.clone(),
+                    below,
+                }))
+            }
+            None => Err(Failed::new(format!("{NO_AGENT}."), "manage_agents")),
         }
     }
 
-    /// The start of a prepared Codex or ACP process, under the lock of the
-    /// chat, after `start_holds`: each kind checks 5.10 again and the stop
-    /// of the owner once more right before its program runs.
+    /// The start of a prepared process, under the lock of the chat, after
+    /// `start_holds`: each kind checks 5.10 again and the stop of the owner
+    /// once more right before its program runs.
     async fn spawn_prepared(&self, chat: &Arc<Chat>, st: &mut State, prepared: Prepared, token: u64) -> Result<(), Failed> {
         match prepared {
             Prepared::Codex(prepared) => self.codex_spawn(chat, st, prepared, token).await,
             Prepared::Acp(prepared) => self.acp_spawn(chat, st, prepared, token).await,
+            Prepared::Claude(prepared) => self.start_claude(chat, st, prepared, token).await,
         }
     }
 
-    /// Starts the Claude process of a chat and writes `initialize` (6.2).
-    /// The answer comes to the reader task. The check of the project's own
-    /// config of Claude Code (CONTRACTS-5.md 5.10, decision 41) is the last
-    /// await before the program runs: not plain and not allowed, no program
-    /// runs, and the notice is the one of a refused start. Then a stop that
-    /// came meanwhile, or the planned stop of the engine, starts nothing.
-    /// Each failure has its button (18.6): the program not found `install`,
-    /// every other one `retry`.
-    async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, agent: &pb::Agent, stops: u64) -> Result<(), Failed> {
+    /// Starts the Claude process of a chat and writes `initialize` (6.2),
+    /// under the lock, after `start_holds` (a start beside the lock, card
+    /// E66c). The answer comes to the reader task. The check of the
+    /// project's own config of Claude Code (CONTRACTS-5.md 5.10, decision
+    /// 41), with the places below the workspace folder that `prep` listed
+    /// beside the lock and the other places walked now, is the last await
+    /// before the program runs: not plain and not allowed, no program runs,
+    /// and the notice is the one of a refused start. Then a stop that came
+    /// meanwhile, or the planned stop of the engine, starts nothing
+    /// (`start_holds` once more). Each failure has its button (18.6): the
+    /// program not found `install`, every other one `retry`.
+    async fn start_claude(&self, chat: &Arc<Chat>, st: &mut State, prep: ClaudePrep, token: u64) -> Result<(), Failed> {
+        let ClaudePrep { agent, below } = prep;
         let tools = self.tool_start(&st.row).await.map_err(Failed::retry)?;
         let program = claude_program(self.paths()).map_err(|error| claude_failed(error, true))?;
         let spec = self.agent_spec(st, &tools, program).map_err(Failed::retry)?;
-        self.claude_config(&chat.workspace_id, &st.row.agent).await?;
+        self.claude_checked(&chat.workspace_id, &st.row.agent, Ok(below), false).await?;
         self.pause_point("claude:spawn").await;
-        if self.chats_stopping() || chat.stops.load(Ordering::SeqCst) != stops {
+        if !self.start_holds(chat, st, token)? {
             return Err(Failed::stopped());
         }
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
@@ -1721,20 +1734,24 @@ impl Engine {
 
     /// CONTRACTS-5.md 5.10, before a prompt is delivered to a live Claude
     /// process (CONTRACTS-3.md 6.4, before the note `turn`): true when the
-    /// place of the workspace passes the check with its files of now. Else
-    /// the process, which is idle, is stopped with the reason `stopped`,
-    /// the notice of a refused start is written (once for this process),
-    /// and the prompt stays `ACCEPTED` until `retry_chat` starts a process
-    /// whose check passes.
-    async fn claude_config_holds(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+    /// place of the workspace passes the check, with the places below the
+    /// workspace folder of `listed` (listed beside the lock right before,
+    /// `list_before_prompt`, card E66c) and the other places walked now.
+    /// Else the process, which is idle, is stopped with the reason
+    /// `stopped`, the notice of a refused start is written (once for this
+    /// process), and the prompt stays `ACCEPTED` until `retry_chat` starts
+    /// a process whose check passes.
+    async fn claude_config_holds(&self, chat: &Arc<Chat>, st: &mut State, listed: Listed) -> bool {
         let already = st.run.as_ref().is_some_and(|run| run.config_refused);
-        let refused = match already {
+        let refused = match (already, listed) {
             // The check failed during its turn: the notice is written.
-            true => None,
-            false => match self.claude_config(&chat.workspace_id, &st.row.agent).await {
+            (true, _) => None,
+            (false, Some(listed)) => match self.claude_checked(&chat.workspace_id, &st.row.agent, listed, false).await {
                 Ok(()) => return true,
                 Err(refused) => Some(refused),
             },
+            // Not reached: `start_head` lists first.
+            (false, None) => Some(Failed::retry(EngineError::internal("the check of 5.10 before a prompt", "no list"))),
         };
         if let Some(run) = st.run.as_mut() {
             run.config_refused = true;
@@ -1747,24 +1764,112 @@ impl Engine {
         false
     }
 
+    /// CONTRACTS-5.md 5.10, before the head of the queue goes to a live
+    /// Claude process that is ready (card E66c): the places below the
+    /// workspace folder are listed in a task of its own, with no lock of
+    /// the chat held, and the task comes back to `start_head` with its
+    /// list (`listed_before_prompt`). One listing at a time for a process.
+    fn list_before_prompt(&self, chat: &Arc<Chat>, st: &mut State) {
+        let Some(generation) = st.run.as_ref().map(|run| run.generation) else {
+            return;
+        };
+        if st.listing == Some(generation) {
+            return;
+        }
+        st.listing = Some(generation);
+        let stops = st.stops_seen;
+        tokio::spawn(self.clone().listed_before_prompt(chat.clone(), generation, stops));
+    }
+
+    /// The listing of `list_before_prompt` for the process `generation`,
+    /// begun when the stops of the owner that took the lock were `stops`.
+    /// Then, under the lock again, it is taken back when the process is no
+    /// longer the same and live, or a stop of the owner came meanwhile (it
+    /// stops the process; `Chat::stops`), or the engine stops. Else the
+    /// head goes to the process with this list (`start_head_listed`).
+    ///
+    /// A boxed future, as `load_pictures`: `start_head` starts this task,
+    /// and this task comes back to `start_head`.
+    fn listed_before_prompt(
+        self,
+        chat: Arc<Chat>,
+        generation: u64,
+        stops: u64,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
+        Box::pin(async move {
+            let listed = self.claude_below(&chat.workspace_id).await;
+            let mut st = chat.state.lock().await;
+            if st.listing == Some(generation) {
+                st.listing = None;
+            }
+            let same = st.process.is_some() && st.run.as_ref().is_some_and(|run| run.generation == generation);
+            if !same || chat.stops.load(Ordering::SeqCst) != stops || self.chats_stopping() {
+                return;
+            }
+            self.start_head_listed(&chat, &mut st, false, Some(listed)).await;
+            self.publish_chat(&mut st);
+        })
+    }
+
     /// CONTRACTS-5.md 5.10, card E66c: a `commands_changed` frame of a live
     /// Claude process. The places of the workspace for Claude are checked
-    /// with the files of now (`Engine::claude_listing`: the places below the
-    /// workspace folder are listed again); when that check fails, the
-    /// process is stopped at once (`stop_at_once`). Nothing is matched by
-    /// the names that the frame lists. The answer: false when the process
-    /// was stopped. The lock of the chat is held from the frame to here: the
-    /// process is the same.
-    async fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
-        if !st.run.as_ref().is_some_and(|run| st.process.is_some() && !run.config_refused) {
-            return true;
-        }
-        let agent = st.row.agent.clone();
-        let Err(refused) = self.claude_listing(&chat.workspace_id, &agent).await else {
-            return true;
+    /// with the files of now in a task of its own (`check_at_frame`), which
+    /// lists the places below the workspace folder with no lock of the chat
+    /// held; the reader of the process goes on meanwhile. One such check at
+    /// a time for a process: a frame that comes during one asks for one
+    /// more after it. Nothing is matched by the names that the frame lists.
+    fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State) {
+        let Some(generation) = st
+            .run
+            .as_ref()
+            .filter(|run| st.process.is_some() && !run.config_refused)
+            .map(|run| run.generation)
+        else {
+            return;
         };
-        self.stop_at_once(chat, st, &refused);
-        false
+        match &mut st.frame_check {
+            Some((running, again)) if *running == generation => *again = true,
+            _ => {
+                st.frame_check = Some((generation, false));
+                tokio::spawn(self.clone().check_at_frame(chat.clone(), generation));
+            }
+        }
+    }
+
+    /// The check of `claude_commands` for the process `generation`: the
+    /// listing with no lock held, then, under the lock again, the rest of
+    /// the check with that list, when the process is still the same and
+    /// live (a stop of the owner meanwhile stopped it already). When the
+    /// check fails, the process is stopped at once (`stop_at_once`); the
+    /// notice of rule 3 has as `subject` the first entry below the
+    /// workspace folder that is not plain.
+    async fn check_at_frame(self, chat: Arc<Chat>, generation: u64) {
+        loop {
+            let listed = self.claude_below(&chat.workspace_id).await;
+            let mut st = chat.state.lock().await;
+            let live = st.process.is_some()
+                && st
+                    .run
+                    .as_ref()
+                    .is_some_and(|run| run.generation == generation && !run.config_refused);
+            let again = match &mut st.frame_check {
+                Some((running, again)) if *running == generation => std::mem::take(again),
+                _ => false,
+            };
+            if live {
+                let agent = st.row.agent.clone();
+                if let Err(refused) = self.claude_checked(&chat.workspace_id, &agent, listed, true).await {
+                    self.stop_at_once(&chat, &mut st, &refused);
+                    self.publish_chat(&mut st);
+                } else if again {
+                    continue;
+                }
+            }
+            if st.frame_check.is_some_and(|(running, _)| running == generation) {
+                st.frame_check = None;
+            }
+            return;
+        }
     }
 
     /// CONTRACTS-5.md 5.10, cards E66b and E66c: a live Claude process whose
@@ -1947,9 +2052,10 @@ impl Engine {
         }
         // CONTRACTS-5.md 5.10, card E66c: its commands changed (a skill
         // found below the workspace folder, among others): every place is
-        // checked again, and the process stops at once when one fails.
-        if recorded.listed && !self.claude_commands(chat, st).await {
-            return;
+        // checked again beside the lock, and the process stops at once
+        // when one fails.
+        if recorded.listed {
+            self.claude_commands(chat, st);
         }
         if let Some(run) = st.run.as_mut().filter(|run| !run.ready) {
             run.last_line = Instant::now();
@@ -2129,7 +2235,7 @@ impl Engine {
     /// the stop of CONTRACTS-3.md 7. It holds a stop of the engine up for
     /// the time of one check, whose walks are bounded (`WALK_ENTRIES_MAX`
     /// entries each, rule 6) and whose listings and looks of the places
-    /// below the workspace folder end within `TOOL_TIMEOUT` each (card
+    /// below the workspace folder end within one `TOOL_TIMEOUT` (card
     /// E66c).
     fn stop_taken(&self, chat: &Chat, st: &State, mut process: AgentProcess) {
         if st.run.as_ref().is_some_and(|run| run.config_refused) {
@@ -2268,6 +2374,14 @@ impl Engine {
     /// that is being stopped. Else the head goes to a process that is ready
     /// (after a `result`), or it waits: the owner looks first.
     async fn start_head(&self, chat: &Arc<Chat>, st: &mut State, asked: bool) {
+        self.start_head_listed(chat, st, asked, None).await;
+    }
+
+    /// `start_head`. `listed`: the places below the workspace folder that
+    /// `list_before_prompt` listed beside the lock for the live Claude
+    /// process right before (card E66c). With none, the head of the queue
+    /// goes to a live Claude process only after such a listing.
+    async fn start_head_listed(&self, chat: &Arc<Chat>, st: &mut State, asked: bool, listed: Listed) {
         // In a planned stop nothing starts, and that is no notice.
         if st.turn.is_some() || self.chats_stopping() {
             return;
@@ -2282,16 +2396,9 @@ impl Engine {
             (None, _) if !asked => {}
             // A start beside the lock runs: it gives the head when it is ready.
             (None, _) if self.start_runs(chat, st) => {}
-            // Codex and ACP run their side commands beside the lock.
-            (None, _) if st.decoder.kind() != AgentKind::Claude => self.begin_start(chat, st),
-            (None, _) => {
-                if let Err(failed) = self.start_process(chat, st).await {
-                    self.notice_with(chat, st, pb::NoticeLevel::Error, &failed.text, failed.action, &failed.subject);
-                    if st.run.is_none() {
-                        self.park_again(chat, st);
-                    }
-                }
-            }
+            // Every kind starts beside the lock: Codex and ACP run their
+            // side commands there, Claude Code its listings (card E66c).
+            (None, _) => self.begin_start(chat, st),
             // The head waits for a process with the default model, or with
             // no session of before.
             (Some(run), true) if run.ready && (self.wants_default_model(st) || self.wants_new_session(st) || self.wants_new_tools(st)) => {
@@ -2303,14 +2410,22 @@ impl Engine {
                 if st.decoder.kind() == AgentKind::Acp && self.acp_before_prompt(chat, st).await {
                     return;
                 }
-                // Codex takes a picture as its path (CONTRACTS-5.md 5.3):
-                // its bytes are not read.
-                if st.decoder.kind() != AgentKind::Codex && !self.pictures_ready(chat, st) {
+                // CONTRACTS-5.md 5.10: a live Claude process reads its
+                // settings again, so its place is checked before each prompt:
+                // the places below the workspace folder are listed beside the
+                // lock first (card E66c), and the listing comes back here.
+                let claude = st.decoder.kind() == AgentKind::Claude;
+                let mut listed = listed;
+                if claude && listed.is_none() && !st.run.as_ref().is_some_and(|run| run.config_refused) {
+                    self.list_before_prompt(chat, st);
                     return;
                 }
-                // CONTRACTS-5.md 5.10: a live Claude process reads its
-                // settings again, so its place is checked before each prompt.
-                if st.decoder.kind() == AgentKind::Claude && !self.claude_config_holds(chat, st).await {
+                // Codex takes a picture as its path (CONTRACTS-5.md 5.3):
+                // its bytes are not read. The reading task takes the list.
+                if st.decoder.kind() != AgentKind::Codex && !self.pictures_ready(chat, st, &mut listed) {
+                    return;
+                }
+                if claude && !self.claude_config_holds(chat, st, listed).await {
                     return;
                 }
                 // Before the checkpoint: a restore must see the turn.
@@ -2338,8 +2453,9 @@ impl Engine {
     /// True when the head of the queue can be given to the agent: it has
     /// no picture, or its pictures are read. Else a task reads them, with
     /// no lock of the chat held over a file of megabytes, and comes back
-    /// to `start_head`.
-    fn pictures_ready(&self, chat: &Arc<Chat>, st: &mut State) -> bool {
+    /// to `start_head` with `listed` (the listing of a Claude check that
+    /// came before it, card E66c), which it takes.
+    fn pictures_ready(&self, chat: &Arc<Chat>, st: &mut State, listed: &mut Listed) -> bool {
         let (prompt_id, paths) = match (&st.again, st.queue.first()) {
             (Some(again), _) => (again.prompt_id.clone(), pictures_of(&again.blocks)),
             (None, Some(head)) => (head.row.prompt_id.clone(), pictures_of(&head.preview.blocks)),
@@ -2349,22 +2465,23 @@ impl Engine {
             return true;
         }
         if !std::mem::replace(&mut st.loading, true) {
-            tokio::spawn(self.clone().load_pictures(chat.clone(), prompt_id, paths));
+            tokio::spawn(self.clone().load_pictures(chat.clone(), prompt_id, paths, listed.take()));
         }
         false
     }
 
     /// Reads the pictures of one prompt, then gives the head of the queue
-    /// to a process that is ready. It starts no process: the owner can
-    /// have stopped the chat in between.
+    /// to a process that is ready, with `listed` (`pictures_ready`). It
+    /// starts no process: the owner can have stopped the chat in between.
     ///
-    /// A boxed future, as `start_process`: `start_head` starts this task,
-    /// and this task comes back to `start_head`.
+    /// A boxed future, as `listed_before_prompt`: `start_head` starts this
+    /// task, and this task comes back to `start_head`.
     fn load_pictures(
         self,
         chat: Arc<Chat>,
         prompt_id: String,
         paths: Vec<String>,
+        listed: Listed,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> {
         Box::pin(async move {
             let folder = self
@@ -2389,7 +2506,7 @@ impl Engine {
             let mut st = chat.state.lock().await;
             st.loading = false;
             st.loaded = Some((prompt_id, pictures));
-            self.start_head(&chat, &mut st, false).await;
+            self.start_head_listed(&chat, &mut st, false, listed).await;
             // Not given to the agent (no process is ready, or the head is
             // another prompt now): megabytes do not wait in memory. They
             // are read again when the head starts.
@@ -3466,6 +3583,8 @@ impl State {
             acp: acp::AcpState::default(),
             starting: None,
             start_tokens: 0,
+            listing: None,
+            frame_check: None,
             stops_seen: 0,
             model_provider: false,
         }
@@ -3894,12 +4013,13 @@ mod start_stop_tests {
         assert!(notices(&a.c.events(&chat.chat_id).await).is_empty());
     }
 
-    /// Item 6b, Claude: its start holds the lock throughout. A stop that
-    /// counts after its check of 5.10, right before the slot, starts no
-    /// process; nor does a stop that counted before the start read the
-    /// count and waits for the lock behind it: the start compares with the
-    /// stops that took the lock (`stops_seen`), never with the count of the
-    /// moment it began.
+    /// Item 6b, Claude: its start lists the places below the workspace
+    /// folder beside the lock (card E66c), then holds the lock from its
+    /// check of 5.10 to the program. A stop that counts after that check,
+    /// right before the slot, starts no process; nor does a stop that
+    /// counted before the start read the count and waits for the lock
+    /// behind it: the start compares with the stops that took the lock
+    /// (`stops_seen`), never with the count of the moment it began.
     #[tokio::test(flavor = "multi_thread")]
     async fn e61_a_stop_right_before_the_slot_starts_no_claude_process() {
         let c = CodexWorld::new("text", &FLAGS).await;

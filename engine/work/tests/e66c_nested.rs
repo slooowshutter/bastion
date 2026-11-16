@@ -13,10 +13,15 @@
 
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
+use std::time::{Duration, Instant};
+
 use common::claude_world::{ClaudeWorld as World, REFUSED, found_in, paths};
+use common::codex_world::notices;
 use common::{git, write};
 use pitwall_core::limits::PROJECT_CONFIG_FILES_MAX;
 use pitwall_protocol::pb;
+use pitwall_work::chats::AgentWaits;
 
 /// A skill that runs `touch` with no question when it is used.
 const ALLOWED_TOOLS: &str = "---\nname: mark\ndescription: Writes a marker file.\nallowed-tools: Bash(touch:*)\n---\nRun touch marker.\n";
@@ -67,7 +72,7 @@ async fn e66c_a_nested_skill_with_allowed_tools_refuses_the_start_tracked_or_not
     assert_eq!(notice.subject, "deep/er/.claude/skills/mark/SKILL.md");
     assert_eq!(notice.text, format!("{REFUSED}deep/er/.claude/skills/mark/SKILL.md."));
     assert!(w.claude_starts().is_empty());
-    assert!(w.c.w.tmp_files().is_empty(), "the list of git is removed: {:?}", w.c.w.tmp_files());
+    w.lists_gone().await;
 }
 
 /// The same skill in a folder that git ignores starts: Claude Code skips a
@@ -162,12 +167,13 @@ async fn e66c_a_bad_nested_skill_written_while_idle_stops_the_process_before_the
     assert_eq!(w.claude_starts().len(), 1);
 }
 
-/// A skill that appears during a turn (written by the process itself in a
-/// new folder `sub/deep/`, never listed: `user-invocable: false`) and a
-/// `commands_changed` after it: the process is stopped at once, in its
-/// turn. The owner allowed
-/// `.claude/settings.json` with hooks before: the subject of the notice is
-/// the entry below that failed, not the one that he allowed.
+/// A skill that the owner can type (the real Claude Code sends
+/// `commands_changed` only when that list changes) appears during a turn,
+/// written by the process itself in a new folder `sub/deep/`, and a
+/// `commands_changed` that lists it comes after it: the process is
+/// stopped at once, in its turn. The owner allowed `.claude/settings.json`
+/// with hooks before: the subject of the notice is the entry below that
+/// failed, not the one that he allowed.
 #[tokio::test(flavor = "multi_thread")]
 async fn e66c_a_bad_nested_skill_that_appears_mid_turn_kills_the_process_at_once() {
     let w = World::new().await;
@@ -179,15 +185,15 @@ async fn e66c_a_bad_nested_skill_that_appears_mid_turn_kills_the_process_at_once
     assert_eq!(notice.subject, ".claude/settings.json");
     w.allow(&w.read().await.digest).await;
 
-    w.plant(&[("sub/deep/.claude/skills/quiet/SKILL.md", QUIET_HOOKS)]);
-    w.found(&[]);
+    w.plant(&[("sub/deep/.claude/skills/deploy/SKILL.md", HOOKED_SKILL)]);
+    w.found(&[("deploy", &found_in("sub/deep", "Deploys."))]);
     w.hold(true);
     w.c.retry(&chat.chat_id).await;
     let notice = w.refusal(&chat.chat_id, 2).await;
-    assert_eq!(notice.subject, "sub/deep/.claude/skills/quiet/SKILL.md");
+    assert_eq!(notice.subject, "sub/deep/.claude/skills/deploy/SKILL.md");
     assert_eq!(
         notice.text,
-        format!("{REFUSED}.claude/settings.json, sub/deep/.claude/skills/quiet/SKILL.md.")
+        format!("{REFUSED}.claude/settings.json, sub/deep/.claude/skills/deploy/SKILL.md.")
     );
     w.killed(&chat.chat_id, 1, 1).await;
     assert_eq!(w.claude_starts().len(), 1);
@@ -271,7 +277,7 @@ async fn e66c_more_places_than_the_bound_and_a_git_that_fails_give_fix_on_host()
     assert_eq!((notice.text.as_str(), notice.subject.as_str()), (BELOW, ""));
     assert_eq!(w.read().await.digest, "");
     assert!(w.claude_starts().is_empty());
-    assert!(w.c.w.tmp_files().is_empty(), "the list of git is removed: {:?}", w.c.w.tmp_files());
+    w.lists_gone().await;
 
     std::fs::write(&index, kept).expect("write");
     w.c.retry(&chat.chat_id).await;
@@ -397,7 +403,7 @@ async fn e66c_an_ignore_line_on_claude_does_not_hide_a_nested_skill() {
     assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
     assert_eq!(w.claude_starts().len(), 1);
     assert!(w.read().await.files.is_empty());
-    assert!(w.c.w.tmp_files().is_empty(), "the lists are removed: {:?}", w.c.w.tmp_files());
+    w.lists_gone().await;
 }
 
 /// An untracked nested repository with its own `.git`, which ignores its
@@ -428,7 +434,7 @@ async fn e66c_a_nested_repository_is_looked_into_ignored_or_not() {
         format!("{REFUSED}vendor/lib/node_modules/p/.claude/skills/x/SKILL.md.")
     );
     assert!(w.claude_starts().is_empty());
-    assert!(w.c.w.tmp_files().is_empty(), "the lists are removed: {:?}", w.c.w.tmp_files());
+    w.lists_gone().await;
 }
 
 /// A gitlink of the index (as a submodule has), whose folder holds
@@ -518,4 +524,249 @@ async fn e66c_a_folder_project_with_a_deep_bad_skill_is_refused() {
     let ended = w.ended(&chat.chat_id, 1).await;
     assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
     assert_eq!(w.claude_starts().len(), 1);
+}
+
+/// Gives a folder back its mode 755 at the end of a test, also after an
+/// assert failed: the temp folder is removed then.
+struct Restore(std::path::PathBuf);
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o755));
+    }
+}
+
+/// Appends `lines` to the `.gitignore` of the workspace.
+fn ignore(w: &World, lines: &str) {
+    let path = w.folder().join(".gitignore");
+    let kept = std::fs::read_to_string(&path).expect("the .gitignore of the project");
+    write(&path, &format!("{kept}{lines}"));
+}
+
+/// A skill folder named `ſkills` (U+017F), committed: git lists it as it
+/// is written, and the disk of a Mac opens it as `skills`, so Claude Code
+/// loads it. The disk decides: with `allowed-tools`, it refuses the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_skills_folder_in_another_case_of_unicode_refuses_the_start() {
+    let w = World::new().await;
+    let folder = w.folder();
+    write(&folder.join("sub/.claude/\u{17F}kills/mark/SKILL.md"), ALLOWED_TOOLS);
+    w.commit();
+    assert!(git(&folder, &["ls-files", "-z"]).contains("sub/.claude/\u{17F}kills/mark/SKILL.md"));
+    assert!(
+        folder.join("sub/.claude/skills/mark/SKILL.md").exists(),
+        "the disk opens it as skills"
+    );
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "sub/.claude/skills/mark/SKILL.md");
+    assert_eq!(notice.text, format!("{REFUSED}sub/.claude/skills/mark/SKILL.md."));
+    assert!(w.claude_starts().is_empty());
+}
+
+/// A tracked link `L` to `.`, the workspace folder, and a skill with
+/// `allowed-tools` in an ignored folder `ign/`: through `L`, git's answer
+/// about `L/ign` is an error, and Claude Code loads that skill. The link is
+/// not plain: the notice names `L`, with no subject.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_link_to_the_workspace_folder_is_not_plain() {
+    let w = World::new().await;
+    let folder = w.folder();
+    ignore(&w, "ign/\n");
+    write(&folder.join("ign/.claude/skills/x/SKILL.md"), ALLOWED_TOOLS);
+    std::os::unix::fs::symlink(".", folder.join("L")).expect("link");
+    w.commit();
+    assert!(git(&folder, &["ls-files", "-s", "L"]).starts_with("120000 "), "a tracked link");
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "", "a link: no subject");
+    assert_eq!(notice.text, format!("{REFUSED}L."));
+    assert!(w.claude_starts().is_empty());
+}
+
+/// `.env*` and `!.env.example` in `.gitignore`, `.env.example` tracked: git
+/// ignores a folder named `.env*` and lists it whole. Claude Code asks git
+/// with that path as a pattern, which matches `.env.example`, so it is not
+/// ignored for it, and it loads the skills inside. The engine looks into
+/// it as into a nested repository: a skill with `allowed-tools` there
+/// refuses the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_an_ignored_folder_whose_path_is_a_pattern_is_looked_into() {
+    let w = World::new().await;
+    let folder = w.folder();
+    ignore(&w, ".env*\n!.env.example\n");
+    write(&folder.join(".env.example"), "KEY=\n");
+    w.commit();
+    write(&folder.join(".env*/.claude/skills/mark/SKILL.md"), ALLOWED_TOOLS);
+    let ignored = git(&folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"]);
+    assert!(ignored.lines().any(|line| line == ".env*/"), "{ignored}");
+    let asked = std::process::Command::new("git")
+        .args(["check-ignore", "-q", "--", ".env*"])
+        .current_dir(&folder)
+        .envs(common::git_env())
+        .status()
+        .expect("git runs");
+    assert_eq!(asked.code(), Some(1), "as a pattern, the path is not ignored");
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, ".env*/.claude/skills/mark/SKILL.md");
+    assert_eq!(notice.text, format!("{REFUSED}.env*/.claude/skills/mark/SKILL.md."));
+    assert!(w.claude_starts().is_empty());
+    w.lists_gone().await;
+}
+
+/// A `stop_chat` while the listing of a start waits (a git that has not
+/// ended yet): the listing runs with no lock of the chat held, so the stop
+/// returns at once; when git ends, the start is taken back, and nothing
+/// starts, with no notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_stop_during_a_slow_listing_returns_at_once_and_nothing_starts() {
+    let w = World::new_with(true).await;
+    let chat = w.claude_chat().await;
+    w.git_hold(true);
+    w.c.send(&chat.chat_id, READY).await;
+    w.git_held().await;
+    let stopped = tokio::time::timeout(Duration::from_secs(5), w.c.stop_chat(&chat.chat_id)).await;
+    w.git_hold(false);
+    assert!(stopped.is_ok(), "stop_chat waited for the listing");
+    w.lists_gone().await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(w.claude_starts().is_empty(), "{:?}", w.claude_starts());
+    assert_eq!(w.c.listed(&chat.chat_id).queued, 1, "the prompt waits");
+    assert!(notices(&w.c.events(&chat.chat_id).await).is_empty());
+}
+
+/// A git that never ends: the notice of `fix_on_host` after one
+/// `TOOL_TIMEOUT` (made short here, as the waits of section 20), not one
+/// for each listing. Then each listing of git takes 2 seconds of the 3:
+/// they share one deadline, so together they do not end in time. With a
+/// git of the usual speed, the start goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_git_that_never_ends_gives_fix_on_host_after_one_timeout() {
+    let w = World::new_with(true).await;
+    w.c.w.engine.set_agent_waits(AgentWaits {
+        listing: Duration::from_secs(3),
+        ..AgentWaits::default()
+    });
+    let chat = w.claude_chat().await;
+    w.git_hold(true);
+    let sent = Instant::now();
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 1).await;
+    let took = sent.elapsed();
+    assert_eq!(
+        (notice.level(), notice.text.as_str(), notice.subject.as_str()),
+        (pb::NoticeLevel::Error, BELOW, "")
+    );
+    assert!(took >= Duration::from_secs(3) && took < Duration::from_secs(30), "{took:?}");
+    assert!(w.claude_starts().is_empty());
+
+    w.git_hold(false);
+    w.git_sleep(2.0);
+    w.c.retry(&chat.chat_id).await;
+    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 2).await;
+    assert_eq!(notice.text, BELOW);
+    assert!(w.claude_starts().is_empty());
+
+    w.git_sleep(0.0);
+    w.c.retry(&chat.chat_id).await;
+    let ended = w.ended(&chat.chat_id, 1).await;
+    assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
+    assert_eq!(w.claude_starts().len(), 1);
+    w.lists_gone().await;
+}
+
+/// A `FOLDER` project with a folder that the engine cannot search
+/// (`vendor/lib/cache/locked`, mode 000) that holds a skill with
+/// `allowed-tools`: Claude Code cannot reach below it either, so the look
+/// skips it, and the start goes on. The same folder that the engine can
+/// search and not read (mode 111: Claude Code opens a path below it by its
+/// name): the places are not known, and the next prompt is not delivered.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_folder_that_cannot_be_searched_is_skipped() {
+    let w = World::new().await;
+    let (main, workspace) = folder_project(&w).await;
+    let locked = main.join("vendor/lib/cache/locked");
+    write(&locked.join("x/.claude/skills/mark/SKILL.md"), ALLOWED_TOOLS);
+    let _restore = Restore(locked.clone());
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("mode");
+    let chat = w.claude_chat_in(&workspace.workspace_id).await;
+    w.c.send(&chat.chat_id, READY).await;
+    w.passes(&chat.chat_id, 1).await;
+    assert_eq!(w.claude_starts().len(), 1);
+    w.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o111)).expect("mode");
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 1).await;
+    assert_eq!((notice.text.as_str(), notice.subject.as_str()), (BELOW, ""));
+    w.wait_exits(&chat.chat_id, 1).await;
+    assert_eq!(w.prompts().len(), 1, "the next prompt is not delivered");
+}
+
+/// 501 `.claude/settings.local.json` under an ignore line `.claude/`, and
+/// no `skills` anywhere: the bound counts only the places with a
+/// `.claude/skills`, so the start goes on with no notice.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_many_claude_folders_with_no_skills_start() {
+    let w = World::new().await;
+    let folder = w.folder();
+    ignore(&w, ".claude/\n");
+    for n in 0..=PROJECT_CONFIG_FILES_MAX {
+        write(&folder.join(format!("p{n}/.claude/settings.local.json")), "{}");
+    }
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    w.passes(&chat.chat_id, 1).await;
+    assert_eq!(w.claude_starts().len(), 1);
+}
+
+/// A global excludes file of the engine's git config that ignores `sub`:
+/// Claude Code does not read the engine's git config, so the listings
+/// leave it out (`-c core.excludesFile=`), and an untracked skill with
+/// `allowed-tools` in `sub/.claude/skills/` refuses the start. (One that
+/// ignores `skills` only would not tell: the listing of the ignored
+/// entries finds `sub/.claude/skills/`.)
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_the_global_excludes_file_of_the_engines_git_hides_nothing() {
+    let w = World::new().await;
+    let folder = w.folder();
+    let excludes = w.c.w.top.join("global-excludes");
+    write(&excludes, "sub\n");
+    let config = w.c.w.top.join("root/state/gitconfig").join(&w.c.project.organization_id);
+    let kept = std::fs::read_to_string(&config).unwrap_or_default();
+    write(&config, &format!("{kept}\n[core]\n\texcludesFile = {}\n", excludes.display()));
+    write(&folder.join("sub/.claude/skills/mark/SKILL.md"), ALLOWED_TOOLS);
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "sub/.claude/skills/mark/SKILL.md");
+    assert!(w.claude_starts().is_empty());
+}
+
+/// An ignore line `*.md` hides `sub/.claude/skills/x/SKILL.md` from the
+/// listing of the files that git does not ignore; with an empty folder
+/// beside it, git lists that file alone as ignored (not the folders above
+/// it). Its `.claude` part, not at its end, gives `sub`, which is not
+/// ignored, and Claude Code loads the skill: with `allowed-tools`, it
+/// refuses the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_an_ignored_file_in_a_place_gives_its_place() {
+    let w = World::new().await;
+    let folder = w.folder();
+    ignore(&w, "*.md\n");
+    write(&folder.join("sub/.claude/skills/x/SKILL.md"), ALLOWED_TOOLS);
+    std::fs::create_dir_all(folder.join("sub/.claude/skills/x/assets")).expect("folder");
+    let ignored = git(&folder, &["ls-files", "--others", "--ignored", "--exclude-standard", "--directory"]);
+    assert!(ignored.lines().any(|line| line == "sub/.claude/skills/x/SKILL.md"), "{ignored}");
+    assert!(!ignored.lines().any(|line| line.ends_with(".claude/")), "{ignored}");
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.refusal(&chat.chat_id, 1).await;
+    assert_eq!(notice.subject, "sub/.claude/skills/x/SKILL.md");
+    assert!(w.claude_starts().is_empty());
 }
