@@ -392,6 +392,23 @@ public final class PhoneModel {
     /// The answers on their way whose command got `done` from the host.
     @ObservationIgnored private var answersDone: Set<PhoneApprovalKey> = []
 
+    // Card A710 (CONTRACTS-7.md 7.1, 7.2): the notifications need each change
+    // of the `host` streams as it is folded (an observer of `hosts` would see
+    // two changes made in a row as one, and lose the passage through
+    // "working"), and the events of `session:` streams of chats that are not
+    // on screen, which this model reads and would drop.
+
+    /// Called after each message of a `host` stream is folded, after each new
+    /// state of a connection, and after `stop()`. Card A710's notifier.
+    @ObservationIgnored var notifyChanged: (@MainActor () -> Void)?
+    /// Called with every event of a `session:` stream of a current
+    /// connection, of the chat on screen or not, before the model reads it.
+    @ObservationIgnored var notifyChatEvent: (@MainActor (_ recordID: String, _ event: ChatEvent) -> Void)?
+    /// The chats that the notifications subscribed (`watchForNotification`),
+    /// by record: the chat on screen does not unwatch them, and a watch of
+    /// the screen subscribes them again so that it gets its own reset.
+    @ObservationIgnored private var notifyWatched: Set<PhoneNotifyWatch> = []
+
     /// Keeps what it is given and does nothing more: `start()` reads the
     /// files and connects.
     ///
@@ -470,9 +487,45 @@ extension PhoneModel {
         hosts = list.map { PhoneHost(record: $0, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false) }
         takeUpPairing()
         for record in list {
+            // A connection that an action of a notification made before the
+            // start is replaced (card A710).
+            drop(record.id)
             // The record of a "Pair again" whose request waits is not connected (4.6).
             connect(record, start: heldRecordID != record.id)
         }
+    }
+
+    /// Card A710 (7.6): iOS started the app for an action of a notification,
+    /// with no scene, so `start()` has not run. Reads `records` into `hosts`,
+    /// each `disconnected`, with no connection and nothing dialed. Nothing
+    /// once the model started or lists hosts. A file that cannot be read is
+    /// logged with its cause.
+    public func loadRecords() {
+        guard !started, hosts.isEmpty else { return }
+        do {
+            hosts = try records.load().map {
+                PhoneHost(record: $0, state: .disconnected, row: nil, host: HostState(), work: WorkState(), catchingUp: false)
+            }
+        } catch {
+            modelLog.error("the host records cannot be read: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// Card A710 (7.6): an action of a notification needs the connection of
+    /// `recordID`, which is `disconnected`. After `start()`: `start(recordID:)`.
+    /// Before it (the app was started for the action): this record alone gets
+    /// its connection, started; `start()` later makes every one again. True
+    /// when a connection was started.
+    func connectForAction(_ recordID: String) -> Bool {
+        guard heldRecordID != recordID, let host = hosts.first(where: { $0.id == recordID }), host.state == .disconnected else { return false }
+        if started {
+            guard links[recordID] != nil else { return false }
+            start(recordID: recordID)
+            return true
+        }
+        drop(recordID)
+        connect(host.record, start: true)
+        return links[recordID] != nil
     }
 
     /// Makes the connection and the queue of `record`, and its two readers;
@@ -550,6 +603,7 @@ extension PhoneModel {
             default: hosts[index].state = .disconnected
             }
         }
+        notifyChanged?()
     }
 
     /// "Try again" of a row of a paired host (5.3: "dials at once") and
@@ -798,6 +852,7 @@ extension PhoneModel {
         if state == .ready, presence.active {
             Task { await self.sendPresence(on: connection) }
         }
+        notifyChanged?()
     }
 
     /// Every event of a connection but a state.
@@ -842,6 +897,7 @@ extension PhoneModel {
         }
         // A reset, or an event after it: the stream of this record is current.
         if gone { forgetGone(of: recordID, listed: host.work.chats) }
+        notifyChanged?()
     }
 
     /// What the model keeps of a chat of `recordID` that its `host` stream
@@ -877,7 +933,9 @@ extension PhoneModel {
     /// An event of the `session:` streams of a connection: only the chat on
     /// screen is watched, and only events of its own watch count.
     private func received(_ event: ChatEvent, recordID: String, connection: Connection) {
-        guard current(connection, recordID), chatRecordID == recordID, let chat else { return }
+        guard current(connection, recordID) else { return }
+        notifyChatEvent?(recordID, event)
+        guard chatRecordID == recordID, let chat else { return }
         let chatID = chat.chatID
         switch event {
         case .catchingUp(let id, let behind) where id == chatID:
@@ -1093,13 +1151,21 @@ extension PhoneModel {
         chatBehindOnConnection = true
         chatTarget = nil
         chatCatchingUp = true
+        // A chat that the notifications watch already is subscribed: a new
+        // watch gives this screen its own `true` and reset (card A710).
+        if notifyWatched.contains(PhoneNotifyWatch(recordID: recordID, chatID: chatID)) { link.queue.send(.unwatchChat(chatID)) }
         link.queue.send(.watchChat(chatID))
     }
 
     /// The chat screen closed: `.unwatchChat` through the queue, `chat` and
-    /// `chatRecordID` are nil.
+    /// `chatRecordID` are nil. A chat that the notifications still watch
+    /// stays subscribed (card A710).
     public func unwatchChat() {
-        if let chatID = chat?.chatID { chatQueue?.send(.unwatchChat(chatID)) }
+        if let chatID = chat?.chatID, let recordID = chatRecordID,
+            !notifyWatched.contains(PhoneNotifyWatch(recordID: recordID, chatID: chatID))
+        {
+            chatQueue?.send(.unwatchChat(chatID))
+        }
         chat = nil
         chatRecordID = nil
         chatQueue = nil
@@ -1165,9 +1231,20 @@ extension PhoneModel {
             modelLog.notice("an answer for a chat that is not on screen is not sent")
             return
         }
+        sendAnswer(PhoneApprovalAnswer(decision: decision, choiceID: choiceID), chatID: chatID, requestID: requestID, recordID: recordID, connection: connection)
+    }
+
+    /// The answer of an approval, by the rules of `answer`, on the connection
+    /// of `recordID`: nil when one is on its way already (nothing is sent);
+    /// else the task of the command, whose value is the failure, or nil for
+    /// `done`.
+    @discardableResult
+    private func sendAnswer(
+        _ answer: PhoneApprovalAnswer, chatID: String, requestID: String, recordID: String, connection: Connection
+    ) -> Task<String?, Never>? {
         let key = PhoneApprovalKey(chatID: chatID, requestID: requestID)
-        guard answersOnTheirWay[key] == nil else { return }
-        answersOnTheirWay[key] = PhoneApprovalAnswer(decision: decision, choiceID: choiceID)
+        guard answersOnTheirWay[key] == nil else { return nil }
+        answersOnTheirWay[key] = answer
         failedAnswers.remove(key)
         chatRecords[chatID] = recordID
         answersMade += 1
@@ -1176,9 +1253,9 @@ extension PhoneModel {
         var command = PWAnswerApproval()
         command.chatID = chatID
         command.requestID = requestID
-        command.decision = decision
-        if !choiceID.isEmpty { command.choiceID = choiceID }
-        Task {
+        command.decision = answer.decision
+        if !answer.choiceID.isEmpty { command.choiceID = answer.choiceID }
+        return Task {
             var failure: String?
             do {
                 let result = try await connection.run(.answerApproval(command))
@@ -1191,7 +1268,49 @@ extension PhoneModel {
                 failure = String(describing: error)
             }
             self.answerEnded(key, number: number, failure: failure)
+            return failure
         }
+    }
+
+    /// A button of a notification (card A710, CONTRACTS-7.md 7.6): the
+    /// answer of `answer`, for a chat that need not be on screen, on the
+    /// connection of `recordID`, with the same one answer at a time for each
+    /// approval (`answersOnTheirWay`, `failedAnswers`). The caller checked
+    /// the request: this sends what it is given. Returns when the host
+    /// answered, or at once when nothing is sent. When it ends, an answer of
+    /// a chat that is not on screen leaves `answersOnTheirWay` and
+    /// `failedAnswers`: the notification tells the owner, no card does.
+    func answer(_ answer: PhoneApprovalAnswer, chatID: String, requestID: String, onRecord recordID: String) async -> PhoneNotifyAnswerEnd {
+        guard heldRecordID != recordID, let connection = links[recordID]?.connection else { return .noConnection }
+        guard let sent = sendAnswer(answer, chatID: chatID, requestID: requestID, recordID: recordID, connection: connection) else {
+            return .onItsWay
+        }
+        let failure = await sent.value
+        if chatRecordID != recordID || chat?.chatID != chatID {
+            let key = PhoneApprovalKey(chatID: chatID, requestID: requestID)
+            endAnswer(key)
+            failedAnswers.remove(key)
+        }
+        return failure == nil ? .done : .failed
+    }
+
+    /// The notifications watch the `session:` stream of `chatID` on `recordID`
+    /// (card A710, 7.2) until `unwatchForNotification`: through the queue of
+    /// that connection, unless the chat on screen is that chat (it is
+    /// subscribed already). Nothing for a record with no connection.
+    func watchForNotification(_ chatID: String, on recordID: String) {
+        let watch = PhoneNotifyWatch(recordID: recordID, chatID: chatID)
+        guard let queue = links[recordID]?.queue, notifyWatched.insert(watch).inserted else { return }
+        if chatRecordID == recordID, chat?.chatID == chatID { return }
+        queue.send(.watchChat(chatID))
+    }
+
+    /// The end of `watchForNotification`: the chat is unsubscribed, unless
+    /// it is the chat on screen.
+    func unwatchForNotification(_ chatID: String, on recordID: String) {
+        guard notifyWatched.remove(PhoneNotifyWatch(recordID: recordID, chatID: chatID)) != nil else { return }
+        if chatRecordID == recordID, chat?.chatID == chatID { return }
+        links[recordID]?.queue.send(.unwatchChat(chatID))
     }
 
     /// The command of an answer came back: `done`, or a failure.
@@ -1235,6 +1354,24 @@ extension PhoneModel {
         terminalRecordID = nil
         terminalQueue = nil
     }
+}
+
+/// How the answer of a button of a notification ended (card A710).
+enum PhoneNotifyAnswerEnd: Equatable, Sendable {
+    /// The host answered `done`.
+    case done
+    /// The command failed, or the host answered an error.
+    case failed
+    /// An answer of that approval is on its way already: nothing was sent.
+    case onItsWay
+    /// The record has no connection: nothing was sent.
+    case noConnection
+}
+
+/// One chat that the notifications watch on one record (card A710).
+struct PhoneNotifyWatch: Hashable, Sendable {
+    var recordID: String
+    var chatID: String
 }
 
 /// `send` with no chat on screen: a composer that shows has a chat.

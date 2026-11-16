@@ -13,6 +13,12 @@ import SwiftUI
 /// `SimTests/` (target `PitwallPhoneSimTests`), each named `a718_sim…`.
 @main
 struct PitwallPhoneApp: App {
+    init() {
+        // Card A710: the model and the one delegate of notifications exist
+        // before the launch finishes, also when iOS starts the app for an action.
+        PhoneRoot.launchAtStart(arguments: CommandLine.arguments)
+    }
+
     var body: some Scene {
         WindowGroup {
             PhoneRoot(arguments: CommandLine.arguments)
