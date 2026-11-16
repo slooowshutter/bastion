@@ -101,6 +101,8 @@ step() {  # step <name> <command...>
 # schema too. scripts/proto-compat.py needs protoc and nothing else.
 step "e710_selftest" python3 scripts/proto-compat.py selftest
 step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+step "migrations selftest" python3 scripts/migrations-check.py selftest
+step "migration files only add" python3 scripts/migrations-check.py check
 
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check
