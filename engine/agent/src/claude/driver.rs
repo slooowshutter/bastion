@@ -206,6 +206,17 @@ impl AgentProcess {
         }
     }
 
+    /// Ends the process and its group at once (CONTRACTS-5.md 5.10, the
+    /// stop that the check of the project's own config causes): `SIGKILL`
+    /// to its group first, then stdin is closed. The agent sees no end of
+    /// its stdin and no `SIGTERM`, so it runs nothing of its own at its end
+    /// (a Claude that ends by itself runs its `SessionEnd` hooks). Its
+    /// `Exit` comes on the receiver as always.
+    pub fn kill(&mut self) {
+        self.signal(rustix::process::Signal::KILL);
+        self.stdin = None;
+    }
+
     async fn wait_exit(&mut self, limit: Duration) -> bool {
         let ended = async {
             while !*self.exited.borrow_and_update() {
@@ -670,6 +681,43 @@ mod tests {
         }
         assert!(!lives, "the background command {background} of the agent lives on after the stop");
         assert!(waited >= AGENT_KILL_WAIT, "SIGKILL comes after the wait");
+    }
+
+    /// CONTRACTS-5.md 5.10: a kill ends the group at once. The agent writes
+    /// a marker at the end of its stdin and at `SIGTERM`, as a Claude runs
+    /// its `SessionEnd` hooks there: none is written, and its child ends
+    /// with it.
+    #[tokio::test]
+    async fn e66_a_kill_ends_the_group_with_no_end_of_stdin_and_no_sigterm() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let marker = dir.path().join("marker");
+        let script = format!(
+            "trap 'touch {m}; exit 0' TERM; sleep 300 > /dev/null 2>&1 & echo $!; cat > /dev/null; touch {m}",
+            m = marker.display()
+        );
+        let (mut process, mut output) = AgentProcess::start(&spec(&script), "chat").expect("start");
+        let child = first_number(&mut output).await;
+        let started = std::time::Instant::now();
+        process.kill();
+        assert_eq!(
+            all(output).await.last(),
+            Some(&Output::Exit {
+                code: None,
+                signal: Some("KILL".to_string())
+            })
+        );
+        assert!(started.elapsed() < AGENT_STOP_WAIT, "no wait for the agent to end by itself");
+        assert!(process.write_line(b"late").await.is_err(), "stdin is closed");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let lives = alive(child);
+        if lives {
+            let _ = rustix::process::kill_process(
+                rustix::process::Pid::from_raw(child).expect("a process ID"),
+                rustix::process::Signal::KILL,
+            );
+        }
+        assert!(!lives, "the child {child} lives on after the kill");
+        assert!(!marker.exists(), "the agent ran its own end");
     }
 
     /// `AGENT_STOP_WAIT` is 5 seconds: this test takes two times that.
