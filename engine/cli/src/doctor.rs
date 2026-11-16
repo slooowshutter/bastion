@@ -248,12 +248,45 @@ fn secrets_count(bytes: &[u8]) -> Option<usize> {
 /// start of the engine makes it), or has mode 0600 and parses as a host key
 /// (`HostKey::from_pkcs8`); the detail then holds the fingerprint of its
 /// public key (64 lower-case hex characters). It fails, with what is wrong,
-/// for another mode or a file that does not parse, and changes nothing. It
+/// for another mode, a file that does not parse, or a symbolic link (the
+/// engine refuses a link and would not start), and changes nothing. It
 /// prints nothing of the private key. Card E706 adds it to the list of
 /// checks.
 pub fn check_host_key(paths: &Paths) -> Check {
-    let _ = paths;
-    pitwall_core::not_built("E706")
+    const NAME: &str = "host-key";
+    let file = pitwall_net::keys::key_file(&paths.state());
+    let meta = match std::fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check(NAME, true, format!("no host key at {}: the next start makes it", file.display()));
+        }
+        Err(error) => return failed(NAME, format!("the host key file {}: {error}", file.display())),
+    };
+    if meta.file_type().is_symlink() {
+        return failed(NAME, format!("the host key file {} is a link", file.display()));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o600 {
+        return failed(
+            NAME,
+            format!("the host key file {} has mode {mode:04o} and not 0600", file.display()),
+        );
+    }
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) => return failed(NAME, format!("the host key file {}: {error}", file.display())),
+    };
+    match pitwall_net::keys::HostKey::from_pkcs8(&bytes) {
+        Ok(key) => check(
+            NAME,
+            true,
+            format!("the host key file {} parses; fingerprint {}", file.display(), key.fingerprint()),
+        ),
+        Err(error) => failed(
+            NAME,
+            format!("the host key file {} does not parse: {}", file.display(), error.message),
+        ),
+    }
 }
 
 /// The agent is found, and `claude --version` prints its version. That
@@ -620,5 +653,67 @@ mod tests {
         let found = state_folder(&paths);
         assert!(!found.ok);
         assert!(found.detail.contains("state"));
+    }
+
+    /// A public host key of the vectors, for the tests that need a file.
+    fn e706_host_pkcs8() -> Vec<u8> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/keys/vectors.json");
+        let vectors: serde_json::Value = serde_json::from_slice(&std::fs::read(path).expect("the vectors")).expect("JSON");
+        let text = vectors["host"]["pkcs8"].as_str().expect("pkcs8");
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    #[test]
+    fn e706_a_host_key_with_mode_0400_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let file = pitwall_net::keys::key_file(&paths.state());
+        std::fs::write(&file, e706_host_pkcs8()).expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).expect("mode");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "0400 is not 0600: {}", found.detail);
+        assert!(found.detail.contains("0400"), "{}", found.detail);
+    }
+
+    #[test]
+    fn e706_a_dangling_host_key_link_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let file = pitwall_net::keys::key_file(&paths.state());
+        std::os::unix::fs::symlink("/no/such/host_key.p8", &file).expect("link");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "a dangling link is not a missing file: {}", found.detail);
+        assert!(found.detail.contains("link"), "{}", found.detail);
+    }
+
+    #[test]
+    fn e706_a_link_to_a_host_key_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let target = paths.state().join("real_key.p8");
+        std::fs::write(&target, e706_host_pkcs8()).expect("write");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        let file = pitwall_net::keys::key_file(&paths.state());
+        std::os::unix::fs::symlink(&target, &file).expect("link");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "a link fails even to a good key: {}", found.detail);
+        assert!(found.detail.contains("link"), "{}", found.detail);
+    }
+
+    #[test]
+    fn e706_a_host_path_that_cannot_be_read_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        // `state` is a regular file, so the host key path is not reachable and
+        // the error is not `NotFound`: it must fail, not pass as missing.
+        std::fs::write(paths.state(), b"not a folder").expect("state");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "a path that cannot be read is not missing: {}", found.detail);
     }
 }

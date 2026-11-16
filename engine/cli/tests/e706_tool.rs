@@ -358,7 +358,7 @@ async fn e706_token_list() {
     assert_eq!(
         String::from_utf8(output.stdout).expect("utf-8"),
         format!(
-            "{laptop}  laptop  token  -  -\n{old}  old  token  -  -  revoked\n{phone}  {PHONE_NAME}  key  phone  2026-11-11\n{studio}  Studio  key  mac  2026-11-11  revoked\n"
+            "{laptop}  laptop  token  -  -\n{old}  old  token  -  -  revoked\n{phone}  {PHONE_NAME}  key  phone  2026-11-11 12:26\n{studio}  Studio  key  mac  2026-11-11 12:26  revoked\n"
         )
     );
     let empty = tempfile::tempdir().expect("temp dir");

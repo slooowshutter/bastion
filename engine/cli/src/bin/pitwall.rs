@@ -49,6 +49,11 @@ enum Command {
         #[command(subcommand)]
         command: PairCommand,
     },
+    /// The key of Apple, for the pushes to a paired phone.
+    Push {
+        #[command(subcommand)]
+        command: PushCommand,
+    },
     /// The terminals of the engine.
     Term {
         #[command(subcommand)]
@@ -253,6 +258,23 @@ enum PairCommand {
 }
 
 #[derive(Subcommand)]
+enum PushCommand {
+    /// Gives the engine the key of Apple from its file AuthKey_<KEY_ID>.p8: push is on.
+    Key {
+        /// The .p8 file that Apple gave.
+        file: PathBuf,
+        /// The team ID of the developer account, 10 characters.
+        #[arg(long)]
+        team: String,
+        /// The key ID, 10 characters. Default: the one in the name of the file.
+        #[arg(long)]
+        key_id: Option<String>,
+    },
+    /// Removes the key of Apple: push is off.
+    Off,
+}
+
+#[derive(Subcommand)]
 enum TermCommand {
     /// Lists the terminals.
     List,
@@ -313,6 +335,7 @@ async fn run() -> ExitCode {
         Command::Frames { from, files, .. } => print_frames(from, &files),
         Command::Token { command } => token(&paths, command),
         Command::Pair { command } => pair_command(&paths, command).await,
+        Command::Push { command } => push_command(&paths, command).await,
         Command::Term { command } => term(&paths, command).await,
         Command::Project { command } => project(&paths, command).await,
         Command::Workspace { command } => workspace(&paths, command).await,
@@ -443,6 +466,7 @@ async fn run_doctor(paths: &Paths) -> ExitCode {
         .filter(|home| !home.is_empty())
         .map_or_else(|| PathBuf::from("/"), PathBuf::from);
     checks.extend(doctor::run_checks_part5(paths, &home).await);
+    checks.push(doctor::check_host_key(paths));
     for check in &checks {
         println!("{:<4} {:<15} {}", if check.ok { "ok" } else { "FAIL" }, check.name, check.detail);
     }
@@ -515,6 +539,15 @@ async fn pair_command(paths: &Paths, command: PairCommand) -> Result<(), String>
         PairCommand::End => pair::pair_end(&mut client).await?,
     }
     Ok(())
+}
+
+/// `pitwall push` (CONTRACTS-7.md 7.5, 8.2), on the local socket.
+async fn push_command(paths: &Paths, command: PushCommand) -> Result<(), String> {
+    let mut client = tool::connect(paths).await.map_err(tool::text_of)?;
+    match command {
+        PushCommand::Key { file, team, key_id } => pair::push_key(&mut client, &file, &team, key_id.as_deref()).await,
+        PushCommand::Off => pair::push_off(&mut client).await,
+    }
 }
 
 async fn term(paths: &Paths, command: TermCommand) -> Result<(), String> {

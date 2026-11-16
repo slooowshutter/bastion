@@ -4,7 +4,8 @@
 //! Each table has its own file, written by one card: `orgs.rs` (E15),
 //! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
 //! `usage.rs` (E35), `usage_query.rs` (E47), `agents.rs` (E56), `tools.rs`
-//! (E401) and `subagents.rs` (E402). `chats.rs` is the lead's (CONTRACTS-3.md section 9).
+//! (E401), `subagents.rs` (E402) and `push.rs` (E707b). `chats.rs` is the lead's
+//! (CONTRACTS-3.md section 9).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
 //! blocking call, and its caller decides on which thread it runs. That is the
@@ -18,9 +19,11 @@ use pitwall_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
 pub mod agents;
+mod backup;
 pub mod chats;
 pub mod orgs;
 pub mod projects;
+pub mod push;
 pub mod subagents;
 pub mod terminals;
 pub mod tools;
@@ -31,6 +34,7 @@ pub mod workspaces;
 pub use chats::{ChatPromptRow, ChatRow, ChatTurnRow, CheckpointRow};
 pub use orgs::GitLoginRow;
 pub use projects::ProjectRow;
+pub use push::PushTargetRow;
 pub use subagents::{DeviceToolRow, SubAgentRow};
 pub use terminals::TerminalRow;
 pub use tools::{McpServerRow, McpToolRow, ToolStateRow};
@@ -39,13 +43,15 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 5] = [
+const MIGRATIONS: [&str; 6] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
     include_str!("../../migrations/0004_part5.sql"),
     // In the order of the merges, not of the file numbers (CONTRACTS-4.md 4.1).
     include_str!("../../migrations/0005_part4.sql"),
+    // Part 7 (CONTRACTS-7.md 12.2): the push rows.
+    include_str!("../../migrations/0007_part7.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -85,6 +91,9 @@ pub enum StoreError {
     /// A value in the database that the schema does not allow.
     #[error("the store holds a value that it should not: {0}")]
     Corrupt(String),
+    /// The backup before a migration could not be written. The text is its path.
+    #[error("the backup before the migration could not be written: {0}")]
+    Backup(String),
     #[error("the store: {0}")]
     Sql(#[from] rusqlite::Error),
 }
@@ -97,7 +106,7 @@ impl From<StoreError> for EngineError {
             StoreError::Refused(_) => ErrorCode::FailedPrecondition,
             StoreError::Invalid(_) => ErrorCode::InvalidArgument,
             StoreError::Full(_) => ErrorCode::LimitExceeded,
-            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Sql(_) => ErrorCode::Internal,
+            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Backup(_) | StoreError::Sql(_) => ErrorCode::Internal,
         };
         EngineError::new(code, error.to_string())
     }
@@ -118,6 +127,14 @@ impl Store {
     /// runs the migrations that it does not have, and makes the first
     /// organization in a store that has none. `now_ms` is the creation time
     /// of that organization.
+    ///
+    /// When the file existed and its version is above 0 and below the last
+    /// migration, a backup `<file name>.v<version>.bak` (mode 0600, made with
+    /// `VACUUM INTO`) is written beside it before any migration runs, and
+    /// only the three backups of highest version stay. A backup that fails
+    /// stops the open with an error and leaves the database as it was. A new
+    /// or an up-to-date database makes no backup, and neither do
+    /// `open_in_memory` and `open_read_only`.
     pub fn open(path: &Path, now_ms: u64) -> Result<Store> {
         let fresh = !path.exists();
         let conn = Connection::open(path)?;
@@ -126,6 +143,12 @@ impl Store {
             // The file holds paths and names of the projects of the owner.
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|error| StoreError::Corrupt(format!("the mode of {} could not be set: {error}", path.display())))?;
+        }
+        if !fresh {
+            let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if found > 0 && (found as usize) < MIGRATIONS.len() {
+                backup::write(&conn, path, found)?;
+            }
         }
         Store::prepare(conn, now_ms)
     }
@@ -240,8 +263,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 5);
-        assert_eq!(SCHEMA_VERSION, 5);
+        assert_eq!(store.version().expect("version"), 6);
+        assert_eq!(SCHEMA_VERSION, 6);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -274,7 +297,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 5 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 6 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -345,7 +368,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 5);
+        assert_eq!(SCHEMA_VERSION, 6);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -392,6 +415,91 @@ mod tests {
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
+    }
+
+    /// CONTRACTS-7.md 12.2: a store of the build before part 7 (the five
+    /// files, with a chat that the code of that build added) moves to the
+    /// version of `0007_part7.sql` and keeps its rows.
+    #[test]
+    fn s7d_a_store_of_version_5_moves_to_6_and_keeps_its_chat() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        let conn = Connection::open(&path).expect("raw");
+        for sql in &MIGRATIONS[..5] {
+            conn.execute_batch(sql).expect("a file of before");
+        }
+        conn.pragma_update(None, "user_version", 5).expect("set");
+        conn.execute_batch(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5);
+             INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list,
+                 shared_folders, rebuildable, created_ms) VALUES ('p', 'app', 'o', 'git', '/x', 'main', '[]', '[]', '[]', 6);
+             INSERT INTO workspace (workspace_id, project_id, name, state, created_ms) VALUES ('w', 'p', 'caracas', 2, 7);",
+        )
+        .expect("rows of before");
+        // The chat goes in through the code of the store of version 5.
+        let old = Store { conn };
+        let chat = ChatRow {
+            chat_id: "c".into(),
+            workspace_id: "w".into(),
+            agent: "claude".into(),
+            account: "a".into(),
+            title: "Fix it".into(),
+            model: String::new(),
+            effort: String::new(),
+            native_session_id: "session-1".into(),
+            last_seq: 12,
+            cuts: 0,
+            created_ms: 8,
+            active_ms: 9,
+        };
+        old.insert_chat(&chat).expect("a chat of before");
+        drop(old);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), 6);
+        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
+        assert_eq!(store.chats().expect("all").len(), 1);
+        // The new table is there, empty, with the check of 12.2.
+        let count: i64 = store
+            .conn()
+            .query_row("SELECT count(*) FROM push_target", [], |row| row.get(0))
+            .expect("the table");
+        assert_eq!(count, 0);
+        // The columns of 12.2 exactly: name, type, NOT NULL, place in the key.
+        let mut statement = store.conn().prepare("PRAGMA table_info(push_target)").expect("the columns");
+        let columns: Vec<(String, String, bool, i64)> = statement
+            .query_map([], |row| Ok((row.get(1)?, row.get(2)?, row.get(3)?, row.get(5)?)))
+            .expect("read")
+            .collect::<std::result::Result<_, _>>()
+            .expect("the columns");
+        drop(statement);
+        let column = |name: &str, kind: &str, not_null: bool, key: i64| (name.to_string(), kind.to_string(), not_null, key);
+        assert_eq!(
+            columns,
+            vec![
+                column("device_id", "TEXT", false, 1),
+                column("token", "TEXT", true, 0),
+                column("environment", "TEXT", true, 0),
+                column("topic", "TEXT", true, 0),
+                column("updated_ms", "INTEGER", true, 0),
+            ]
+        );
+        let insert =
+            "INSERT INTO push_target (device_id, token, environment, topic, updated_ms) VALUES (?1, 'ab', ?2, 'dev.pitwall.phone', 1)";
+        store.conn().execute(insert, ["d1", "sandbox"]).expect("sandbox");
+        store.conn().execute(insert, ["d2", "production"]).expect("production");
+        assert!(store.conn().execute(insert, ["d3", "SANDBOX"]).is_err(), "only the two words");
+        assert!(
+            store.conn().execute(insert, ["d1", "production"]).is_err(),
+            "one row for each device"
+        );
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), 6);
+        assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
     }
 
     #[test]

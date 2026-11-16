@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 // Screen 2 (card A701): a chat with an approval, `v15-chat.png` on a phone.
@@ -6,6 +7,12 @@ private typealias C = PhoneTheme.Color
 private typealias K = PhoneTheme.Chat
 private typealias H = PhoneTheme.Head
 private typealias A = PhoneTheme.Approval
+
+/// What the chat of a host adds to the sample: its values and its actions.
+struct ChatLive {
+    var values: ChatValues
+    var actions: ChatActions
+}
 
 struct ChatScreen: View {
     var workspace: PhoneWorkspace = PhoneSample.chatWorkspace
@@ -16,21 +23,246 @@ struct ChatScreen: View {
     var effort = PhoneChatSample.effort
     var onBack: () -> Void = {}
     var onTerminal: () -> Void = {}
+    /// Nil for the sample of card A701: nothing is live then.
+    var live: ChatLive? = nil
+    /// What the field holds when the screen opens, and whether the line of a
+    /// failed send shows: for the pictures of the states of the composer.
+    var draft: (text: String, failed: Bool) = ("", false)
 
     var body: some View {
         VStack(spacing: 0) {
             ChatHead(workspace: workspace, onBack: onBack, onTerminal: onTerminal)
-            ChatTabs(tabs: tabs)
-            ChatList(blocks: blocks)
+            if let row = live?.values.hostRow {
+                HostRowSlot { PairedHostRowView(row: row, actions: hostActions) }
+            }
+            ChatTabs(tabs: tabs, select: selectTab)
+            ChatList(blocks: blocks, live: live)
+                .frame(minHeight: 0, maxHeight: .infinity)
                 .overlay(alignment: .top) { fade(from: .bottom, to: .top, height: K.fadeTop) }
                 .overlay(alignment: .bottom) { fade(from: .top, to: .bottom, height: K.fade) }
-            Composer(model: model, effort: effort)
+            if live?.values.catchingUp == true { CatchingUpBar() }
+            Composer(model: model, effort: effort, live: live, draft: draft)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(C.bg.ignoresSafeArea())
         .phoneKeepsSwipeBack()
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("screen.chat")
+    }
+
+    /// The buttons of the row of a host do what they do on the list; the
+    /// chat stays open.
+    private var hostActions: WorkspacesActions { live?.actions.hostRow ?? .none }
+
+    private var selectTab: (@MainActor (PhoneChatTab) -> Void)? {
+        guard let live else { return nil }
+        return { Self.select($0, values: live.values, actions: live.actions) }
+    }
+}
+
+/// Holds the row of a host in the column. A text that wraps reports, at no
+/// width at all, one line for each letter: the screen would then be asked to
+/// be as high as that. At no width the slot asks the row for its size at the
+/// width it likes, and so is only as high as the row is.
+private struct HostRowSlot: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let row = subviews.first else { return .zero }
+        let usable = (proposal.width ?? 0) > 1
+        let size = row.sizeThatFits(usable ? ProposedViewSize(width: proposal.width, height: nil) : .unspecified)
+        return CGSize(width: proposal.width ?? size.width, height: size.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, anchor: .topLeading, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+// MARK: The chat of a host (card A722)
+
+extension ChatScreen {
+    /// The line under the field when a send did not reach the host (the
+    /// lead's words).
+    static let sendFailedLine = "Your message did not reach your Mac. Try again."
+
+    /// The chat of a host (9.1, 9.3): the same views as the sample, from
+    /// `values`, with `actions`. `CatchingUpBar` (card A708) shows above the
+    /// composer while `values.catchingUp`; Send and the buttons of an
+    /// approval (`ApprovalButtons(chatID:request:catchingUp:answering:answerFailed:answer:)`,
+    /// card A716, for an approval whose `request` is set, with its
+    /// `answering` and `answerFailed`) are off then. The stop
+    /// button shows in place of Send while `values.running`. The back button
+    /// calls `actions.back`, the terminal button `actions.openTerminal`.
+    /// A tap on a tab calls `actions.selectChat`; the top of the list calls
+    /// `actions.loadOlder` while `values.hasOlder`. Each control calls the
+    /// static function below that holds its rule; the view holds no rule of
+    /// its own. Text of the host is drawn from `PhoneRun` values only
+    /// (`ChatText.runs`). `PhoneRoot` (card A708) calls
+    /// `PhoneModel.watchChat` when this screen opens and `unwatchChat` when
+    /// it closes. The init of card A701 above stays for the pictures.
+    /// What only a tap shows is in the Simulator tests of card A718:
+    /// `a718_simSendButtonSends`, `a718_simStopButtonStops`,
+    /// `a718_simChatTabSwitches`, `a718_simOlderEventsLoad`.
+    init(values: ChatValues, actions: ChatActions) {
+        workspace = values.workspace
+        tabs = values.tabs
+        blocks = values.blocks
+        model = values.model
+        effort = values.effort
+        // The actions run on the main actor, as every button of a view does.
+        onBack = { MainActor.assumeIsolated { actions.back() } }
+        onTerminal = { MainActor.assumeIsolated { actions.openTerminal() } }
+        live = ChatLive(values: values, actions: actions)
+    }
+
+    /// True while the screen waits for the host (section 10): the chat
+    /// catches up, or the row of a host that cannot be reached shows over
+    /// the last state. Send and the buttons of an approval are off then.
+    static func isWaiting(_ values: ChatValues) -> Bool {
+        values.catchingUp || values.hostRow != nil
+    }
+
+    /// True when Send is on for `text` (9.1, section 10): the text holds
+    /// more than white space, the chat does not catch up, the row of a host
+    /// does not show, and the stop button does not show.
+    static func canSend(_ text: String, values: ChatValues) -> Bool {
+        !isWaiting(values) && !values.running && !text.allSatisfy(\.isWhitespace)
+    }
+
+    /// Send of the composer with `text`: when `canSend`, calls
+    /// `actions.send(text)` once and answers true (the composer then empties
+    /// itself; a throw leaves the text and shows the error); else calls
+    /// nothing and answers false.
+    static func send(_ text: String, values: ChatValues, actions: ChatActions) async throws -> Bool {
+        guard canSend(text, values: values) else { return false }
+        try await actions.send(text)
+        return true
+    }
+
+    /// The stop button: calls `actions.stop()` once when `values.running`,
+    /// else nothing.
+    static func stop(values: ChatValues, actions: ChatActions) {
+        if values.running { actions.stop() }
+    }
+
+    /// A tap on a tab: that chat, unless it is on screen already.
+    static func select(_ tab: PhoneChatTab, values: ChatValues, actions: ChatActions) {
+        if !tab.selected { actions.selectChat(tab.id) }
+    }
+
+    /// The top of the list is in view: older events load once, when the chat
+    /// has some and none are on their way.
+    static func loadOlder(values: ChatValues, actions: ChatActions) {
+        if values.hasOlder && !values.loadingOlder { actions.loadOlder() }
+    }
+}
+
+/// What the composer keeps for each chat while the screen lives: the text
+/// that was typed, the line of a failed send, the send that is on its way
+/// and the stop that was asked. Everything is by chat: a text typed for one
+/// chat is never sent to another, and a tab that is left and come back to
+/// loses nothing. A value, so that a test calls every rule.
+@MainActor
+struct ChatComposer {
+    private var drafts: [String: String] = [:]
+    private var failed: Set<String> = []
+    private var sending: Set<String> = []
+    private var stopAsked: Set<String> = []
+
+    /// An empty composer, or one that holds `text` for `chat` (and shows the
+    /// line of a failed send): the pictures.
+    init(chat: String = "", text: String = "", failed isFailed: Bool = false) {
+        if !text.isEmpty { drafts[chat] = text }
+        if isFailed { failed.insert(chat) }
+    }
+
+    func text(of chat: String) -> String { drafts[chat] ?? "" }
+    func showsError(chat: String) -> Bool { failed.contains(chat) }
+    func isSending(chat: String) -> Bool { sending.contains(chat) }
+    func stopWasAsked(chat: String) -> Bool { stopAsked.contains(chat) }
+
+    /// The field of `chat` was edited: the line of its failed send goes.
+    mutating func edit(_ text: String, chat: String) {
+        drafts[chat] = text.isEmpty ? nil : text
+        failed.remove(chat)
+    }
+
+    /// Send is on for `chat`: `ChatScreen.canSend`, and no send of this chat
+    /// is on its way.
+    func canSend(chat: String, values: ChatValues) -> Bool {
+        !sending.contains(chat) && ChatScreen.canSend(text(of: chat), values: values)
+    }
+
+    /// A tap on Send: the text to send, and the chat is sending; or nil
+    /// (nothing to send, or a send is on its way: a second tap sends nothing).
+    mutating func begin(chat: String, values: ChatValues) -> String? {
+        guard canSend(chat: chat, values: values) else { return nil }
+        sending.insert(chat)
+        return text(of: chat)
+    }
+
+    /// The send of `sent` ended. Delivered: the field empties, unless the
+    /// owner typed on meanwhile. Not delivered: the text stays, the line
+    /// shows, and Send is on again.
+    mutating func finish(chat: String, sent: String, delivered: Bool) {
+        sending.remove(chat)
+        if delivered {
+            failed.remove(chat)
+            if drafts[chat] == sent { drafts[chat] = nil }
+        } else {
+            failed.insert(chat)
+        }
+    }
+
+    /// A tap on Stop: one interrupt, and no other until the state of the
+    /// chat changes (`stateChanged`).
+    mutating func stop(chat: String, values: ChatValues, actions: ChatActions) {
+        guard values.running, !stopAsked.contains(chat) else { return }
+        stopAsked.insert(chat)
+        ChatScreen.stop(values: values, actions: actions)
+    }
+
+    /// The state of `chat` changed: Stop may ask again.
+    mutating func stateChanged(chat: String) {
+        stopAsked.remove(chat)
+    }
+}
+
+/// Where the owner is in the list, and the three rules of the list: the
+/// newest stays in view while the owner is at the bottom; nothing moves
+/// while the owner reads older events; after older events load, the row that
+/// was read stays where it was. A value with no view in it.
+struct ChatScroll {
+    private(set) var visible: Set<String> = []
+
+    mutating func appeared(_ id: String) { visible.insert(id) }
+    mutating func disappeared(_ id: String) { visible.remove(id) }
+
+    /// The owner is at the bottom: the newest block is in view (or nothing
+    /// was in view yet, as when the chat opens).
+    func atBottom(newest: String?) -> Bool {
+        guard let newest, !visible.isEmpty else { return true }
+        return visible.contains(newest)
+    }
+
+    /// Rule 1 and 2: the list moves to the newest only when it changed and
+    /// the owner was at the bottom.
+    static func follow(atBottom: Bool, newestChanged: Bool) -> Bool {
+        atBottom && newestChanged
+    }
+
+    /// The first of `ids` that is in view: the row that the owner reads at
+    /// the top.
+    func topVisible(in ids: [String]) -> String? {
+        ids.first { visible.contains($0) }
+    }
+
+    /// Rule 3: older events were put before `oldFirst`. The row to bring back
+    /// to the top: the one that was read, else the one that was first. Nil
+    /// when nothing was put before it.
+    static func keepPlace(oldFirst: String?, ids: [String], reading: String?) -> String? {
+        guard let oldFirst, let index = ids.firstIndex(of: oldFirst), index > 0 else { return nil }
+        if let reading, ids.contains(reading) { return reading }
+        return oldFirst
     }
 }
 
@@ -96,30 +328,44 @@ private struct ChatHead: View {
 
 private struct ChatTabs: View {
     var tabs: [PhoneChatTab]
+    /// Nil in the sample: a tab only shows.
+    var select: (@MainActor (PhoneChatTab) -> Void)?
 
     var body: some View {
         PhoneTabsRow(minHeight: K.tabsHeight, vertical: K.tabsVertical) {
             HStack(spacing: K.tabsGap) {
                 ForEach(tabs) { tab in
-                    HStack(spacing: K.tabDotGap) {
-                        Text(tab.title)
-                            .phoneFont(K.tabSize)
-                            .foregroundStyle(tab.selected ? C.text : C.mute)
-                            .lineLimit(1)
-                        if tab.state != .idle {
-                            PhoneDot(color: tab.state.color, size: PhoneTheme.Metric.hostDotSmall, pulses: tab.state == .working)
-                        }
+                    if let select {
+                        Button { select(tab) } label: { label(tab).tapTarget(height: K.tabHeight) }
+                            .buttonStyle(PhonePlainStyle())
+                            .accessibilityIdentifier("chat.tab.\(tab.id)")
+                            .accessibilityLabel(Text(verbatim: tab.state.spoken + ", " + tab.title))
+                            .accessibilityAddTraits(tab.selected ? .isSelected : [])
+                    } else {
+                        label(tab)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text(verbatim: tab.state.spoken + ", " + tab.title))
+                            .accessibilityAddTraits(tab.selected ? .isSelected : [])
                     }
-                    .padding(.horizontal, K.tabSide)
-                    .phoneMinHeight(K.tabHeight, text: K.tabSize)
-                    .background(Capsule().fill(tab.selected ? C.raised : .clear))
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel("\(tab.state.spoken), \(tab.title)")
-                    .accessibilityAddTraits(tab.selected ? .isSelected : [])
                 }
             }
             .padding(.leading, K.tabsLeft)
         }
+    }
+
+    private func label(_ tab: PhoneChatTab) -> some View {
+        HStack(spacing: K.tabDotGap) {
+            Text(tab.title)
+                .phoneFont(K.tabSize)
+                .foregroundStyle(tab.selected ? C.text : C.mute)
+                .lineLimit(1)
+            if tab.state != .idle {
+                PhoneDot(color: tab.state.color, size: PhoneTheme.Metric.hostDotSmall, pulses: tab.state == .working)
+            }
+        }
+        .padding(.horizontal, K.tabSide)
+        .phoneMinHeight(K.tabHeight, text: K.tabSize)
+        .background(Capsule().fill(tab.selected ? C.raised : .clear))
     }
 }
 
@@ -127,23 +373,65 @@ private struct ChatTabs: View {
 
 private struct ChatList: View {
     var blocks: [PhoneChatEntry]
+    var live: ChatLive?
+
+    /// Where the owner is in the list (the rules are `ChatScroll`'s).
+    @State private var scroll = ChatScroll()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
-                    BlockView(block: entry.block)
-                        .padding(.top, gap(before: index))
+        ScrollViewReader { proxy in
+            ScrollView {
+                // A chat of a host makes its rows when they come near; the
+                // sample is drawn as the approved picture.
+                if live != nil {
+                    LazyVStack(alignment: .leading, spacing: 0) { rows }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                        .padding(.top, K.listTop)
+                        .padding(.bottom, K.listBottom)
+                } else {
+                    VStack(alignment: .leading, spacing: 0) { rows }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, PhoneTheme.Metric.side)
+                        .padding(.top, K.listTop)
+                        .padding(.bottom, K.listBottom)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, PhoneTheme.Metric.side)
-            .padding(.top, K.listTop)
-            .padding(.bottom, K.listBottom)
+            .defaultScrollAnchor(.bottom)
+            .scrollDismissesKeyboard(.interactively)
+            // The newest stays in view while the owner is at the bottom (it
+            // is asked before the change: the new row is not in view yet).
+            .onChange(of: blocks.last) { old, new in
+                guard live != nil, let new else { return }
+                if ChatScroll.follow(atBottom: scroll.atBottom(newest: old?.id), newestChanged: true) {
+                    proxy.scrollTo(new.id, anchor: .bottom)
+                }
+            }
+            // Older events came in above: the row that was read stays.
+            .onChange(of: blocks.first?.id) { old, _ in
+                guard live != nil else { return }
+                let ids = blocks.map(\.id)
+                if let place = ChatScroll.keepPlace(oldFirst: old, ids: ids, reading: scroll.topVisible(in: ids)) {
+                    proxy.scrollTo(place, anchor: .top)
+                }
+            }
         }
-        // The chat opens at its end.
-        .defaultScrollAnchor(.bottom)
-        .scrollDismissesKeyboard(.interactively)
+    }
+
+    @ViewBuilder private var rows: some View {
+        if let live, live.values.hasOlder || live.values.loadingOlder {
+            OlderRow(values: live.values, actions: live.actions)
+        }
+        ForEach(Array(blocks.enumerated()), id: \.element.id) { index, entry in
+            BlockRow(
+                block: entry.block, chatID: live?.values.chatID ?? "", waiting: live.map { ChatScreen.isWaiting($0.values) } ?? false,
+                answer: live?.actions.answer, live: live != nil
+            )
+            .equatable()
+            .padding(.top, gap(before: index))
+            .onAppear { scroll.appeared(entry.id) }
+            .onDisappear { scroll.disappeared(entry.id) }
+        }
     }
 
     /// 28 above a message of the owner and above the answer after it, 14
@@ -156,14 +444,61 @@ private struct ChatList: View {
     }
 }
 
-private struct BlockView: View {
+/// The top of the list: older events load when it comes into view, when a
+/// page has come in and the row is still in view, or on a tap.
+private struct OlderRow: View {
+    var values: ChatValues
+    var actions: ChatActions
+
+    var body: some View {
+        Button { ChatScreen.loadOlder(values: values, actions: actions) } label: {
+            HStack(spacing: K.toolGap) {
+                if values.loadingOlder {
+                    ProgressView().controlSize(.small).tint(C.mute)
+                }
+                Text(values.loadingOlder ? "Loading earlier messages…" : "Earlier messages")
+                    .phoneFont(K.endSize)
+                    .foregroundStyle(C.mute)
+            }
+            .frame(maxWidth: .infinity, minHeight: PhoneTheme.Metric.tap)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(values.loadingOlder)
+        .padding(.bottom, K.blockGap)
+        .onAppear { ChatScreen.loadOlder(values: values, actions: actions) }
+        .onChange(of: values.loadingOlder) { _, loading in
+            if !loading { ChatScreen.loadOlder(values: values, actions: actions) }
+        }
+        .accessibilityIdentifier("chat.older")
+    }
+}
+
+/// One block of the list. It is redrawn only when its block, its chat or
+/// `waiting` changes: a text that streams redraws its own block.
+private struct BlockRow: View, Equatable {
     var block: PhoneBlock
+    var chatID: String
+    /// The screen waits for the host: the buttons of an approval are off.
+    var waiting: Bool
+    var answer: (@MainActor @Sendable (String, String, PWApprovalOption, String) -> Void)?
+    var live: Bool
+
+    nonisolated static func == (left: BlockRow, right: BlockRow) -> Bool {
+        left.block == right.block && left.chatID == right.chatID && left.waiting == right.waiting && left.live == right.live
+    }
 
     var body: some View {
         switch block {
         case .agentText(let runs):
-            PhoneFlowText(runs: runs)
-                .frame(maxWidth: .infinity, alignment: .leading)
+            // One piece of code is a block of its own, however it was
+            // written: a fence of one line looks as a fence of ten.
+            if case .code(let code)? = runs.first, runs.count == 1 {
+                CodeBlock(code: code)
+            } else {
+                PhoneFlowText(runs: runs, compact: live)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         case .agentList(let items):
             VStack(alignment: .leading, spacing: K.itemGap) {
                 ForEach(Array(items.enumerated()), id: \.offset) { _, item in
@@ -173,7 +508,7 @@ private struct BlockView: View {
                             .foregroundStyle(C.faint)
                             .frame(width: K.bulletIndent, alignment: .leading)
                             .accessibilityHidden(true)
-                        PhoneFlowText(runs: item)
+                        PhoneFlowText(runs: item, compact: live)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -185,8 +520,31 @@ private struct BlockView: View {
         case .owner(let time, let text):
             OwnerMessage(time: time, text: text)
         case .approval(let approval):
-            ApprovalCard(approval: approval)
+            ApprovalCard(approval: approval, chatID: chatID, catchingUp: waiting, answer: answer)
         }
+    }
+}
+
+/// A block of code of the agent: its own lines, on the wash of the command
+/// box of the approval. A long line wraps; a long block scrolls inside the
+/// list with the list.
+private struct CodeBlock: View {
+    var code: String
+
+    var body: some View {
+        Text(verbatim: code)
+            .phoneFont(A.commandSize, mono: true)
+            .foregroundStyle(C.text)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(A.boxInside)
+            .background(RoundedRectangle(cornerRadius: A.boxRadius, style: .continuous).fill(C.surface))
+            .overlay(
+                RoundedRectangle(cornerRadius: A.boxRadius, style: .continuous)
+                    .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
+            )
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text(verbatim: "Code: " + code))
     }
 }
 
@@ -215,7 +573,7 @@ private struct ToolLine: View {
         }
         .frame(maxWidth: .infinity, minHeight: K.toolHeight)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(title), \(status)")
+        .accessibilityLabel(Text(verbatim: title + ", " + status))
     }
 }
 
@@ -232,7 +590,7 @@ private struct TurnEnd: View {
         .phoneFont(K.endSize)
         .foregroundStyle(C.faint)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(parts.joined(separator: ", "))
+        .accessibilityLabel(Text(verbatim: parts.joined(separator: ", ")))
     }
 }
 
@@ -261,6 +619,10 @@ private struct OwnerMessage: View {
 
 private struct ApprovalCard: View {
     var approval: PhoneApproval
+    var chatID: String
+    var catchingUp: Bool
+    /// Nil in the sample: its two buttons answer nothing.
+    var answer: (@MainActor @Sendable (String, String, PWApprovalOption, String) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -272,7 +634,7 @@ private struct ApprovalCard: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             CommandBox(command: approval.command)
                 .padding(.top, A.boxTop)
-            ApprovalButtons()
+            buttons
                 .padding(.top, A.buttonsTop)
         }
         .padding(A.inside)
@@ -283,6 +645,16 @@ private struct ApprovalCard: View {
                 .strokeBorder(C.approvalBorder, lineWidth: A.border)
         )
         .accessibilityElement(children: .contain)
+    }
+
+    @ViewBuilder private var buttons: some View {
+        if let answer, let request = approval.request {
+            ApprovalButtons(
+                chatID: chatID, request: request, catchingUp: catchingUp, answering: approval.answering,
+                answerFailed: approval.answerFailed, answer: answer)
+        } else {
+            ApprovalButtons()
+        }
     }
 
     /// "Run a command on" and the machine, in one line. When the line does
@@ -347,7 +719,7 @@ private struct CommandBox: View {
                 .strokeBorder(C.line, lineWidth: PhoneTheme.Metric.hairline)
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Command: \(command)")
+        .accessibilityLabel(Text(verbatim: "Command: " + command))
     }
 
     /// One line of the command at the setting of the person.
@@ -389,60 +761,79 @@ struct PhoneSplitLayout: Layout {
     }
 }
 
-private struct ApprovalButtons: View {
-    var body: some View {
-        // Deny has a third of the width, Allow the rest.
-        PhoneSplitLayout(share: A.denyShare, gap: A.buttonGap) {
-            Button {} label: {
-                Text("Deny")
-                    .phoneFont(A.buttonSize, .medium)
-                    .foregroundStyle(C.body)
-                    .frame(maxWidth: .infinity)
-                    .phoneMinHeight(A.buttonHeight, text: A.buttonSize)
-                    .background(Capsule().fill(C.raised))
-                    .contentShape(Capsule())
-            }
-            .accessibilityIdentifier("approval.deny")
-            Button {} label: {
-                Text("Allow")
-                    .phoneFont(A.buttonSize, .semibold)
-                    .foregroundStyle(C.bg)
-                    .frame(maxWidth: .infinity)
-                    .phoneMinHeight(A.buttonHeight, text: A.buttonSize)
-                    .background(Capsule().fill(C.text))
-                    .contentShape(Capsule())
-            }
-            .accessibilityIdentifier("approval.allow")
-        }
-        .buttonStyle(PhonePlainStyle())
-    }
-}
+// `ApprovalButtons` (the buttons above, card A716) is in `Chat/ApprovalButtons.swift`.
 
 // MARK: The composer
 
 private struct Composer: View {
     var model: String
     var effort: String
+    /// Nil in the sample: Send and the field do nothing else than show.
+    var live: ChatLive?
 
-    @State private var text = ""
+    /// What is typed, sent and stopped for each chat (`ChatComposer`).
+    @State private var composer: ChatComposer
     @FocusState private var focused: Bool
     @Environment(\.dynamicTypeSize) private var setting
     private typealias Z = PhoneTheme.Composer
 
+    init(model: String, effort: String, live: ChatLive?, draft: (text: String, failed: Bool)) {
+        self.model = model
+        self.effort = effort
+        self.live = live
+        _composer = State(initialValue: ChatComposer(chat: live?.values.chatID ?? "", text: draft.text, failed: draft.failed))
+    }
+
+    private var chat: String { live?.values.chatID ?? "" }
+    private var text: String { composer.text(of: chat) }
     private var empty: Bool { text.isEmpty }
+    private var canSend: Bool {
+        guard let live else { return false }
+        return composer.canSend(chat: chat, values: live.values)
+    }
     private var factor: CGFloat { PhoneTheme.factor(setting) }
+
+    /// The field of the chat on screen: what is typed belongs to that chat.
+    private var typed: Binding<String> {
+        Binding(get: { composer.text(of: chat) }, set: { composer.edit($0, chat: chat) })
+    }
+
+    private func submit() {
+        guard let live, let sent = composer.begin(chat: chat, values: live.values) else { return }
+        let chatID = chat
+        Task {
+            do {
+                let delivered = try await ChatScreen.send(sent, values: live.values, actions: live.actions)
+                composer.finish(chat: chatID, sent: sent, delivered: delivered)
+            } catch {
+                // The text stays; the line says so.
+                composer.finish(chat: chatID, sent: sent, delivered: false)
+            }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             field
                 .padding(.horizontal, Z.textSide)
                 .padding(.top, Z.textTop)
+            if composer.showsError(chat: chat) {
+                Text(ChatScreen.sendFailedLine)
+                    .phoneFont(A.detailSize)
+                    .foregroundStyle(C.del)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, Z.textSide)
+                    .padding(.top, A.detailTop)
+                    .accessibilityIdentifier("composer.error")
+            }
             controls
         }
         .background(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).fill(C.surface))
         .overlay(RoundedRectangle(cornerRadius: Z.radius, style: .continuous).strokeBorder(C.lineStrong, lineWidth: PhoneTheme.Metric.hairline))
         .padding(.horizontal, Z.side)
         .padding(.bottom, Z.bottom)
+        // Stop may ask again when the state of the chat changes.
+        .onChange(of: live?.values.running) { composer.stateChanged(chat: chat) }
     }
 
     private var field: some View {
@@ -454,7 +845,7 @@ private struct Composer: View {
                     .foregroundStyle(C.placeholder)
                     .accessibilityHidden(true)
             }
-            TextField("", text: $text, axis: .vertical)
+            TextField("", text: typed, axis: .vertical)
                 .textFieldStyle(.plain)
                 .phoneFont(Z.textSize)
                 .foregroundStyle(C.text)
@@ -487,20 +878,50 @@ private struct Composer: View {
             .buttonStyle(PhonePlainStyle())
             .accessibilityLabel("Attach")
             Spacer(minLength: 0)
-            Button {} label: {
-                Image(systemName: "arrow.up")
-                    .phoneFont(Z.sendIcon, .semibold)
-                    .foregroundStyle(empty ? C.mute : C.bg)
-                    .frame(width: send, height: send)
-                    .background(Circle().fill(empty ? C.raised : C.text))
-                    .tapTarget(width: send, height: send)
+            if live?.values.running == true {
+                stopButton(send)
+            } else {
+                sendButton(send)
             }
-            .buttonStyle(PhonePlainStyle())
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("composer.send")
         }
         .padding(.horizontal, Z.rowSide)
         .frame(minHeight: Z.rowHeight)
+    }
+
+    private func sendButton(_ side: CGFloat) -> some View {
+        let on = live == nil ? !empty : canSend
+        return Button(action: submit) {
+            Image(systemName: "arrow.up")
+                .phoneFont(Z.sendIcon, .semibold)
+                .foregroundStyle(on ? C.bg : C.mute)
+                .frame(width: side, height: side)
+                .background(Circle().fill(on ? C.text : C.raised))
+                .tapTarget(width: side, height: side)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(live != nil && !canSend)
+        .accessibilityLabel("Send")
+        .accessibilityIdentifier("composer.send")
+    }
+
+    /// In place of Send while the agent works: one interrupt.
+    private func stopButton(_ side: CGFloat) -> some View {
+        let asked = composer.stopWasAsked(chat: chat)
+        return Button {
+            if let live { composer.stop(chat: chat, values: live.values, actions: live.actions) }
+        } label: {
+            Image(systemName: "stop.fill")
+                .phoneFont(Z.sendIcon, .semibold)
+                .foregroundStyle(C.bg)
+                .frame(width: side, height: side)
+                .background(Circle().fill(C.text))
+                .tapTarget(width: side, height: side)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .disabled(asked)
+        .opacity(asked ? PhoneTheme.Metric.pressed : 1)
+        .accessibilityLabel("Stop")
+        .accessibilityIdentifier("composer.stop")
     }
 
     private func menuButton(_ title: String, name: String, weight: Font.Weight, color: Color, shrinks: Bool = false) -> some View {
@@ -520,6 +941,6 @@ private struct Composer: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PhonePlainStyle())
-        .accessibilityLabel("\(name), \(title)")
+        .accessibilityLabel(Text(verbatim: name + ", " + title))
     }
 }

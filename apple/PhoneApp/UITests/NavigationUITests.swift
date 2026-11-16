@@ -9,6 +9,7 @@ final class NavigationUITests: XCTestCase {
 
     @MainActor func testTapsOpenTheChatThenTheTerminalAndBackReturns() {
         let app = XCUIApplication()
+        app.launchArguments = ["--fixture"]
         app.launch()
         XCTAssertTrue(element(app, "screen.workspaces").waitForExistence(timeout: 20))
 

@@ -1,0 +1,10 @@
+{
+  "Simulator Target Bucket": "dev.pitwall.phone",
+  "aps": {
+    "alert": {"title": "caracas", "body": "Asks to use Bash"},
+    "sound": "default",
+    "thread-id": "chat-1",
+    "category": "PW_DENY_ONLY"
+  },
+  "pw": {"v": 1, "h": "11111111-2222-4333-8444-555555555555", "c": "chat-1", "k": "needsYou", "r": "req-1"}
+}

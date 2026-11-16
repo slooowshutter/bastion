@@ -661,9 +661,15 @@ public final class ChatController {
     /// An event of `chatEvents` of a host.
     public func receive(_ event: ChatEvent, from hostID: String) {
         guard let shown, shown.hostID == hostID, let model else { return }
-        if case .streamFailed(let chatID, _, let message) = event {
+        switch event {
+        case .streamFailed(let chatID, _, let message):
             if chatID == shown.chatID { fail("The stream of this chat stopped", message) }
             return
+        case .catchingUp:
+            // The Mac shows no "catching up" mark for a chat.
+            return
+        case .reset, .event:
+            break
         }
         let before = shellKey()
         model.receive(event)

@@ -182,7 +182,9 @@ pub struct Caller {
 pub struct DeviceSubscription {
     /// The requests for this device that wait.
     pub reset: pb::DeviceReset,
-    /// Each later event. `None`: the device tool is off for this device.
+    /// Each later event. `None`: this subscription ended, because the device
+    /// tool is off for this device, or because the subscriber was too slow
+    /// for its queue. A new `watch_device` tells which.
     pub events: tokio::sync::mpsc::Receiver<pb::device_event::Event>,
 }
 

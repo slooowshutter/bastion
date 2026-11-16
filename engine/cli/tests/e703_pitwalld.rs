@@ -82,21 +82,24 @@ fn e703_pitwalld_stops_on_bad_key() {
     std::fs::set_permissions(paths.state(), std::fs::Permissions::from_mode(0o700)).expect("mode");
     let file = paths.state().join("host_key.p8");
     std::fs::write(&file, b"garbage").expect("write");
-    let mut engine = start(root.path());
-    let started = Instant::now();
-    let status = loop {
-        if let Some(status) = engine.try_wait().expect("wait") {
-            break status;
-        }
-        if started.elapsed() > Duration::from_secs(10) {
-            stop(engine);
+    let engine = start(root.path());
+    // The test waits for the exit itself, and reads stderr while it waits.
+    // The limit only catches an engine that never stops: 60 seconds holds on
+    // a machine that is busy compiling (the exit takes well under a second).
+    let pid = engine.id();
+    let (done, exited) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(engine.wait_with_output());
+    });
+    let output = match exited.recv_timeout(Duration::from_secs(60)) {
+        Ok(output) => output.expect("wait"),
+        Err(_) => {
+            let _ = Command::new("/bin/kill").args(["-9", &pid.to_string()]).status();
             panic!("pitwalld did not stop on a host key file that does not parse");
         }
-        std::thread::sleep(Duration::from_millis(20));
     };
-    assert!(!status.success());
-    let mut stderr = String::new();
-    std::io::Read::read_to_string(&mut engine.stderr.take().expect("stderr"), &mut stderr).expect("read");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("pitwalld: the host key file does not parse: "), "{stderr}");
     assert!(
         stderr.contains(". Move it away to make a new key; every paired phone must then pair again."),

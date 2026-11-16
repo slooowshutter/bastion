@@ -108,6 +108,11 @@ pub(crate) struct Servers {
     flows: OnceLock<Flows>,
     /// One list of the snapshot at a time, so an older list never replaces a newer one.
     publishing: Mutex<()>,
+    /// One change of what a server trusts at a time (6.1): `upsert_mcp_server`
+    /// from its checks to its write (with the secrets that it removes), and
+    /// `finish_mcp_login` from its last check of the row to its secrets. So no
+    /// write of another connection comes between a check and what it allows.
+    trust: tokio::sync::Mutex<()>,
 }
 
 /// One server: its state, and the runner that holds its connection.
@@ -130,6 +135,7 @@ impl Servers {
             login_path: tokio::sync::OnceCell::new(),
             flows: OnceLock::new(),
             publishing: Mutex::new(()),
+            trust: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -487,6 +493,9 @@ impl Engine {
             }
             Ok(existing)
         };
+        // Until the row is written: a check that passes here still holds at
+        // the write, so no secret is removed for a write that is then refused.
+        let trust = self.inner.servers.trust.lock().await;
         let existing = checked(&self.store(|s| s.mcp_servers())?)?;
         let row = McpServerRow {
             server_id: server.server_id.clone(),
@@ -551,6 +560,7 @@ impl Engine {
                 return Err(error);
             }
         };
+        drop(trust);
 
         self.inner.servers.ensure(&row.server_id, &row.name);
         if !row.enabled {
@@ -707,8 +717,11 @@ impl Engine {
             })?;
         // A token is for one site (6.1): a flow that began before the URL or
         // the login of the server changed is not one of this server now.
-        let resource = &row.url[..row.url.find(['?', '#']).unwrap_or(row.url.len())];
-        if row.transport != "http" || row.auth != "oauth" || flow.discovery.resource != resource {
+        let of_this_site = |row: &McpServerRow| {
+            let resource = &row.url[..row.url.find(['?', '#']).unwrap_or(row.url.len())];
+            row.transport == "http" && row.auth == "oauth" && flow.discovery.resource == resource
+        };
+        if !of_this_site(&row) {
             tracing::info!(server = %row.name, "a login that began before the server changed is refused");
             return Err(EngineError::not_found(OAuthError::FlowNotFound.to_string()));
         }
@@ -720,6 +733,17 @@ impl Engine {
             .await
             .map_err(|error| EngineError::new(ErrorCode::ToolFailed, error.to_string()))?;
         let memory = self.tool_memory().await?;
+        // The server can change while the code is exchanged, which takes a
+        // while: the same check again on the row of now, with no upsert
+        // between it and the writes.
+        let trust = self.inner.servers.trust.lock().await;
+        let row = self
+            .store(|s| s.mcp_server(&finish.server_id))?
+            .ok_or_else(|| EngineError::not_found(format!("no server {}", finish.server_id)))?;
+        if !of_this_site(&row) {
+            tracing::info!(server = %row.name, "a login whose server changed during its exchange is refused");
+            return Err(EngineError::not_found(OAuthError::FlowNotFound.to_string()));
+        }
         if flow.new_client {
             let issuer = flow.discovery.issuer.clone();
             let redirect_uri = flow.redirect_uri.clone();
@@ -733,6 +757,7 @@ impl Engine {
             secrets.put(&row.server_id, "oauth-client", &flow.client.to_secret()).await?;
         }
         secrets.put(&row.server_id, "oauth", &token.to_secret()).await?;
+        drop(trust);
         if row.enabled {
             self.inner.servers.ensure(&row.server_id, &row.name);
             self.launch(&row.server_id, memory);
@@ -857,6 +882,22 @@ impl Engine {
             tracing::error!(%error, "the servers of the snapshot were not read");
             Vec::new()
         })
+    }
+
+    /// At the start, once the protected store is open (21.4): the snapshot
+    /// was made before it, with no `secrets_set`. Each server is published
+    /// again, and one whose slots were missing gets its `mcp_server_upserted`
+    /// (section 2), so a client that subscribed in between learns them.
+    pub(crate) async fn publish_servers_with_slots(&self) {
+        let rows = match self.store(|s| s.mcp_servers()) {
+            Ok(rows) => rows,
+            Err(error) => return tracing::error!(%error, "the servers were not read for their slots"),
+        };
+        for row in rows {
+            if let Err(error) = self.publish_server(&row.server_id, false).await {
+                tracing::warn!(%error, server = %row.name, "a server was not published with its slots");
+            }
+        }
     }
 }
 
@@ -1738,8 +1779,12 @@ async fn emit(log: &mut StderrLog, tail: &mut Vec<u8>, line: &mut Vec<u8>, read_
     }
 }
 
-/// `line` with each secret replaced by `<secret>`, also a secret that
-/// starts in `tail` (the end of the line before) and ends in this line.
+/// The bytes of `line` before `AGENT_STDERR_LINE_MAX`, with each secret
+/// replaced by `<secret>`, also a secret that starts in `tail` (the end of
+/// the line before) and ends in this line. A secret that starts before
+/// that limit is whole in `line`, which keeps `SECRET_MAX_BYTES` more; one
+/// that starts after it can be cut there and never match, so no byte from
+/// past the limit is written, even when the `<secret>`s make the text shorter.
 fn redact(tail: &[u8], line: &[u8], hidden: &[Secret]) -> Vec<u8> {
     let joined = [tail, line].concat();
     let mut ranges: Vec<(usize, usize)> = Vec::new();
@@ -1756,9 +1801,13 @@ fn redact(tail: &[u8], line: &[u8], hidden: &[Secret]) -> Vec<u8> {
         }
     }
     ranges.sort_unstable();
-    let mut out = Vec::with_capacity(line.len());
+    let limit = line.len().min(AGENT_STDERR_LINE_MAX);
+    let mut out = Vec::with_capacity(limit);
     let mut at = 0;
     for (start, end) in ranges {
+        if start >= limit {
+            break;
+        }
         if end <= at {
             continue;
         }
@@ -1768,7 +1817,9 @@ fn redact(tail: &[u8], line: &[u8], hidden: &[Secret]) -> Vec<u8> {
         }
         at = end;
     }
-    out.extend_from_slice(&line[at..]);
+    if at < limit {
+        out.extend_from_slice(&line[at..limit]);
+    }
     out
 }
 
@@ -2010,6 +2061,31 @@ mod tests {
         assert_eq!(redact(b"xxabc", b"def tail", &hidden), b"<secret> tail".to_vec());
         assert_eq!(redact(b"", b"abcdefabcdef", &hidden), b"<secret><secret>".to_vec());
         assert_eq!(redact(b"abcdef", b"plain", &hidden), b"plain".to_vec());
+    }
+
+    /// Code check 3, finding 9: a line full of one secret is kept up to
+    /// `AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES`, so its last copy there is
+    /// cut and never matches. The old code wrote the text cut at the limit
+    /// after the `<secret>`s made it shorter, so that cut copy came in
+    /// clear; now only the bytes before the limit are written.
+    #[test]
+    fn e410_a_cut_secret_past_the_limit_is_not_written() {
+        let token = "s3cr3t-0123456789-abcdefghijklmnopqrstuvw";
+        assert_eq!(token.len(), 41);
+        let hidden = [Secret::new(token.to_string())];
+        let raw = token.repeat(600);
+        let kept = &raw.as_bytes()[..AGENT_STDERR_LINE_MAX + SECRET_MAX_BYTES];
+        let clean = redact(b"", kept, &hidden);
+        // The copies that start before the limit: 99 whole, and the 100th
+        // that the limit crosses, whole in what was kept.
+        assert_eq!(clean, HIDDEN.repeat(AGENT_STDERR_LINE_MAX.div_ceil(token.len())));
+        assert!(!String::from_utf8_lossy(&clean).contains("s3cr3t"));
+        // The bytes before the limit stay as they were.
+        let plain = "x".repeat(AGENT_STDERR_LINE_MAX + 10);
+        assert_eq!(
+            redact(b"", plain.as_bytes(), &hidden),
+            plain.as_bytes()[..AGENT_STDERR_LINE_MAX].to_vec()
+        );
     }
 
     #[test]

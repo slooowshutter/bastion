@@ -33,6 +33,14 @@ hands "In that chat, send this prompt:" \
       "Then, on the 16: a card shows. Click Run once (it is off for a moment after it shows)."
 wait_until "the end of the turn" "$wait_s" turns_done "$chat" $((n + 1))
 check "the turn completed" last_turn_completed "$chat"
+# With "Always" on and hostname in its allow list, the 16 answers
+# ALLOWED_BY_LIST with no card, and the result text is the same (14.4 rule 6,
+# 14.7). The line of the host for the answer (14.3 rule 9) says which.
+answered_run_once() {
+    grep 'device_run: the device answered' "$engine_log" | grep -F "chat=$1" | tail -1 | grep 'decision=RunOnce' > /dev/null
+}
+check "the log of the engine is here ($engine_log)" test -f "$engine_log"
+check "the 16 answered Run once on its card, not by its allow list" answered_run_once "$chat"
 check "no card in the chat on the 14: the question was on the 16" test "$(count_events "$chat" approval_requested)" = 0
 check "the call of device_run completed" chat_has "$chat" item_completed "tool_call  mcp__pitwall__device_run completed"
 check "its result says exit code 0" chat_has "$chat" item_completed "mcp__pitwall__device_run completed.*exit code 0"
