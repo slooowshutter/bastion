@@ -1,0 +1,38 @@
+# python interact.py: edit a pattern, break it, reset it, use the menu with keys. Prints what it sees.
+import pathlib
+from playwright.sync_api import sync_playwright
+
+url = pathlib.Path(__file__).with_name("playground.html").resolve().as_uri()
+with sync_playwright() as p:
+    b = p.chromium.launch()
+    pg = b.new_page(viewport={"width": 1512, "height": 945}, device_scale_factor=2)
+    errors = []
+    pg.on("pageerror", lambda e: errors.append(str(e)))
+    pg.goto(url)
+    found = lambda: pg.locator("#n-found").inner_text()
+    print("found at start:", found())
+    pg.click('.tab[data-view="patterns"]')
+    pg.fill("#search", "postgres")
+    pg.locator('.branch[data-name="postgres_scheme"] > button').click()
+    area = pg.locator('.branch[data-name="postgres_scheme"] textarea')
+    text = area.input_value()
+    area.fill(text.replace("postgres|postgresql|", "postgresql|"))
+    print("after removing postgres:// :", found(), "|", pg.locator('.branch[data-name="postgres_scheme"] [data-check]').inner_text())
+    area = pg.locator('.branch[data-name="postgres_scheme"] textarea')
+    area.fill("(postgres")
+    print("broken pattern:", pg.locator('.branch[data-name="postgres_scheme"] [data-check]').inner_text(), "| found still", found())
+    pg.screenshot(path="shots/9-edit-broken.png")
+    pg.locator('.branch[data-name="postgres_scheme"] [data-reset]').click()
+    print("after reset:", found(), "|", pg.locator('.branch[data-name="postgres_scheme"] [data-check]').inner_text())
+    pg.keyboard.press("Escape")
+    pg.click("#samples-button")
+    pg.keyboard.press("ArrowDown")
+    pg.keyboard.press("Enter")
+    print("menu by keys loaded:", pg.locator("#file-name").inner_text(), "| found", found())
+    pg.click('.tab[data-view="found"]')
+    pg.locator('.row[data-line="31"]').click()
+    sel = pg.evaluate("(() => { const t = document.getElementById('input'); return t.value.slice(t.selectionStart, t.selectionEnd); })()")
+    print("click row 31 selects:", sel)
+    pg.screenshot(path="shots/10-row-click.png")
+    print("errors:", errors or "none")
+    b.close()

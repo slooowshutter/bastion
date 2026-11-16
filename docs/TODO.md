@@ -1210,7 +1210,7 @@ And on 15 Nov, in a chat:
 
 **What exists already.** The `.env*` files are in the copy list of every project (B8, ARCHITECTURE.md section 22.2), so the engine already knows where they are in each workspace. The engine sees the ports that a workspace listens on (section 22.8), so it sees a Postgres, a Redis or a MinIO that the project starts with `docker compose`. Nothing reads a database, a cache or a bucket today.
 
-**Many stores, one screen.** Postgres holds tables, Redis holds keys with a type and a lifetime, and S3 holds files. Each one gets its own views (12.2 and 12.3 for Postgres, 12.5 for S3, 12.6 for Redis, 12.8 for the other kinds), with the same tags (12.1), the same edit rules, the same "Send to agent", the same completion in every console (12.7), and the same engine (12.9).
+**Many stores, one screen.** Postgres holds tables, Redis holds keys with a type and a lifetime, and S3 holds files. Each one gets its own views (12.2 and 12.3 for Postgres, 12.5 for S3, 12.6 for Redis, 12.8 for the other kinds), with the same tags (12.1), the same edit rules, the same "Send to agent", the same completion in every console (12.7), and the same engine (12.9), fed by the same finder (12.12).
 
 **What the best do, and what we take.**
 
@@ -1230,7 +1230,7 @@ And on 15 Nov, in a chat:
 
 ### 12.1 What the app finds by itself
 
-The engine reads the project's files on the machine of the workspace. A connection that it finds shows as a button. Nothing is typed.
+The engine reads the project's files on the machine of the workspace. A connection that it finds shows as a button. Nothing is typed. How each line is read, with every kind that is found, is in 12.12.
 
 **Postgres, in this order:**
 
@@ -1661,6 +1661,113 @@ Topics or queues with their depth, and the lag of each consumer as a line over t
 14. The cost cap of a warehouse query (12.8.1): 10 GB by default, changeable per connection? Proposed: yes, and the run above the cap asks once, with the cost in money.
 15. Naming the groups of the vector map (12.8.4) sends payload text to the model vendor. On by default for Local and Remote, off for Production? Proposed: yes.
 16. Which of the kinds of 12.8 first, after the SQL dialects? Proposed: warehouses (they reuse the SQL browser), then vectors (Qdrant), then documents, search, and queues, each when a project of the owner needs it.
+17. The rules of the finder (12.12): compiled into the engine, or a data file that ships with the app and can change without a new build? Proposed: a data file in the repository, compiled once at start, with the two tests of the prototype run by the gate.
+18. Should the owner see how a connection was found? Proposed: yes, in grey under the connection, after the source of 12.2: `.env.local · DATABASE_URL · URL scheme`. The playground of 12.12 stays a tool of this repository.
+19. Kinds that the finder knows but that have no browser yet (queues, cloud accounts, many kinds of 12.8): show them, or hide them? Proposed: show them under "Found, no browser yet", so the owner sees what the project uses.
+20. A line that no branch catches, but whose key has a data word (`DB`, `REDIS`, `BUCKET`): show it as "maybe"? Proposed: no, not in the app. The prototype's `scan.js --misses` lists such lines, to grow the rules.
+21. Can the owner add a branch for one project, for example a company's own database host? Proposed: yes, later, in the same data file as question 17, kept for the project on the host.
+
+### 12.12 The finder: one big regex, tested on the owner's own files
+
+Asked by the owner on 16 Nov, notes 80 to 82 in `notes/2026-11-16-owner-notes-berlin.md`, in the owner's words. The three messages went to a FitFight chat by mistake:
+
+> Hey, do we have a parser for the so you know how we should think about how do we build? You know when you add two from the environment to fill the database and automatically connect. What should we parse? I think we should parse like, like I things like classic variable names but also like a little bit more. I don't know if you should do some regex and then just try to find the ones that match and then How long it would take? Maybe a visualizer, maybe a editor that we can play with to see all the regex. I don't know, I don't know, dude. I don't know fucking know. But you know in the app, as you can see in the testing UI, when you load the project and the environment also. What I did take switch database. You have in the environment. And so you can connect to it. And then view them You know, Which is  sick thing to to have The how do we do it?
+
+Then, after an answer that proposed to read the value first and to keep the key names for the rest:
+
+> we should make a catch all reggex no?  all possible cases i want huge regex
+
+Then:
+
+> Hey, sorry, I I messed up. Can you just add all the things that we talked about inside the to-do.md please? Everything
+
+> of IDE
+
+> not fitfight sorry
+
+A prototype exists. It was built on 16 Nov in that chat and is now in `research/connection-finder/` (background, not a card). The engine does not use it yet.
+
+**What it is.** One regex reads one line of a config file and says what the line points to: a kind (`postgres`, `redis`, `s3`, 85 kinds in all) and the step that knew it. The regex is one alternation of 345 named groups, about 75,400 characters, not case sensitive. The first branch that matches wins, so the order of the steps is the priority:
+
+| Step | Branches | What it reads | Examples |
+|---|---|---|---|
+| 1. Config lines | 47 | A compose image (its last path segment), or the name of an engine | `image: pgvector/pgvector:pg16`, `provider = "postgresql"`, `dialect: "sqlite"`, `DB_CONNECTION=pgsql` |
+| 2. Ignored | 2 | Lines that look like a data store but are not | `QSTASH_URL=https://qstash.upstash.io`, `SENTRY_DSN`, `ELASTIC_APM_*` |
+| 3. URL schemes | 56 | The scheme of the value, whatever the key is | `postgres://`, `postgresql+asyncpg://`, `jdbc:postgresql:`, `r2dbc:pool:mysql://`, `mongodb+srv://`, `rediss://`, `s3://`, `gs://`, `amqps://`, `libsql://` |
+| 4. Connection strings | 23 | Values with no scheme | libpq `host=… dbname=…`, .NET `Host=…;Database=…` and `Server=tcp:…`, ODBC `Driver={…}`, PHP `mysql:host=…`, Go `user:pass@tcp(…)`, Azure `DefaultEndpointsProtocol=…`, Cosmos `AccountEndpoint=…` |
+| 5. Host names | 78 | The provider's domain | `*.neon.tech`, `db.*.supabase.co`, `*.pooler.supabase.com`, `*.upstash.io`, `*.mongodb.net`, `*.r2.cloudflarestorage.com`, `*.psdb.cloud`, DigitalOcean `db-postgresql-…`, Aiven `pg-…` |
+| 6. Default ports | 29 | A `host:port` that nothing else named | `localhost:5432`, `:6379`, `:27017`, `:9200`, `:54321` (local Supabase) |
+| 7. Key prefixes | 8 | The format of a provider's key | `sb_secret_`, `AKIA…`, `vercel_blob_rw_`, `pscale_pw_`, `pcsk_`, a Google service account in JSON or base64 |
+| 8. Database files | 2 | A file path | `file:./dev.db`, `sqlite:///optuna.db`, `analytics.duckdb` |
+| 9. Key names | 102 | The key, when the value says nothing | `PGHOST`, `CLOUD_REDIS_PASSWORD`, `CHROMA_TENANT`, `FAKEDB_USER`, `MINIO_ROOT_USER`, `ConnectionStrings__Default` |
+
+The value comes before the key on purpose. In the owner's files, `beta2_URL`, `authdrizzle_URL`, `OLD_POSTGRES_URL` and `MYPLAYGROUND_POSTGRES_URL` hold Postgres addresses under names that no list of keys has. Their `postgres://` catches them. The key names are the last step, for a password, a bare host or a `${OTHER_KEY}`. Steps 3 to 8 share the start of the line (the key and the `=`), so the regex reads the key once for all of them.
+
+**The 85 kinds, by group.** The finder knows more kinds than the browser opens (12.8, 12.10). A kind with no browser still tells the owner what the project uses.
+
+| Group | Kinds |
+|---|---|
+| Databases | Postgres (and CockroachDB, Timescale, Yugabyte, Neon, Xata, Prisma Postgres), MySQL (and MariaDB, PlanetScale, TiDB, SingleStore), SQL Server, Oracle, SQLite (and libSQL, Turso, D1), DuckDB (and MotherDuck), H2, Db2, SAP HANA, Teradata, Vertica, Firebird, and "database, engine unknown" |
+| Backends | Supabase, Convex, Hasura, Appwrite, PocketBase, Nhost, InstantDB, Prisma Accelerate |
+| Caches | Redis (and Valkey, KeyDB, Dragonfly, Garnet, Upstash, Vercel KV), Memcached |
+| Documents and graphs | MongoDB (and DocumentDB, FerretDB), Cosmos DB, Couchbase, CouchDB, ArangoDB, RethinkDB, DynamoDB, Firebase, Cassandra (and Scylla, Astra, Keyspaces), Neo4j (and Memgraph), SurrealDB, EdgeDB, Fauna, etcd, Consul, Cloudflare KV |
+| Search | Elasticsearch, OpenSearch, Meilisearch, Typesense, Algolia, Upstash Search, Vespa |
+| Vectors | Qdrant, Pinecone, Weaviate, Chroma, Milvus (and Zilliz), LanceDB, turbopuffer, Upstash Vector |
+| Analytics | ClickHouse (and Tinybird), Snowflake, BigQuery, Databricks, Redshift, Athena, Trino, Druid, Hive, InfluxDB, QuestDB |
+| Files | S3 and every compatible store (R2, MinIO, Spaces, B2, Wasabi, Tigris, Supabase Storage, Scaleway, Hetzner and others), Google Cloud Storage, Azure Storage, Vercel Blob, Cloudinary, UploadThing, Bunny Storage, file servers (SFTP, FTP, WebDAV, SMB, HDFS) |
+| Queues | RabbitMQ, ActiveMQ, Kafka (and Redpanda, Confluent, MSK), NATS, MQTT, Pulsar, SQS, Azure Service Bus, Pub/Sub, Beanstalkd |
+| Cloud accounts | AWS keys, Google service accounts |
+
+**The rules of the syntax.** The regex uses only what JavaScript and Rust's `regex` crate share: no lookaround, no backreference, no inline flag (JavaScript gets the flag `i`, Rust a `(?i)` prefix), and each group name once. With no lookahead, an exception is a branch of its own, placed earlier: QStash before the Upstash host, Supabase Storage before the Supabase API, Upstash Vector before Upstash Redis.
+
+**Tested on 16 Nov.**
+
+- Each of the 345 branches has an example line, and the example must hit that branch, not an earlier one. This finds a branch that an earlier branch hides.
+- 69 lines in the form of real ones give the right kind. 22 of them must give nothing, or "ignored": `NEXT_PUBLIC_POSTHOG_HOST`, `STRIPE_REDIRECT_URL`, `NGROK_URL`, `SENTRY_DSN`, `SUPABASE_CRON_WEBHOOK_SECRET`, `PORT=5432`, a compose volume `- pgdata:/var/lib/postgresql/data`, an empty `DATABASE_URL=`.
+- On the owner's own files (`~/Documents/Code` and the Conductor workspaces, key names only, no value read): 218 config files, 11,564 lines, 2,187 matches. The most common kinds: Postgres 684 lines, Supabase 630, Redis 327, "engine unknown" 245, Chroma 137, UploadThing 47, S3 27.
+
+**What the owner's files taught.**
+
+- Vercel's database integration writes one database five to seven times: `X_URL`, `X_PRISMA_URL`, `X_URL_NON_POOLING`, `X_URL_NO_SSL`, `X_HOST`, `X_USER`, `X_DATABASE`. Without the merge step below, the sidebar shows seven copies of one database.
+- `CLOUD_REDIS_URL` has no scheme, and its password is in a separate key.
+- Many `https://` values are not data: PostHog, ngrok, the Stripe redirect, the AI gateway, the app's own address.
+- A compose volume named `pgdata:` looked like the Postgres variable `PGDATA` until that name left the rules.
+- A Supabase custom domain is found by its key name only, since the host is the owner's own.
+
+**Speed.**
+
+| Engine | One regex | The same regex, split | Same answers |
+|---|---|---|---|
+| JavaScript (V8), 7,705 lines | 7.7 s: V8 is slow to compile a 75 KB pattern to native code | 0.11 s: pieces of 20 branches, tried in order | Yes, on every line. Each piece starts at the start of the line, so the first piece that matches gives the answer of the one alternation |
+| Rust `regex` crate, 15,806 lines | 5 to 6 s: 345 capture groups force the slow matcher | 0.15 s: a `RegexSet` of the 345 branches, where the lowest index that matches wins | Yes, 0 differences with JavaScript |
+
+So the regex is the specification, and the engine runs it as a `RegexSet`. `data.detect` (12.9) reads a whole workspace in milliseconds.
+
+**Secrets.** The finder keeps the rule of 12.9: names and addresses only.
+
+- A URL shows `postgres://app:••••@host:5432/db`, without its query string.
+- A connection string keeps its shape and hides `Password=`, `AccountKey=` and the like: `Host=localhost;Database=app;Username=app;Password=••••`.
+- A host, a port, a bucket, a region or a database name shows as it is. So does an engine name or an image.
+- Any other value shows only its length: `•••• 41 chars`.
+- The scan of the owner's files printed key names only.
+
+**The playground**, the visualizer and editor that the owner asked for: `research/connection-finder/playground.html`, one page that opens in a browser. A file is pasted or dropped on the left, and each matched line takes the color of its kind. On the right, three tabs:
+
+- **Found**: the lines grouped by kind, each with its key, the masked value and the step. A click selects the line in the file. "Ignored on purpose" and "No match" are folded at the end.
+- **Patterns**: the 345 branches by step, with how many lines each one caught, and a filter. A branch opens to its pattern, which can be edited. The file is read again at each key. A pattern that does not compile says why and keeps the last good one. The example says whether it still hits its branch. Reset undoes the edit.
+- **Full regex**: the whole regex, each group name in the color of its kind, with "Copy for JavaScript" and "Copy for Rust".
+
+Samples: a Next.js `.env.local` (Supabase, Vercel Postgres, Upstash, R2, Chroma), a `compose.yaml`, other stacks (Laravel, Spring, .NET, Go, Python, PHP, Prisma), and the example of every branch. Nothing leaves the page. Screenshots: `research/connection-finder/shots/`.
+
+**Still to build, after the regex.**
+
+1. **A real dotenv reader before the regex.** Quotes, `export`, values on several lines and `${OTHER_KEY}` (12.1). The regex labels a line. It does not expand a value. In Rust: the `dotenvy` crate.
+2. **Merge lines into connections.** The regex labels one line at a time. A merge step makes one connection from keys with the same prefix (Vercel's seven keys), from the same host, port and database, and from the parts of a split address (`DB_HOST`, `DB_PORT`, `DB_USERNAME`, `DB_PASSWORD`, `DB_DATABASE`). It takes the engine from a sibling: `DB_CONNECTION=pgsql` makes `DB_HOST=127.0.0.1` a Postgres. It picks the direct address over the pooled one (12.1).
+3. **Settings on several lines.** A compose service gives its image, its ports and its environment on separate lines, so the service is read as YAML and each line goes through the regex. `supabase/config.toml` is read as TOML.
+4. **Which files.** `.env*` (not `.example`, `.sample` or `.template`), `compose.yaml` and `docker-compose*.yml`, `schema.prisma`, `drizzle.config.*`, `fly.toml`, `render.yaml`, `serverless.yml`, Spring's `application*.yml` and `.properties`, `appsettings*.json`, `knexfile`, `ormconfig`, `alembic.ini`, Rails' `config/database.yml` and Django's `settings.py`. Not `.github/`: the prototype counted workflow lines such as `DATABASE_URL: $(jq …)` as found.
+5. **Port the rules to the engine.** The branches as data, compiled into a `RegexSet` once, with the two tests of the prototype in Rust (question 17).
+
+**Time.** The regex, its tests and the playground took one session on 16 Nov. The merge step is about half a day with agents. The port to Rust with its tests is about half a day.
 
 ## 13. Updates: a notice for each new version, a changelog, and any version back
 
