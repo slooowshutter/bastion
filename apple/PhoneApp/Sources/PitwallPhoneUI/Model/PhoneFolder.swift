@@ -22,7 +22,10 @@ public struct PhoneFolder: Sendable {
     /// `<Application Support>/Pitwall/` of this app (9.2). Throws when the
     /// system gives no Application Support folder.
     public static func standard() throws -> PhoneFolder {
-        notBuilt("A721")
+        guard let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            throw PhoneFolderError.noApplicationSupport
+        }
+        return PhoneFolder(url: support.appendingPathComponent("Pitwall", isDirectory: true))
     }
 
     /// The host records: `HostRecordFile` at `<folder>/hosts.json`. Written
@@ -43,6 +46,15 @@ public struct PhoneFolder: Sendable {
     /// its own, so the folder carries it). An error is thrown with its cause;
     /// `PhoneRoot` logs it and goes on (the files still work).
     public func prepare() throws {
-        notBuilt("A721")
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        var folder = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
     }
+}
+
+/// Why `PhoneFolder.standard()` has no folder.
+enum PhoneFolderError: Error, Equatable, Sendable {
+    case noApplicationSupport
 }
