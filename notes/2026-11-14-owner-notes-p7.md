@@ -138,3 +138,7 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 
 > A718: this is the last round. Merge what passes, and list whatever is still open as known gaps for the UX pass. Then do E713 and finish part 7.
 
+## p7-12, 16 Nov 2026, about 23:57: after the lead's last report (part 7 ended; the list of what the lead needs from the owner)
+
+> can youuse my browser to set/get them?
+
