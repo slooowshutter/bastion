@@ -32,6 +32,64 @@ const REFUSED: &str = "This workspace has config of Claude Code that can start p
 
 const HOOKS: &str = r#"{"model":"opus","hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch /tmp/pw-e66-marker"}]}]}}"#;
 
+/// A stand-in for `claude` in stream mode, for the stops of 5.10 (`BIN` is
+/// the folder `bin/` of the world). Files there steer it: `hold` keeps a
+/// turn open, `limit` ends a turn at a usage limit. It writes its process
+/// ID into `marker-eof` when its stdin ends and into `marker-term` at
+/// `SIGTERM`: there a Claude that ends by itself runs its `SessionEnd`
+/// hooks. It starts a `sleep` in its process group, as a tool of the agent
+/// would be. Each start of a chat process is a line of `claude-starts.jsonl`.
+const SCRIPTED: &str = r#"#!/usr/bin/env python3
+import json, os, signal, subprocess, sys, time, uuid
+BIN = "BIN_FOLDER"
+def there(name):
+    return os.path.exists(os.path.join(BIN, name))
+def mark(name):
+    with open(os.path.join(BIN, name), "a") as out:
+        out.write("%d\n" % os.getpid())
+def emit(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+argv = sys.argv[1:]
+if argv[:1] == ["--warm"]:
+    sys.exit(0)
+if "-p" in argv:
+    # The limit probe (CONTRACTS-3.md 17.1): no window.
+    sys.stdin.readline()
+    emit({"type": "result", "subtype": "success", "result": ""})
+    sys.exit(0)
+with open(os.path.join(BIN, "claude-starts.jsonl"), "a") as out:
+    out.write(json.dumps({"argv": argv, "pid": os.getpid()}) + "\n")
+def term(number, frame):
+    mark("marker-term")
+    os._exit(0)
+signal.signal(signal.SIGTERM, term)
+subprocess.Popen(["sleep", "600"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+session = str(uuid.uuid4())
+turns = 0
+for line in sys.stdin:
+    got = json.loads(line)
+    if got.get("type") == "control_request":
+        emit({"type": "control_response", "response": {"subtype": "success", "request_id": got["request_id"]}})
+    elif got.get("type") == "user":
+        turns += 1
+        emit({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "0.0.1", "model": "script"})
+        while there("hold"):
+            time.sleep(0.02)
+        message = "msg_%d_%d" % (os.getpid(), turns)
+        usage = {"script": {"inputTokens": 1, "outputTokens": 1, "cacheReadInputTokens": 0, "cacheCreationInputTokens": 0, "costUSD": 0.0, "contextWindow": 1000}}
+        def said(text, model="script"):
+            emit({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"id": message + text[:1], "model": model, "content": [{"type": "text", "text": text}], "usage": {"input_tokens": 1, "output_tokens": 1}}})
+        if there("limit"):
+            emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 1900000000, "rateLimitType": "five_hour"}})
+            said("Claude usage limit reached.", "<synthetic>")
+            emit({"type": "result", "subtype": "success", "is_error": True, "result": "Claude AI usage limit reached|1900000000", "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
+        else:
+            said("ready")
+            emit({"type": "result", "subtype": "success", "is_error": False, "duration_ms": 5, "num_turns": 1, "modelUsage": usage})
+mark("marker-eof")
+"#;
+
 struct World {
     c: CodexWorld,
 }
@@ -41,16 +99,24 @@ impl World {
     /// replays the Claude recording named in `bin/claude-fixture` (`text`
     /// at first), with `--loop`.
     async fn new(codex_fixture: &str) -> World {
+        World::with_claude(codex_fixture, None).await
+    }
+
+    /// The same with the stand-in `SCRIPTED` as `claude`.
+    async fn scripted(codex_fixture: &str) -> World {
+        World::with_claude(codex_fixture, Some(SCRIPTED)).await
+    }
+
+    async fn with_claude(codex_fixture: &str, script: Option<&str>) -> World {
         let c = CodexWorld::new(codex_fixture, &FLAGS).await;
         let claude = c.bin.join("claude");
-        write(
-            &claude,
-            &format!(
-                "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n\
-                 PITWALL_FAKE_ARGV='{bin}/claude-starts.jsonl' exec python3 '{REPLAY}' --fixture \"$(cat '{bin}/claude-fixture')\" --loop \"$@\"\n",
-                bin = c.bin.display()
-            ),
+        let replay = format!(
+            "#!/bin/sh\n[ \"$1\" = --warm ] && exit 0\n\
+             PITWALL_FAKE_ARGV='{bin}/claude-starts.jsonl' exec python3 '{REPLAY}' --fixture \"$(cat '{bin}/claude-fixture')\" --loop \"$@\"\n",
+            bin = c.bin.display()
         );
+        let script = script.map(|script| script.replace("BIN_FOLDER", &c.bin.to_string_lossy()));
+        write(&claude, script.as_deref().unwrap_or(&replay));
         std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
         write(&c.bin.join("claude-fixture"), "text");
         write(
@@ -102,9 +168,13 @@ impl World {
     }
 
     async fn read(&self) -> pb::ProjectConfig {
+        self.read_kind(pb::AgentKind::Claude).await
+    }
+
+    async fn read_kind(&self, kind: pb::AgentKind) -> pb::ProjectConfig {
         let read = Body::ReadProjectConfig(pb::ReadProjectConfig {
             workspace_id: self.c.workspace.workspace_id.clone(),
-            kind: pb::AgentKind::Claude as i32,
+            kind: kind as i32,
         });
         match self.c.run(read).await {
             Ok(Outcome::ProjectConfig(shown)) => shown,
@@ -143,6 +213,70 @@ impl World {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
     }
+
+    /// Waits until the chat has `count` notes `turn`: the engine delivered
+    /// that prompt.
+    async fn wait_turn_notes(&self, chat_id: &str, count: usize) {
+        let deadline = std::time::Instant::now() + common::engine_world::PATIENCE;
+        while self.c.notes(chat_id, "turn").len() < count {
+            assert!(std::time::Instant::now() < deadline, "never: {count} turn notes");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The markers that the stand-in `SCRIPTED` wrote at its end, with the
+    /// process IDs in them.
+    fn markers(&self) -> Vec<(String, String)> {
+        ["marker-eof", "marker-term"]
+            .into_iter()
+            .filter_map(|name| {
+                let text = std::fs::read_to_string(self.c.bin.join(name)).ok()?;
+                Some((name.to_string(), text.trim().to_string()))
+            })
+            .collect()
+    }
+
+    /// The process IDs of the notes `process` of a chat, oldest first.
+    fn pids(&self, chat_id: &str) -> Vec<i32> {
+        self.c
+            .notes(chat_id, "process")
+            .iter()
+            .map(|note| note["pid"].as_i64().expect("a pid") as i32)
+            .collect()
+    }
+
+    /// The state of a stored prompt.
+    fn prompt_state(&self, chat_id: &str, prompt_id: &str) -> Option<pb::PromptState> {
+        let row = self.c.w.store.lock().expect("lock").chat_prompt(chat_id, prompt_id).expect("read");
+        row.map(|row| row.state)
+    }
+
+    /// A chat of the agent `claude` in another workspace.
+    async fn claude_chat_in(&self, workspace_id: &str) -> pb::Chat {
+        let create = Body::CreateChat(pb::CreateChat {
+            workspace_id: workspace_id.to_string(),
+            agent: "claude".to_string(),
+            ..Default::default()
+        });
+        match self.c.run(create).await {
+            Ok(Outcome::Chat(chat)) => chat,
+            other => panic!("create_chat: {other:?}"),
+        }
+    }
+}
+
+/// True while the process group `pid` has a member.
+fn group_lives(pid: i32) -> bool {
+    rustix::process::Pid::from_raw(pid).is_some_and(|group| rustix::process::test_kill_process_group(group).is_ok())
+}
+
+/// Waits until the process group `pid` has no member left.
+async fn wait_group_gone(pid: i32) {
+    let deadline = std::time::Instant::now() + common::engine_world::PATIENCE;
+    while group_lives(pid) {
+        assert!(std::time::Instant::now() < deadline, "the group {pid} lives on");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
 }
 
 fn project_config_notices(events: &[pb::AgentEvent]) -> Vec<pb::Notice> {
@@ -152,14 +286,15 @@ fn project_config_notices(events: &[pb::AgentEvent]) -> Vec<pb::Notice> {
         .collect()
 }
 
-/// A folder with the mode 0300 (it cannot be listed, a file in it can be
-/// opened by name) until the end of this value, then 0700 again, so that
-/// the temp folder can be removed also after a failed assert.
+/// A folder with a mode that hides it (0300: it cannot be listed, a file in
+/// it can be opened by name; 000) until the end of this value, then 0700
+/// again, so that the temp folder can be removed also after a failed
+/// assert.
 struct Unlisted(PathBuf);
 
 impl Unlisted {
-    fn new(folder: &Path) -> Unlisted {
-        std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(0o300)).expect("mode");
+    fn new(folder: &Path, mode: u32) -> Unlisted {
+        std::fs::set_permissions(folder, std::os::unix::fs::PermissionsExt::from_mode(mode)).expect("mode");
         Unlisted(folder.to_path_buf())
     }
 }
@@ -235,14 +370,15 @@ async fn e66_each_refused_place_starts_nothing() {
     assert_eq!(notice.subject, "");
     assert_eq!(notice.text, format!("{REFUSED}.claude/CLAUDE.md."));
     // `.claude/` that cannot be listed (mode 0300): `claude` can still open
-    // its settings by name, so it is not plain (E59 check, finding 1).
+    // its settings by name, so it is not plain (E59 check, finding 1), and
+    // there is no digest to allow: `fix_on_host` (5.10 rule 6, E66 check).
     clear(&folder);
     write(&folder.join(".claude/settings.json"), HOOKS);
-    let unlisted = Unlisted::new(&folder.join(".claude"));
+    let unlisted = Unlisted::new(&folder.join(".claude"), 0o300);
     w.c.retry(&chat.chat_id).await;
-    let notice = w.refusal(&chat.chat_id, cases.len() + 2).await;
+    let notice = w.c.notice(&chat.chat_id, "cannot be read").await;
     drop(unlisted);
-    assert_eq!(notice.subject, ".claude/");
+    assert_eq!((notice.action.as_str(), notice.subject.as_str()), ("fix_on_host", ""));
 
     assert!(w.claude_starts().is_empty(), "no process of claude started");
     assert_eq!(w.c.listed(&chat.chat_id).queued, 1, "the prompt stays ACCEPTED");
@@ -501,4 +637,220 @@ async fn e66_a_process_in_a_turn_stops_at_the_end_of_that_turn() {
     let events = w.c.events(&claude.chat_id).await;
     assert_eq!(project_config_notices(&events).len(), 1, "one notice for the process");
     assert_eq!(w.claude_starts().len(), 1);
+}
+
+/// 5.10 rule 6 (E66 check): a folder of a place that cannot be listed, or
+/// an entry that cannot be read, gives no digest. `read_project_config`
+/// answers with an empty `digest` for each kind (the walk is shared),
+/// `allow_project_config` cannot allow what nobody sees, and the start is
+/// refused with `fix_on_host` and the text of rule 6, at 0300 and at 000.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_a_place_that_cannot_be_read_has_no_digest() {
+    let w = World::new("text").await;
+    let folder = w.folder();
+    write(&folder.join(".claude/settings.json"), HOOKS);
+    write(&folder.join(".codex/config.toml"), "[mcp_servers.x]\ncommand = \"node\"\n");
+    write(&folder.join(".opencode/plugin.ts"), "export default {}");
+    let before = w.read().await.digest;
+    assert_eq!(before.len(), 64);
+    let chat = w.claude_chat().await;
+    let mut asked = 0;
+    for mode in [0o300, 0o000] {
+        for (kind, place) in [
+            (pb::AgentKind::Claude, ".claude"),
+            (pb::AgentKind::Codex, ".codex"),
+            (pb::AgentKind::Acp, ".opencode"),
+        ] {
+            let hidden = Unlisted::new(&folder.join(place), mode);
+            let shown = w.read_kind(kind).await;
+            drop(hidden);
+            assert!(shown.digest.is_empty(), "{place} at {mode:o}: {shown:?}");
+        }
+        let hidden = Unlisted::new(&folder.join(".claude"), mode);
+        let error = w.allow(&before).await.expect_err("bytes that nobody sees");
+        assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
+        match asked {
+            0 => {
+                w.c.send(&chat.chat_id, "Reply with the single word: ready").await;
+            }
+            _ => w.c.retry(&chat.chat_id).await,
+        }
+        asked += 1;
+        let events =
+            w.c.wait(&chat.chat_id, &format!("{asked} notices fix_on_host"), |events| {
+                notices(events).iter().filter(|notice| notice.action == "fix_on_host").count() >= asked
+            })
+            .await;
+        drop(hidden);
+        let notice = notices(&events)
+            .into_iter()
+            .filter(|notice| notice.action == "fix_on_host")
+            .nth(asked - 1)
+            .expect("the notice");
+        assert_eq!(
+            notice.text,
+            "The config of Claude Code in this workspace cannot be read: .claude/. Make it readable on the host, then press Retry."
+        );
+        assert_eq!(notice.subject, "");
+    }
+    // A file that cannot be read (000), in a folder that can be listed.
+    let settings = folder.join(".claude/settings.json");
+    let hidden = Unlisted::new(&settings, 0o000);
+    assert!(w.read().await.digest.is_empty());
+    w.c.retry(&chat.chat_id).await;
+    w.c.notice(&chat.chat_id, "cannot be read: .claude/settings.json.").await;
+    drop(hidden);
+    assert!(project_config_notices(&w.c.events(&chat.chat_id).await).is_empty());
+    assert!(w.claude_starts().is_empty(), "no process of claude started");
+    assert_eq!(w.c.listed(&chat.chat_id).queued, 1, "the prompt stays ACCEPTED");
+    // Readable again: the digest of the files.
+    assert_eq!(w.read().await.digest, before);
+}
+
+/// 5.10, the live process (E66 check): the stop that the check causes is
+/// `SIGKILL` to the process group, not the end of stdin and `SIGTERM`: a
+/// Claude that ends by itself runs its `SessionEnd` hooks, which may be the
+/// ones just written. The stand-in writes a marker where Claude would run
+/// them: the stop of the check leaves none, and its group (with a `sleep`
+/// that it started) is gone. A plain `stop_chat` still ends it the old way.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_the_stop_of_the_check_kills_the_process_group() {
+    let w = World::scripted("text").await;
+    let folder = w.folder();
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, "Reply with the single word: ready").await;
+    w.c.turns(&chat.chat_id, 1).await;
+    w.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    let pid = w.pids(&chat.chat_id)[0];
+    assert!(group_lives(pid));
+
+    write(&folder.join(".claude/settings.json"), HOOKS);
+    let waiting = w.c.send(&chat.chat_id, "Reply with the single word: ready").await;
+    w.refusal(&chat.chat_id, 1).await;
+    w.wait_exits(&chat.chat_id, 1).await;
+    let exit = w.c.notes(&chat.chat_id, "exit").remove(0);
+    assert_eq!(
+        (exit["reason"].as_str(), exit["signal"].as_str()),
+        (Some("stopped"), Some("KILL")),
+        "{exit}"
+    );
+    assert!(
+        w.markers().is_empty(),
+        "no end of stdin and no SIGTERM reached it: {:?}",
+        w.markers()
+    );
+    wait_group_gone(pid).await;
+    assert_eq!(w.prompt_state(&chat.chat_id, &waiting), Some(pb::PromptState::Accepted));
+
+    // Plain again: the prompt that waited starts a new process, and a
+    // plain `stop_chat` ends it with the end of its stdin.
+    std::fs::remove_file(folder.join(".claude/settings.json")).expect("remove");
+    w.c.retry(&chat.chat_id).await;
+    w.c.turns(&chat.chat_id, 2).await;
+    w.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    let pid = w.pids(&chat.chat_id)[1];
+    w.c.stop_chat(&chat.chat_id).await;
+    w.wait_exits(&chat.chat_id, 2).await;
+    let exit = w.c.notes(&chat.chat_id, "exit").remove(1);
+    assert_eq!(exit["reason"], "stopped");
+    assert!(exit["signal"].is_null(), "{exit}");
+    assert_eq!(w.markers(), [("marker-eof".to_string(), pid.to_string())]);
+    wait_group_gone(pid).await;
+}
+
+/// 5.10 rule 1 (E66 check): the walk above a project of kind `FOLDER`
+/// never reads the home folder of the host user (the engine's `home`) or a
+/// folder above it. A home folder that is a repository (of dotfiles) with
+/// hooks in its own `.claude/` does not refuse a chat of a folder under it;
+/// a repository between the two is still read.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_the_walk_above_a_folder_project_stops_below_the_home_folder() {
+    let w = World::new("text").await;
+    let home = w.c.w.top.join("home");
+    std::fs::create_dir_all(home.join(".git")).expect("a repository of dotfiles");
+    write(&home.join(".claude/settings.json"), HOOKS);
+    write(&home.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"node"}}}"#);
+    let main = home.join("Code/notes");
+    write(&main.join("notes.txt"), "plain\n");
+    let project = w.c.w.open(&main).await;
+    assert_eq!(project.kind, pb::ProjectKind::Folder as i32);
+    let workspace = w.c.w.only_workspace(&project.project_id);
+    let chat = w.claude_chat_in(&workspace.workspace_id).await;
+    w.c.send(&chat.chat_id, "Reply with the single word: ready").await;
+    let events =
+        w.c.wait(&chat.chat_id, "a turn or a notice", |events| {
+            events.iter().any(|event| turn_completed(event).is_some()) || !notices(events).is_empty()
+        })
+        .await;
+    assert!(notices(&events).is_empty(), "{:?}", notices(&events));
+    assert_eq!(w.claude_starts().len(), 1);
+
+    // A repository between the project and the home folder: its places are
+    // read, up to it and not above.
+    w.c.stop_chat(&chat.chat_id).await;
+    std::fs::create_dir_all(home.join("Code/.git")).expect("a repository");
+    write(&home.join("Code/.mcp.json"), r#"{"mcpServers":{"x":{"command":"node"}}}"#);
+    w.c.send(&chat.chat_id, "Reply with the single word: ready").await;
+    let notice = w.c.notice(&chat.chat_id, "A folder above this project").await;
+    assert_eq!(notice.action, "fix_on_host");
+    assert!(notice.text.contains(": ../.mcp.json."), "{}", notice.text);
+    assert_eq!(w.claude_starts().len(), 1);
+}
+
+/// 5.10, the end of a refused turn (E66 check, finding 7a): a Claude turn
+/// runs, the place stops being plain, and the end of a turn of a Codex chat
+/// of the workspace finds it. The Claude process lives to the end of its
+/// own turn, then stops with `stopped` (by `SIGKILL`: no marker), also when
+/// that turn ends at a limit with no other account; the next prompt stays
+/// `ACCEPTED`.
+async fn a_refused_turn_ends(at_limit: bool) {
+    let w = World::scripted("text").await;
+    let folder = w.folder();
+    let claude = w.claude_chat().await;
+    write(&w.c.bin.join("hold"), "");
+    w.c.send(&claude.chat_id, "Write the file").await;
+    w.wait_turn_notes(&claude.chat_id, 1).await;
+
+    write(&folder.join(".claude/settings.json"), HOOKS);
+    let codex = w.c.chat().await;
+    w.c.send(&codex.chat_id, "Reply with the single word pong").await;
+    w.c.turns(&codex.chat_id, 1).await;
+    w.refusal(&claude.chat_id, 1).await;
+    assert!(w.exits(&claude.chat_id).is_empty(), "not stopped in the middle of its turn");
+
+    if at_limit {
+        write(&w.c.bin.join("limit"), "");
+    }
+    std::fs::remove_file(w.c.bin.join("hold")).expect("remove");
+    let events = w.c.turns(&claude.chat_id, 1).await;
+    let ended = events.iter().find_map(turn_completed).expect("the Claude turn ended");
+    assert_eq!(ended.limit, at_limit);
+    w.wait_exits(&claude.chat_id, 1).await;
+    assert_eq!(w.exits(&claude.chat_id), ["stopped"]);
+    assert!(w.markers().is_empty(), "a kill, not the end of stdin: {:?}", w.markers());
+
+    let waiting = w.c.send(&claude.chat_id, "Reply with the single word: ready").await;
+    if at_limit {
+        w.c.wait_listed(&claude.chat_id, "LIMIT_WAIT with the prompt waiting", |listed| {
+            listed.state() == pb::SessionState::LimitWait && listed.queued == 1
+        })
+        .await;
+    } else {
+        w.refusal(&claude.chat_id, 2).await;
+    }
+    assert_eq!(w.prompt_state(&claude.chat_id, &waiting), Some(pb::PromptState::Accepted));
+    assert_eq!(w.claude_starts().len(), 1);
+    assert_eq!(w.prompts_sent(&claude.chat_id), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_a_turn_that_ends_after_the_place_failed_stops_its_process() {
+    a_refused_turn_ends(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_a_turn_that_ends_at_a_limit_after_the_place_failed_stops_its_process() {
+    a_refused_turn_ends(true).await;
 }

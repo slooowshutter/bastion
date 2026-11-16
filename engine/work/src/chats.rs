@@ -363,7 +363,7 @@ struct Run {
     /// of the workspace checks such a process again (CONTRACTS-5.md 5.10).
     config_checked: bool,
     /// That check failed since: the process stops at the end of its turn,
-    /// and the prompts wait.
+    /// by `SIGKILL` to its group (`begin_stop`), and the prompts wait.
     config_refused: bool,
 }
 
@@ -1697,10 +1697,21 @@ impl Engine {
     fn begin_stop(&self, chat: &Chat, st: &mut State, reason: &'static str) -> Option<u64> {
         let generation = st.run.as_ref()?.generation;
         if let Some(mut process) = st.process.take() {
+            // CONTRACTS-5.md 5.10: a process whose place failed the check
+            // is stopped by `SIGKILL` to its group, from whichever branch
+            // its turn boundary reaches here: a Claude that ends by itself
+            // runs its `SessionEnd` hooks, which may be the ones just
+            // written.
+            let refused = st.run.as_ref().is_some_and(|run| run.config_refused);
             if let Some(run) = st.run.as_mut() {
                 run.reason = Some(reason);
             }
-            tokio::spawn(async move { process.stop().await });
+            match refused {
+                true => process.kill(),
+                false => {
+                    tokio::spawn(async move { process.stop().await });
+                }
+            }
         }
         self.free_slot(&chat.chat_id);
         Some(generation)

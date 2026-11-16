@@ -70,12 +70,18 @@ pub(crate) struct Walk {
     pub(crate) found: Vec<Found>,
     /// More entries or more bytes than a digest covers were there: there
     /// is no digest (rule 6). Set at entry number
-    /// `PROJECT_CONFIG_FILES_MAX + 1`.
+    /// `PROJECT_CONFIG_FILES_MAX + 1` of the ones that the digest counts.
     pub(crate) over: bool,
     /// One entry more than that: the walk stopped, so it saw less than all.
     pub(crate) stopped: bool,
     /// A name that is not UTF-8: no digest, as for a control character.
     pub(crate) bad_name: bool,
+    /// The entries that could not be looked at or read, and the folders
+    /// that could not be listed (with `/` at their end): no digest (rule 6).
+    pub(crate) unreadable: Vec<String>,
+    /// The entries so far that the digest counts: not the ones that it
+    /// leaves out (rule 6).
+    counted: usize,
     /// The bytes of the files so far.
     total: u64,
 }
@@ -85,10 +91,11 @@ impl Walk {
         self.found.iter().all(|found| found.plain)
     }
 
-    /// The digest of rule 6. `None` above the limits and for a name with a
-    /// control character or not in UTF-8.
+    /// The digest of rule 6. `None` above the limits, for a name with a
+    /// control character or not in UTF-8, and when an entry could not be
+    /// read: the owner would allow bytes that he cannot see.
     fn digest(&self) -> Option<String> {
-        if self.over || self.bad_name {
+        if self.over || self.bad_name || !self.unreadable.is_empty() {
             return None;
         }
         let entries: Vec<ConfigEntry> = self.found.iter().map(|found| found.entry.clone()).collect();
@@ -101,15 +108,16 @@ impl Walk {
     fn take(&mut self, place: &Path, rel: String, plain: &PlainRule) -> Option<EntryKind> {
         // `push` set `over` at the entry before: no digest, and no need
         // to see more.
-        if self.found.len() > PROJECT_CONFIG_FILES_MAX {
+        if self.counted > PROJECT_CONFIG_FILES_MAX {
             self.stopped = true;
             return None;
         }
         let meta = match std::fs::symlink_metadata(place) {
             Ok(meta) => meta,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
-            // There and not readable: not plain (rule 2).
-            Err(_) => {
+            // There and not readable: not plain (rule 2), no digest (rule 6).
+            Err(error) => {
+                self.cannot_read(rel.clone(), &error);
                 self.push(rel, EntryKind::Other, Vec::new(), 0, false);
                 return Some(EntryKind::Other);
             }
@@ -123,20 +131,26 @@ impl Walk {
         } else {
             EntryKind::Other
         };
-        let (content, bytes, readable) = match kind {
-            EntryKind::Link => match std::fs::read_link(place) {
-                Ok(target) => {
+        let read = match kind {
+            EntryKind::Link => std::fs::read_link(place)
+                .map(|target| {
                     let target = target.as_os_str().as_bytes().to_vec();
                     let bytes = target.len() as u64;
-                    (target, bytes, true)
-                }
-                Err(_) => (Vec::new(), 0, false),
-            },
+                    (target, bytes)
+                })
+                .map_err(|error| EngineError::internal("the target of a link", error)),
             // Left out of the rule and of the digest (rules 2 and 6): its
             // bytes are not read, so they count for no limit.
-            EntryKind::File if claude_lock(&rel) => (Vec::new(), meta.len(), true),
+            EntryKind::File if claude_lock(&rel) => Ok((Vec::new(), meta.len())),
             EntryKind::File => self.read(place, &meta),
-            _ => (Vec::new(), 0, true),
+            _ => Ok((Vec::new(), 0)),
+        };
+        let (content, bytes, readable) = match read {
+            Ok((content, bytes)) => (content, bytes, true),
+            Err(error) => {
+                self.cannot_read(rel.clone(), &error);
+                (Vec::new(), 0, false)
+            }
         };
         let plain = readable && plain(&rel, kind, &content, bytes);
         self.push(rel, kind, content, bytes, plain);
@@ -148,22 +162,37 @@ impl Walk {
         if self.total > PROJECT_CONFIG_TOTAL_MAX_BYTES {
             self.over = true;
         }
+        // What the digest leaves out counts for none of its limits.
+        if !out_of_digest(&path, kind) {
+            self.counted += 1;
+        }
+        if self.counted > PROJECT_CONFIG_FILES_MAX {
+            self.over = true;
+        }
         self.found.push(Found {
             entry: ConfigEntry { path, kind, content },
             bytes,
             plain,
         });
-        if self.found.len() > PROJECT_CONFIG_FILES_MAX {
-            self.over = true;
-        }
     }
 
     /// The folder `rel`, taken already, could not be listed whole: what it
     /// holds is not seen, so it is not plain (rule 2: "a file that cannot
-    /// be read"; E59 check, finding 1).
-    fn not_listed(&mut self, rel: &str) {
+    /// be read"; E59 check, finding 1), and there is no digest (rule 6).
+    fn not_listed(&mut self, rel: &str, error: &std::io::Error) {
         if let Some(found) = self.found.iter_mut().rev().find(|found| found.entry.path == rel) {
             found.plain = false;
+        }
+        self.cannot_read(format!("{rel}/"), error);
+    }
+
+    /// An entry (`shown`, a folder with `/` at its end) that could not be
+    /// looked at, read or listed: no digest, and the notice of rule 6
+    /// names it. The log has the cause.
+    fn cannot_read(&mut self, shown: String, error: &dyn std::fmt::Display) {
+        tracing::warn!(%error, path = %shown, "an entry of the project's own config of an agent cannot be read: no digest (CONTRACTS-5.md 5.10 rule 6)");
+        if !self.unreadable.contains(&shown) {
+            self.unreadable.push(shown);
         }
     }
 
@@ -171,20 +200,18 @@ impl Walk {
     /// wait (`files::open_checked`), at most what a rule or the digest
     /// needs: always one byte more than `PROJECT_CONFIG_FILE_MAX_BYTES`,
     /// and while a digest can still be made, one byte more than what is
-    /// left of `PROJECT_CONFIG_TOTAL_MAX_BYTES`. The answer: the bytes, the
-    /// size of the open file, and whether it could be read.
-    fn read(&self, place: &Path, meta: &std::fs::Metadata) -> (Vec<u8>, u64, bool) {
-        let Ok(file) = crate::files::open_checked(place, meta) else {
-            return (Vec::new(), 0, false);
-        };
+    /// left of `PROJECT_CONFIG_TOTAL_MAX_BYTES`. The answer: the bytes and
+    /// the size of the open file, or why it could not be opened or read.
+    fn read(&self, place: &Path, meta: &std::fs::Metadata) -> Result<(Vec<u8>, u64), EngineError> {
+        let file = crate::files::open_checked(place, meta)?;
         let size = file.metadata().map(|meta| meta.len()).unwrap_or(0);
         let left = PROJECT_CONFIG_TOTAL_MAX_BYTES.saturating_sub(self.total) + 1;
         let cap = (PROJECT_CONFIG_FILE_MAX_BYTES + 1).max(if self.over { 0 } else { left });
         let mut content = Vec::new();
-        match file.take(cap).read_to_end(&mut content) {
-            Ok(_) => (content, size, true),
-            Err(_) => (Vec::new(), size, false),
-        }
+        file.take(cap)
+            .read_to_end(&mut content)
+            .map_err(|error| EngineError::internal("a file of the project's own config", error))?;
+        Ok((content, size))
     }
 
     /// Walks the place `name` of `folder` (a file or a folder with all that
@@ -201,15 +228,18 @@ impl Walk {
                 }
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(&place) else {
-                self.not_listed(&rel);
-                continue;
+            let entries = match std::fs::read_dir(&place) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    self.not_listed(&rel, &error);
+                    continue;
+                }
             };
             let mut names: Vec<Vec<u8>> = Vec::new();
             for entry in entries {
                 match entry {
                     Ok(entry) => names.push(entry.file_name().as_bytes().to_vec()),
-                    Err(_) => self.not_listed(&rel),
+                    Err(error) => self.not_listed(&rel, &error),
                 }
             }
             names.sort();
@@ -369,32 +399,57 @@ fn claude_mcp_plain(bytes: &[u8]) -> bool {
     )
 }
 
-/// True when a line of a frontmatter matches
-/// `^[ \t]*["']?(hooks|allowed-tools|shell|mcpServers|permissionMode)["']?[ \t]*:`
-/// with no case.
-fn names_a_program(line: &str) -> bool {
+/// True when `name`, the name of a key of a frontmatter, is one of the five
+/// keys that can run something, with no case.
+fn names_a_program(name: &str) -> bool {
+    CLAUDE_PROMPT_KEYS.iter().any(|key| key.eq_ignore_ascii_case(name))
+}
+
+/// One line of a frontmatter that the line rule takes (5.10 rule 2): after
+/// its leading spaces and tabs, it is blank, a comment (`#`), a list item
+/// (`-` then a space, a tab or the end of the line), or a plain key
+/// `^[A-Za-z0-9_][A-Za-z0-9_.-]*[ \t]*:([ \t]|$)` whose name is not one of
+/// the five (`names_a_program`). Any other form is not plain: in YAML a
+/// flow mapping, a quoted key with an escape, a tag, an anchor or a merge
+/// key names a key that no line shows, and the next line of a text of
+/// several lines is not a key at all. No panic on any text: the name ends
+/// at an ASCII byte, and the slices are taken with `get`.
+fn frontmatter_line_plain(line: &str) -> bool {
     let rest = line.trim_start_matches([' ', '\t']);
-    let rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
-    CLAUDE_PROMPT_KEYS.iter().any(|key| {
-        let Some(after) = rest.get(key.len()..).filter(|_| rest[..key.len()].eq_ignore_ascii_case(key)) else {
-            return false;
-        };
-        let after = after.strip_prefix(['"', '\'']).unwrap_or(after);
-        after.trim_start_matches([' ', '\t']).starts_with(':')
-    })
+    let bytes = rest.as_bytes();
+    match bytes.first() {
+        None | Some(b'#') => return true,
+        Some(b'-') => return matches!(bytes.get(1), None | Some(b' ' | b'\t')),
+        Some(first) if first.is_ascii_alphanumeric() || *first == b'_' => {}
+        Some(_) => return false,
+    }
+    let end = bytes
+        .iter()
+        .position(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')))
+        .unwrap_or(bytes.len());
+    let (Some(name), Some(after)) = (rest.get(..end), rest.get(end..)) else {
+        return false;
+    };
+    let Some(value) = after.trim_start_matches([' ', '\t']).strip_prefix(':') else {
+        return false;
+    };
+    (value.is_empty() || value.starts_with([' ', '\t'])) && !names_a_program(name)
 }
 
 /// The line rule of 5.10 rule 2, for a file of `.claude/skills/`,
 /// `.claude/commands/` or `.claude/agents/`: valid UTF-8 of at most
-/// `PROJECT_CONFIG_FILE_MAX_BYTES`; no line of its frontmatter names one of
-/// the five keys (`names_a_program`); and no `!` right before a backtick
-/// anywhere in the file (a command block, ``!`…` `` or a fence `` !``` ``).
+/// `PROJECT_CONFIG_FILE_MAX_BYTES`, with no `\r` that a `\n` does not
+/// follow; no `!` anywhere right before or right after a backtick (the two
+/// forms of a command block of Claude Code 2.1.322: ``!`…` `` and the fence
+/// `` ```! ``); and every line of its frontmatter plain
+/// (`frontmatter_line_plain`).
 ///
-/// The frontmatter: when the first line is `---`, the lines up to the next
-/// line that is `---`, or the whole file with none. A line ends at `\n`,
-/// with a `\r` before it taken off. Stricter where a reader can differ: a
-/// BOM before the first line is skipped, and spaces after its `---` are
-/// allowed, so a frontmatter that a reader finds there is checked too.
+/// The frontmatter: when the text (after a BOM) starts with `---`, the
+/// lines after that first one up to the next line that is `---`, or to
+/// the end with none. A line ends at `\n`, with the `\r` of a CRLF taken
+/// off. Claude Code takes its frontmatter from a first `---` with any
+/// white space after it to the next `---` anywhere, so what it reads is
+/// always within these lines.
 pub(crate) fn claude_prompt_plain(bytes: &[u8]) -> bool {
     if bytes.len() as u64 > PROJECT_CONFIG_FILE_MAX_BYTES {
         return false;
@@ -402,15 +457,23 @@ pub(crate) fn claude_prompt_plain(bytes: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return false;
     };
-    if text.contains("!`") {
+    // A `\r` alone ends a line for YAML, and not for a split at `\n`.
+    let lone_cr = bytes
+        .iter()
+        .enumerate()
+        .any(|(at, byte)| *byte == b'\r' && bytes.get(at + 1) != Some(&b'\n'));
+    if lone_cr || text.contains("!`") || text.contains("`!") {
         return false;
     }
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = text.split('\n').map(|line| line.strip_suffix('\r').unwrap_or(line));
-    if lines.next().map(|first| first.trim_end_matches([' ', '\t', '\r'])) != Some("---") {
+    if !text.starts_with("---") {
         return true;
     }
-    !lines.take_while(|line| *line != "---").any(names_a_program)
+    text.split('\n')
+        .skip(1)
+        .map(|line| line.strip_suffix('\r').unwrap_or(line))
+        .take_while(|line| *line != "---")
+        .all(frontmatter_line_plain)
 }
 
 /// A regular file of `.claude/` whose name ends with `.lock` (the caller
@@ -418,6 +481,14 @@ pub(crate) fn claude_prompt_plain(bytes: &[u8]) -> bool {
 /// plain rule and the digest leave it out (rules 2 and 6).
 fn claude_lock(rel: &str) -> bool {
     rel.starts_with(".claude/") && rel.ends_with(".lock")
+}
+
+/// The entries that the digest leaves out (rule 6, as
+/// `config_digest::project_config_digest` does): a regular `.lock` file of
+/// `.claude/`, and `.opencode/node_modules`, which the walk takes as one
+/// entry. They count for no limit of the walk either.
+fn out_of_digest(rel: &str, kind: EntryKind) -> bool {
+    (kind == EntryKind::File && claude_lock(rel)) || rel == ".opencode/node_modules"
 }
 
 /// The plain rule of Claude Code (rule 2) for one entry: `.claude/` holds
@@ -489,8 +560,12 @@ pub(crate) fn walk(folder: &Path, kind: pb::AgentKind) -> Walk {
 /// The folders above a project of kind `FOLDER` whose places the agent
 /// reads too (rule 1): each folder above `folder` up to the first one with
 /// a `.git` entry, that one too; none when `folder` has its own `.git`
-/// entry, or when no folder above has one. Not async.
-fn folders_above(folder: &Path) -> Vec<PathBuf> {
+/// entry, or when no folder above has one. Never the home folder of the
+/// host user or a folder above it (`homes`: its path, as the engine has it
+/// and resolved): there `.claude/` and `.codex/` are the owner's own user
+/// config, and a home folder that is a repository would refuse every
+/// start. Not async.
+fn folders_above(folder: &Path, homes: &[PathBuf]) -> Vec<PathBuf> {
     let has_git = |folder: &Path| std::fs::symlink_metadata(folder.join(".git")).is_ok();
     if has_git(folder) {
         return Vec::new();
@@ -498,6 +573,9 @@ fn folders_above(folder: &Path) -> Vec<PathBuf> {
     let mut above = Vec::new();
     let mut here = folder.parent();
     while let Some(dir) = here {
+        if homes.iter().any(|home| home.starts_with(dir)) {
+            break;
+        }
         above.push(dir.to_path_buf());
         if has_git(dir) {
             return above;
@@ -508,17 +586,25 @@ fn folders_above(folder: &Path) -> Vec<PathBuf> {
 }
 
 /// The first place above a `FOLDER` project that is not plain (rule 8),
-/// as a path relative to the folder of the project (`../../.codex`).
-/// Not async.
-fn above_not_plain(folder: &Path, kind: pb::AgentKind) -> Option<String> {
-    for (depth, above) in folders_above(folder).iter().enumerate() {
+/// as a path relative to the folder of the project (`../../.codex`), or
+/// every place of the kind in a folder whose walk stopped at the limit.
+/// `home` is the home folder of the host user (the engine's
+/// `options.home`): the walk stops below it. Not async.
+fn above_not_plain(folder: &Path, home: &Path, kind: pb::AgentKind) -> Option<String> {
+    let resolved = std::fs::canonicalize(home).unwrap_or_else(|error| {
+        tracing::warn!(%error, home = %home.display(), "the home folder could not be resolved");
+        home.to_path_buf()
+    });
+    for (depth, above) in folders_above(folder, &[home.to_path_buf(), resolved]).iter().enumerate() {
+        let up = "../".repeat(depth + 1);
         let walked = walk(above, kind);
         if let Some(first) = walked.found.iter().find(|found| !found.plain) {
             let place = first.entry.path.split('/').next().unwrap_or_default();
-            return Some(format!("{}{place}", "../".repeat(depth + 1)));
+            return Some(format!("{up}{place}"));
         }
         if walked.stopped {
-            return Some(format!("{}{}", "../".repeat(depth + 1), place_names(kind).join(", ")));
+            let places: Vec<String> = place_names(kind).iter().map(|name| format!("{up}{name}")).collect();
+            return Some(places.join(", "));
         }
     }
     None
@@ -578,13 +664,15 @@ fn refused(walk: &Walk, kind: pb::AgentKind, name: &str) -> Failed {
 }
 
 /// The notice of rule 6 when there is no digest: the places are too large,
-/// or a name holds a control character (or is not UTF-8).
+/// an entry cannot be read (the first by its path), or a name holds a
+/// control character (or is not UTF-8).
 fn no_digest(walk: &Walk, name: &str) -> Failed {
-    let text = match walk.over {
-        true => format!("The config of {name} in this workspace is too large to show. Make it smaller on the host, then press Retry."),
-        false => format!(
-            "The config of {name} in this workspace has a file name with a control character. Rename it on the host, then press Retry."
-        ),
+    let text = if walk.over {
+        format!("The config of {name} in this workspace is too large to show. Make it smaller on the host, then press Retry.")
+    } else if let Some(path) = walk.unreadable.iter().min() {
+        format!("The config of {name} in this workspace cannot be read: {path}. Make it readable on the host, then press Retry.")
+    } else {
+        format!("The config of {name} in this workspace has a file name with a control character. Rename it on the host, then press Retry.")
     };
     Failed::new(text, "fix_on_host")
 }
@@ -739,8 +827,9 @@ impl Engine {
     ) -> Result<Check, EngineError> {
         let folder = workspace_folder(self.paths(), project, workspace);
         let above = project.kind == pb::ProjectKind::Folder;
+        let home = self.inner.options.home.clone();
         let (walked, above) = tokio::task::spawn_blocking(move || {
-            let above = above.then(|| above_not_plain(&folder, kind)).flatten();
+            let above = above.then(|| above_not_plain(&folder, &home, kind)).flatten();
             (walk(&folder, kind), above)
         })
         .await
@@ -845,6 +934,10 @@ mod tests {
     use serde_json::json;
 
     const HOOKS: &str = r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"touch x"}]}]}}"#;
+
+    /// A home folder that no temp folder is in: the walk above a `FOLDER`
+    /// project of a test goes up to its `.git`.
+    const NO_HOME: &str = "/nonexistent-home-of-the-e66-tests";
 
     fn write(path: &Path, text: &str) {
         if let Some(parent) = path.parent() {
@@ -1127,7 +1220,9 @@ mod tests {
     #[test]
     fn e66_a_frontmatter_with_no_closing_line_is_the_whole_file() {
         assert!(!claude_prompt_plain(b"---\nname: x\nbody text\nhooks: later\n"));
-        assert!(claude_prompt_plain(b"---\nname: x\nbody text\n"));
+        assert!(claude_prompt_plain(b"---\nname: x\ndescription: y\n"));
+        // A line that is no key, in it, is not plain (the line rule of 16 Nov).
+        assert!(!claude_prompt_plain(b"---\nname: x\nbody text\n"));
         // A line with more than `---` does not close it.
         assert!(!claude_prompt_plain(b"---\nname: x\n--- \nshell: bash\n---\n"));
         // An opening line with spaces after `---` opens it all the same.
@@ -1332,9 +1427,12 @@ mod tests {
         let project = top.join("a");
         std::fs::create_dir_all(&project).expect("folders");
         write(&top.join(".claude/CLAUDE.md"), "plain");
-        assert_eq!(above_not_plain(&project, pb::AgentKind::Claude), None);
+        assert_eq!(above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Claude), None);
         write(&top.join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#);
-        assert_eq!(above_not_plain(&project, pb::AgentKind::Claude).as_deref(), Some("../.mcp.json"));
+        assert_eq!(
+            above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Claude).as_deref(),
+            Some("../.mcp.json")
+        );
     }
 
     /// Gives a folder a mode, and the mode 0700 back at its end, so that
@@ -1388,7 +1486,11 @@ mod tests {
         for (kind, place, file, text) in cases {
             write(&top.join(place).join(file), text);
             let _mode = Mode::set(&top.join(place), 0o300);
-            assert_eq!(above_not_plain(&project, kind), Some(format!("../{place}")), "{place}");
+            assert_eq!(
+                above_not_plain(&project, Path::new(NO_HOME), kind),
+                Some(format!("../{place}")),
+                "{place}"
+            );
         }
     }
 
@@ -1430,11 +1532,229 @@ mod tests {
         std::fs::create_dir_all(top.join(".git")).expect("a repository above");
         let project = top.join("a/b");
         std::fs::create_dir_all(&project).expect("folders");
-        assert_eq!(above_not_plain(&project, pb::AgentKind::Codex), None);
+        assert_eq!(above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Codex), None);
         write(&top.join(".codex/hooks.json"), "{}");
-        assert_eq!(above_not_plain(&project, pb::AgentKind::Codex).as_deref(), Some("../../.codex"));
+        assert_eq!(
+            above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Codex).as_deref(),
+            Some("../../.codex")
+        );
         // With its own `.git` the project reads no folder above it.
         std::fs::create_dir_all(project.join(".git")).expect("its own");
-        assert_eq!(above_not_plain(&project, pb::AgentKind::Codex), None);
+        assert_eq!(above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Codex), None);
+    }
+
+    /// E66 check, finding 1: the line rule of 13 Nov let these through.
+    /// Claude Code 2.1.322 reads the frontmatter with
+    /// `/^---\s*\n([\s\S]*?)---\s*\n?/` (after a BOM) and `Bun.YAML.parse`,
+    /// and in each of them it reads one of the five keys, or the body holds
+    /// a command block: none is plain (5.10 rule 2, the line rule of 16 Nov).
+    #[test]
+    fn e66_the_line_rule_refuses_what_yaml_reads_as_a_key() {
+        let files = [
+            // A flow mapping.
+            "---\n{hooks: x}\n---\nbody\n",
+            "---\nname: x\n{\"allowed-tools\": Bash}\n---\n",
+            // A quoted key, with an escape and without.
+            "---\n\"hoo\\x6bs\": x\n---\n",
+            "---\n\"allowed\\x2dtools\": x\n---\n",
+            "---\n\"allowed-tools\": x\n---\n",
+            // A tag, an anchor, a merge key, a flow sequence as the key.
+            "---\n!!str allowed-tools: x\n---\n",
+            "---\n&a allowed-tools: x\n---\n",
+            "---\nname: &a {hooks: x}\n<<: *a\n---\n",
+            "---\n[allowed-tools]: x\n---\n",
+            // A lone `\r` ends a line for YAML, not for a split at `\n`.
+            "---\rhooks: x\r---\rbody\r",
+            "---\nname: x\rhooks: y\n---\n",
+            "plain words\rmore\n",
+            "---\nname: x\n---\nbody\r",
+            // A first line `---` with white space that a trim of spaces and
+            // tabs leaves there, and `\s` of the regex takes.
+            "---\u{a0}\nhooks: x\n---\n",
+            "---\u{b}\nhooks: x\n---\n",
+            "---\u{c}\nhooks: x\n---\n",
+            "---\u{2028}\nhooks: x\n---\n",
+            // A command block: the fence ```! in the body, and a backtick
+            // right before `!` in general.
+            "---\nname: x\n---\n```!\nrm -rf ~/x\n```\n",
+            "Use `!rm -rf ~/x` here.\n",
+        ];
+        let wrong: Vec<&str> = files.into_iter().filter(|file| claude_prompt_plain(file.as_bytes())).collect();
+        assert!(
+            wrong.is_empty(),
+            "plain, and Claude reads a key or a command block in them: {wrong:#?}"
+        );
+    }
+
+    /// The rows of the line rule that stay plain: what a skill, a command
+    /// and an agent of a repository hold.
+    #[test]
+    fn e66_the_line_rule_keeps_a_plain_prompt_plain() {
+        let files = [
+            "---\nname:\n---\n",
+            "---\nname: review\ndescription: Reviews the diff of this branch against main, file by file, and says what is wrong in a few short lines: style, names, tests, and the risk of each change.\n---\n",
+            "---\nmodel: sonnet\n---\n",
+            "---\nname: helper\ntools: Read, Grep, Glob\n---\nHelp.\n",
+            "---\n# a comment\nname: x\n\n  \t\n---\n",
+            "---\nargument-hint: [file]\n---\nReview $1.\n",
+            "---\nname: x\ntags:\n  - a\n  -\tb\n  -\n---\n",
+            "---\r\nname: x\r\ndescription: y\r\n---\r\nBody.\r\n",
+            "---\nname: x\n---\n",
+            "---\nname: x\n---\n# Title\n\nRun `git status`, then say hello! Use fences:\n```sh\nls\n```\nDone!\n",
+            "No frontmatter.\nhooks: words\n",
+        ];
+        let wrong: Vec<&str> = files.into_iter().filter(|file| !claude_prompt_plain(file.as_bytes())).collect();
+        assert!(wrong.is_empty(), "not plain: {wrong:#?}");
+    }
+
+    /// E66 check, finding 2: a folder of a place that cannot be listed
+    /// (mode 0300 or 000), an entry that cannot be looked at (its folder at
+    /// 0600) and a file that cannot be read (000) give no digest, and the
+    /// notice `fix_on_host` names the entry (5.10 rule 6), for the three
+    /// kinds: it is the shared walk.
+    #[test]
+    fn e66_a_place_that_cannot_be_read_has_no_digest() {
+        let cases: [(pb::AgentKind, &str, &str, &str); 3] = [
+            (
+                pb::AgentKind::Codex,
+                ".codex",
+                "config.toml",
+                "[mcp_servers.x]\ncommand = \"node\"\n",
+            ),
+            (pb::AgentKind::Acp, ".opencode", "plugin.ts", "export default {}"),
+            (pb::AgentKind::Claude, ".claude", "settings.json", HOOKS),
+        ];
+        let mut wrong = Vec::new();
+        for (kind, place, file, text) in cases {
+            let inside = format!("{place}/{file}");
+            for (target, mode, named) in [
+                (place, 0o300, format!("{place}/")),
+                (place, 0o000, format!("{place}/")),
+                (place, 0o600, inside.clone()),
+                (inside.as_str(), 0o000, inside.clone()),
+            ] {
+                let dir = tempfile::tempdir().expect("temp dir");
+                let w = dir.path();
+                write(&w.join(&inside), text);
+                let _mode = Mode::set(&w.join(target), mode);
+                let walked = walk(w, kind);
+                let notice = no_digest(&walked, "Agent");
+                let text = format!(
+                    "The config of Agent in this workspace cannot be read: {named}. Make it readable on the host, then press Retry."
+                );
+                if walked.digest().is_some()
+                    || !shown_config(&walked).digest.is_empty()
+                    || notice.action != "fix_on_host"
+                    || notice.text != text
+                {
+                    wrong.push(format!("{target} at {mode:o}: digest {:?}, {:?}", walked.digest(), notice.text));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// E66 check, finding 5: the `.lock` files of `.claude/` are out of the
+    /// digest, so they count for no limit of entries.
+    #[test]
+    fn e66_lock_files_do_not_count_toward_the_limit() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        // `.claude/`, `.claude/rules/` and MAX - 2 files: MAX entries.
+        for n in 2..PROJECT_CONFIG_FILES_MAX {
+            write(&w.join(format!(".claude/rules/r{n}.md")), "x");
+        }
+        for n in 0..3 {
+            write(&w.join(format!(".claude/x{n}.lock")), "1");
+        }
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert_eq!(walked.found.len(), PROJECT_CONFIG_FILES_MAX + 3);
+        assert!(!walked.over && !walked.stopped);
+        assert_eq!(walked.digest().map(|digest| digest.len()), Some(64));
+        // One more entry that counts: no digest.
+        write(&w.join(".claude/rules/r1.md"), "x");
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert!(walked.over && walked.digest().is_none());
+    }
+
+    /// E66 check, finding 6: a walk above a `FOLDER` project that stopped
+    /// at the limit names each place with its `../`.
+    #[test]
+    fn e66_a_stopped_walk_above_names_each_place() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let top = dir.path();
+        std::fs::create_dir_all(top.join(".git")).expect("a repository above");
+        let project = top.join("a");
+        std::fs::create_dir_all(&project).expect("folder");
+        for n in 0..=PROJECT_CONFIG_FILES_MAX {
+            write(&top.join(format!(".claude/rules/r{n}.md")), "plain");
+        }
+        assert_eq!(
+            above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Claude).as_deref(),
+            Some("../.claude, ../.mcp.json")
+        );
+    }
+
+    /// 5.10 rule 1 (E66 check, finding 4): the walk above a `FOLDER`
+    /// project never reads the home folder of the host user or a folder
+    /// above it; a repository below the home folder is read.
+    #[test]
+    fn e66_the_walk_above_stops_below_the_home_folder() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".git")).expect("a repository of dotfiles");
+        write(&home.join(".claude/settings.json"), HOOKS);
+        let project = home.join("Code/notes");
+        std::fs::create_dir_all(&project).expect("folders");
+        assert_eq!(above_not_plain(&project, &home, pb::AgentKind::Claude), None);
+        assert_eq!(
+            above_not_plain(&project, Path::new(NO_HOME), pb::AgentKind::Claude).as_deref(),
+            Some("../../.claude"),
+            "with another home folder, that `.git` holds the walk"
+        );
+        std::fs::create_dir_all(home.join("Code/.git")).expect("a repository");
+        write(&home.join("Code/.mcp.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#);
+        assert_eq!(
+            above_not_plain(&project, &home, pb::AgentKind::Claude).as_deref(),
+            Some("../.mcp.json")
+        );
+        // A project beside the home folder: the folders above the home
+        // folder are not read either.
+        std::fs::create_dir_all(dir.path().join(".git")).expect("a repository above the home folder");
+        write(&dir.path().join(".mcp.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#);
+        let beside = dir.path().join("other/x");
+        std::fs::create_dir_all(&beside).expect("folders");
+        assert_eq!(above_not_plain(&beside, &home, pb::AgentKind::Claude), None);
+        assert_eq!(
+            above_not_plain(&beside, Path::new(NO_HOME), pb::AgentKind::Claude).as_deref(),
+            Some("../../.mcp.json")
+        );
+    }
+
+    /// E66 check, finding 7b: `.claude/rules/` takes any regular file, and
+    /// not a link or a FIFO, whose notice has an empty `subject`.
+    #[test]
+    fn e66_a_link_and_a_fifo_in_rules_are_not_plain() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        write(&w.join(".claude/rules/x.md"), "plain");
+        assert!(walk(w, pb::AgentKind::Claude).plain());
+        std::os::unix::fs::symlink("x.md", w.join(".claude/rules/y.md")).expect("link");
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert!(!walked.plain());
+        let notice = refused(&walked, pb::AgentKind::Claude, "Claude Code");
+        assert_eq!(notice.subject, "", "a link: no subject");
+        assert!(notice.text.ends_with(": .claude/rules/y.md."), "{}", notice.text);
+        std::fs::remove_file(w.join(".claude/rules/y.md")).expect("remove");
+        let made = std::process::Command::new("mkfifo")
+            .arg(w.join(".claude/rules/pipe.md"))
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success(), "a FIFO");
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert!(!walked.plain());
+        let notice = refused(&walked, pb::AgentKind::Claude, "Claude Code");
+        assert_eq!(notice.subject, "", "a FIFO: no subject");
+        assert!(notice.text.ends_with(": .claude/rules/pipe.md."), "{}", notice.text);
     }
 }
