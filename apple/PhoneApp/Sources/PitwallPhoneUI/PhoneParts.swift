@@ -286,7 +286,15 @@ struct WorkspacesValues: Equatable, Sendable {
     /// The machine of the pill: the first record. It only shows. A workspace
     /// on another machine says so.
     var host: PhoneMachine
+    /// The host of the pill shows a row of 5.3 now: its pill has no color of
+    /// the machine (`mute`), because the host is not connected.
+    var hostMuted: Bool = false
     var workspaces: [PhoneWorkspace]
+    /// The record that each of `workspaces` belongs to, in the same order
+    /// (two records may hold a workspace with the same ID). In the order of
+    /// the screen: `PhoneWorkspaceOrder.ordered`. Empty for the sample, which
+    /// has one machine and no record.
+    var recordIDs: [String] = []
     /// True while the `host` stream of a host catches up (section 10): the
     /// bar "Catching up…" (`CatchingUpBar`) shows under the head.
     var catchingUp: Bool
@@ -318,6 +326,10 @@ struct WorkspacesActions: Sendable {
     var pairAgain: @MainActor @Sendable (_ recordID: String) -> Void
     /// "Open Settings" of row 25: the settings of the app.
     var openSettings: @MainActor @Sendable () -> Void
+    /// A tap on a row of a record (called after `open`): the chat of that
+    /// workspace on that record. The root wires this one, so that a workspace
+    /// that two records hold opens on the record that was tapped.
+    var openOnRecord: @MainActor @Sendable (_ recordID: String, _ workspace: PhoneWorkspace) -> Void = { _, _ in }
 
     /// Actions that do nothing: the pictures.
     static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
@@ -362,6 +374,10 @@ struct ChatValues: Equatable, Sendable {
     var hasOlder: Bool
     /// A page of older events is on its way (`ChatModel.isLoadingOlder`).
     var loadingOlder: Bool
+    /// The row of 5.3 that the host of this chat shows now (`PhoneHost.row`),
+    /// or nil: row 19 shows over the last state (section 10). The chat screen
+    /// (card A722) draws it with `PairedHostRowView`; `PhoneRoot` fills it.
+    var hostRow: PairedHostRow? = nil
 
     /// The sample of card A701, as the pictures show it.
     static let sample = ChatValues(
@@ -436,6 +452,10 @@ struct TerminalValues: Equatable, Sendable {
     /// `PhoneTerminalModel.closed`: the terminal ended; the view keeps its
     /// last screen and the keys are off.
     var closed: Bool
+    /// The row of 5.3 that the host of this terminal shows now, or nil: row
+    /// 19 shows over the last state (section 10). The terminal screen (card
+    /// A717) draws it with `PairedHostRowView`; `PhoneRoot` fills it.
+    var hostRow: PairedHostRow? = nil
 
     /// The sample of card A701, as the pictures show it.
     static let sample: TerminalValues = {
@@ -523,24 +543,111 @@ struct NotificationsOffBar: View {
     }
 }
 
-/// One row of 5.3 on a paired host, under the head of the workspaces (card
-/// A708): the text of `PairingTexts.hostText(row.row, name: row.name)` and
-/// its buttons (`PairingTexts.hostButtons`), on the `bg` of the screen, as
-/// the bars above. Row 19 shows over the last
-/// state: the screens stay readable under it. A tap goes through `tap`.
-/// Simulator test of card A718: `a718_simHostRowTryAgainDials`.
+/// One row of 5.3 on a paired host (card A708): a raised panel with a thin
+/// line, the sign of its row (the same signs as the pairing screens give the
+/// same rows), the text of `PairingTexts.hostText(row.row, name: row.name)`
+/// and its buttons (`PairingTexts.hostButtons`), on the `bg` of the screen
+/// like the bars. Row 19 shows over the last state: the screens stay
+/// readable under it. A tap goes through `tap`. Simulator test of card A718:
+/// `a718_simHostRowTryAgainDials`.
 struct PairedHostRowView: View {
     var row: PairedHostRow
     var actions: WorkspacesActions
 
-    // `Text` until the card draws it (`some View` then): SwiftUI refuses a
-    // view whose body has the type `Never`, before the body runs.
-    var body: Text {
-        Self.notDrawn()
+    @Environment(\.dynamicTypeSize) private var setting
+
+    private typealias A = PhoneTheme.Approval
+    private typealias W = PhoneTheme.Workspaces
+
+    private var titles: [String] { PairingTexts.hostButtons(row.row) }
+
+    /// The sign of the row: the symbol and the color that the pairing
+    /// screens give the same row (`PairingScreen`), and for rows 19 to 23 the
+    /// sign of the pairing row that says the same.
+    private var mark: (symbol: String, color: Color) {
+        switch row.row {
+        case .noTailnet: ("network.slash", PhoneTheme.Color.amber)
+        case .forbidden: ("person.crop.circle.badge.exclamationmark", PhoneTheme.Color.amber)
+        case .updateThisApp, .refusedUnknownCode, .updateHost: ("arrow.down.circle", PhoneTheme.Color.blue)
+        case .secureStorage, .keyMissing: ("lock", PhoneTheme.Color.amber)
+        case .unreachable: ("wifi.exclamationmark", PhoneTheme.Color.amber)
+        case .unverified: ("exclamationmark.shield", PhoneTheme.Color.del)
+        case .unknownDevice, .revoked: ("xmark.circle", PhoneTheme.Color.del)
+        }
     }
 
-    private static func notDrawn() -> Text {
-        notBuilt("A708")
+    var body: some View {
+        VStack(alignment: .leading, spacing: A.buttonsTop) {
+            HStack(alignment: .top, spacing: W.rowDotGap) {
+                Image(systemName: mark.symbol)
+                    .phoneFont(A.icon)
+                    .foregroundStyle(mark.color)
+                    .frame(width: A.icon * PhoneTheme.factor(setting), height: W.nameLine * PhoneTheme.factor(setting))
+                    .accessibilityHidden(true)
+                // The name is the text of a host: shown as text, never read as
+                // Markdown (9.4). `verbatim` keeps it so.
+                Text(verbatim: PairingTexts.hostText(row.row, name: row.name))
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(PhoneTheme.Color.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("host-row.\(row.recordID).text")
+            }
+            buttons
+        }
+        .padding(A.inside)
+        .background(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .fill(PhoneTheme.Color.raised)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
+        )
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.vertical, A.detailTop)
+        .background(PhoneTheme.Color.bg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("host-row.\(row.recordID)")
+    }
+
+    /// The buttons side by side; one under the other when they do not fit.
+    private var buttons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: A.buttonGap) { ForEach(Array(titles.enumerated()), id: \.offset) { button($0.offset, $0.element) } }
+            VStack(alignment: .leading, spacing: A.buttonGap) {
+                ForEach(Array(titles.enumerated()), id: \.offset) { button($0.offset, $0.element) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func button(_ index: Int, _ title: String) -> some View {
+        let filled = index == 0
+        return Button { tap(title) } label: {
+            Text(title)
+                .phoneFont(W.pillSize, filled ? .semibold : .medium)
+                .foregroundStyle(filled ? PhoneTheme.Color.bg : PhoneTheme.Color.body)
+                .lineLimit(1)
+                .padding(.horizontal, A.inside)
+                .phoneMinHeight(W.pillHeight, text: W.pillSize)
+                .background {
+                    Capsule().fill(filled ? PhoneTheme.Color.text : PhoneTheme.Color.raised)
+                    Capsule().strokeBorder(filled ? PhoneTheme.Color.text : PhoneTheme.Color.faint, lineWidth: PhoneTheme.Metric.hairline)
+                }
+                .clipShape(Capsule())
+                .tapTarget(height: W.pillHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("host-row.\(row.recordID).\(Self.identifier(title))")
+    }
+
+    /// The identifier of a button by its title: "Try again" is `tryAgain`.
+    static func identifier(_ title: String) -> String {
+        title.split(separator: " ").enumerated().map { index, word in
+            index == 0 ? word.lowercased() : word.prefix(1).uppercased() + word.dropFirst().lowercased()
+        }.joined()
     }
 
     /// The button with the title `title` of this row was tapped: "Try again"
@@ -548,6 +655,11 @@ struct PairedHostRowView: View {
     /// `actions.pairAgain(recordID)`. A title that the row does not have
     /// calls nothing.
     func tap(_ title: String) {
-        notBuilt("A708")
+        guard titles.contains(title) else { return }
+        switch title {
+        case PairingTexts.tryAgain: actions.tryAgain(row.recordID)
+        case PairingTexts.pairAgain: actions.pairAgain(row.recordID)
+        default: break
+        }
     }
 }

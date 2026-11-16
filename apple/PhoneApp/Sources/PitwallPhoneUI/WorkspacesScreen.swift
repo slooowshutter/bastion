@@ -9,32 +9,73 @@ private typealias W = PhoneTheme.Workspaces
 
 struct WorkspacesScreen: View {
     var organization = PhoneSample.organization
-    var account = PhoneSample.account
+    var account: String? = PhoneSample.account
     /// The machine of the pill. A workspace on another machine says so.
     var host = PhoneSample.host
     var workspaces: [PhoneWorkspace] = PhoneSample.workspaces
     var onOpen: (PhoneWorkspace) -> Void = { _ in }
+    /// The bars and rows under the head (card A708): none in the sample.
+    var catchingUp = false
+    var hostRows: [PairedHostRow] = []
+    var notificationsOff = false
+    var actions = WorkspacesActions.none
+    /// The record of each of `workspaces`, in order; empty for the sample.
+    /// With it the list is one list in the order given and has no group head
+    /// (the Mac app has no group of this kind from data).
+    var recordIDs: [String] = []
+    /// The pill has no color of its machine: its host shows a row.
+    var hostMuted = false
 
     @State private var moved = false
 
+    /// The rows of a list of records: a workspace is known by its record and
+    /// its ID, which two records may share.
+    private struct Entry: Identifiable {
+        var recordID: String
+        var workspace: PhoneWorkspace
+        var id: String { recordID + "/" + workspace.id }
+    }
+
+    private var entries: [Entry] {
+        zip(workspaces, recordIDs).map { Entry(recordID: $1, workspace: $0) }
+    }
+
+    private func rowButton(_ row: PhoneWorkspace, recordID: String) -> some View {
+        Button {
+            onOpen(row)
+            if !recordID.isEmpty { actions.openOnRecord(recordID, row) }
+        } label: {
+            WorkspaceRow(workspace: row, host: host)
+        }
+        .buttonStyle(WorkspaceRowStyle())
+        .accessibilityLabel(row.spoken(host: host))
+        .accessibilityIdentifier(recordID.isEmpty ? "workspace.\(row.id)" : "workspace.\(recordID).\(row.id)")
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            WorkspacesHead(organization: organization, account: account, host: host)
+            WorkspacesHead(organization: organization, account: account, host: host, muted: hostMuted)
                 .overlay(alignment: .bottom) {
                     // Only while the list has moved under the head.
                     PhoneHairline().opacity(moved ? 1 : 0)
                 }
+            if catchingUp { CatchingUpBar() }
             ScrollView {
                 VStack(spacing: 0) {
-                    let groups = PhoneWorkspaceOrder.groups(workspaces)
-                    ForEach(Array(groups.enumerated()), id: \.element.group) { index, entry in
-                        WorkspaceGroupHead(title: entry.group.title, count: entry.rows.count, first: index == 0)
-                        ForEach(entry.rows) { row in
-                            Button { onOpen(row) } label: { WorkspaceRow(workspace: row, host: host) }
-                                .buttonStyle(WorkspaceRowStyle())
-                                .accessibilityLabel(row.spoken(host: host))
-                                .accessibilityIdentifier("workspace.\(row.id)")
+                    // The rows scroll with the list, so that a large text size
+                    // never takes the whole screen from the workspaces.
+                    ForEach(hostRows) { PairedHostRowView(row: $0, actions: actions) }
+                    if notificationsOff { NotificationsOffBar(actions: actions) }
+                    if workspaces.isEmpty && !catchingUp && hostRows.isEmpty { EmptyWorkspaces() }
+                    if recordIDs.isEmpty {
+                        let groups = PhoneWorkspaceOrder.groups(workspaces)
+                        ForEach(Array(groups.enumerated()), id: \.element.group) { index, entry in
+                            WorkspaceGroupHead(title: entry.group.title, count: entry.rows.count, first: index == 0)
+                            ForEach(entry.rows) { row in rowButton(row, recordID: "") }
                         }
+                    } else {
+                        Color.clear.frame(height: W.groupTopFirst)
+                        ForEach(entries) { entry in rowButton(entry.workspace, recordID: entry.recordID) }
                     }
                 }
                 .background(
@@ -70,7 +111,28 @@ extension WorkspacesScreen {
     /// when it is nil. The init of card A701 above stays for the
     /// pictures. Simulator test of card A718: `a718_simWorkspaceRowOpensChat`.
     init(values: WorkspacesValues, actions: WorkspacesActions) {
-        notBuilt("A708")
+        self.init(
+            organization: values.organization, account: values.account, host: values.host, workspaces: values.workspaces,
+            onOpen: { actions.open($0) }, catchingUp: values.catchingUp, hostRows: values.hostRows,
+            notificationsOff: values.notificationsOff, actions: actions, recordIDs: values.recordIDs, hostMuted: values.hostMuted)
+    }
+}
+
+/// What the list says when a host has no workspace yet (the phone makes none:
+/// 9.1, decision D9).
+private struct EmptyWorkspaces: View {
+    static let text = "No workspaces yet. Make one in Pitwall on your Mac."
+
+    var body: some View {
+        Text(Self.text)
+            .phoneFont(W.detailSize)
+            .foregroundStyle(C.mute)
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .padding(.top, W.groupTopFirst)
+            .accessibilityIdentifier("workspaces.empty")
     }
 }
 
@@ -84,8 +146,9 @@ private struct ListOffsetKey: PreferenceKey {
 
 private struct WorkspacesHead: View {
     var organization: String
-    var account: String
+    var account: String?
     var host: PhoneMachine
+    var muted = false
 
     @Environment(\.dynamicTypeSize) private var setting
 
@@ -107,16 +170,18 @@ private struct WorkspacesHead: View {
                     .phoneFont(W.orgNameSize, .semibold)
                     .foregroundStyle(C.text)
                     .lineLimit(1)
-                Text(account)
-                    .phoneFont(W.orgMetaSize)
-                    .foregroundStyle(C.mute)
-                    // One line at the standard size; it wraps when the text is
-                    // large, and is not cut.
-                    .fixedSize(horizontal: false, vertical: true)
+                if let account {
+                    Text(account)
+                        .phoneFont(W.orgMetaSize)
+                        .foregroundStyle(C.mute)
+                        // One line at the standard size; it wraps when the text is
+                        // large, and is not cut.
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .padding(.leading, W.orgGap)
             Spacer(minLength: W.orgGap)
-            HostPill(machine: host)
+            HostPill(machine: host, muted: muted)
         }
         .padding(.horizontal, PhoneTheme.Metric.side)
         .frame(minHeight: W.headHeight)
@@ -125,10 +190,11 @@ private struct WorkspacesHead: View {
 
 private struct HostPill: View {
     var machine: PhoneMachine
+    var muted = false
 
     var body: some View {
         HStack(spacing: W.pillGap) {
-            PhoneDot(color: machine.color, size: PhoneTheme.Metric.hostDot)
+            PhoneDot(color: muted ? C.mute : machine.color, size: PhoneTheme.Metric.hostDot)
             Text(machine.name)
                 .phoneFont(W.pillSize, .medium)
                 .foregroundStyle(C.text)
