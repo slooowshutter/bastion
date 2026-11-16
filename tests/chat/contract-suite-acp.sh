@@ -402,9 +402,13 @@ if want interrupt; then
     wait_for "the end of the turn" 60 turns_done $((before + 1))
     tool chat read "$chat" | grep turn_completed | tail -1 | has -i "interrupted" || fail "interrupt: the turn is not interrupted"
     suite_py sent "$(chat_dir)" session/cancel sessionId | has '"' || fail "interrupt: no session/cancel"
-    # With an approval pending: the interrupt cancels the approval first.
+    # With an approval pending: the interrupt cancels the approval first. In
+    # a new chat, with the words of `allow`: a model that still holds the
+    # interrupted essay took the command for a second, suspicious request
+    # and refused it (the run of 16 Nov), so no approval came.
+    new_chat "$model"
     before="$(turns)"
-    tool chat send "$chat" "Use your bash tool to run exactly this command: touch $suite/outside/never.txt . Then reply done." > /dev/null
+    tool chat send "$chat" "Use your bash tool to run exactly this command: touch $suite/outside/never.txt . Then reply with the single word done." > /dev/null
     wait_for "an approval" 120 asked
     request="$(pending)"
     tool chat interrupt "$chat"
