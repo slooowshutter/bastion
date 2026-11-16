@@ -1,5 +1,6 @@
 import PitwallKit
 import SwiftUI
+import os
 
 #if os(iOS)
 import UIKit
@@ -10,6 +11,8 @@ import UIKit
 // through `start`, `stop`, `probe` and `setActive(_:chatID:)`. Everything of
 // UIKit is behind `#if os(iOS)`, behind the seam `PhoneLife`, which the tests
 // on macOS fill with their own.
+
+private let lifeLog = Logger(subsystem: "dev.pitwall.phone", category: "life")
 
 /// The phase of the scene of the app, as SwiftUI tells it.
 public enum PhoneScenePhase: Equatable, Sendable {
@@ -45,13 +48,54 @@ public final class SystemPhoneLife: PhoneLife {
 
     /// The scene of the app changed to `phase`.
     public func send(_ phase: ScenePhase) {
-        notBuilt("A721")
+        switch phase {
+        case .active: emit.yield(.active)
+        case .inactive: emit.yield(.inactive)
+        case .background: emit.yield(.background)
+        @unknown default: break
+        }
     }
 
     /// `UIApplication.beginBackgroundTask` on iOS, whose end handler calls
     /// `expired` and then ends the task. On macOS: no task.
     public func beginBackground(_ expired: @escaping @MainActor @Sendable () -> Void) -> @MainActor @Sendable () -> Void {
-        notBuilt("A721")
+        let task = SystemBackgroundTask()
+        #if os(iOS)
+        task.begin(expired)
+        #endif
+        return { task.end() }
+    }
+}
+
+/// One background task of the system. `end` may be called any number of
+/// times, by the app and by the end handler of iOS: the task ends once.
+@MainActor
+private final class SystemBackgroundTask {
+    private var ended = false
+    #if os(iOS)
+    private var identifier = UIBackgroundTaskIdentifier.invalid
+
+    func begin(_ expired: @escaping @MainActor @Sendable () -> Void) {
+        identifier = UIApplication.shared.beginBackgroundTask(withName: "pitwall.keep") { [self] in
+            expired()
+            end()
+        }
+        // iOS gave no time: it will never call the handler, and the app is
+        // suspended soon. The connections stop now.
+        if identifier == .invalid {
+            lifeLog.notice("iOS gave no background time: stopping the connections at once")
+            expired()
+            end()
+        }
+    }
+    #endif
+
+    func end() {
+        guard !ended else { return }
+        ended = true
+        #if os(iOS)
+        if identifier != .invalid { UIApplication.shared.endBackgroundTask(identifier) }
+        #endif
     }
 }
 
@@ -82,18 +126,131 @@ public final class SystemPhoneLife: PhoneLife {
 public final class AppLife {
     let model: PhoneModel
     let keep: TimeInterval
+    let wait: @MainActor @Sendable (TimeInterval) async throws -> Void
 
     /// The life is the one that `model` was made with (`PhoneModel.life`).
-    /// `keep` is `Limits.phoneBackgroundKeep` in the app; tests pass a short one.
-    public init(model: PhoneModel, keep: TimeInterval = Limits.phoneBackgroundKeep) {
+    /// `keep` is `Limits.phoneBackgroundKeep` in the app. `wait` is the clock
+    /// of the keep: the app sleeps, a test gives one that it ends by hand.
+    /// It throws when the wait is cancelled.
+    public init(
+        model: PhoneModel, keep: TimeInterval = Limits.phoneBackgroundKeep,
+        wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }
+    ) {
         self.model = model
         self.keep = keep
+        self.wait = wait
     }
 
     /// Follows `model.life.phases` until the stream ends, by the rows above.
     /// `PhoneRoot` runs it in the `task` of its view.
     public func run() async {
-        notBuilt("A721")
+        var started = false
+        var trip: BackgroundTrip?
+        for await phase in model.life.phases {
+            switch phase {
+            case .inactive:
+                break
+            case .background:
+                // Two background phases with no active one between them: one trip.
+                if trip == nil { trip = BackgroundTrip(model: model, life: model.life, keep: keep, wait: wait) }
+            case .active:
+                // A stop that already began finishes before the app starts again.
+                if let back = trip {
+                    trip = nil
+                    await back.cancel()
+                }
+                becomeActive(first: !started)
+                started = true
+            }
+        }
+        // The scene is gone: a task that is still open ends, with no stop.
+        await trip?.cancel()
+    }
+
+    /// The row "Becomes active" of section 10.
+    private func becomeActive(first: Bool) {
+        if first {
+            model.start()
+        } else {
+            model.takeUpPairing()
+            for host in model.hosts {
+                switch host.state {
+                case .rejected, .keyMissing:
+                    continue
+                case .disconnected:
+                    model.start(recordID: host.id)
+                default:
+                    // Rows 2 and 13 stopped the connection with a state of their own.
+                    if host.row == .noTailnet || host.row == .secureStorage {
+                        model.start(recordID: host.id)
+                    } else {
+                        model.probe(recordID: host.id)
+                    }
+                }
+            }
+        }
+        model.setActive(true, chatID: model.chat?.chatID)
+    }
+}
+
+/// One trip of the app to the background: the task of the system, and the
+/// wait of `keep`. It ends in one of three ways, and only one happens: the
+/// time runs out, iOS ends the task, or the app comes back (`cancel`). The
+/// task ends exactly once, and `stop()` runs at most once.
+@MainActor
+private final class BackgroundTrip {
+    private let model: PhoneModel
+    private var end: (@MainActor @Sendable () -> Void)?
+    private var timer: Task<Void, Never>?
+    private var stopping: Task<Void, Never>?
+    /// True when the way of this trip is chosen.
+    private var decided = false
+
+    init(model: PhoneModel, life: any PhoneLife, keep: TimeInterval, wait: @escaping @MainActor @Sendable (TimeInterval) async throws -> Void) {
+        self.model = model
+        end = life.beginBackground { [weak self] in self?.stopNow() }
+        timer = Task { [weak self] in
+            do { try await wait(keep) } catch { return }
+            self?.stopNow()
+        }
+        // iOS ended the task before `beginBackground` returned.
+        if decided {
+            timer?.cancel()
+            endTask()
+        }
+    }
+
+    /// Ends the task of the system, once.
+    private func endTask() {
+        guard let end else { return }
+        self.end = nil
+        end()
+    }
+
+    /// The time ran out, or iOS ended the task: `stop()`, then the task ends.
+    private func stopNow() {
+        guard !decided else { return }
+        decided = true
+        timer?.cancel()
+        stopping = Task { [model] in
+            await model.stop()
+            // The presence ended with the sockets. Only stored: nothing false is sent.
+            model.setActive(false, chatID: nil)
+            self.endTask()
+        }
+    }
+
+    /// The app came back (or its scene ended). Before the way is chosen: the
+    /// wait is cancelled and the task ends. After it: waits for the stop that
+    /// began, so that the start of the app comes after it.
+    func cancel() async {
+        if decided {
+            await stopping?.value
+            return
+        }
+        decided = true
+        timer?.cancel()
+        endTask()
     }
 }
 
@@ -118,6 +275,10 @@ extension PhoneModel {
     /// chat on screen changes while it is active; never when the app goes to
     /// the background (the end of the socket ends the presence).
     public func setActive(_ active: Bool, chatID: String?) {
-        notBuilt("A721")
+        presence = PhonePresence(active: active, chatID: chatID)
+        for host in hosts where host.state == .ready {
+            guard let connection = connection(ofRecord: host.id) else { continue }
+            Task { await self.sendPresence(on: connection) }
+        }
     }
 }

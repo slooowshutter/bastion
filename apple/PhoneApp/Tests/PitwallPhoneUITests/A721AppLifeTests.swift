@@ -25,30 +25,32 @@ final class A721Tailnet: Sendable {
 @MainActor
 private func living(
     _ host: PhoneTestHost, records: (MemoryDeviceKeys) async throws -> [HostRecord], hasTailnet: @escaping @Sendable () -> Bool = { true }
-) async throws -> (PhoneModel, FakeLife, PhoneTempFolder, Task<Void, Never>) {
+) async throws -> (PhoneModel, FakeLife, PhoneTempFolder, Task<Void, Never>, A721Clock) {
     let folder = try PhoneTempFolder().make()
     let keys = MemoryDeviceKeys()
     try folder.records.save(try await records(keys))
     let life = FakeLife()
     let model = phoneModel(folder, host: host, keys: keys, life: life, hasTailnet: hasTailnet)
-    let runner = Task { await AppLife(model: model, keep: keep).run() }
-    return (model, life, folder, runner)
+    let clock = A721Clock()
+    let runner = Task { await AppLife(model: model, keep: keep, wait: clock.wait).run() }
+    return (model, life, folder, runner, clock)
 }
 
 @MainActor
-private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, FakeLife, PhoneTempFolder, Task<Void, Never>) {
+private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, FakeLife, PhoneTempFolder, Task<Void, Never>, A721Clock) {
     try await living(host) { [try await pairedRecord(host: host, keys: $0)] }
 }
 
 @MainActor @Test func a721_backgroundStopsAfterKeep() async throws {
     let host = PhoneTestHost()
-    let (model, life, folder, runner) = try await livingModel(host)
+    let (model, life, folder, runner, clock) = try await livingModel(host)
     defer { folder.remove() }
     life.send(.active)
     await phoneEventually("ready") { model.hosts.first?.state == .ready }
     life.send(.background)
     await phoneEventually("a background task holds it") { life.begun == 1 }
     #expect(model.hosts.first?.state == .ready, "the connection lives on for the keep")
+    await clock.endKeep()
     await phoneEventually("stopped after the keep") { model.hosts.first?.state == .disconnected }
     await phoneEventually("the socket closed") { await host.openConnections() == 0 }
     await phoneEventually("the task ended after the stop") { life.ended == 1 }
@@ -61,7 +63,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
 
 @MainActor @Test func a721_backBeforeKeepCancelsTheStop() async throws {
     let host = PhoneTestHost()
-    let (model, life, folder, runner) = try await livingModel(host)
+    let (model, life, folder, runner, clock) = try await livingModel(host)
     defer { folder.remove() }
     life.send(.active)
     await phoneEventually("ready") { model.hosts.first?.state == .ready }
@@ -69,7 +71,11 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
     await phoneEventually("a background task") { life.begun == 1 }
     life.send(.active)
     await phoneEventually("the task ended at the return") { life.ended == 1 }
-    try await Task.sleep(for: .seconds(keep * 2))
+    clock.fire()
+    let pings = await host.pings
+    life.send(.inactive)
+    life.send(.active)
+    await phoneEventually("a probe, after the clock ran out") { await host.pings > pings }
     #expect(model.hosts.first?.state == .ready, "no stop after a return within the keep")
     #expect(await host.dials == 1)
     life.finish()
@@ -85,7 +91,8 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
     try folder.records.save([try await pairedRecord(host: host, keys: keys)])
     let life = FakeLife()
     let model = phoneModel(folder, host: host, keys: keys, life: life)
-    let runner = Task { await AppLife(model: model, keep: 60).run() }
+    let clock = A721Clock()
+    let runner = Task { await AppLife(model: model, keep: 60, wait: clock.wait).run() }
     life.send(.active)
     await phoneEventually("ready") { model.hosts.first?.state == .ready }
     life.send(.background)
@@ -100,7 +107,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
 
 @MainActor @Test func a721_probeWhenActiveAgain() async throws {
     let host = PhoneTestHost()
-    let (model, life, folder, runner) = try await livingModel(host)
+    let (model, life, folder, runner, _) = try await livingModel(host)
     defer { folder.remove() }
     life.send(.active)
     await phoneEventually("ready") { model.hosts.first?.state == .ready }
@@ -117,7 +124,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
 @MainActor @Test func a721_presenceWhenActive() async throws {
     let host = PhoneTestHost()
     await host.set(snapshot: phoneSnapshot())
-    let (model, life, folder, runner) = try await livingModel(host)
+    let (model, life, folder, runner, _) = try await livingModel(host)
     defer { folder.remove() }
     life.send(.active)
     await phoneEventually("set_presence active") { await host.presences.contains { $0.active } }
@@ -131,13 +138,14 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
 
 @MainActor @Test func a721_presenceKeptUntilStop() async throws {
     let host = PhoneTestHost()
-    let (model, life, folder, runner) = try await livingModel(host)
+    let (model, life, folder, runner, clock) = try await livingModel(host)
     defer { folder.remove() }
     life.send(.active)
     await phoneEventually("set_presence active") { await host.presences.contains { $0.active } }
     let sent = await host.presences.count
     life.send(.inactive)
     life.send(.background)
+    await clock.endKeep()
     await phoneEventually("stopped after the keep") { model.hosts.first?.state == .disconnected }
     await phoneEventually("the socket closed") { await host.openConnections() == 0 }
     #expect(await host.presences.count == sent, "no set_presence when going to the background: the end of the socket ends it")
@@ -177,16 +185,20 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
         records: folder.records, pairing: folder.pairing, keys: keys, life: life, names: FakeName(), colorFor: { _ in "#4ade80" },
         build: "test", makeDialer: { url in PhoneTestDialer(host: url.port == 7434 ? fine : refusing, url: url) }, hasTailnet: { true },
         timing: phoneTestTiming)
-    let runner = Task { await AppLife(model: model, keep: keep).run() }
+    let clock = A721Clock()
+    let runner = Task { await AppLife(model: model, keep: keep, wait: clock.wait).run() }
     life.send(.active)
     await phoneEventually("rejected and ready") { model.hosts.map(\.state) == [.rejected(.revoked), .ready] }
     life.send(.background)
+    await clock.endKeep()
     await phoneEventually("stopped") { model.hosts.last?.state == .disconnected }
     let dials = await refusing.dials
     await refusing.set(rejectCode: nil)
     life.send(.active)
     await phoneEventually("the other record started again") { await fine.dials == 2 && model.hosts.last?.state == .ready }
-    try await Task.sleep(for: .milliseconds(200))
+    let pings = await fine.pings
+    life.send(.active)
+    await phoneEventually("a later activation went through the records") { await fine.pings > pings }
     #expect(await refusing.dials == dials, "a rejected record waits for the owner's button")
     #expect(model.hosts.first?.state == .rejected(.revoked))
     life.finish()
@@ -196,7 +208,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
 
 @MainActor @Test func a721_keyMissingWaits() async throws {
     let host = PhoneTestHost()
-    let (model, life, folder, runner) = try await living(host) { keys in
+    let (model, life, folder, runner, clock) = try await living(host) { keys in
         var lost = try await pairedRecord(name: "Studio", url: URL(string: "ws://127.0.0.1:7436/v1/socket"), host: host, keys: keys)
         lost.hostKey = nil
         return [lost, try await pairedRecord(name: "Home Mac", host: host, keys: keys)]
@@ -205,6 +217,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
     life.send(.active)
     await phoneEventually("one ready, one keyMissing") { model.hosts.map(\.state) == [.keyMissing, .ready] }
     life.send(.background)
+    await clock.endKeep()
     await phoneEventually("stopped") { model.hosts.last?.state == .disconnected }
     life.send(.active)
     await phoneEventually("the other record started again") { model.hosts.last?.state == .ready }
@@ -218,7 +231,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
 @MainActor @Test func a721_noTailnetDialsAgainWhenActive() async throws {
     let host = PhoneTestHost()
     let tailnet = A721Tailnet(false)
-    let (model, life, folder, runner) = try await living(host, records: { keys in
+    let (model, life, folder, runner, clock) = try await living(host, records: { keys in
         [try await pairedRecord(url: URL(string: "ws://100.64.0.1:7433/v1/socket"), host: host, keys: keys)]
     }, hasTailnet: { tailnet.on })
     defer { folder.remove() }
@@ -227,6 +240,7 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
     #expect(await host.dials == 0)
     tailnet.set(true)
     life.send(.background)
+    await clock.endKeep()
     await phoneEventually("the background task ended") { life.ended == 1 }
     life.send(.active)
     await phoneEventually("the check runs again at becoming active, and connects") { model.hosts.first?.state == .ready }
@@ -246,10 +260,12 @@ private func livingModel(_ host: PhoneTestHost) async throws -> (PhoneModel, Fak
         keys: keys, file: folder.pairing, now: Date())
     let life = FakeLife()
     let model = phoneModel(folder, host: host, keys: keys, life: life)
-    let runner = Task { await AppLife(model: model, keep: keep).run() }
+    let clock = A721Clock()
+    let runner = Task { await AppLife(model: model, keep: keep, wait: clock.wait).run() }
     life.send(.active)
     await phoneEventually("the request waits on an open socket") { await host.hasAsker() }
     life.send(.background)
+    await clock.endKeep()
     await phoneEventually("its socket closes after the keep") { await host.openConnections() == 0 }
     #expect(try folder.pairing.load() != nil, "pairing.json stays")
     life.send(.active)
