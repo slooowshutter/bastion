@@ -575,20 +575,22 @@ private func collectSnapshot(_ transport: FixtureTransport, count: Int, stream: 
     _ = try await nextHost(transport)
     _ = try await collectSnapshot(transport, count: sample.count, stream: 4)
     let typed = Data("ls\r".utf8)
+    // The fixture echoes Return as a line end, as a terminal does.
+    let echoed = Data("ls\r\n".utf8)
     try await transport.send(
         FrameCodec.encodeTerminal(TerminalHeader(flags: FrameCodec.flagInput, stream: 4, epoch: 1, offset: 0), payload: typed))
     guard case .output(let header, let payload) = try await nextFrame(transport) else { Issue.record("no output"); return }
-    #expect(payload == typed && header.stream == 4)
+    #expect(payload == echoed && header.stream == 4)
     #expect(header.flags & FrameCodec.flagSnapshot == 0)
     #expect(header.offset == UInt64(sample.count), "the echo follows the bytes that the terminal held")
     // The next bytes follow the first, and a new connection holds both in its snapshot.
     try await transport.send(
         FrameCodec.encodeTerminal(TerminalHeader(flags: FrameCodec.flagInput, stream: 4, epoch: 1, offset: 0), payload: Data("a".utf8)))
     guard case .output(let second, _) = try await nextFrame(transport) else { Issue.record("no second output"); return }
-    #expect(second.offset == UInt64(sample.count + typed.count))
+    #expect(second.offset == UInt64(sample.count + echoed.count))
     let again = try await proven(world: world)
     try await subscribe(again, "term:\(id)", handle: 4)
-    #expect(try await nextHost(again).resumeReset.terminal.snapshotBytes == UInt64(sample.count + typed.count + 1))
+    #expect(try await nextHost(again).resumeReset.terminal.snapshotBytes == UInt64(sample.count + echoed.count + 1))
     // Input to a stream that is no terminal of this connection is dropped; the connection goes on.
     try await transport.send(
         FrameCodec.encodeTerminal(TerminalHeader(flags: FrameCodec.flagInput, stream: 99, epoch: 1, offset: 0), payload: Data("x".utf8)))

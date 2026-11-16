@@ -837,8 +837,21 @@ actor FixtureTransport: Transport {
     private func input(_ header: TerminalHeader, _ payload: Data) async throws {
         guard let stream = streams[UInt32(header.stream)], stream.hasPrefix("term:") else { return }
         let id = String(stream.dropFirst("term:".count))
-        guard let start = await world.echo(payload, terminal: id) else { return }
-        try deliver(output(payload, stream: header.stream, from: start, snapshot: false))
+        // A terminal echoes Return as a line end: the cursor goes to the next line.
+        let echoed = Self.echoed(payload)
+        guard let start = await world.echo(echoed, terminal: id) else { return }
+        try deliver(output(echoed, stream: header.stream, from: start, snapshot: false))
+    }
+
+    /// `bytes` as a shell echoes them: each Return (`\r`) not followed by a line feed becomes a line end (`\r\n`).
+    static func echoed(_ bytes: Data) -> Data {
+        var out = Data()
+        let all = Array(bytes)
+        for (index, byte) in all.enumerated() {
+            out.append(byte)
+            if byte == 0x0d, !(index + 1 < all.count && all[index + 1] == 0x0a) { out.append(0x0a) }
+        }
+        return out
     }
 
     private func output(_ bytes: Data, stream: UInt16, from offset: UInt64, snapshot: Bool) -> [HostFrame] {
