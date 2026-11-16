@@ -75,5 +75,17 @@ todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
 
+# Smaller builds (15-16 Nov 2026: the disk filled up with card folders). The
+# Rust build of the gate, from empty: 9.1 GB with the defaults, 7.9 GB with no
+# debug info for the dependencies, 4.2 GB with no incremental cache too, 3.4 GB
+# with only line tables for the crates of this workspace. Panics and
+# backtraces keep their file and line; a debugger shows no variables.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 strip = true
