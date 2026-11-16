@@ -316,7 +316,11 @@ async fn e57_each_command_waits_at_most_its_limit() {
         ),
     );
     let started = Instant::now();
-    let status = agent_status(&codex(), "a", Some(&slow), &[], &home, Duration::from_millis(500)).await;
+    // 3 s, not less: `--version` of a script written just now must answer
+    // within the wait, and a new script can take over 500 ms to start on a
+    // loaded Mac (it failed the gates of 16 Nov). The `sleep 30` still
+    // proves the wait is kept.
+    let status = agent_status(&codex(), "a", Some(&slow), &[], &home, Duration::from_secs(3)).await;
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "the wait was kept: {:?}",
