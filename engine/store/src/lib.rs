@@ -18,6 +18,7 @@ use pitwall_core::EngineError;
 use pitwall_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
+mod backup;
 pub mod chats;
 pub mod orgs;
 pub mod projects;
@@ -89,6 +90,9 @@ pub enum StoreError {
     /// A value in the database that the schema does not allow.
     #[error("the store holds a value that it should not: {0}")]
     Corrupt(String),
+    /// The backup before a migration could not be written. The text is its path.
+    #[error("the backup before the migration could not be written: {0}")]
+    Backup(String),
     #[error("the store: {0}")]
     Sql(#[from] rusqlite::Error),
 }
@@ -101,7 +105,7 @@ impl From<StoreError> for EngineError {
             StoreError::Refused(_) => ErrorCode::FailedPrecondition,
             StoreError::Invalid(_) => ErrorCode::InvalidArgument,
             StoreError::Full(_) => ErrorCode::LimitExceeded,
-            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Sql(_) => ErrorCode::Internal,
+            StoreError::Newer { .. } | StoreError::Corrupt(_) | StoreError::Backup(_) | StoreError::Sql(_) => ErrorCode::Internal,
         };
         EngineError::new(code, error.to_string())
     }
@@ -122,6 +126,14 @@ impl Store {
     /// runs the migrations that it does not have, and makes the first
     /// organization in a store that has none. `now_ms` is the creation time
     /// of that organization.
+    ///
+    /// When the file existed and its version is above 0 and below the last
+    /// migration, a backup `<file name>.v<version>.bak` (mode 0600, made with
+    /// `VACUUM INTO`) is written beside it before any migration runs, and
+    /// only the three backups of highest version stay. A backup that fails
+    /// stops the open with an error and leaves the database as it was. A new
+    /// or an up-to-date database makes no backup, and neither do
+    /// `open_in_memory` and `open_read_only`.
     pub fn open(path: &Path, now_ms: u64) -> Result<Store> {
         let fresh = !path.exists();
         let conn = Connection::open(path)?;
@@ -130,6 +142,12 @@ impl Store {
             // The file holds paths and names of the projects of the owner.
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
                 .map_err(|error| StoreError::Corrupt(format!("the mode of {} could not be set: {error}", path.display())))?;
+        }
+        if !fresh {
+            let found: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+            if found > 0 && (found as usize) < MIGRATIONS.len() {
+                backup::write(&conn, path, found)?;
+            }
         }
         Store::prepare(conn, now_ms)
     }
