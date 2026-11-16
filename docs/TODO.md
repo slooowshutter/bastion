@@ -49,8 +49,8 @@ Asked by the owner on 11 Nov (notes, note 24). The goal is a settings screen wit
 |---|---|---|---|---|
 | Setup script | Runs when a workspace is created | No | Yes: the setup command of a project (B9) | Done |
 | Archive script | Runs before a workspace is archived | No | No | Add: one archive command for each project. Small |
-| Run actions: a command, arguments, a folder, an icon, a default, hidden or not, local or cloud | Named commands behind a Run button | No | No. PLAN.md leaves them out, because your data shows zero use | Later, only if you miss a Run button |
-| Run mode | One run at a time, or several | No | No | With the Run button |
+| Run actions: a command, arguments, a folder, an icon, a default, hidden or not, local or cloud | Named commands behind a Run button | No | No. PLAN.md leaves them out, because your data shows zero use | Add: one Run for each workspace, shared with the agents (section 41) |
+| Run mode | One run at a time, or several | No | No | One copy of each server: Run uses the one that runs (section 41.6) |
 
 ### Workspace behavior
 
@@ -4217,7 +4217,210 @@ Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
 
 **Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
 
-## 41. Still to do for this list
+## 41. A bar of what runs in a workspace: every server and browser, apart from the chat
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words (note 71):
+
+> Can you   just inside this todo md we need to have a separation between the browsers  and servers that are   started. And the conversation so if because on conductor often the agent start a conversation but then and then to test they run their own server. But then we start our own. There's multiple running. So we should have a bar where we see all the servers running inside this workspace, you know what I mean?
+
+**The problem.** To test its work, an agent starts a dev server from its own shell, and often a browser to look at it. That server lives inside one tool call of the chat: it scrolls away, nobody sees it again, and it keeps running after the chat ends. Then the owner starts the app too, and two copies of the same server run on two ports, or the second one fails because the port is taken. The browsers of the agents are worse: they have no window, so nothing shows that they run. Neither Conductor nor Pitwall today shows what runs in a workspace, and who started it.
+
+**The idea.** What runs belongs to the workspace, not to a chat. A thin bar under the workspace header shows one chip for each server and each browser that runs in the workspace, whoever started it: the owner, an agent, or a process that left its parent. Each chip says what it is, its address, who started it and since when, with Open, Logs, Restart and Stop. The chat keeps one line ("Claude started `next dev` on :3000, in the bar"). And the workspace runs one copy of each server, which the owner and the agents share (41.6).
+
+### 41.1 What runs today on the 16 (scan of 15 Nov)
+
+Read with `lsof` and `ps` on the 16, by the folder of each process, with nothing changed. Only processes whose folder is under `~/conductor`.
+
+| Workspace | What runs | Since | What it shows |
+|---|---|---|---|
+| f1/moroni | Three Next.js servers of the same app in `pitwall/`: two `pnpm start` (:3311, :3312) and one `next` (:3330) | 13 days | The double of the note, three times |
+| f1/moroni | Colima, the Docker VM, with Postgres on :5432, started from that folder. Two headless Chromes | 13 days | A server that is not a process of the workspace |
+| affect-ui/krakow-v1 | Two `vite` (:5179, :5193), three node servers of `.context/dry` (:5191, :5192, :5194), one headless Chrome | 2 to 3 days | The workspace is archived and its folder is gone. Six things stayed |
+| simoria/jerusalem | Two headless Chromes of `agent-browser` | 10 days | Archived, folder gone. The browsers stayed |
+| ide/da-nang-v1 | One `next-server` of `testing-ui` (:55000) at 4.5 GB, and one headless Chrome | half an hour, 7 hours | One dev server can take more memory than all the rest |
+| ide/manila-v1 | A `next-server` (:4319), and a `node -e` server (:4399) whose parent is gone | 19 hours, 41 hours | A one-line test server that outlived its chat |
+| simoria-v1/amman-v2, ide/caracas-v1 | A headless Chrome; a proxy (:7439) and a tool of Xcode | up to 12 days | |
+
+In all: 7 `agent-browser` daemons, each with its own Chrome for Testing, so 80 processes and 1.7 GB, and about 6 GB for the node dev servers (by `ps`, a rough count). Every `agent-browser` daemon has the parent PID 1: it detaches by design, so it outlives the chat that started it. Most servers use a fixed port (3311, 4319, 5179), not the port that Conductor gives the workspace.
+
+### 41.2 What exists already
+
+- The engine lists the TCP ports that listen in a workspace: a process of a tree that it started (its terminals and its agents, with every descendant), or a port inside the block of the workspace (CONTRACTS-6.md 11.1). The app shows a link for each port in the workspace header and forwards it to `localhost` (11.2).
+- The agent is told: "A dev server must listen on `$PITWALL_PORT`" (ARCHITECTURE.md 22.3).
+- "Set up this project" (28.6) proposes the dev server command of a project, for example `pnpm dev --port $PITWALL_PORT`.
+- Archive stops the agents and the terminals of a workspace (ARCHITECTURE.md 22.6, step 1).
+
+**What is missing:** who started a port; a process with no port (a browser); a process that left its tree and listens outside the block (every `agent-browser` of 41.1); the output of a server; Stop; one copy of each server; and a Run button, which PLAN.md left out (section 2 of this list, "Run actions").
+
+### 41.3 What the best do, and what we take
+
+Checked on 15 Nov from docs and search results, not by trying each tool.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Conductor | A Run button runs the run script in its own tab. The "nonconcurrent" mode stops the previous run before it starts a new one. Ten ports for each workspace, from `$CONDUCTOR_PORT` | One Run for each workspace. But it uses the server that runs already, and stops nothing (41.6) |
+| Conductor, what it misses | A server that the agent starts from its own shell is not in the Run tab, so Run starts a second one | The whole point of 41.6 |
+| VS Code, the Ports view | Finds ports from the running processes, or from the terminal output. A list with the port, a label, the process and a forward | The scan by process, and the address that the output prints |
+| Claude Code | `run_in_background` and Ctrl+B send a command to the background, and a panel lists the tasks. Reports: a stop leaves the children running, the panel shows "Running" for a dead task, a task is started again as a double | Read the system, not the agent's own list. Stop the whole process group (41.8) |
+| Codex | `/ps` lists the background terminals with their last output, `/stop` stops them all | The output in the panel of a chip. "Stop all" |
+| portless (Vercel Labs) | Named `.localhost` addresses in place of ports, with the branch as a subdomain in a worktree. It adds `--port` for Vite, Astro and Angular, which ignore `PORT` | The `--port` of `server_start` (41.6). Names are left out (41.10) |
+| `agent-browser`, Playwright MCP | Reported to leave headless Chromes behind when the session ends (one report: 10 GB). A pull request of `agent-browser` proposed a stop after one idle hour | Browsers are a kind of their own, and stop after their chat (41.7) |
+
+Sources: [Conductor, scripts](https://docs.conductor.build/core/scripts), [VS Code, port forwarding](https://code.visualstudio.com/docs/debugtest/port-forwarding), [Codex, slash commands](https://developers.openai.com/codex/cli/slash-commands), [portless](https://github.com/vercel-labs/portless), [Claude Code, children left after a stop](https://claudeissues.com/issue/27273-background-bash-tasks-leave-orphaned-child-processes-on-kill), [agent-browser, Chromes left behind](https://claudeissues.com/issue/50783-bug-agent-browser-skill-chrome-headless-processes-orphaned-after-session-ends-97), [Playwright MCP, browsers left after a reconnect](https://claudeissues.com/issue/78551-playwright-mcp-server-leaves-orphaned-browser-processes-after-mcp-reconnect-no-c).
+
+### 41.4 The bar
+
+One row under the header of the workspace, above the chat and the terminals. It belongs to the workspace: every chat of the workspace sees the same bar. When nothing runs, the row is hidden and only "Run" shows in the header.
+
+```
+ lusaka · FitFight · Home Mac                                         ■ Stop all    ▶ Run  ⌘R
+ ╭─────────────────────────────╮ ╭──────────────────────────────╮ ╭───────────────────────────────────╮
+ │ ● web  :41020  You · 12 min │ │ ● web  :3000  Claude · 3 min │ │ ◐ Chrome  2 pages  Claude · 410 MB │
+ ╰─────────────────────────────╯ ╰──────────────────────────────╯ ╰───────────────────────────────────╯
+ ⚠ Two copies of web run: yours on :41020 and Claude's on :3000.          Keep yours    Keep Claude's
+```
+
+**A chip.**
+
+- **A dot:** green, it listens; amber, it started and has no port yet; red, it stopped with an error; grey, it is left behind (its chat or its terminal is gone). A half dot is a headless browser.
+- **A name:** the name of the run command (`web`, `api`), else the program (`next dev`, `vite`, `uvicorn`, `Chrome`).
+- **The port,** in orange when it is outside the block of the workspace, because another workspace can take the same number. The tooltip says: "Outside the ports of this workspace. Ask the agent to use `$PITWALL_PORT`."
+- **Who:** "You" (Run, or a terminal tab of the owner), the agent with the title of its chat, or "left behind".
+- **Its age,** and for a browser the count of pages and its memory.
+
+**The panel of a chip,** on a click:
+
+```
+ web · next dev · http://localhost:41020                              Open    Copy link
+ Started by you with Run, 12 min ago · pid 48211 · 380 MB · apps/web
+ ──────────────────────────────────────────────────────────────────────────────────────
+   ▲ Next.js 16.4.3
+   - Local:   http://localhost:41020
+   ✓ Ready in 1.8s
+   GET /login 200 in 412ms
+   ⨯ TypeError: Cannot read properties of undefined (reading 'user')
+ ──────────────────────────────────────────────────────────────────────────────────────
+ Restart    Stop    Open as a terminal tab    Send the last lines to the chat
+```
+
+"Send the last lines to the chat" puts the last 50 lines, as a tag, into the composer of the chat that is open, as in 11.3. A server that an agent started from its own shell has no output for the engine: the panel says so, and "Restart with Run" starts it again where its output shows.
+
+**In the chat.** When an agent starts a server or a browser, the tool call shows as one line: "Claude started `next dev` on :3000 · in the bar". A click selects the chip. The output lives in the panel, not in the chat.
+
+**In the list of workspaces.** A small count next to a workspace where something runs ("2"), so the owner sees which workspaces hold servers.
+
+**On the host.** The menu of the host chip gets "Running on Home Mac": every workspace with its chips, the total memory, and a group "Left behind" for the processes of a workspace that is archived or gone, with "Stop all left behind". On the 16 today, that group would hold the 8 chips of krakow-v1 and jerusalem.
+
+**On the phone.** The same chips on the screen of the workspace. A link opens through `tailscale serve` (ARCHITECTURE.md section 9).
+
+### 41.5 How the engine finds them
+
+The scan of CONTRACTS-6.md 11.1 grows from ports to processes. Every `PORT_SCAN_INTERVAL` while a client watches:
+
+1. **Which processes are of the workspace.** As today, a process of a tree that the engine started for it, or one that listens on a port of its block. New: **a process whose current folder is in the worktree** (`lsof -d cwd`). This finds what left its tree: a daemon such as `agent-browser` (parent PID 1 in 41.1), `nohup`, a double fork. Such a process is listed, but a forward still follows 11.1 (tree or block), so no new port of the host can be reached from a client.
+2. **What it is.**
+   - A **server** listens on TCP. All its ports make one chip, because Next.js listens on more than one. When the engine has its output, the address that it prints ("Local: http://localhost:41020") is the one that Open uses, as VS Code does.
+   - A **browser** is Chrome, Chromium, Chrome for Testing, Firefox or WebKit. Its helper processes count in its memory. It is headless when its arguments say `--headless`. Its pages come from its debugging port (`/json/list`), read only, when it has one.
+   - A **container** is a Docker Compose service whose project folder (the label `com.docker.compose.project.working_dir`) is in the worktree, from `docker ps` when Docker runs.
+3. **Who started it:** the root of its tree. A chat (its agent and title), the "Run" terminal or a terminal tab of the owner ("You"), or none ("left behind").
+4. **What it costs:** memory, with its descendants, and age, from `ps`.
+
+The `host` stream gets `workspace_running { workspace_id, items }`, sent on a change. Each item has its kind, name, ports, starter, pid, age and memory, and for a browser its pages. It takes the place of `workspace_ports` (CONTRACTS-6.md 11.1).
+
+**Rule.** The bar never lists or stops a process that is not of the workspace by one of the three ways of step 1. The owner's own Chrome, another app and another workspace are never touched.
+
+### 41.6 One server, not two
+
+The case of the note. Three steps, from the softest.
+
+1. **The agent knows what runs.** The text of ARCHITECTURE.md 22.3 gets one more part, sent again at the start of a turn when it changed: "These run in this workspace: web, `pnpm dev` on http://localhost:41020, started by the owner. Use it. Do not start a second one. To restart it or to read its output, use `server_restart` and `server_logs`."
+2. **The agent starts servers through the engine.** New tools of the hub (CONTRACTS-4.md section 5), for every agent:
+
+   | Tool | What it does |
+   |---|---|
+   | `running_list` | The chips of the bar, with their addresses |
+   | `server_start {name?, command?}` | Starts the dev server command of the project (28.6), or the given command, in a terminal of the workspace named after it, with `PITWALL_PORT`. If the same server runs already, it starts nothing and returns its address |
+   | `server_logs {name, lines}` | The last lines of its output |
+   | `server_restart {name}`, `server_stop {name}` | As the buttons |
+
+   A server started this way has its output in the panel, and belongs to the workspace, not to the chat. When its program ignores `PORT` (Vite, Astro, Angular), `server_start` adds `--port`, as portless does.
+3. **A guard for an agent that starts one anyway.** Claude Code: a hook before each shell command (PreToolUse), given by the engine at start, sends the command to the engine. When it would start a server that runs already, the hook refuses it with a reason that the agent reads: "web runs already at http://localhost:41020 (started by the owner). Use it, or call `server_restart`." That Claude Code takes hooks from a settings file given at start is from memory, to check. Codex and OpenCode: no such hook known, not checked; the text of step 1 and the warning below.
+
+**The same server.** Two processes are the same server when they run the same command of the project, or the same kind of server (`next-server`, `vite`, `astro`, `uvicorn`, `rails server`, from a short list) in the same folder. The three Next.js servers of f1/moroni are one server, three times.
+
+**When two run anyway.** A line under the bar, as in the drawing of 41.4: "Two copies of web run: yours on :41020 and Claude's on :3000.", with "Keep yours", "Keep Claude's" and "Keep both". Keep stops the other one. "Keep both" stops asking for that pair.
+
+**The owner's Run.** "Run" (⌘R) starts the dev server command of the project in a terminal named "Run". If the same server runs already, from an agent or from before, Run starts nothing: it selects that chip and offers "Restart". Conductor's "nonconcurrent" mode stops the old one and starts a new one. Here the old one is used, so the agent and the owner look at the same page. A project with several commands (web and api) starts all of them, and the menu of Run starts one.
+
+### 41.7 Browsers
+
+Agents open browsers to check their work: `agent-browser`, Playwright MCP, `chrome-devtools-mcp`. These run with no window and stay after the chat, as 41.1 shows: seven of them, up to 13 days old.
+
+- **A chip each,** as in 41.4, with the tool that started it, its pages and its memory. The panel shows a small picture of the current page, read through the debugging port when there is one, so the owner on the laptop sees what the agent sees on the host. "Show" brings a browser with a window to the front.
+- **One browser for each workspace.** The engine gives every agent process of a workspace the same session name for `agent-browser` (its session variable; the name is to check), so the chats of a workspace share one browser instead of one each.
+- **It stops with its chat.** A headless browser whose chat is gone stops 10 minutes later. A browser with a window stays until the owner closes it.
+
+### 41.8 When things stop
+
+| Event | Servers | Browsers |
+|---|---|---|
+| A turn ends | Keep running: the owner may test now | Keep running |
+| The chat that started it ends (closed, agent changed, crash) | Keep running, grey "left behind" | Headless: stop 10 minutes later. With a window: stay |
+| The owner presses Stop, or Keep on a double | Stop | Stop |
+| The workspace is archived | Stop, listed in the confirmation of the archive (ARCHITECTURE.md 22.6, step 1) | Stop |
+| The engine restarts | A server in an engine terminal stops with it, until the Keeper exists (ARCHITECTURE.md 4.2). The others stay and show again at the next scan | The same |
+
+**How a stop works.** `SIGTERM` to the process group, then `SIGKILL` after 5 seconds to the group and every descendant. Reason: a stop of the top process alone leaves its children running (the Claude Code report of 41.3). A container: `docker compose stop <service>`, never `down` and never `-v`, so no data is lost.
+
+### 41.9 How it would be built
+
+| Step | What | Where |
+|---|---|---|
+| 1 | The scan by process: the folder, browsers, containers, the starter, memory. `workspace_running` in place of `workspace_ports` | Engine, `engine/work/src/ports.rs`. A change of CONTRACTS-6.md 11.1 |
+| 2 | The bar, the panel, the line in the chat, the count in the list, "Running on <host>" | App |
+| 3 | Stop, Restart, and the stop of 41.8 | Engine |
+| 4 | Run: the dev server command of a project (28.6), the "Run" terminal, ⌘R | Engine and app |
+| 5 | The text of 22.3 and the hub tools of 41.6 | Engine, hub |
+| 6 | The hook of Claude Code | Engine, the adapter of Claude Code |
+| 7 | Browsers: the pages, the picture, one session for each workspace, the stop after the chat | Engine |
+
+Steps 1 to 3 answer the note: the owner sees everything that runs, and stops it. Steps 4 to 6 stop the doubles before they start.
+
+### 41.10 Left out, and why
+
+- **Named addresses** (`lusaka.fitfight.localhost`, as portless does). The forward already gives `localhost:<port>`, and a name needs a proxy and a local certificate on every client. Later, if the ports confuse.
+- **Start the servers when a workspace opens.** Each server costs memory, and one host holds 15 workspaces: one Next.js server took 4.5 GB in 41.1.
+- **Every process of the workspace,** as Activity Monitor. Only servers, browsers and containers. A build or a test ends by itself and shows in its terminal. A watcher with no port (`tsc --watch`) shows only when `server_start` started it.
+- **The MCP servers of the agents.** The tool hub (section 1) lists them.
+- **A stop of an idle server by itself.** The engine cannot tell an idle server from one that the owner is about to test. "Running on <host>" shows ages and memory, and the owner decides.
+
+### 41.11 First test, before any code
+
+1. **Done on 15 Nov:** the scan of 41.1.
+2. **The stop.** With the owner's yes: stop one of the three Next.js servers of f1/moroni with `SIGTERM` to its group, and check that no child stays.
+3. **The hook.** In a test workspace, a Claude Code hook that refuses `pnpm dev` when :41020 answers. Check that the agent then uses the running server, and does not try another way (`npx next dev`, another port).
+4. **The browser session.** Two chats of one workspace use `agent-browser` with the same session name. Check that one Chrome runs, not two.
+
+### 41.12 Open questions, each with a proposal
+
+1. Does the bar sit under the header, above the chat and the terminals? Proposed: yes, one row, hidden when nothing runs.
+2. Does Run come back (section 2 of this list left run actions out)? Proposed: yes, one dev server command for each project, set by 28.6, with a menu when there are several.
+3. Does the hook refuse a second server, or only warn? Proposed: refuse, with the address of the one that runs. The owner can still start a second one from a terminal.
+4. Do headless browsers stop 10 minutes after their chat? Proposed: yes. A browser with a window stays.
+5. Does Stop ask first for a process found only by its folder (it left its tree)? Proposed: no. The folder is the workspace's, and the panel says "left its tree".
+6. Can the scan help on the 16 now, for the workspaces of Conductor, before the move? Proposed: yes, as the first use of step 1: `pitwall running --all` prints the list of 41.1 and stops nothing.
+7. Which part of PLAN.md? Proposed: a small part after part 7. It needs only the scan of part 6.
+
+### 41.13 Every point of note 71, and where it is
+
+| Point | Where |
+|---|---|
+| Browsers and servers apart from the conversation | 41.4: the bar, and one line in the chat; 41.7, browsers |
+| On Conductor, the agent runs its own server to test | 41.1, what runs today; 41.6, steps 1 to 3 |
+| Then we start our own, and several run | 41.6, one server, not two; 41.1, three Next.js servers in f1/moroni |
+| A bar with all the servers running in this workspace | 41.4, the bar; 41.5, how they are found |
+
+## 42. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
