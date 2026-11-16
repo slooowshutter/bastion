@@ -11,6 +11,7 @@
 //! `self.tools_changed(organization_id, workspace_id)` (CONTRACTS-4.md 4.2
 //! rule 8, 10.6 rule 2).
 
+use pitwall_agent::acp::wire::BUILT_IN_AGENTS;
 use pitwall_agent::tools::{self, Family, is_model_name, parse_key};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{
@@ -23,10 +24,16 @@ use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{SubAgentRow, ToolStateRow};
 
 use crate::engine::{Engine, now_ms};
-use crate::tool_memory::ChatFacts;
 
 /// The names of the built-in agents of Claude; a sub-agent may not take one (12.1).
 const CLAUDE_AGENT_NAMES: &[&str] = &["claude", "explore", "general-purpose", "plan", "statusline-setup", "web-fetch"];
+
+/// The refusal of 12.1 for an OpenCode sub-agent whose description, prompt
+/// or model holds `{env:` or `{file:` (section 18): OpenCode fills in a
+/// variable of its environment or a file of the host there, inside
+/// `OPENCODE_CONFIG_CONTENT` too, so the text would reach the model of every
+/// OpenCode chat of the organization (check of E417, finding 3).
+const OPENCODE_PLACEHOLDER: &str = "An OpenCode sub-agent cannot hold {env: or {file: in its description, prompt or model: OpenCode would fill in a variable or a file of the host there.";
 
 impl Engine {
     /// `list_chat_tools` (10.4): `tools::chat_tools` of the input that
@@ -35,16 +42,8 @@ impl Engine {
         let chat = self
             .store(|s| s.chat(chat_id))?
             .ok_or_else(|| EngineError::not_found(format!("no chat {chat_id}")))?;
-        let workspace = self.workspace(&chat.workspace_id)?;
-        let project = self.project(&workspace.project_id)?;
-        let parent = self.store(|s| s.parent_chat_id(chat_id))?;
-        let facts = ChatFacts {
-            chat_id: chat_id.to_string(),
-            organization_id: project.organization_id,
-            workspace_id: chat.workspace_id.clone(),
-            family: Family::of(&chat.agent, ""),
-            nested: !parent.is_empty(),
-        };
+        // The family of the chat from the entry of its agent (10.4, 10.3).
+        let facts = self.tool_facts(chat_id, &chat.workspace_id, &chat.agent)?;
         let input = self.tool_memory().await?.input_for(&facts);
         Ok(tools::chat_tools(&input))
     }
@@ -284,16 +283,37 @@ fn state_name(state: pb::ToolState) -> &'static str {
     }
 }
 
+/// True when one of the texts holds `{env:` or `{file:`, in any case: what
+/// OpenCode fills in (12.1).
+fn has_placeholder(texts: &[&str]) -> bool {
+    texts.iter().any(|text| {
+        let text = text.to_lowercase();
+        text.contains("{env:") || text.contains("{file:")
+    })
+}
+
+/// True for a stored OpenCode sub-agent that the two rules of 12.1 for
+/// `opencode` let into `OPENCODE_CONFIG_CONTENT`: not named as a built-in
+/// agent of OpenCode, and no `{env:` or `{file:` in its description, prompt
+/// or model. A row written before those rules (card E412) can break them;
+/// the start leaves it out (12.4).
+pub(crate) fn opencode_row_allowed(row: &SubAgentRow) -> bool {
+    !BUILT_IN_AGENTS.contains(&row.name.as_str()) && !has_placeholder(&[&row.description, &row.prompt, &row.model])
+}
+
 /// The checks of 12.1, else `INVALID_ARGUMENT`: `subagent_id` a UUID v4;
 /// `name` 1 to `SUBAGENT_NAME_MAX` characters of `a-z`, `0-9` and `-`, the
 /// first a letter, not a built-in agent of Claude (`claude`, `explore`,
-/// `general-purpose`, `plan`, `statusline-setup`, `web-fetch`); `family`
-/// `claude` or `opencode` (`codex` refused); `description` 1 to
-/// `SUBAGENT_DESCRIPTION_MAX_BYTES`, no control character but the line end;
-/// `prompt` 1 to `SUBAGENT_PROMPT_MAX_BYTES`; `model` empty or
-/// `tools::is_model_name`, and for `opencode` `<provider>/<model>`; `tools`
-/// at most `SUBAGENT_TOOLS_MAX` names, for `opencode` each of 10.3, for
-/// `claude` each of `A-Z`, `a-z`, `0-9`, `_`.
+/// `general-purpose`, `plan`, `statusline-setup`, `web-fetch`), and for
+/// `opencode` not a built-in agent of OpenCode (`build`, `plan`, `general`,
+/// `explore`: ours would take its place); `family` `claude` or `opencode`
+/// (`codex` refused); `description` 1 to `SUBAGENT_DESCRIPTION_MAX_BYTES`,
+/// no control character but the line end; `prompt` 1 to
+/// `SUBAGENT_PROMPT_MAX_BYTES`; `model` empty or `tools::is_model_name`, and
+/// for `opencode` `<provider>/<model>`; for `opencode`, no `{env:` and no
+/// `{file:` (in any case) in `description`, `prompt` and `model`
+/// (`OPENCODE_PLACEHOLDER`); `tools` at most `SUBAGENT_TOOLS_MAX` names, for
+/// `opencode` each of 10.3, for `claude` each of `A-Z`, `a-z`, `0-9`, `_`.
 pub fn check_subagent(subagent: &pb::SubAgent) -> Result<(), EngineError> {
     if !is_valid_id(&subagent.subagent_id) {
         return Err(EngineError::invalid("the ID of a sub-agent is a UUID v4 in lower case"));
@@ -334,6 +354,12 @@ pub fn check_subagent(subagent: &pb::SubAgent) -> Result<(), EngineError> {
     }
     if family == Family::OpenCode && !subagent.model.is_empty() && !subagent.model.contains('/') {
         return Err(EngineError::invalid("the model of an OpenCode sub-agent is <provider>/<model>"));
+    }
+    if family == Family::OpenCode && BUILT_IN_AGENTS.contains(&subagent.name.as_str()) {
+        return Err(EngineError::invalid(format!("{} is a built-in agent of OpenCode", subagent.name)));
+    }
+    if family == Family::OpenCode && has_placeholder(&[&subagent.description, &subagent.prompt, &subagent.model]) {
+        return Err(EngineError::invalid(OPENCODE_PLACEHOLDER));
     }
     if subagent.tools.len() > SUBAGENT_TOOLS_MAX {
         return Err(EngineError::invalid(format!("a sub-agent has at most {SUBAGENT_TOOLS_MAX} tools")));

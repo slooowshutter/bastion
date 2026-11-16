@@ -134,7 +134,11 @@ async fn serve(mut stream: TcpStream, handler: Handler, seen: Arc<Mutex<Vec<Requ
             return;
         };
         seen.lock().expect("lock").push(request.clone());
-        let reply = handler(&request);
+        // A handler may block (a test holds an answer back with a channel).
+        // On a worker of the runtime it would hold the tasks queued there,
+        // the engine's among them: it runs on a thread of its own.
+        let run = handler.clone();
+        let reply = tokio::task::spawn_blocking(move || run(&request)).await.expect("the handler");
         let mut head = format!("HTTP/1.1 {} X\r\nContent-Length: {}\r\n", reply.status, reply.body.len());
         for (name, value) in &reply.headers {
             head.push_str(&format!("{name}: {value}\r\n"));

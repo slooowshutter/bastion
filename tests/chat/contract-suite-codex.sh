@@ -9,7 +9,7 @@
 #   tests/chat/contract-suite-codex.sh [account]          default a
 #   CASES="schema start" tests/chat/contract-suite-codex.sh
 #   (schema start allow deny stop interrupt model picture resume hub
-#   instruction commit probe usage)
+#   hub-outside instruction commit probe usage)
 #   CODEX_MODEL=<id> names the model for the turns (default: the smallest).
 #
 # What it does not use: no real account name, e-mail or token is printed.
@@ -67,7 +67,7 @@ else
 fi
 want() { [ -z "${CASES:-}" ] || [[ " $CASES " == *" $1 "* ]]; }
 needs_model=0
-for case_name in start allow deny stop interrupt model picture resume hub instruction commit probe usage; do
+for case_name in start allow deny stop interrupt model picture resume hub hub-outside instruction commit probe usage; do
     want "$case_name" && needs_model=1
 done
 
@@ -530,6 +530,88 @@ if want hub; then
     [ -z "$servers" ] || fail "hub: a server of the owner started: $servers"
     tool chat read "$chat" | has "cannot turn it off" && fail "hub: the notice of a server that starts against the rule"
     ok "hub: workspace_info called, no server of the owner started"
+fi
+
+# ----------------------------------------------------------------- hub-outside
+
+if want hub-outside; then
+    # A tool of an outside server through the hub (CONTRACTS-4.md sections 5,
+    # 9 and 20 item 1, W2; card E417), in the form of the case hub-outside of
+    # tests/chat/contract-suite.sh: two servers of tests/p4/echo_mcp.py over
+    # stdio, `echo` (its tool say writes: readOnlyHint false) and `look` (the
+    # same program with --read-only yes), as mcp__pitwall__echo__say and
+    # mcp__pitwall__look__say. Codex asks its own question before a hub tool
+    # with no readOnlyHint (5.2, CONTRACTS-5.md 5.8). The device cli cannot
+    # answer an engine question ("Use the app."), so:
+    # (a) echo__say in the state "on": the question of Codex, then the one of
+    #     the engine, two cards, and nothing runs without the owner;
+    # (b) echo__say in the state "always": the question of Codex only, and
+    #     the tool runs once after it;
+    # (c) look__say in the state "always": no question at all, and the tool
+    #     runs once.
+    echo_log="$suite/echo.log"
+    look_log="$suite/look.log"
+    db="$root/state/pitwall.db"
+    calls_of() { if [ -f "$1" ]; then grep -c '"tools/call"' "$1" || true; else echo 0; fi; }
+    cards() { tool chat read "$chat" | grep -c approval_requested || true; }
+    python="$(command -v python3)"
+    stop_engine
+    for server in echo look; do
+        log="$suite/$server.log"
+        extra=""
+        [ "$server" = look ] && extra=", '--read-only', 'yes'"
+        sqlite3 "$db" "insert into mcp_server (server_id, name, transport, command, auth, enabled, created_ms) values ('$(uuidgen | tr A-Z a-z)', '$server', 'stdio', json_array('$python', '$repo/tests/p4/echo_mcp.py', '--log', '$log'$extra), 'none', 1, $(date +%s)000)"
+    done
+    start_engine
+    stored() { [ "$(sqlite3 "$db" "select count(*) from mcp_tool where hub_name in ('echo__say', 'look__say')")" = 2 ]; }
+    wait_for "hub-outside: echo__say and look__say in the store" 60 stored
+    new_chat "$model_small"
+    org="$(sqlite3 "$db" "select p.organization_id from workspace w join project p on p.project_id = w.project_id where w.workspace_id = '$workspace'")"
+    # (a)
+    before="$(cards)"
+    turns_before="$(turns)"
+    tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
+    codex_asks() { local request; request="$(pending)"; [ -n "$request" ] && [ "${request#hub-}" = "$request" ]; }
+    wait_for "hub-outside: the question of Codex for echo__say" 180 codex_asks
+    tool chat allow "$chat" "$(pending)" > /dev/null
+    engine_asks() { pending | has '^hub-'; }
+    wait_for "hub-outside: the question of the engine for echo__say" 120 engine_asks
+    req="$(pending)"
+    tool chat read "$chat" | grep approval_requested | grep "$req" | has "mcp__pitwall__echo__say" || fail "hub-outside: the question of the engine does not name mcp__pitwall__echo__say"
+    [ "$(cards)" = $((before + 2)) ] || fail "hub-outside: not two cards for one call of a tool that writes ($(( $(cards) - before )))"
+    refused="$(tool chat allow "$chat" "$req" 2>&1 || true)"
+    printf '%s\n' "$refused" | has "Use the app." || fail "hub-outside: the device cli answered an engine question"
+    [ "$(calls_of "$echo_log")" = 0 ] || fail "hub-outside: the tool ran with no answer of the owner"
+    tool chat interrupt "$chat"
+    wait_for "hub-outside: the end of the interrupted turn" 60 turns_done $((turns_before + 1))
+    tool chat read "$chat" | grep approval_resolved | grep "$req" | has "cancelled" || fail "hub-outside: the question of the engine was not cancelled at the interrupt"
+    [ "$(calls_of "$echo_log")" = 0 ] || fail "hub-outside: the tool ran after the interrupt"
+    ok "hub-outside: a tool that writes brings the question of Codex, then the engine's; nothing runs without the owner"
+    # (b) and (c): the rows that the owner's "Always" writes.
+    stop_engine
+    for key in hub:echo__say hub:look__say; do
+        sqlite3 "$db" "insert or replace into tool_state (organization_id, workspace_id, key, state, changed_ms) values ('$org', '', '$key', 'always', $(date +%s)000)"
+    done
+    start_engine
+    wait_for "hub-outside: the servers again after the restart" 60 stored
+    engine_cards() { tool chat read "$chat" | grep approval_requested | grep -c "hub-" || true; }
+    engine_before="$(engine_cards)"
+    answer_with=allow
+    approvals_seen=0
+    send_and_wait "Call the tool echo__say of the MCP server pitwall with the text quince-42. Then reply with what it answered, and nothing else."
+    [ "$approvals_seen" = 1 ] || fail "hub-outside: a tool that writes, always allowed: $approvals_seen questions, not the one of Codex"
+    [ "$(engine_cards)" = "$engine_before" ] || fail "hub-outside: the engine asked for a tool that is always allowed"
+    [ "$(calls_of "$echo_log")" = 1 ] || fail "hub-outside: the server echo got $(calls_of "$echo_log") calls, not 1"
+    grep '"tools/call"' "$echo_log" | has -E '"name": ?"say"' || fail "hub-outside: the server did not get its own tool name"
+    last_text | has "quince-42" || fail "hub-outside: the answer does not hold quince-42"
+    ok "hub-outside: a tool that writes, always allowed: the question of Codex only, and the tool ran once"
+    approvals_seen=0
+    send_and_wait "Call the tool look__say of the MCP server pitwall with the text quince-43. Then reply with what it answered, and nothing else."
+    [ "$approvals_seen" = 0 ] || fail "hub-outside: a question came for look__say, which says readOnlyHint ($approvals_seen)"
+    [ "$(calls_of "$look_log")" = 1 ] || fail "hub-outside: the server look got $(calls_of "$look_log") calls, not 1"
+    last_text | has "quince-43" || fail "hub-outside: the answer does not hold quince-43"
+    ok "hub-outside: a tool that only reads (readOnlyHint): no question at all, and the tool ran once"
+    answer_with=""
 fi
 
 # ----------------------------------------------------------------- instruction

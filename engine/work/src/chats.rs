@@ -52,7 +52,7 @@ use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
 use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
-use pitwall_agent::tools::is_model_name;
+use pitwall_agent::tools::{Family, is_model_name};
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
@@ -915,6 +915,15 @@ fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
         pb::AgentKind::Acp => Some(AgentKind::Acp),
         pb::AgentKind::Unspecified => None,
     }
+}
+
+/// The family of an agent entry (CONTRACTS-4.md section 1): the kind
+/// `claude` or `codex`, or the kind `acp` with the flavor `opencode`; none
+/// for a plain ACP agent. The one rule of the engine: the hub, the panel and
+/// the start of every process read the family of a chat from the entry of
+/// its agent through it (`Engine::tool_facts`).
+pub(crate) fn family_of(agent: &pb::Agent) -> Option<Family> {
+    Family::of(kind_of_entry(agent)?.name(), &agent.flavor)
 }
 
 /// The kind of the agent of a chat, from the registry (`Store::agent`,
@@ -4223,5 +4232,72 @@ mod start_stop_tests {
                 .chat_prompt(&chat.chat_id, &prompt_id)
                 .expect("read");
         assert_eq!(row.expect("the prompt").state, pb::PromptState::Accepted);
+    }
+}
+
+/// The check of card E417 (16 Nov), finding 1: a change of the tools while
+/// a Codex start runs beside the lock of its chat. The hook of 10.6 then
+/// finds no process; the start makes the digest again under the lock.
+#[cfg(test)]
+mod e417_tests {
+    use std::time::Duration;
+
+    use super::start::TOOLS_CHANGED;
+    use super::world::codex_world::{CodexWorld, notices};
+    use super::*;
+
+    /// The next start that comes to the pause point `name` waits there.
+    fn pause_at(engine: &Engine, name: &'static str) {
+        *engine.chats().pause.at.lock().expect("the hook") = Some(name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e417_a_tool_change_while_a_codex_start_runs_restarts_it_before_its_first_prompt() {
+        let c = CodexWorld::new("text", &[]).await;
+        // The stand-in of `CodexWorld` that answers every turn with "pong".
+        c.set("mode", "plain");
+        let engine = &c.w.engine;
+        let chat = c.chat().await;
+        pause_at(engine, "codex:tools");
+        c.send(&chat.chat_id, "one").await;
+        tokio::time::timeout(Duration::from_secs(60), engine.chats().pause.reached.notified())
+            .await
+            .expect("the start came to codex:tools");
+        // The start has made its flags; the owner turns `shell` off now, and
+        // the hook runs while the chat has no process.
+        let memory = engine.tool_memory().await.expect("the tool memory");
+        memory.set_tool_state(&c.project.organization_id, "", "builtin:codex:shell", Some(pb::ToolState::Off));
+        engine.restart_for_tools(&c.project.organization_id, "").await;
+        engine.chats().pause.go.notify_one();
+
+        let events = c.turns(&chat.chat_id, 1).await;
+        assert_eq!(
+            notices(&events).iter().filter(|notice| notice.text == TOOLS_CHANGED).count(),
+            1,
+            "{events:?}"
+        );
+        let starts = c.chat_starts();
+        assert_eq!(starts.len(), 2, "the process with the old flags stops before its first prompt");
+        let flag = "features.shell_tool=false".to_string();
+        assert!(!CodexWorld::argv(&starts[0]).contains(&flag));
+        assert!(CodexWorld::argv(&starts[1]).contains(&flag), "{:?}", starts[1]);
+        // The prompt went to the second process only.
+        let journal = c.journal(&chat.chat_id);
+        let processes: Vec<usize> = journal
+            .iter()
+            .enumerate()
+            .filter(|(_, (source, line))| *source == Source::Engine && line["pitwall"] == "process")
+            .map(|(at, _)| at)
+            .collect();
+        let turn_starts: Vec<usize> = journal
+            .iter()
+            .enumerate()
+            .filter(|(_, (source, line))| *source == Source::Sent && line["method"] == "turn/start")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(processes.len(), 2);
+        assert_eq!(turn_starts.len(), 1);
+        assert!(turn_starts[0] > processes[1], "the first process got no prompt");
+        c.w.engine.stop_agents().await;
     }
 }

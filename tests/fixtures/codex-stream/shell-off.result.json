@@ -1,0 +1,55 @@
+{
+ "name": "shell-off",
+ "asked": "initialize, a new thread, one turn that asks for a shell command, with the shell tool off (E417, CONTRACTS-4.md 10.5): no commandExecution item comes",
+ "argv": [
+  "codex",
+  "app-server",
+  "-c",
+  "notify=[]",
+  "-c",
+  "model=\"gpt-5.6-luna\"",
+  "-c",
+  "model_reasoning_effort=\"low\"",
+  "-c",
+  "service_tier=\"default\"",
+  "-c",
+  "features.shell_tool=false",
+  "-c",
+  "features.unified_exec=false"
+ ],
+ "work": "/Users/owner/pitwall-build/p4/rec-XtnW",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 7.461,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 42,
+ "kinds": {
+  "notification account/rateLimits/updated": 2,
+  "notification item/agentMessage/delta": 2,
+  "notification item/completed": 4,
+  "notification item/started": 4,
+  "notification mcpServer/startupStatus/updated": 19,
+  "notification remoteControl/status/changed": 1,
+  "notification thread/started": 1,
+  "notification thread/status/changed": 2,
+  "notification thread/tokenUsage/updated": 2,
+  "notification turn/completed": 1,
+  "notification turn/started": 1,
+  "response": 3
+ },
+ "saved": {
+  "thread": "01a1e658-2e2a-71e1-86a0-f2c696804e1d",
+  "turn": "01a1e658-2ef0-78c3-8f93-e1ddc5a8c88a",
+  "status": "completed"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 7.461
+}

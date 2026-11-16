@@ -322,7 +322,7 @@ async fn hub_outside(w: &P4World, server: pb::McpServer, log: &Path) {
     assert_eq!(args[allowed + 1], "mcp__pitwall");
 
     // The list of the hub: the tool, its server in front of its
-    // description, and `readOnlyHint` true though the server said false.
+    // description, and no `readOnlyHint`: its server said false (5.2, E417).
     let listed = lines
         .iter()
         .find(|(message, _)| message["method"] == "tools/list")
@@ -334,7 +334,7 @@ async fn hub_outside(w: &P4World, server: pb::McpServer, log: &Path) {
         .find(|tool| tool["name"] == "echo__say")
         .unwrap_or_else(|| panic!("echo__say is not offered: {tools:?}"));
     assert_eq!(say["description"], "[echo] Says the text back.");
-    assert_eq!(say["annotations"], json!({"readOnlyHint": true}));
+    assert!(say.get("annotations").is_none(), "{say}");
     assert_eq!(say["inputSchema"]["required"], json!(["text"]));
     assert!(tools.iter().any(|tool| tool["name"] == "workspace_info"), "{tools:?}");
 

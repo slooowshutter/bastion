@@ -151,6 +151,37 @@ pub fn agent_asks(output: &[u8]) -> bool {
     parse_agent_rules(output).is_some_and(|rules| asks_for(&rules, "bash") && asks_for(&rules, "edit"))
 }
 
+/// The `deny` of `asks_for` (CONTRACTS-4.md 10.5, 12.4): the last rule
+/// whose `permission` matches `name` and whose `pattern` is `*` has the
+/// action `deny`, and no rule after it whose `permission` matches `name`
+/// has another action (a narrower `allow` or `ask` after it would let the
+/// tool run). No such rule: false.
+fn denies(rules: &[AgentRule], name: &str) -> bool {
+    let matches = |rule: &AgentRule| wire::pattern_matches(&rule.permission, name);
+    let Some(last) = rules.iter().rposition(|rule| matches(rule) && rule.pattern.as_deref() == Some("*")) else {
+        return false;
+    };
+    rules[last].action == "deny" && rules[last + 1..].iter().all(|rule| !matches(rule) || rule.action == "deny")
+}
+
+/// The check of 7.1 with the tools of part 4 (card E417): true when the
+/// output of `debug agent` holds rules that end with each rule of `wanted`,
+/// the `permission` of the agent's entry in the variable
+/// (`wire::ToolsConfig::agents`): `asks_for` for an `ask`, `denies` for a
+/// `deny`. Output that does not parse, an empty `wanted`, or a rule of
+/// `wanted` with another action: false.
+pub fn agent_keeps(output: &[u8], wanted: &[wire::PermissionRule]) -> bool {
+    let Some(rules) = parse_agent_rules(output) else {
+        return false;
+    };
+    !wanted.is_empty()
+        && wanted.iter().all(|rule| match rule.action.as_str() {
+            "ask" => asks_for(&rules, &rule.permission),
+            "deny" => denies(&rules, &rule.permission),
+            _ => false,
+        })
+}
+
 /// The failed start when `debug config` fails, prints no JSON object, or
 /// does not end in `AGENT_STATUS_WAIT` (7.1). `name`: the agent entry.
 pub fn config_failure(name: &str) -> Failure {
@@ -161,7 +192,8 @@ pub fn config_failure(name: &str) -> Failure {
 }
 
 /// The failed start when the rules of an agent of OpenCode do not end with
-/// `ask` for `bash` and `edit`, or `debug agent` cannot tell (7.1).
+/// `ask` for `bash` and `edit` (or `deny` for a tool that is off,
+/// `agent_keeps`), or `debug agent` cannot tell (7.1).
 pub fn agent_failure(agent: &str) -> Failure {
     Failure {
         text: format!(

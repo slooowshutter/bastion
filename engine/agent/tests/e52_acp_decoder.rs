@@ -682,7 +682,7 @@ fn e52_a_decoder_from_the_state_goes_on_as_the_one_that_gave_it() {
             let mut first = AnyDecoder::new(ACP);
             let before = play_into(&mut first, &records[..=cut]);
             let state = first.state();
-            assert_eq!(serde_json::from_str::<Value>(&state).expect("JSON")["decoder_version"], 1);
+            assert_eq!(serde_json::from_str::<Value>(&state).expect("JSON")["decoder_version"], 2);
             let mut second = AnyDecoder::from_state(ACP, &state).expect("from_state");
             assert_eq!(second.state(), state, "{name}");
             let after = play_into(&mut second, &records[cut + 1..]);
@@ -708,8 +708,8 @@ fn e52_the_state_at_a_turn_start_holds_no_content() {
 #[test]
 fn e52_a_state_of_another_version_is_refused() {
     assert!(matches!(
-        AnyDecoder::from_state(ACP, r#"{"decoder_version":2}"#),
-        Err(DecodeError::Version { found: 2, known: 1 })
+        AnyDecoder::from_state(ACP, r#"{"decoder_version":3}"#),
+        Err(DecodeError::Version { found: 3, known: 2 })
     ));
     assert!(matches!(AnyDecoder::from_state(ACP, "[]"), Err(DecodeError::State(_))));
 }

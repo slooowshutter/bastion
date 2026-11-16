@@ -1551,7 +1551,11 @@ async fn e410_finish_after_a_new_url_is_refused() {
 /// stored that token for the new URL and the runner sent it there.
 #[tokio::test(flavor = "multi_thread")]
 async fn e410_a_new_url_during_the_exchange_is_refused() {
-    let w = P4World::new().await;
+    let w = P4World::with_waits(Waits {
+        mcp_connect: Duration::from_secs(60),
+        ..short_waits()
+    })
+    .await;
     let old_token = new_id();
     // The token endpoint of the old site answers when the test says so,
     // within the wait of the exchange (`mcp_connect`).
@@ -1560,7 +1564,7 @@ async fn e410_a_new_url_during_the_exchange_is_refused() {
     let site = oauth_site(&old_token);
     let old_site = HttpServer::start(move |request: &Request| {
         if request.path() == "/token" {
-            let _ = waiting.lock().expect("lock").recv_timeout(Duration::from_secs(8));
+            let _ = waiting.lock().expect("lock").recv_timeout(Duration::from_secs(50));
         }
         site(request)
     })

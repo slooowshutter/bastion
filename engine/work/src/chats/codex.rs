@@ -19,8 +19,10 @@
 //!
 //! **Every flag and variable of the process** is built here from the
 //! entry, the account, the engine and the workspace, never from a project
-//! file: `wire::chat_args` (card E53) with the names of `config/read` and
-//! the profile of `codex_profile::sandbox_profile` (card E62), and
+//! file: `wire::chat_args_with_tools` (cards E53, E417) with the names of
+//! `config/read`, the built-in tools that are off for the chat
+//! (`Engine::tool_start_of`, CONTRACTS-4.md 10.5) and the profile of
+//! `codex_profile::sandbox_profile` (card E62), and
 //! `agent_check::chat_env` for the environment (the one rule of
 //! `agent_env`, card E61).
 //!
@@ -126,6 +128,8 @@ pub(crate) struct CodexPrep {
     argv: Vec<String>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
+    /// The digest of what the tools gave this command line (CONTRACTS-4.md 10.6).
+    digest: u64,
 }
 
 /// Why a handshake failed (5.2).
@@ -348,15 +352,25 @@ impl Engine {
         let rest: Vec<String> = agent.command.iter().skip(1).cloned().collect();
         let tool = hub_tool().to_string_lossy().into_owned();
         let root = self.paths().root().to_string_lossy().into_owned();
-        let args = wire::chat_args(&ChatArgs {
-            rest: &rest,
-            owner_servers: &names,
-            tool: &tool,
-            root: &root,
-            chat_id: &chat.chat_id,
-            profile: &[],
-            model_provider: provider_of(agent),
-        })
+        // CONTRACTS-4.md 10.5: the built-in tools that are off for the chat,
+        // and the digest of 10.6 of what they give this process.
+        let facts = self
+            .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
+            .map_err(Failed::retry)?;
+        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
+        self.pause_point("codex:tools").await;
+        let args = wire::chat_args_with_tools(
+            &ChatArgs {
+                rest: &rest,
+                owner_servers: &names,
+                tool: &tool,
+                root: &root,
+                chat_id: &chat.chat_id,
+                profile: &[],
+                model_provider: provider_of(agent),
+            },
+            &tools.disallowed,
+        )
         .map_err(|error| match error {
             ArgsError::HubName => Failed::new(HUB_NAME_TAKEN, "fix_on_host"),
             ArgsError::ServerName(name) => Failed::new(
@@ -381,6 +395,7 @@ impl Engine {
             argv,
             cwd: folder,
             env,
+            digest: tools.digest(),
         })
     }
 
@@ -393,7 +408,13 @@ impl Engine {
     /// `process`, the line of 5.8 rule 6 with the first process of the
     /// chat, and `initialize`. The answer comes to `codex_frame`.
     pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep, token: u64) -> Result<(), Failed> {
-        let CodexPrep { agent, argv, cwd, env } = prep;
+        let CodexPrep {
+            agent,
+            argv,
+            cwd,
+            env,
+            digest,
+        } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let allowed = match self
@@ -433,6 +454,8 @@ impl Engine {
                 return Err(Failed::retry(error));
             }
         };
+        // CONTRACTS-4.md 10.6: what the tools put on its command line.
+        self.keep_digest(chat, st, digest).await;
         if first {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }

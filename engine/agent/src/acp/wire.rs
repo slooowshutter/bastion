@@ -8,16 +8,21 @@
 //! inside `params` and `result` is free (4.3 rule 2).
 //!
 //! **The lead reads every variable that this file builds one by one**
-//! (`opencode_config`), **and `opencode_config_plain` line by line: it is
-//! a security gate** (5.10).
+//! (`opencode_config`, and `opencode_tools_config` with the tools of part
+//! 4, card E417), **and `opencode_config_plain` line by line: it is a
+//! security gate** (5.10).
 //!
 //! Pure: no I/O, no clock, no log. Nothing here panics, for any value and
 //! any bytes.
 
 use crate::rpc::{self, Dialect};
-use pitwall_core::limits::{ACP_PROTOCOL_VERSION, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES};
+use crate::tools::Family;
+use pitwall_core::limits::{
+    ACP_PROTOCOL_VERSION, MODEL_LIST_BYTES, MODEL_LIST_MAX, PROJECT_CONFIG_FILE_MAX_BYTES, SUBAGENTS_ARG_MAX_BYTES,
+};
 use pitwall_protocol::pb;
-use serde_json::{Value, json};
+use pitwall_store::SubAgentRow;
+use serde_json::{Map, Value, json};
 
 /// The variable that carries the settings of a chat to OpenCode (7.1).
 pub const CONFIG_VARIABLE: &str = "OPENCODE_CONFIG_CONTENT";
@@ -84,6 +89,23 @@ pub struct ConfigOption {
 pub struct PermissionRule {
     pub permission: String,
     pub action: String,
+}
+
+/// `OPENCODE_CONFIG_CONTENT` with the tools of part 4 (CONTRACTS-4.md
+/// 10.5, 12.4), as `opencode_tools_config` makes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolsConfig {
+    /// The value of the variable: compact JSON on one line.
+    pub content: String,
+    /// The sub-agent entries were above `SUBAGENTS_ARG_MAX_BYTES`, so none
+    /// of them is in `content` (12.4): the chat gets the notice of 12.3.
+    pub subagents_cut: bool,
+    /// The names of the sub-agent entries in `content`, in their order.
+    pub subagents: Vec<String>,
+    /// Each entry of the member `agent` of `content`, in its order, with
+    /// the rules of its `permission` in their order: what `debug agent`
+    /// must end with for that agent (7.1).
+    pub agents: Vec<(String, Vec<PermissionRule>)>,
 }
 
 /// `{"jsonrpc":"2.0","id":<id>,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"clientInfo":{"name":"pitwall","title":"Pitwall","version":<version>}}}`
@@ -192,26 +214,130 @@ pub fn not_supported(id: &Value) -> Vec<u8> {
 /// `config.servers` (an empty object with none). A name of any form is a
 /// JSON key. The keys of every object in `serde_json`'s order (sorted):
 /// `bash` before `edit` in each `permission`, which is the order of 7.1.
+/// The same text as `opencode_tools_config` with no tool off and no
+/// sub-agent.
 pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
-    let permission = json!({"bash": "ask", "edit": "ask"});
-    let mut agent = serde_json::Map::new();
+    opencode_tools_config(config, &[], &[]).content
+}
+
+/// The value of `OPENCODE_CONFIG_CONTENT` with the tools of part 4
+/// (CONTRACTS-4.md 10.5, 12.4; card E417): the one of `opencode_config`,
+/// and
+///
+/// - in the top-level `permission` and in the `permission` of each entry
+///   of `agent`: `"<tool>":"deny"` for each built-in tool of OpenCode
+///   (10.3) that `off` names, after `bash` and `edit` (an `OFF` `bash` or
+///   `edit` is `deny` in place of `ask`). A name that 10.3 does not list
+///   adds nothing;
+/// - in `agent`, one entry for each row of `subagents` (12.4):
+///   `{"mode":"subagent","description":…,"prompt":…,"model":…,"permission":…}`,
+///   `model` left out when empty, its `permission` as above with `deny`
+///   also for each built-in tool of 10.3 that its `tools` does not hold
+///   (when `tools` is not empty). It takes the place of an entry with the
+///   same name: ours wins in a Pitwall chat.
+///
+/// When the whole environment string with the sub-agent entries,
+/// `OPENCODE_CONFIG_CONTENT=<content>`, is above `SUBAGENTS_ARG_MAX_BYTES`
+/// (12.3: one string of the environment, under Linux's `MAX_ARG_STRLEN`),
+/// every entry is left out and `subagents_cut` is true. `serde_json` writes the
+/// keys of every object sorted: `bash`, then `edit`, then the other names
+/// of 10.3, which all sort after `edit`, so each `deny` comes after the
+/// two `ask` rules of part 5.
+pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subagents: &[SubAgentRow]) -> ToolsConfig {
+    let builtins = Family::OpenCode.builtins();
+    let off: Vec<&str> = builtins
+        .iter()
+        .copied()
+        .filter(|tool| off.iter().any(|name| name == tool))
+        .collect();
+    let permission = permission_of(&off);
+    let mut agent = Map::new();
     let names = config.agents.iter().map(String::as_str).chain(BUILT_IN_AGENTS.iter().copied());
     for name in names {
         agent
             .entry(name.to_string())
             .or_insert_with(|| json!({"permission": permission.clone()}));
     }
-    let mut mcp = serde_json::Map::new();
+    let mut entries: Map<String, Value> = Map::new();
+    for row in subagents {
+        let deny: Vec<&str> = builtins
+            .iter()
+            .copied()
+            .filter(|tool| off.contains(tool) || (!row.tools.is_empty() && !row.tools.iter().any(|name| name == tool)))
+            .collect();
+        let mut entry = Map::new();
+        entry.insert("mode".to_string(), json!("subagent"));
+        entry.insert("description".to_string(), json!(row.description));
+        entry.insert("prompt".to_string(), json!(row.prompt));
+        if !row.model.is_empty() {
+            entry.insert("model".to_string(), json!(row.model));
+        }
+        entry.insert("permission".to_string(), permission_of(&deny));
+        entries.insert(row.name.clone(), Value::Object(entry));
+    }
+    let mut mcp = Map::new();
     for name in config.servers {
         mcp.insert(name.clone(), json!({"enabled": false}));
     }
-    let value = json!({
-        "permission": permission,
-        "agent": Value::Object(agent),
-        "instructions": [config.instruction_file],
-        "mcp": Value::Object(mcp),
-    });
-    value.to_string()
+    let content_of = |agent: &Map<String, Value>| {
+        json!({
+            "permission": permission,
+            "agent": Value::Object(agent.clone()),
+            "instructions": [config.instruction_file],
+            "mcp": Value::Object(mcp.clone()),
+        })
+        .to_string()
+    };
+    let mut with_entries = agent.clone();
+    with_entries.extend(entries.clone());
+    let content = content_of(&with_entries);
+    // The kernel sees `OPENCODE_CONFIG_CONTENT=<content>` as one string.
+    let subagents_cut = !entries.is_empty() && CONFIG_VARIABLE.len() + 1 + content.len() > SUBAGENTS_ARG_MAX_BYTES;
+    let (content, agent, subagents) = match subagents_cut {
+        true => (content_of(&agent), agent, Vec::new()),
+        false => (content, with_entries, entries.keys().cloned().collect()),
+    };
+    let agents = agent
+        .iter()
+        .map(|(name, entry)| (name.clone(), rules_of(entry.get("permission"))))
+        .collect();
+    ToolsConfig {
+        content,
+        subagents_cut,
+        subagents,
+        agents,
+    }
+}
+
+/// The `permission` object of one entry of the variable: `bash` and `edit`
+/// `ask` (7.1), and `deny` for each name of `deny` (10.5, 12.4), which
+/// takes the place of an `ask`.
+fn permission_of(deny: &[&str]) -> Value {
+    let mut permission = Map::new();
+    for name in ["bash", "edit"] {
+        let action = if deny.contains(&name) { "deny" } else { "ask" };
+        permission.insert(name.to_string(), json!(action));
+    }
+    for name in deny {
+        permission.insert((*name).to_string(), json!("deny"));
+    }
+    Value::Object(permission)
+}
+
+/// The rules of a `permission` object of the variable, in its order.
+fn rules_of(permission: Option<&Value>) -> Vec<PermissionRule> {
+    permission
+        .and_then(Value::as_object)
+        .map(|object| {
+            object
+                .iter()
+                .map(|(name, action)| PermissionRule {
+                    permission: name.clone(),
+                    action: action.as_str().unwrap_or_default().to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// What the engine reads of the output of `opencode debug config` (7.1):
@@ -274,6 +400,23 @@ pub fn agents_to_check(names: &ConfigNames) -> Vec<String> {
     for name in all {
         if !out.iter().any(|seen: &String| seen.as_str() == name) {
             out.push(name.to_string());
+        }
+    }
+    out
+}
+
+/// `agents_to_check`, with the sub-agent entries of the variable (12.4:
+/// the wildcard check of 7.1 runs for them too): with `top_wildcard`, also
+/// each name of `tools.subagents` that is not in the list yet, after the
+/// others. A sub-agent with the name of an agent of the owner whose rules
+/// have a wildcard is in the list already.
+pub fn agents_to_check_with(names: &ConfigNames, tools: &ToolsConfig) -> Vec<String> {
+    let mut out = agents_to_check(names);
+    if names.top_wildcard {
+        for name in &tools.subagents {
+            if !out.contains(name) {
+                out.push(name.clone());
+            }
         }
     }
     out

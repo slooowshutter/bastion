@@ -145,7 +145,10 @@ use crate::rpc::{self, Shape};
 
 /// Changes when the same records can give other stored events
 /// (CONTRACTS-5.md 4.4).
-pub const DECODER_VERSION: u32 = 1;
+///
+/// 2: the notes `hub_approval` and `nested_run` (CONTRACTS-4.md 9 rule 9,
+/// 22.6; card E417), read by `notes_events`.
+pub const DECODER_VERSION: u32 = 2;
 
 type Events = Vec<pb::AgentEvent>;
 
