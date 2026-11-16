@@ -230,6 +230,7 @@ struct PhoneLiveRoot: View {
         .dynamicTypeSize(...PhoneTheme.largestTextSize)
         .task {
             notifier.begin()
+            notifier.push?.begin()
             PhoneRoot.began(model: model, flow: flow)
             loaded = true
             await AppLife(model: model).run()
@@ -772,7 +773,47 @@ extension PhoneRoot {
         if case .ready(let model, _, _, let notifier) = made {
             model.loadRecords()
             notifier.begin()
+            notifier.push?.begin()
         }
+    }
+
+    /// The push of the app (card A719, 7.3). It does nothing unless the key
+    /// `PitwallPush` of `Info.plist` is `YES` (`NO` in part 7) and the program
+    /// has a bundle identifier. It reads the permission from `notifier`, which
+    /// is the only place that asks for it.
+    @MainActor static func pushHandler(
+        model: PhoneModel, notifier: LocalNotifier, remote: @MainActor () -> (any PhoneRemoteRegistration)? = systemRemoteRegistration
+    ) -> PushHandler {
+        let flag = PushHandler.isEnabled(Bundle.main.object(forInfoDictionaryKey: "PitwallPush"))
+        let topic = Bundle.main.bundleIdentifier ?? ""
+        let on = flag && !topic.isEmpty
+        // iOS is not touched, not even made ready, while the flag is off.
+        return PushHandler(
+            model: model, enabled: on, environment: PushHandler.signedEnvironment(), topic: topic,
+            permission: { await notifier.permission() }, remote: on ? remote() : nil)
+    }
+
+    /// The registration for remote notifications of iOS; none on macOS.
+    @MainActor static func systemRemoteRegistration() -> (any PhoneRemoteRegistration)? {
+        #if os(iOS)
+        SystemPhoneRemoteRegistration()
+        #else
+        nil
+        #endif
+    }
+
+    /// The device token that iOS gave (card A719). The app delegate of the app
+    /// target (card A718) calls it from
+    /// `application(_:didRegisterForRemoteNotificationsWithDeviceToken:)`.
+    /// It goes to the handler that began last, whichever launch made it.
+    /// Nothing when push is off in this build.
+    @MainActor public static func pushTokenArrived(_ token: Data) {
+        PushHandler.active?.tokenArrived(token)
+    }
+
+    /// iOS could not give a token (`didFailToRegisterForRemoteNotificationsWithError`).
+    @MainActor public static func pushRegistrationFailed(_ error: any Error) {
+        PushHandler.active?.registrationFailed(error)
     }
 
     /// The notification center of iOS (card A710); none on macOS.
@@ -872,9 +913,10 @@ extension PhoneRoot {
                 throw PhoneStartError.noModel
             }
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
+            let notifier = LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter)
+            notifier.push = pushHandler(model: model, notifier: notifier)
             return .ready(
-                model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model)),
-                notifier: LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter))
+                model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model)), notifier: notifier)
         } catch {
             rootLog.error("the app cannot start: \(String(describing: error), privacy: .public)")
             return .failed

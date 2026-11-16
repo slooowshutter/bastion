@@ -72,6 +72,10 @@ public final class LocalNotifier {
     /// lists it, then calls `opened()`.
     public private(set) var opening: PushPayload?
 
+    /// Card A719: the push of the build, when it has one (`PhoneRoot.launch`).
+    /// It reads the permission through `permission()` and hears of a change
+    /// through `permissionChanged`.
+    @ObservationIgnored public var push: PushHandler?
     @ObservationIgnored let model: PhoneModel
     @ObservationIgnored let watch: ApprovalWatch
     @ObservationIgnored private let identifier: String?
@@ -173,10 +177,19 @@ extension LocalNotifier {
         opening = nil
     }
 
+    /// The permission now, without asking (card A719 reads it for push).
+    /// `notAsked` with no center: nothing is registered for a program that
+    /// has no notifications.
+    public func permission() async -> PhoneNotificationPermission {
+        guard let center else { return .notAsked }
+        return await center.permission()
+    }
+
     /// Reads the permission into `notificationsOff`.
     private func readPermission() async {
         guard let center else { return }
         notificationsOff = await center.permission() == .denied
+        push?.permissionChanged()
     }
 
     /// The rule of 7.1 over every host, by `PhoneNotifyRule.step`. A host
@@ -352,6 +365,7 @@ extension LocalNotifier {
         }
         let permission = await center.permission()
         notificationsOff = permission == .denied
+        push?.permissionChanged()
         guard permission == .allowed else { return false }
         do {
             try await center.post(notification)
