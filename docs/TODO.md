@@ -1198,13 +1198,19 @@ The code goes in, not only the line numbers, because the agent may have changed 
 5. The tag for code copied from elsewhere: search the workspace for it, or always paste as plain code? Proposed: search, three lines or more.
 6. Part 6 with the code view, or later? Proposed: the search filters, cmd-K and the tag go in part 6. "Send to agent" from search and the search for pasted code from elsewhere come after.
 
-## 12. A data browser: Postgres first, then S3
+## 12. A data browser: Postgres and every SQL database, Redis, S3, and the other kinds of store
 
 Asked by the owner on 11 Nov (note 36), in the owner's words:
 
 > Hey, um, can you also add because often there's not multiple about Postgres maybe even S3 that would be crazy. But Postgres editor where we can see all the tables, everything. It would be nice if the app can auto-detect what the current app and project is using from the environment file and then directly load it with a button where you can see the database, you can see all the tables, you can schemas, you can see the rows, you can see many things like this. That can be very useful. Don't build it, we'll just add it to the to-do MD
 
-**What exists already.** The `.env*` files are in the copy list of every project (B8, ARCHITECTURE.md section 22.2), so the engine already knows where they are in each workspace. The engine sees the ports that a workspace listens on (section 22.8), so it sees a Postgres that the project starts with `docker compose`. Nothing reads a database or a bucket today.
+And on 15 Nov, in a chat:
+
+> can you add with the data browser a redis and s3 compatible so user cna browse their files? i guess for s3 it's primiraly listing files in directory right then when user click open folder then load them right? with pagination? or is there more? what about for redis?
+
+**What exists already.** The `.env*` files are in the copy list of every project (B8, ARCHITECTURE.md section 22.2), so the engine already knows where they are in each workspace. The engine sees the ports that a workspace listens on (section 22.8), so it sees a Postgres, a Redis or a MinIO that the project starts with `docker compose`. Nothing reads a database, a cache or a bucket today.
+
+**Many stores, one screen.** Postgres holds tables, Redis holds keys with a type and a lifetime, and S3 holds files. Each one gets its own views (12.2 and 12.3 for Postgres, 12.5 for S3, 12.6 for Redis, 12.8 for the other kinds), with the same tags (12.1), the same edit rules, the same "Send to agent", the same completion in every console (12.7), and the same engine (12.9).
 
 **What the best do, and what we take.**
 
@@ -1216,7 +1222,11 @@ Asked by the owner on 11 Nov (note 36), in the owner's words:
 | Supabase Studio | A table editor like a spreadsheet, with the RLS policies of each table next to it | RLS policies in the structure view |
 | DBeaver, Beekeeper Studio | A connection can be read only. DBeaver's "Production" type asks before each statement | Read only by default for anything that is not local |
 | DataGrip | A SQL console with completion from the schema, a history, and EXPLAIN | The console, the completion and the history |
-| Transmit, Cyberduck | A bucket looks like folders, with Quick Look, drag to download and drag to upload | The same for S3 |
+| Transmit, Cyberduck | A bucket looks like folders, with Quick Look, drag to download and drag to upload. One app for AWS, R2, MinIO, Backblaze and the others: only the address changes | The same for S3, and every S3-compatible store with one code path |
+| AWS S3 console | A "Show versions" switch puts the old versions and the delete markers of each file in the list. An archived file says it must be restored first | The versions switch, and the archived state |
+| RedisInsight (Redis's own app) | Keys as a tree split on `:`, a filter by type, a view for each type, a command editor with help for each command, a live view of Pub/Sub, a memory analysis by key prefix, the slow log | The tree, the views by type, the command help, Pub/Sub, the memory by prefix |
+| Another Redis Desktop Manager | Big values open page by page. "View as" decodes a value: JSON, hex, MessagePack, gzip, Brotli, PHP and Java serialized, Python pickle | Page by page for big keys, and "View as" |
+| Bull Board, Sidekiq Web, Flower | A page for each job queue: waiting, active, delayed, failed and done, with the error of each failed job | The same, found by itself inside Redis, with no package to add to the project |
 
 ### 12.1 What the app finds by itself
 
@@ -1230,7 +1240,15 @@ The engine reads the project's files on the machine of the workspace. A connecti
 
 When there is a pooled address and a direct one (Supabase port 6543, a Neon host with `-pooler`, `DIRECT_URL` next to `DATABASE_URL`), the browser uses the direct one, because the pooler in transaction mode breaks the schema reads.
 
-**S3, from the same files:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL` or `S3_ENDPOINT` (Cloudflare R2, MinIO, Supabase Storage, Backblaze), `R2_ACCOUNT_ID` with the R2 keys, and `AWS_PROFILE` (then `~/.aws/config` of the host). The bucket comes from any key that ends in `BUCKET` or `BUCKET_NAME`. With no bucket key, the engine lists the buckets. If the key cannot list them, the app asks for the name once.
+**S3, from the same files:** `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`, `AWS_REGION`, `AWS_ENDPOINT_URL_S3` or `AWS_ENDPOINT_URL` or `S3_ENDPOINT` (any S3-compatible store, 12.5), `R2_ACCOUNT_ID` with the R2 keys, and `AWS_PROFILE` (then `~/.aws/config` of the host). The bucket comes from any key that ends in `BUCKET` or `BUCKET_NAME`. With no bucket key, the engine lists the buckets. If the key cannot list them, the app asks for the name once. In `compose.yaml`: a `minio/minio` service with `MINIO_ROOT_USER`, `MINIO_ROOT_PASSWORD` and port 9000, or a `localstack/localstack` service on port 4566. A local Supabase gives its storage address in `supabase/config.toml`.
+
+**Redis, from the same files:**
+
+1. **The `.env*` files.** `REDIS_URL`, `REDIS_TLS_URL`, `KV_URL`, `CACHE_URL`, any key whose value starts with `redis://`, `rediss://` (with TLS) or `valkey://`, and the set `REDIS_HOST`, `REDIS_PORT`, `REDIS_PASSWORD`, `REDIS_USERNAME`, `REDIS_DB`. A broker address counts too: `CELERY_BROKER_URL`, `BULL_REDIS_URL`, `SIDEKIQ_REDIS_URL`.
+2. **Upstash and Vercel KV,** which often give only an HTTP address: `UPSTASH_REDIS_REST_URL` with `UPSTASH_REDIS_REST_TOKEN`, or `KV_REST_API_URL` with `KV_REST_API_TOKEN`. When `KV_REST_API_READ_ONLY_TOKEN` is there, the browser uses it until the owner turns edits on, so read only is enforced by Upstash itself.
+3. **`compose.yaml`.** A service with a `redis`, `redis/redis-stack`, `valkey/valkey`, `eqalpha/keydb` or `dragonflydb` image, its port, and the password of its `command` (`--requirepass`) or its environment.
+
+Valkey, KeyDB, Dragonfly and Redis Stack speak the same protocol, so they open in the same browser. The engine asks the server what it is at the first connect (`HELLO`, then `INFO server`) and shows it: "Valkey 8.1", "Redis 7.4 · cluster of 3".
 
 **Each connection gets a tag:**
 
@@ -1246,13 +1264,13 @@ The owner can change a tag. It is kept for the project, on the host.
 
 ### 12.2 The button and the screen
 
-**The button.** In the top bar of a workspace, a database icon shows only when the engine found something, with a count if there are several. A click opens the "Data" tab of the workspace, beside the chat and the diff. The tab can pop out into its own window. The command menu has "Open database" and "Open bucket". The screen has the same machine chip as the workspace.
+**The button.** In the top bar of a workspace, a database icon shows only when the engine found something, with a count if there are several. A click opens the "Data" tab of the workspace, beside the chat and the diff. The tab can pop out into its own window. The command menu has "Open database", "Open Redis" and "Open bucket". The screen has the same machine chip as the workspace.
 
 **The sidebar.**
 
 - At the top: the connection, with its tag, and where it came from in grey: `.env.local · DATABASE_URL`. A menu switches to another connection of the project.
 - Under it: the schemas, open on `public`. Each schema has its tables (with the row count from Postgres's estimate), views, materialized views, enums, functions and sequences. A field filters by name. The system schemas (`pg_catalog`, `information_schema`) are hidden behind a toggle.
-- Under the databases: the buckets, as folders.
+- Under the databases: each Redis, with its numbered databases that hold keys (`db0 · 48,210 keys`), and the buckets, as folders.
 
 **A table opens in a tab, with four views.**
 
@@ -1261,7 +1279,7 @@ The owner can change a tag. It is kept for the project, on the host.
 | Rows | The grid: 200 rows at a time, more on scroll. The type under each column name. Click a header to sort. NULL in grey italic. JSON opens formatted. Long text opens in full on click. Times show in local time, and in UTC on hover. A foreign key cell has an arrow that opens the other row on the right. An image or a file stored in a cell shows a thumbnail (section 16.4) |
 | Structure | Columns (name, type, null, default, comment), primary key, foreign keys out and in, indexes, checks, triggers, RLS policies, size on disk |
 | SQL | The `CREATE` statement of the table, to copy |
-| Console | A SQL editor with completion from the schema. cmd-Return runs the statement under the cursor. Results in the same grid, with the time. An EXPLAIN button. A history for each connection |
+| Console | A SQL editor with the completion of 12.7. cmd-Return runs the statement under the cursor. Results in the same grid, with the time. An EXPLAIN button. A history for each connection |
 
 **The filter bar** (cmd-F in the grid): rows of "column, operator, value", with =, ≠, <, >, contains, starts with, is null, is not null and in. A "SQL" switch turns the rows into a `WHERE` that can be edited by hand.
 
@@ -1281,45 +1299,368 @@ The owner can change a tag. It is kept for the project, on the host.
 
 ### 12.4 With the agents
 
-- **"Send to agent".** A table's structure, or the selected rows, go into the chat as a tag, the same as the code tag of section 11.3: `users: structure` or `orders: 20 rows`. The agent receives the `CREATE` statement, or the rows as a Markdown table. For a Production connection, the button first says that the rows go to the model vendor.
+- **"Send to agent".** A table's structure, or the selected rows, go into the chat as a tag, the same as the code tag of section 11.3: `users: structure` or `orders: 20 rows`. The agent receives the `CREATE` statement, or the rows as a Markdown table. A Redis key goes the same way (`session:8f2c: hash, 14 fields`), and an S3 object as its key, type, size and a signed link. For a Production connection, the button first says that the rows go to the model vendor.
 - **A schema change in the diff.** When the agent's diff has a migration file, the Data tab shows "The migration of this workspace is not applied yet" next to the table it touches. Running migrations stays the project's own command.
 
-### 12.5 S3
+### 12.5 S3, and every store that is "S3-compatible"
 
-- A bucket shows as folders, split on `/`. Columns: name, size, last change, storage class.
-- An object opens in the file viewer of section 16: images, video, PDF, Office files, text and JSON. The engine sends the first megabytes, not the whole file.
-- Actions: Download (to the laptop, through the engine), "Copy link" (a signed link for 1 hour, or another time), "Copy key", and, when edits are on, drag to upload and Delete. Delete on Production asks for the name of the object.
-- Search by name: S3 only lists by start of key, so a search inside names lists the keys and says how many it read. It stops after 100,000 keys.
-- **From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
+**What S3 is.** S3 is not a file format. It is an HTTP API from Amazon: a bucket holds objects, and each object is a key (`avatars/123.png`), its bytes, and a few headers (type, size, date, the owner's own `x-amz-meta-*` fields). The bytes can be anything. "S3-compatible" means that another company answers the same requests, signed the same way (Signature V4), so one client works with all of them and only the address and the keys change: Cloudflare R2, Backblaze B2, Wasabi, DigitalOcean Spaces, Hetzner, Tigris, Supabase Storage, Google Cloud Storage (with its HMAC keys), MinIO and LocalStack on the laptop. The core is the same everywhere: list, read, write, delete, signed links. The extras differ (versions, tags, CORS), so the browser shows an extra only when the store answers it.
 
-### 12.6 How the engine does it
+**There are no folders.** A bucket is one flat list of keys, sorted by name. A "folder" is only a part of a key up to a `/`. Listing with a prefix (`avatars/`) and the delimiter `/` gives back the files at that level and the "folders" under it, so the browser can show folders that open one level at a time, as the owner guessed.
+
+**Listing, page by page.** One request gives at most 1,000 keys, and a token for the next page. A folder opens with its first page, and the next page loads on scroll. So far it is the owner's picture. What comes on top of it:
+
+| Thing | Why it matters | What the browser does |
+|---|---|---|
+| Sort | S3 gives keys in name order only. It cannot sort by size or date | A sort by size or date sorts the loaded pages, and says so: "Sorted 3,000 of more". "Load all" lists the whole folder first, up to 100,000 keys |
+| Size of a folder | S3 does not know it. It is the sum of every key under the prefix, at every level | "Get info" on a folder lists everything under it, with a running count and a Stop button. Never automatic |
+| Search | S3 searches only by the start of a key | Typing `avatars/12` is a prefix and is fast. A search inside names lists the keys and says how many it read. It stops after 100,000 |
+| An empty folder | It exists only as an empty object whose key ends in `/` (the AWS console's "Create folder" makes one) | Shown as a folder. "New folder" makes the same empty object |
+| Rename and move | S3 has no rename | A copy, then a delete. A folder is moved key by key, with a progress bar |
+| Delete a folder | Every key under the prefix, 1,000 keys per request | The count first ("Delete 12,408 files under `tmp/`?"), then a progress bar. On Production, the owner types the folder name |
+| Read a file | An object can be gigabytes | The viewer of section 16 asks only for the first megabytes (a range read). Images, video, PDF, Office files, text and JSON open in place |
+| Type of a file | A file uploaded with no type comes back as `application/octet-stream`, so a browser downloads it instead of showing it | The header panel shows the type in orange when it does not match the extension. An upload sets the type from the extension |
+| Links | A private object needs a signed link | "Copy link": signed, 1 hour by default, at most 7 days. "Copy public link" when the bucket has a public address (an R2 custom domain, a public Supabase bucket) |
+| Versions | A bucket with versions keeps every old copy, and a delete only adds a marker | The "Show versions" switch, as in the AWS console. "Restore this version" when edits are on |
+| Archived files | Glacier and Deep Archive files cannot be read until a restore of hours | Greyed out with "Archived". "Restore" when edits are on, with the time it takes |
+| Upload | One request holds at most 5 GB, and a big file over a slow link fails at 90 percent | Drag to upload. Above 64 MB, the upload goes in parts, so a failed part is sent again alone |
+| Headers and tags | The owner's own fields, the cache rule, the tags | The header panel of a file, read only unless edits are on |
+| CORS | The first wall of an upload from a web page: the browser refuses it | A read-only "Bucket" panel shows the CORS rules, the region, versions on or off, and public or not, when the store answers |
+
+**What changes from one store to another,** kept in the engine, never asked of the owner:
+
+- The address: R2 `https://<account>.r2.cloudflarestorage.com` with the region `auto`, Supabase `https://<project>.supabase.co/storage/v1/s3`, Google `https://storage.googleapis.com`.
+- The form of the address: MinIO, LocalStack and Supabase need the bucket in the path (`host/bucket/key`), not in the host name.
+- Checksums: since January 2025 the AWS libraries add a checksum to every upload, and some compatible stores refuse it. The engine sends a checksum only when the store needs one.
+
+**Actions.** Download (to the laptop, through the engine), "Copy link", "Copy key", and, when edits are on, upload, new folder, rename, Delete. Delete on Production asks for the name of the object.
+
+**From a row to a file.** A text cell whose value is a key of the bucket (`avatars/123.png`) or a link to it shows a small preview, and a click opens the object. This is the link between the database and the storage that no tool of the table above has.
+
+### 12.6 Redis
+
+**How Redis differs.** Redis has no tables and no folders. It is one big list of keys per numbered database (`db0` to `db15`; a cluster has only `db0`). Each key has a type (string, hash, list, set, sorted set, stream, JSON, and others) and can have a lifetime. Most apps use it as a cache, for sessions, for rate limits, and for job queues.
+
+**Listing: no pages, a walk.** Redis cannot list "the keys under `user:`". It can only walk all the keys, a batch at a time, with a cursor (`SCAN`), and keep the ones that match a pattern (`user:*`). So:
+
+- The browser walks 1,000 keys a batch and builds the tree as it goes: keys split on `:` into folders, as RedisInsight does (the split character can be changed per connection). A line says how far it is: "Read 40,000 of 1,204,000 keys · Read more".
+- A filter is a pattern (`session:*`), and a type menu keeps one type. Even with a filter, the walk reads every key, so a filter on a big Redis says how far it is too.
+- The walk can give the same key twice, and keys can expire while it runs. The tree merges duplicates and greys out a key that is gone when it opens.
+- `KEYS *` is never sent: it stops a big Redis for every other client until it ends.
+
+**A row.** The key, a colored badge of its type, its lifetime as a countdown ("expires in 4 min", or none), and its size in memory. The size costs one request per key, so it is asked only for the rows on screen, in one batch.
+
+**A key opens with the view of its type.** Big keys open page by page, never in full.
+
+| Type | View | Read with |
+|---|---|---|
+| String | Text, JSON formatted, a number, or hex for bytes. "View as" decodes MessagePack, gzip, Brotli, PHP and Java serialized, Python pickle. An image in a string opens in the viewer of section 16 | `GET`, or `GETRANGE` for the first 1 MB |
+| Hash | A grid of field and value, with a filter on the field | `HSCAN`, 200 at a time |
+| List | A grid of position and value, from the start or the end | `LRANGE`, 200 at a time |
+| Set | One column of members | `SSCAN`, 200 at a time |
+| Sorted set | Member and score, sorted by score, either way | `ZRANGE … WITHSCORES`, 200 at a time |
+| Stream | The newest entries first, each with its time and its fields. Its consumer groups, with how many entries each one has not confirmed | `XREVRANGE`, `XINFO GROUPS` |
+| JSON (RedisJSON) | A tree that folds and opens | `JSON.GET` |
+| Any other type | Its name, and "Open in console" | |
+
+**Edits,** with the same tags as 12.1: set a value, add or remove a field, an item or a member, rename a key, change or remove its lifetime, delete a key. "Delete all matching" first walks and shows the count ("Delete 3,112 keys matching `cache:*`?"), then deletes in batches with `UNLINK`, so Redis does not stop. Emptying a whole database asks for its name, and is refused on Production.
+
+**Read only, enforced by the engine.** Redis has no read-only session like Postgres. The engine asks the server for the flags of each command (`COMMAND INFO`) and refuses every command marked "write" on a read-only connection, the console too. Scripts that could write (`EVAL`, `FCALL`) are refused there; their read-only forms (`EVAL_RO`, `FCALL_RO`) pass. A Redis user made read-only by the owner (an ACL user) is used when the `.env` gives one.
+
+**The console.** One line, like `redis-cli`, with completion and the help of each command taken from the server itself (`COMMAND DOCS`), so it matches its version and its modules. Answers show as a tree. A history per connection. `FLUSHALL`, `FLUSHDB`, `KEYS`, `DEBUG`, `SHUTDOWN` and `CONFIG SET` ask first, and are refused on Production.
+
+**The server view.** The version, the memory used against its limit and what Redis drops when full, the keys of each database and how many have a lifetime, the cache hit rate, the clients connected, and the slow log. "Find big keys" walks every key with its size and shows the 50 biggest and the memory of each prefix (`session:` 61 percent). On demand only, with a Stop button.
+
+**Live.** Pub/Sub: listen to a channel or a pattern and see each message as it comes. Every command sent to the server, live (`MONITOR`), on Local only, because it slows the server a lot.
+
+**Job queues, found by themselves.** Many projects keep their jobs in Redis. The engine finds the usual layouts:
+
+| Library | Keys it uses |
+|---|---|
+| BullMQ (Node) | `bull:<queue>:meta`, with lists and sorted sets for waiting, active, delayed, failed and completed, and one hash per job |
+| Sidekiq (Ruby) | The set `queues`, a list `queue:<name>` per queue, the sorted sets `schedule`, `retry` and `dead` |
+| Celery (Python) | A list per queue (`celery` by default), results in `celery-task-meta-<id>` |
+
+A queue found this way shows as a queue, not as keys: the counts by state, the jobs of each state, and for a failed job its name, its data, its error, its stack and how many tries it had. Read only: retrying or removing a job goes through the library's own code, so it stays the project's job. **"Send to agent"** on a failed job puts its error, its stack and its data into the chat, and the agent fixes the bug. This is the link between the cache and the code that no tool of the table above has.
+
+**Upstash and Vercel KV over HTTP.** When the `.env` gives only an HTTP address and a token (12.1), the engine sends the same commands as JSON over HTTPS. Everything above works the same, except the live views (Pub/Sub, `MONITOR`), which need the Redis protocol. Upstash also gives a `rediss://` address for them.
+
+### 12.7 Completion: the right word first, from the dialect, the schema and the owner's own habits
+
+Asked by the owner on 15 Nov, in a chat, in the owner's words:
+
+> for every single SQL language we should propose, we should think about it more about like, you know when you when you type keywords or you have suggestions that you can do tabs on and then you have a menu where you can go up and down. It would be nice if the suggestion could be based on the language. And then we should also load all the tables that the user have like database querying so we can propose them, we can propose the columns names [...] Because I found that like you know SQL editor generally they never propose you the right stuff. They propose like you think that you never use. We should maybe also like study like what the person use in general which values, which table, which functions so we can like recommend them more also maybe.
+
+**The problem.** Most SQL editors offer the same long list everywhere: every keyword of the standard, every system table, every function of the server, from A to Z. The word the owner wants is eighth, under `ABORT`, `ABSOLUTE` and `pg_aggregate`, so the owner stops reading the menu and types everything by hand.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| DataGrip | Knows where the cursor is: tables after `FROM`, the columns of the query's tables after `WHERE`. A `JOIN` completes with its `ON` from the foreign keys. An action on `*` expands it to the column list. An unknown name is underlined | The slots, the `JOIN` with its `ON`, the `*` expansion, the underline |
+| VS Code | The menu remembers the last pick for the same letters ("recently used by prefix") and puts it first. A side panel shows the details of the selected row | The memory by prefix, the side panel |
+| BigQuery console | Completes `project.dataset.table`, and says before a run how many bytes the query will read | The cost line, for warehouses |
+| Supabase SQL editor | A sentence in words becomes SQL on the real schema | "Ask in words", by the agent of the workspace |
+| CodeMirror `lang-sql`, `sqlparser-rs` | One definition per dialect: keywords, types, quoting, functions | One word list per dialect, never one list for all |
+
+**1. Only what fits where the cursor is.** The engine reads the statement around the cursor, half typed as it is, and knows the slot:
+
+| Slot | What the menu offers |
+|---|---|
+| After `FROM`, `UPDATE`, `INSERT INTO`, `DELETE FROM` | Tables and views, the ones the project uses first (point 4) |
+| After `JOIN` | First the tables with a foreign key to a table already in the query, with the whole condition: `fight_members fm ON fm.fight_id = f.id` |
+| After `f.` (an alias or a table name) | The columns of that table, and nothing else |
+| After `SELECT`, `WHERE`, `GROUP BY`, `ORDER BY` | The columns of the tables in the query, then the functions. In `WHERE`, an indexed column has a small mark, because a filter on it is fast |
+| After `status =`, `IN (`, `LIKE` | Values: the labels of an enum, or the common values of that column (point 3) |
+| Inside the parentheses of a function | Its signature, with the argument under the cursor in bold |
+| At the start of a statement | The few starts the owner uses (`SELECT`, `UPDATE`, `WITH`…), not 200 keywords |
+
+Never offered unless typed on purpose: the system schemas (`pg_catalog`, `information_schema`, `mysql`, `sys`), the tables of tools (`_prisma_migrations`, `schema_migrations`, `supabase_migrations.*`, `__drizzle_migrations`), and a keyword that cannot come next.
+
+**2. One dialect at a time.** The connection knows its dialect and the version of its server (read at connect). Each dialect has its own keywords, types, quoting, functions and habits:
+
+| Dialect | What it adds |
+|---|---|
+| PostgreSQL, and Supabase, Neon, Timescale | `::` casts, `ILIKE`, `RETURNING`, the JSON operators `->` and `->>`. The functions of installed extensions only: PostGIS appears after `CREATE EXTENSION postgis` |
+| MySQL, MariaDB | Backticks, `LIMIT offset, count`, `ON DUPLICATE KEY UPDATE` |
+| SQLite, libSQL (Turso), Cloudflare D1 | `PRAGMA`, the few types SQLite knows, no schemas |
+| SQL Server | Brackets, `TOP`, `OUTPUT` |
+| BigQuery | `` `project.dataset.table` ``, `STRUCT`, `ARRAY`, `UNNEST`, `SAFE_CAST`, `QUALIFY`. Under the editor: "This query reads 4.2 GB", from a dry run, which is free |
+| Snowflake | `QUALIFY`, `FLATTEN`, paths with `:` inside a `VARIANT` column |
+| ClickHouse | `FINAL`, `PREWHERE`, the array functions |
+| DuckDB | `FROM` first, `SELECT * EXCLUDE (…)`, a file as a table (`'exports/*.parquet'`) |
+
+The functions come from the server itself when it can list them (`pg_proc` in Postgres), so a function shows only when this server has it, with its real arguments.
+
+**3. Names and values from the database.** The names come from the schema the engine already reads (12.9): tables, columns with type, null, default and comment, keys, indexes. The values come without a scan of the table: Postgres keeps the most common values of each column and how often each one comes (`pg_stats`), so `status =` offers `'active'`, `'finished'` and `'cancelled'` at no cost. An enum offers its labels. In the other dialects, a column with few distinct values is read once, with a limit, on Local and Remote only.
+
+**4. What the owner really uses comes first.** After the slot keeps only what fits, the order is:
+
+1. What the owner picked before for the same letters.
+2. How often and how lately each table, column, function and value came in the owner's queries on this project: the console history, the saved queries, and the read-only queries of the agents (question 4 of 12.11). The weight of a use halves every 14 days, so last week counts more than last spring.
+3. What the project's code touches: the tables and columns named in the repository (`supabase.from("fights")`, the ORM schema, the `.sql` files, the migrations). A table that no code names goes down.
+4. What the app itself uses: Postgres counts the reads of each table (`pg_stat_user_tables`), and, when `pg_stat_statements` is on, the app's frequent queries. Busy tables come before forgotten ones.
+5. The schema: a foreign key to a table in the query, a primary key, an index.
+6. Then A to Z.
+
+What is learned stays on the host, for each project and connection. "Forget what was learned" is in the settings of the connection. On Production, only names are learned, never values.
+
+**5. The menu.**
+
+- It opens by itself after a letter or a `.`, and ctrl-Space opens it anywhere.
+- Up and down move. Tab or Return takes the row. Escape closes. Taking a `JOIN` row writes the whole `ON`.
+- About 8 rows show, more on scroll. The letters match loosely (`fgt` finds `fights`), but a name that starts with the typed letters comes first.
+- Each row: an icon of its kind (table, view, column, function, keyword, value, snippet), the name with the typed letters in bold, and at the right one quiet fact: the type of a column, the row estimate of a table, the arguments of a function.
+- A side panel for the selected row. A column: type, null, default, comment, the table its foreign key points to, its 3 most common values. A table: its columns, size and row estimate. A function: its arguments, what it returns, one line of its documentation.
+
+**6. More than the menu.**
+
+- An unknown name is underlined while typing, with "Did you mean `fight_members`?".
+- An action on `SELECT *` writes the column list.
+- "Ask in words" (cmd-K in the console): a sentence becomes SQL on the real schema, written by the agent of the workspace. It lands in the editor and never runs by itself.
+- Format the statement with a shortcut.
+
+**7. The same menu in every console.** Redis: the commands with their help from the server (12.6), then key names from the walk (`session:` offers the prefixes seen). Documents (12.8): field names from a sample of documents. One menu, one look, one way to rank.
+
+**How it would be built.** The engine finds the slot and ranks, in Rust. `sqlparser-rs` knows every dialect above, but stops at the first error, so a small reader of the tokens around the cursor finds the slot, and the full parse runs only for the underline. The app keeps the schema of the connection, so the columns after `f.` show with no round trip. The counts of use are rows in the engine database on the host.
+
+**First test, before any code.** The design pass shows the menu in each slot with FitFight's tables. The owner types five real FitFight queries and says, for each, whether the first row was the right one.
+
+### 12.8 Every other kind of store: warehouses, documents, search, vectors, queues
+
+The owner asked on 15 Nov for "all database types", and then, in a chat, in the owner's words:
+
+> Yeah, actually I think it's very a very nice to have also the warehouse documents search vector in Qdrant. If we can visualize them to that would be great.
+
+Beyond SQL, Redis and S3, projects use five more kinds of store. Each one opens in the same Data tab, with the same tags (12.1), the same edit rules, "Send to agent" (12.4) and the completion menu (12.7). Each one also gets the picture that makes it understandable at a glance, because a list of rows does not show what a warehouse costs, why a search ranks a hit first, or what a million vectors look like.
+
+| Kind | Examples | The main view | The picture |
+|---|---|---|---|
+| Warehouse (12.8.1) | BigQuery, Snowflake, ClickHouse, Redshift, Databricks, DuckDB | The SQL browser, with the cost before each run | A chart from any result, a profile of each column, the plan as stages, the partitions a query reads |
+| Documents (12.8.2) | MongoDB, Firestore, DynamoDB | Documents as folding JSON, as a grid, or as raw JSON | The shape of a collection: each field, its types and its values |
+| Search (12.8.3) | Elasticsearch, OpenSearch, Meilisearch, Typesense, Algolia | A search box that answers like the app's own search | Why each hit ranks where it does, and what moves when a setting changes |
+| Vectors (12.8.4) | Qdrant, pgvector, Pinecone, Weaviate, Chroma | The points with their payload, and "Find similar" | A map of the whole collection, with its groups named |
+| Queues and streams (12.8.5) | Kafka, Redpanda, RabbitMQ, SQS, NATS, and the job queues of 12.6 | Topics or queues with their messages | The depth and the lag of each consumer over time |
+
+#### 12.8.1 Warehouses: BigQuery, Snowflake, ClickHouse
+
+**What is different.** A warehouse holds billions of rows, and each query costs money or time by the bytes it reads. A careless `SELECT *` on a BigQuery table can cost dollars. So the browser shows the cost before the run, caps it, and makes results easy to read as pictures.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| BigQuery Studio | A tree of project, dataset and table. Preview shows rows for free, with no query. Before a run: "This query will process 4.2 GB". After: the bytes billed, the slot time, and the execution graph of its stages | The tree, the free preview, the cost line, the stages |
+| Snowflake Snowsight | The query profile: a tree of operators, each with its share of the time. Above the results, a small chart of the values of each column | The profile, and a profile of each result column |
+| DuckDB UI | A column explorer: for each column, a histogram, the share of NULLs, the distinct count, min and max | The same, on any result |
+| ClickHouse Cloud console | After each query: the rows and bytes read, and the time | The same line under every result |
+| Hex, Mode | A result becomes a chart in one click | One click, the chart type chosen from the columns |
+
+**The tree.** Project, dataset, table for BigQuery; database, schema, table for Snowflake and ClickHouse. A table shows its size, its row count, its last change, and a badge when it is partitioned or clustered. A nested column (`STRUCT`, `RECORD`, `ARRAY`) opens as a tree in the structure view.
+
+**Opening a table never costs money.** BigQuery's preview is free and is the default. Snowflake and ClickHouse run a `LIMIT 200` on the smallest warehouse or with a limit on the bytes read, and say so.
+
+**Before each run.** Under the editor, as the owner types: "This query reads 4.2 GB, about 3 cents", from a free dry run in BigQuery, `EXPLAIN ESTIMATE` in ClickHouse, the warehouse size in Snowflake. A cap per query, 10 GB by default: above it, the run asks first. The cap is sent with the query (`maximumBytesBilled` in BigQuery, `max_bytes_to_read` in ClickHouse), so the store itself refuses, not only the app.
+
+**Read only, enforced by the store where it can.** BigQuery's dry run says the kind of each statement, and the engine refuses anything but a read on a read-only connection. ClickHouse runs every read-only query with `readonly = 1`. Snowflake uses a read-only role when the `.env` gives one.
+
+**The pictures.**
+
+- **The partition strip.** A partitioned table shows one bar per day, its height the bytes of that day. When the `WHERE` filters on the partition column, the days the query keeps light up, and the cost line follows as the owner edits the dates.
+- **Column profiles.** Above each result column, a small histogram, or the top values for text, with the share of NULLs and the distinct count. A hover gives min, max and the exact counts.
+- **Chart.** "Chart" turns a result into a chart. A time and a number give a line, a category and a number give bars, two numbers give a scatter. The owner can change the type, the axes and the grouping. "Send to agent" sends the query and the chart's data.
+- **The plan.** After a run, its stages as a graph, left to right: each stage with its time, the rows in and out, and the bytes. The slowest stage is marked, and a stage that spilled to disk says so.
+- **Jobs.** Every run of the owner and of the agents on this connection: its status, time, bytes billed, cost, and "from cache, free". A bar chart of the cost per day sits at the top, the same numbers as the usage charts of section 36.
+
+**Found from.** `GOOGLE_APPLICATION_CREDENTIALS` (a service account file) or the host's `gcloud` login, with `GOOGLE_CLOUD_PROJECT` or a key that starts with `BIGQUERY_`. `SNOWFLAKE_ACCOUNT`, `SNOWFLAKE_USER`, `SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, with a password or a key file. `CLICKHOUSE_URL` or `CLICKHOUSE_HOST`, or a `clickhouse/clickhouse-server` service in compose. `DATABRICKS_HOST` with `DATABRICKS_TOKEN`. A Postgres address on `redshift.amazonaws.com` is Redshift. A `.duckdb` file in the repository, or `MOTHERDUCK_TOKEN`.
+
+#### 12.8.2 Documents: MongoDB, Firestore, DynamoDB
+
+**What is different.** There is no fixed table. Each document is a JSON tree, and two documents of one collection can have different fields. The common bug is a field whose type drifts: `amount` is a number in most documents and a string in a few. So the main picture is the shape of the collection.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| MongoDB Compass | Documents as a list, a table or JSON. A Schema tab samples the collection and shows each field with its types in percent and a chart of its values, dates on a timeline, coordinates on a map. An aggregation builder shows the output of each stage under it. Index usage counts | The three views, the Schema picture, the stage previews, the unused indexes |
+| Firestore console | Columns side by side: collection, document, its fields and sub-collections, like the column view of Finder | The columns for Firestore's nesting |
+| DynamoDB console, NoSQL Workbench | Items read by partition key and sort key, or by an index. A scan reads the whole table and costs read units. The Workbench groups items by partition key | The read by key, the warning before a scan, the grouping |
+| Studio 3T | A visual query builder next to the JSON query | The query bar, with completion instead of a builder |
+
+**The tree.** Database and collections with their document count and size for MongoDB. Collections, documents and sub-collections in columns for Firestore. Tables with their keys and indexes for DynamoDB.
+
+**Documents, three views.** A list, where each document is a card with its top fields and the rest folded. A grid, where the columns are the fields most documents share, and a nested value shows `{…}` that opens. Raw JSON. The same 200 at a time, more on scroll.
+
+**The query bar.** MongoDB: a filter in JSON (`{ "status": "failed", "attempts": { "$gte": 3 } }`), with sort, fields and limit. The completion menu of 12.7 offers the field names, as dotted paths, from the sample of the Schema view, then the operators. Firestore: `where`, `orderBy` and `limit` rows. DynamoDB: the partition key value, a condition on the sort key, and the index to use. A scan says first what it reads: "Scan reads all 1.2 M items, about 150,000 read units".
+
+**The Schema picture.** A sample of 1,000 documents, or all of them when there are fewer. Each field, nested ones as dotted paths, shows:
+
+- its types, as a bar split by type: number 97 percent, string 3 percent. A field with mixed types is orange, the drift bug above.
+- how often it is there: "missing in 12 percent".
+- its values: a histogram for numbers, the top values for text, a timeline for dates, a small map for coordinates.
+
+A click on a part of a bar filters the documents to that part: the 3 percent where `amount` is a string. "Send to agent" sends the shape and those documents, and the agent finds the code that wrote them.
+
+**Also.** MongoDB's aggregation pipeline, one stage after the other, each with a preview of its output. The indexes with how often each one was used since the server started, the unused ones in orange. The plan of a query, with a full collection scan in orange. Edits wait for cmd-S, as in 12.3.
+
+**Read only.** A read-only user when the `.env` gives one. Otherwise the engine sends only reads: `find`, `aggregate` without `$out` or `$merge`, `count` for MongoDB; get, query and scan for DynamoDB; reads for Firestore. The Firestore admin key skips the project's security rules, and the screen says so.
+
+**Found from.** `MONGODB_URI`, `MONGO_URL`, or any value that starts with `mongodb://` or `mongodb+srv://`, and the `mongo` image in compose. `firebase.json`, `FIREBASE_` keys, a service account file, and `FIRESTORE_EMULATOR_HOST`. AWS keys with `DYNAMODB_ENDPOINT` or a key that ends in `_TABLE`, the tables in `serverless.yml` or the SST and CDK files, and the `amazon/dynamodb-local` image.
+
+#### 12.8.3 Search: Elasticsearch, OpenSearch, Meilisearch, Typesense, Algolia
+
+**What is different.** The rows matter less than the order. A search engine holds documents, and the question the owner asks is "why is this hit first, and not that one?". So the main view is a search box that answers exactly like the app's own search, and the picture is the score of each hit, taken apart.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| Kibana Discover | A histogram of the documents over time above the list, and a sidebar of fields where each field shows its top 5 values | The time histogram, the top values of each field |
+| Kibana Search Profiler | The time of each part of a query, as bars | The time of a slow query, as bars |
+| Algolia dashboard | A search preview where each hit shows its ranking criteria: typos, words, proximity, attribute, exact. Top searches and searches with no result | The criteria of each hit, the searches with no result when the store keeps them |
+| Meilisearch | Each hit can carry the details of its score, rule by rule | The same, drawn as bars |
+| Elasticsearch `_explain` | The score of one hit as a tree of terms and weights | A readable summary of that tree, and the tree on demand |
+
+**The indexes.** Each one with its document count, its size, its last update, and its health for Elasticsearch and OpenSearch (green, yellow, red, with the shards that cause yellow). The documents of an index open in the documents view of 12.8.2, with Kibana's sidebar of fields and their top values.
+
+**The search page.** A box that searches as the owner types, with the index's own settings and the key the app uses. The hits show their highlights. Facets on the side, each value with its count as a bar. Filters, sort, and the number of hits and the time.
+
+**Why this hit.** Each hit has a score bar split into its parts: for Meilisearch and Algolia the rules (words, typos, proximity, attribute, exactness); for Elasticsearch the fields and terms that matched, and how much each one weighs. A click opens the whole explanation. Two hits can be compared: "B is below A because its match is in `description`, which ranks after `title`".
+
+**Compare.** Two searches side by side: the same words with another setting, or two phrasings. Arrows show how each hit moved, and the hits that appear or disappear are marked. This is how relevance gets tuned: change the order of the searchable fields, see what moves, then ask the agent to make the change in the code that sets up the index.
+
+**Also.** A time histogram when the index has a date field. The settings of the index (mapping, searchable fields, ranking rules, synonyms, stop words, typo tolerance), read only unless edits are on. A console for the store's own query language (Elasticsearch's query JSON, Meilisearch's search JSON), with completion from the mapping. The searches with no result, for stores that keep them (Algolia).
+
+**Read only.** The search-only key when the `.env` has one (Meilisearch's search key, `ALGOLIA_SEARCH_KEY`, Typesense's search key), so the store itself refuses writes. For Elasticsearch, a read-only API key when given, and otherwise only the read and search requests.
+
+**Found from.** `ELASTICSEARCH_URL`, `ELASTIC_CLOUD_ID` with `ELASTIC_API_KEY`, `OPENSEARCH_URL`, `MEILI_HOST` or `MEILISEARCH_HOST` with `MEILI_MASTER_KEY`, `TYPESENSE_HOST` with `TYPESENSE_API_KEY`, `ALGOLIA_APP_ID` with its keys. In compose: the `elasticsearch`, `opensearchproject/opensearch`, `getmeili/meilisearch` and `typesense/typesense` images.
+
+#### 12.8.4 Vectors: Qdrant first, then pgvector, Pinecone, Weaviate, Chroma
+
+**What is different.** A vector store holds points: a list of 768 or 1,536 numbers made by an embedding model from a text or an image, with a payload (the text, its source, its date). Nobody can read the numbers. What the owner wants to see is what is in the collection, what is close to what, and why a search for "knee pain after long runs" returned these five chunks. So the main picture is a map.
+
+**What the best do, and what we take.**
+
+| Tool | What it does | What we take |
+|---|---|---|
+| Qdrant's own dashboard | The collections and their points. "Visualize" draws a sample of points in 2D, colored by a payload field. "Graph" starts from a point and opens its nearest neighbors, one hop at a time. A search quality check compares the fast search with an exact one | All three |
+| Nomic Atlas, Apple's Embedding Atlas | Maps of millions of points that pan and zoom smoothly, groups found and named by themselves, density shading, a search that lights up its hits on the map | The named groups, the density, the search on the map |
+| TensorFlow Embedding Projector | PCA, t-SNE or UMAP, and the neighbors of a point highlighted | The neighbors as lines on the map |
+| Arize Phoenix | The map of a RAG app's queries next to its documents, to see which questions fall where no document is | The queries of the app on the same map |
+
+**The collection.** Its point count, its vector size and distance (cosine, dot, Euclid), its named vectors when it has several, its payload indexes, its state (Qdrant: green, yellow while it optimizes), its shards and its size. The points open in a grid: the ID, the payload fields as columns, the text in full on click.
+
+**The map.**
+
+- A sample of up to 20,000 points, or all of them when there are fewer, projected to 2D with UMAP on the host, and kept until the collection changes. The screen says it: "20,000 of 1.3 M points. Distances on the map are close, not exact; the scores in the lists are exact".
+- Color by any payload field: a category gets one color each, a date or a number a gradient. Density shading shows where the points pile up.
+- Groups are found on the map by themselves. The agent of the workspace names each one from ten of its payloads ("Long runs", "Recovery rides", "Strength sessions"). This sends payload text to the model vendor, so it is off on Production until the owner turns it on.
+- Hover a point: its text, in short. Click: its payload, and lines to its 10 nearest neighbors, with their scores. "Explore from here" opens Qdrant's graph of neighbors, hop by hop.
+- Select an area with a lasso: the list of its points, with "Send to agent", export, and delete when edits are on.
+- Filter by payload (`sport_type = Run`, a date range): the rest of the map fades.
+
+**Search on the map.** "Find similar" from a point or from a sentence. A sentence needs the same embedding model that made the vectors: the engine finds the model's name in the project's code (`text-embedding-3-small`, `voyage-3`, `nomic-embed-text`), checks that its size matches the collection, and uses the project's own key from the `.env`. When it cannot, only "from a point" works, and the screen says why. The top hits light up on the map with their rank, and a histogram of the scores shows whether the hits stand clear of the rest or sit in a crowd.
+
+**What goes wrong in a RAG app, shown.**
+
+- **Near duplicates:** pairs of points almost on top of each other, usually the same chunk stored twice. "214 near duplicates", with the list and their payloads side by side.
+- **Empty and broken points:** an empty text, a vector of zeros, a payload without its source.
+- **Search quality** (Qdrant): the fast search against the exact one, on 100 sample points: "the fast search finds 97 of the exact top 10". A low number points to the index settings.
+- **The app's queries,** when the project logs them: drawn on the same map as the documents, so questions that land where no document is show as holes.
+
+**pgvector.** A Postgres column of type `vector` gets a "Vectors" tab on its table, with the same map, search and checks. The structure view shows its index (HNSW or IVFFlat) and its distance.
+
+**Read only.** Qdrant's read-only key when the `.env` has one. Otherwise only search, scroll, count and get. Pinecone, Weaviate and Chroma: reads only.
+
+**Found from.** `QDRANT_URL` with `QDRANT_API_KEY`, `PINECONE_API_KEY` with `PINECONE_INDEX`, `WEAVIATE_URL`, `CHROMA_HOST` or a Chroma folder in the repository, a `vector` column in a Postgres of 12.1. In compose: the `qdrant/qdrant`, `pgvector/pgvector`, `semitechnologies/weaviate` and `chromadb/chroma` images.
+
+#### 12.8.5 Queues and streams: Kafka, RabbitMQ, SQS
+
+Topics or queues with their depth, and the lag of each consumer as a line over the last hour, so a consumer that falls behind shows before it breaks. The messages with their headers and body, decoded like a Redis value (12.6, "View as"). The dead letters, with "Send to agent" on a failed message, the same as a failed job of 12.6. Read only: reading a queue must not take messages away from the app, so the engine only peeks (Kafka from its own consumer group, RabbitMQ and SQS without removing). Found from `KAFKA_BROKERS`, `AMQP_URL` or `RABBITMQ_URL`, `SQS_QUEUE_URL`, `NATS_URL`, and the `apache/kafka`, `redpandadata/redpanda`, `rabbitmq` and `nats` images.
+
+**The order of the build:** Postgres, then Redis and S3, then the other SQL dialects (they reuse all of 12.2, 12.3 and 12.7), then the kinds above when a project of the owner needs them. Warehouses come first among them, since they reuse the most.
+
+### 12.9 How the engine does it
 
 - **The engine connects, not the app.** A dev database often listens only on `localhost` of the host, or in its Docker network, and the `.env` files are on the host. The connection opens on the machine of the workspace, the same rule as search (section 11.1). A workspace taken offline uses the laptop's engine.
-- **Libraries:** `tokio-postgres` with `rustls` for Postgres (rows come as a stream, cancel works, TLS follows the `sslmode` of the URL), and `aws-sdk-s3` for S3 (custom endpoints, signed links).
-- **Commands:** `data.detect`, `data.schema`, `data.rows`, `data.query`, `data.apply`, `data.cancel`, `data.objects`, `data.object`. Rows come in batches, like the search results.
+- **Libraries:** `tokio-postgres` with `rustls` for Postgres (rows come as a stream, cancel works, TLS follows the `sslmode` of the URL). `aws-sdk-s3` for S3 and every compatible store (custom endpoints, bucket in the path, checksums only when required, signed links, uploads in parts). The `redis` crate with `tokio` and `rustls` for Redis (a cluster walks each of its primaries), and the engine's HTTP client for Upstash's HTTP address.
+- **Commands:** `data.detect`, `data.schema`, `data.rows`, `data.query`, `data.apply`, `data.cancel`, `data.objects`, `data.object`, `data.keys` (the walk), `data.key` (one key, page by page), `data.command` (the console, checked against the flags of each command), `data.server`, `data.subscribe`. Rows, objects and keys come in batches, like the search results. A walk or a listing stops when the screen closes.
 - **The schema** is read from `pg_catalog` in one round trip, and kept until "Refresh" or until a migration of the workspace runs.
-- **Secrets.** The engine reads the password from the `.env` file at each connect and gives it only to the driver. It is not kept in the engine database, not sent to the app and not written to a log. The app shows `postgres://app:••••@db.example.com:5432/app`. For S3 it shows the last four characters of the key ID. This is the rule of section 1: names and addresses only.
+- **Secrets.** The engine reads the password from the `.env` file at each connect and gives it only to the driver. It is not kept in the engine database, not sent to the app and not written to a log. The app shows `postgres://app:••••@db.example.com:5432/app`. For S3 it shows the last four characters of the key ID. For Redis, `rediss://default:••••@…upstash.io:6379`. This is the rule of section 1: names and addresses only.
 - **History.** The console history stays on the host. The results are never logged.
 
-### 12.7 Left out, and why
+### 12.10 Left out, and why
 
-- **MySQL, SQLite, Redis, MongoDB.** The owner asked for Postgres. SQLite is the cheapest to add next (local apps, Turso). Add when a project needs it.
+- **Memcached, time series and graph stores** (InfluxDB, Neo4j). No project of the owner uses them. TimescaleDB is Postgres, so it is already in.
+- **Grey text after the cursor**, as Copilot does. The menu already puts the right word first, and two ways to take a word, Tab for the grey text and Tab for the menu, fight each other. Ask again if the menu is not enough.
+- **Redis Sentinel, and ElastiCache inside a private network.** Sentinel only says which server is the primary; add it when a project uses it. ElastiCache answers only inside its own AWS network, so it works only when the host is in it.
+- **Retry or remove a job of a queue.** Each library moves jobs with its own scripts, and doing it by hand can lose a job. Read only, and "Send to agent".
+- **Change the settings of a bucket** (CORS, lifecycle, access rules). Read only in the "Bucket" panel. The project's own infrastructure code or the store's console changes them.
+- **Sync a folder with a bucket.** `aws s3 sync` and `rclone` already do it, in a terminal of the workspace.
 - **ER diagram.** Nice to look at, rarely used. The structure view and the foreign key links cover the need.
 - **Design a table with a form.** The agent writes the migration, and the migration stays in git.
 - **CSV import.** Export only.
 - **Compare two databases** (dev against production). Later, if asked.
 - **SSH tunnels to a bastion.** The engine already runs on the host, which usually reaches the database. Add if a project needs one.
 
-### 12.8 Open questions
+### 12.11 Open questions
 
 1. Where does it open: a "Data" tab of the workspace, a peek over the chat like the code view, or its own window? Proposed: a tab, with a pop-out to its own window.
 2. Edits: local on, remote off, production off and asked again each time? Proposed: yes, as in the table of 12.1.
 3. A project has several `.env` files. Which one opens first? Proposed: the one the dev command loads, so `.env.local`, then `.env.development`, then `.env`. Production files are listed but never opened by themselves.
-4. Should the agents get a database tool, read-only SQL through the tool hub (part 4)? Proposed: yes, read only, on Local and Remote, never on Production unless the owner turns it on. It reuses the detection and the read-only session of this section.
+4. Should the agents get a database tool, read-only SQL through the tool hub (part 4)? Proposed: yes, read only, on Local and Remote, never on Production unless the owner turns it on. It reuses the detection and the read-only session of this section. The same tool reads Redis keys (read commands only, 12.6) and lists and reads S3 objects.
 5. A compose Postgres that is not running: show "Not running" only, or a "Start" button that runs `docker compose up -d <service>` in a terminal of the workspace? Proposed: the button.
-6. S3 in the same build as Postgres, or after? Proposed: Postgres first, S3 right after, in the same screen.
+6. Postgres, Redis and S3 in the same build, or one after the other? Proposed: Postgres first, then Redis and S3 together, in the same screen. Redis and S3 share the walk in batches, the tree, and the viewer of section 16. Then the other SQL dialects, then the kinds of 12.8 when a project needs them.
 7. Which part of PLAN.md? Proposed: a step after part 6. It needs the ports of part 2 and the grid and peek of part 6.
 8. A connection added by hand: Keychain of the host, or a line written into the project's `.env.local`? Proposed: the Keychain, because the app never writes into `.env` files.
+9. Redis keys split on `:` by default, changeable per connection? Proposed: yes. Some projects use `/` or `.`; the engine can guess from the first 1,000 keys and say what it chose.
+10. The job queues of 12.6 in the first Redis build, or later? Proposed: in the first build, BullMQ first (the usual queue of Node projects), because "Send to agent" on a failed job is the reason to open Redis in this app and not in RedisInsight.
+11. `MONITOR` on Local only? Proposed: yes. On Remote it asks first and stops by itself after 60 seconds. Never on Production.
+12. Completion learns values (the `'finished'` of `status = 'finished'`) from the owner's queries on Local and Remote? Proposed: yes, names and values, on the host only, never on Production, with "Forget what was learned".
+13. Should the agents' queries count in what the owner uses (12.7, point 4)? Proposed: yes, at half the weight of the owner's own, since the agent works on the same project.
+14. The cost cap of a warehouse query (12.8.1): 10 GB by default, changeable per connection? Proposed: yes, and the run above the cap asks once, with the cost in money.
+15. Naming the groups of the vector map (12.8.4) sends payload text to the model vendor. On by default for Local and Remote, off for Production? Proposed: yes.
+16. Which of the kinds of 12.8 first, after the SQL dialects? Proposed: warehouses (they reuse the SQL browser), then vectors (Qdrant), then documents, search, and queues, each when a project of the owner needs it.
 
 ## 13. Updates: a notice for each new version, a changelog, and any version back
 
@@ -3816,7 +4157,7 @@ A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, bu
 3. Can Grok Bot answer an approval, for example from the owner's iMessage? Proposed: never. The owner answers in Pitwall, on the Mac or the phone.
 4. What may Grok Bot read? Proposed: names, stages, briefs and numbers of every project; chats, diffs and files only of the projects that the owner opened.
 5. Direct tools, or everything through Chief? Proposed: both. Reads and simple actions are direct (fast, no tokens of Chief); anything that needs judgment goes through `ask_chief`.
-6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works.
+6. Other clients later (claude.ai, ChatGPT, Hermes, OpenClaw of section 6)? Proposed: the same server, one client and one role each, after Grok Bot works. Section 39 extends this to the owner's own apps, with an SDK, chat for their users and communication between agents.
 7. When? Proposed: the test of 38.6 now, since it needs no code of Pitwall. Then a first version with the read tools and `ask_chief`, as soon as Chief exists. The tools that act come with the role layer of section 7.
 
 ### 38.8 Every point of note 70, and where it is
@@ -3830,7 +4171,53 @@ A new role in 7.2: **Grok Bot**, a pilot from outside. It acts for the owner, bu
 | Grok Bot manages the agents and the app itself | 38.3: start, send, stop, check, PR, merge, archive |
 | Detail and explanation of the security | 38.3, the login; 38.4, the role; the "Never" list; 38.6, the test |
 
-## 39. Still to do for this list
+## 39. Chief inside any app: an SDK, MCP, roles and agents talking to each other
+
+Asked by the owner on 15 Nov, in a chat, as an extension of section 38.
+
+**What it is.** Make Pitwall's agents available from the owner's own apps through an SDK and MCP. Grok Bot is one client of this interface. Any app should be able to offer a conversation with Chief, the main agent, so its users can discuss improvements and have the agents carry them through to working features and PRs.
+
+**The example.** The owner builds an app for his wife and includes a chat through the SDK. She describes a feature she wants from inside that app. She can talk directly with Chief, or the app's AI can talk to Chief on her behalf. Chief discusses what she needs, asks questions, and coordinates the agents that build and check the change and open a PR. She follows progress and continues the conversation in the same app. The owner does not have to relay every request by hand.
+
+### 39.1 The app integration
+
+- **An SDK for the owner's apps.** Connect an app's chat to Chief, continue a conversation, send a feature request, and receive replies, questions, progress and the result, including a PR when one is opened.
+- **MCP for other clients and agents.** Expose the same capabilities through the server of section 38, so an app's existing AI can work with Chief too.
+- **A conversation before implementation.** A person can explore an idea with Chief before asking it to build. A chat message is not automatically a command to change the app.
+- **Work through to the result.** Once the request is ready to build, Chief coordinates implementation, checks and the PR through Pitwall's existing workflow and permissions.
+
+### 39.2 People and roles
+
+Explore roles for people using the integration, building on section 7. A user of an app, such as the owner's wife, is a participant with her own identity and role. The app and any agent acting for her also have an identity. Requests keep track of who asked and which app and project they concern.
+
+The role determines which projects a participant can access and whether they can discuss ideas, request work or approve its next steps. The exact roles and their permissions still need a design; this entry does not grant every app user the owner's access.
+
+### 39.3 A first step toward agent-to-agent communication
+
+The app's AI can bring a person's request to Chief, answer follow-up questions with that person, and receive progress and results. Chief can delegate the work to other agents. Extend this into a shared way for multiple agents to talk and coordinate work, with the origin of each request preserved and the loop prevention of section 38 carried forward.
+
+**Still to design.** The SDK interface, how app users and agents are identified, how their roles map to section 7, and how conversations and work updates return to the app. This is a product idea to design, not an implemented integration.
+
+## 40. An agent tool to report app bugs and send feedback to Chief
+
+Asked by the owner on 15 Nov, in a chat, as an extension of sections 38 and 39.
+
+**What it is.** Give the agent that the user is already talking to a tool to report a suspected bug or send feedback about Pitwall to Chief, the main agent. When the user is stuck, the agent can inspect the relevant app and host logs, gather context, and submit a useful report without making the user reconstruct the incident by hand. This joins the logs of section 17 with the agent-to-agent communication of sections 38 and 39.
+
+**The example.** An agent modifies files, but the user sees only some of those modifications in the Changes view. The agent compares the actual workspace changes with what the app reports, reads the logs around that turn, and reports the discrepancy. The report says what the user expected to see, what appeared instead, and which evidence supports a suspected app bug. It does not need to know the root cause before reporting it.
+
+**The flow.**
+
+1. The user describes a problem, or the agent notices a mismatch while helping them.
+2. The agent reads the relevant logs and diagnostic state for that workspace, chat and time, using the traces and problem marks of section 17. Missing evidence is stated as missing.
+3. Through a Pitwall tool exposed to agents, it sends Chief a report: what the user was trying to do, expected and actual behavior, steps to reproduce when known, app version, affected workspace and chat, and relevant log references or excerpts. Observations and suspected causes are kept distinct.
+4. Chief triages the report, links it to an existing issue or creates a new one, and returns a reference and status to the original agent and user. Follow-up questions can travel through the same conversation.
+
+**Access and sharing.** Use the existing roles and log redaction rules of sections 7 and 17. The agent reads only diagnostics it is allowed to access; the report carries the relevant evidence, not an unrestricted export of the user's logs or conversation. A report keeps the identity of the user and agent that submitted it. Any investigation or fix follows the existing work permissions.
+
+**Still to design.** The tool interface, where Chief receives reports, and where issues are stored. Start with bugs in Pitwall itself; the SDK of section 39 could later give the owner's other apps the same feedback path.
+
+## 41. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
