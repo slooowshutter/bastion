@@ -700,8 +700,12 @@ async fn git_stream(registry: Registry, workspace_id: String, handle: u16, outbo
 
 /// The `device` stream of one subscriber (CONTRACTS-4.md section 2): a
 /// reset with the requests that wait for this device, then each event. It
-/// has no position. When the upper engine ends the events, the device tool
-/// is off for this device.
+/// has no position. The upper engine ends the events when the device tool is
+/// off for this device, and also when this subscriber was too slow for its
+/// queue: the stream then asks again, and a device that still has the tool
+/// gets a new reset with the truth on the same handle, as a slow subscriber
+/// of a chat does (CONTRACTS-3.md 11.2 rule 6). A device that has it no more
+/// gets the end "The device tool is off for this device.".
 async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: Outbox) {
     let handle = u32::from(handle);
     let ended = |error: EngineError| {
@@ -711,37 +715,46 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
             ended: true,
         })
     };
-    let watched = match registry.upper() {
-        Some(upper) => upper.watch_device(&caller).await,
-        None => Err(EngineError::new(ErrorCode::FailedPrecondition, "no device stream on this engine")),
-    };
-    let mut subscription = match watched {
-        Ok(subscription) => subscription,
-        Err(error) => {
-            let _ = send(&outbox, ended(error)).await;
-            return;
-        }
-    };
-    let reset = pb::ResumeReset {
-        handle,
-        epoch: registry.epoch(),
-        reason: pb::ResetReason::SnapshotOnly as i32,
-        state: Some(pb::resume_reset::State::Device(subscription.reset)),
-    };
-    if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
-        return;
-    }
-    while let Some(event) = subscription.events.recv().await {
-        let event = pb::DeviceEvent {
-            handle,
-            event: Some(event),
+    let mut again = false;
+    loop {
+        let watched = match registry.upper() {
+            Some(upper) => upper.watch_device(&caller).await,
+            None => Err(EngineError::new(ErrorCode::FailedPrecondition, "no device stream on this engine")),
         };
-        if send(&outbox, FromHost::DeviceEvent(event)).await.is_err() {
+        let mut subscription = match watched {
+            Ok(subscription) => subscription,
+            // After an end of the events: the device turned the tool off (`unregister_device`).
+            Err(error) if again && error.code == ErrorCode::FailedPrecondition => {
+                tracing::info!(%error, "a device stream ends: the device tool is off");
+                let off = EngineError::new(ErrorCode::FailedPrecondition, "The device tool is off for this device.");
+                let _ = send(&outbox, ended(off)).await;
+                return;
+            }
+            Err(error) => {
+                let _ = send(&outbox, ended(error)).await;
+                return;
+            }
+        };
+        let reset = pb::ResumeReset {
+            handle,
+            epoch: registry.epoch(),
+            reason: pb::ResetReason::SnapshotOnly as i32,
+            state: Some(pb::resume_reset::State::Device(subscription.reset)),
+        };
+        if send(&outbox, FromHost::ResumeReset(reset)).await.is_err() {
             return;
         }
+        while let Some(event) = subscription.events.recv().await {
+            let event = pb::DeviceEvent {
+                handle,
+                event: Some(event),
+            };
+            if send(&outbox, FromHost::DeviceEvent(event)).await.is_err() {
+                return;
+            }
+        }
+        again = true;
     }
-    let off = EngineError::new(ErrorCode::FailedPrecondition, "The device tool is off for this device.");
-    let _ = send(&outbox, ended(off)).await;
 }
 
 /// The `session:` stream of one subscriber (CONTRACTS-3.md section 11.2):

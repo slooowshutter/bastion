@@ -1609,16 +1609,21 @@ extension AppModel {
 
     /// The "Tools" tab of an organization (11.2): the keys of the last chat
     /// read for it, at the scope of the organization. A row whose state
-    /// came from the workspace of that chat does not show that state: the
-    /// app does not know the row of the organization, so it shows the
-    /// default (`ON`, scope `DEFAULT`), with no "Use the setting of the
+    /// came from the workspace of that chat does not show that state, and
+    /// does not guess the one of the organization either, which the app
+    /// does not know: its key is in `unknownKeys`, so it shows no state and
+    /// says why, and its items (on, off, and "Always" for a tool that asks)
+    /// still set the organization. Its entry is left as the default (`ON`,
+    /// scope `DEFAULT`, `asks` as in 10.4), with no "Use the setting of the
     /// organization". Every known server has its `server:<name>` row, also
     /// when no chat was read, so a new organization can turn a server off (6.1).
     static func organizationToolsModel(listed: PWChatTools?, servers: [PWMcpServer]) -> ToolsDrawerModel {
         var tools = listed ?? PWChatTools()
         tools.chatID = ""
+        var unknown: Set<String> = []
         for index in tools.tools.indices where tools.tools[index].scope == .workspace {
             let entry = tools.tools[index]
+            unknown.insert(entry.key)
             tools.tools[index].state = .on
             tools.tools[index].scope = .default
             // In state ON, a hub tool of a server and `run_agent` ask (10.4).
@@ -1636,7 +1641,9 @@ extension AppModel {
             tools.tools.append(entry)
         }
         if listed == nil { tools.builtinKnown = true }
-        return ToolsDrawerModel(tools: tools, agentName: "", servers: servers)
+        var model = ToolsDrawerModel(tools: tools, agentName: "", servers: servers)
+        model.unknownKeys = unknown
+        return model
     }
 
     private func setSubAgents(_ change: (inout SubAgentsModel) -> Void) {

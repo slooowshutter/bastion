@@ -217,7 +217,10 @@ sqlite3 "$db" "insert into mcp_server (server_id, name, transport, command, auth
 start_engine
 listed() { [ "$(lists)" -ge "$1" ]; }
 wait_for "the tools of the server echo" 30 listed 1
-[ "$(sqlite3 "$db" "select hub_name from mcp_tool where tool = 'say'")" = "echo__say" ] || fail "hub-outside: the store has no echo__say"
+# The server logs tools/list before it answers, and the engine writes the
+# rows after the answer: the store is asked until they are there.
+stored() { [ "$(sqlite3 "$db" "select hub_name from mcp_tool where tool = 'say'")" = "echo__say" ]; }
+wait_for "hub-outside: echo__say in the store" 30 stored
 # (a)
 before="$(cards)"
 tool chat send "$chat" "Call the tool echo__say of the MCP server pitwall with the text quince-41. Then reply with what it answered, and nothing else." > /dev/null
