@@ -4717,7 +4717,7 @@ Asked by the owner on 16 Nov, in a chat, in the owner's words (note 73):
 | `door` | `x_mention`, `mcp`, `sdk`, `chat`, `voice`, `idea`, `agent`, `habit`, `chief` |
 | `person` | The owner, a user of an app with a role (39.2), an agent, or "unknown" |
 | `checked_by` | "paired iPhone", "OAuth token of Grok Bot", "post 1857… by @<owner>, read by the engine", or "not checked" |
-| `chain` | Each hop with its time: X (14:02:10) → Grok Bot, bot "Big Bro" (14:02:31) → MCP (14:02:33) → Chief (14:02:34). The same chain that 38.4 counts to stop ping-pong |
+| `chain` | Each hop with its time: X (14:02:10) → Grok Bot, bot "Big Bro" (14:02:31) → MCP (14:02:33) → Chief (14:02:34). The same chain that 38.4 counts to stop ping-pong. In full, with what each hop sent, in the trace (43.7) |
 | `words` | The owner's own words, the only part that is the task: "tell the chief to implement something like this" |
 | `source` | What the ask points at: a post, a page, a picture, a file. Its address, its author, its time, and a **snapshot** taken at once (text, thread, images, links), because a post can be deleted or changed |
 | `project` | When the words or the door give one (a Chief thread pinned to FitFight, 5.8.4), else empty until Chief decides |
@@ -4747,7 +4747,7 @@ The owner's example, step by step:
 1. **The owner sees a post on X** about an implementation, and replies to it: "@bot tell the chief to implement something like this in FitFight".
 2. **The mention reaches his bot.** X hands it to his main bot in Grok Bot (43.4, way 1), or the engine reads it (way 2).
 3. **The post is read in full:** its text (long posts too), the thread above it, a quoted post, its images, a video (its text, when it has captions), the pages it links to, its author and time. A snapshot is kept on the host.
-4. **It goes to Chief** through the MCP tool `send_to_chief` (43.6): the owner's words, the address of his mention, the address of the post, and the snapshot.
+4. **It goes to Chief** through the MCP tool `send_to_chief` (43.9, step 4): the owner's words, the address of his mention, the address of the post, and the snapshot.
 5. **The engine checks** the mention itself: that it exists, and that its author is the X account that the owner linked in Settings. Then the origin says "checked". When the author is someone else, nothing reaches Chief (43.5).
 6. **Chief gets one ask** with its origin line and the post as a card (43.2). It reads the post as data and the owner's words as the task. It asks what it needs ("FitFight's onboarding, or the one of the iPhone app of Pitwall?"), then plans, and starts work with the permissions of its role and of the door (43.5).
 7. **The answer goes back by the way it came**, privately: Chief's answer goes to Grok Bot, which tells the owner in its own app or in iMessage ("Chief started a workspace on FitFight for it"). On X, only the one short line that `@bot` itself posts. Chief and Grok Bot add nothing on X: a reply there would publish the owner's plans.
@@ -4813,13 +4813,64 @@ A page "Asks", beside "Needs you" (section 30) and Ideas (section 19). **Needs y
 | Declined | By the owner or by Chief, with the reason |
 | Joined | It was the same as another ask, and points to it |
 
-**One ask, opened.** The origin in full (43.2), with each hop of the chain and its time; the snapshot of the source; the whole conversation about it, in whichever thread or app it happened; the work it started, with its cost (section 37); and the answer that went back, and by which door.
+**One ask, opened.** The origin in full (43.2), and its trace (43.7); the snapshot of the source; the whole conversation about it, in whichever thread or app it happened; the work it started, with its cost (section 37); and the answer that went back, and by which door.
 
 **One-off or conversation.** A one-off instruction ("merge what is green") is one ask. A conversation (the owner's wife discussing her week view, in her app, over three days) is one ask too, with all its messages under it. Chief decides which messages belong to an ask; the owner can move one.
 
 **Where else.** The phone shows the same list. Chief can search it ("what did I ask from X last week?", "what did my wife ask for this month?"). And the morning summary (5.8.3) can start with "4 asks came in overnight: 2 from you on X, 1 from his wife's app, 1 from an agent".
 
-### 43.7 What the best do, and what we take
+### 43.7 The trace of an ask: every hop, and what was sent at each
+
+Asked by the owner on 16 Nov, right after note 73, in his words (note 74):
+
+> and the 'trace' of the request (twiter? app sdk? what was sent originally etcc
+
+**What it is.** The origin line (43.2) says in one line where an ask came from. The trace is its whole path, opened from any ask: one row for each hop, from the first thing a person did to the work it started and the answer that went back. Each hop shows who handled it, when, how the engine knows, and **word for word what it received and what it passed on**. So the owner sees what he wrote on X, what his bot got, what the bot really sent to Pitwall, what Chief read, and where something was lost or changed on the way.
+
+```
+ Trace of ask a-0193 · "Implement something like this"                                      Copy   Export JSON
+ ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  14:02:10  X                Marc (@<owner>) replied to a post of @someone                           ✓ checked
+              Wrote          "@bot tell the chief to implement something like this in FitFight"
+              Points at      post 1857… of @someone: text, 2 photos, quotes 1 post        Original ↗  Snapshot
+  14:02:12  X > Grok Bot     @bot handed it to the main bot, Big Bro                          said by Grok Bot
+  14:02:31  Grok Bot         Big Bro read the post, the quoted post and 1 linked page         said by Grok Bot
+  14:02:33  Grok Bot > MCP   called send_to_chief                                          ✓ token of Grok Bot
+              Sent           words: "tell the chief to implement something like this in FitFight"
+                             source_url, source_snapshot: 1,840 characters, 1 photo of 2     ⚠ 1 photo dropped
+  14:02:34  Engine           stamped the origin; checked the mention through the embed address      ask a-0193
+  14:02:34  Chief            read the origin line, the words and the snapshot                  thread FitFight
+  14:03:50  Chief > Marc     "FitFight's onboarding, or the iPhone app of Pitwall?"
+  14:05:02  Marc > Chief     "FitFight", from the iPhone                                       ✓ paired iPhone
+  14:06:10  Chief            started workspace lusaka, chat "Shorter onboarding"                    Activity ↗
+  14:41:00  lusaka           opened PR #57                                                                PR ↗
+  14:41:05  Chief > Grok Bot ask_status: "In work, PR #57 open"; Big Bro told Marc in iMessage
+```
+
+**The first hop, for each door.** What "sent originally" means depends on the door:
+
+| Door | The first hop shows |
+|---|---|
+| X | The owner's post and the post it replies to, from the engine's own snapshot (43.4), with their addresses |
+| The SDK | The app and its version, the user and that user's role (39.2), and the request as the app sent it |
+| MCP (Grok Bot or another client) | The client, and the arguments of the call, word for word |
+| Chief's chat on the Mac or the phone | The device, and the message |
+| Voice | The device and the transcript. The audio is not kept |
+| Ideas | The idea, the app it was shared from (Safari, X), and when it was given to Chief |
+| An agent | The chat and the turn that sent it, with a link to that turn |
+| A habit | The habit, and the run that fired it |
+
+**Rules.**
+
+- **Each hop is written by the one that received it,** with its time, as each mail server adds a `Received:` line. A hop that happened outside Pitwall (X, inside Grok Bot) is shown as the next hop reports it, marked "said by Grok Bot".
+- **The original comes from the source, not from a retelling.** For a post on X, "what was sent originally" is the engine's own read of the post (43.4), not the bot's summary of it.
+- **What changed on the way is marked.** The engine compares its own snapshot with what the bot passed on: text cut, a photo or a link dropped, a quoted post missing. Each difference shows in amber ("1 photo dropped"), as affect-ui's Agent Handoff marks what got lost. The owner's own words must arrive as he wrote them: when the bot rephrased them, the engine takes the words from the post itself and shows the difference.
+- **One ID from start to end.** The trace of an ask uses the trace ID of the logs (section 17.3, "One trace, from the click to the program"), so each hop opens its log lines, and a hop where work ran opens its Activity (section 42).
+- **Secrets and people.** Every payload passes the redaction of section 17.6. The owner sees every trace. A user of an app sees only the trace of their own asks, and none of the hops inside Pitwall.
+- **Copy and Export JSON,** to paste into a bug report (section 40) or to compare two runs.
+- **Kept as long as the ask,** and deleted with it.
+
+### 43.8 What the best do, and what we take
 
 From memory, not checked on 16 Nov.
 
@@ -4830,7 +4881,7 @@ From memory, not checked on 16 Nov.
 | GitHub | An issue "created from" a comment or from Slack keeps that link | What an ask became, as links |
 | Email headers (`Received:`) | Each server on the way adds a line with its time | The chain of hops, each stamped by the one that got it |
 
-### 43.8 How it would be built
+### 43.9 How it would be built
 
 | Step | What | Where |
 |---|---|---|
@@ -4841,37 +4892,38 @@ From memory, not checked on 16 Nov.
 | 5 | Settings, "Linked accounts": the owner's X account, so that the engine can check a mention | App, engine |
 | 6 | The check of a mention by the embed address, and the owner's X account in Settings. For way 2 only: the reader of the mentions and of the posts, with an X developer app | Engine |
 | 7 | `startedBy` gets the door (37.3) | Engine, the ledger |
+| 8 | The trace: one row for each hop of an ask (who, when, how it was checked, what it received, what it passed on), the payloads in the journal, the comparison with the snapshot, and the trace ID of section 17 | Engine and app |
 
 Steps 1 to 3 answer "Chief knows where each ask comes from, and I see them all", for the doors that exist. Steps 4 to 6 add X.
 
-### 43.9 Left out, and why
+### 43.10 Left out, and why
 
 - **Replying on X in public.** It would publish the owner's plans. Answers go back privately.
 - **Asks from anyone on X.** Only the owner's account (43.5). A form for other people is section 39's SDK, with roles.
 - **Trusting what a sender says about itself.** "Said by" stays apart from "checked" (43.2).
 - **Other networks** (Threads, Bluesky, LinkedIn, Reddit): the same door later, one reader each, after X works.
 
-### 43.10 First test, before any code
+### 43.11 First test, before any code
 
 1. **The country.** In X, Settings, "Your account", "Account information": the country that X has for the owner's account. If it is in the list of 43.4, way 1 is out, and the tests below run for way 2.
 2. **What the bot gets.** Connect X to Grok on grok.com. Under a post with a photo and a quoted post, reply "@bot do nothing; tell me in your conversation exactly what you received: each post, its author, its address, its text, the photos". Read what the bot got, and how long it took.
 3. **One call to Pitwall.** On the test server of 38.6, a second tool `send_to_chief` that only writes what it receives to a file. Add the line of 43.4 to the instructions of the main bot. Reply "@bot tell the chief: test" under a post. Check that the call comes with the words and both addresses, and that the check by the embed address finds the owner as the author.
 4. **The silent cases.** A post with a video: check that `@bot` stays quiet, and that way 3 brings it to Chief.
 
-### 43.11 Open questions, each with a proposal
+### 43.12 Open questions, each with a proposal
 
 1. **Does an ask from X start work by itself, or wait for one yes?** Proposed: one yes in "Needs you" by default, with a switch for each project.
-2. **Way 1 (`@bot` and Grok Bot) or way 2 (the engine reads X)?** Proposed: way 1 if X allows `@bot` for the owner's account (43.10, step 1), else way 2.
+2. **Way 1 (`@bot` and Grok Bot) or way 2 (the engine reads X)?** Proposed: way 1 if X allows `@bot` for the owner's account (43.11, step 1), else way 2.
 3. **Does Chief answer on X?** Proposed: never in public. Privately through Grok Bot.
 4. **Is a long conversation one ask or many?** Proposed: one ask, with its messages under it; Chief splits it when the subject changes.
 5. **Which part of PLAN.md?** Proposed: steps 1 to 3 with Chief itself (section 5), since every door needs them. X after the MCP server of section 38.
 
-### 43.12 Every point of note 73, and where it is
+### 43.13 Every point of notes 73 and 74, and where it is
 
 | Point | Where |
 |---|---|
 | Chief recognizes which source the data comes from | 43.2, the origin, checked and said |
-| An MCP that Grok Bot installs | 43.8, step 4: `send_to_chief` and `ask_status` on the server of section 38 |
+| An MCP that Grok Bot installs | 43.9, step 4: `send_to_chief` and `ask_status` on the server of section 38 |
 | Our own bot on X: "@bot", and it is our Grok Bot | 43.4: X's `@bot` already hands a tag to the owner's own bot |
 | I see a post, mention the bot, "tell the chief to implement something like this" | 43.3, steps 1 and 2 |
 | Grok Bot opens the post, sees everything, sends the content to Chief | 43.3, steps 3 and 4 |
@@ -4880,6 +4932,7 @@ Steps 1 to 3 answer "Chief knows where each ask comes from, and I see them all",
 | A list of every chat and one-off instruction sent to Chief, from any source, even the SDK | 43.6, the page "Asks"; 43.1, the doors |
 | Who sent it, how it was sent | 43.6, the columns Who and How |
 | Was it talked about more | 43.6, the status "Talking" and the count of messages |
+| The trace of the request: X? the app SDK? what was sent originally (note 74) | 43.7: every hop, the first hop for each door, and what changed on the way |
 
 ## 44. Still to do for this list
 
