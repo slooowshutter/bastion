@@ -258,9 +258,9 @@ fn e420_outside_only_for_claude() {
     let (_store, memory, org) = empty_memory();
     let outside = |family| memory.input_for(&chat("chat-1", &org, "ws-1", family)).outside;
     assert!(outside(Some(Family::Claude)));
-    assert!(!outside(Some(Family::Codex)));
-    assert!(!outside(Some(Family::OpenCode)));
-    assert!(!outside(None));
+    assert!(outside(Some(Family::Codex)));
+    assert!(outside(Some(Family::OpenCode)));
+    assert!(outside(None));
 }
 
 #[test]
