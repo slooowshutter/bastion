@@ -1,0 +1,1 @@
+session_event { handle: 3 event { ts_ms: 1794493806000 turn_id: "t1" item_id: "exec-1" item_delta { channel: DELTA_CHANNEL_OUTPUT text: "Tests: 15 passed\n" offset: 25 } } }

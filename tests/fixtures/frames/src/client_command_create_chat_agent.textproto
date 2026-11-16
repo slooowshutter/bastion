@@ -1,0 +1,1 @@
+command { command_id: "e1f2a3b4-c5d6-4e7f-8a8b-9cadbecfd0e7" create_chat { workspace_id: "ws-standings" agent: "opencode" } }

@@ -1,0 +1,36 @@
+# contract-suite-codex.sh, 16 Nov 2026, codex 0.153.4, the smallest model of model/list (gpt-5.6-luna), by the lead (card E63). Output as the suite prints it (scrubbed).
+codex 0.153.4
+ok    schema equals the recorded one
+ok    commit: the profile lets git through and refuses the nine writes
+model for the turns: gpt-5.6-luna
+ok    start: an answer streams, IDLE after
+ok    allow
+ok    deny
+skip  stop: the tool has no command for the decision DENY_AND_STOP (9.2); the engine tests e61_codex_deny_and_stop_writes_cancel hold it
+ok    interrupt (5.4)
+ok    model: the model changes between two turns, the effort low goes with each turn
+skip  model: the effort change between two turns: the tool has no 'chat effort' (e59_the_model_and_the_effort_go_into_the_protocol holds it)
+ok    picture: localImage, and the agent names the color
+ok    resume after an engine restart
+ok    hub: workspace_info called, no server of the owner started
+ok    instruction: the branch of the start instruction
+ok    commit: a commit in a worktree under the home folder, no write into hooks/
+ok    probe: a sample with both windows (codex:primary:300|100.0 codex:secondary:10080|31.0 )
+usage  codex turn 1: [5193, 11520, 0, 63, 0] sum 16776 = the agent's total, cost None
+usage  codex turn 1: [17473, 33152, 0, 148, 37] sum 50810 = the agent's total, cost None
+usage  codex turn 1: [17304, 33408, 0, 178, 26] sum 50916 = the agent's total, cost None
+usage  codex turn 1: [280, 16512, 0, 5, 0] sum 16797 = the agent's total, cost None
+usage  codex turn 1: [1087, 15616, 0, 5, 0] sum 16708 = the agent's total, cost None
+usage  codex turn 2: [20304, 0, 0, 5, 0] sum 20309 = the agent's total, cost None
+usage  codex turn 1: [1205, 15616, 0, 5, 0] sum 16826 = the agent's total, cost None
+usage  codex turn 1: [1088, 15616, 0, 5, 0] sum 16709 = the agent's total, cost None
+usage  codex turn 2: [218, 16512, 0, 6, 0] sum 16736 = the agent's total, cost None
+usage  codex turn 1: [17373, 33280, 0, 96, 17] sum 50766 = the agent's total, cost None
+usage  codex turn 1: [1115, 15616, 0, 7, 0] sum 16738 = the agent's total, cost None
+usage  codex turn 1: [17360, 16640, 0, 163, 191] sum 34354 = the agent's total, cost None
+usage  codex turn 2: [210, 17024, 0, 5, 0] sum 17239 = the agent's total, cost None
+usage  13 turns checked by their sum, 0 with NULL buckets
+ok    usage: test 15 on the turns of this run
+--- frames with no rule (raw), the chats of this run:
+CONTRACT SUITE (codex) PASSED: schema equals the recorded one commit: the profile lets git through and refuses the nine writes start: an answer streams, IDLE after allow deny interrupt (5.4) model: the model changes between two turns, the effort low goes with each turn picture: localImage, and the agent names the color resume after an engine restart hub: workspace_info called, no server of the owner started instruction: the branch of the start instruction commit: a commit in a worktree under the home folder, no write into hooks/ probe: a sample with both windows (codex:primary:300|100.0 codex:secondary:10080|31.0 ) usage: test 15 on the turns of this run
+codex exit 0

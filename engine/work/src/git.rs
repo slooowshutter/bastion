@@ -81,7 +81,9 @@ pub async fn common_dir(tools: &Tools, folder: &Path, env: &Env) -> Result<PathB
     .await?
     .ok("git rev-parse --git-common-dir")?;
     let path = PathBuf::from(outcome.stdout.trim());
-    std::fs::canonicalize(&path).map_err(|error| EngineError::internal("the common git folder", error))
+    tokio::fs::canonicalize(&path)
+        .await
+        .map_err(|error| EngineError::internal("the common git folder", error))
 }
 
 /// Every path that git tracks in this worktree (`git ls-files -z`).

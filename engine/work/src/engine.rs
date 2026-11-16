@@ -132,6 +132,8 @@ pub(crate) struct Inner {
     pub(crate) crash: crate::archive::CrashHook,
     /// Part 6: the scans of the ports that listen.
     pub(crate) ports: crate::ports::Scans,
+    /// Part 5: the statuses of `check_agent` that are kept (card E57).
+    pub(crate) agent_status: crate::agent_check::StatusCache,
     /// Part 4: the role of the engine (14.5 rule 1).
     pub(crate) role: EngineRole,
     /// Part 4: the waits of the engine (CONTRACTS-4.md 16.1).
@@ -373,6 +375,7 @@ impl Engine {
                 #[cfg(test)]
                 crash: Default::default(),
                 ports: Default::default(),
+                agent_status: Default::default(),
                 waits,
                 secrets: tokio::sync::OnceCell::new(),
                 tool_memory: tokio::sync::OnceCell::new(),
@@ -432,6 +435,7 @@ impl Engine {
         engine.forget_push_of_revoked().await;
         // 4. The part of the `host` snapshot that the upper engine owns.
         engine.publish_everything().await?;
+        engine.publish_agents()?;
         engine.inner.options.registry.set_upper(Arc::new(engine.clone()));
         // Part 7 (7.3): push, beside the engine. It spawns its task and
         // returns; card E707a writes it, until then it does nothing.
@@ -827,6 +831,13 @@ impl Engine {
             | Body::SetToolState(_)
             | Body::UpsertSubagent(_)
             | Body::RemoveSubagent(_)
+            // Part 5, by the same rule: an agent entry names the program that
+            // the engine starts, and an allowed project config runs programs
+            // outside the sandbox (CONTRACTS-5.md 3.1, 5.10; lead decision at
+            // the merge of part 4).
+            | Body::UpsertAgent(_)
+            | Body::RemoveAgent(_)
+            | Body::AllowProjectConfig(_)
                 if cli =>
             {
                 refused("Use the app.")
@@ -947,7 +958,7 @@ impl Engine {
             Body::RetryChat(retry) => self.retry_chat(&retry.chat_id).await.map(done),
             Body::ReadEvents(read) => self.read_events(read).await.map(Outcome::Events),
             Body::ListCheckpoints(list) => self.list_checkpoints(&list.workspace_id).map(Outcome::Checkpoints),
-            Body::RestoreCheckpoint(restore) => self.restore_checkpoint(restore).await.map(Outcome::Checkpoint),
+            Body::RestoreCheckpoint(restore) => self.restore_checkpoint_checked(restore).await,
             // The third version of CONTRACTS-3.md (sections 15 and 16).
             Body::UploadAttachment(part) => self.upload_attachment(part).await.map(Outcome::Upload),
             // The hub serves the agents of this host only: its replies hold
@@ -973,6 +984,16 @@ impl Engine {
             Body::ArchiveWorkspace(ask) => self.archive_workspace(ask).await.map(Outcome::Workspace),
             Body::RestoreWorkspace(ask) => self.restore_workspace(ask).await.map(Outcome::Workspace),
             Body::DeleteWorkspace(ask) => self.delete_workspace(ask).await.map(done),
+            // Part 5 (CONTRACTS-5.md section 2): each command to the one
+            // function of the card that owns it.
+            Body::UpsertAgent(upsert) => self.upsert_agent(upsert).await.map(Outcome::Agent),
+            Body::RemoveAgent(remove) => self.remove_agent(remove).await.map(done),
+            Body::CheckAgent(check) => self.check_agent(check).await.map(Outcome::AgentStatus),
+            Body::OpenAgentLogin(open) => self.open_agent_login(open).await.map(Outcome::Terminal),
+            Body::ReadProjectConfig(read) => self.read_project_config(read).await.map(Outcome::ProjectConfig),
+            Body::AllowProjectConfig(allow) => self.allow_project_config(allow).await.map(done),
+            Body::RemoveNestedRepo(remove) => self.remove_nested_repo(remove).await.map(done),
+            Body::ListModels(list) => self.list_models(list).await.map(Outcome::Models),
             // Part 4 (CONTRACTS-4.md section 2). `guard` ran before these arms.
             Body::UpsertMcpServer(up) => self.upsert_mcp_server(up).await.map(Outcome::McpServer),
             Body::RemoveMcpServer(rm) => self.remove_mcp_server(&rm.server_id).await.map(done),
@@ -1403,6 +1424,8 @@ impl Engine {
                 | Body::ArchiveWorkspace(_)
                 | Body::RestoreWorkspace(_)
                 | Body::DeleteWorkspace(_)
+                // Part 5 (the table of CONTRACTS-5.md section 2).
+                | Body::OpenAgentLogin(_)
                 // Part 4 (the table of CONTRACTS-4.md section 2).
                 | Body::FinishMcpLogin(_)
                 | Body::RunDeviceCommand(_)
@@ -1525,6 +1548,12 @@ impl Upper for Engine {
                 | Some(Body::ArchiveWorkspace(_))
                 | Some(Body::RestoreWorkspace(_))
                 | Some(Body::DeleteWorkspace(_))
+                // Part 5 (the table of CONTRACTS-5.md section 2): a program
+                // of an agent, the files of a workspace, git, a side process.
+                | Some(Body::CheckAgent(_))
+                | Some(Body::ReadProjectConfig(_))
+                | Some(Body::RemoveNestedRepo(_))
+                | Some(Body::ListModels(_))
                 // Part 4 (the "yes" rows of CONTRACTS-4.md section 2): a
                 // call of the hub can wait many minutes, a login asks a
                 // server, a device command runs.

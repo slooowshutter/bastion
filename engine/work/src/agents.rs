@@ -1,0 +1,64 @@
+//! Card E56. The two commands of the registry of agents, `upsert_agent`
+//! and `remove_agent` (CONTRACTS-5.md section 2, 3.1, 3.2), on top of the
+//! table of `pitwall_store::agents`, and the registry in the `host`
+//! snapshot (`HostSnapshot.agents`, the events `agent_upserted` and
+//! `agent_removed`).
+//!
+//! The lead joined both commands to the engine (`engine.rs`). Neither
+//! command's result is stored, and neither runs beside the others
+//! (section 2): both are short calls of the store.
+
+use pitwall_core::EngineError;
+use pitwall_protocol::pb;
+
+use crate::engine::{Engine, now_ms};
+
+impl Engine {
+    /// `upsert_agent { agent }` (section 2). `INVALID_ARGUMENT` with no
+    /// `agent`. Else `Store::upsert_agent` with the time of now, then the
+    /// entry as stored goes into `HostSnapshot.agents` (it replaces the
+    /// entry with the same `agent_id`, or comes last) with the event
+    /// `agent_upserted`, and is the result. An error of the store is the
+    /// error of the command, with nothing published.
+    pub(crate) async fn upsert_agent(&self, upsert: pb::UpsertAgent) -> Result<pb::Agent, EngineError> {
+        let agent = upsert.agent.ok_or_else(|| EngineError::invalid("upsert_agent needs an agent"))?;
+        let stored = self.store(|s| s.upsert_agent(&agent, now_ms()))?;
+        self.registry().publish(|snapshot| {
+            match snapshot.agents.iter_mut().find(|old| old.agent_id == stored.agent_id) {
+                Some(old) => *old = stored.clone(),
+                None => snapshot.agents.push(stored.clone()),
+            }
+            Some(pb::host_event::Event::AgentUpserted(stored.clone()))
+        });
+        Ok(stored)
+    }
+
+    /// `remove_agent { agent_id }` (section 2). `Store::remove_agent`, then
+    /// the entry leaves `HostSnapshot.agents` with the event `agent_removed`
+    /// (`Removed.id` = the `agent_id`). An error of the store is the error
+    /// of the command, with nothing published.
+    pub(crate) async fn remove_agent(&self, remove: pb::RemoveAgent) -> Result<(), EngineError> {
+        self.store(|s| s.remove_agent(&remove.agent_id))?;
+        self.registry().publish(|snapshot| {
+            snapshot.agents.retain(|old| old.agent_id != remove.agent_id);
+            Some(pb::host_event::Event::AgentRemoved(pb::Removed {
+                id: remove.agent_id.clone(),
+            }))
+        });
+        Ok(())
+    }
+
+    /// At each start of the engine (3.2): `Store::add_built_in_agents`,
+    /// then every entry (`Store::agents`) into `HostSnapshot.agents`, with
+    /// no event (the snapshot of a start). An error of the store fails the
+    /// start of the engine, as every other read of the store at a start.
+    pub(crate) fn publish_agents(&self) -> Result<(), EngineError> {
+        self.store(|s| s.add_built_in_agents(now_ms()))?;
+        let agents = self.store(|s| s.agents())?;
+        self.registry().publish(|snapshot| {
+            snapshot.agents = agents;
+            None
+        });
+        Ok(())
+    }
+}

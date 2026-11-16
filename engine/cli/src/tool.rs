@@ -528,7 +528,13 @@ pub async fn chat_read(client: &mut Client, chat_id: &str, follow: bool, mut pri
                 waits = !idle || chat.queued > 0;
                 reset = Some(state);
             }
-            // A transient event has the number 0: a part of an answer that streams.
+            // A transient event has the number 0: a part of an answer that
+            // streams. It is printed as it comes and moves no number (the
+            // contract suites of E63 see the stream through it).
+            FromHost::SessionEvent(pb::SessionEvent {
+                handle: of,
+                event: Some(event),
+            }) if of == handle && event.seq == 0 => print(&event),
             FromHost::SessionEvent(pb::SessionEvent {
                 handle: of,
                 event: Some(event),

@@ -38,6 +38,9 @@ public enum ChatTabsAction: Equatable, Sendable {
     case new
     /// A double click on a tab: its owner shows a field for the new title.
     case rename(String)
+    /// Card A37. A click on the arrow of "+": its owner asks `check_agent`
+    /// and opens `AgentMenu` under `agentMenuAnchor`.
+    case agentMenu
 }
 
 /// The identifiers of the views of the tabs: `view.identifier?.rawValue`.
@@ -52,6 +55,8 @@ public enum ChatTabsID {
     public static func nested(_ id: String) -> String { "chatTabs.nested.\(id)" }
     /// "+": an `NSControl`.
     public static let add = "chatTabs.new"
+    /// Card A37. The arrow of "+" that opens the agent menu: an `NSControl`.
+    public static let agentMenu = "chatTabs.agentMenu"
 }
 
 /// The color of a state dot, or nil for `.idle` (no dot view).
@@ -250,6 +255,42 @@ private final class ChatAddButton: ShellButton {
     }
 }
 
+/// The arrow after "+" that opens the agent menu (card A37): a round-cornered
+/// control with the `chevron.down` symbol, washed under the pointer.
+@MainActor
+private final class ChatAgentArrowButton: ShellButton {
+    private var tracking: NSTrackingArea?
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ChatTabsID.agentMenu)
+        toolTip = "New chat with another agent"
+        setSymbol("chevron.down", size: Theme.Chat.tabAgentArrowIcon, color: Theme.Color.mute)
+        layer?.cornerRadius = Theme.Chat.tabAgentArrowRadius
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ChatAgentArrowButton is made in code")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = nil
+    }
+}
+
 /// The chat tabs.
 ///
 /// The view is "dumb": a click sends an action through `onAction` and
@@ -305,6 +346,20 @@ private final class ChatAddButton: ShellButton {
 /// `tabAddButton` wide, with the SF Symbol `plus` of `tabAddIcon` in
 /// `mute`, and `Theme.Color.hoverWash` behind it while the pointer is over
 /// it. Its tooltip is "New chat". A click sends `.new`.
+///
+/// **The agent menu (card A37).** While `showsAgentMenu` is true, an arrow
+/// stands right after "+", with no gap: a control with the identifier
+/// `ChatTabsID.agentMenu`, `tabAgentArrowWidth` wide and `tabAddButton`
+/// high, centered in the height of the view like "+", with the SF Symbol
+/// `chevron.down` of `tabAgentArrowIcon` in `mute`, centered in it, and
+/// `Theme.Color.hoverWash` behind it while the pointer is over it (corners
+/// of `tabAgentArrowRadius`). Its tooltip is "New chat with another
+/// agent". A click sends `.agentMenu`. `fittingWidth` then counts
+/// `tabAgentArrowWidth` more, and when the view is narrower, "+" and the
+/// arrow stay together at the right edge (the arrow at the edge, "+" just
+/// before it) and the tabs scroll in the space at their left, `tabGap`
+/// before "+". While `showsAgentMenu` is false the view is exactly as
+/// above: no arrow, and every place and width as before.
 @MainActor
 public final class ChatTabsView: NSView {
     private var storedTabs: [ChatTab]
@@ -313,6 +368,7 @@ public final class ChatTabsView: NSView {
     private let scrollView = NSScrollView()
     private let documentView = FlippedView()
     private let addButton = ChatAddButton()
+    private let agentArrow = ChatAgentArrowButton()
     private var tabButtons: [ChatTabButton] = []
 
     /// The chats of the workspace, in their order.
@@ -339,6 +395,28 @@ public final class ChatTabsView: NSView {
 
     public var onAction: (@MainActor (ChatTabsAction) -> Void)?
 
+    /// Card A37. Shows the arrow of the agent menu after "+". False when
+    /// the view is made. A new value lays the view out again.
+    public var showsAgentMenu: Bool {
+        get { agentArrow.superview != nil }
+        set {
+            guard newValue != showsAgentMenu else { return }
+            if newValue {
+                addSubview(agentArrow)
+            } else {
+                agentArrow.removeFromSuperview()
+            }
+            needsLayout = true
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    /// Card A37. The arrow, for the owner to open `AgentMenu` under it.
+    /// `nil` while `showsAgentMenu` is false.
+    public var agentMenuAnchor: NSView? {
+        showsAgentMenu ? agentArrow : nil
+    }
+
     public init(tabs: [ChatTab], selectedID: String?) {
         storedTabs = tabs
         storedSelectedID = selectedID
@@ -354,6 +432,7 @@ public final class ChatTabsView: NSView {
         addSubview(scrollView)
         addButton.onClick = { [weak self] in self?.onAction?(.new) }
         addSubview(addButton)
+        agentArrow.onClick = { [weak self] in self?.onAction?(.agentMenu) }
         rebuild()
     }
 
@@ -399,24 +478,38 @@ public final class ChatTabsView: NSView {
         return width
     }
 
+    /// The width of "+" and, with the agent menu, its arrow.
+    private var addWidth: CGFloat {
+        Theme.Chat.tabAddButton + (showsAgentMenu ? Theme.Chat.tabAgentArrowWidth : 0)
+    }
+
     /// The width that shows every tab and "+" with nothing scrolled.
     public var fittingWidth: CGFloat {
-        tabsExtent() + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + Theme.Chat.tabAddButton
+        tabsExtent() + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + addWidth
     }
 
     public override func layout() {
         super.layout()
         let height = bounds.height
         let content = tabsExtent()
-        let needed = content + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + Theme.Chat.tabAddButton
+        let arrowWidth = showsAgentMenu ? Theme.Chat.tabAgentArrowWidth : 0
+        let needed = content + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + addWidth
         let avail: CGFloat
         let addX: CGFloat
         if bounds.width >= needed {
             avail = content
             addX = tabButtons.isEmpty ? 0 : content + Theme.Chat.tabGap
         } else {
-            avail = max(0, bounds.width - Theme.Chat.tabGap - Theme.Chat.tabAddButton)
-            addX = max(0, bounds.width - Theme.Chat.tabAddButton)
+            avail = max(0, bounds.width - Theme.Chat.tabGap - addWidth)
+            addX = max(0, bounds.width - addWidth)
+        }
+        if showsAgentMenu {
+            agentArrow.frame = NSRect(
+                x: addX + Theme.Chat.tabAddButton,
+                y: (height - Theme.Chat.tabAddButton) / 2,
+                width: arrowWidth,
+                height: Theme.Chat.tabAddButton
+            )
         }
 
         scrollView.frame = NSRect(x: 0, y: 0, width: avail, height: height)

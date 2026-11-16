@@ -3,8 +3,8 @@
 //! This file is the lead's: it opens the database and runs the migrations.
 //! Each table has its own file, written by one card: `orgs.rs` (E15),
 //! `projects.rs` (E16), `workspaces.rs` (E17), `terminals.rs` (E18) and
-//! `usage.rs` (E35) and `usage_query.rs` (E47), `tools.rs` (E401) and
-//! `subagents.rs` (E402), `push.rs` (E707b). `chats.rs` is the lead's
+//! `usage.rs` (E35), `usage_query.rs` (E47), `agents.rs` (E56), `tools.rs`
+//! (E401), `subagents.rs` (E402) and `push.rs` (E707b). `chats.rs` is the lead's
 //! (CONTRACTS-3.md section 9).
 //!
 //! A `Store` is one connection. It is not async: every call is a short
@@ -18,6 +18,7 @@ use pitwall_core::EngineError;
 use pitwall_protocol::pb::ErrorCode;
 use rusqlite::Connection;
 
+pub mod agents;
 mod backup;
 pub mod chats;
 pub mod orgs;

@@ -277,6 +277,13 @@ public struct ApprovalRow: Equatable, Sendable, Identifiable {
     /// True for the first entry of `ChatState.approvals`: its card shows
     /// the hint of the keys.
     public var isFirst: Bool
+    /// Card A38. The buttons of a request of part 5
+    /// (`ApprovalChoices.make`). Empty for a request of part 3
+    /// (`ApprovalChoices.isPartThree`): the card shows "Allow" and "Deny".
+    public var buttons: [ApprovalButton] = []
+    /// Card A38. `ApprovalChoices.denyNote` of a request of part 5. `nil`
+    /// for a request of part 3.
+    public var denyNote: String?
     /// The request, when its `server` is set: a question of the engine
     /// before an outside tool or `run_agent` (CONTRACTS-4.md 9, 11.5). Its
     /// card shows the server and the options of the request. `nil`: a
@@ -410,6 +417,12 @@ public struct NoticeRow: Equatable, Sendable, Identifiable {
     /// The text of the notice. For a message that the agent made: its text
     /// blocks, joined with a line end.
     public var text: String
+    /// Part 5. `Notice.action`: the button under the notice
+    /// (`NoticeActions`, card A41). Empty: none.
+    public var action = ""
+    /// Part 5. `Notice.subject`: a path relative to the folder of the
+    /// workspace, for `project_config` and `nested_repo`. Else empty.
+    public var subject = ""
     /// Set for the row of a `nested_run` (CONTRACTS-4.md 11.6): the view
     /// shows a link that opens the nested chat in place of the text.
     public var nestedRun: NestedRunRow?
@@ -627,7 +640,11 @@ public enum ChatRows {
                 }
             case .notice(let notice):
                 flush()
-                rows.append(.notice(NoticeRow(id: entry.id, gapAbove: .none, level: notice.level, text: notice.text)))
+                var row = NoticeRow(id: entry.id, gapAbove: .none, level: notice.level, text: notice.text)
+                // Part 5: the button of the notice (CONTRACTS-5.md 18.6).
+                row.action = notice.action
+                row.subject = notice.subject
+                rows.append(.notice(row))
             case .checkpoint(let checkpoint):
                 if checkpoint.restored {
                     flush()
@@ -891,9 +908,16 @@ public enum ChatRows {
     // MARK: - Approvals
 
     private static func approvalRow(_ approval: ChatApproval, isFirst: Bool) -> ApprovalRow {
-        ApprovalRow(
+        var row = ApprovalRow(
             id: "approval-\(approval.id)", gapAbove: .none, requestID: approval.id, itemID: approval.itemID, summary: approvalSummary(approval.request),
             isFirst: isFirst, engineQuestion: approval.request.server.isEmpty ? nil : approval.request)
+        // Part 5 (card A38): only a request of part 5 gets buttons of its own.
+        // A question of the engine (part 4) has its own card.
+        if row.engineQuestion == nil, !ApprovalChoices.isPartThree(approval.request) {
+            row.buttons = ApprovalChoices.make(approval.request)
+            row.denyNote = ApprovalChoices.denyNote(approval.request)
+        }
+        return row
     }
 
     private static func approvalSummary(_ request: PWApprovalRequested) -> ApprovalSummary {

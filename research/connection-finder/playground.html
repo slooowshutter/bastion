@@ -1,0 +1,851 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connection finder</title>
+<script src="patterns.js"></script>
+<style>
+    :root {
+        --sheet: #151517;
+        --panel: #1c1c1f;
+        --raised: #242428;
+        --hover: #2a2a2f;
+        --line: rgba(255, 255, 255, 0.07);
+        --text: #ececf1;
+        --mute: #a3a3ad;
+        --faint: #6e6e78;
+        --good: #6fd08c;
+        --bad: #ff7b72;
+        --focus: #8ab4ff;
+        --sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", sans-serif;
+        --mono: "SF Mono", ui-monospace, Menlo, monospace;
+        --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+        background: var(--sheet);
+        color: var(--text);
+        font: 13px/1.45 var(--sans);
+        -webkit-font-smoothing: antialiased;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 6px; }
+
+    header {
+        display: flex;
+        align-items: center;
+        gap: 16px;
+        padding: 16px 24px 14px;
+    }
+    header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: -0.01em; }
+    header p { margin: 2px 0 0; color: var(--mute); font-size: 12.5px; }
+    header .spacer { flex: 1; }
+
+    .button {
+        height: 30px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--raised);
+        font-size: 12.5px;
+        font-weight: 500;
+        transition: background 120ms var(--ease);
+    }
+    .button:hover { background: var(--hover); }
+    .button.quiet { background: transparent; border-color: transparent; color: var(--mute); }
+    .button.quiet:hover { background: var(--raised); color: var(--text); }
+    .menu-wrap { position: relative; }
+    .menu {
+        position: absolute;
+        right: 0;
+        top: 36px;
+        z-index: 20;
+        min-width: 240px;
+        padding: 6px;
+        border-radius: 12px;
+        background: #2a2a2f;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        box-shadow: 0 18px 50px rgba(0, 0, 0, 0.45);
+        display: none;
+    }
+    .menu.open { display: block; }
+    .menu button {
+        display: block;
+        width: 100%;
+        text-align: left;
+        padding: 7px 10px;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+    }
+    .menu button:hover, .menu button:focus-visible { background: rgba(255, 255, 255, 0.07); outline: none; }
+    .menu small { display: block; color: var(--mute); font-size: 12px; }
+
+    main {
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 14px;
+        padding: 0 24px 24px;
+    }
+    .panel {
+        min-height: 0;
+        display: flex;
+        flex-direction: column;
+        background: var(--panel);
+        border-radius: 14px;
+        overflow: hidden;
+    }
+    .panel-head {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 46px;
+        padding: 0 10px 0 16px;
+        border-bottom: 1px solid var(--line);
+    }
+    .panel-head .title { font-weight: 600; font-size: 13px; }
+    .panel-head .note { color: var(--mute); font-size: 12px; }
+    .panel-head .spacer { flex: 1; }
+
+    /* The editor: a transparent textarea over a backdrop that paints the matched lines. */
+    .editor {
+        position: relative;
+        flex: 1;
+        min-height: 0;
+        display: grid;
+        grid-template-columns: 52px minmax(0, 1fr);
+        font: 12.5px/20px var(--mono);
+    }
+    .gutter {
+        overflow: hidden;
+        padding: 12px 0;
+        color: var(--faint);
+        text-align: right;
+        user-select: none;
+    }
+    .gutter div { height: 20px; padding-right: 12px; position: relative; }
+    .gutter div.hit::before {
+        content: "";
+        position: absolute;
+        left: 10px;
+        top: 7px;
+        width: 6px;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--c);
+    }
+    .gutter div.hit { color: var(--mute); }
+    .code { position: relative; min-width: 0; overflow: hidden; }
+    .backdrop, textarea {
+        position: absolute;
+        inset: 0;
+        margin: 0;
+        padding: 12px 16px 12px 4px;
+        font: inherit;
+        white-space: pre;
+        overflow: auto;
+        tab-size: 4;
+    }
+    .backdrop { color: transparent; pointer-events: none; scrollbar-width: none; }
+    .backdrop::-webkit-scrollbar { display: none; }
+    .backdrop .lines { display: inline-block; min-width: 100%; }
+    .backdrop .lines div { height: 20px; border-radius: 4px; padding-right: 16px; }
+    .backdrop div.hit { background: color-mix(in srgb, var(--c) 13%, transparent); }
+    .backdrop div.flash { background: color-mix(in srgb, var(--c) 34%, transparent); transition: background 200ms var(--ease); }
+    textarea {
+        resize: none;
+        border: 0;
+        background: transparent;
+        color: var(--text);
+        caret-color: var(--text);
+        outline: none;
+    }
+    textarea::placeholder { color: var(--faint); }
+    .drop {
+        position: absolute;
+        inset: 10px;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        border: 1.5px dashed var(--focus);
+        border-radius: 12px;
+        background: rgba(21, 21, 23, 0.86);
+        color: var(--text);
+        font: 500 13px var(--sans);
+        z-index: 5;
+    }
+    .drop.on { display: flex; }
+
+    .tabs { display: flex; gap: 2px; padding: 4px; margin-left: -10px; }
+    .tab {
+        height: 30px;
+        padding: 0 12px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--mute);
+        font-weight: 500;
+    }
+    .tab:hover { color: var(--text); }
+    .tab[aria-selected="true"] { background: var(--raised); color: var(--text); }
+    .tab .n { color: var(--faint); margin-left: 5px; font-variant-numeric: tabular-nums; }
+    .tab[aria-selected="true"] .n { color: var(--mute); }
+    .view { flex: 1; min-height: 0; overflow: auto; display: none; }
+    .view.on { display: block; }
+
+    /* Found */
+    .summary { padding: 14px 16px 4px; color: var(--mute); }
+    .summary strong { color: var(--text); font-weight: 600; }
+    .kind { margin: 10px 8px 0; padding: 4px 0 6px; border-radius: 12px; }
+    .kind-head { display: flex; align-items: baseline; gap: 8px; padding: 6px 10px 4px; }
+    .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--c); flex: none; transform: translateY(-1px); }
+    .kind-head .name { font-weight: 600; }
+    .kind-head .family { color: var(--mute); font-size: 12px; }
+    .kind-head .count { margin-left: auto; color: var(--mute); font-size: 12px; font-variant-numeric: tabular-nums; }
+    .row {
+        display: grid;
+        grid-template-columns: 34px minmax(0, 0.95fr) minmax(0, 1.25fr) auto;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        min-height: 30px;
+        padding: 4px 10px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        text-align: left;
+    }
+    .row:hover { background: var(--raised); }
+    .row.selected { background: var(--hover); }
+    .row .ln { color: var(--faint); font: 11.5px var(--mono); text-align: right; }
+    .row .key { font: 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row .val { font: 12px var(--mono); color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .via {
+        font-size: 11.5px;
+        color: var(--mute);
+        padding: 2px 8px;
+        border-radius: 6px;
+        background: rgba(255, 255, 255, 0.05);
+        white-space: nowrap;
+    }
+    details.rest { margin: 14px 8px 16px; }
+    details.rest summary {
+        list-style: none;
+        cursor: pointer;
+        padding: 8px 10px;
+        border-radius: 8px;
+        color: var(--mute);
+    }
+    details.rest summary::-webkit-details-marker { display: none; }
+    details.rest summary:hover { background: var(--raised); color: var(--text); }
+    details.rest .row { grid-template-columns: 34px minmax(0, 1fr); }
+    .empty { padding: 48px 24px; text-align: center; color: var(--mute); }
+    .empty strong { display: block; color: var(--text); font-weight: 600; font-size: 14px; margin-bottom: 4px; }
+
+    /* Patterns */
+    .tools { position: sticky; top: 0; z-index: 2; padding: 12px 12px 8px; background: var(--panel); }
+    .search {
+        width: 100%;
+        height: 32px;
+        padding: 0 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--sheet);
+        outline: none;
+    }
+    .search:focus { border-color: rgba(138, 180, 255, 0.6); }
+    .step { padding: 14px 20px 4px; font-weight: 600; font-size: 12.5px; display: flex; gap: 8px; align-items: baseline; }
+    .step span { color: var(--mute); font-weight: 400; }
+    .branch { margin: 0 8px; border-radius: 10px; }
+    .branch > button {
+        display: grid;
+        grid-template-columns: 8px minmax(0, 150px) minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 10px;
+        width: 100%;
+        padding: 7px 12px;
+        border: 0;
+        border-radius: 10px;
+        background: transparent;
+        text-align: left;
+    }
+    .branch > button:hover { background: var(--raised); }
+    .branch.open { background: var(--raised); margin-top: 4px; margin-bottom: 4px; }
+    .branch .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .branch .src { font: 11.5px var(--mono); color: var(--mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .badge {
+        font-size: 11.5px;
+        font-variant-numeric: tabular-nums;
+        min-width: 22px;
+        text-align: center;
+        padding: 1px 7px;
+        border-radius: 6px;
+        background: color-mix(in srgb, var(--c) 22%, transparent);
+        color: var(--text);
+    }
+    .badge.zero { background: transparent; color: transparent; }
+    .branch.edited .label::after { content: "edited"; margin-left: 8px; font-size: 11.5px; color: #f5c065; }
+    .detail { padding: 2px 12px 12px 30px; display: grid; gap: 8px; }
+    .detail .meta { color: var(--mute); font-size: 12px; }
+    .detail .meta code { font: 11.5px var(--mono); color: var(--text); }
+    .detail textarea {
+        position: static;
+        width: 100%;
+        min-height: 96px;
+        padding: 10px 12px;
+        border-radius: 8px;
+        border: 1px solid var(--line);
+        background: var(--sheet);
+        font: 12px/18px var(--mono);
+        white-space: pre-wrap;
+        word-break: break-all;
+        overflow: auto;
+        resize: vertical;
+    }
+    .detail textarea:focus { border-color: rgba(138, 180, 255, 0.6); }
+    .check { font-size: 12px; display: flex; gap: 6px; align-items: center; }
+    .check.ok { color: var(--good); }
+    .check.no { color: var(--bad); }
+    .detail .actions { display: flex; gap: 6px; }
+
+    /* Full regex */
+    .full-head { display: flex; align-items: center; gap: 8px; padding: 12px 12px 12px 16px; position: sticky; top: 0; background: var(--panel); z-index: 2; border-bottom: 1px solid var(--line); }
+    .full-head .note { color: var(--mute); flex: 1; }
+    pre.full {
+        margin: 0;
+        padding: 14px 16px 24px;
+        font: 11.5px/18px var(--mono);
+        color: var(--mute);
+        white-space: pre-wrap;
+        word-break: break-all;
+    }
+    pre.full b { font-weight: 600; color: var(--c); }
+    .toast {
+        position: fixed;
+        left: 50%;
+        bottom: 28px;
+        transform: translate(-50%, 8px);
+        padding: 8px 14px;
+        border-radius: 10px;
+        background: #2f2f35;
+        border: 1px solid rgba(255, 255, 255, 0.09);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 160ms var(--ease), transform 160ms var(--ease);
+    }
+    .toast.on { opacity: 1; transform: translate(-50%, 0); }
+    @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<header>
+    <div>
+        <h1>Connection finder</h1>
+        <p id="tagline"></p>
+    </div>
+    <div class="spacer"></div>
+    <div class="menu-wrap">
+        <button type="button" class="button" id="samples-button" aria-haspopup="true" aria-expanded="false">Samples</button>
+        <div class="menu" id="samples-menu" role="menu"></div>
+    </div>
+</header>
+
+<main>
+    <section class="panel" aria-label="Config file">
+        <div class="panel-head">
+            <span class="title" id="file-name">.env.local</span>
+            <span class="note">Paste a file, or drop one here. It stays on this page.</span>
+            <span class="spacer"></span>
+            <button type="button" class="button quiet" id="clear">Clear</button>
+        </div>
+        <div class="editor">
+            <div class="gutter" id="gutter" aria-hidden="true"></div>
+            <div class="code">
+                <div class="backdrop" id="backdrop" aria-hidden="true"></div>
+                <textarea id="input" spellcheck="false" autocomplete="off" aria-label="Config file text" placeholder="DATABASE_URL=postgres://..."></textarea>
+            </div>
+            <div class="drop" id="drop">Drop the file to read it</div>
+        </div>
+    </section>
+
+    <section class="panel" aria-label="Results">
+        <div class="panel-head">
+            <div class="tabs" role="tablist">
+                <button type="button" class="tab" role="tab" data-view="found" aria-selected="true">Found<span class="n" id="n-found"></span></button>
+                <button type="button" class="tab" role="tab" data-view="patterns" aria-selected="false">Patterns<span class="n" id="n-patterns"></span></button>
+                <button type="button" class="tab" role="tab" data-view="full" aria-selected="false">Full regex</button>
+            </div>
+        </div>
+        <div class="view on" id="view-found" role="tabpanel"></div>
+        <div class="view" id="view-patterns" role="tabpanel">
+            <div class="tools"><input class="search" id="search" type="search" placeholder="Filter by name, kind or pattern" aria-label="Filter patterns"></div>
+            <div id="branch-list"></div>
+        </div>
+        <div class="view" id="view-full" role="tabpanel">
+            <div class="full-head">
+                <span class="note" id="full-note"></span>
+                <button type="button" class="button" id="copy-js">Copy for JavaScript</button>
+                <button type="button" class="button" id="copy-rust">Copy for Rust</button>
+            </div>
+            <pre class="full" id="full"></pre>
+        </div>
+    </section>
+</main>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+"use strict";
+const D = window.EnvDetect;
+
+// Presentation only: the name and group of each kind the regex can return.
+const FAMILIES = [
+    ["Databases", "#7eb2ff", "postgres mysql sqlserver oracle sqlite duckdb h2 db2 hana teradata vertica firebird db"],
+    ["Backends", "#ffae6b", "supabase convex hasura appwrite pocketbase nhost instantdb prisma_accelerate"],
+    ["Caches", "#ff8a7f", "redis memcached"],
+    ["Documents and graphs", "#b993ff", "mongodb cosmosdb couchbase couchdb arangodb rethinkdb dynamodb firestore cassandra neo4j surrealdb edgedb fauna etcd consul cloudflare_kv"],
+    ["Search", "#f2c75c", "elasticsearch opensearch meilisearch typesense algolia upstash_search vespa"],
+    ["Vectors", "#5fd6c6", "qdrant pinecone weaviate chroma milvus lancedb turbopuffer upstash_vector"],
+    ["Analytics", "#a5d46f", "clickhouse snowflake bigquery databricks redshift athena trino druid hive influxdb questdb"],
+    ["Files", "#ec9ad8", "s3 gcs azure_storage vercel_blob cloudinary uploadthing bunny_storage files"],
+    ["Queues", "#9fb0cc", "rabbitmq activemq kafka nats mqtt pulsar sqs servicebus pubsub beanstalkd"],
+    ["Cloud accounts", "#cfcfd6", "aws gcp"],
+    ["Ignored", "#6e6e78", "ignore"],
+];
+const LABELS = {
+    postgres: "Postgres", mysql: "MySQL", sqlserver: "SQL Server", oracle: "Oracle", sqlite: "SQLite", duckdb: "DuckDB",
+    h2: "H2", db2: "Db2", hana: "SAP HANA", teradata: "Teradata", vertica: "Vertica", firebird: "Firebird",
+    db: "Database, engine unknown", mongodb: "MongoDB", cosmosdb: "Cosmos DB", couchbase: "Couchbase", couchdb: "CouchDB",
+    arangodb: "ArangoDB", rethinkdb: "RethinkDB", dynamodb: "DynamoDB", firestore: "Firebase", cassandra: "Cassandra",
+    neo4j: "Neo4j", surrealdb: "SurrealDB", edgedb: "EdgeDB", fauna: "Fauna", etcd: "etcd", consul: "Consul",
+    cloudflare_kv: "Cloudflare KV", redis: "Redis", memcached: "Memcached", elasticsearch: "Elasticsearch",
+    opensearch: "OpenSearch", meilisearch: "Meilisearch", typesense: "Typesense", algolia: "Algolia",
+    upstash_search: "Upstash Search", vespa: "Vespa", qdrant: "Qdrant", pinecone: "Pinecone", weaviate: "Weaviate",
+    chroma: "Chroma", milvus: "Milvus", lancedb: "LanceDB", turbopuffer: "turbopuffer", upstash_vector: "Upstash Vector",
+    clickhouse: "ClickHouse", snowflake: "Snowflake", bigquery: "BigQuery", databricks: "Databricks", redshift: "Redshift",
+    athena: "Athena", trino: "Trino", druid: "Druid", hive: "Hive", influxdb: "InfluxDB", questdb: "QuestDB",
+    s3: "S3 storage", gcs: "Google Cloud Storage", azure_storage: "Azure Storage", vercel_blob: "Vercel Blob",
+    cloudinary: "Cloudinary", uploadthing: "UploadThing", bunny_storage: "Bunny Storage", files: "File server",
+    supabase: "Supabase", convex: "Convex", hasura: "Hasura", appwrite: "Appwrite", pocketbase: "PocketBase",
+    nhost: "Nhost", instantdb: "InstantDB", prisma_accelerate: "Prisma Accelerate", rabbitmq: "RabbitMQ",
+    activemq: "ActiveMQ", kafka: "Kafka", nats: "NATS", mqtt: "MQTT", pulsar: "Pulsar", sqs: "SQS",
+    servicebus: "Azure Service Bus", pubsub: "Pub/Sub", beanstalkd: "Beanstalkd", aws: "AWS account",
+    gcp: "Google Cloud account", ignore: "Ignored on purpose",
+};
+const STEPS = [
+    ["config", "Config lines", "compose images and engine names"],
+    ["scheme", "URL schemes", "the value starts with postgres://, redis://"],
+    ["format", "Connection strings", "libpq, ADO.NET, ODBC, PDO, Go"],
+    ["host", "Host names", "the provider's domain"],
+    ["port", "Default ports", "localhost:5432 and friends"],
+    ["token", "Key prefixes", "sb_secret_, AKIA, vercel_blob_rw_"],
+    ["path", "Database files", "./dev.db, analytics.duckdb"],
+    ["key", "Key names", "when the value says nothing"],
+];
+const VIA = { config: "config line", scheme: "URL scheme", format: "connection string", host: "host name", port: "default port", token: "key prefix", path: "database file", key: "key name" };
+const KIND = {};
+FAMILIES.forEach(([family, color, kinds], order) => kinds.split(" ").forEach((k) => (KIND[k] = { family, color, order })));
+const kindOf = (k) => KIND[k] || { family: "Other", color: "#cfcfd6", order: 99 };
+const label = (k) => LABELS[k] || k;
+
+// Fake data only. Real files stay on the page: nothing is sent anywhere.
+const SAMPLES = [
+    { name: ".env.local", note: "Next.js with Supabase, Vercel Postgres and Upstash", text: `# App
+NEXT_PUBLIC_APP_URL=http://localhost:3000
+NEXT_PUBLIC_POSTHOG_HOST=https://eu.i.posthog.com
+
+# Supabase
+NEXT_PUBLIC_SUPABASE_URL=https://abcdefghijklmnopqrst.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.fake
+SUPABASE_SECRET_KEY=sb_secret_fake0000000000000000
+SUPABASE_DIRECT_DB_URL=postgresql://postgres:fake-password@db.abcdefghijklmnopqrst.supabase.co:5432/postgres
+
+# Vercel Postgres: one database, seven keys
+POSTGRES_URL=postgres://default:fake@ep-cool-dawn-123456-pooler.us-east-1.aws.neon.tech:5432/verceldb?sslmode=require
+POSTGRES_PRISMA_URL=postgres://default:fake@ep-cool-dawn-123456-pooler.us-east-1.aws.neon.tech:5432/verceldb?pgbouncer=true
+POSTGRES_URL_NON_POOLING=postgres://default:fake@ep-cool-dawn-123456.us-east-1.aws.neon.tech:5432/verceldb?sslmode=require
+POSTGRES_USER=default
+POSTGRES_HOST=ep-cool-dawn-123456-pooler.us-east-1.aws.neon.tech
+POSTGRES_PASSWORD=fake
+POSTGRES_DATABASE=verceldb
+
+# Cache and jobs
+REDIS_URL=redis://localhost:6379
+UPSTASH_REDIS_REST_URL=https://eu1-happy-cat-12345.upstash.io
+UPSTASH_REDIS_REST_TOKEN=AX4kAAIjcDEfake
+QSTASH_URL=https://qstash.upstash.io
+QSTASH_TOKEN=eyJVc2VySUQiOiJmYWtlIn0=
+
+# Files
+BLOB_READ_WRITE_TOKEN=vercel_blob_rw_fake_0000000000
+R2_ACCOUNT_ID=0123456789abcdef0123456789abcdef
+R2_ACCESS_KEY_ID=fake-access-key
+R2_SECRET_ACCESS_KEY=fake-secret-key
+EXPORTS_BUCKET=fitfight-exports
+
+# Vectors
+CHROMA_HOST=api.trychroma.com
+CHROMA_TENANT=fake-tenant
+CHROMA_DATABASE=main
+PINECONE_API_KEY=pcsk_fake_0000000000
+
+# Not data
+OPENAI_API_KEY=sk-fake
+STRIPE_SECRET_KEY=sk_test_fake
+SENTRY_DSN=https://fake@o1.ingest.sentry.io/1
+` },
+    { name: "compose.yaml", note: "Postgres, Valkey, Meilisearch and MinIO in Docker", text: `services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: app
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  cache:
+    image: valkey/valkey:8
+
+  search:
+    image: getmeili/meilisearch:v1.11
+    environment:
+      MEILI_MASTER_KEY: dev-master-key
+
+  storage:
+    image: minio/minio
+    command: server /data
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: minio-secret
+
+  web:
+    build: .
+    environment:
+      - DATABASE_URL=postgres://app:app@db:5432/app
+      - REDIS_URL=redis://cache:6379
+      - S3_ENDPOINT=http://storage:9000
+
+volumes:
+  pgdata:
+` },
+    { name: "Other stacks", note: "Laravel, Spring, .NET, Go, Python, PHP, Prisma", text: `# Laravel
+DB_CONNECTION=pgsql
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_DATABASE=app
+
+# Spring
+SPRING_DATASOURCE_URL=jdbc:postgresql://localhost:5432/app
+spring.data.mongodb.uri: mongodb://localhost:27017/app
+SPRING_R2DBC_URL=r2dbc:pool:mysql://localhost:3306/app
+
+# .NET
+ConnectionStrings__Default=Server=tcp:app.database.windows.net,1433;Initial Catalog=app;
+ConnectionStrings__Local=Host=localhost;Database=app;Username=app;Password=fake
+AZURE_STORAGE_CONNECTION_STRING=DefaultEndpointsProtocol=https;AccountName=acct;AccountKey=fake==;EndpointSuffix=core.windows.net
+
+# Go
+MYSQL_DSN=app:fake@tcp(127.0.0.1:3306)/app?parseTime=true
+PG_DSN=host=localhost port=5432 dbname=app user=app sslmode=disable
+
+# Python
+DATABASE_URL=postgresql+asyncpg://app:fake@localhost/app
+CELERY_BROKER_URL=amqp://guest:guest@localhost:5672//
+OPTUNA_STORAGE=sqlite:///optuna.db
+
+# PHP
+DB_DSN=mysql:host=localhost;dbname=app
+
+# Prisma
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+` },
+];
+
+const $ = (id) => document.getElementById(id);
+const input = $("input");
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const original = new Map(D.branches.map((b) => [b.name, b.v ?? b.src]));
+const originalShow = new Map(D.branches.map((b) => [b.name, b.show]));
+let regexes = D.compiled;
+let results = [];
+let openBranch = null;
+let selectedLine = null;
+
+SAMPLES.push({ name: "Every pattern", note: "The example line of each of the " + D.branches.length + " branches", text: D.branches.map((b) => b.eg).join("\n") + "\n" });
+$("tagline").textContent = `Each line of the file goes through one regex of ${D.branches.length} branches. The first branch that matches says what the line points to.`;
+$("samples-menu").innerHTML = SAMPLES.map((s, i) => `<button type="button" role="menuitem" data-i="${i}">${esc(s.name)}<small>${esc(s.note)}</small></button>`).join("");
+
+function run() {
+    const lines = input.value.split("\n");
+    results = lines.map((line, i) => {
+        if (!line.trim() || /^\s*(?:#|\/\/)/.test(line)) return null;
+        const hit = D.classify(line, regexes);
+        return hit ? { ...hit, line: i + 1 } : { miss: true, line: i + 1, text: line.trim() };
+    });
+    paintEditor(lines);
+    paintFound();
+    paintBranches();
+}
+
+function paintEditor(lines) {
+    $("gutter").innerHTML = lines.map((_, i) => {
+        const r = results[i];
+        return r && !r.miss ? `<div class="hit" style="--c:${kindOf(r.kind).color}">${i + 1}</div>` : `<div>${i + 1}</div>`;
+    }).join("");
+    $("backdrop").innerHTML = '<div class="lines">' + lines.map((l, i) => {
+        const r = results[i];
+        const attrs = r && !r.miss ? ` class="hit${selectedLine === i + 1 ? " flash" : ""}" style="--c:${kindOf(r.kind).color}"` : "";
+        return `<div${attrs}>${esc(l) || " "}</div>`;
+    }).join("") + "</div>";
+    syncScroll();
+}
+
+function paintFound() {
+    const hits = results.filter((r) => r && !r.miss);
+    const data = hits.filter((r) => r.kind !== "ignore");
+    const ignored = hits.filter((r) => r.kind === "ignore");
+    const misses = results.filter((r) => r && r.miss);
+    $("n-found").textContent = data.length || "";
+    const view = $("view-found");
+    if (!input.value.trim()) {
+        view.innerHTML = `<div class="empty"><strong>Nothing to read yet</strong>Paste a .env file, a compose file or a Prisma schema on the left, or pick a sample.</div>`;
+        return;
+    }
+    const groups = {};
+    for (const r of data) (groups[r.kind] ||= []).push(r);
+    const kinds = Object.keys(groups).sort((a, b) => kindOf(a).order - kindOf(b).order || groups[b].length - groups[a].length);
+    const row = (r) => `<button type="button" class="row${selectedLine === r.line ? " selected" : ""}" data-line="${r.line}" data-branch="${r.name}">
+            <span class="ln">${r.line}</span><span class="key">${esc(r.key || "")}</span>
+            <span class="val">${esc(r.via === "config" ? r.value : D.mask(r.key || "", r.value || ""))}</span><span class="via">${VIA[r.via]}</span></button>`;
+    let html = `<div class="summary"><strong>${data.length}</strong> of ${data.length + ignored.length + misses.length} lines point to a data store, in <strong>${kinds.length}</strong> ${kinds.length === 1 ? "kind" : "kinds"}.</div>`;
+    if (!kinds.length) html += `<div class="empty"><strong>No data store found</strong>No line matches a branch. Open Patterns to see what the regex looks for.</div>`;
+    for (const k of kinds) {
+        const meta = kindOf(k);
+        html += `<div class="kind" style="--c:${meta.color}"><div class="kind-head"><span class="dot"></span><span class="name">${esc(label(k))}</span>
+            <span class="family">${meta.family}</span><span class="count">${groups[k].length} ${groups[k].length === 1 ? "line" : "lines"}</span></div>
+            ${groups[k].map(row).join("")}</div>`;
+    }
+    if (ignored.length) html += `<details class="rest" style="--c:${kindOf("ignore").color}"><summary>Ignored on purpose, ${ignored.length} ${ignored.length === 1 ? "line" : "lines"}</summary>${ignored.map(row).join("")}</details>`;
+    if (misses.length) {
+        html += `<details class="rest"><summary>No match, ${misses.length} ${misses.length === 1 ? "line" : "lines"}</summary>${misses.map((r) =>
+            `<button type="button" class="row" data-line="${r.line}"><span class="ln">${r.line}</span><span class="key">${esc(r.text.split(/[=:]/)[0].trim())}</span></button>`).join("")}</details>`;
+    }
+    view.innerHTML = html;
+}
+
+function paintBranches() {
+    const counts = {};
+    for (const r of results) if (r && !r.miss) counts[r.name] = (counts[r.name] || 0) + 1;
+    const q = $("search").value.trim().toLowerCase();
+    const match = (b) => !q || b.name.includes(q) || label(b.kind).toLowerCase().includes(q) || b.show.toLowerCase().includes(q) || kindOf(b.kind).family.toLowerCase().includes(q);
+    let shown = 0;
+    let html = "";
+    for (const [via, title, note] of STEPS) {
+        const list = D.branches.filter((b) => b.via === via && match(b));
+        if (!list.length) continue;
+        shown += list.length;
+        html += `<div class="step">${title}<span>${note}</span></div>`;
+        for (const b of list) {
+            const n = counts[b.name] || 0;
+            const meta = kindOf(b.kind);
+            const edited = (b.v ?? b.src) !== original.get(b.name);
+            html += `<div class="branch${openBranch === b.name ? " open" : ""}${edited ? " edited" : ""}" style="--c:${meta.color}" data-name="${b.name}">
+                <button type="button" aria-expanded="${openBranch === b.name}"><span class="dot"></span><span class="label">${esc(label(b.kind))}</span>
+                <span class="src">${esc(b.show)}</span><span class="badge${n ? "" : " zero"}">${n}</span></button>
+                ${openBranch === b.name ? detail(b) : ""}</div>`;
+        }
+    }
+    $("n-patterns").textContent = D.branches.length;
+    $("branch-list").innerHTML = html || `<div class="empty"><strong>No pattern matches the filter</strong>Try a kind such as redis, or a step such as port.</div>`;
+}
+
+function detail(b) {
+    const hit = D.classify(b.eg, regexes);
+    const ok = hit && hit.name === b.name;
+    const part = b.v ? "The value part. The key and the = before it are shared by every value branch." : "The whole line, from the key.";
+    return `<div class="detail">
+        <div class="meta">Group <code>${b.name}</code>. ${part}</div>
+        <textarea spellcheck="false" aria-label="Pattern of ${esc(b.name)}">${esc(b.v ?? b.src)}</textarea>
+        <div class="meta">Example <code>${esc(b.eg)}</code></div>
+        <div class="check ${ok ? "ok" : "no"}" data-check>${ok ? "The example matches this branch." : `The example now matches ${hit ? esc(hit.name) : "nothing"}.`}</div>
+        <div class="actions"><button type="button" class="button" data-reset${(b.v ?? b.src) === original.get(b.name) ? " disabled" : ""}>Reset</button></div>
+    </div>`;
+}
+
+// Edit a branch: rebuild the regex, re-run the file. A broken pattern keeps the last good one.
+function edit(name, text) {
+    const b = D.branches.find((x) => x.name === name);
+    const prev = { v: b.v, src: b.src };
+    if (b.v !== undefined) { b.v = text; b.src = b.src.slice(0, b.src.length - prev.v.length) + text; } else b.src = text;
+    prev.show = b.show;
+    b.show = text === original.get(name) ? originalShow.get(name) : text;
+    try {
+        regexes = D.pieces(D.branches);
+    } catch (err) {
+        Object.assign(b, prev);
+        if (prev.v === undefined) delete b.v;
+        return err.message.split(": ").pop();
+    }
+    run();
+    paintFull();
+    return null;
+}
+
+function paintFull() {
+    const src = D.build(D.branches);
+    $("full-note").textContent = `${src.length.toLocaleString("en")} characters, ${D.branches.length} branches, flag i.`;
+    $("full").innerHTML = esc(src).replace(/\(\?&lt;([a-z0-9_]+)&gt;/g, (m, name) => {
+        const b = D.branches.find((x) => x.name === name);
+        return `<b style="--c:${kindOf(b ? b.kind : "").color}">${m}</b>`;
+    });
+}
+
+function syncScroll() {
+    $("backdrop").scrollTop = input.scrollTop;
+    $("backdrop").scrollLeft = input.scrollLeft;
+    $("gutter").scrollTop = input.scrollTop;
+}
+
+function goToLine(n, branch) {
+    selectedLine = n;
+    const top = (n - 1) * 20;
+    if (top < input.scrollTop || top > input.scrollTop + input.clientHeight - 60) input.scrollTop = Math.max(0, top - input.clientHeight / 3);
+    const lines = input.value.split("\n");
+    const start = lines.slice(0, n - 1).reduce((a, l) => a + l.length + 1, 0);
+    input.setSelectionRange(start, start + lines[n - 1].length);
+    if (branch) openBranch = branch;
+    run();
+}
+
+function toast(text) {
+    const t = $("toast");
+    t.textContent = text;
+    t.classList.add("on");
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(() => t.classList.remove("on"), 1600);
+}
+
+function load(i) {
+    const s = SAMPLES[i];
+    input.value = s.text;
+    $("file-name").textContent = s.name;
+    selectedLine = null;
+    input.scrollTop = 0;
+    run();
+}
+
+input.addEventListener("input", () => { selectedLine = null; run(); });
+input.addEventListener("scroll", syncScroll);
+$("clear").addEventListener("click", () => { input.value = ""; $("file-name").textContent = "Untitled"; run(); input.focus(); });
+$("search").addEventListener("input", paintBranches);
+
+const sb = $("samples-button");
+const sm = $("samples-menu");
+const closeMenu = () => { sm.classList.remove("open"); sb.setAttribute("aria-expanded", "false"); };
+sb.addEventListener("click", () => {
+    const open = !sm.classList.contains("open");
+    sm.classList.toggle("open", open);
+    sb.setAttribute("aria-expanded", String(open));
+    if (open) sm.querySelector("button").focus();
+});
+sm.addEventListener("click", (e) => { const b = e.target.closest("button"); if (b) { load(+b.dataset.i); closeMenu(); sb.focus(); } });
+sm.addEventListener("keydown", (e) => {
+    const items = [...sm.querySelectorAll("button")];
+    const i = items.indexOf(document.activeElement);
+    if (e.key === "ArrowDown") { e.preventDefault(); items[(i + 1) % items.length].focus(); }
+    if (e.key === "ArrowUp") { e.preventDefault(); items[(i - 1 + items.length) % items.length].focus(); }
+    if (e.key === "Escape") { closeMenu(); sb.focus(); }
+});
+document.addEventListener("click", (e) => { if (!e.target.closest(".menu-wrap")) closeMenu(); });
+
+document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click", () => {
+    document.querySelectorAll(".tab").forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
+    document.querySelectorAll(".view").forEach((v) => v.classList.toggle("on", v.id === "view-" + tab.dataset.view));
+}));
+const showTab = (name) => document.querySelector(`.tab[data-view="${name}"]`).click();
+
+$("view-found").addEventListener("click", (e) => {
+    const r = e.target.closest(".row");
+    if (r) goToLine(+r.dataset.line, r.dataset.branch);
+});
+$("view-found").addEventListener("dblclick", (e) => {
+    const r = e.target.closest(".row");
+    if (r && r.dataset.branch) { openBranch = r.dataset.branch; paintBranches(); showTab("patterns"); document.querySelector(`.branch[data-name="${openBranch}"]`).scrollIntoView({ block: "center" }); }
+});
+$("branch-list").addEventListener("click", (e) => {
+    const el = e.target.closest(".branch");
+    if (!el) return;
+    if (e.target.closest("[data-reset]")) {
+        edit(el.dataset.name, original.get(el.dataset.name));
+        return;
+    }
+    if (e.target.closest(".branch > button")) {
+        openBranch = openBranch === el.dataset.name ? null : el.dataset.name;
+        paintBranches();
+    }
+});
+$("branch-list").addEventListener("input", (e) => {
+    if (e.target.tagName !== "TEXTAREA") return;
+    const el = e.target.closest(".branch");
+    const error = edit(el.dataset.name, e.target.value);
+    const area = document.querySelector(`.branch[data-name="${el.dataset.name}"] textarea`);
+    if (area !== e.target) { area.focus(); area.setSelectionRange(e.target.selectionStart, e.target.selectionStart); }
+    if (error) {
+        const check = document.querySelector(`.branch[data-name="${el.dataset.name}"] [data-check]`);
+        check.className = "check no";
+        check.textContent = `The pattern does not compile: ${error}`;
+    }
+});
+
+for (const [id, flavor] of [["copy-js", "JavaScript"], ["copy-rust", "Rust"]]) {
+    $(id).addEventListener("click", async () => {
+        const src = D.build(D.branches);
+        await navigator.clipboard.writeText(flavor === "Rust" ? "(?i)" + src : src);
+        toast(`Copied the regex for ${flavor}`);
+    });
+}
+
+// Drop a file anywhere on the page.
+let depth = 0;
+addEventListener("dragenter", (e) => { e.preventDefault(); depth++; $("drop").classList.add("on"); });
+addEventListener("dragleave", () => { if (--depth <= 0) { depth = 0; $("drop").classList.remove("on"); } });
+addEventListener("dragover", (e) => e.preventDefault());
+addEventListener("drop", async (e) => {
+    e.preventDefault();
+    depth = 0;
+    $("drop").classList.remove("on");
+    const file = e.dataTransfer.files[0];
+    if (!file) return;
+    input.value = await file.text();
+    $("file-name").textContent = file.name;
+    selectedLine = null;
+    run();
+});
+
+// Open on a state from the URL, for screenshots: #sample=1&tab=patterns&branch=postgres_scheme&line=9
+const params = new URLSearchParams(location.hash.slice(1));
+load(+(params.get("sample") || 0));
+paintFull();
+if (params.get("branch")) openBranch = params.get("branch");
+if (params.get("q")) $("search").value = params.get("q");
+if (params.get("line")) goToLine(+params.get("line"), params.get("branch"));
+else run();
+if (params.get("tab")) showTab(params.get("tab"));
+if (openBranch && params.get("tab") === "patterns") document.querySelector(`.branch[data-name="${openBranch}"]`)?.scrollIntoView({ block: "center" });
+if (params.get("menu")) sb.click();
+</script>
+</body>
+</html>

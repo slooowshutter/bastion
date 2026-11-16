@@ -1,6 +1,24 @@
 [
   {
+    "file": "client_command_answer_choice.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_check_agent.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
     "file": "client_command_close.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_create_chat_agent.bin",
     "kind": "message",
     "direction": "client",
     "body": "command"
@@ -28,6 +46,18 @@
   },
   {
     "file": "client_command_resize.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_restore_check_none.bin",
+    "kind": "message",
+    "direction": "client",
+    "body": "command"
+  },
+  {
+    "file": "client_command_update_new_session.bin",
     "kind": "message",
     "direction": "client",
     "body": "command"
@@ -76,6 +106,18 @@
     "body": "unsubscribe"
   },
   {
+    "file": "host_event_agent_removed.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "host_event"
+  },
+  {
+    "file": "host_event_agent_upserted.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "host_event"
+  },
+  {
     "file": "host_event_removed.bin",
     "kind": "message",
     "direction": "host",
@@ -121,6 +163,18 @@
     "body": "reject"
   },
   {
+    "file": "host_result_agent_status.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_result_check_needed.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
     "file": "host_result_done.bin",
     "kind": "message",
     "direction": "host",
@@ -128,6 +182,18 @@
   },
   {
     "file": "host_result_error.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_result_models.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "command_result"
+  },
+  {
+    "file": "host_result_project_config.bin",
     "kind": "message",
     "direction": "host",
     "body": "command_result"
@@ -166,10 +232,46 @@
     }
   },
   {
+    "file": "host_resume_reset_host_agents.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "resume_reset"
+  },
+  {
     "file": "host_resume_reset_terminal.bin",
     "kind": "message",
     "direction": "host",
     "body": "resume_reset"
+  },
+  {
+    "file": "host_session_approval_choices.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "session_event"
+  },
+  {
+    "file": "host_session_approval_deny_and_stop.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "session_event"
+  },
+  {
+    "file": "host_session_approval_no_choice.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "session_event"
+  },
+  {
+    "file": "host_session_notice_subject.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "session_event"
+  },
+  {
+    "file": "host_session_output_delta.bin",
+    "kind": "message",
+    "direction": "host",
+    "body": "session_event"
   },
   {
     "file": "host_stream_error.bin",
