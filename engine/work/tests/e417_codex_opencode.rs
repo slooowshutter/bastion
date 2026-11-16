@@ -18,10 +18,11 @@ use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::codex_world::{CodexWorld, notices, turn_completed};
 use common::write;
+use pitwall_agent::Source;
 use pitwall_agent::tools::{Family, offered_hub_tools};
 use pitwall_core::limits::{HUB_CALL_MAX, SUBAGENT_PROMPT_MAX_BYTES, SUBAGENTS_MAX};
 use pitwall_protocol::ids::new_id;
@@ -452,12 +453,18 @@ impl OpenCode {
 
 /// The text of the first `session/prompt` of the recording `text`.
 fn first_prompt() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/opencode-acp/text.sent.jsonl");
+    prompt_of("text", 1)
+}
+
+/// The text of the first `session/prompt` of process `process` of an
+/// OpenCode recording.
+fn prompt_of(fixture: &str, process: u64) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../tests/fixtures/opencode-acp/{fixture}.sent.jsonl"));
     std::fs::read_to_string(path)
         .expect("the recording")
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).expect("JSON"))
-        .filter(|line| line["p"] == 1)
+        .filter(|line| line["p"] == process)
         .map(|line| serde_json::from_str::<Value>(line["line"].as_str().expect("line")).expect("JSON"))
         .find(|line| line["method"] == "session/prompt")
         .and_then(|line| line["params"]["prompt"][0]["text"].as_str().map(str::to_string))
@@ -581,7 +588,211 @@ async fn e417_opencode_wildcard_check_runs_on_the_new_entries() {
     let deadline = Instant::now() + PATIENCE;
     while o.starts("debug-agent").len() < 10 {
         assert!(Instant::now() < deadline, "the second start never checked reviewer");
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(Duration::from_millis(25)).await;
     }
+    o.c.w.engine.stop_agents().await;
+}
+
+// ------------------------------------------------------------ a change of the tools (10.6)
+
+/// The notice of CONTRACTS-4.md 10.6.
+const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
+
+/// A scripted Codex chat process for the stops of 10.6: it answers the
+/// handshake, says that the hub is ready, and answers each `turn/start`
+/// with "pong"; while the file `hold` is beside it, a turn that started
+/// waits before it ends.
+const CODEX_STAND_IN: &str = r#"#!/usr/bin/env python3
+import json, os, sys, time
+here = os.path.dirname(os.path.abspath(__file__))
+THREAD = "11111111-2222-4333-8444-555555555555"
+def emit(frame):
+    sys.stdout.write(json.dumps(frame) + "\n")
+    sys.stdout.flush()
+turns = 0
+for line in sys.stdin:
+    got = json.loads(line)
+    method, id_ = got.get("method"), got.get("id")
+    if method == "initialize":
+        emit({"id": id_, "result": {"userAgent": "stand-in"}})
+    elif method in ("thread/start", "thread/resume"):
+        emit({"id": id_, "result": {"thread": {"id": THREAD, "cliVersion": "0.153.4"}, "model": "gpt-5.6-luna", "approvalPolicy": "on-request"}})
+        emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": "ready"}})
+    elif method == "turn/start":
+        turns += 1
+        turn = "turn-%d" % turns
+        emit({"id": id_, "result": {"turn": {"id": turn, "status": "inProgress"}}})
+        emit({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": turn}}})
+        while os.path.exists(os.path.join(here, "hold")):
+            time.sleep(0.05)
+        emit({"method": "item/completed", "params": {"threadId": THREAD, "turnId": turn, "item": {"type": "agentMessage", "id": "msg_%d" % turns, "text": "pong"}}})
+        emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "completed", "durationMs": 5}}})
+"#;
+
+/// A Codex world whose chat processes are `CODEX_STAND_IN`.
+async fn codex_stand_in() -> CodexWorld {
+    let c = CodexWorld::new("text", &[]).await;
+    write(&c.bin.join("stand_in.py"), CODEX_STAND_IN);
+    c.set("mode", "e417");
+    c
+}
+
+/// Waits until `done` holds, checked every 25 ms.
+async fn until(what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + PATIENCE;
+    while !done() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The `exit` notes of a chat whose reason is `stopped`.
+fn stops(c: &CodexWorld, chat_id: &str) -> usize {
+    c.notes(chat_id, "exit").iter().filter(|note| note["reason"] == "stopped").count()
+}
+
+/// An idle Codex process whose tools changed stops at once, with the
+/// notice of 10.6, and the next prompt starts one with the new flags
+/// (CONTRACTS-4.md 10.6, 10.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_codex_idle_process_stops_at_a_tool_change() {
+    let c = codex_stand_in().await;
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    c.turns(&chat.chat_id, 1).await;
+    c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    assert_eq!(c.chat_starts().len(), 1);
+
+    set_tool(&c, "", "builtin:codex:shell", pb::ToolState::Off).await;
+    c.notice(&chat.chat_id, TOOLS_CHANGED).await;
+    until("the idle process stopped", || stops(&c, &chat.chat_id) == 1).await;
+    assert_eq!(c.chat_starts().len(), 1, "the next prompt starts the next process");
+
+    c.send(&chat.chat_id, "two").await;
+    let events = c.turns(&chat.chat_id, 2).await;
+    assert!(
+        events
+            .iter()
+            .filter_map(turn_completed)
+            .all(|end| end.status() == pb::TurnStatus::Completed)
+    );
+    let starts = c.chat_starts();
+    assert_eq!(starts.len(), 2);
+    let flag = "features.shell_tool=false".to_string();
+    assert!(!CodexWorld::argv(&starts[0]).contains(&flag));
+    assert!(CodexWorld::argv(&starts[1]).contains(&flag), "{:?}", starts[1]);
+    c.w.engine.stop_agents().await;
+}
+
+/// A Codex process in a turn when its tools change: the notice at once,
+/// the stop at the end of the turn, and the next prompt on a process with
+/// the new flags (CONTRACTS-4.md 10.6).
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_codex_busy_process_stops_at_the_end_of_its_turn() {
+    let c = codex_stand_in().await;
+    let chat = c.chat().await;
+    c.set("hold", "1");
+    c.send(&chat.chat_id, "one").await;
+    until("the turn started", || {
+        c.journal(&chat.chat_id)
+            .iter()
+            .any(|(source, line)| *source == Source::Agent && line["method"] == "turn/started")
+    })
+    .await;
+
+    set_tool(&c, "", "builtin:codex:web_search", pb::ToolState::Off).await;
+    c.notice(&chat.chat_id, TOOLS_CHANGED).await;
+    assert_eq!(stops(&c, &chat.chat_id), 0, "no stop in a turn");
+    assert!(c.notes(&chat.chat_id, "exit").is_empty());
+
+    std::fs::remove_file(c.bin.join("hold")).expect("the hold");
+    c.turns(&chat.chat_id, 1).await;
+    until("the process stopped at the end of its turn", || stops(&c, &chat.chat_id) == 1).await;
+
+    c.send(&chat.chat_id, "two").await;
+    c.turns(&chat.chat_id, 2).await;
+    let starts = c.chat_starts();
+    assert_eq!(starts.len(), 2);
+    let flag = r#"web_search="disabled""#.to_string();
+    assert!(!CodexWorld::argv(&starts[0]).contains(&flag));
+    assert!(CodexWorld::argv(&starts[1]).contains(&flag), "{:?}", starts[1]);
+    c.w.engine.stop_agents().await;
+}
+
+/// The panel of a chat (`list_chat_tools`).
+async fn panel(c: &CodexWorld, chat_id: &str) -> pb::ChatTools {
+    let body = Body::ListChatTools(pb::ListChatTools {
+        chat_id: chat_id.to_string(),
+    });
+    match c.run(body).await {
+        Ok(Outcome::ChatTools(list)) => list,
+        other => panic!("list_chat_tools: {other:?}"),
+    }
+}
+
+/// The family of an OpenCode chat comes from the entry of its agent: its
+/// panel lists the built-in tools of OpenCode (10.3) with their switches
+/// and names its hub tools `pitwall_<hub name>` (5.1). A switch turned off
+/// there stops the idle process (10.6), and the next start has its `deny`
+/// rule (10.5).
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_start() {
+    let o = OpenCode::new().await;
+    o.c.play("hub-resume", &[]);
+    let create = Body::CreateChat(pb::CreateChat {
+        workspace_id: o.c.workspace.workspace_id.clone(),
+        agent: "opencode".into(),
+        model: DEEPSEEK.into(),
+        ..Default::default()
+    });
+    let chat = match o.c.run(create).await {
+        Ok(Outcome::Chat(chat)) => chat,
+        other => panic!("create_chat: {other:?}"),
+    };
+    let list = panel(&o.c, &chat.chat_id).await;
+    assert!(list.builtin_known);
+    let builtins: Vec<&pb::ToolEntry> = list.tools.iter().filter(|row| row.origin() == pb::ToolOrigin::BuiltIn).collect();
+    let names: Vec<&str> = builtins.iter().map(|row| row.name.as_str()).collect();
+    assert_eq!(names, Family::OpenCode.builtins());
+    for row in &builtins {
+        assert_eq!(row.key, format!("builtin:opencode:{}", row.name));
+        assert!(!row.locked && row.offered, "{row:?}");
+        assert_eq!(row.state(), pb::ToolState::On);
+    }
+    let info = list
+        .tools
+        .iter()
+        .find(|row| row.key == "hub:workspace_info")
+        .expect("the row of workspace_info");
+    assert_eq!(info.name, "pitwall_workspace_info");
+
+    o.c.send(&chat.chat_id, &prompt_of("hub-resume", 1)).await;
+    o.c.turns(&chat.chat_id, 1).await;
+    o.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    let first = o.content();
+    assert_eq!(first["permission"], json!({"bash": "ask", "edit": "ask"}));
+
+    // The switch of the panel: the key of its row, at the workspace of the chat.
+    let webfetch = builtins.iter().find(|row| row.name == "webfetch").expect("webfetch");
+    set_tool(&o.c, &chat.workspace_id, &webfetch.key, pb::ToolState::Off).await;
+    o.c.notice(&chat.chat_id, TOOLS_CHANGED).await;
+    until("the idle process stopped", || stops(&o.c, &chat.chat_id) == 1).await;
+    let row = panel(&o.c, &chat.chat_id)
+        .await
+        .tools
+        .into_iter()
+        .find(|row| row.key == "builtin:opencode:webfetch")
+        .expect("the row");
+    assert_eq!((row.state(), row.scope()), (pb::ToolState::Off, pb::ToolScope::Workspace));
+
+    o.c.send(&chat.chat_id, &prompt_of("hub-resume", 2)).await;
+    o.c.turns(&chat.chat_id, 2).await;
+    assert_eq!(o.starts("acp").len(), 2);
+    let deny = json!({"bash": "ask", "edit": "ask", "webfetch": "deny"});
+    let second = o.content();
+    assert_eq!(second["permission"], deny);
+    assert_eq!(second["agent"]["build"]["permission"], deny);
     o.c.w.engine.stop_agents().await;
 }

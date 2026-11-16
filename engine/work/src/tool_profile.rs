@@ -23,7 +23,6 @@ use pitwall_protocol::pb::host_event::Event;
 use pitwall_store::{SubAgentRow, ToolStateRow};
 
 use crate::engine::{Engine, now_ms};
-use crate::tool_memory::ChatFacts;
 
 /// The names of the built-in agents of Claude; a sub-agent may not take one (12.1).
 const CLAUDE_AGENT_NAMES: &[&str] = &["claude", "explore", "general-purpose", "plan", "statusline-setup", "web-fetch"];
@@ -35,16 +34,8 @@ impl Engine {
         let chat = self
             .store(|s| s.chat(chat_id))?
             .ok_or_else(|| EngineError::not_found(format!("no chat {chat_id}")))?;
-        let workspace = self.workspace(&chat.workspace_id)?;
-        let project = self.project(&workspace.project_id)?;
-        let parent = self.store(|s| s.parent_chat_id(chat_id))?;
-        let facts = ChatFacts {
-            chat_id: chat_id.to_string(),
-            organization_id: project.organization_id,
-            workspace_id: chat.workspace_id.clone(),
-            family: Family::of(&chat.agent, ""),
-            nested: !parent.is_empty(),
-        };
+        // The family of the chat from the entry of its agent (10.4, 10.3).
+        let facts = self.tool_facts(chat_id, &chat.workspace_id, &chat.agent)?;
         let input = self.tool_memory().await?.input_for(&facts);
         Ok(tools::chat_tools(&input))
     }

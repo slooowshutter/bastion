@@ -52,7 +52,7 @@ use pitwall_agent::claude::driver::{AgentProcess, Output, Spec};
 use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version, journaled};
 use pitwall_agent::hub;
 use pitwall_agent::journal::{Journal, JournalError};
-use pitwall_agent::tools::is_model_name;
+use pitwall_agent::tools::{Family, is_model_name};
 use pitwall_agent::usage::{FoldContext, fold};
 use pitwall_agent::{RecordRef, Source, notes};
 use pitwall_core::EngineError;
@@ -915,6 +915,15 @@ fn kind_of_entry(agent: &pb::Agent) -> Option<AgentKind> {
         pb::AgentKind::Acp => Some(AgentKind::Acp),
         pb::AgentKind::Unspecified => None,
     }
+}
+
+/// The family of an agent entry (CONTRACTS-4.md section 1): the kind
+/// `claude` or `codex`, or the kind `acp` with the flavor `opencode`; none
+/// for a plain ACP agent. The one rule of the engine: the hub, the panel and
+/// the start of every process read the family of a chat from the entry of
+/// its agent through it (`Engine::tool_facts`).
+pub(crate) fn family_of(agent: &pb::Agent) -> Option<Family> {
+    Family::of(kind_of_entry(agent)?.name(), &agent.flavor)
 }
 
 /// The kind of the agent of a chat, from the registry (`Store::agent`,

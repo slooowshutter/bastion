@@ -21,7 +21,7 @@
 //! entry, the account, the engine and the workspace, never from a project
 //! file: `wire::chat_args_with_tools` (cards E53, E417) with the names of
 //! `config/read`, the built-in tools that are off for the chat
-//! (`ToolMemory::off_builtins`, CONTRACTS-4.md 10.5) and the profile of
+//! (`Engine::tool_start_of`, CONTRACTS-4.md 10.5) and the profile of
 //! `codex_profile::sandbox_profile` (card E62), and
 //! `agent_check::chat_env` for the environment (the one rule of
 //! `agent_env`, card E61).
@@ -42,7 +42,6 @@ use pitwall_agent::codex::process::{Side, SideError, approval_kind};
 use pitwall_agent::codex::side::{self as codex_side, CodexModel};
 use pitwall_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
 use pitwall_agent::rpc::{self, Shape};
-use pitwall_agent::tools::Family;
 use pitwall_core::EngineError;
 use pitwall_core::limits::{ATTACHMENT_IMAGE_MAX_BYTES, MODEL_LIST_FRESH, MODEL_LIST_MAX};
 use pitwall_protocol::pb;
@@ -55,7 +54,6 @@ use super::project_config::Check;
 use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, hub_tool};
 use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
-use crate::tool_memory::ChatFacts;
 
 /// The notice of 5.8 rule 6, with the first process of a chat.
 const SERVERS_OFF: &str = "Your own MCP servers, apps and plugins of Codex are off in a Pitwall chat. The tools of Pitwall are on.";
@@ -130,6 +128,8 @@ pub(crate) struct CodexPrep {
     argv: Vec<String>,
     cwd: PathBuf,
     env: Vec<(String, String)>,
+    /// The digest of what the tools gave this command line (CONTRACTS-4.md 10.6).
+    digest: u64,
 }
 
 /// Why a handshake failed (5.2).
@@ -352,15 +352,12 @@ impl Engine {
         let rest: Vec<String> = agent.command.iter().skip(1).cloned().collect();
         let tool = hub_tool().to_string_lossy().into_owned();
         let root = self.paths().root().to_string_lossy().into_owned();
-        // CONTRACTS-4.md 10.5: the built-in tools that are off for the chat.
-        let facts = ChatFacts {
-            chat_id: chat.chat_id.clone(),
-            organization_id: project.organization_id.clone(),
-            workspace_id: chat.workspace_id.clone(),
-            family: Some(Family::Codex),
-            nested: false,
-        };
-        let off = self.tool_memory().await.map_err(Failed::retry)?.off_builtins(&facts);
+        // CONTRACTS-4.md 10.5: the built-in tools that are off for the chat,
+        // and the digest of 10.6 of what they give this process.
+        let facts = self
+            .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
+            .map_err(Failed::retry)?;
+        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
         let args = wire::chat_args_with_tools(
             &ChatArgs {
                 rest: &rest,
@@ -371,7 +368,7 @@ impl Engine {
                 profile: &[],
                 model_provider: provider_of(agent),
             },
-            &off,
+            &tools.disallowed,
         )
         .map_err(|error| match error {
             ArgsError::HubName => Failed::new(HUB_NAME_TAKEN, "fix_on_host"),
@@ -397,6 +394,7 @@ impl Engine {
             argv,
             cwd: folder,
             env,
+            digest: tools.digest(),
         })
     }
 
@@ -409,7 +407,13 @@ impl Engine {
     /// `process`, the line of 5.8 rule 6 with the first process of the
     /// chat, and `initialize`. The answer comes to `codex_frame`.
     pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep, token: u64) -> Result<(), Failed> {
-        let CodexPrep { agent, argv, cwd, env } = prep;
+        let CodexPrep {
+            agent,
+            argv,
+            cwd,
+            env,
+            digest,
+        } = prep;
         let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let allowed = match self
@@ -449,6 +453,10 @@ impl Engine {
                 return Err(Failed::retry(error));
             }
         };
+        if let Some(run) = st.run.as_mut() {
+            // CONTRACTS-4.md 10.6: what the tools put on its command line.
+            run.digest = digest;
+        }
         if first {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }

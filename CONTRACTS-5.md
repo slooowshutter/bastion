@@ -810,8 +810,8 @@ So `tool_call.source` is `mcp:pitwall` for every kind (CONTRACTS-3.md decision 1
 | Kind | In a Pitwall chat | Why |
 |---|---|---|
 | `claude` | On, as in part 3: no `--strict-mcp-config` | Each MCP call of Claude goes through the permission prompt (`--permission-prompt-tool stdio`), so it is an approval card unless the owner's own settings allow it |
-| `codex` | **Off** (5.8), with one line in the chat that says so | A tool of his server ran with no approval and no question, outside the sandbox (recording `hub-resume`). Part 4 brings his servers through the hub |
-| `acp` with the flavor `opencode` | **Off** (7.1), with the same line in the chat | The same fact: the hub tool ran with no `session/request_permission` (recording `hub-resume` of OpenCode), so a tool of his own servers would run with no card, and OpenCode has no sandbox. Part 4 brings his servers through the hub |
+| `codex` | **Off** (5.8), with one line in the chat that says so. His servers reach these chats through the hub (CONTRACTS-4.md) | A tool of his server ran with no approval and no question, outside the sandbox (recording `hub-resume`). Part 4 brings his servers through the hub |
+| `acp` with the flavor `opencode` | **Off** (7.1), with the same line in the chat. His servers reach these chats through the hub (CONTRACTS-4.md) | The same fact: the hub tool ran with no `session/request_permission` (recording `hub-resume` of OpenCode), so a tool of his own servers would run with no card, and OpenCode has no sandbox. Part 4 brings his servers through the hub |
 | `acp`, a plain agent | Its own | The engine knows no setting of that agent |
 
 **The hub tool and a question.**

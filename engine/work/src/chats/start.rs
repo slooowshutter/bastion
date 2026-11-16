@@ -1,7 +1,9 @@
 //! Card E37. What the engine does for each chat at its start
 //! (CONTRACTS-3.md section 6.5), and the read-only look at a journal for
 //! `pitwall doctor`. Card E413: what the tools put on the command line of
-//! a Claude process, and its stop when that changes (CONTRACTS-4.md 10.6).
+//! a Claude process, and its stop when that changes (CONTRACTS-4.md 10.6);
+//! card E417: the same for Codex and OpenCode, and the family of a chat
+//! from the entry of its agent.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -20,7 +22,7 @@ use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
 use super::read::{Origin, blocks_at, rebuild_usage};
-use super::{Chat, NEW_SESSION, Queued, State, journal_error, preview_of, read_kind};
+use super::{Chat, NEW_SESSION, Queued, State, family_of, journal_error, preview_of, read_kind};
 use crate::engine::{Engine, now_ms};
 use crate::tool_memory::ChatFacts;
 
@@ -30,13 +32,16 @@ const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.
 /// The notice of 12.3.
 pub(super) const AGENTS_TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
 
-/// What the tools give one start of a Claude process (10.5, 12.3), and the
-/// offered hub names of the chat (5.2).
+/// What the tools give one start of a process (10.5, 12.3, 12.4), and the
+/// offered hub names of the chat (5.2): its digest is the one of 10.6, for
+/// every kind.
 #[derive(Hash)]
 pub(super) struct ToolStart {
-    /// The names of the built-in tools that are off, sorted.
+    /// The names of the built-in tools that are off: for Claude sorted, for
+    /// Codex and OpenCode in the order of 10.3.
     pub(super) disallowed: Vec<String>,
-    /// The JSON of `--agents`. Empty: no flag.
+    /// Claude: the JSON of `--agents` (empty: no flag). OpenCode: the same
+    /// JSON of its sub-agent rows, for the digest only. Else empty.
     pub(super) agents_json: String,
     /// The sub-agents passed `SUBAGENTS_ARG_MAX_BYTES`: the flag is left out.
     pub(super) too_large: bool,
@@ -389,18 +394,28 @@ fn check_journal_with(dir: &Path, between: impl FnOnce()) -> Result<(u64, u64), 
 }
 
 impl Engine {
-    /// What `ToolMemory` needs to know of the chat of a row.
-    fn facts_of(&self, row: &ChatRow) -> Result<ChatFacts, EngineError> {
-        let workspace = self.workspace(&row.workspace_id)?;
+    /// What `ToolMemory` needs to know of a chat (CONTRACTS-4.md 21.2): the
+    /// organization of its workspace, its family from the entry of its agent
+    /// in the registry (`chats::family_of`; none when that entry is gone),
+    /// and whether a `run_agent` call made it. The one source of these
+    /// facts: the hub, the panel, the start of a process and the digest of
+    /// 10.6 all read them here.
+    pub(crate) fn tool_facts(&self, chat_id: &str, workspace_id: &str, agent_id: &str) -> Result<ChatFacts, EngineError> {
+        let workspace = self.workspace(workspace_id)?;
         let project = self.project(&workspace.project_id)?;
-        let parent = self.store(|s| s.parent_chat_id(&row.chat_id))?;
+        let (agent, parent) = self.store(|s| Ok((s.agent(agent_id)?, s.parent_chat_id(chat_id)?)))?;
         Ok(ChatFacts {
-            chat_id: row.chat_id.clone(),
+            chat_id: chat_id.to_string(),
             organization_id: project.organization_id,
-            workspace_id: row.workspace_id.clone(),
-            family: Family::of(&row.agent, ""),
+            workspace_id: workspace_id.to_string(),
+            family: agent.as_ref().and_then(family_of),
             nested: !parent.is_empty(),
         })
+    }
+
+    /// What `ToolMemory` needs to know of the chat of a row.
+    fn facts_of(&self, row: &ChatRow) -> Result<ChatFacts, EngineError> {
+        self.tool_facts(&row.chat_id, &row.workspace_id, &row.agent)
     }
 
     /// What the tools give the next start of the process of a chat.
@@ -409,17 +424,36 @@ impl Engine {
         self.tool_start_of(&facts).await
     }
 
-    async fn tool_start_of(&self, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
+    /// What the tools give a start of the process of a chat with these
+    /// facts, by its family (10.5, 12.3, 12.4): the built-in tools that are
+    /// off (Claude: every `builtin:claude:` key that is `OFF`; Codex and
+    /// OpenCode: those of the fixed list of 10.3), the sub-agents of the
+    /// family (Claude: the JSON of `--agents`, empty above
+    /// `SUBAGENTS_ARG_MAX_BYTES`; OpenCode: the same JSON of its rows, for
+    /// the digest only, since `acp::wire` makes the entries of 12.4), and
+    /// the offered hub names. A chat with no family has the hub names only.
+    pub(super) async fn tool_start_of(&self, facts: &ChatFacts) -> Result<ToolStart, EngineError> {
         let memory = self.tool_memory().await?;
-        let input = memory.input_for(facts);
-        let subagents = self.store(|s| s.subagents_of(&facts.organization_id, Family::Claude.name()))?;
+        let (disallowed, subagents) = match facts.family {
+            Some(Family::Claude) => {
+                let input = memory.input_for(facts);
+                let rows = self.store(|s| s.subagents_of(&facts.organization_id, Family::Claude.name()))?;
+                (disallowed(&input.organization, &input.workspace), rows)
+            }
+            Some(Family::OpenCode) => (
+                memory.off_builtins(facts),
+                self.store(|s| s.subagents_of(&facts.organization_id, Family::OpenCode.name()))?,
+            ),
+            Some(Family::Codex) => (memory.off_builtins(facts), Vec::new()),
+            None => (Vec::new(), Vec::new()),
+        };
         let mut agents_json = agents_json(&subagents);
-        let too_large = agents_json.len() > SUBAGENTS_ARG_MAX_BYTES;
+        let too_large = facts.family == Some(Family::Claude) && agents_json.len() > SUBAGENTS_ARG_MAX_BYTES;
         if too_large {
             agents_json.clear();
         }
         Ok(ToolStart {
-            disallowed: disallowed(&input.organization, &input.workspace),
+            disallowed,
             agents_json,
             too_large,
             offered: memory.offered_names(facts),
@@ -429,7 +463,8 @@ impl Engine {
     /// The body of the hook `tools_changed` (10.6 rule 2): each live
     /// process of the organization (empty: every one) or the workspace
     /// (empty: all of the organization) whose digest changed stops, an idle
-    /// one now, one in a turn or one that starts when no turn runs.
+    /// one now, one in a turn or one that starts when no turn runs. Every
+    /// kind: each start sets the digest of what it gave its process.
     pub(super) async fn restart_for_tools(&self, organization_id: &str, workspace_id: &str) {
         let chats: Vec<Arc<Chat>> = match self.chats().all.lock() {
             Ok(all) => all.values().cloned().collect(),
@@ -443,8 +478,9 @@ impl Engine {
             // tasks, the one that takes the lock last reads the newest
             // tools, so an older digest never clears a stop that is needed.
             let mut st = chat.state.lock().await;
-            // The tools of part 4 are on the command line of Claude only.
-            if st.process.is_none() || st.decoder.kind() != pitwall_agent::decode::AgentKind::Claude {
+            // Every kind: Claude and Codex have the tools on their command
+            // line, OpenCode in its variable, and each its hub names.
+            if st.process.is_none() {
                 continue;
             }
             let tools = match self.facts_of(&st.row) {
@@ -478,8 +514,10 @@ impl Engine {
     /// (10.3): it is kept in memory, and the `agent_tools` row of `claude`
     /// is written when it differs (4.2 rule 4). A failure is logged.
     pub(super) async fn keep_builtins(&self, row: &ChatRow, tools: Vec<String>) {
-        if Family::of(&row.agent, "") != Some(Family::Claude) {
-            return;
+        match self.facts_of(row) {
+            Ok(facts) if facts.family == Some(Family::Claude) => {}
+            Ok(_) => return,
+            Err(error) => return tracing::error!(%error, chat = %row.chat_id, "the built-in tools of a chat could not be kept"),
         }
         let kept = async {
             let memory = self.tool_memory().await?;

@@ -3,7 +3,9 @@
 
 The server `echo` has one tool, `say`, whose answer is the text of its
 argument `text`. Its own annotations say `readOnlyHint` false, so a test
-sees that the hub offers it with `readOnlyHint` true all the same (5.2, W2).
+sees that the hub offers it with no `annotations` member: only a tool that
+only reads says `readOnlyHint` true (5.2, W2; card E417), and Codex asks
+before this one.
 It needs no login and holds no secret.
 
 Over stdio by default: one JSON-RPC message for each line, both ways.

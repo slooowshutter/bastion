@@ -67,7 +67,6 @@ use super::start::AGENTS_TOO_LARGE;
 use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, approval_note, hub_tool, start_instruction};
 use crate::agent_check::{chat_env, engine_env};
 use crate::engine::{Engine, workspace_env, workspace_folder};
-use crate::tool_memory::ChatFacts;
 
 /// The variables of a process, in their order.
 type Env = Vec<(String, String)>;
@@ -147,6 +146,8 @@ pub(crate) struct AcpPrep {
     /// The sub-agents were too large for the variable of OpenCode, so they
     /// are off in this chat (CONTRACTS-4.md 12.4): the notice of 12.3.
     subagents_cut: bool,
+    /// The digest of what the tools gave this start (CONTRACTS-4.md 10.6).
+    digest: u64,
     agent: pb::Agent,
     argv: Vec<String>,
     env: Env,
@@ -404,6 +405,12 @@ impl Engine {
             chat_env(&engine, agent, &home, "a", &place, &extra)
         };
         let instruction = start_instruction(&project, &workspace);
+        // CONTRACTS-4.md 10.5 and 10.6: the built-in tools that are off for
+        // the chat (OpenCode), and the digest of what the tools give it.
+        let facts = self
+            .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
+            .map_err(Failed::retry)?;
+        let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
         let mut subagents_cut = false;
         let content = match opencode {
             false => None,
@@ -415,9 +422,11 @@ impl Engine {
                     project: &project,
                     plain: !allowed,
                 };
-                let tools = self.acp_owner_config(chat, token, agent, &program, &side, &env_of).await?;
-                subagents_cut = tools.subagents_cut;
-                let content = tools.content;
+                let config = self
+                    .acp_owner_config(chat, token, agent, &program, &side, &env_of, &tools.disallowed)
+                    .await?;
+                subagents_cut = config.subagents_cut;
+                let content = config.content;
                 tokio::task::spawn_blocking({
                     let (file, instruction) = (file.clone(), instruction.clone());
                     move || write_instruction(&file, &instruction)
@@ -440,6 +449,7 @@ impl Engine {
         Ok(AcpPrep {
             allowed,
             subagents_cut,
+            digest: tools.digest(),
             agent: agent.clone(),
             argv: process::command_line(&program, &agent.command),
             env: env_of(content.as_deref()),
@@ -465,6 +475,7 @@ impl Engine {
         let AcpPrep {
             allowed,
             subagents_cut,
+            digest,
             agent,
             argv,
             env,
@@ -519,6 +530,10 @@ impl Engine {
                 return Err(Failed::retry(error));
             }
         };
+        if let Some(run) = st.run.as_mut() {
+            // CONTRACTS-4.md 10.6: what the tools gave this process.
+            run.digest = digest;
+        }
         if first && opencode {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
@@ -574,9 +589,10 @@ impl Engine {
     /// 5.10 again when the place was plain; its rules must end with those
     /// of the agent's entry, the `deny` of each tool that is off included.
     /// The answer holds the value of `OPENCODE_CONFIG_CONTENT`, with the
-    /// built-in tools that are off for the chat (10.5) and the sub-agents
-    /// of OpenCode of its organization (12.4). Nothing that they print is
-    /// logged: it holds the owner's providers.
+    /// built-in tools that are off for the chat (`off`, 10.5) and the
+    /// sub-agents of OpenCode of its organization (12.4). Nothing that they
+    /// print is logged: it holds the owner's providers.
+    #[allow(clippy::too_many_arguments)]
     async fn acp_owner_config(
         &self,
         chat: &Chat,
@@ -585,6 +601,7 @@ impl Engine {
         program: &str,
         place: &SidePlace<'_>,
         env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
+        off: &[String],
     ) -> Result<wire::ToolsConfig, Failed> {
         let wait = self.agent_waits().status;
         let env = env_of(None);
@@ -595,16 +612,7 @@ impl Engine {
             tracing::warn!(chat = %chat.chat_id, "the output of `debug config` of OpenCode is no JSON object");
             failed_of(process::config_failure(&agent.name))
         })?;
-        // CONTRACTS-4.md 10.5 and 12.4: the built-in tools that are off for
-        // the chat, and the sub-agents of OpenCode of its organization.
-        let facts = ChatFacts {
-            chat_id: chat.chat_id.clone(),
-            organization_id: place.project.organization_id.clone(),
-            workspace_id: place.workspace.workspace_id.clone(),
-            family: Some(Family::OpenCode),
-            nested: false,
-        };
-        let off = self.tool_memory().await.map_err(Failed::retry)?.off_builtins(&facts);
+        // CONTRACTS-4.md 12.4: the sub-agents of OpenCode of its organization.
         let subagents = self
             .store(|s| s.subagents_of(&place.project.organization_id, Family::OpenCode.name()))
             .map_err(Failed::retry)?;
@@ -614,7 +622,7 @@ impl Engine {
                 agents: &names.agents,
                 instruction_file: &self.instruction_file(&chat.chat_id).to_string_lossy(),
             },
-            &off,
+            off,
             &subagents,
         );
         let env = env_of(Some(&tools.content));
