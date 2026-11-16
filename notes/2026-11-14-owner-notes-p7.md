@@ -125,3 +125,8 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 ## p7-8, 16 Nov 2026, about 01:05: after the Mac ran out of memory
 
 > The Mac ran out of memory at 21:30 and Conductor was force-quit: every builder and gate died. You are the lead again, now on account b. First check your card folders: unfinished builder work is still on disk, uncommitted. Keep it and finish from it. Then continue your queue. To avoid another crash: one builder and one gate at a time in this workspace, Sonnet for plain cards, one check round per card. Push your branch after each merged card.
+
+## p7-9, 16 Nov 2026, about 12:45: after the Opus check of A714 and A713 stopped on a network error
+
+> continue
+
