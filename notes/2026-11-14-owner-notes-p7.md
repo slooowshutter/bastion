@@ -130,3 +130,7 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 
 > continue
 
+## p7-10, 16 Nov 2026: after the builder of A718 stopped on a network error
+
+> go on
+
