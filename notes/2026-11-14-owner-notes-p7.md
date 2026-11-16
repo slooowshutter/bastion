@@ -121,3 +121,7 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 > 4. One check round per card. A second round only for a security card or a blocker.
 > 5. Usage. Account a is near 60% of its 5-hour window (resets 23:50); account b's week went from 66% to 100% in seven hours today. Within the owner's roles of 13 Nov: builders are Sonnet sub-agents for plain cards and the phone screens, Opus only for hard or security cards and for the check round. Keep Progress and card statuses current so that a plain "continue" is enough after a limit stop.
 > The look is approved (owner, 13:00): keep building the phone screens.
+
+## p7-8, 16 Nov 2026, about 01:05: after the Mac ran out of memory
+
+> The Mac ran out of memory at 21:30 and Conductor was force-quit: every builder and gate died. You are the lead again, now on account b. First check your card folders: unfinished builder work is still on disk, uncommitted. Keep it and finish from it. Then continue your queue. To avoid another crash: one builder and one gate at a time in this workspace, Sonnet for plain cards, one check round per card. Push your branch after each merged card.
