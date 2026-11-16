@@ -93,7 +93,6 @@ impl Engine {
             let mut st = chat.state.lock().await;
             if st.acp.options.is_null() && st.run.is_none() && !self.start_runs(chat, &st) {
                 st.acp.models_only = true;
-                st.acp.failed = None;
                 self.begin_start(chat, &mut st);
             }
         }

@@ -325,7 +325,7 @@ impl Engine {
             .await
             .map_err(Failed::retry)?
             .ok_or_else(|| Failed::new(format!("{} is not installed on this host.", agent.name), "install"))?;
-        if !self.start_holds(chat, &*chat.state.lock().await, token) {
+        if !self.start_holds(chat, &*chat.state.lock().await, token)? {
             return Err(Failed::stopped());
         }
         let names = match self.side_ask(agent, account, Ask::McpNames).await {
@@ -405,7 +405,8 @@ impl Engine {
             Check::Allowed => true,
             Check::Refused(failed) => return Err(failed),
         };
-        if !self.start_holds(chat, st, token) {
+        self.pause_point("codex:spawn").await;
+        if !self.start_holds(chat, st, token)? {
             return Err(Failed::stopped());
         }
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;

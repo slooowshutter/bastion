@@ -1605,3 +1605,124 @@ fn walk_names(folder: &Path) -> Vec<String> {
     }
     names
 }
+
+// ------------------- the second check of 16 Nov: the stop of a chat's processes
+
+/// Second check, item 1: the planned stop of the engine while `debug
+/// config` of a start runs, with a child in its group that writes into the
+/// worktree: when `stop_agents` returns, the whole group is gone and nothing
+/// more is written; after the release, no `debug agent` and no `acp` start.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_stop_agents_ends_the_debug_config_of_a_start_and_its_group() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "writer-config");
+    a.c.set("debug-config", WILDCARD);
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let group = a.group().await;
+    a.c.w.engine.stop_agents().await;
+    for pid in &group {
+        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after stop_agents");
+    }
+    let late = a.c.folder().join("late.txt");
+    let written = std::fs::read(&late).expect("the child wrote").len();
+    a.c.set("release", "");
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(
+        std::fs::read(&late).expect("late.txt").len(),
+        written,
+        "written into the worktree after stop_agents"
+    );
+    assert!(a.starts("debug-agent").is_empty(), "{:?}", a.starts(""));
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+}
+
+/// Second check, item 2: a `debug config` that does not end in its wait
+/// fails the start, and its group is killed then, under the lock: an
+/// archive right after that finds nothing of it in the worktree.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_an_archive_after_a_debug_config_that_timed_out_finds_its_group_gone() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "slow-config");
+    a.c.w.engine.set_agent_waits(short(|waits| waits.status = Duration::from_secs(1)));
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let group = a.group().await;
+    let notice = error_notice(&a.c, &chat.chat_id, "could not read the MCP servers", 1).await;
+    assert_eq!(notice.action, "retry");
+    let id = a.c.workspace.workspace_id.clone();
+    let seen = preview(&a.c.w, &id).await.expect("the preview");
+    let archived = archive(&a.c.w, &id, choices(&seen, &[])).await.expect("the archive");
+    assert_eq!(archived.state, pb::WorkspaceState::Archived as i32);
+    for pid in &group {
+        assert!(!alive(*pid), "{pid} of the `debug config` that timed out lives after the archive");
+    }
+}
+
+/// Second check, item 2: `retry_chat` right after a `debug config` that
+/// timed out starts the next one alone, never beside the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_a_retry_after_a_debug_config_that_timed_out_runs_alone() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "slow-config");
+    a.c.w.engine.set_agent_waits(short(|waits| waits.status = Duration::from_secs(1)));
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let first = a.group().await;
+    error_notice(&a.c, &chat.chat_id, "could not read the MCP servers", 1).await;
+    a.c.retry(&chat.chat_id).await;
+    until("the second `debug config`", || a.starts("debug-config").len() == 2).await;
+    for pid in &first {
+        assert!(!alive(*pid), "{pid} of the first `debug config` runs beside the second");
+    }
+    a.c.set("release", "");
+}
+
+/// Second check, item 2: a `debug config` that ended leaves a child in its
+/// group that ignores `SIGTERM` and writes into the worktree: it is killed
+/// at the end of the command, so after `stop_chat` it is gone and writes
+/// nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_a_child_of_a_debug_config_that_ended_does_not_outlive_stop_chat() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("mode", "writer-ends");
+    a.c.set("debug-config", "not JSON");
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    let group = a.group().await;
+    error_notice(&a.c, &chat.chat_id, "could not read the MCP servers", 1).await;
+    a.c.stop_chat(&chat.chat_id).await;
+    for pid in &group {
+        assert!(!alive(*pid), "{pid} of the group of `debug config` lives after stop_chat");
+    }
+    let late = a.c.folder().join("late.txt");
+    let written = std::fs::read(&late).expect("the child wrote").len();
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    assert_eq!(
+        std::fs::read(&late).expect("late.txt").len(),
+        written,
+        "written into the worktree after stop_chat"
+    );
+}
+
+/// Second check, item 3: `list_models` while a start of `retry_chat` runs,
+/// after an older start failed, waits for the newer start and answers its
+/// models, not the failure of the older one.
+#[tokio::test(flavor = "multi_thread")]
+async fn e61_list_models_answers_the_start_that_runs_not_an_older_failure() {
+    let a = AcpWorld::new("text").await;
+    a.c.set("debug-config", "not JSON");
+    let chat = a.chat_of("opencode", DEEPSEEK).await;
+    a.c.send(&chat.chat_id, "one").await;
+    error_notice(&a.c, &chat.chat_id, "could not read the MCP servers", 1).await;
+    a.c.set("debug-config", r#"{"mcp": {}, "agent": {}}"#);
+    a.c.set("mode", "slow-config");
+    a.c.retry(&chat.chat_id).await;
+    a.group().await;
+    let listed = list_models(&a.c, &chat.chat_id);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!listed.is_finished(), "list_models answered before the start that runs ended");
+    a.c.set("release", "");
+    let models = listed.await.expect("the task").expect("the models of the newer start");
+    assert!(!models.models.is_empty());
+}

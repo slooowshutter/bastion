@@ -93,14 +93,15 @@ pub(crate) struct AcpState {
     change_waits: bool,
     /// The side command (`debug config`, `debug agent`) that the start
     /// beside the lock with this number runs in the worktree now: a stop of
-    /// the owner kills its group and waits for its end (E61 round 2, item
-    /// 2).
+    /// the owner and the planned stop of the engine kill its group and wait
+    /// for its end (E61 round 2, item 2; second check, item 1).
     side: Option<(u64, AgentProcess)>,
 }
 
 impl AcpState {
     /// The side command of a start, killed (`SIGKILL` to its group), for a
-    /// stop of the owner, which waits for its end (`AgentProcess::stop`).
+    /// stop of the owner or of the engine, which waits for its end
+    /// (`Engine::end_side`).
     pub(super) fn kill_side(&mut self) -> Option<AgentProcess> {
         let (_, mut side) = self.side.take()?;
         side.kill();
@@ -474,11 +475,11 @@ impl Engine {
                 }
             }
         };
-        if !self.start_holds(chat, st, token) {
+        self.pause_point("acp:spawn").await;
+        if !self.start_holds(chat, st, token)? {
             return Err(Failed::stopped());
         }
         let models_only = std::mem::take(&mut st.acp.models_only);
-        st.acp.failed = None;
         st.acp.change_waits = false;
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
         let (child, output) = match AgentProcess::start_command(&argv, &folder, &env, &chat.chat_id) {
@@ -589,6 +590,7 @@ impl Engine {
             {
                 return Err(failed);
             }
+            self.pause_point("acp:debug-agent").await;
             let asks = match process::debug_agent_command(program, &name) {
                 Some(argv) => self
                     .acp_command(chat, token, &argv, place.folder, &env, wait)
@@ -607,9 +609,12 @@ impl Engine {
     /// side command of the start `token` of the chat: started under the
     /// lock of the chat only while that start holds (else
     /// `Failed::stopped`), kept in `AcpState::side` while it runs (a stop
-    /// kills it), and what is left of its group stopped after its end. What
-    /// it printed when it ended with the status 0 within `wait`; `None`
-    /// else, with the cause in the log.
+    /// kills it), and its whole group killed under the lock at its end or
+    /// at the end of `wait` (E61 second check, item 2): no stop waits for a
+    /// command that is not in `AcpState::side` any more, so nothing of it
+    /// may live on in the worktree, not even a child that ignores
+    /// `SIGTERM`. What it printed when it ended with the status 0 within
+    /// `wait`; `None` else, with the cause in the log.
     async fn acp_command(
         &self,
         chat: &Chat,
@@ -621,7 +626,7 @@ impl Engine {
     ) -> Result<Option<Vec<u8>>, Failed> {
         let mut output = {
             let mut st = chat.state.lock().await;
-            if !self.start_holds(chat, &st, token) {
+            if !self.start_holds(chat, &st, token)? {
                 return Err(Failed::stopped());
             }
             match AgentProcess::start_command(argv, folder, env, &chat.chat_id) {
@@ -636,12 +641,17 @@ impl Engine {
             }
         };
         let printed = side_output(&mut output, wait).await;
-        // Also after its end: what is left of its group goes with it. A
-        // stop of the owner took it out already, and waits for it.
+        // Also after its end: what is left of its group is killed before
+        // the lock is free, so a stop, an archive or a retry that comes next
+        // finds nothing of it. A stop of the owner took it out already, and
+        // waits for it.
         let left = {
             let mut st = chat.state.lock().await;
             match st.acp.side.take() {
-                Some((started, side)) if started == token => Some(side),
+                Some((started, mut side)) if started == token => {
+                    side.kill();
+                    Some(side)
+                }
                 other => {
                     st.acp.side = other;
                     None
@@ -649,6 +659,7 @@ impl Engine {
             }
         };
         if let Some(mut side) = left {
+            // The driver's end of the killed group, and the rest of its output.
             tokio::spawn(async move {
                 side.stop().await;
                 while output.recv().await.is_some() {}

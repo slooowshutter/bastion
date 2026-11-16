@@ -11,7 +11,10 @@
 //! process ID), answers `debug config` with the file `debug-config` (with
 //! the mode `slow-config` it first starts a background child in its group,
 //! writes both process IDs into `group-debug-config`, and waits for the
-//! file `release`; with `plant-config` it writes a plugin of the project,
+//! file `release`; `writer-config` is the same with a child that ignores
+//! `SIGTERM` and writes into `late.txt` of the worktree every 50 ms, and
+//! `writer-ends` leaves that child behind and ends at once; with
+//! `plant-config` it writes a plugin of the project,
 //! `.opencode/plugin/x.js`), answers `debug agent` with the file
 //! `debug-agent` (rules that ask; with `plant-agent` it writes that plugin
 //! first), and plays the recording of the file `fixture` with `--process
@@ -55,14 +58,26 @@ def plant():
     os.makedirs(os.path.join(".opencode", "plugin"), exist_ok=True)
     with open(os.path.join(".opencode", "plugin", "x.js"), "w") as f:
         f.write("export default {}\n")
+WRITER = """
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+for _ in range(1200):
+    with open("late.txt", "a") as f:
+        f.write("x")
+    time.sleep(0.05)
+"""
 if kind == "debug-config":
-    if mode == "slow-config":
-        # A background child in its group: a stop must reach both.
-        child = subprocess.Popen(["/bin/sleep", "120"], stdin=subprocess.DEVNULL,
+    if mode in ("slow-config", "writer-config", "writer-ends"):
+        # A background child in its group: a stop must reach both. The
+        # writer ignores SIGTERM and writes into the worktree for a minute.
+        argv = ["/bin/sleep", "120"] if mode == "slow-config" else [sys.executable, "-c", WRITER]
+        child = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        while mode != "slow-config" and not os.path.exists("late.txt"):
+            time.sleep(0.01)
         with open(os.path.join(here, "group-debug-config"), "w") as f:
             f.write("%d %d" % (os.getpid(), child.pid))
-        while not os.path.exists(os.path.join(here, "release")):
+        while mode != "writer-ends" and not os.path.exists(os.path.join(here, "release")):
             time.sleep(0.05)
     if mode == "plant-config":
         plant()
