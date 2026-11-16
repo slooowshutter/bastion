@@ -1,0 +1,37 @@
+{
+ "name": "subagent",
+ "asked": "initialize, a new session, the model set, one prompt that hands work to the sub-agent helper, which has a model of its own (E417, CONTRACTS-4.md 12.4)",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/Users/owner/pitwall-build/p4/rec-7iXJ",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 11.366,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 12,
+ "kinds": {
+  "notification session/update agent_message_chunk": 2,
+  "notification session/update available_commands_update": 1,
+  "notification session/update tool_call": 1,
+  "notification session/update tool_call_update": 3,
+  "notification session/update usage_update": 1,
+  "response": 4
+ },
+ "saved": {
+  "session": "ses_e19a6c5e2ffepzR2SQ2DCO3RMz",
+  "default_model": "opencode/big-pickle",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 11.366
+}
