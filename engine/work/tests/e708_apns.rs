@@ -267,6 +267,7 @@ fn e708_token_form() {
 #[test]
 fn e708_arguments_hold_no_secret() {
     let plain: Vec<String> = [
+        "-q",
         "--silent",
         "--show-error",
         "--config",
@@ -283,7 +284,7 @@ fn e708_arguments_hold_no_secret() {
     let mut https = plain.clone();
     https.push("--http2".into());
     assert_eq!(curl_args(true, APNS_TIMEOUT), https);
-    assert_eq!(curl_args(false, Duration::from_secs(1))[5], "1");
+    assert_eq!(curl_args(false, Duration::from_secs(1))[6], "1");
 }
 
 /// 7.3: the config on the standard input of `curl`, line for line, with the
