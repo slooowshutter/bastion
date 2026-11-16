@@ -21,14 +21,22 @@
 //! entry, the account, the engine and the workspace, never from a project
 //! file: `wire::chat_args` (card E53) with the names of `config/read` and
 //! the profile of `codex_profile::sandbox_profile` (card E62), and
-//! `codex::process::command` for the environment.
+//! `agent_check::chat_env` for the environment (the one rule of
+//! `agent_env`, card E61).
+//!
+//! Card E61: a start runs in two parts, `codex_prepare` beside the lock of
+//! the chat (the check of 5.10, the side process, the profile) and
+//! `codex_spawn` under it, right before the program runs (the check of
+//! 5.10 again); a change of account copies the session file (13.2,
+//! `accounts.rs`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use pitwall_agent::codex::process::{self as codex_process, Launch, Side, SideError, approval_kind};
+use pitwall_agent::claude::driver::AgentProcess;
+use pitwall_agent::codex::process::{Side, SideError, approval_kind};
 use pitwall_agent::codex::side::{self as codex_side, CodexModel};
 use pitwall_agent::codex::wire::{self, ArgsError, ChatArgs, Input};
 use pitwall_agent::rpc::{self, Shape};
@@ -39,10 +47,10 @@ use pitwall_protocol::pb::prompt_block::Block;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
-use super::accounts::account_folder;
 use super::nested::NestedRepos;
 use super::project_config::Check;
 use super::{Chat, Failed, IMAGE_TYPES, Recorded, State, attachment_file, hub_tool};
+use crate::agent_check::{chat_env, engine_env, find_program};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
 /// The notice of 5.8 rule 6, with the first process of a chat.
@@ -71,8 +79,9 @@ pub(crate) struct CodexState {
     /// `retry_chat`, count from 0 again.
     pub(super) server_stops: u32,
     /// The process that ends was stopped for such a server the first time:
-    /// it starts once more, with the names read again.
-    restart: bool,
+    /// it starts once more, with the names read again. A stop of the owner
+    /// takes it back (E61 round 2, item 1).
+    pub(super) restart: bool,
     /// The repositories inside the workspace at the start of the open turn
     /// (5.7 rule 8). `None`: no turn, or a project with no git.
     nested: Option<NestedRepos>,
@@ -104,6 +113,19 @@ struct Conversation {
     allowed_config: bool,
     /// Those servers, each named once for each process.
     warned: HashSet<String>,
+    /// The engine stopped this process for a server that started against
+    /// the rule (5.8 rule 5).
+    server_stopped: bool,
+}
+
+/// A start of a Codex process, made beside the lock (`codex_prepare`): its
+/// entry, the program with its arguments, its folder, and the whole list of
+/// its variables.
+pub(crate) struct CodexPrep {
+    agent: pb::Agent,
+    argv: Vec<String>,
+    cwd: PathBuf,
+    env: Vec<(String, String)>,
 }
 
 /// Why a handshake failed (5.2).
@@ -136,6 +158,29 @@ type AgentAccount = (String, String);
 /// A model list, when it was read, and whether it is cut.
 type KeptModels = (Instant, Vec<CodexModel>, bool);
 
+/// The entry of a side ask that runs (`Sides::running`), taken out when its
+/// leader ends, also by a panic or a drop of its future: else every later
+/// ask of the same kind would join a sender that is gone.
+struct Running<'a> {
+    sides: &'a Sides,
+    key: (String, String, Ask),
+    /// The receiver of this leader: a newer entry of the same key stays.
+    receiver: Shared,
+}
+
+impl Drop for Running<'_> {
+    fn drop(&mut self) {
+        match self.sides.running.lock() {
+            Ok(mut running) => {
+                if running.get(&self.key).is_some_and(|kept| kept.same_channel(&self.receiver)) {
+                    running.remove(&self.key);
+                }
+            }
+            Err(_) => tracing::error!("the side processes: their lock is poisoned"),
+        }
+    }
+}
+
 /// The side processes of the engine (5.9): one at a time for an agent and
 /// an account, the answer of a running one shared, and the model lists
 /// kept for `MODEL_LIST_FRESH`.
@@ -146,28 +191,26 @@ pub(crate) struct Sides {
     models: Mutex<HashMap<AgentAccount, KeptModels>>,
 }
 
-/// The program of an agent (3.4): `agent_paths.<agent_id>` of
-/// `state/settings.json`, for `claude` also its `claude_path`, else the
-/// first `command[0]` in the `PATH` of the engine that is a regular file
-/// with an execute bit. The rule of card E57's `agent_check::find_program`,
-/// which was not built when this card ran: the lead can call that one here.
+/// The program of an agent (3.4), by E57's `agent_check::find_program`:
+/// `agent_paths.<agent_id>` of `state/settings.json`, for `claude` also its
+/// `claude_path`, else the first `command[0]` in the `PATH` of the engine.
+/// A settings file that cannot be read, or that is no JSON, counts as none,
+/// with the cause in the log. Blocking: an async caller runs it in
+/// `spawn_blocking` (`Engine::agent_program`).
 pub(crate) fn program_of(paths: &pitwall_core::Paths, agent: &pb::Agent) -> Option<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let settings = std::fs::read(paths.settings_file())
-        .ok()
-        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
-        .unwrap_or(Value::Null);
-    let named = settings["agent_paths"][&agent.agent_id]
-        .as_str()
-        .or_else(|| (agent.agent_id == "claude").then(|| settings["claude_path"].as_str()).flatten())
-        .filter(|path| !path.is_empty());
-    if let Some(named) = named {
-        return Some(PathBuf::from(named));
-    }
-    let name = agent.command.first().filter(|name| !name.is_empty() && !name.contains('/'))?;
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .map(|folder| folder.join(name))
-        .find(|program| std::fs::metadata(program).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+    let file = paths.settings_file();
+    let settings = match std::fs::read(&file) {
+        Ok(raw) => serde_json::from_slice::<Value>(&raw)
+            .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
+            .ok(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
+            None
+        }
+    };
+    let command0 = agent.command.first().map_or("", String::as_str);
+    find_program(&agent.agent_id, command0, settings.as_ref(), std::env::var_os("PATH").as_deref())
 }
 
 /// The provider of an entry (17.2). Empty: none.
@@ -197,6 +240,18 @@ fn with_profile(mut args: Vec<String>, profile: &[String; 3]) -> Option<Vec<Stri
     }
     args[at] = profile[0].clone();
     Some(args)
+}
+
+/// The line that answers an approval of Codex (9.2), made before its note
+/// so that an answer that cannot be made writes nothing: one of the
+/// answers of `wire::approval_answer` for the kind of the request, with
+/// its JSON `id`. `INVALID_ARGUMENT` for a decision that Codex does not
+/// take (`ALLOW_SESSION`, …).
+pub(super) fn codex_answer_line(request: &Value, decision: pb::ApprovalOption) -> Result<Vec<u8>, EngineError> {
+    let kind = approval_kind(request).ok_or_else(|| EngineError::internal("an approval of Codex", "its request is not an approval"))?;
+    let id = request.get("id").cloned().unwrap_or(Value::Null);
+    wire::approval_answer(&id, kind, decision)
+        .ok_or_else(|| EngineError::invalid("an approval of Codex is answered with ALLOW_ONCE, DENY or DENY_AND_STOP"))
 }
 
 /// The text of a notice at a failed start (5.2), and its action.
@@ -229,32 +284,51 @@ fn not_a_listed_model(model: &str, models: &[CodexModel], cut: bool) -> bool {
 }
 
 impl Engine {
-    /// Starts the process of a Codex chat (5.10, 5.8, 5.1, 5.2 step 1).
-    /// The answer to `initialize` comes to `codex_frame`. Before the
-    /// program runs: the check of the project's own config (5.10), then
-    /// the names of the owner's servers by `config/read` (5.8 rule 2), then
-    /// the sandbox profile (5.7). Each failure is a notice with its action
-    /// (18.6), and no program of the agent ran for the first.
-    pub(super) async fn codex_start(&self, chat: &Arc<Chat>, st: &mut State, agent: &pb::Agent) -> Result<(), Failed> {
-        let workspace = self.workspace(&st.row.workspace_id).map_err(Failed::retry)?;
+    /// The program of an agent (3.4, `program_of`), off the runtime.
+    pub(crate) async fn agent_program(&self, agent: &pb::Agent) -> Result<Option<PathBuf>, EngineError> {
+        let (paths, entry) = (self.paths().clone(), agent.clone());
+        tokio::task::spawn_blocking(move || program_of(&paths, &entry))
+            .await
+            .map_err(|error| EngineError::internal("the program of the agent", error))
+    }
+
+    /// What the start of a Codex process does before its program runs,
+    /// with no lock of the chat (5.10, 5.8, 5.7, 5.1): the check of the
+    /// project's own config (no program of the agent runs before it, not
+    /// even a side process), the program of 3.4, the names of the owner's
+    /// servers by `config/read` in a side process (5.8 rule 2: read again
+    /// at each start, never kept), the sandbox profile, the command line
+    /// and the environment (`agent_check::chat_env`: the one rule of the
+    /// variables, with `CODEX_HOME` of the account, 13.1). Each failure is
+    /// a notice with its action (18.6).
+    ///
+    /// The side process runs in `<root>/state/probe/` with no variable of
+    /// the workspace, and other chats of the account can share it (5.9): a
+    /// stop of the owner does not kill it, it never writes into the
+    /// worktree, and it ends at its answer or at `PROBE_WAIT`. A start that
+    /// a stop took back before it starts none (`start_holds`).
+    pub(super) async fn codex_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent, account: &str) -> Result<CodexPrep, Failed> {
+        let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
         // 5.10: no program of the agent runs before this, not even a side process.
-        let allowed = match self
+        if let Check::Refused(failed) = self
             .project_config_check(&workspace, &project, pb::AgentKind::Codex, &agent.name)
             .await
             .map_err(Failed::retry)?
         {
-            Check::Plain => false,
-            Check::Allowed => true,
-            Check::Refused(failed) => return Err(failed),
-        };
-        let program = program_of(self.paths(), agent)
+            return Err(failed);
+        }
+        let program = self
+            .agent_program(agent)
+            .await
+            .map_err(Failed::retry)?
             .ok_or_else(|| Failed::new(format!("{} is not installed on this host.", agent.name), "install"))?;
-        let account = st.row.account.clone();
-        // 5.8 rule 2: read again at each start, never kept.
-        let names = match self.side_ask(agent, &account, Ask::McpNames).await {
+        if !self.start_holds(chat, &*chat.state.lock().await, token)? {
+            return Err(Failed::stopped());
+        }
+        let names = match self.side_ask(agent, account, Ask::McpNames).await {
             Ok(result) => codex_side::parse_mcp_names(&result),
             Err(cause) => {
                 tracing::warn!(chat = %chat.chat_id, %cause, "the names of the MCP servers of Codex could not be read");
@@ -298,18 +372,45 @@ impl Engine {
             )
         })?;
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
-        // CONTRACTS-3.md 6.2: the engine plus the workspace, then the entry.
-        let mut env = workspace_env(self.paths(), &project, &workspace, &login);
-        env.extend(agent.env.iter().map(|variable| (variable.name.clone(), variable.value.clone())));
-        let launch = Launch {
-            program,
-            args,
+        let place = workspace_env(self.paths(), &project, &workspace, &login);
+        let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &place, &[]);
+        let mut argv = vec![program.to_string_lossy().into_owned()];
+        argv.extend(args);
+        Ok(CodexPrep {
+            agent: agent.clone(),
+            argv,
             cwd: folder,
             env,
-            codex_home: account_folder(&self.inner.options.home, "codex", &account),
+        })
+    }
+
+    /// The start of a prepared Codex process, under the lock of the chat,
+    /// right before its program runs (5.2 step 1): the check of 5.10 again
+    /// with the files of now (a place that turned not plain since the first
+    /// check refuses the start), the stop of the owner once more (it counts
+    /// `Chat::stops` before it waits for this lock, item 9), then the
+    /// process with exactly the environment of `codex_prepare`, its note
+    /// `process`, the line of 5.8 rule 6 with the first process of the
+    /// chat, and `initialize`. The answer comes to `codex_frame`.
+    pub(super) async fn codex_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: CodexPrep, token: u64) -> Result<(), Failed> {
+        let CodexPrep { agent, argv, cwd, env } = prep;
+        let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
+        let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
+        let allowed = match self
+            .project_config_check(&workspace, &project, pb::AgentKind::Codex, &agent.name)
+            .await
+            .map_err(Failed::retry)?
+        {
+            Check::Plain => false,
+            Check::Allowed => true,
+            Check::Refused(failed) => return Err(failed),
         };
+        self.pause_point("codex:spawn").await;
+        if !self.start_holds(chat, st, token)? {
+            return Err(Failed::stopped());
+        }
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
-        let (process, output) = match codex_process::start(&launch, &chat.chat_id) {
+        let (process, output) = match AgentProcess::start_command(&argv, &cwd, &env, &chat.chat_id) {
             Ok(started) => started,
             Err(error) => {
                 self.free_slot(&chat.chat_id);
@@ -323,9 +424,15 @@ impl Engine {
         };
         let resume = !st.row.native_session_id.is_empty();
         let first = !st.had_process;
-        let generation = self
-            .process_started(chat, st, process, output, String::new(), resume)
-            .map_err(Failed::retry)?;
+        let generation = match self.process_started(chat, st, process, output, String::new(), resume) {
+            Ok(generation) => generation,
+            Err(error) => {
+                // No conversation and no timer would ever end it: it is
+                // stopped, and its slot is free (E59 checker, finding 9).
+                self.begin_stop(chat, st, "stopped");
+                return Err(Failed::retry(error));
+            }
+        };
         if first {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }
@@ -342,6 +449,7 @@ impl Engine {
             interrupt_pending: false,
             allowed_config: allowed,
             warned: HashSet::new(),
+            server_stopped: false,
         });
         tokio::spawn(self.clone().codex_init_timer(chat.clone(), generation));
         if let Err(error) = self
@@ -573,6 +681,7 @@ impl Engine {
             return;
         }
         let agent_name = conversation.name.clone();
+        conversation.server_stopped = true;
         st.codex.server_stops += 1;
         if st.codex.server_stops >= 2 {
             let text = format!("The MCP server {name} of {agent_name} starts in this chat, and Pitwall cannot turn it off.");
@@ -715,13 +824,7 @@ impl Engine {
     /// the prompt, and the model and the effort of the chat when they are
     /// set.
     pub(super) async fn codex_prompt(&self, chat: &Arc<Chat>, st: &mut State, blocks: &[pb::PromptBlock]) -> Result<(), EngineError> {
-        st.codex.nested = match self.nested_repos(&chat.workspace_id).await {
-            Ok(lists) => lists,
-            Err(error) => {
-                tracing::warn!(%error, chat = %chat.chat_id, "the git repositories inside a workspace could not be listed at the start of a turn");
-                None
-            }
-        };
+        st.codex.nested = self.nested_start(chat).await;
         let workspace = self.workspace(&chat.workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
@@ -798,20 +901,9 @@ impl Engine {
     }
 
     /// The answer of the owner to an approval of Codex (9.2), after its
-    /// note: one of the answers of `wire::approval_answer` for the kind of
-    /// the request, with its JSON `id`.
-    pub(super) async fn codex_answer(
-        &self,
-        chat: &Arc<Chat>,
-        st: &mut State,
-        request: &Value,
-        decision: pb::ApprovalOption,
-    ) -> Result<(), EngineError> {
-        let kind = approval_kind(request).ok_or_else(|| EngineError::internal("an approval of Codex", "its request is not an approval"))?;
-        let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let line = wire::approval_answer(&id, kind, decision)
-            .ok_or_else(|| EngineError::invalid("an approval of Codex is answered with ALLOW_ONCE or DENY"))?;
-        self.send_line(chat, st, &line, None).await
+    /// note: the `line` of `codex_answer_line`.
+    pub(super) async fn codex_answer(&self, chat: &Arc<Chat>, st: &mut State, line: &[u8]) -> Result<(), EngineError> {
+        self.send_line(chat, st, line, None).await
     }
 
     /// The end of a turn of a Codex chat (after the session manager's
@@ -845,13 +937,16 @@ impl Engine {
         if !stopped && !ready && st.codex.run.is_some() {
             self.codex_start_failed(chat, st, Cause::Ended);
         }
-        st.codex.run = None;
-        if std::mem::take(&mut st.codex.restart)
-            && !self.chats_stopping()
-            && st.run.is_none()
-            && let Err(failed) = self.start_process(chat, st).await
-        {
-            self.notice_with(chat, st, pb::NoticeLevel::Error, &failed.text, failed.action, &failed.subject);
+        // A process that ended for another cause than a server of 5.8 rule
+        // 5 (the restarted one too, with no turn): the count starts again,
+        // so a later first start gets its one restart (E59 checker, 14).
+        if st.codex.run.take().is_some_and(|run| !run.server_stopped) {
+            st.codex.server_stops = 0;
+        }
+        // The one start more, with the names read again: beside the lock,
+        // as every start of Codex. A stop of the owner took it back.
+        if std::mem::take(&mut st.codex.restart) && !self.chats_stopping() && st.run.is_none() && !self.start_runs(chat, st) {
+            self.begin_start(chat, st);
         }
     }
 
@@ -949,13 +1044,13 @@ impl Engine {
                 Some(shared) => Err(shared.clone()),
                 None => {
                     let (sender, receiver) = watch::channel(None);
-                    running.insert(key.clone(), receiver);
-                    Ok(sender)
+                    running.insert(key.clone(), receiver.clone());
+                    Ok((sender, receiver))
                 }
             }
         };
-        let sender = match joined {
-            Ok(sender) => sender,
+        let (sender, receiver) = match joined {
+            Ok(leader) => leader,
             Err(mut shared) => {
                 let got = shared.wait_for(Option::is_some).await;
                 return match got {
@@ -963,6 +1058,14 @@ impl Engine {
                     Err(_) => Err("the side process that this ask joined ended with no answer".to_string()),
                 };
             }
+        };
+        // The entry goes when this leader ends in any way: its answer, a
+        // panic, or its future dropped (E59 checker, finding 10). A joined
+        // caller of a leader that did not answer gets an error at once.
+        let _entry = Running {
+            sides,
+            key: key.clone(),
+            receiver,
         };
         let line = match sides.lines.lock() {
             Ok(mut lines) => lines.entry((key.0.clone(), key.1.clone())).or_default().clone(),
@@ -972,9 +1075,6 @@ impl Engine {
             let _one_at_a_time = line.lock().await;
             self.side_run(agent, account, ask).await
         };
-        if let Ok(mut running) = sides.running.lock() {
-            running.remove(&key);
-        }
         sender.send_replace(Some(answer.clone()));
         answer
     }
@@ -983,24 +1083,21 @@ impl Engine {
     /// environment of 5.1 for the account (no workspace), the flags of
     /// `wire::side_args`, at most `PROBE_WAIT` in all.
     async fn side_run(&self, agent: &pb::Agent, account: &str, ask: Ask) -> Result<Value, String> {
-        let program = program_of(self.paths(), agent).ok_or_else(|| format!("{} is not installed on this host", agent.name))?;
+        let program = self
+            .agent_program(agent)
+            .await
+            .map_err(|error| error.message)?
+            .ok_or_else(|| format!("{} is not installed on this host", agent.name))?;
         let folder = self.paths().state().join("probe");
         tokio::fs::create_dir_all(&folder)
             .await
             .map_err(|error| format!("the folder of a side process could not be made: {error}"))?;
         let rest: Vec<String> = agent.command.iter().skip(1).cloned().collect();
-        let launch = Launch {
-            program,
-            args: wire::side_args(&rest, provider_of(agent)),
-            cwd: folder,
-            env: agent
-                .env
-                .iter()
-                .map(|variable| (variable.name.clone(), variable.value.clone()))
-                .collect(),
-            codex_home: account_folder(&self.inner.options.home, "codex", account),
-        };
-        let mut side = Side::start(&launch, pitwall_core::BUILD, self.agent_waits().probe)
+        let mut argv = vec![program.to_string_lossy().into_owned()];
+        argv.extend(wire::side_args(&rest, provider_of(agent)));
+        // The environment of 5.1 for the account, with no workspace (5.9).
+        let env = chat_env(&engine_env(), agent, &self.inner.options.home, account, &[], &[]);
+        let mut side = Side::start_command(&argv, &folder, &env, pitwall_core::BUILD, self.agent_waits().probe)
             .await
             .map_err(|error| error.to_string())?;
         let answer = match ask {
@@ -1115,6 +1212,32 @@ mod tests {
         assert!(!not_a_listed_model("gpt-5.6-luna", &listed, false));
         assert!(!not_a_listed_model("", &listed, false), "no model set: the agent chose");
         assert!(!not_a_listed_model("gpt-4", &listed, true), "a cut list proves nothing");
+    }
+
+    /// E59 checker, finding 10: the entry of a side ask goes when its
+    /// leader is dropped, and a newer entry of the same key stays.
+    #[test]
+    fn e61_the_entry_of_a_side_ask_goes_with_its_leader() {
+        let sides = Sides::default();
+        let key = ("codex".to_string(), "a".to_string(), Ask::Models);
+        let (_sender, receiver) = watch::channel(None);
+        sides.running.lock().expect("lock").insert(key.clone(), receiver.clone());
+        let entry = Running {
+            sides: &sides,
+            key: key.clone(),
+            receiver,
+        };
+        drop(entry);
+        assert!(sides.running.lock().expect("lock").is_empty(), "a dropped leader leaves no entry");
+        let (_old_sender, old) = watch::channel(None);
+        let (_new_sender, newer) = watch::channel(None);
+        sides.running.lock().expect("lock").insert(key.clone(), newer);
+        drop(Running {
+            sides: &sides,
+            key: key.clone(),
+            receiver: old,
+        });
+        assert!(sides.running.lock().expect("lock").contains_key(&key), "the newer entry stays");
     }
 
     #[test]

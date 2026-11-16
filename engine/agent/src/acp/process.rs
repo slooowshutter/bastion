@@ -1,6 +1,7 @@
 //! Card E60 (the lead), round 1. The conversation with one ACP agent
-//! process (CONTRACTS-5.md section 7), and the command lines and the
-//! environment of an OpenCode process (7.1).
+//! process (CONTRACTS-5.md section 7), and the command lines of an
+//! OpenCode process (7.1). Its environment is `agent_check::chat_env` of
+//! `pitwall-work`, the one rule of the variables of an agent (card E61).
 //!
 //! `Conversation` knows the order of the wire: the handshake (7.2, 7.5), a
 //! prompt (7.3), an interrupt (7.4), the requests of the agent (7.6), the
@@ -75,57 +76,21 @@ pub fn command_line(program: &str, command: &[String]) -> Vec<String> {
 }
 
 /// `<program> debug config` (7.1): the resolved config of OpenCode, in the
-/// folder of the workspace, with `environment(…, None)`. Only after the
-/// check of 5.10 passed: it loads the project's config and runs its plugins.
+/// folder of the workspace, with the environment of the chat and no
+/// `OPENCODE_CONFIG_CONTENT` (`agent_check::chat_env` of `pitwall-work`).
+/// Only after the check of 5.10 passed: it loads the project's config and
+/// runs its plugins.
 pub fn debug_config_command(program: &str) -> Vec<String> {
     vec![program.to_string(), "debug".to_string(), "config".to_string()]
 }
 
 /// `<program> debug agent <agent>` (7.1), in the folder of the workspace,
-/// with `environment(…, Some(<OPENCODE_CONFIG_CONTENT>))`. `None` for a name
+/// with the environment of the chat and `OPENCODE_CONFIG_CONTENT`. `None`
+/// for a name
 /// that starts with `-`: OpenCode would read it as a flag, so that agent
 /// cannot be checked, and the start fails with `agent_failure`.
 pub fn debug_agent_command(program: &str, agent: &str) -> Option<Vec<String>> {
     (!agent.starts_with('-')).then(|| vec![program.to_string(), "debug".to_string(), "agent".to_string(), agent.to_string()])
-}
-
-/// The environment of a process of an ACP agent (7.1), as the whole list:
-/// the caller clears the environment of the child and gives it exactly this
-/// list. In this order, a later variable in place of an earlier one with the
-/// same name:
-///
-/// 1. `engine`, the variables of the engine, without each one whose name
-///    starts with `OPENCODE_`, except `OPENCODE_CONFIG` and
-///    `OPENCODE_CONFIG_DIR` (they name the owner's own config). Names
-///    compare with their case.
-/// 2. `workspace`, the variables of the workspace (CONTRACTS-3.md 6.2).
-/// 3. `entry`, the `env` of the agent entry (3.1 refuses there every name
-///    that starts with `OPENCODE_CONFIG`).
-/// 4. `OPENCODE_CONFIG_CONTENT` = `config_content`, when it is given: the
-///    value of `wire::opencode_config` for a chat of the flavor `opencode`.
-///    `None` for a plain ACP agent and for `debug config`.
-pub fn environment(
-    engine: &[(String, String)],
-    workspace: &[(String, String)],
-    entry: &[(String, String)],
-    config_content: Option<&str>,
-) -> Vec<(String, String)> {
-    let mut env: Vec<(String, String)> = Vec::new();
-    let mut put = |name: &str, value: &str| {
-        env.retain(|(other, _)| other != name);
-        env.push((name.to_string(), value.to_string()));
-    };
-    let kept = |name: &str| !name.starts_with("OPENCODE_") || name == "OPENCODE_CONFIG" || name == "OPENCODE_CONFIG_DIR";
-    for (name, value) in engine.iter().filter(|(name, _)| kept(name)) {
-        put(name, value);
-    }
-    for (name, value) in workspace.iter().chain(entry) {
-        put(name, value);
-    }
-    if let Some(content) = config_content {
-        put(wire::CONFIG_VARIABLE, content);
-    }
-    env
 }
 
 /// One permission rule of an agent of OpenCode, as `debug agent` prints
@@ -1018,10 +983,6 @@ mod tests {
 
     const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
 
-    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-        list.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
-    }
-
     fn parsed(line: &[u8]) -> Value {
         serde_json::from_slice(line).expect("a line is JSON")
     }
@@ -1133,40 +1094,9 @@ mod tests {
         assert_eq!(debug_agent_command("/o", "a-b").map(|args| args.len()), Some(4));
     }
 
-    #[test]
-    fn e60_the_environment_drops_the_opencode_variables_of_the_engine() {
-        let engine = pairs(&[
-            ("PATH", "/bin"),
-            ("OPENCODE_PERMISSION", "{\"bash\":\"allow\"}"),
-            ("OPENCODE_CONFIG", "/home/me/oc.json"),
-            ("OPENCODE_CONFIG_DIR", "/home/me/oc"),
-            ("OPENCODE_CONFIG_CONTENT", "{\"mcp\":{}}"),
-            ("OPENCODE_SERVER_PASSWORD", "x"),
-            ("opencode_lower", "kept: names compare with their case"),
-            ("HOME", "/home/me"),
-        ]);
-        let workspace = pairs(&[("PITWALL_WORKSPACE", "w"), ("HOME", "/home/ws")]);
-        let entry = pairs(&[("LOG", "1"), ("PITWALL_WORKSPACE", "entry")]);
-        let env = environment(&engine, &workspace, &entry, Some("{\"permission\":{}}"));
-        assert_eq!(
-            env,
-            pairs(&[
-                ("PATH", "/bin"),
-                ("OPENCODE_CONFIG", "/home/me/oc.json"),
-                ("OPENCODE_CONFIG_DIR", "/home/me/oc"),
-                ("opencode_lower", "kept: names compare with their case"),
-                ("HOME", "/home/ws"),
-                ("LOG", "1"),
-                ("PITWALL_WORKSPACE", "entry"),
-                ("OPENCODE_CONFIG_CONTENT", "{\"permission\":{}}"),
-            ])
-        );
-        // `debug config` and a plain ACP agent: no variable of the engine.
-        let plain = environment(&engine, &workspace, &entry, None);
-        assert!(plain.iter().all(|(name, _)| name != "OPENCODE_CONFIG_CONTENT"), "{plain:?}");
-        assert!(plain.iter().any(|(name, _)| name == "OPENCODE_CONFIG"));
-    }
-
+    /// The value of `OPENCODE_CONFIG_CONTENT` (the variable itself is put
+    /// last by `agent_check::chat_env`, whose tests hold it: E61 round 2,
+    /// item 6).
     #[test]
     fn e60_the_config_variable_is_the_one_of_opencode_config() {
         let servers = vec!["gitnexus".to_string()];
@@ -1176,10 +1106,8 @@ mod tests {
             agents: &agents,
             instruction_file: "/root/state/chats/c/instruction.md",
         });
-        let env = environment(&[], &[], &[], Some(&content));
-        let (name, value) = env.last().expect("the variable");
-        assert_eq!(name, "OPENCODE_CONFIG_CONTENT");
-        let value = parsed(value.as_bytes());
+        assert_eq!(wire::CONFIG_VARIABLE, "OPENCODE_CONFIG_CONTENT");
+        let value = parsed(content.as_bytes());
         assert_eq!(value["mcp"], json!({"gitnexus":{"enabled":false}}));
         assert_eq!(value["permission"], json!({"bash":"ask","edit":"ask"}));
         assert_eq!(value["instructions"], json!(["/root/state/chats/c/instruction.md"]));

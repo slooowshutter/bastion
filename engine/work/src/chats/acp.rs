@@ -28,35 +28,41 @@
 //! `Engine::process_started` (the slot, the number, the tasks and the note
 //! `process` of a process that started: `chats.rs`), `Engine::notice_with`
 //! (a notice with its action of 18.6), `Engine::agent_waits` (the waits of
-//! section 20, short in a test), `codex::program_of` (3.4), `Failed`, and
-//! the process driver's `AgentProcess::start_command(argv, cwd, env,
+//! section 20, short in a test), `Engine::agent_program` (3.4), `Failed`,
+//! and the process driver's `AgentProcess::start_command(argv, cwd, env,
 //! chat_id)`, which clears the engine's environment and gives the child
-//! exactly `env` (as `codex::process::start` does for Codex).
+//! exactly `env`.
+//!
+//! Card E61: the start runs in two parts, `acp_prepare` beside the lock of
+//! the chat and `acp_spawn` under it; an answer of the owner takes a
+//! `choice_id` (9.3, `acp_choice`).
 //!
 //! **Every variable of the process** is built here from the entry, the
 //! engine and the workspace, never from a project file:
-//! `process::environment` (the `OPENCODE_` rule of 7.1) with the value of
-//! `wire::opencode_config` for the flavor `opencode`.
+//! `agent_check::chat_env` (the `OPENCODE_` rule of 7.1 is in its
+//! `agent_env`) with the value of `wire::opencode_config` for the flavor
+//! `opencode`.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use pitwall_agent::acp::process::{self, Configured, Conversation, Setup, Step, Waits};
+use pitwall_agent::acp::process::{self, Configured, Conversation, OutputError, Setup, Step, Waits};
 use pitwall_agent::acp::wire::{self, Block, OpencodeConfig};
-use pitwall_agent::claude::driver::AgentProcess;
-use pitwall_agent::{Source, notes, rpc};
+use pitwall_agent::claude::driver::{AgentProcess, Output};
+use pitwall_agent::{Source, rpc};
 use pitwall_core::EngineError;
 use pitwall_core::limits::APPROVAL_CHOICES_MAX;
 use pitwall_protocol::pb;
-use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::prompt_block::Block as PromptBlock;
+use pitwall_store::ProjectRow;
 use serde_json::Value;
+use tokio::sync::mpsc;
 
-use super::codex::program_of;
 use super::project_config::Check;
-use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, hub_tool, start_instruction};
+use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, approval_note, hub_tool, start_instruction};
+use crate::agent_check::{chat_env, engine_env};
 use crate::engine::{Engine, workspace_env, workspace_folder};
 
 /// The variables of a process, in their order.
@@ -85,9 +91,23 @@ pub(crate) struct AcpState {
     /// not take it (a turn, a handshake or another change ran): it is set at
     /// the next moment that the process is idle (7.3, 11.3).
     change_waits: bool,
+    /// The side command (`debug config`, `debug agent`) that the start
+    /// beside the lock with this number runs in the worktree now: a stop of
+    /// the owner and the planned stop of the engine kill its group and wait
+    /// for its end (E61 round 2, item 2; second check, item 1).
+    side: Option<(u64, AgentProcess)>,
 }
 
 impl AcpState {
+    /// The side command of a start, killed (`SIGKILL` to its group), for a
+    /// stop of the owner or of the engine, which waits for its end
+    /// (`Engine::end_side`).
+    pub(super) fn kill_side(&mut self) -> Option<AgentProcess> {
+        let (_, mut side) = self.side.take()?;
+        side.kill();
+        Some(side)
+    }
+
     /// The process of now has its session: step 2 of its handshake
     /// answered, with the `configOptions` that it gave, if any (11.2).
     pub(super) fn session_up(&self) -> bool {
@@ -114,12 +134,17 @@ struct AcpRun {
     change_due: bool,
 }
 
-/// The variables of the engine whose name and value are both UTF-8, in
-/// their order (7.1: the environment of 5.1 starts with the engine's own).
-fn engine_env() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .collect()
+/// A start of an ACP process, made beside the lock (`acp_prepare`): its
+/// entry, its command line, its whole environment, its folder, and the
+/// start instruction of a plain ACP agent (15.3; empty for OpenCode).
+pub(crate) struct AcpPrep {
+    /// The owner allowed the project's own config of OpenCode (5.10).
+    allowed: bool,
+    agent: pb::Agent,
+    argv: Vec<String>,
+    env: Env,
+    folder: std::path::PathBuf,
+    instruction: String,
 }
 
 /// The start instruction of an OpenCode chat (section 15), mode 0600. A
@@ -138,12 +163,29 @@ fn write_instruction(path: &Path, text: &str) -> std::io::Result<()> {
     file.sync_all()
 }
 
-/// The option ID of an answer of the owner (9.3): the first usable option
-/// of the request (at most `APPROVAL_CHOICES_MAX`, as the decoder makes the
-/// choices) whose kind is `decision`; `None` for `DENY` of a request with no
-/// usable option (the outcome `cancelled`).
+/// The option ID of an answer of the owner (9.3): the first choice of the
+/// card whose kind is `decision`, from the same list as the decoder's
+/// choices (`usable_options`: an option with no `optionId` is a choice
+/// with an empty ID, and counts in `APPROVAL_CHOICES_MAX`), so that the
+/// buttons of the card and the answers taken agree (E61 round 2, item 13);
+/// `None` for `DENY` of a request with no usable option (the outcome
+/// `cancelled`).
 fn option_for(request: &Value, decision: pb::ApprovalOption) -> Result<Option<String>, EngineError> {
-    let usable: Vec<(String, pb::ApprovalOption)> = request
+    let usable = usable_options(request);
+    if let Some((id, _)) = usable.iter().find(|(_, kind)| *kind == decision) {
+        return Ok(Some(id.clone()));
+    }
+    if usable.is_empty() && decision == pb::ApprovalOption::Deny {
+        return Ok(None);
+    }
+    Err(EngineError::invalid("the agent offered no answer of this kind"))
+}
+
+/// The usable options of a request (9.3), in their order, as the decoder
+/// makes its choices: an entry with a kind that the engine knows, at most
+/// `APPROVAL_CHOICES_MAX`; its `optionId` (empty when it has none) and kind.
+fn usable_options(request: &Value) -> Vec<(String, pb::ApprovalOption)> {
+    request
         .pointer("/params/options")
         .and_then(Value::as_array)
         .into_iter()
@@ -155,25 +197,56 @@ fn option_for(request: &Value, decision: pb::ApprovalOption) -> Result<Option<St
                 "reject_once" | "reject_always" => pb::ApprovalOption::Deny,
                 _ => return None,
             };
-            Some((option.get("optionId")?.as_str()?.to_string(), kind))
+            let id = option.get("optionId").and_then(Value::as_str).unwrap_or_default();
+            Some((id.to_string(), kind))
         })
         .take(APPROVAL_CHOICES_MAX)
-        .collect();
-    if let Some((id, _)) = usable.iter().find(|(_, kind)| *kind == decision) {
-        return Ok(Some(id.clone()));
-    }
-    if usable.is_empty() && decision == pb::ApprovalOption::Deny {
-        return Ok(None);
-    }
-    Err(EngineError::invalid("the agent offered no answer of this kind"))
+        .collect()
 }
 
-/// 9.1 rule 2 and 9.3, before the note of an answer of the owner to an
-/// approval of ACP: `INVALID_ARGUMENT` when the options of the agent's
-/// request cannot carry `decision`. Then nothing is written, the agent gets
-/// no line, and the card stays.
-pub(super) fn acp_answer_check(request: &Value, decision: pb::ApprovalOption) -> Result<(), EngineError> {
-    option_for(request, decision).map(|_| ())
+/// The outcome of the note of a choice of this kind (9.3).
+fn outcome_of(kind: pb::ApprovalOption) -> pb::ApprovalOutcome {
+    match kind {
+        pb::ApprovalOption::AllowOnce => pb::ApprovalOutcome::AllowOnce,
+        pb::ApprovalOption::AllowSession => pb::ApprovalOutcome::AllowSession,
+        _ => pb::ApprovalOutcome::Deny,
+    }
+}
+
+/// The answer of the owner to an approval of ACP (9.1 rule 2, 9.3), before
+/// its note: the option ID to send (`None`: the outcome `cancelled` of the
+/// "Deny" of a request with no usable choice) and the outcome of the note.
+/// With `choice_id`, it must be one of the `choices` of the pending request
+/// (the decoder's, whose ID can be cut at `EVENT_NAME_MAX_BYTES`: the
+/// option at the same place is sent) or an option ID of it, and the outcome
+/// is its kind. With none, the first choice whose kind is `decision`.
+/// `INVALID_ARGUMENT` else: nothing is written, the agent gets no line,
+/// and the card stays.
+pub(super) fn acp_choice(
+    request: &Value,
+    choices: &[pb::ApprovalChoice],
+    choice_id: &str,
+    decision: pb::ApprovalOption,
+) -> Result<(Option<String>, pb::ApprovalOutcome), EngineError> {
+    if choice_id.is_empty() {
+        let option = option_for(request, decision)?;
+        let outcome = match option {
+            Some(_) => outcome_of(decision),
+            None => pb::ApprovalOutcome::Deny,
+        };
+        return Ok((option, outcome));
+    }
+    let usable = usable_options(request);
+    let at = choices
+        .iter()
+        .position(|choice| choice.id == choice_id)
+        .or_else(|| usable.iter().position(|(id, _)| id == choice_id))
+        .ok_or_else(|| EngineError::invalid("this is not a choice of the approval"))?;
+    let (id, kind) = usable
+        .get(at)
+        .filter(|(id, _)| !id.is_empty())
+        .ok_or_else(|| EngineError::invalid("this is not a choice of the approval"))?;
+    Ok((Some(id.clone()), outcome_of(*kind)))
 }
 
 /// A failure of the conversation as the session manager writes it.
@@ -181,16 +254,52 @@ fn failed_of(failure: process::Failure) -> Failed {
     Failed::new(failure.text, failure.action)
 }
 
+/// Where the side commands of an OpenCode start run (7.1): the folder of
+/// the workspace, and whether its place was plain at the first check of
+/// 5.10, so that it is checked again before each `debug agent` (item 3).
+struct SidePlace<'a> {
+    folder: &'a Path,
+    workspace: &'a pb::Workspace,
+    project: &'a ProjectRow,
+    plain: bool,
+}
+
+/// What a side command printed, as `process::command_output` reads it,
+/// with the process left to the caller, so that a stop of the owner can
+/// kill it while it runs: its lines, each with a line end, when it ends
+/// with the status 0 within `wait`.
+async fn side_output(output: &mut mpsc::Receiver<Output>, wait: Duration) -> Result<Vec<u8>, OutputError> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let (mut printed, mut too_long) = (Vec::new(), false);
+    loop {
+        match tokio::time::timeout_at(deadline, output.recv()).await {
+            Err(_) => return Err(OutputError::Wait(wait)),
+            Ok(Some(Output::Line(line))) => {
+                printed.extend_from_slice(&line);
+                printed.push(b'\n');
+            }
+            Ok(Some(Output::TooLong)) => too_long = true,
+            // Nothing is written to it.
+            Ok(Some(Output::NotWritten)) => {}
+            Ok(Some(Output::Exit { code: Some(0), .. })) if !too_long => return Ok(printed),
+            Ok(Some(Output::Exit { .. })) if too_long => return Err(OutputError::TooLong),
+            Ok(Some(Output::Exit { code, signal })) => return Err(OutputError::Status { code, signal }),
+            Ok(None) => return Err(OutputError::Status { code: None, signal: None }),
+        }
+    }
+}
+
 impl Engine {
-    /// Starts the process of an ACP chat (7.1, 7.2 step 1). In this order,
-    /// and no program of the agent before the first one:
+    /// What the start of an ACP process does before its program runs, with
+    /// no lock of the chat (7.1; lead additions 2 and 20 of card E61). In
+    /// this order, and no program of the agent before the first one:
     ///
     /// 1. For the flavor `opencode`, the check of 5.10
     ///    (`project_config_check` with the kind `ACP` and the name of the
     ///    entry): `Refused` is the error as it is (its notice has the action
-    ///    `project_config` or `fix_on_host`); `Allowed` is kept for step 7.
-    ///    A plain ACP agent (no flavor) has no check.
-    /// 2. The program of 3.4 (`codex::program_of`); none: the notice
+    ///    `project_config` or `fix_on_host`). A plain ACP agent (no flavor)
+    ///    has no check.
+    /// 2. The program of 3.4 (`Engine::agent_program`); none: the notice
     ///    "<name> is not installed on this host." with the action `install`.
     /// 3. For the flavor `opencode`: `<program> debug config` in the folder
     ///    of the workspace, with the environment of the chat and without
@@ -199,9 +308,7 @@ impl Engine {
     ///    or no end in time: "Pitwall could not read the MCP servers of
     ///    <name>." with `retry`. Then `debug agent <name>` for each agent
     ///    with a wildcard rule (7.1), each at most `agent_waits().status`;
-    ///    rules that do not ask before every command and every edit
-    ///    (`process::agent_asks`: the last rule with the pattern `*` for
-    ///    `bash` or `edit` is not `ask`, or a later rule allows), or no
+    ///    rules that do not ask before every command and every edit, or no
     ///    answer: "The agent <name> of your OpenCode config allows commands
     ///    or edits with a rule that Pitwall cannot override. Change its
     ///    permission in the config of OpenCode." with `fix_on_host`.
@@ -209,36 +316,27 @@ impl Engine {
     ///    `<root>/state/chats/<chat_id>/instruction.md` (mode 0600) with
     ///    `start_instruction` (section 15). A plain ACP agent gets it in its
     ///    first prompt (15.3).
-    /// 5. The command line of 7.1 (`command` as it is, no argument added),
-    ///    in the folder of the workspace, with the environment of
-    ///    CONTRACTS-3.md 6.2 (the engine plus `workspace_env`), then the
-    ///    `env` of the entry, every `OPENCODE_` variable of the engine
-    ///    removed but `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`, and for
-    ///    the flavor `opencode` `OPENCODE_CONFIG_CONTENT` from
-    ///    `acp::wire::opencode_config(…)` with the servers to turn off, the
-    ///    agents and the instruction file. A planned stop of the engine or
-    ///    an archive of the workspace that began during step 3 starts
-    ///    nothing. `take_slot` first; a start that fails frees it
-    ///    (`free_slot`) and is "<name> did not start. The log of the engine
-    ///    has the cause." with `retry` (the path in the log).
-    /// 6. `process_started` (the note `process`; a note that cannot be
-    ///    written stops the process), then with the first process of a
-    ///    chat of the flavor `opencode` the notice of 7.1 with the level
-    ///    `info`: "Your own MCP servers of OpenCode are off in a Pitwall
-    ///    chat. The tools of Pitwall are on." (`st.had_process` is false
-    ///    before the first one).
-    /// 7. `initialize` of 7.2 step 1, with the timers of 5.2 (each request
-    ///    of the handshake `agent_waits().init`, the whole of it
-    ///    `agent_waits().init_max`). The rest of the handshake goes on in
-    ///    `acp_frame`: `session/new` with the hub entry of section 14 in
-    ///    `mcpServers`, or `session/resume` or `session/load` by 7.5 (with
-    ///    neither: `session/new` and the warning of 7.5), then step 3 (the
-    ///    model and the effort, 7.2; for the start of `list_models` before
-    ///    the first prompt instead, 11.2). After an allowed start the digest
-    ///    is taken again when the session is up (`allow_project_config_again`,
-    ///    5.10 rule 7). The process is ready after the last answer of the
-    ///    handshake: `run.ready` true, `set_slot(…, Some(now))`, then
-    ///    `start_head(chat, st, false)`, as `codex_ready` does.
+    /// 5. The command line of 7.1 (`command` as it is, no argument added)
+    ///    and the environment of `agent_check::chat_env` (the engine with
+    ///    the workspace on top, the `OPENCODE_` rule of `agent_env`, the
+    ///    `env` of the entry), and for the flavor `opencode`
+    ///    `OPENCODE_CONFIG_CONTENT` from `acp::wire::opencode_config(…)`.
+    ///
+    /// Then `acp_spawn` runs under the lock, after the checks of
+    /// `Engine::start_holds` (no stop asked, no planned stop of the
+    /// engine, no archive): `take_slot`, the process (a start that fails
+    /// frees the slot and is "<name> did not start. The log of the engine
+    /// has the cause." with `retry`), `process_started` (the note
+    /// `process`; a note that cannot be written stops the process), the
+    /// line of 7.1 with the first process of a chat of the flavor
+    /// `opencode`, and `initialize` of 7.2 step 1 with the timers of 5.2.
+    /// The rest of the handshake goes on in `acp_frame`: `session/new`
+    /// with the hub entry of section 14 in `mcpServers`, or
+    /// `session/resume` or `session/load` by 7.5, then step 3 (the model
+    /// and the effort, 7.2; for the start of `list_models` before the first
+    /// prompt instead, 11.2). After an allowed start the digest is taken
+    /// again when the session is up (5.10 rule 7). The process is ready
+    /// after the last answer of the handshake.
     ///
     /// Every failure of the handshake (no answer, an error answer, a
     /// `protocolVersion` other than `ACP_PROTOCOL_VERSION`: "This agent
@@ -247,12 +345,18 @@ impl Engine {
     /// `choose_model`; the words of 7.2: `login`; a resume refused:
     /// `new_session`; else `retry`) stops the process with `begin_stop` and
     /// writes its notice with `notice_with`; the prompt stays `ACCEPTED`.
-    pub(super) async fn acp_start(&self, chat: &Arc<Chat>, st: &mut State, agent: &pb::Agent) -> Result<(), Failed> {
-        let models_only = std::mem::take(&mut st.acp.models_only);
-        st.acp.failed = None;
-        st.acp.change_waits = false;
+    ///
+    /// Each side command starts only while the start holds
+    /// (`Engine::start_holds`: no stop of the owner, no archive, no planned
+    /// stop of the engine since it began), and runs as the chat's side
+    /// command (`AcpState::kill_side`), so `stop_chat` and an archive kill
+    /// its group and wait for it. With a place that was plain at the first
+    /// check, the check of 5.10 runs again before each `debug agent`: `debug
+    /// config` loads the project's config and its plugins, and `debug
+    /// agent` would run what it wrote (E61 round 2, items 2 and 3).
+    pub(super) async fn acp_prepare(&self, chat: &Chat, token: u64, agent: &pb::Agent) -> Result<AcpPrep, Failed> {
         let opencode = agent.flavor == "opencode";
-        let workspace = self.workspace(&st.row.workspace_id).map_err(Failed::retry)?;
+        let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
         self.not_archived(&workspace).map_err(Failed::retry)?;
         let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
         let folder = workspace_folder(self.paths(), &project, &workspace);
@@ -269,31 +373,47 @@ impl Engine {
                 Check::Refused(failed) => return Err(failed),
             },
         };
-        // 3.4 reads the settings file and looks along `PATH`: disk work.
-        let (paths, entry) = (self.paths().clone(), agent.clone());
-        let program = tokio::task::spawn_blocking(move || program_of(&paths, &entry))
+        // 3.4 reads the settings file and looks along `PATH`: off the runtime.
+        let program = self
+            .agent_program(agent)
             .await
-            .map_err(|error| Failed::retry(EngineError::internal("the program of the agent", error)))?
+            .map_err(Failed::retry)?
             .ok_or_else(|| Failed::new(format!("{} is not installed on this host.", agent.name), "install"))?
             .to_string_lossy()
             .into_owned();
         let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
-        let engine = engine_env();
         let place = workspace_env(self.paths(), &project, &workspace, &login);
-        let entry: Vec<(String, String)> = agent
-            .env
-            .iter()
-            .map(|variable| (variable.name.clone(), variable.value.clone()))
-            .collect();
-        // 7.1: the environment of the chat, with or without the variable of OpenCode.
-        let env_of = |content: Option<&str>| process::environment(&engine, &place, &entry, content);
+        let home = self.inner.options.home.clone();
+        // 7.1: the environment of the chat, by the one rule of the
+        // variables (`agent_check::chat_env`; ACP has the account `a`), with
+        // or without the variable of OpenCode.
+        let engine = engine_env();
+        let env_of = |content: Option<&str>| {
+            let extra: Vec<(String, String)> = content
+                .map(|content| (wire::CONFIG_VARIABLE.to_string(), content.to_string()))
+                .into_iter()
+                .collect();
+            chat_env(&engine, agent, &home, "a", &place, &extra)
+        };
         let instruction = start_instruction(&project, &workspace);
         let content = match opencode {
             false => None,
             true => {
-                let file = self.paths().chat(&chat.chat_id).join("instruction.md");
-                let content = self.acp_owner_config(chat, agent, &program, &folder, &env_of, &file).await?;
-                tokio::task::block_in_place(|| write_instruction(&file, &instruction)).map_err(|error| {
+                let file = self.instruction_file(&chat.chat_id);
+                let side = SidePlace {
+                    folder: &folder,
+                    workspace: &workspace,
+                    project: &project,
+                    plain: !allowed,
+                };
+                let content = self.acp_owner_config(chat, token, agent, &program, &side, &env_of).await?;
+                tokio::task::spawn_blocking({
+                    let (file, instruction) = (file.clone(), instruction.clone());
+                    move || write_instruction(&file, &instruction)
+                })
+                .await
+                .map_err(|error| Failed::retry(EngineError::internal("the instruction file", error)))?
+                .map_err(|error| {
                     tracing::error!(%error, chat = %chat.chat_id, "the instruction file of an OpenCode chat could not be written");
                     Failed::new(
                         format!(
@@ -306,17 +426,61 @@ impl Engine {
                 Some(content)
             }
         };
-        let env = env_of(content.as_deref());
-        let argv = process::command_line(&program, &agent.command);
-        // `debug config` and `debug agent` can take `AGENT_STATUS_WAIT`
-        // each: a planned stop of the engine, or an archive of the
-        // workspace, that began meanwhile waits for the lock of this chat,
-        // and no agent starts for it.
-        if self.chats_stopping() {
-            return Err(Failed::retry(EngineError::new(ErrorCode::ShuttingDown, "the engine stops")));
+        Ok(AcpPrep {
+            allowed,
+            agent: agent.clone(),
+            argv: process::command_line(&program, &agent.command),
+            env: env_of(content.as_deref()),
+            folder,
+            // 15.2: OpenCode has it in its file; 15.3: a plain agent in a block.
+            instruction: if opencode { String::new() } else { instruction },
+        })
+    }
+
+    /// The start of a prepared ACP process, under the lock of the chat,
+    /// right before its program runs: for the flavor `opencode` with a
+    /// place that was plain, the check of 5.10 again with the files of now
+    /// (a place that turned not plain since the first check refuses the
+    /// start), then the process and its handshake (`acp_prepare`'s doc).
+    /// A place that the owner allowed is not checked again here: `debug
+    /// config` itself writes into `.opencode/` at the first start of a
+    /// plugin (5.10 rule 9), and rule 7 takes the digest again when the
+    /// session is up.
+    ///
+    /// After that check the stop of the owner is compared once more: it
+    /// counts `Chat::stops` before it waits for this lock (item 9).
+    pub(super) async fn acp_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: AcpPrep, token: u64) -> Result<(), Failed> {
+        let AcpPrep {
+            allowed,
+            agent,
+            argv,
+            env,
+            folder,
+            instruction,
+        } = prep;
+        let opencode = agent.flavor == "opencode";
+        let allowed = match opencode && !allowed {
+            false => allowed,
+            true => {
+                let workspace = self.workspace(&chat.workspace_id).map_err(Failed::retry)?;
+                let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
+                match self
+                    .project_config_check(&workspace, &project, pb::AgentKind::Acp, &agent.name)
+                    .await
+                    .map_err(Failed::retry)?
+                {
+                    Check::Plain => false,
+                    Check::Allowed => true,
+                    Check::Refused(failed) => return Err(failed),
+                }
+            }
+        };
+        self.pause_point("acp:spawn").await;
+        if !self.start_holds(chat, st, token)? {
+            return Err(Failed::stopped());
         }
-        let now = self.workspace(&st.row.workspace_id).map_err(Failed::retry)?;
-        self.not_archived(&now).map_err(Failed::retry)?;
+        let models_only = std::mem::take(&mut st.acp.models_only);
+        st.acp.change_waits = false;
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
         let (child, output) = match AgentProcess::start_command(&argv, &folder, &env, &chat.chat_id) {
             Ok(started) => started,
@@ -359,8 +523,7 @@ impl Engine {
             model: st.row.model.clone(),
             effort: st.row.effort.clone(),
             models_only,
-            // 15.2: OpenCode has it in its file; 15.3: a plain agent in a block.
-            instruction: if opencode { String::new() } else { instruction },
+            instruction,
         };
         let mut conversation = Conversation::new(
             setup,
@@ -383,25 +546,31 @@ impl Engine {
         Ok(())
     }
 
-    /// Step 3 of `acp_start` (7.1): `debug config` with the environment of
+    /// The start instruction of an OpenCode chat (section 15).
+    fn instruction_file(&self, chat_id: &str) -> PathBuf {
+        self.paths().chat(chat_id).join("instruction.md")
+    }
+
+    /// Step 3 of `acp_prepare` (7.1): `debug config` with the environment of
     /// the chat and no `OPENCODE_CONFIG_CONTENT`, then `debug agent` for
-    /// each agent that a wildcard rule needs, with the variable. The answer
-    /// is the value of `OPENCODE_CONFIG_CONTENT`. Nothing that they print
-    /// is logged: it holds the owner's providers.
+    /// each agent that a wildcard rule needs, with the variable, each after
+    /// the check of 5.10 again when the place was plain. The answer is the
+    /// value of `OPENCODE_CONFIG_CONTENT`. Nothing that they print is
+    /// logged: it holds the owner's providers.
     async fn acp_owner_config(
         &self,
         chat: &Chat,
+        token: u64,
         agent: &pb::Agent,
         program: &str,
-        folder: &Path,
+        place: &SidePlace<'_>,
         env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
-        instruction_file: &Path,
     ) -> Result<String, Failed> {
         let wait = self.agent_waits().status;
         let env = env_of(None);
         let printed = self
-            .acp_command(chat, &process::debug_config_command(program), folder, &env, wait)
-            .await;
+            .acp_command(chat, token, &process::debug_config_command(program), place.folder, &env, wait)
+            .await?;
         let names = printed.as_deref().and_then(wire::parse_config_names).ok_or_else(|| {
             tracing::warn!(chat = %chat.chat_id, "the output of `debug config` of OpenCode is no JSON object");
             failed_of(process::config_failure(&agent.name))
@@ -409,14 +578,23 @@ impl Engine {
         let content = wire::opencode_config(&OpencodeConfig {
             servers: &names.servers,
             agents: &names.agents,
-            instruction_file: &instruction_file.to_string_lossy(),
+            instruction_file: &self.instruction_file(&chat.chat_id).to_string_lossy(),
         });
         let env = env_of(Some(&content));
         for name in wire::agents_to_check(&names) {
+            if place.plain
+                && let Check::Refused(failed) = self
+                    .project_config_check(place.workspace, place.project, pb::AgentKind::Acp, &agent.name)
+                    .await
+                    .map_err(Failed::retry)?
+            {
+                return Err(failed);
+            }
+            self.pause_point("acp:debug-agent").await;
             let asks = match process::debug_agent_command(program, &name) {
                 Some(argv) => self
-                    .acp_command(chat, &argv, folder, &env, wait)
-                    .await
+                    .acp_command(chat, token, &argv, place.folder, &env, wait)
+                    .await?
                     .is_some_and(|printed| process::agent_asks(&printed)),
                 None => false,
             };
@@ -427,29 +605,71 @@ impl Engine {
         Ok(content)
     }
 
-    /// A short command of OpenCode (7.1) with the process driver: what it
-    /// printed when it ended with the status 0 within `wait`. `None` else,
-    /// with the cause in the log.
+    /// A short command of OpenCode (7.1) with the process driver, as the
+    /// side command of the start `token` of the chat: started under the
+    /// lock of the chat only while that start holds (else
+    /// `Failed::stopped`), kept in `AcpState::side` while it runs (a stop
+    /// kills it), and its whole group killed under the lock at its end or
+    /// at the end of `wait` (E61 second check, item 2): no stop waits for a
+    /// command that is not in `AcpState::side` any more, so nothing of it
+    /// may live on in the worktree, not even a child that ignores
+    /// `SIGTERM`. What it printed when it ended with the status 0 within
+    /// `wait`; `None` else, with the cause in the log.
     async fn acp_command(
         &self,
         chat: &Chat,
+        token: u64,
         argv: &[String],
         folder: &Path,
         env: &[(String, String)],
-        wait: std::time::Duration,
-    ) -> Option<Vec<u8>> {
-        let (child, output) = match AgentProcess::start_command(argv, folder, env, &chat.chat_id) {
-            Ok(started) => started,
-            Err(error) => {
-                tracing::warn!(%error, chat = %chat.chat_id, "a command of OpenCode did not start");
-                return None;
+        wait: Duration,
+    ) -> Result<Option<Vec<u8>>, Failed> {
+        let mut output = {
+            let mut st = chat.state.lock().await;
+            if !self.start_holds(chat, &st, token)? {
+                return Err(Failed::stopped());
+            }
+            match AgentProcess::start_command(argv, folder, env, &chat.chat_id) {
+                Ok((child, output)) => {
+                    st.acp.side = Some((token, child));
+                    output
+                }
+                Err(error) => {
+                    tracing::warn!(%error, chat = %chat.chat_id, "a command of OpenCode did not start");
+                    return Ok(None);
+                }
             }
         };
-        match process::command_output(child, output, wait).await {
-            Ok(printed) => Some(printed),
+        let printed = side_output(&mut output, wait).await;
+        // Also after its end: what is left of its group is killed before
+        // the lock is free, so a stop, an archive or a retry that comes next
+        // finds nothing of it. A stop of the owner took it out already, and
+        // waits for it.
+        let left = {
+            let mut st = chat.state.lock().await;
+            match st.acp.side.take() {
+                Some((started, mut side)) if started == token => {
+                    side.kill();
+                    Some(side)
+                }
+                other => {
+                    st.acp.side = other;
+                    None
+                }
+            }
+        };
+        if let Some(mut side) = left {
+            // The driver's end of the killed group, and the rest of its output.
+            tokio::spawn(async move {
+                side.stop().await;
+                while output.recv().await.is_some() {}
+            });
+        }
+        match printed {
+            Ok(printed) => Ok(Some(printed)),
             Err(error) => {
                 tracing::warn!(%error, chat = %chat.chat_id, command = %argv[1..].join(" "), "a command of OpenCode failed");
-                None
+                Ok(None)
             }
         }
     }
@@ -520,7 +740,7 @@ impl Engine {
             .find(|pending| pending.request.get("id").is_some_and(|own| rpc::id_text(own) == id))
             .map(|pending| pending.request_id.clone());
         let Some(request_id) = pending else { return };
-        let note = notes::approval(&request_id, pb::ApprovalOutcome::Cancelled, pb::ApprovalBy::User);
+        let note = approval_note(&request_id, pb::ApprovalOutcome::Cancelled, "");
         if let Err(error) = self.record(chat, st, Source::Engine, &note) {
             tracing::error!(%error, chat = %chat.chat_id, "the note of a cancelled approval could not be written");
         }
@@ -815,23 +1035,20 @@ impl Engine {
 
     /// The answer of the owner to an approval of ACP (9.3), after its note:
     /// `request` is the agent's `session/request_permission` as it came
-    /// (its JSON `id` and its `options`); the answer is the option ID of
-    /// the first option whose kind is `decision` (`acp::wire`), or the
-    /// outcome `cancelled` for `DENY` of a request with no usable choice.
-    /// Card E61 adds `choice_id`. An answer that no option carries was
-    /// refused before the note (`acp_answer_check`).
+    /// (its JSON `id`); `option` is the option ID of the choice
+    /// (`acp_choice`), or `None` for the outcome `cancelled` of the "Deny"
+    /// of a request with no usable choice.
     pub(super) async fn acp_answer(
         &self,
         chat: &Arc<Chat>,
         st: &mut State,
         request: &Value,
-        decision: pb::ApprovalOption,
+        option: Option<&str>,
     ) -> Result<(), EngineError> {
-        let option = option_for(request, decision)?;
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         // No process, or no such request any more: nothing to answer.
         let Some(run) = st.acp.run.as_mut() else { return Ok(()) };
-        let Some(line) = run.conversation.answer(&rpc::id_text(&id), option.as_deref()) else {
+        let Some(line) = run.conversation.answer(&rpc::id_text(&id), option) else {
             return Ok(());
         };
         self.send_line(chat, st, &line, None).await
@@ -951,6 +1168,37 @@ mod tests {
         assert_eq!(
             option_for(&only_reject, pb::ApprovalOption::Deny).expect("deny"),
             Some("no".to_string())
+        );
+    }
+
+    /// E61 round 2, item 13: the answer of a decision takes its option
+    /// from the choices that the card shows (the decoder's): an option with
+    /// no `optionId` is a choice with an empty ID, and it counts in
+    /// `APPROVAL_CHOICES_MAX`.
+    #[test]
+    fn e61_the_answer_of_a_decision_is_a_choice_of_the_card() {
+        let first_with_no_id = request(json!([
+            {"kind":"allow_once","name":"Allow"},
+            {"optionId":"y","kind":"allow_once","name":"Allow too"}
+        ]));
+        assert_eq!(
+            option_for(&first_with_no_id, pb::ApprovalOption::AllowOnce).expect("a choice"),
+            Some(String::new()),
+            "the first choice of the kind, as the card shows it"
+        );
+        // A reject after the cut is no choice of the card, which has no
+        // button "Deny": the decision is refused.
+        let mut options: Vec<Value> = (0..APPROVAL_CHOICES_MAX)
+            .map(|_| json!({"kind":"allow_once","name":"Allow"}))
+            .collect();
+        options.push(json!({"optionId":"z","kind":"reject_once","name":"Reject"}));
+        assert!(option_for(&request(json!(options)), pb::ApprovalOption::Deny).is_err());
+        // Options with no ID are choices: "Deny" is one of them, not the
+        // `cancelled` of a request with no usable choice.
+        let no_ids = request(json!([{"kind":"reject_once","name":"No"}]));
+        assert_eq!(
+            option_for(&no_ids, pb::ApprovalOption::Deny).expect("a choice"),
+            Some(String::new())
         );
     }
 

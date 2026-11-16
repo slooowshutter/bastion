@@ -1,18 +1,18 @@
 //! Card E59 (the lead). A process of `codex app-server` (CONTRACTS-5.md
-//! 5.1 and 5.9): its environment, its start with the process driver of
-//! part 3, the side process that answers a few requests and ends, and what
-//! the conversation reads of a request of the agent.
+//! 5.1 and 5.9): the side process that answers a few requests and ends, and
+//! what the conversation reads of a request of the agent.
 //!
 //! The arguments come from `codex::wire` (`chat_args`, `side_args`) and the
 //! sandbox profile from the engine: this file only starts what it is given.
-//! **The lead reads the environment here as command-line data**: the
-//! engine's own `CODEX_` variables never reach the agent, and `CODEX_HOME`
-//! is set by the account or not at all.
+//! **The engine builds the environment of each process with one rule**,
+//! `agent_check::chat_env` of `pitwall-work` (card E61): the engine's own
+//! `CODEX_` variables never reach the agent, and `CODEX_HOME` is set by the
+//! account or not at all. It starts the process with exactly that list
+//! (`AgentProcess::start_command`, `Side::start_command`). The tests of
+//! that rule are those of `chat_env` (E61 round 2, item 6).
 
-use std::path::PathBuf;
 use std::time::Duration;
 
-use pitwall_core::EngineError;
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
@@ -20,78 +20,6 @@ use tokio::time::Instant;
 use crate::claude::driver::{AgentProcess, Output};
 use crate::codex::wire::{self, ApprovalKind};
 use crate::rpc::{self, Shape};
-
-/// The start of the name of every variable that the engine never passes to
-/// Codex (5.1): an engine that a developer started inside Codex must not
-/// pass its settings on. `CODEX_HOME` is set again by the account.
-pub const ENGINE_PREFIX: &str = "CODEX_";
-
-/// What one process of Codex is started with: a chat process (5.1) or a
-/// side process (5.9).
-#[derive(Debug, Clone, Default)]
-pub struct Launch {
-    /// The program of the agent (3.4).
-    pub program: PathBuf,
-    /// Every argument after the program: the rest of `command`,
-    /// `app-server` and the `-c` flags (`wire::chat_args`, `wire::side_args`).
-    pub args: Vec<String>,
-    /// The folder of the workspace, or `<root>/state/probe/` for a side
-    /// process.
-    pub cwd: PathBuf,
-    /// On top of the environment of the engine, in this order: the
-    /// variables of the workspace (CONTRACTS-3.md 6.2), then the `env` of
-    /// the entry (3.1). A name that starts with `CODEX_` is left out.
-    pub env: Vec<(String, String)>,
-    /// `CODEX_HOME` of the account (13.1). `None`: the variable is not set
-    /// at all, and the agent takes its default folder.
-    pub codex_home: Option<PathBuf>,
-}
-
-/// The variables of this process, the engine, whose name and value are
-/// both UTF-8, in their order. Another one is left out.
-fn engine_env() -> Vec<(String, String)> {
-    std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .collect()
-}
-
-/// The whole environment of a process of Codex (5.1), as the list that the
-/// child gets and nothing more: the variables of `engine` (the engine's own,
-/// in their order) without every name that starts with `CODEX_` and without
-/// a name that `launch.env` sets; then `launch.env` in its order, without a
-/// `CODEX_` name; then `CODEX_HOME` = `launch.codex_home` when it is set.
-/// So the only `CODEX_` variable that the agent can get is the
-/// `CODEX_HOME` of its account.
-pub fn environment(launch: &Launch, engine: &[(String, String)]) -> Vec<(String, String)> {
-    let set = |name: &str| launch.env.iter().any(|(own, _)| own == name);
-    let mut env: Vec<(String, String)> = engine
-        .iter()
-        .filter(|(name, _)| !name.starts_with(ENGINE_PREFIX) && !set(name))
-        .cloned()
-        .collect();
-    env.extend(launch.env.iter().filter(|(name, _)| !name.starts_with(ENGINE_PREFIX)).cloned());
-    if let Some(home) = &launch.codex_home {
-        env.push(("CODEX_HOME".to_string(), home.to_string_lossy().into_owned()));
-    }
-    env
-}
-
-/// The program and its arguments, as the list of `start_command`. No shell:
-/// each argument is given as it is.
-pub fn argv(launch: &Launch) -> Vec<String> {
-    let mut argv = vec![launch.program.to_string_lossy().into_owned()];
-    argv.extend(launch.args.iter().cloned());
-    argv
-}
-
-/// Starts a process of Codex with the process driver
-/// (`AgentProcess::start_command`, CONTRACTS-3.md 6.2: one process group,
-/// stderr in the log with `label`, the line limit, and the stop by the end
-/// of stdin, then `SIGTERM`, then `SIGKILL`), with exactly the variables of
-/// `environment`.
-pub fn start(launch: &Launch, label: &str) -> Result<(AgentProcess, mpsc::Receiver<Output>), EngineError> {
-    AgentProcess::start_command(&argv(launch), &launch.cwd, &environment(launch, &engine_env()), label)
-}
 
 /// The kind of an approval request of the agent (9.2), from its method and
 /// its params: `item/commandExecution/requestApproval`,
@@ -145,12 +73,21 @@ pub struct Side {
 }
 
 impl Side {
-    /// Starts the side process and does `initialize` (`version` is the
-    /// build of the engine) and `initialized` (5.2 steps 1 and 2). From now
-    /// on every answer must come before `wait` is over, in all.
-    pub async fn start(launch: &Launch, version: &str, wait: Duration) -> Result<Side, SideError> {
+    /// Starts the side process with the program and its arguments
+    /// (`argv`), the folder and exactly the variables `env` that the caller
+    /// built (the engine builds them with `agent_check::chat_env`, card
+    /// E61), and does `initialize` (`version` is the build of the engine)
+    /// and `initialized` (5.2 steps 1 and 2). From now on every answer must
+    /// come before `wait` is over, in all.
+    pub async fn start_command(
+        argv: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        version: &str,
+        wait: Duration,
+    ) -> Result<Side, SideError> {
         let deadline = Instant::now() + wait;
-        let (process, output) = start(launch, "side").map_err(|error| SideError::Start(error.message))?;
+        let (process, output) = AgentProcess::start_command(argv, cwd, env, "side").map_err(|error| SideError::Start(error.message))?;
         let mut side = Side {
             process,
             output,
@@ -215,78 +152,20 @@ mod tests {
     use serde_json::json;
     use std::os::unix::fs::PermissionsExt;
 
-    fn launch(dir: &std::path::Path, script: &str) -> Launch {
+    /// A script in the place of Codex, as the program and arguments of
+    /// `Side::start_command`.
+    fn agent(dir: &std::path::Path, script: &str) -> Vec<String> {
         let program = dir.join("agent");
         std::fs::write(&program, format!("#!/bin/sh\n{script}\n")).expect("script");
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).expect("mode");
-        Launch {
-            program,
-            args: vec!["app-server".to_string()],
-            cwd: dir.to_path_buf(),
-            env: Vec::new(),
-            codex_home: None,
-        }
+        vec![program.to_string_lossy().into_owned(), "app-server".to_string()]
     }
 
-    fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
-        list.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect()
-    }
-
-    #[test]
-    fn e59_no_codex_variable_of_the_engine_reaches_the_agent() {
-        let launch = Launch {
-            program: PathBuf::from("/bin/codex"),
-            args: vec!["app-server".to_string()],
-            cwd: PathBuf::from("/w"),
-            env: pairs(&[("PITWALL_PORT", "4010"), ("CODEX_PLANTED", "1"), ("LANG", "C")]),
-            codex_home: None,
-        };
-        let engine = pairs(&[
-            ("CODEX_HOME", "/home/ana/.codex-x"),
-            ("CODEX_SANDBOX", "seatbelt"),
-            ("PATH", "/usr/bin"),
-            ("LANG", "fr"),
-            ("OPENCODE_CONFIG_DIR", "/o"),
-        ]);
-        assert_eq!(
-            environment(&launch, &engine),
-            pairs(&[
-                ("PATH", "/usr/bin"),
-                ("OPENCODE_CONFIG_DIR", "/o"),
-                ("PITWALL_PORT", "4010"),
-                ("LANG", "C"),
-            ]),
-            "no CODEX_ variable, the workspace and the entry win"
-        );
-        let with_home = Launch {
-            codex_home: Some(PathBuf::from("/home/ana/.codex-b")),
-            ..launch.clone()
-        };
-        let env = environment(&with_home, &engine);
-        assert_eq!(env.last(), Some(&("CODEX_HOME".to_string(), "/home/ana/.codex-b".to_string())));
-        assert_eq!(env.iter().filter(|(name, _)| name.starts_with("CODEX_")).count(), 1);
-        assert_eq!(argv(&launch), ["/bin/codex", "app-server"]);
-    }
-
-    #[tokio::test]
-    async fn e59_the_process_gets_exactly_its_environment() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let mut launch = launch(dir.path(), "env > env.txt; read line");
-        launch.env = pairs(&[("PITWALL_WORKSPACE", "lima")]);
-        launch.codex_home = Some(dir.path().join(".codex-b"));
-        let (mut process, mut output) = start(&launch, "test").expect("started");
-        let file = dir.path().join("env.txt");
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !std::fs::read_to_string(&file).is_ok_and(|text| text.contains("CODEX_HOME")) {
-            assert!(std::time::Instant::now() < deadline, "the stand-in wrote no environment");
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        process.stop().await;
-        while output.recv().await.is_some() {}
-        let text = std::fs::read_to_string(&file).expect("env");
-        assert!(text.lines().any(|line| line == "PITWALL_WORKSPACE=lima"), "{text}");
-        let homes: Vec<String> = text.lines().filter(|line| line.starts_with("CODEX_")).map(str::to_string).collect();
-        assert_eq!(homes, [format!("CODEX_HOME={}", dir.path().join(".codex-b").display())]);
+    /// The side process of the engine: in its folder, with the variables
+    /// that the engine gives it (`chat_env`; here none but `PATH`).
+    async fn side(dir: &std::path::Path, script: &str, wait: Duration) -> Result<Side, SideError> {
+        let env = [("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        Side::start_command(&agent(dir, script), dir, &env, "1", wait).await
     }
 
     #[test]
@@ -322,9 +201,7 @@ read line"#;
     #[tokio::test]
     async fn e59_a_side_process_answers_and_ends() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let mut side = Side::start(&launch(dir.path(), ANSWERS), "1", Duration::from_secs(20))
-            .await
-            .expect("started");
+        let mut side = side(dir.path(), ANSWERS, Duration::from_secs(20)).await.expect("started");
         let answer = side.ask(wire::config_read).await.expect("answered");
         assert_eq!(answer["config"]["mcp_servers"], json!({"alpha": {}}));
         side.end();
@@ -334,12 +211,12 @@ read line"#;
     async fn e59_a_side_process_that_does_not_answer_fails_at_its_wait() {
         let dir = tempfile::tempdir().expect("temp dir");
         // It answers `initialize`, then reads and says nothing.
-        let silent = launch(dir.path(), "read line; echo '{\"id\":1,\"result\":{}}'; exec cat > /dev/null");
+        let silent = "read line; echo '{\"id\":1,\"result\":{}}'; exec cat > /dev/null";
         let wait = Duration::from_secs(3);
         let started = std::time::Instant::now();
         // The wait counts from the start: on a loaded host the start of a
         // shell alone can use it up, and that is the same wait at its limit.
-        match Side::start(&silent, "1", wait).await {
+        match side(dir.path(), silent, wait).await {
             Ok(mut side) => {
                 assert!(matches!(side.ask(wire::config_read).await, Err(SideError::Wait)));
                 side.end();
@@ -349,9 +226,8 @@ read line"#;
         let took = started.elapsed();
         assert!(took >= wait && took < wait + Duration::from_secs(10), "{took:?}");
         // One that never answers `initialize` fails its start at the wait.
-        let mute = launch(dir.path(), "exec cat > /dev/null");
         assert!(matches!(
-            Side::start(&mute, "1", Duration::from_millis(300)).await,
+            side(dir.path(), "exec cat > /dev/null", Duration::from_millis(300)).await,
             Err(SideError::Wait)
         ));
     }
@@ -359,25 +235,18 @@ read line"#;
     #[tokio::test]
     async fn e59_a_side_process_error_and_end() {
         let dir = tempfile::tempdir().expect("temp dir");
-        let refuses = launch(
-            dir.path(),
-            "read line; echo '{\"id\":1,\"error\":{\"code\":-32600,\"message\":\"Not logged in\"}}'",
-        );
-        match Side::start(&refuses, "1", Duration::from_secs(20)).await {
+        let refuses = "read line; echo '{\"id\":1,\"error\":{\"code\":-32600,\"message\":\"Not logged in\"}}'";
+        match side(dir.path(), refuses, Duration::from_secs(20)).await {
             Err(SideError::Answer(message)) => assert_eq!(message, "Not logged in"),
             other => panic!("not an error answer: {:?}", other.err()),
         }
-        let dies = launch(dir.path(), "read line; exit 3");
         assert!(matches!(
-            Side::start(&dies, "1", Duration::from_secs(20)).await,
+            side(dir.path(), "read line; exit 3", Duration::from_secs(20)).await,
             Err(SideError::Ended)
         ));
-        let missing = Launch {
-            program: dir.path().join("none"),
-            ..launch(dir.path(), "")
-        };
+        let missing = [dir.path().join("none").to_string_lossy().into_owned()];
         assert!(matches!(
-            Side::start(&missing, "1", Duration::from_secs(1)).await,
+            Side::start_command(&missing, dir.path(), &[], "1", Duration::from_secs(1)).await,
             Err(SideError::Start(_))
         ));
     }

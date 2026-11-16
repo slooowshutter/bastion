@@ -545,6 +545,9 @@ async fn e59_a_server_that_starts_against_the_rule_stops_the_process() {
 async fn e59_the_project_config_of_codex_is_refused_then_allowed_by_digest() {
     let c = CodexWorld::new("text", &FLAGS).await;
     c.set("one-process", "1");
+    // Each side process is the stand-in, which writes what it was asked
+    // into `sides.jsonl` (E61 item 5).
+    c.set("side-mode", "answers");
     let config = c.folder().join(".codex/config.toml");
     write(
         &config,
@@ -563,7 +566,26 @@ async fn e59_the_project_config_of_codex_is_refused_then_allowed_by_digest() {
         "{}",
         notice.text
     );
-    assert!(c.starts().is_empty(), "no program of the agent ran, no side process either");
+    // The limit probe of the send runs in `<root>/state/probe` and loads no
+    // project config, so 5.10 does not refuse it (lead decision, E61 item
+    // 6): only a start in the folder of the workspace counts.
+    let workspace_folder = std::fs::canonicalize(c.folder()).expect("canonical");
+    assert!(
+        c.starts()
+            .iter()
+            .all(|start| start["cwd"] != workspace_folder.to_string_lossy().as_ref()),
+        "no program of the agent ran in the workspace"
+    );
+    // 5.10 rule 3: not even a side process of the start (`config/read`).
+    let asked: Vec<String> = std::fs::read_to_string(c.bin.join("sides.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| {
+            let side: serde_json::Value = serde_json::from_str(line).expect("JSON");
+            side["asked"].as_str().unwrap_or_default().to_string()
+        })
+        .collect();
+    assert!(asked.iter().all(|asked| asked != "config/read"), "{asked:?}");
     assert_eq!(c.listed(&chat.chat_id).queued, 1, "the prompt stays ACCEPTED");
 
     let read = |kind: pb::AgentKind| {

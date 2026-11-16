@@ -78,26 +78,22 @@ impl Engine {
     }
 
     /// 11.2: from the newest `configOptions` of the chat. A chat with no
-    /// process starts one with steps 1 and 2 of the handshake only, and
-    /// this answers after step 2, at most `AGENT_INIT_MAX`; a start that
-    /// failed, or that wait over, is `FAILED_PRECONDITION` with the text of
-    /// its notice.
+    /// process starts one with steps 1 and 2 of the handshake only, beside
+    /// the lock as every start of ACP (`begin_start` with
+    /// `AcpState::models_only`; E61 round 2, item 4), so `stop_chat`,
+    /// `send_prompt` and the snapshot of the host never wait for its side
+    /// commands; this looks at the state of the chat, and answers after
+    /// step 2, at most `AGENT_INIT_MAX`. A start that failed, or that wait
+    /// over, is `FAILED_PRECONDITION` with the text of its notice; a start
+    /// or a process that a stop ended first, with "<name> was stopped
+    /// before it listed its models." (item 10).
     async fn acp_models(&self, chat: &Arc<Chat>, agent: &pb::Agent) -> Result<pb::ModelList, EngineError> {
         let deadline = Instant::now() + self.agent_waits().init_max;
         {
             let mut st = chat.state.lock().await;
-            if st.acp.options.is_null() && st.run.is_none() {
+            if st.acp.options.is_null() && st.run.is_none() && !self.start_runs(chat, &st) {
                 st.acp.models_only = true;
-                st.acp.failed = None;
-                let started = self.start_process(chat, &mut st).await;
-                st.acp.models_only = false;
-                if let Err(start) = started {
-                    // The notice of the failed start, as `start_head` writes it.
-                    self.notice_with(chat, &mut st, pb::NoticeLevel::Error, &start.text, start.action, &start.subject);
-                    self.publish_chat(&mut st);
-                    return Err(failed(ErrorCode::FailedPrecondition, start.text));
-                }
-                self.publish_chat(&mut st);
+                self.begin_start(chat, &mut st);
             }
         }
         loop {
@@ -113,10 +109,10 @@ impl Engine {
                 if let Some(text) = &st.acp.failed {
                     return Err(failed(ErrorCode::FailedPrecondition, text.clone()));
                 }
-                if st.run.is_none() {
+                if st.run.is_none() && !self.start_runs(chat, &st) {
                     return Err(failed(
                         ErrorCode::FailedPrecondition,
-                        format!("{} stopped before it listed its models.", agent.name),
+                        format!("{} was stopped before it listed its models.", agent.name),
                     ));
                 }
                 // The session is up with no `configOptions`: a plain agent

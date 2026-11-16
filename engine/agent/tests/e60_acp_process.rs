@@ -4,8 +4,9 @@
 //!
 //! The child is `tests/opencode-acp/replay_agent.py`, or a small stand-in
 //! for a wait, started by the process driver (`claude/driver.rs`,
-//! `AgentProcess::start_command`) with the environment of
-//! `process::environment`. The test plays the session manager: every line
+//! `AgentProcess::start_command`) with the environment of the test (the
+//! rule of the variables of the engine is `agent_check::chat_env` of
+//! `pitwall-work`, tested there). The test plays the session manager: every line
 //! in both directions goes to the ACP decoder (E52) in its order, with the
 //! notes `process`, `prompt`, `turn`, `approval` and `exit`, and the events
 //! are read from it.
@@ -71,13 +72,13 @@ fn stand_in(mode: &str) -> Vec<String> {
     ["python3", "-c", STAND_IN, mode].iter().map(|arg| arg.to_string()).collect()
 }
 
-/// The environment of the test as the engine would give it (7.1): the
-/// `PATH` of the test finds `python3`.
+/// The environment of the test: its `PATH` finds `python3`. What the
+/// engine gives an ACP agent is the list of `agent_check::chat_env` of
+/// `pitwall-work`, whose tests hold the rule (E61 round 2, item 6).
 fn env() -> Vec<(String, String)> {
-    let engine: Vec<(String, String)> = std::env::vars_os()
+    std::env::vars_os()
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
-        .collect();
-    process::environment(&engine, &[], &[], None)
+        .collect()
 }
 
 fn waits() -> Waits {

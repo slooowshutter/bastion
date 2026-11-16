@@ -38,6 +38,30 @@ pub(crate) struct NestedRepos {
     untracked: BTreeSet<String>,
 }
 
+/// The lists that the engine keeps of a workspace (E59 checker, finding
+/// 3): the last good lists, and whether the end of a turn listed them. A
+/// list that fails must not hide a repository for good: while an end list
+/// did not succeed, the start of a turn takes these in place of its own.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct KeptRepos {
+    last: NestedRepos,
+    /// The newest end of a turn listed the repositories.
+    settled: bool,
+}
+
+/// The start of a turn (5.7 rule 8): the lists of now when the last end of
+/// a turn listed them too (and they are kept); the kept lists when an end
+/// list failed since (the repositories made in that turn are still new),
+/// or when the lists of now cannot be read. `None` with neither.
+fn start_lists(kept: Option<&KeptRepos>, now: Option<NestedRepos>) -> (Option<NestedRepos>, Option<KeptRepos>) {
+    match (kept, now) {
+        (Some(kept), _) if !kept.settled => (Some(kept.last.clone()), None),
+        (_, Some(now)) => (Some(now.clone()), Some(KeptRepos { last: now, settled: true })),
+        (Some(kept), None) => (Some(kept.last.clone()), None),
+        (None, None) => (None, None),
+    }
+}
+
 impl NestedRepos {
     /// The paths of `now` that the same list of `self` did not hold,
     /// sorted, each once.
@@ -149,9 +173,12 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 
 /// Moves the folder `from` into the trash of its workspace (5.7 rule 8):
 /// `<trash>/<ms>-<n>/repository`, with `<n>` from 1 (the name of the
-/// folder is no part of the path), its `.git` renamed `git-removed`, and
-/// `origin.txt` beside it with `path`. Every folder of the trash has the
-/// mode 0700. Not async. The answer is the new place of the folder.
+/// folder is no part of the path), its `.git` renamed `git-removed` before
+/// the move, and `origin.txt` beside it with `path`. Every folder of the
+/// trash has the mode 0700. Not async. The answer is the new place of the
+/// folder. A move that fails leaves the folder where it was, no longer a
+/// repository: the owner asked for its removal, and the button is offered
+/// again.
 fn move_to_trash(from: &Path, trash: &Path, path: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(trash)?;
     if let Some(parent) = trash.parent() {
@@ -169,6 +196,12 @@ fn move_to_trash(from: &Path, trash: &Path, path: &str) -> std::io::Result<PathB
         }
     };
     std::fs::set_permissions(&place, std::fs::Permissions::from_mode(0o700))?;
+    // A shell prompt in the trash runs nothing of it. Before the move: a
+    // crash between the two leaves no live `.git` in the trash (E59
+    // checker, finding 13).
+    if std::fs::symlink_metadata(from.join(".git")).is_ok() {
+        std::fs::rename(from.join(".git"), from.join("git-removed"))?;
+    }
     let moved = place.join("repository");
     match std::fs::rename(from, &moved) {
         Ok(()) => {}
@@ -177,10 +210,6 @@ fn move_to_trash(from: &Path, trash: &Path, path: &str) -> std::io::Result<PathB
             std::fs::remove_dir_all(from)?;
         }
         Err(error) => return Err(error),
-    }
-    // A shell prompt in the trash runs nothing of it.
-    if std::fs::symlink_metadata(moved.join(".git")).is_ok() {
-        std::fs::rename(moved.join(".git"), moved.join("git-removed"))?;
     }
     std::fs::write(place.join("origin.txt"), format!("{path}\n"))?;
     Ok(moved)
@@ -238,19 +267,56 @@ impl Engine {
         }))
     }
 
+    /// The two lists of the start of a turn of a Codex chat (5.7 rule 8),
+    /// by `start_lists`: a list that fails, or an end of a turn whose lists
+    /// failed, leaves the last good lists of the workspace as the start.
+    pub(super) async fn nested_start(&self, chat: &Chat) -> Option<NestedRepos> {
+        let now = match self.nested_repos(&chat.workspace_id).await {
+            Ok(None) => return None,
+            Ok(Some(now)) => Some(now),
+            Err(error) => {
+                tracing::warn!(%error, chat = %chat.chat_id, "the git repositories inside a workspace could not be listed at the start of a turn: the last good lists count");
+                None
+            }
+        };
+        let Ok(mut kept) = self.chats().nested.lock() else {
+            tracing::error!("the kept lists of the repositories: their lock is poisoned");
+            return now;
+        };
+        let (start, keep) = start_lists(kept.get(&chat.workspace_id), now);
+        if let Some(keep) = keep {
+            kept.insert(chat.workspace_id.clone(), keep);
+        }
+        start
+    }
+
+    /// Keeps the lists of a workspace after the end of a turn: `now` when
+    /// they were read, else `start` as the last good lists, not settled.
+    fn keep_nested(&self, workspace_id: &str, last: NestedRepos, settled: bool) {
+        match self.chats().nested.lock() {
+            Ok(mut kept) => {
+                kept.insert(workspace_id.to_string(), KeptRepos { last, settled });
+            }
+            Err(_) => tracing::error!("the kept lists of the repositories: their lock is poisoned"),
+        }
+    }
+
     /// The end of a turn of a Codex chat (5.7 rule 8): each repository
     /// that `start` did not hold gets a notice with the level `warning`,
     /// the action `nested_repo` and the path as `subject`, and its path
     /// joins `workspace.nested_reported`. A list that cannot be read is in
-    /// the log, and reports nothing.
+    /// the log and reports nothing now: `start` stays the start of the next
+    /// turn, until an end list succeeds (E59 checker, finding 3).
     pub(super) async fn report_nested(&self, chat: &Chat, st: &mut State, start: &NestedRepos) {
         let now = match self.nested_repos(&chat.workspace_id).await {
             Ok(Some(now)) => now,
             Ok(None) => return,
             Err(error) => {
-                return tracing::warn!(%error, chat = %chat.chat_id, "the git repositories inside a workspace could not be listed at the end of a turn");
+                self.keep_nested(&chat.workspace_id, start.clone(), false);
+                return tracing::warn!(%error, chat = %chat.chat_id, "the git repositories inside a workspace could not be listed at the end of a turn: they are listed again at the end of the next one");
             }
         };
+        self.keep_nested(&chat.workspace_id, now.clone(), true);
         let new = start.new_in(&now);
         if new.is_empty() {
             return;
@@ -305,6 +371,15 @@ impl Engine {
         if !self.running_chats_of(&workspace.workspace_id).is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "a turn of a chat of this workspace runs"));
         }
+        // Again in the line: a click that came at the same moment moved it
+        // already, and took it out of the list first (E59 checker, finding
+        // 13). That is the answer of a path that the list does not hold,
+        // never `NOT_FOUND` for a folder that the engine moved itself.
+        if !self.store(|s| s.nested_reported(&workspace.workspace_id))?.contains(&path) {
+            return Err(EngineError::invalid(
+                "this path is not a git repository that the engine reported in this workspace",
+            ));
+        }
         // Again at the click: a later turn can have swapped a part for a link.
         let resolved = {
             let (folder, parts) = (folder.clone(), parts.iter().map(|part| part.to_os_string()).collect::<Vec<_>>());
@@ -329,24 +404,45 @@ impl Engine {
                 .ok("git rm --cached")?;
             }
         }
+        // Out of the list before the folder goes: at no moment is the
+        // folder gone while the list still offers it, so the button never
+        // answers NOT_FOUND for a repository that it removed (E59 checker,
+        // finding 13). A move that fails puts it back.
+        let reported = |keep: bool| {
+            self.store(|s| {
+                let mut reported = s.nested_reported(&workspace.workspace_id)?;
+                reported.retain(|reported| *reported != path);
+                if keep {
+                    reported.push(path.clone());
+                }
+                s.set_nested_reported(&workspace.workspace_id, &reported)
+            })
+        };
+        reported(false)?;
         let trash = self.paths().state().join("trash").join(&workspace.workspace_id);
         let origin = path.clone();
         let moved = tokio::task::spawn_blocking(move || move_to_trash(&resolved, &trash, &origin))
             .await
-            .map_err(|error| EngineError::internal("the move of a repository", error))?
-            .map_err(|error| {
-                tracing::error!(%error, "a git repository of a workspace could not be moved to the trash");
-                failed(
-                    ErrorCode::ToolFailed,
-                    "the folder could not be moved to the trash. The log of the engine has the cause",
-                )
-            })?;
+            .map_err(|error| EngineError::internal("the move of a repository", error))
+            .and_then(|moved| {
+                moved.map_err(|error| {
+                    tracing::error!(%error, "a git repository of a workspace could not be moved to the trash");
+                    failed(
+                        ErrorCode::ToolFailed,
+                        "the folder could not be moved to the trash. The log of the engine has the cause",
+                    )
+                })
+            });
+        let moved = match moved {
+            Ok(moved) => moved,
+            Err(error) => {
+                if let Err(kept) = reported(true) {
+                    tracing::error!(error = %kept, "a repository whose move failed could not be offered again");
+                }
+                return Err(error);
+            }
+        };
         tracing::info!(workspace = %workspace.workspace_id, to = %moved.display(), "a git repository inside a workspace went to the trash");
-        self.store(|s| {
-            let mut reported = s.nested_reported(&workspace.workspace_id)?;
-            reported.retain(|reported| *reported != path);
-            s.set_nested_reported(&workspace.workspace_id, &reported)
-        })?;
         Ok(())
     }
 }
@@ -381,6 +477,31 @@ mod tests {
         // `old` was untracked and is a gitlink now: the agent staged it.
         assert_eq!(start.new_in(&now), ["fresh", "old"]);
         assert!(now.new_in(&now).is_empty());
+    }
+
+    #[test]
+    fn e61_a_list_that_failed_leaves_the_last_good_lists_as_the_start() {
+        let lists = |gitlinks: &[&str]| NestedRepos {
+            gitlinks: gitlinks.iter().map(|path| path.to_string()).collect(),
+            untracked: BTreeSet::new(),
+        };
+        // The first turn: the lists of now, kept.
+        let (start, keep) = start_lists(None, Some(lists(&["a"])));
+        assert_eq!(start, Some(lists(&["a"])));
+        let kept = keep.expect("kept");
+        assert!(kept.settled);
+        // A start whose lists fail: the last good ones.
+        assert_eq!(start_lists(Some(&kept), None), (Some(lists(&["a"])), None));
+        // An end that failed: the next start takes the kept lists, not
+        // the ones of now, which hold the repository of that turn.
+        let unsettled = KeptRepos {
+            last: lists(&["a"]),
+            settled: false,
+        };
+        let (start, keep) = start_lists(Some(&unsettled), Some(lists(&["a", "new"])));
+        assert_eq!(start, Some(lists(&["a"])));
+        assert!(keep.is_none(), "kept until an end list succeeds");
+        assert_eq!(start_lists(None, None), (None, None));
     }
 
     #[test]

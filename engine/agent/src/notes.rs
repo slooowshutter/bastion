@@ -6,7 +6,8 @@
 //! the same keys, so the exact form is written in one place only.
 //!
 //! The words of the schema are lower case in a note: an outcome is
-//! `allow_once`, `allow_session`, `deny`, `expired` or `cancelled`; who
+//! `allow_once`, `allow_session`, `deny`, `expired`, `cancelled`,
+//! `deny_and_stop` (CONTRACTS-5.md 9.1 rule 5) or `allow_always`; who
 //! answered is `user`, `agent` or `process_end`; a checkpoint kind is
 //! `before_prompt`, `turn_end`, `before_restore` or `before_archive`; the
 //! level of a notice is `info`, `warning` or `error`. A block of a prompt is
@@ -163,7 +164,7 @@ pub fn outcome_name(outcome: pb::ApprovalOutcome) -> &'static str {
         pb::ApprovalOutcome::Deny => "deny",
         pb::ApprovalOutcome::Expired => "expired",
         pb::ApprovalOutcome::Cancelled => "cancelled",
-        pb::ApprovalOutcome::DenyAndStop => "",
+        pb::ApprovalOutcome::DenyAndStop => "deny_and_stop",
         pb::ApprovalOutcome::AllowAlways => "allow_always",
     }
 }
@@ -176,6 +177,7 @@ pub fn outcome_of(name: &str) -> pb::ApprovalOutcome {
         "deny" => pb::ApprovalOutcome::Deny,
         "expired" => pb::ApprovalOutcome::Expired,
         "cancelled" => pb::ApprovalOutcome::Cancelled,
+        "deny_and_stop" => pb::ApprovalOutcome::DenyAndStop,
         "allow_always" => pb::ApprovalOutcome::AllowAlways,
         _ => pb::ApprovalOutcome::Unspecified,
     }
