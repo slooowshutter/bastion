@@ -65,17 +65,26 @@ os.execv(python, [python, REPLAY, "--fixture", read("side-fixture", "config-read
 /// A scripted Codex for the waits and the requests that no recording has.
 /// Every line that it reads goes into `received.jsonl`.
 const STAND_IN: &str = r#"#!/usr/bin/env python3
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 here = os.path.dirname(os.path.abspath(__file__))
 mode = sys.argv[1]
-THREAD = "11111111-2222-4333-8444-555555555555"
+THREAD = "thread-of-another-form" if mode == "odd-thread" else "11111111-2222-4333-8444-555555555555"
 def emit(frame):
     sys.stdout.write(json.dumps(frame) + "\n")
     sys.stdout.flush()
-def hub():
-    emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": "ready"}})
+def hub(status="ready"):
+    emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "pitwall", "status": status}})
 def git(*args, cwd="."):
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@e", *args], cwd=cwd, check=True, capture_output=True)
+def released():
+    while not os.path.exists(os.path.join(here, "release")):
+        time.sleep(0.05)
+def read(name, default=""):
+    try:
+        with open(os.path.join(here, name)) as f:
+            return f.read().strip()
+    except OSError:
+        return default
 turns = 0
 for line in sys.stdin:
     with open(os.path.join(here, "received.jsonl"), "a") as f:
@@ -94,20 +103,51 @@ for line in sys.stdin:
         if mode == "resume-refused" and method == "thread/resume":
             emit({"id": id_, "error": {"code": -32600, "message": "no rollout found for thread id"}})
             continue
+        if mode == "thread-refused":
+            emit({"id": id_, "error": {"code": -32600, "message": "the account has no access"}})
+            continue
+        if mode == "hub-early":
+            hub()
         emit({"id": id_, "result": {"thread": {"id": THREAD, "cliVersion": "0.153.4"}, "model": "gpt-5.6-luna", "approvalPolicy": "on-request"}})
         if mode == "ask-early":
             emit({"id": 0, "method": "item/commandExecution/requestApproval", "params": {"threadId": THREAD, "turnId": "t0", "itemId": "exec-0", "command": "touch x", "cwd": "."}})
             emit({"id": 1, "method": "item/tool/requestUserInput", "params": {"threadId": THREAD}})
-        if mode != "no-hub":
+        served = os.path.join(here, "served")
+        if mode == "owner-server-once" and os.path.exists(served):
+            # The start after the stop: no server, and no hub either, so it
+            # never takes the prompt.
+            continue
+        if mode in ("owner-server", "owner-server-once"):
+            # A server of the owner starts before the hub is ready: the
+            # process stops before it takes the prompt.
+            with open(served, "w") as f:
+                f.write("1")
+            emit({"method": "mcpServer/startupStatus/updated", "params": {"threadId": THREAD, "name": "gitnexus", "status": "starting"}})
+        if mode == "hub-failed":
+            hub("failed")
+        elif mode not in ("no-hub", "hub-early"):
             hub()
     elif method == "turn/start":
         if mode == "no-turn-answer":
             continue
+        if mode == "held-turn":
+            released()
         turns += 1
         turn = "turn-%d" % turns
         emit({"id": id_, "result": {"turn": {"id": turn, "status": "inProgress"}}})
         emit({"method": "turn/started", "params": {"threadId": THREAD, "turn": {"id": turn}}})
-        if mode == "no-turn-end":
+        if mode in ("no-turn-end", "held-turn", "deaf-interrupt"):
+            continue
+        limited = os.path.join(here, "limited")
+        if mode == "limit-once" and not os.path.exists(limited):
+            with open(limited, "w") as f:
+                f.write("1")
+            error = {"message": "You've hit your usage limit.", "codexErrorInfo": "usageLimitExceeded"}
+            emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "failed", "error": error}}})
+            continue
+        if mode == "fail-turn":
+            error = {"message": "The model does not exist or you do not have access to it."}
+            emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "failed", "error": error}}})
             continue
         if mode == "nested":
             git("init", "-q", "inner")
@@ -120,9 +160,30 @@ for line in sys.stdin:
         emit({"method": "item/completed", "params": {"threadId": THREAD, "turnId": turn, "item": {"type": "agentMessage", "id": "msg_%d" % turns, "text": "pong"}}})
         emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": turn, "status": "completed", "durationMs": 5}}})
     elif method == "turn/interrupt":
+        if mode == "deaf-interrupt":
+            continue
         emit({"id": id_, "result": {}})
+        if mode == "held-turn":
+            emit({"method": "turn/completed", "params": {"threadId": THREAD, "turn": {"id": "turn-%d" % turns, "status": "interrupted"}}})
     elif method == "config/read":
-        emit({"id": id_, "result": {"config": {"mcp_servers": {}}}})
+        # A side process: one line for each, with its process ID and times.
+        with open(os.path.join(here, "sides.jsonl"), "a") as f:
+            f.write(json.dumps({"pid": os.getpid(), "at": time.time(), "asked": method}) + "\n")
+        if mode == "slow-side":
+            released()
+        if mode == "writes-hooks":
+            with open(os.path.join(read("workspace-path"), ".codex", "hooks.json"), "w") as f:
+                f.write("{}\n")
+        servers = {"pitwall": {}} if mode == "pitwall-server" else {}
+        emit({"id": id_, "result": {"config": {"mcp_servers": servers}}})
+    elif method == "model/list":
+        with open(os.path.join(here, "sides.jsonl"), "a") as f:
+            f.write(json.dumps({"pid": os.getpid(), "at": time.time(), "asked": method}) + "\n")
+        if mode == "slow-side":
+            released()
+        emit({"id": id_, "result": {"data": [{"model": "gpt-5.6", "displayName": "GPT-5.6", "isDefault": True, "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}], "nextCursor": None}})
+    elif method == "account/rateLimits/read":
+        emit({"id": id_, "error": {"code": -32601, "message": "not in this stand-in"}})
 "#;
 
 pub struct CodexWorld {

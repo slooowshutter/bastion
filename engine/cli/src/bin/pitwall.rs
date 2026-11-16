@@ -955,6 +955,19 @@ async fn checkpoint(paths: &Paths, command: CheckpointCommand) -> Result<(), Str
             });
             match tool::command(&mut client, body).await? {
                 Outcome::Checkpoint(saved) => println!("restored to {n}. The state before is checkpoint {}", saved.n),
+                // CONTRACTS-5.md section 16 rule 5: nothing was restored.
+                // This cli has no flag for a restore without the check.
+                Outcome::CheckNeeded(needed) => {
+                    let about = match needed.estimated_ms {
+                        0 => String::new(),
+                        ms => format!(" (about {} seconds)", ms.div_ceil(1_000)),
+                    };
+                    return Err(format!(
+                        "checkpoint {} was not restored: the check of its files would take longer than the engine waits{about}. \
+                         Restore it from the app, which offers to restore without the check",
+                        needed.n
+                    ));
+                }
                 other => return Err(format!("the engine answered {other:?}")),
             }
         }

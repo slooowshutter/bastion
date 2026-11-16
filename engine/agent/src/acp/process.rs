@@ -91,8 +91,11 @@ pub fn debug_agent_command(program: &str, agent: &str) -> Option<Vec<String>> {
 
 /// The environment of a process of an ACP agent (7.1), as the whole list:
 /// the caller clears the environment of the child and gives it exactly this
-/// list. In this order, a later variable in place of an earlier one with the
-/// same name:
+/// list. The engine builds it with the one rule of the variables of an
+/// agent, `agent_check::chat_env` of `pitwall-work` (card E61), which gives
+/// the same list; this form is for a caller that has the four parts. In
+/// this order, a later variable in place of an earlier one with the same
+/// name:
 ///
 /// 1. `engine`, the variables of the engine, without each one whose name
 ///    starts with `OPENCODE_`, except `OPENCODE_CONFIG` and

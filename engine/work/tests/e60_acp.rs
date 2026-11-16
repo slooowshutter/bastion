@@ -201,8 +201,13 @@ const ROOM: Duration = Duration::from_secs(5);
 /// `AGENT_INIT_MAX` (180 s), `AGENT_INIT_WAIT` (60 s) and
 /// `AGENT_INTERRUPT_WAIT` (15 s) a start that waited the contract's number
 /// in place of `agent_waits()` fails the test; `AGENT_STATUS_WAIT` (10 s)
-/// is below the bound of its two tests.
+/// has the bound `STATUS_BOUND` in its two tests.
 const LOAD: Duration = Duration::from_secs(10);
+
+/// The upper bound of the two tests of `AGENT_STATUS_WAIT`: below its 10
+/// seconds, so a wait of the contract's number in place of the short one
+/// of the test fails them (E61 item 21).
+const STATUS_BOUND: Duration = Duration::from_millis(9_500);
 
 /// Short waits for one wait at its limit; the others stay long.
 fn short(edit: impl FnOnce(&mut AgentWaits)) -> AgentWaits {
@@ -775,7 +780,9 @@ async fn e60_debug_config_that_does_not_end_fails_the_start_at_its_wait() {
             .await;
     let waited = started.elapsed();
     assert!(waited >= wait, "{waited:?}");
-    assert!(waited < wait + LOAD, "{waited:?}");
+    // Below `AGENT_STATUS_WAIT` (10 s): a start that waited the contract's
+    // number in place of `agent_waits().status` fails it (E61 item 21).
+    assert!(waited < STATUS_BOUND, "{waited:?}");
     assert_eq!(notice.action, "retry");
     assert!(a.starts("acp").is_empty());
     assert_eq!(a.c.listed(&chat.chat_id).queued, 1);
@@ -807,7 +814,7 @@ async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
     let notice = a.c.notice(&chat.chat_id, "The agent review of your OpenCode config").await;
     let waited = started.elapsed();
     assert!(waited >= wait, "{waited:?}");
-    assert!(waited < wait + LOAD, "{waited:?}");
+    assert!(waited < STATUS_BOUND, "{waited:?}");
     assert_eq!(notice.action, "fix_on_host");
     let group = a.group("debug-agent").await;
     within(STOPPED, "the end of `debug agent` and of its child", || {

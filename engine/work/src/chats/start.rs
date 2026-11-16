@@ -306,8 +306,11 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     }
     // A turn ended at a limit, and the engine stopped before it started
     // that turn again or wrote that the chat waits (9.2): it waits, so
-    // that nothing of that turn lives in memory only.
-    if decoder.limit_turn().is_some_and(|limit| limit.wait.is_none()) {
+    // that nothing of that turn lives in memory only. Never for a chat of
+    // a model provider: no limit rule holds for it (CONTRACTS-5.md 12.4),
+    // and its decoder cannot know the entry.
+    let model_provider = store.agent(&row.agent)?.is_some_and(|agent| agent.model_provider.is_some());
+    if !model_provider && decoder.limit_turn().is_some_and(|limit| limit.wait.is_none()) {
         own_note(&mut decoder, &mut row, &mut seq, &mut agent_version, &notes::limit_wait(0))?;
     }
     row.last_seq = seq;
@@ -330,6 +333,7 @@ fn load(store: &SharedStore, paths: &Paths, mut row: ChatRow) -> Result<State, E
     let kind = decoder.kind();
     let mut state = State::new(row, journal, kind);
     state.had_process = had_process;
+    state.model_provider = model_provider;
     state.capabilities = capabilities;
     state.decoder = decoder;
     state.turn_no = turn_no;

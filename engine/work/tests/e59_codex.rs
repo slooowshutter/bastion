@@ -563,7 +563,16 @@ async fn e59_the_project_config_of_codex_is_refused_then_allowed_by_digest() {
         "{}",
         notice.text
     );
-    assert!(c.starts().is_empty(), "no program of the agent ran, no side process either");
+    // The limit probe of the send runs in `<root>/state/probe` and loads no
+    // project config, so 5.10 does not refuse it (lead decision, E61 item
+    // 6): only a start in the folder of the workspace counts.
+    let workspace_folder = std::fs::canonicalize(c.folder()).expect("canonical");
+    assert!(
+        c.starts()
+            .iter()
+            .all(|start| start["cwd"] != workspace_folder.to_string_lossy().as_ref()),
+        "no program of the agent ran in the workspace"
+    );
     assert_eq!(c.listed(&chat.chat_id).queued, 1, "the prompt stays ACCEPTED");
 
     let read = |kind: pb::AgentKind| {

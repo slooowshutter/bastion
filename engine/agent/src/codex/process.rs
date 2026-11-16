@@ -5,9 +5,13 @@
 //!
 //! The arguments come from `codex::wire` (`chat_args`, `side_args`) and the
 //! sandbox profile from the engine: this file only starts what it is given.
-//! **The lead reads the environment here as command-line data**: the
-//! engine's own `CODEX_` variables never reach the agent, and `CODEX_HOME`
-//! is set by the account or not at all.
+//! **The engine builds the environment of each process with one rule**,
+//! `agent_check::agent_env` of `pitwall-work` (card E61): the engine's own
+//! `CODEX_` variables never reach the agent, and `CODEX_HOME` is set by the
+//! account or not at all. It starts the process with exactly that list
+//! (`AgentProcess::start_command`, `Side::start_command`). `environment`
+//! is the same rule for a caller that gives a `Launch`; the engine does not
+//! call it.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -149,8 +153,21 @@ impl Side {
     /// build of the engine) and `initialized` (5.2 steps 1 and 2). From now
     /// on every answer must come before `wait` is over, in all.
     pub async fn start(launch: &Launch, version: &str, wait: Duration) -> Result<Side, SideError> {
+        Side::start_command(&argv(launch), &launch.cwd, &environment(launch, &engine_env()), version, wait).await
+    }
+
+    /// `start` with the program and its arguments (`argv`), the folder and
+    /// exactly the variables `env` that the caller built: the engine builds
+    /// them with the one rule of the variables of an agent (card E61).
+    pub async fn start_command(
+        argv: &[String],
+        cwd: &std::path::Path,
+        env: &[(String, String)],
+        version: &str,
+        wait: Duration,
+    ) -> Result<Side, SideError> {
         let deadline = Instant::now() + wait;
-        let (process, output) = start(launch, "side").map_err(|error| SideError::Start(error.message))?;
+        let (process, output) = AgentProcess::start_command(argv, cwd, env, "side").map_err(|error| SideError::Start(error.message))?;
         let mut side = Side {
             process,
             output,

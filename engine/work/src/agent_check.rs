@@ -155,6 +155,30 @@ pub fn agent_env(engine_env: &[(String, String)], agent: &pb::Agent, home: &Path
     env
 }
 
+/// The whole environment of a process of a chat or a side process of an
+/// agent (CONTRACTS-3.md 6.2, CONTRACTS-5.md 5.1, 5.9, 7.1), built on
+/// `agent_env`, the one rule of the variables of the engine (card E61):
+/// the variables of the engine with `workspace` (the variables of the
+/// workspace, empty for a side process) in place of the ones with the same
+/// name, then `agent_env` of that list for the entry and the account, then
+/// `extra` (for OpenCode `OPENCODE_CONFIG_CONTENT`), each in place of the
+/// one with the same name.
+pub(crate) fn chat_env(
+    agent: &pb::Agent,
+    home: &Path,
+    account: &str,
+    workspace: &[(String, String)],
+    extra: &[(String, String)],
+) -> Vec<(String, String)> {
+    let mut base = engine_env();
+    base.retain(|(name, _)| !workspace.iter().any(|(own, _)| own == name));
+    base.extend(workspace.iter().cloned());
+    let mut env = agent_env(&base, agent, home, account);
+    env.retain(|(name, _)| !extra.iter().any(|(own, _)| own == name));
+    env.extend(extra.iter().cloned());
+    env
+}
+
 /// The status of an agent for an account (3.5), with no store and no
 /// cache. `program` is the program of `find_program`; `env` is the whole
 /// environment of `agent_env`; `home` is the folder that both commands run
