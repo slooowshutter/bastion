@@ -3,14 +3,25 @@
 //! in the session manager, with the same shape as `codex.rs`. The session
 //! manager (`chats.rs`) calls each function below at the same moment as
 //! its Codex twin, for a chat whose agent entry has the kind `ACP`; round 2
-//! of E60 fills the bodies with no change to `chats.rs` or `start.rs`,
-//! with the ACP conversation of `pitwall_agent::acp::process` (round 1).
+//! of E60 filled the bodies with the ACP conversation of
+//! `pitwall_agent::acp::process` (round 1), with no change to `chats.rs` or
+//! `start.rs`. The fix round of 16 Nov added two calls in `chats.rs`:
+//! `acp_answer_check` before the note of an answer, and
+//! `acp_before_prompt` before the head of the queue is given.
+//!
+//! The order of the wire is the conversation of round 1: it does no I/O,
+//! and this file does what each of its steps says, through the one path of
+//! every record (`send_line`, `notice_with`, `record`). The decoder of E52
+//! makes every event; the conversation reads a line only for the answers to
+//! its own requests and the requests of the agent.
 //!
 //! What the session manager already does for every kind, and these must
 //! not do again: the journal and the decoder (`record`), the notes
-//! `process`, `turn`, `approval` and `exit`, the queue, the checkpoints, the
-//! idle stop, `AGENT_PROCESSES_MAX`, the stop sequence, and the timer of
-//! `AGENT_INTERRUPT_WAIT` from the command `interrupt_chat`.
+//! `process`, `turn`, `approval` (of an answer of the owner; the
+//! `cancelled` ones of an interrupt are written here, 7.4) and `exit`, the
+//! queue, the checkpoints, the idle stop, `AGENT_PROCESSES_MAX`, the stop
+//! sequence, and the timer of `AGENT_INTERRUPT_WAIT` from the command
+//! `interrupt_chat` (so the conversation's own `Step::Stop` is not used).
 //!
 //! The tools of E59 to reuse: `Engine::project_config_check` and
 //! `Engine::allow_project_config_again` (5.10, `project_config.rs`),
@@ -21,26 +32,153 @@
 //! the process driver's `AgentProcess::start_command(argv, cwd, env,
 //! chat_id)`, which clears the engine's environment and gives the child
 //! exactly `env` (as `codex::process::start` does for Codex).
+//!
+//! **Every variable of the process** is built here from the entry, the
+//! engine and the workspace, never from a project file:
+//! `process::environment` (the `OPENCODE_` rule of 7.1) with the value of
+//! `wire::opencode_config` for the flavor `opencode`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
+use pitwall_agent::acp::process::{self, Configured, Conversation, Setup, Step, Waits};
+use pitwall_agent::acp::wire::{self, Block, OpencodeConfig};
+use pitwall_agent::claude::driver::AgentProcess;
+use pitwall_agent::{Source, notes, rpc};
 use pitwall_core::EngineError;
-use pitwall_protocol::not_built;
+use pitwall_core::limits::APPROVAL_CHOICES_MAX;
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
+use pitwall_protocol::pb::prompt_block::Block as PromptBlock;
 use serde_json::Value;
 
-use super::{Chat, Failed, Picture, Recorded, State};
-use crate::engine::Engine;
+use super::codex::program_of;
+use super::project_config::Check;
+use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, hub_tool, start_instruction};
+use crate::engine::{Engine, workspace_env, workspace_folder};
 
-/// What the session manager keeps of the conversation of one ACP chat.
-/// Card E60 adds its private fields here: the newest `configOptions` of
-/// the chat (7.2, 11.2), the host requests with no answer, the open
-/// `session/prompt`, the pending approvals' options, and what a process
-/// needs to know of its handshake.
+/// The variables of a process, in their order.
+type Env = Vec<(String, String)>;
+
+/// What the session manager keeps of the conversation of one ACP chat: the
+/// conversation of its process (which holds the host requests with no
+/// answer, the open `session/prompt` and the pending approvals), and the
+/// newest `configOptions` of the chat (7.2, 11.2).
 #[derive(Default)]
 pub(crate) struct AcpState {
-    _private: (),
+    /// The conversation of the process of now.
+    run: Option<AcpRun>,
+    /// The next start is the one of `list_models` (11.2): steps 1 and 2 of
+    /// the handshake; the model and the effort of the chat are set before
+    /// the first prompt of that process (7.3).
+    pub(super) models_only: bool,
+    /// The newest `configOptions` of the chat (7.2), for `list_models`:
+    /// those of the live process, or of a start that failed after step 2
+    /// (11.2). `Null`: none.
+    pub(super) options: Value,
+    /// The text of the notice of the newest start that failed, for
+    /// `list_models` (11.2). `None`: it did not fail.
+    pub(super) failed: Option<String>,
+    /// The model or the effort of the chat changed while the process could
+    /// not take it (a turn, a handshake or another change ran): it is set at
+    /// the next moment that the process is idle (7.3, 11.3).
+    change_waits: bool,
+}
+
+impl AcpState {
+    /// The process of now has its session: step 2 of its handshake
+    /// answered, with the `configOptions` that it gave, if any (11.2).
+    pub(super) fn session_up(&self) -> bool {
+        self.run.as_ref().is_some_and(|run| !run.conversation.session().is_empty())
+    }
+}
+
+/// The conversation of one process.
+struct AcpRun {
+    generation: u64,
+    conversation: Conversation,
+    /// The project's own config was allowed for this start: its digest is
+    /// taken again when the session is up (5.10 rule 7).
+    allowed: bool,
+    /// The deadline that a timer task sleeps for.
+    armed: Option<Instant>,
+    /// A change of `configure` runs: the process takes no prompt until it
+    /// ends (`run.ready` is false), so a prompt that waits for the change
+    /// stays `ACCEPTED` when the agent does not take it (11.3).
+    changing: bool,
+    /// The handshake was the start of `list_models` (11.2), with no step 3:
+    /// the model and the effort of the chat are set before the first prompt
+    /// of this process, as 7.3 says (`acp_before_prompt`).
+    change_due: bool,
+}
+
+/// The variables of the engine whose name and value are both UTF-8, in
+/// their order (7.1: the environment of 5.1 starts with the engine's own).
+fn engine_env() -> Vec<(String, String)> {
+    std::env::vars_os()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .collect()
+}
+
+/// The start instruction of an OpenCode chat (section 15), mode 0600. A
+/// file or a link that is there is removed first, and the new file is made
+/// with `create_new`, so the engine never writes through a link.
+fn write_instruction(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+/// The option ID of an answer of the owner (9.3): the first usable option
+/// of the request (at most `APPROVAL_CHOICES_MAX`, as the decoder makes the
+/// choices) whose kind is `decision`; `None` for `DENY` of a request with no
+/// usable option (the outcome `cancelled`).
+fn option_for(request: &Value, decision: pb::ApprovalOption) -> Result<Option<String>, EngineError> {
+    let usable: Vec<(String, pb::ApprovalOption)> = request
+        .pointer("/params/options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|option| {
+            let kind = match option.get("kind").and_then(Value::as_str)? {
+                "allow_once" => pb::ApprovalOption::AllowOnce,
+                "allow_always" => pb::ApprovalOption::AllowSession,
+                "reject_once" | "reject_always" => pb::ApprovalOption::Deny,
+                _ => return None,
+            };
+            Some((option.get("optionId")?.as_str()?.to_string(), kind))
+        })
+        .take(APPROVAL_CHOICES_MAX)
+        .collect();
+    if let Some((id, _)) = usable.iter().find(|(_, kind)| *kind == decision) {
+        return Ok(Some(id.clone()));
+    }
+    if usable.is_empty() && decision == pb::ApprovalOption::Deny {
+        return Ok(None);
+    }
+    Err(EngineError::invalid("the agent offered no answer of this kind"))
+}
+
+/// 9.1 rule 2 and 9.3, before the note of an answer of the owner to an
+/// approval of ACP: `INVALID_ARGUMENT` when the options of the agent's
+/// request cannot carry `decision`. Then nothing is written, the agent gets
+/// no line, and the card stays.
+pub(super) fn acp_answer_check(request: &Value, decision: pb::ApprovalOption) -> Result<(), EngineError> {
+    option_for(request, decision).map(|_| ())
+}
+
+/// A failure of the conversation as the session manager writes it.
+fn failed_of(failure: process::Failure) -> Failed {
+    Failed::new(failure.text, failure.action)
 }
 
 impl Engine {
@@ -61,12 +199,16 @@ impl Engine {
     ///    or no end in time: "Pitwall could not read the MCP servers of
     ///    <name>." with `retry`. Then `debug agent <name>` for each agent
     ///    with a wildcard rule (7.1), each at most `agent_waits().status`;
-    ///    a last rule for `bash` or `edit` that is not `ask`: "The agent
-    ///    <name> of your OpenCode config allows commands or edits with a
-    ///    rule that Pitwall cannot override. Change its permission in the
-    ///    config of OpenCode." with `fix_on_host`.
-    /// 4. The instruction file `<root>/state/chats/<chat_id>/instruction.md`
-    ///    (mode 0600) with `start_instruction` (section 15).
+    ///    rules that do not ask before every command and every edit
+    ///    (`process::agent_asks`: the last rule with the pattern `*` for
+    ///    `bash` or `edit` is not `ask`, or a later rule allows), or no
+    ///    answer: "The agent <name> of your OpenCode config allows commands
+    ///    or edits with a rule that Pitwall cannot override. Change its
+    ///    permission in the config of OpenCode." with `fix_on_host`.
+    /// 4. For the flavor `opencode`, the instruction file
+    ///    `<root>/state/chats/<chat_id>/instruction.md` (mode 0600) with
+    ///    `start_instruction` (section 15). A plain ACP agent gets it in its
+    ///    first prompt (15.3).
     /// 5. The command line of 7.1 (`command` as it is, no argument added),
     ///    in the folder of the workspace, with the environment of
     ///    CONTRACTS-3.md 6.2 (the engine plus `workspace_env`), then the
@@ -74,22 +216,26 @@ impl Engine {
     ///    removed but `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`, and for
     ///    the flavor `opencode` `OPENCODE_CONFIG_CONTENT` from
     ///    `acp::wire::opencode_config(…)` with the servers to turn off, the
-    ///    agents and the instruction file. `take_slot` first; a start that
-    ///    fails frees it (`free_slot`) and is "<name> did not start. The log
-    ///    of the engine has the cause." with `retry` (the path in the log).
-    /// 6. `process_started` (the note `process`), then with the first
-    ///    process of a chat of the flavor `opencode` the notice of 7.1 with
-    ///    the level `info`: "Your own MCP servers of OpenCode are off in a
-    ///    Pitwall chat. The tools of Pitwall are on." (`st.had_process` is
-    ///    false before the first one).
+    ///    agents and the instruction file. A planned stop of the engine or
+    ///    an archive of the workspace that began during step 3 starts
+    ///    nothing. `take_slot` first; a start that fails frees it
+    ///    (`free_slot`) and is "<name> did not start. The log of the engine
+    ///    has the cause." with `retry` (the path in the log).
+    /// 6. `process_started` (the note `process`; a note that cannot be
+    ///    written stops the process), then with the first process of a
+    ///    chat of the flavor `opencode` the notice of 7.1 with the level
+    ///    `info`: "Your own MCP servers of OpenCode are off in a Pitwall
+    ///    chat. The tools of Pitwall are on." (`st.had_process` is false
+    ///    before the first one).
     /// 7. `initialize` of 7.2 step 1, with the timers of 5.2 (each request
     ///    of the handshake `agent_waits().init`, the whole of it
     ///    `agent_waits().init_max`). The rest of the handshake goes on in
     ///    `acp_frame`: `session/new` with the hub entry of section 14 in
     ///    `mcpServers`, or `session/resume` or `session/load` by 7.5 (with
     ///    neither: `session/new` and the warning of 7.5), then step 3 (the
-    ///    model and the effort, 7.2). After an allowed start the digest is
-    ///    taken again when the session is up (`allow_project_config_again`,
+    ///    model and the effort, 7.2; for the start of `list_models` before
+    ///    the first prompt instead, 11.2). After an allowed start the digest
+    ///    is taken again when the session is up (`allow_project_config_again`,
     ///    5.10 rule 7). The process is ready after the last answer of the
     ///    handshake: `run.ready` true, `set_slot(…, Some(now))`, then
     ///    `start_head(chat, st, false)`, as `codex_ready` does.
@@ -102,8 +248,447 @@ impl Engine {
     /// `new_session`; else `retry`) stops the process with `begin_stop` and
     /// writes its notice with `notice_with`; the prompt stays `ACCEPTED`.
     pub(super) async fn acp_start(&self, chat: &Arc<Chat>, st: &mut State, agent: &pb::Agent) -> Result<(), Failed> {
-        let _ = (chat, agent, &st.acp);
-        not_built("E60")
+        let models_only = std::mem::take(&mut st.acp.models_only);
+        st.acp.failed = None;
+        st.acp.change_waits = false;
+        let opencode = agent.flavor == "opencode";
+        let workspace = self.workspace(&st.row.workspace_id).map_err(Failed::retry)?;
+        self.not_archived(&workspace).map_err(Failed::retry)?;
+        let project = self.project(&workspace.project_id).map_err(Failed::retry)?;
+        let folder = workspace_folder(self.paths(), &project, &workspace);
+        // 5.10: no program of the agent runs before this, not even `debug config`.
+        let allowed = match opencode {
+            false => false,
+            true => match self
+                .project_config_check(&workspace, &project, pb::AgentKind::Acp, &agent.name)
+                .await
+                .map_err(Failed::retry)?
+            {
+                Check::Plain => false,
+                Check::Allowed => true,
+                Check::Refused(failed) => return Err(failed),
+            },
+        };
+        // 3.4 reads the settings file and looks along `PATH`: disk work.
+        let (paths, entry) = (self.paths().clone(), agent.clone());
+        let program = tokio::task::spawn_blocking(move || program_of(&paths, &entry))
+            .await
+            .map_err(|error| Failed::retry(EngineError::internal("the program of the agent", error)))?
+            .ok_or_else(|| Failed::new(format!("{} is not installed on this host.", agent.name), "install"))?
+            .to_string_lossy()
+            .into_owned();
+        let login = self.login_of(&project.organization_id).map_err(Failed::retry)?;
+        let engine = engine_env();
+        let place = workspace_env(self.paths(), &project, &workspace, &login);
+        let entry: Vec<(String, String)> = agent
+            .env
+            .iter()
+            .map(|variable| (variable.name.clone(), variable.value.clone()))
+            .collect();
+        // 7.1: the environment of the chat, with or without the variable of OpenCode.
+        let env_of = |content: Option<&str>| process::environment(&engine, &place, &entry, content);
+        let instruction = start_instruction(&project, &workspace);
+        let content = match opencode {
+            false => None,
+            true => {
+                let file = self.paths().chat(&chat.chat_id).join("instruction.md");
+                let content = self.acp_owner_config(chat, agent, &program, &folder, &env_of, &file).await?;
+                tokio::task::block_in_place(|| write_instruction(&file, &instruction)).map_err(|error| {
+                    tracing::error!(%error, chat = %chat.chat_id, "the instruction file of an OpenCode chat could not be written");
+                    Failed::new(
+                        format!(
+                            "{} did not start: its instruction file could not be written. The log of the engine has the cause.",
+                            agent.name
+                        ),
+                        "retry",
+                    )
+                })?;
+                Some(content)
+            }
+        };
+        let env = env_of(content.as_deref());
+        let argv = process::command_line(&program, &agent.command);
+        // `debug config` and `debug agent` can take `AGENT_STATUS_WAIT`
+        // each: a planned stop of the engine, or an archive of the
+        // workspace, that began meanwhile waits for the lock of this chat,
+        // and no agent starts for it.
+        if self.chats_stopping() {
+            return Err(Failed::retry(EngineError::new(ErrorCode::ShuttingDown, "the engine stops")));
+        }
+        let now = self.workspace(&st.row.workspace_id).map_err(Failed::retry)?;
+        self.not_archived(&now).map_err(Failed::retry)?;
+        self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
+        let (child, output) = match AgentProcess::start_command(&argv, &folder, &env, &chat.chat_id) {
+            Ok(started) => started,
+            Err(error) => {
+                self.free_slot(&chat.chat_id);
+                // The message names the program by its path: the log only.
+                tracing::error!(%error, chat = %chat.chat_id, "an ACP process did not start");
+                return Err(Failed::new(
+                    format!("{} did not start. The log of the engine has the cause.", agent.name),
+                    "retry",
+                ));
+            }
+        };
+        let resume = !st.row.native_session_id.is_empty();
+        let first = !st.had_process;
+        let model = st.row.model.clone();
+        let generation = match self.process_started(chat, st, child, output, model, resume) {
+            Ok(generation) => generation,
+            Err(error) => {
+                // No conversation and no timer would ever end it: it is
+                // stopped, and its slot is free.
+                self.begin_stop(chat, st, "stopped");
+                return Err(Failed::retry(error));
+            }
+        };
+        if first && opencode {
+            self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
+        }
+        let waits = self.agent_waits();
+        let setup = Setup {
+            name: agent.name.clone(),
+            version: pitwall_core::BUILD.to_string(),
+            cwd: folder.to_string_lossy().into_owned(),
+            mcp_servers: vec![wire::hub_server(
+                &hub_tool().to_string_lossy(),
+                &self.paths().root().to_string_lossy(),
+                &chat.chat_id,
+            )],
+            session: st.row.native_session_id.clone(),
+            model: st.row.model.clone(),
+            effort: st.row.effort.clone(),
+            models_only,
+            // 15.2: OpenCode has it in its file; 15.3: a plain agent in a block.
+            instruction: if opencode { String::new() } else { instruction },
+        };
+        let mut conversation = Conversation::new(
+            setup,
+            Waits {
+                init_wait: waits.init,
+                init_max: waits.init_max,
+                interrupt_wait: waits.interrupt,
+            },
+        );
+        let steps = conversation.begin(Instant::now());
+        st.acp.run = Some(AcpRun {
+            generation,
+            conversation,
+            allowed,
+            armed: None,
+            changing: false,
+            change_due: models_only,
+        });
+        self.acp_apply(chat, st, steps).await;
+        Ok(())
+    }
+
+    /// Step 3 of `acp_start` (7.1): `debug config` with the environment of
+    /// the chat and no `OPENCODE_CONFIG_CONTENT`, then `debug agent` for
+    /// each agent that a wildcard rule needs, with the variable. The answer
+    /// is the value of `OPENCODE_CONFIG_CONTENT`. Nothing that they print
+    /// is logged: it holds the owner's providers.
+    async fn acp_owner_config(
+        &self,
+        chat: &Chat,
+        agent: &pb::Agent,
+        program: &str,
+        folder: &Path,
+        env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
+        instruction_file: &Path,
+    ) -> Result<String, Failed> {
+        let wait = self.agent_waits().status;
+        let env = env_of(None);
+        let printed = self
+            .acp_command(chat, &process::debug_config_command(program), folder, &env, wait)
+            .await;
+        let names = printed.as_deref().and_then(wire::parse_config_names).ok_or_else(|| {
+            tracing::warn!(chat = %chat.chat_id, "the output of `debug config` of OpenCode is no JSON object");
+            failed_of(process::config_failure(&agent.name))
+        })?;
+        let content = wire::opencode_config(&OpencodeConfig {
+            servers: &names.servers,
+            agents: &names.agents,
+            instruction_file: &instruction_file.to_string_lossy(),
+        });
+        let env = env_of(Some(&content));
+        for name in wire::agents_to_check(&names) {
+            let asks = match process::debug_agent_command(program, &name) {
+                Some(argv) => self
+                    .acp_command(chat, &argv, folder, &env, wait)
+                    .await
+                    .is_some_and(|printed| process::agent_asks(&printed)),
+                None => false,
+            };
+            if !asks {
+                return Err(failed_of(process::agent_failure(&name)));
+            }
+        }
+        Ok(content)
+    }
+
+    /// A short command of OpenCode (7.1) with the process driver: what it
+    /// printed when it ended with the status 0 within `wait`. `None` else,
+    /// with the cause in the log.
+    async fn acp_command(
+        &self,
+        chat: &Chat,
+        argv: &[String],
+        folder: &Path,
+        env: &[(String, String)],
+        wait: std::time::Duration,
+    ) -> Option<Vec<u8>> {
+        let (child, output) = match AgentProcess::start_command(argv, folder, env, &chat.chat_id) {
+            Ok(started) => started,
+            Err(error) => {
+                tracing::warn!(%error, chat = %chat.chat_id, "a command of OpenCode did not start");
+                return None;
+            }
+        };
+        match process::command_output(child, output, wait).await {
+            Ok(printed) => Some(printed),
+            Err(error) => {
+                tracing::warn!(%error, chat = %chat.chat_id, command = %argv[1..].join(" "), "a command of OpenCode failed");
+                None
+            }
+        }
+    }
+
+    /// Does what the steps of the conversation say, in their order, then
+    /// arms the timer of its next wait.
+    async fn acp_apply(&self, chat: &Arc<Chat>, st: &mut State, steps: Vec<Step>) {
+        let mut steps: VecDeque<Step> = steps.into();
+        while let Some(step) = steps.pop_front() {
+            match step {
+                Step::Write(line) => {
+                    // Nothing is written to a process that is being stopped.
+                    if st.process.is_none() {
+                        continue;
+                    }
+                    if let Err(error) = self.send_line(chat, st, &line, None).await {
+                        tracing::warn!(%error, chat = %chat.chat_id, "a line for an ACP agent could not be written");
+                    }
+                }
+                Step::Notice { level, text } => self.notice(chat, st, level, &text),
+                Step::Cancelled { id } => self.acp_cancelled(chat, st, &id),
+                Step::Session { .. } => self.acp_session(chat, st).await,
+                Step::Ready => {
+                    self.acp_keep_options(st);
+                    // A change that came during the handshake is set now.
+                    // After the start of `list_models` the model and the
+                    // effort of the chat wait for the first prompt (11.2),
+                    // and that change with them.
+                    let due = st.acp.run.as_ref().is_some_and(|run| run.change_due);
+                    if std::mem::take(&mut st.acp.change_waits) && !due {
+                        steps.extend(self.acp_change(chat, st));
+                    } else {
+                        self.acp_ready(chat, st).await;
+                    }
+                }
+                Step::Failed(failure) => {
+                    self.acp_keep_options(st);
+                    st.acp.failed = Some(failure.text.clone());
+                    self.notice_with(chat, st, pb::NoticeLevel::Error, &failure.text, failure.action, "");
+                    // The prompt stays `ACCEPTED` (CONTRACTS-3.md 7.3).
+                    self.begin_stop(chat, st, "stopped");
+                }
+                // 7.3: after the end of the turn, which holds the agent's words (8.1).
+                Step::NotLoggedIn(failure) => {
+                    self.notice_with(chat, st, pb::NoticeLevel::Error, &failure.text, failure.action, "");
+                }
+                Step::Configured(configured) => {
+                    if let Some(more) = self.acp_configured(chat, st, configured).await {
+                        steps.extend(more);
+                    }
+                }
+                Step::LateConfigured { model, effort } => self.acp_late(st, model, effort),
+                // The decoder ended the turn, and the session manager does
+                // the rest; it also runs the wait of an interrupt.
+                Step::TurnEnded | Step::Stop => {}
+            }
+        }
+        self.acp_arm(chat, st);
+    }
+
+    /// 7.4: the note `approval` with the outcome `cancelled` by `user`, for
+    /// the pending approval whose request has this JSON `id`, before its
+    /// answer.
+    fn acp_cancelled(&self, chat: &Chat, st: &mut State, id: &str) {
+        let pending = st
+            .pending
+            .iter()
+            .find(|pending| pending.request.get("id").is_some_and(|own| rpc::id_text(own) == id))
+            .map(|pending| pending.request_id.clone());
+        let Some(request_id) = pending else { return };
+        let note = notes::approval(&request_id, pb::ApprovalOutcome::Cancelled, pb::ApprovalBy::User);
+        if let Err(error) = self.record(chat, st, Source::Engine, &note) {
+            tracing::error!(%error, chat = %chat.chat_id, "the note of a cancelled approval could not be written");
+        }
+    }
+
+    /// The session is up (the answer to step 2): the list of `list_models`,
+    /// the session of the chat in its row, and after an allowed start the
+    /// digest of 5.10 rule 7.
+    async fn acp_session(&self, chat: &Chat, st: &mut State) {
+        self.acp_keep_options(st);
+        self.save_row(st);
+        if st.acp.run.as_ref().is_some_and(|run| run.allowed)
+            && let Err(error) = self.allow_project_config_again(&chat.workspace_id, pb::AgentKind::Acp).await
+        {
+            tracing::warn!(%error, chat = %chat.chat_id, "the digest of the project's own config could not be taken again");
+        }
+    }
+
+    fn acp_keep_options(&self, st: &mut State) {
+        if let Some(run) = &st.acp.run
+            && !run.conversation.config_options().is_null()
+        {
+            st.acp.options = run.conversation.config_options().clone();
+        }
+    }
+
+    /// The process takes a prompt: the head of the queue is delivered, as
+    /// `codex_ready` does.
+    async fn acp_ready(&self, chat: &Arc<Chat>, st: &mut State) {
+        match st.run.as_mut() {
+            Some(run) if st.process.is_some() => run.ready = true,
+            _ => return,
+        }
+        self.set_slot(&chat.chat_id, Some(Instant::now()));
+        self.start_head(chat, st, false).await;
+    }
+
+    /// A change of the model and the effort of the chat (11.3) on an idle
+    /// process: the process takes no prompt until it ends. When the
+    /// conversation cannot take it now, it waits (`change_waits`).
+    fn acp_change(&self, chat: &Chat, st: &mut State) -> Vec<Step> {
+        let (model, effort) = (st.row.model.clone(), st.row.effort.clone());
+        let Some(run) = st.acp.run.as_mut() else {
+            return Vec::new();
+        };
+        match run.conversation.configure(&model, &effort, Instant::now()) {
+            Ok(steps) => {
+                run.changing = true;
+                // It sets what step 3 would have set.
+                run.change_due = false;
+                if let Some(process_run) = st.run.as_mut() {
+                    process_run.ready = false;
+                }
+                self.set_slot(&chat.chat_id, None);
+                steps
+            }
+            Err(_) => {
+                st.acp.change_waits = true;
+                Vec::new()
+            }
+        }
+    }
+
+    /// The end of a change (11.3). Applied: the row holds the values (the
+    /// effort empty when the model does not list it), and the head of the
+    /// queue goes on. Refused: the row goes back to what the agent has, the
+    /// notice with `choose_model`, and the prompt that waited stays
+    /// `ACCEPTED`. A change that came meanwhile runs next: its steps.
+    async fn acp_configured(&self, chat: &Arc<Chat>, st: &mut State, configured: Configured) -> Option<Vec<Step>> {
+        if let Some(run) = st.acp.run.as_mut() {
+            run.changing = false;
+        }
+        self.acp_keep_options(st);
+        let newer = std::mem::take(&mut st.acp.change_waits);
+        let refused = match configured {
+            Configured::Applied { model, effort } => {
+                if !newer && (st.row.model != model || st.row.effort != effort) {
+                    st.row.model = model;
+                    st.row.effort = effort;
+                    self.save_row(st);
+                }
+                false
+            }
+            Configured::Refused { model, effort, failure } => {
+                if !newer {
+                    st.row.model = model;
+                    st.row.effort = effort;
+                    self.save_row(st);
+                }
+                self.notice_with(chat, st, pb::NoticeLevel::Error, &failure.text, failure.action, "");
+                true
+            }
+        };
+        let model = st.row.model.clone();
+        if let Some(process_run) = st.run.as_mut() {
+            process_run.model = model;
+        }
+        if newer {
+            let more = self.acp_change(chat, st);
+            if st.acp.run.as_ref().is_some_and(|run| run.changing) {
+                return Some(more);
+            }
+        }
+        match refused {
+            // The process is idle again, and the prompt that waited for the
+            // change is not given to it.
+            true => {
+                if let Some(process_run) = st.run.as_mut().filter(|_| st.process.is_some()) {
+                    process_run.ready = true;
+                }
+                self.set_slot(&chat.chat_id, Some(Instant::now()));
+            }
+            false => self.acp_ready(chat, st).await,
+        }
+        None
+    }
+
+    /// A late answer to a change (11.3): the row takes what the agent has
+    /// now, and so does the list of `list_models`. Not while a newer change
+    /// of the owner runs or waits: its own end puts the row right.
+    fn acp_late(&self, st: &mut State, model: String, effort: String) {
+        self.acp_keep_options(st);
+        let newer = st.acp.change_waits || st.acp.run.as_ref().is_some_and(|run| run.changing);
+        if newer || (st.row.model == model && st.row.effort == effort) {
+            return;
+        }
+        st.row.model = model;
+        st.row.effort = effort;
+        self.save_row(st);
+        let model = st.row.model.clone();
+        if let Some(process_run) = st.run.as_mut() {
+            process_run.model = model;
+        }
+    }
+
+    /// The timer of the waits of the conversation (section 20): one task
+    /// sleeps until its next deadline, and a newer earlier one gets a task
+    /// of its own.
+    fn acp_arm(&self, chat: &Arc<Chat>, st: &mut State) {
+        let Some(run) = st.acp.run.as_mut() else { return };
+        let Some(deadline) = run.conversation.deadline() else { return };
+        if run.armed.is_some_and(|armed| armed <= deadline) {
+            return;
+        }
+        run.armed = Some(deadline);
+        let (engine, chat, generation) = (self.clone(), chat.clone(), run.generation);
+        tokio::spawn(async move { engine.acp_timer(chat, generation, deadline).await });
+    }
+
+    async fn acp_timer(self, chat: Arc<Chat>, generation: u64, deadline: Instant) {
+        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+        let mut st = chat.state.lock().await;
+        if st.process.is_none() {
+            return;
+        }
+        let Some(run) = st.acp.run.as_mut().filter(|run| run.generation == generation) else {
+            return;
+        };
+        if run.armed == Some(deadline) {
+            run.armed = None;
+        }
+        let now = Instant::now();
+        let mut steps = Vec::new();
+        while run.conversation.deadline().is_some_and(|due| due <= now) {
+            steps.extend(run.conversation.on_time(now));
+        }
+        self.acp_apply(&chat, &mut st, steps).await;
+        self.publish_chat(&mut st);
     }
 
     /// One line of the agent, after `record` (the decoder of E52 made its
@@ -118,18 +703,43 @@ impl Engine {
     /// every other request with the error `-32601` (`fs/write_text_file`
     /// and `fs/read_text_file` too). Nothing is written to a process that
     /// is being stopped (`st.process` is `None`).
+    ///
+    /// Also: an answer to `session/set_config_option` that comes after its
+    /// wait sets the row to what the agent has (11.3), and an error answer
+    /// to `session/prompt` with the words of 7.2 gets the notice "<name> is
+    /// not logged in." with `login` (7.3).
     pub(super) async fn acp_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
-        let _ = (chat, st, recorded, line);
-        not_built("E60")
+        if st.process.is_none() {
+            return;
+        }
+        let Some(run) = st.acp.run.as_mut() else { return };
+        let mut steps = run.conversation.on_line(line, Instant::now());
+        // A request that the conversation keeps for the owner, and for which
+        // the decoder made no card, would wait for ever: it is answered now.
+        if !recorded.approval
+            && let Ok(message) = serde_json::from_slice::<Value>(line)
+            && let rpc::Shape::Request {
+                id,
+                method: "session/request_permission",
+            } = rpc::shape(&message)
+            && let Some(answer) = run.conversation.answer(&rpc::id_text(id), None)
+        {
+            steps.push(Step::Write(answer));
+        }
+        self.acp_apply(chat, st, steps).await;
     }
 
-    /// Step 3 of a turn for ACP (7.3), after the note `turn` and its row: a
-    /// model or an effort that changed since the last turn first (7.3,
-    /// 11.3), then `session/prompt` with the blocks (a picture in `pictures`
-    /// as an image block when the chat has the capability `images`, else
-    /// its path; for a plain ACP agent the block of 15.3 first in a new
-    /// native session). `session/prompt` has no wait: its answer ends the
-    /// turn (section 10). `run.model` is the model of the turn.
+    /// Step 3 of a turn for ACP (7.3), after the note `turn` and its row:
+    /// `session/prompt` with the blocks (a picture in `pictures` as an image
+    /// block when the chat has the capability `images`, followed by its
+    /// path; without it, and for any other attachment, its path; for a
+    /// plain ACP agent the block of 15.3 first in a new native session). A
+    /// model or an effort that changed since the last turn was set before
+    /// the head of the queue was given (`acp_turn_ended`,
+    /// `acp_before_prompt`), so that a prompt stays `ACCEPTED` when the
+    /// agent does not take it (11.3). `session/prompt` has no wait: its
+    /// answer ends the turn (section 10). `run.model` is the model of the
+    /// turn.
     pub(super) async fn acp_prompt(
         &self,
         chat: &Arc<Chat>,
@@ -137,8 +747,58 @@ impl Engine {
         blocks: &[pb::PromptBlock],
         pictures: &HashMap<String, Picture>,
     ) -> Result<(), EngineError> {
-        let _ = (chat, st, blocks, pictures);
-        not_built("E60")
+        let images = st.acp.run.as_ref().is_some_and(|run| run.conversation.images());
+        let picture = |attachment: &pb::Attachment| {
+            pictures
+                .get(&attachment.path)
+                .filter(|_| images && IMAGE_TYPES.contains(&attachment.media_type.as_str()))
+        };
+        // What the record holds in the place of the data (CONTRACTS-3.md 6.3).
+        let held: Vec<String> = blocks
+            .iter()
+            .filter_map(|block| match &block.block {
+                Some(PromptBlock::Attachment(attachment)) => {
+                    picture(attachment).map(|found| format!("{} bytes, in {}", found.bytes, attachment.path))
+                }
+                _ => None,
+            })
+            .collect();
+        let (mut line, mut record, mut held_at) = (Vec::new(), Vec::new(), held.iter());
+        for block in blocks {
+            match &block.block {
+                Some(PromptBlock::Text(text)) => {
+                    line.push(Block::Text(text));
+                    record.push(Block::Text(text));
+                }
+                Some(PromptBlock::Attachment(attachment)) => {
+                    if let Some(found) = picture(attachment) {
+                        line.push(Block::Image {
+                            mime_type: &attachment.media_type,
+                            data: &found.data,
+                        });
+                        record.push(Block::Image {
+                            mime_type: &attachment.media_type,
+                            data: held_at.next().map(String::as_str).unwrap_or_default(),
+                        });
+                    }
+                    line.push(Block::Text(&attachment.path));
+                    record.push(Block::Text(&attachment.path));
+                }
+                None => {}
+            }
+        }
+        let run = st
+            .acp
+            .run
+            .as_mut()
+            .ok_or_else(|| EngineError::internal("the ACP conversation", "it has no process"))?;
+        let outgoing = run.conversation.prompt(&line, (!held.is_empty()).then_some(&record[..]))?;
+        self.send_line(chat, st, &outgoing.line, outgoing.record.as_deref()).await?;
+        let model = st.row.model.clone();
+        if let Some(process_run) = st.run.as_mut() {
+            process_run.model = model;
+        }
+        Ok(())
     }
 
     /// `interrupt_chat` with a turn that runs (7.4): for each pending
@@ -147,8 +807,10 @@ impl Engine {
     /// notification `session/cancel`. The session manager runs the timer of
     /// `AGENT_INTERRUPT_WAIT` from the command.
     pub(super) async fn acp_interrupt(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
-        let _ = (chat, st);
-        not_built("E60")
+        let Some(run) = st.acp.run.as_mut() else { return Ok(()) };
+        let steps = run.conversation.interrupt(Instant::now());
+        self.acp_apply(chat, st, steps).await;
+        Ok(())
     }
 
     /// The answer of the owner to an approval of ACP (9.3), after its note:
@@ -156,7 +818,8 @@ impl Engine {
     /// (its JSON `id` and its `options`); the answer is the option ID of
     /// the first option whose kind is `decision` (`acp::wire`), or the
     /// outcome `cancelled` for `DENY` of a request with no usable choice.
-    /// Card E61 adds `choice_id`.
+    /// Card E61 adds `choice_id`. An answer that no option carries was
+    /// refused before the note (`acp_answer_check`).
     pub(super) async fn acp_answer(
         &self,
         chat: &Arc<Chat>,
@@ -164,34 +827,148 @@ impl Engine {
         request: &Value,
         decision: pb::ApprovalOption,
     ) -> Result<(), EngineError> {
-        let _ = (chat, st, request, decision);
-        not_built("E60")
+        let option = option_for(request, decision)?;
+        let id = request.get("id").cloned().unwrap_or(Value::Null);
+        // No process, or no such request any more: nothing to answer.
+        let Some(run) = st.acp.run.as_mut() else { return Ok(()) };
+        let Some(line) = run.conversation.answer(&rpc::id_text(&id), option.as_deref()) else {
+            return Ok(());
+        };
+        self.send_line(chat, st, &line, None).await
+    }
+
+    /// Before the head of the queue goes to a ready process (11.2, 7.3): the
+    /// first prompt of the process that `list_models` started gets step 3
+    /// of 7.2 first, as a change of 11.3. True when that change began: its
+    /// end gives the head (`acp_configured`), or leaves it `ACCEPTED` when
+    /// the agent does not take it. False: the head goes now.
+    ///
+    /// A boxed future: `acp_configured` comes back to `start_head`, which
+    /// calls this.
+    pub(super) fn acp_before_prompt<'a>(
+        &'a self,
+        chat: &'a Arc<Chat>,
+        st: &'a mut State,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            let due = st
+                .acp
+                .run
+                .as_ref()
+                .is_some_and(|run| run.change_due && run.conversation.ready() && !run.conversation.turn_open() && !run.changing);
+            if !due {
+                return false;
+            }
+            let steps = self.acp_change(chat, st);
+            self.acp_apply(chat, st, steps).await;
+            true
+        })
     }
 
     /// `update_chat` changed the model or the effort of a chat whose
-    /// process lives (11.3): with no turn that runs,
-    /// `session/set_config_option` now (the effort read again from its
-    /// answer); with a turn that runs, before the next prompt.
+    /// process lives (11.3): with an idle process `session/set_config_option`
+    /// now (the effort read again from its answer); with a turn that runs,
+    /// a handshake or another change, at the next moment the process is
+    /// idle, before the next prompt.
     pub(super) async fn acp_settings_changed(&self, chat: &Arc<Chat>, st: &mut State) {
-        let _ = (chat, st);
-        not_built("E60")
+        let idle = st.turn.is_none()
+            && st
+                .acp
+                .run
+                .as_ref()
+                .is_some_and(|run| run.conversation.ready() && !run.conversation.turn_open() && !run.changing);
+        if !idle {
+            st.acp.change_waits = true;
+            return;
+        }
+        let steps = self.acp_change(chat, st);
+        self.acp_apply(chat, st, steps).await;
     }
 
     /// The end of a turn of an ACP chat, after the session manager's
-    /// `end_turn` (`failed`: the turn ended `FAILED`): what the
-    /// conversation keeps of the turn is dropped.
-    pub(super) async fn acp_turn_ended(&self, chat: &Arc<Chat>, st: &mut State, failed: bool) {
-        let _ = (chat, st, failed);
-        not_built("E60")
+    /// `end_turn` (`failed`: the turn ended `FAILED`): a change of the
+    /// model or the effort that came during the turn is set now, before
+    /// the head of the queue (7.3). The conversation dropped what it kept
+    /// of the turn at the answer to `session/prompt`.
+    pub(super) async fn acp_turn_ended(&self, chat: &Arc<Chat>, st: &mut State, _failed: bool) {
+        if st.process.is_none() || !std::mem::take(&mut st.acp.change_waits) {
+            return;
+        }
+        let steps = self.acp_change(chat, st);
+        self.acp_apply(chat, st, steps).await;
     }
 
     /// The end of a process of an ACP chat, after its note `exit`
     /// (`stopped`: the engine stopped it; `ready`: its handshake was done):
     /// a process that ended by itself before its handshake was done is a
     /// failed start, with its notice and action; the conversation of the
-    /// process is dropped.
-    pub(super) async fn acp_exited(&self, chat: &Arc<Chat>, st: &mut State, stopped: bool, ready: bool) {
-        let _ = (chat, st, stopped, ready);
-        not_built("E60")
+    /// process is dropped. The list of a start that failed stays for
+    /// `list_models` (11.2).
+    pub(super) async fn acp_exited(&self, chat: &Arc<Chat>, st: &mut State, stopped: bool, _ready: bool) {
+        st.acp.change_waits = false;
+        if let Some(mut run) = st.acp.run.take()
+            && let Some(failure) = run.conversation.ended().filter(|_| !stopped)
+        {
+            st.acp.failed = Some(failure.text.clone());
+            self.notice_with(chat, st, pb::NoticeLevel::Error, &failure.text, failure.action, "");
+        }
+        if st.acp.failed.is_none() {
+            st.acp.options = Value::Null;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn request(options: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":0,"method":"session/request_permission","params":{"options":options}})
+    }
+
+    #[test]
+    fn e60_the_answer_is_the_first_option_of_the_kind() {
+        let recorded = request(json!([
+            {"optionId":"once","kind":"allow_once","name":"Allow once"},
+            {"optionId":"always","kind":"allow_always","name":"Always allow"},
+            {"optionId":"reject","kind":"reject_once","name":"Reject"}
+        ]));
+        assert_eq!(
+            option_for(&recorded, pb::ApprovalOption::AllowOnce).expect("an option"),
+            Some("once".to_string())
+        );
+        assert_eq!(
+            option_for(&recorded, pb::ApprovalOption::Deny).expect("an option"),
+            Some("reject".to_string())
+        );
+        // No usable option: "Deny" is the outcome `cancelled`; "Allow" has nothing.
+        let none = request(json!([{"optionId":"x","kind":"its_own"}]));
+        assert_eq!(option_for(&none, pb::ApprovalOption::Deny).expect("deny"), None);
+        assert!(option_for(&none, pb::ApprovalOption::AllowOnce).is_err());
+        let only_reject = request(json!([{"optionId":"no","kind":"reject_always"}]));
+        assert!(option_for(&only_reject, pb::ApprovalOption::AllowOnce).is_err());
+        assert_eq!(
+            option_for(&only_reject, pb::ApprovalOption::Deny).expect("deny"),
+            Some("no".to_string())
+        );
+    }
+
+    #[test]
+    fn e60_the_instruction_file_is_new_with_mode_0600_and_never_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("instruction.md");
+        let target = dir.path().join("elsewhere");
+        std::fs::write(&target, "keep").expect("write");
+        std::os::unix::fs::symlink(&target, &file).expect("link");
+        write_instruction(&file, "Branch: main").expect("written");
+        assert_eq!(std::fs::read_to_string(&target).expect("read"), "keep", "the link was not followed");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "Branch: main");
+        let meta = std::fs::symlink_metadata(&file).expect("meta");
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        write_instruction(&file, "again").expect("written again");
+        assert_eq!(std::fs::read_to_string(&file).expect("read"), "again");
     }
 }
