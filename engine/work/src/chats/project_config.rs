@@ -996,6 +996,24 @@ const LOOK: [&str; 24] = [
     ")",
 ];
 
+/// The look of 5.10 for a name with a control character (card E66c), run
+/// in the workspace folder when git warned that it could not open a folder
+/// (`COULD_NOT_OPEN`): every folder whose name holds one, as the last
+/// clause of `LOOK`. A newline in a name can split git's warning into lines
+/// that each read as whole (`git_skipped_only`).
+const NAMED: [&str; 7] = [".", "-type", "d", "-name", "*[[:cntrl:]]*", "-prune", "-print0"];
+
+/// The warning of git about a folder that it could not open while it
+/// listed, as it starts: `warning: could not open directory '<path>/':
+/// Permission denied`.
+const COULD_NOT_OPEN: &str = "could not open directory '";
+
+/// The environment of a look (`LOOK`, `NAMED`): `LC_ALL=C`, so that
+/// `[[:cntrl:]]` is a byte below 32, or 127, whatever the engine's locale.
+fn look_env() -> [(String, String); 1] {
+    [("LC_ALL".to_string(), "C".to_string())]
+}
+
 /// The places `<D>/.claude/skills/` below the workspace folder for Claude
 /// Code, as the listings and the looks of now find them (5.10, card E66c).
 #[derive(Default, Clone)]
@@ -1367,14 +1385,15 @@ fn find_skipped_only(stderr: &str, cwd: &Path) -> bool {
 /// folder of the repository, `top`): it lists nothing below them. Each must
 /// be a folder that the engine cannot search (`unsearchable`); else, and
 /// for such a line that cannot be read or a cut stderr, the list is not
-/// whole (5.10, card E66c).
+/// whole (5.10, card E66c). A newline in a name can split one warning into
+/// lines that each read as whole: the warnings are taken as skips only
+/// after the look `NAMED` found no such name (`listed_below`).
 fn git_skipped_only(stderr: &str, top: &Path) -> bool {
-    const MARK: &str = "could not open directory '";
-    if !stderr.contains(MARK) {
+    if !stderr.contains(COULD_NOT_OPEN) {
         return true;
     }
     !cut(stderr)
-        && stderr.lines().filter(|line| line.contains(MARK)).all(|line| {
+        && stderr.lines().filter(|line| line.contains(COULD_NOT_OPEN)).all(|line| {
             line.strip_prefix("warning: could not open directory '")
                 .and_then(|rest| rest.strip_suffix("': Permission denied"))
                 .is_some_and(|path| unsearchable(&top.join(path.trim_end_matches('/'))))
@@ -1450,17 +1469,55 @@ async fn look(tmp: &Path, base: Arc<Base>, rel: &[u8], deadline: std::time::Inst
     let from = rel.to_vec();
     let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, &inside));
     let take = move |path: &[u8], below: &mut Below| take_looked(&base, &from, path, below);
-    let env = [("LC_ALL".to_string(), "C".to_string())];
-    list_with(Path::new(FIND), &LOOK, &inside, &env, deadline, tmp, "find", below, whole, take).await
+    list_with(
+        Path::new(FIND),
+        &LOOK,
+        &inside,
+        &look_env(),
+        deadline,
+        tmp,
+        "find",
+        below,
+        whole,
+        take,
+    )
+    .await
+}
+
+/// The look `NAMED` over the workspace folder of `base`, ended at
+/// `deadline` (5.10, card E66c): a folder whose name holds a control
+/// character makes the places of `below` not known. A folder below that the
+/// engine cannot search is skipped, as in `look`.
+async fn look_for_names(tmp: &Path, base: &Base, deadline: std::time::Instant, below: Below) -> Result<Below, EngineError> {
+    let inside = base.folder.clone();
+    let whole = |run: &crate::tools::ToolRun| run.success() || (run.status == Some(1) && find_skipped_only(&run.stderr, &inside));
+    let take = |_: &[u8], below: &mut Below| {
+        *below = unlisted("a folder that the look printed", &"a control character in its name");
+    };
+    list_with(
+        Path::new(FIND),
+        &NAMED,
+        &inside,
+        &look_env(),
+        deadline,
+        tmp,
+        "find",
+        below,
+        whole,
+        take,
+    )
+    .await
 }
 
 /// The places below the workspace folder of `base` in a repository (5.10,
-/// card E66c): `LISTING` and `IGNORED`, then the look into each folder
-/// that they found to look into, all ended at `deadline`. `git` and `env`
-/// are the engine's git and the environment of the project; `top` the top
-/// folder of the repository, from which git names a folder that it could
-/// not open; `tmp` the folder of the lists. An error: a list or a look did
-/// not end.
+/// card E66c): `LISTING` and `IGNORED`; when git warned that it could not
+/// open a folder, the look for a name with a control character over the
+/// workspace folder (`look_for_names`) before its warnings are taken as
+/// skips; then the look into each folder that they found to look into, all
+/// ended at `deadline`. `git` and `env` are the engine's git and the
+/// environment of the project; `top` the top folder of the repository,
+/// from which git names a folder that it could not open; `tmp` the folder
+/// of the lists. An error: a list or a look did not end.
 async fn listed_below(
     git: &Path,
     env: &[(String, String)],
@@ -1470,7 +1527,13 @@ async fn listed_below(
     deadline: std::time::Instant,
 ) -> Result<Below, EngineError> {
     let folder = base.folder.clone();
-    let whole = |run: &crate::tools::ToolRun| run.success() && git_skipped_only(&run.stderr, top);
+    let warned = std::sync::atomic::AtomicBool::new(false);
+    let whole = |run: &crate::tools::ToolRun| {
+        if run.stderr.contains(COULD_NOT_OPEN) {
+            warned.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        run.success() && git_skipped_only(&run.stderr, top)
+    };
     let from = base.clone();
     let listed = move |path: &[u8], below: &mut Below| take_listed(&from, path, below);
     let mut below = list_with(
@@ -1492,6 +1555,9 @@ async fn listed_below(
     let from = base.clone();
     let ignored = move |path: &[u8], below: &mut Below| take_ignored(&from, path, below);
     below = list_with(git, &IGNORED, &folder, env, deadline, tmp, "git ls-files", below, whole, ignored).await?;
+    if warned.load(std::sync::atomic::Ordering::Relaxed) && !below.unlisted {
+        below = look_for_names(tmp, &base, deadline, below).await?;
+    }
     for rel in std::mem::take(&mut below.looks) {
         if below.unlisted {
             break;

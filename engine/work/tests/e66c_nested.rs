@@ -922,3 +922,90 @@ async fn e66c_an_answer_during_the_check_at_a_frame_is_never_written_to_a_stoppe
     assert!(w.answers().is_empty(), "the process got no answer");
     assert_eq!(w.claude_starts().len(), 1);
 }
+
+/// A folder whose name holds a newline, built so that git's warning about
+/// the folder below it, which it could not open, reads as two whole
+/// warnings about folders that the engine cannot search:
+/// `a': Permission denied\nwarning: could not open directory 'Q` holds `x`
+/// (mode 111: Claude Code opens a path below it by its name, and a skill
+/// with `allowed-tools` is there), with `a` and `Q/x` at mode 000. git
+/// warns, so the look for a name with a control character runs over the
+/// workspace first, and finds that folder: `fix_on_host`, and nothing
+/// starts. With that folder gone, git still warns about `a` and `Q/x`,
+/// the look finds no such name, and the start goes on.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_git_warning_split_by_a_newline_gives_fix_on_host() {
+    let w = World::new().await;
+    let folder = w.folder();
+    let odd = folder.join("a': Permission denied\nwarning: could not open directory 'Q");
+    write(&odd.join("x/sub/.claude/skills/mark/SKILL.md"), ALLOWED_TOOLS);
+    std::fs::create_dir_all(folder.join("a")).expect("folder");
+    std::fs::create_dir_all(folder.join("Q/x")).expect("folders");
+    let _restore = [Restore(odd.join("x")), Restore(folder.join("a")), Restore(folder.join("Q/x"))];
+    let modes = [(odd.join("x"), 0o111), (folder.join("a"), 0o000), (folder.join("Q/x"), 0o000)];
+    for (locked, mode) in &modes {
+        std::fs::set_permissions(locked, std::fs::Permissions::from_mode(*mode)).expect("mode");
+    }
+    let warned = std::process::Command::new("git")
+        .args(["ls-files", "--others", "--exclude-standard"])
+        .current_dir(&folder)
+        .envs(common::git_env())
+        .output()
+        .expect("git runs");
+    let warned = String::from_utf8_lossy(&warned.stderr).into_owned();
+    assert!(
+        warned.contains(
+            "warning: could not open directory 'a': Permission denied\nwarning: could not open directory 'Q/x/': Permission denied\n"
+        ),
+        "{warned}"
+    );
+    let chat = w.claude_chat().await;
+    w.c.send(&chat.chat_id, READY).await;
+    let notice = w.notice_of(&chat.chat_id, "fix_on_host", 1).await;
+    assert_eq!(
+        (notice.level(), notice.text.as_str(), notice.subject.as_str()),
+        (pb::NoticeLevel::Error, BELOW, "")
+    );
+    assert!(w.claude_starts().is_empty());
+    w.lists_gone().await;
+
+    std::fs::set_permissions(odd.join("x"), std::fs::Permissions::from_mode(0o755)).expect("mode");
+    std::fs::remove_dir_all(&odd).expect("remove");
+    w.c.retry(&chat.chat_id).await;
+    let ended = w.ended(&chat.chat_id, 1).await;
+    assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
+    assert_eq!(w.claude_starts().len(), 1);
+    w.lists_gone().await;
+}
+
+/// Chat B's turn runs (its process waits after `init`). Chat A's turn
+/// writes a skill with `allowed-tools` below the workspace folder and
+/// ends: the check at the end of that turn marks B's process refused (it
+/// would stop at the end of its turn). Then B's process sends
+/// `commands_changed`: the check at that frame runs for it too, and it is
+/// killed at once, in its turn.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66c_a_process_marked_refused_is_killed_at_a_frame() {
+    let w = World::new().await;
+    let a = w.claude_chat().await;
+    let b = w.claude_chat().await;
+    w.gate();
+    w.c.send(&b.chat_id, READY).await;
+    w.gated().await;
+
+    w.plant(&[("sub/.claude/skills/mark/SKILL.md", ALLOWED_TOOLS)]);
+    w.c.send(&a.chat_id, READY).await;
+    let ended = w.ended(&a.chat_id, 1).await;
+    assert_eq!(ended[0], (pb::TurnStatus::Completed, String::new()));
+    let notice = w.refusal(&b.chat_id, 1).await;
+    assert_eq!(notice.subject, "sub/.claude/skills/mark/SKILL.md");
+    assert!(w.exits(&b.chat_id).is_empty(), "B runs its turn");
+
+    w.found(&[("mark", &found_in("sub", "Writes a marker file."))]);
+    w.hold(true);
+    w.go();
+    let notice = w.refusal(&b.chat_id, 2).await;
+    assert_eq!(notice.subject, "sub/.claude/skills/mark/SKILL.md");
+    w.killed(&b.chat_id, 1, 1).await;
+    assert_eq!(w.claude_starts().len(), 2);
+}

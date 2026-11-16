@@ -1827,14 +1827,12 @@ impl Engine {
     /// no answer of the owner to an approval goes to the process before the
     /// check ends (`State::frame_check`). One such check at a time for a
     /// process: a frame that comes during one asks for one more after it.
-    /// Nothing is matched by the names that the frame lists.
+    /// Nothing is matched by the names that the frame lists. A process that
+    /// the check at the end of another chat's turn marked refused (it stops
+    /// at the end of its turn) is checked too: a place that fails at its
+    /// frame stops it at once, as any process.
     fn claude_commands(&self, chat: &Arc<Chat>, st: &mut State) {
-        let Some(generation) = st
-            .run
-            .as_ref()
-            .filter(|run| st.process.is_some() && !run.config_refused)
-            .map(|run| run.generation)
-        else {
+        let Some(generation) = st.run.as_ref().filter(|_| st.process.is_some()).map(|run| run.generation) else {
             return;
         };
         match &mut st.frame_check {
@@ -1868,7 +1866,8 @@ impl Engine {
     /// The checks of `check_at_frame` for the process `generation`: the
     /// listing with no lock held, then, under the lock again, the rest of
     /// the check with that list, when the process is still the same and
-    /// live (a stop of the owner meanwhile stopped it already). When the
+    /// live (a stop of the owner meanwhile stopped it already; a stop by a
+    /// check took it out of the chat). When the
     /// check fails, the process is stopped at once (`stop_at_once`); the
     /// notice of rule 3 has as `subject` the first entry below the
     /// workspace folder that is not plain. Then `frame_checked`, under the
@@ -1877,11 +1876,9 @@ impl Engine {
         loop {
             let listed = self.claude_below(&chat.workspace_id).await;
             let mut st = chat.state.lock().await;
-            let live = st.process.is_some()
-                && st
-                    .run
-                    .as_ref()
-                    .is_some_and(|run| run.generation == generation && !run.config_refused);
+            // A process marked refused at the end of another chat's turn is
+            // still live: it runs its turn (`claude_commands`).
+            let live = st.process.is_some() && st.run.as_ref().is_some_and(|run| run.generation == generation);
             let again = match &mut st.frame_check {
                 Some((running, again)) if *running == generation => std::mem::take(again),
                 _ => false,

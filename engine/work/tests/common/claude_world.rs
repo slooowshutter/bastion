@@ -2,7 +2,9 @@
 //! and a stand-in `claude` (cards E66b and E66c: the places that Claude
 //! Code finds while it runs, CONTRACTS-5.md 5.10). The stand-in (`STAND_IN`)
 //! answers `initialize` with a list of commands and sends `init` at each
-//! prompt; then a `Read` tool call for each path of `bin/read.json`; it
+//! prompt; one process that finds `bin/gate` there (it takes it, as
+//! `bin/gated`) then waits for `bin/go`; then a `Read` tool call for each
+//! path of `bin/read.json`; it
 //! writes the files of `bin/plant.json` into the workspace (once, as a
 //! Claude Code or another chat that writes a skill during the turn); a
 //! `commands_changed` frame over the journal limit with `bin/too-long`, and
@@ -78,6 +80,15 @@ for line in sys.stdin:
         with open(at("prompts.jsonl"), "a") as out:
             out.write(json.dumps(got.get("message")) + "\n")
         emit({"type": "system", "subtype": "init", "session_id": session, "claude_code_version": "2.1.322", "model": "script", "slash_commands": [command["name"] for command in BASE]})
+        try:
+            os.rename(at("gate"), at("gated"))
+            gated = True
+        except OSError:
+            gated = False
+        if gated:
+            deadline = time.time() + 120
+            while time.time() < deadline and not os.path.exists(at("go")):
+                time.sleep(0.02)
         for n, path in enumerate(load("read.json") or []):
             tool = "toolu_%d_%d_%d" % (os.getpid(), turns, n)
             emit({"type": "assistant", "uuid": str(uuid.uuid4()), "message": {"id": "msg_%s" % tool, "model": "script", "content": [{"type": "tool_use", "id": tool, "name": "Read", "input": {"file_path": path}}], "usage": usage}})
@@ -217,6 +228,26 @@ impl ClaudeWorld {
     /// `commands_changed` frame (after the listing before its prompt).
     pub fn git_hold_at_frame(&self) {
         write(&self.c.bin.join("before-changed"), &self.git_bin().join("hold").to_string_lossy());
+    }
+
+    /// The next prompt of one process waits in its turn, after `init`,
+    /// until `go` (`gated` says that a process took it).
+    pub fn gate(&self) {
+        self.flag("gate", true);
+    }
+
+    /// Waits until a process took the gate (`gate`).
+    pub async fn gated(&self) {
+        let deadline = std::time::Instant::now() + super::engine_world::PATIENCE;
+        while !self.c.bin.join("gated").exists() {
+            assert!(std::time::Instant::now() < deadline, "no process took the gate");
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    /// The process that took the gate goes on.
+    pub fn go(&self) {
+        self.flag("go", true);
     }
 
     /// The answers to its approvals that reached the stand-in (`bin/ask`).
