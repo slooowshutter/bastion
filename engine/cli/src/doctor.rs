@@ -5,6 +5,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use pitwall_core::{Paths, limits};
+use pitwall_protocol::pb;
+use pitwall_work::agent_check;
 
 use crate::tool;
 
@@ -65,8 +67,108 @@ pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
 ///
 /// No output of a command is shown, but the version.
 pub async fn run_checks_part5(paths: &Paths, home: &Path) -> Vec<Check> {
-    let _ = (paths, home);
-    pitwall_protocol::not_built("E58")
+    let settings = read_settings(&paths.settings_file()).await;
+    let mut checks = Vec::new();
+    // `codex`, then `opencode`: the order of 3.2.
+    for agent in pitwall_store::agents::built_in_agents() {
+        if matches!(agent.agent_id.as_str(), "codex" | "opencode") {
+            checks.push(program_check(paths, home, &agent, settings.clone()).await);
+        }
+    }
+    checks
+}
+
+/// One check of `run_checks_part5`, named by the `agent_id` of the
+/// built-in entry `agent`.
+async fn program_check(paths: &Paths, home: &Path, agent: &pb::Agent, settings: Option<serde_json::Value>) -> Check {
+    let name = agent.agent_id.as_str();
+    let not_installed = || check(name, true, format!("not installed: no {} chat can run", agent.name));
+    let agent_id = agent.agent_id.clone();
+    let command0 = agent.command.first().cloned().unwrap_or_default();
+    let path = std::env::var_os("PATH");
+    let found =
+        tokio::task::spawn_blocking(move || agent_check::find_program(&agent_id, &command0, settings.as_ref(), path.as_deref())).await;
+    let program = match found {
+        Ok(Some(program)) => program,
+        Ok(None) => return not_installed(),
+        Err(error) => return failed(name, format!("the search for the program did not end: {error}")),
+    };
+    let engine = agent_check::engine_env();
+    let first = status_of(agent, "a", &program, &engine, home).await;
+    if !first.found {
+        return not_installed();
+    }
+    let tested = if agent.kind() == pb::AgentKind::Codex {
+        limits::CODEX_TESTED_VERSION
+    } else {
+        limits::OPENCODE_TESTED_VERSION
+    };
+    let (ok, mut detail) = match first.version.as_str() {
+        "" => (false, format!("{} --version printed no version", program.display())),
+        version if first.tested => (true, format!("{version}, tested")),
+        version => (true, format!("{version}, not tested with Pitwall (tested: {tested})")),
+    };
+    if agent.kind() == pb::AgentKind::Codex {
+        for account in codex_accounts(paths).await {
+            let login = if account == "a" {
+                first.login()
+            } else {
+                status_of(agent, &account, &program, &engine, home).await.login()
+            };
+            let said = match login {
+                pb::AgentLogin::LoggedIn => "logged in",
+                pb::AgentLogin::LoggedOut => "logged out",
+                pb::AgentLogin::Unknown | pb::AgentLogin::Unspecified => "unknown",
+            };
+            detail.push_str(&format!("; account {account}: {said}"));
+        }
+    }
+    check(name, ok, detail)
+}
+
+/// `agent_check::agent_status` of `program` for one account, with the
+/// environment of a chat of that account, in `home`.
+async fn status_of(agent: &pb::Agent, account: &str, program: &Path, engine: &[(String, String)], home: &Path) -> pb::AgentStatus {
+    let env = agent_check::agent_env(engine, agent, home, account);
+    agent_check::agent_status(agent, account, Some(program), &env, home, limits::AGENT_STATUS_WAIT).await
+}
+
+/// `a`, then the name of each account of the kind `codex` of every
+/// organization, each once, in the order of the organizations and then of
+/// their accounts. A store that cannot be read gives `a` alone.
+async fn codex_accounts(paths: &Paths) -> Vec<String> {
+    let store = paths.store();
+    let read =
+        tokio::task::spawn_blocking(move || pitwall_store::Store::open_read_only(&store).and_then(|store| store.organizations())).await;
+    let mut accounts = vec!["a".to_string()];
+    match read {
+        Ok(Ok(organizations)) => {
+            for account in organizations.iter().flat_map(|organization| &organization.accounts) {
+                if account.agent == "codex" && !accounts.contains(&account.name) {
+                    accounts.push(account.name.clone());
+                }
+            }
+        }
+        Ok(Err(error)) => tracing::warn!(%error, "the store cannot be read: the login of account a alone"),
+        Err(error) => tracing::warn!(%error, "the read of the store did not end: the login of account a alone"),
+    }
+    accounts
+}
+
+/// `state/settings.json`, parsed. A file that is not there, or that is not
+/// JSON, is `None`: the programs are then looked for in the `PATH` alone.
+async fn read_settings(file: &Path) -> Option<serde_json::Value> {
+    let raw = match tokio::fs::read(file).await {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
+            return None;
+        }
+    };
+    serde_json::from_slice(&raw)
+        .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
+        .ok()
 }
 
 /// The check `secrets` (CONTRACTS-4.md section 17): it passes when the
@@ -472,6 +574,44 @@ mod tests {
         let dir = std::env::temp_dir();
         let missing = dir.join("pitwall-e12-no-such-folder/x/y");
         assert_eq!(nearest_existing(&missing), Some(dir));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e58_the_codex_detail_names_an_account_of_two_rows_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path().join("root"));
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".codex-b")).expect("folder");
+        std::fs::write(home.join(".codex-b/logged-in"), "").expect("write");
+        // `/bin/sh` in the place of `codex`: a program that is not new starts
+        // at once (a new script can wait past `AGENT_STATUS_WAIT` for the scan
+        // of new files of this Mac). `sh login status` runs the script `login`
+        // of its folder, the home folder.
+        std::fs::write(home.join("login"), "[ -f \"$CODEX_HOME/logged-in\" ]\n").expect("write");
+        std::fs::create_dir_all(paths.state()).expect("state");
+        std::fs::write(
+            paths.settings_file(),
+            r#"{"agent_paths":{"codex":"/bin/sh","opencode":"/no/such/opencode"}}"#,
+        )
+        .expect("settings");
+        let store = pitwall_store::Store::open(&paths.store(), 1).expect("store");
+        let mut organization = store.first_organization().expect("the first organization");
+        for name in ["b", "b"] {
+            organization.accounts.push(pb::AgentAccount {
+                account_id: pitwall_protocol::ids::new_id(),
+                agent: "codex".into(),
+                name: name.into(),
+            });
+        }
+        store.update_organization(&organization).expect("accounts");
+        drop(store);
+        let checks = run_checks_part5(&paths, &home).await;
+        assert!(
+            checks[0].detail.ends_with("; account a: logged out; account b: logged in"),
+            "{:?}",
+            checks[0]
+        );
+        assert_eq!(checks[0].detail.matches("account b").count(), 1, "{:?}", checks[0]);
     }
 
     #[test]
