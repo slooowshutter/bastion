@@ -27,7 +27,7 @@ use crate::engine::{Engine, now_ms};
 use crate::tool_memory::ChatFacts;
 
 /// The notice of a stop after a change of the tools (CONTRACTS-4.md 10.6).
-const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
+pub(super) const TOOLS_CHANGED: &str = "The tools changed. They count from the next prompt.";
 
 /// The notice of 12.3.
 pub(super) const AGENTS_TOO_LARGE: &str = "The sub-agents are too large for one command line. They are off in this chat.";
@@ -46,6 +46,9 @@ pub(super) struct ToolStart {
     /// The sub-agents passed `SUBAGENTS_ARG_MAX_BYTES`: the flag is left out.
     pub(super) too_large: bool,
     offered: Vec<String>,
+    /// The offered hub names that say `readOnlyHint` (5.2): a mark that
+    /// changes restarts the process too (10.6).
+    read_only: Vec<String>,
 }
 
 impl ToolStart {
@@ -457,7 +460,32 @@ impl Engine {
             agents_json,
             too_large,
             offered: memory.offered_names(facts),
+            read_only: memory.read_only_names(facts),
         })
+    }
+
+    /// Keeps on the run of a Codex or ACP process, under the lock of the
+    /// chat, the digest of 10.6 that its start built beside the lock
+    /// (`given`). The tools may have changed while that start ran its side
+    /// commands, and then the hook saw no process: so the digest of now is
+    /// made again here, and when it differs (or cannot be made) the run is
+    /// stale, with the notice of 10.6. The process then stops before its
+    /// first prompt, and the next one starts with the tools of now (check of
+    /// E417, finding 1). Claude builds its tools under the lock already.
+    pub(super) async fn keep_digest(&self, chat: &Chat, st: &mut State, given: u64) {
+        let now = match self.tool_start(&st.row).await {
+            Ok(tools) => Some(tools.digest()),
+            Err(error) => {
+                tracing::error!(%error, chat = %chat.chat_id, "the tools of a start could not be read again: the process starts again before its first prompt");
+                None
+            }
+        };
+        let Some(run) = st.run.as_mut() else { return };
+        run.digest = given;
+        if now != Some(given) {
+            run.stale = true;
+            self.notice(chat, st, pb::NoticeLevel::Info, TOOLS_CHANGED);
+        }
     }
 
     /// The body of the hook `tools_changed` (10.6 rule 2): each live
@@ -625,6 +653,7 @@ mod tests {
             agents_json: String::new(),
             too_large: false,
             offered: offered.iter().map(|name| name.to_string()).collect(),
+            read_only: Vec::new(),
         };
         assert_eq!(start(&["workspace_info"]).digest(), start(&["workspace_info"]).digest());
         assert_ne!(
@@ -632,6 +661,23 @@ mod tests {
             start(&["run_agent", "workspace_info"]).digest()
         );
         assert_eq!(builtins_of(&["Bash".to_string(), "mcp__pitwall__run_agent".to_string()]), ["Bash"]);
+    }
+
+    /// Check of E417, finding 2: the same hub names with another read-only
+    /// mark give another digest, so a live Codex process that holds the old
+    /// hint is restarted.
+    #[test]
+    fn e417_the_digest_follows_the_read_only_marks() {
+        let start = |read_only: &[&str]| ToolStart {
+            disallowed: Vec::new(),
+            agents_json: String::new(),
+            too_large: false,
+            offered: vec!["srv__x_y".to_string(), "workspace_info".to_string()],
+            read_only: read_only.iter().map(|name| name.to_string()).collect(),
+        };
+        let marked = start(&["srv__x_y", "workspace_info"]).digest();
+        assert_eq!(marked, start(&["srv__x_y", "workspace_info"]).digest());
+        assert_ne!(marked, start(&["workspace_info"]).digest());
     }
 
     #[test]

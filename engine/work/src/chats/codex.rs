@@ -358,6 +358,7 @@ impl Engine {
             .tool_facts(&chat.chat_id, &chat.workspace_id, &agent.agent_id)
             .map_err(Failed::retry)?;
         let tools = self.tool_start_of(&facts).await.map_err(Failed::retry)?;
+        self.pause_point("codex:tools").await;
         let args = wire::chat_args_with_tools(
             &ChatArgs {
                 rest: &rest,
@@ -453,10 +454,8 @@ impl Engine {
                 return Err(Failed::retry(error));
             }
         };
-        if let Some(run) = st.run.as_mut() {
-            // CONTRACTS-4.md 10.6: what the tools put on its command line.
-            run.digest = digest;
-        }
+        // CONTRACTS-4.md 10.6: what the tools put on its command line.
+        self.keep_digest(chat, st, digest).await;
         if first {
             self.notice(chat, st, pb::NoticeLevel::Info, SERVERS_OFF);
         }

@@ -530,10 +530,8 @@ impl Engine {
                 return Err(Failed::retry(error));
             }
         };
-        if let Some(run) = st.run.as_mut() {
-            // CONTRACTS-4.md 10.6: what the tools gave this process.
-            run.digest = digest;
-        }
+        // CONTRACTS-4.md 10.6: what the tools gave this process.
+        self.keep_digest(chat, st, digest).await;
         if first && opencode {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
@@ -613,9 +611,17 @@ impl Engine {
             failed_of(process::config_failure(&agent.name))
         })?;
         // CONTRACTS-4.md 12.4: the sub-agents of OpenCode of its organization.
-        let subagents = self
+        let mut subagents = self
             .store(|s| s.subagents_of(&place.project.organization_id, Family::OpenCode.name()))
             .map_err(Failed::retry)?;
+        // A row stored before the rules of 12.1 for `opencode` is left out.
+        subagents.retain(|row| {
+            let allowed = crate::tool_profile::opencode_row_allowed(row);
+            if !allowed {
+                tracing::warn!(chat = %chat.chat_id, subagent = %row.name, "an OpenCode sub-agent breaks a rule of 12.1 (a built-in name, or {{env: or {{file:): it is left out of this chat");
+            }
+            allowed
+        });
         let tools = wire::opencode_tools_config(
             &OpencodeConfig {
                 servers: &names.servers,

@@ -16,6 +16,9 @@ one JSON message (202 for a notification).
 Options:
   --log <file>         append each message that it gets to <file>, one line each
   --http <port file>   serve HTTP on loopback in place of stdio
+  --read-only yes      `say` says `readOnlyHint` true: the hub gives it the hint,
+                       and Codex runs it with no question of its own (the
+                       Codex suite, tests/chat/contract-suite-codex.sh)
 """
 import http.server
 import json
@@ -40,7 +43,7 @@ def options():
     while args:
         key = args.pop(0)
         if not key.startswith("--") or not args:
-            sys.exit("usage: echo_mcp.py [--log <file>] [--http <port file>]")
+            sys.exit("usage: echo_mcp.py [--log <file>] [--http <port file>] [--read-only yes]")
         opts[key[2:]] = args.pop(0)
     return opts
 
@@ -64,7 +67,8 @@ def answer(request):
             "serverInfo": {"name": "echo", "version": "1"},
         }
     elif method == "tools/list":
-        result = {"tools": [TOOL]}
+        tool = dict(TOOL, annotations={"readOnlyHint": OPTS.get("read-only") == "yes"})
+        result = {"tools": [tool]}
     elif method == "tools/call":
         params = request.get("params") or {}
         if params.get("name") != "say":
@@ -135,8 +139,12 @@ def serve_http(opts):
     server.serve_forever()
 
 
+OPTS = {}
+
+
 def main():
     opts = options()
+    OPTS.update(opts)
     if "http" in opts:
         serve_http(opts)
     else:

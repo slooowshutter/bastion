@@ -301,6 +301,20 @@ impl ToolMemory {
         names.sort();
         names
     }
+
+    /// The sorted hub names that `tools/list` offers the chat with `readOnlyHint` (5.2): the
+    /// other part of the digest of 10.6. Codex reads the hint at its start and runs a tool that
+    /// carries it with no question, so a mark that changes (a server lists its tool again with
+    /// another hint, or another tool takes the hub name, 5.1 rule 4) restarts a live process.
+    pub fn read_only_names(&self, chat: &ChatFacts) -> Vec<String> {
+        let mut names: Vec<String> = offered_hub_tools(&self.input_for(chat))
+            .into_iter()
+            .filter(|tool| tool.offered && tool.read_only)
+            .map(|tool| tool.hub_name)
+            .collect();
+        names.sort();
+        names
+    }
 }
 
 /// The stored name of a `ToolState` (`on`, `off`, `always`), as `ToolStateRow` holds it.

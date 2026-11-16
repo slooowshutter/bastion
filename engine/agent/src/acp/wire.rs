@@ -236,9 +236,10 @@ pub fn opencode_config(config: &OpencodeConfig<'_>) -> String {
 ///   (when `tools` is not empty). It takes the place of an entry with the
 ///   same name: ours wins in a Pitwall chat.
 ///
-/// When the JSON object of the sub-agent entries alone is above
-/// `SUBAGENTS_ARG_MAX_BYTES` (one environment string, 12.3), every one of
-/// them is left out and `subagents_cut` is true. `serde_json` writes the
+/// When the whole environment string with the sub-agent entries,
+/// `OPENCODE_CONFIG_CONTENT=<content>`, is above `SUBAGENTS_ARG_MAX_BYTES`
+/// (12.3: one string of the environment, under Linux's `MAX_ARG_STRLEN`),
+/// every entry is left out and `subagents_cut` is true. `serde_json` writes the
 /// keys of every object sorted: `bash`, then `edit`, then the other names
 /// of 10.3, which all sort after `edit`, so each `deny` comes after the
 /// two `ask` rules of part 5.
@@ -257,7 +258,7 @@ pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subage
             .entry(name.to_string())
             .or_insert_with(|| json!({"permission": permission.clone()}));
     }
-    let mut entries = Map::new();
+    let mut entries: Map<String, Value> = Map::new();
     for row in subagents {
         let deny: Vec<&str> = builtins
             .iter()
@@ -274,29 +275,34 @@ pub fn opencode_tools_config(config: &OpencodeConfig<'_>, off: &[String], subage
         entry.insert("permission".to_string(), permission_of(&deny));
         entries.insert(row.name.clone(), Value::Object(entry));
     }
-    let entries = Value::Object(entries);
-    let subagents_cut = entries.to_string().len() > SUBAGENTS_ARG_MAX_BYTES;
-    let mut subagents = Vec::new();
-    if !subagents_cut && let Value::Object(entries) = entries {
-        subagents = entries.keys().cloned().collect();
-        agent.extend(entries);
-    }
-    let agents = agent
-        .iter()
-        .map(|(name, entry)| (name.clone(), rules_of(entry.get("permission"))))
-        .collect();
     let mut mcp = Map::new();
     for name in config.servers {
         mcp.insert(name.clone(), json!({"enabled": false}));
     }
-    let value = json!({
-        "permission": permission,
-        "agent": Value::Object(agent),
-        "instructions": [config.instruction_file],
-        "mcp": Value::Object(mcp),
-    });
+    let content_of = |agent: &Map<String, Value>| {
+        json!({
+            "permission": permission,
+            "agent": Value::Object(agent.clone()),
+            "instructions": [config.instruction_file],
+            "mcp": Value::Object(mcp.clone()),
+        })
+        .to_string()
+    };
+    let mut with_entries = agent.clone();
+    with_entries.extend(entries.clone());
+    let content = content_of(&with_entries);
+    // The kernel sees `OPENCODE_CONFIG_CONTENT=<content>` as one string.
+    let subagents_cut = !entries.is_empty() && CONFIG_VARIABLE.len() + 1 + content.len() > SUBAGENTS_ARG_MAX_BYTES;
+    let (content, agent, subagents) = match subagents_cut {
+        true => (content_of(&agent), agent, Vec::new()),
+        false => (content, with_entries, entries.keys().cloned().collect()),
+    };
+    let agents = agent
+        .iter()
+        .map(|(name, entry)| (name.clone(), rules_of(entry.get("permission"))))
+        .collect();
     ToolsConfig {
-        content: value.to_string(),
+        content,
         subagents_cut,
         subagents,
         agents,

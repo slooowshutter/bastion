@@ -4234,3 +4234,70 @@ mod start_stop_tests {
         assert_eq!(row.expect("the prompt").state, pb::PromptState::Accepted);
     }
 }
+
+/// The check of card E417 (16 Nov), finding 1: a change of the tools while
+/// a Codex start runs beside the lock of its chat. The hook of 10.6 then
+/// finds no process; the start makes the digest again under the lock.
+#[cfg(test)]
+mod e417_tests {
+    use std::time::Duration;
+
+    use super::start::TOOLS_CHANGED;
+    use super::world::codex_world::{CodexWorld, notices};
+    use super::*;
+
+    /// The next start that comes to the pause point `name` waits there.
+    fn pause_at(engine: &Engine, name: &'static str) {
+        *engine.chats().pause.at.lock().expect("the hook") = Some(name);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e417_a_tool_change_while_a_codex_start_runs_restarts_it_before_its_first_prompt() {
+        let c = CodexWorld::new("text", &[]).await;
+        // The stand-in of `CodexWorld` that answers every turn with "pong".
+        c.set("mode", "plain");
+        let engine = &c.w.engine;
+        let chat = c.chat().await;
+        pause_at(engine, "codex:tools");
+        c.send(&chat.chat_id, "one").await;
+        tokio::time::timeout(Duration::from_secs(60), engine.chats().pause.reached.notified())
+            .await
+            .expect("the start came to codex:tools");
+        // The start has made its flags; the owner turns `shell` off now, and
+        // the hook runs while the chat has no process.
+        let memory = engine.tool_memory().await.expect("the tool memory");
+        memory.set_tool_state(&c.project.organization_id, "", "builtin:codex:shell", Some(pb::ToolState::Off));
+        engine.restart_for_tools(&c.project.organization_id, "").await;
+        engine.chats().pause.go.notify_one();
+
+        let events = c.turns(&chat.chat_id, 1).await;
+        assert_eq!(
+            notices(&events).iter().filter(|notice| notice.text == TOOLS_CHANGED).count(),
+            1,
+            "{events:?}"
+        );
+        let starts = c.chat_starts();
+        assert_eq!(starts.len(), 2, "the process with the old flags stops before its first prompt");
+        let flag = "features.shell_tool=false".to_string();
+        assert!(!CodexWorld::argv(&starts[0]).contains(&flag));
+        assert!(CodexWorld::argv(&starts[1]).contains(&flag), "{:?}", starts[1]);
+        // The prompt went to the second process only.
+        let journal = c.journal(&chat.chat_id);
+        let processes: Vec<usize> = journal
+            .iter()
+            .enumerate()
+            .filter(|(_, (source, line))| *source == Source::Engine && line["pitwall"] == "process")
+            .map(|(at, _)| at)
+            .collect();
+        let turn_starts: Vec<usize> = journal
+            .iter()
+            .enumerate()
+            .filter(|(_, (source, line))| *source == Source::Sent && line["method"] == "turn/start")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(processes.len(), 2);
+        assert_eq!(turn_starts.len(), 1);
+        assert!(turn_starts[0] > processes[1], "the first process got no prompt");
+        c.w.engine.stop_agents().await;
+    }
+}

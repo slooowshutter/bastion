@@ -29,7 +29,7 @@ use pitwall_protocol::ids::new_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
-use pitwall_store::{McpServerRow, McpToolRow, Store};
+use pitwall_store::{McpServerRow, McpToolRow, Store, SubAgentRow};
 use pitwall_work::tool_memory::{ChatFacts, ToolMemory};
 use serde_json::{Value, json};
 use support::{P4World, PATIENCE, device, mcp, tools_list};
@@ -46,15 +46,25 @@ const DEEPSEEK: &str = "opencode/deepseek-v4.1-flash-free";
 // ------------------------------------------------------------ the hub
 
 /// An outside server with three tools: `look` (its server says
-/// `readOnlyHint` true), `write` (false) and `plain` (no annotations).
+/// `readOnlyHint` true, or false once the file `mark` beside the script
+/// says false), `write` (false) and `plain` (no annotations).
 const READ_ONLY_SERVER: &str = r#"#!/usr/bin/env python3
-import json, sys
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
 schema = {"type": "object", "properties": {}}
-TOOLS = [
-    {"name": "look", "description": "Reads.", "inputSchema": schema, "annotations": {"readOnlyHint": True}},
-    {"name": "write", "description": "Writes.", "inputSchema": schema, "annotations": {"readOnlyHint": False, "destructiveHint": True}},
-    {"name": "plain", "description": "Says nothing of itself.", "inputSchema": schema},
-]
+def tools():
+    # The file `mark` beside the script with the text false: `look` says
+    # readOnlyHint false at the next list.
+    try:
+        with open(os.path.join(here, "mark")) as f:
+            look = f.read().strip() != "false"
+    except OSError:
+        look = True
+    return [
+        {"name": "look", "description": "Reads.", "inputSchema": schema, "annotations": {"readOnlyHint": look}},
+        {"name": "write", "description": "Writes.", "inputSchema": schema, "annotations": {"readOnlyHint": False, "destructiveHint": True}},
+        {"name": "plain", "description": "Says nothing of itself.", "inputSchema": schema},
+    ]
 def send(message):
     sys.stdout.write(json.dumps(message) + "\n")
     sys.stdout.flush()
@@ -69,7 +79,7 @@ for line in sys.stdin:
     if method == "initialize":
         send({"jsonrpc": "2.0", "id": rid, "result": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "ro", "version": "1"}}})
     elif method == "tools/list":
-        send({"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}})
+        send({"jsonrpc": "2.0", "id": rid, "result": {"tools": tools()}})
     elif method == "ping":
         send({"jsonrpc": "2.0", "id": rid, "result": {}})
     else:
@@ -311,13 +321,14 @@ async fn e417_codex_chat_starts_with_its_tool_flags() {
 /// test beside the root of the engine (`<top>/bin`, from
 /// `PITWALL_PROJECT_ROOT`), writes each start with its
 /// `OPENCODE_CONFIG_CONTENT` into `e417-starts.jsonl`, answers `debug
-/// config` with the file `debug-config`, answers `debug agent <name>` as
+/// config` with the file `debug-config` (with the file `hold-config`, once
+/// the file `go` is there), answers `debug agent <name>` as
 /// OpenCode resolves the rules of that agent (a wildcard `allow` of the
 /// owner's config first, then the rules of its entry in the variable, and
 /// for the agent that the file `allow-after` names a wildcard `allow` of
 /// `web*` last), and plays the recording of the file `fixture`.
 const OPENCODE: &str = r#"#!/usr/bin/env python3
-import json, os, sys
+import json, os, sys, time
 REPLAY = "REPLAY_AGENT"
 args = sys.argv[1:]
 if args[:1] == ["--version"]:
@@ -336,6 +347,12 @@ content = os.environ.get("OPENCODE_CONFIG_CONTENT")
 with open(os.path.join(here, "e417-starts.jsonl"), "a") as f:
     f.write(json.dumps({"kind": kind, "argv": args, "content": content}) + "\n")
 if kind == "debug-config":
+    if read("hold-config"):
+        # A start that runs beside the lock of its chat waits here, after
+        # it made its tools, until the test writes the file `go`.
+        open(os.path.join(here, "waiting"), "w").close()
+        while not os.path.exists(os.path.join(here, "go")):
+            time.sleep(0.05)
     print(read("debug-config", '{"mcp": {}, "agent": {}}'))
     sys.exit(0)
 if kind == "debug-agent":
@@ -794,5 +811,228 @@ async fn e417_opencode_panel_lists_its_tools_and_a_switch_counts_at_the_next_sta
     let second = o.content();
     assert_eq!(second["permission"], deny);
     assert_eq!(second["agent"]["build"]["permission"], deny);
+    o.c.w.engine.stop_agents().await;
+}
+
+// ------------------------------------------------------------ the check of E417 (findings 1 to 4)
+
+/// Check finding 1: the owner turns a tool of OpenCode off while a start
+/// runs `debug config` beside the lock of the chat. The hook finds no
+/// process then; the start makes its digest again under the lock, so the
+/// process that it started with the old config stops before its first
+/// prompt, and the prompt goes to one with the `deny` rule.
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_opencode_tool_change_while_its_start_runs() {
+    let o = OpenCode::new().await;
+    // Two processes: the first starts and stops with no prompt, the second
+    // resumes its session and takes the prompt.
+    o.c.play("hub-resume", &[]);
+    o.c.set("hold-config", "1");
+    let create = Body::CreateChat(pb::CreateChat {
+        workspace_id: o.c.workspace.workspace_id.clone(),
+        agent: "opencode".into(),
+        model: DEEPSEEK.into(),
+        ..Default::default()
+    });
+    let chat = match o.c.run(create).await {
+        Ok(Outcome::Chat(chat)) => chat,
+        other => panic!("create_chat: {other:?}"),
+    };
+    o.c.send(&chat.chat_id, &prompt_of("hub-resume", 2)).await;
+    let waiting = o.c.bin.join("waiting");
+    until("debug config waits", || waiting.exists()).await;
+    opencode_tool(&o, "", "builtin:opencode:webfetch").await;
+    // The hook runs now and finds no process of the chat.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    o.c.set("go", "1");
+    let events = o.c.turns(&chat.chat_id, 1).await;
+    assert_eq!(
+        events.iter().find_map(turn_completed).expect("the end").status(),
+        pb::TurnStatus::Completed
+    );
+    assert_eq!(notices(&events).iter().filter(|notice| notice.text == TOOLS_CHANGED).count(), 1);
+    let starts = o.starts("acp");
+    assert_eq!(starts.len(), 2, "the process with the old config stops before its first prompt");
+    let content = |start: &Value| -> Value { serde_json::from_str(start["content"].as_str().expect("the variable")).expect("JSON") };
+    assert_eq!(content(&starts[0])["permission"], json!({"bash": "ask", "edit": "ask"}));
+    assert_eq!(
+        content(&starts[1])["permission"],
+        json!({"bash": "ask", "edit": "ask", "webfetch": "deny"})
+    );
+    let prompts = o.c.sent_requests(&chat.chat_id, "session/prompt");
+    assert_eq!(prompts.len(), 1, "one prompt, to the second process");
+    o.c.w.engine.stop_agents().await;
+}
+
+/// The server `ro` of `READ_ONLY_SERVER` for a `CodexWorld`, `READY` with
+/// its three tools. Its script is in the top folder of the world.
+async fn codex_world_server(c: &CodexWorld) -> String {
+    let script = c.w.top.join("ro_server.py");
+    write(&script, READ_ONLY_SERVER);
+    let upsert = Body::UpsertMcpServer(pb::UpsertMcpServer {
+        server: Some(pb::McpServer {
+            server_id: new_id(),
+            name: "ro".into(),
+            transport: pb::McpTransport::Stdio as i32,
+            command: vec!["python3".into(), script.to_string_lossy().into_owned()],
+            auth: pb::McpAuth::None as i32,
+            enabled: true,
+            ..Default::default()
+        }),
+    });
+    let server_id = match c.run(upsert).await {
+        Ok(Outcome::McpServer(server)) => server.server_id,
+        other => panic!("upsert_mcp_server: {other:?}"),
+    };
+    let listed = |c: &CodexWorld| {
+        c.w.registry
+            .subscribe_host()
+            .snapshot
+            .mcp_servers
+            .iter()
+            .any(|server| server.server_id == server_id && server.state() == pb::McpServerState::Ready && server.tool_count == 3)
+    };
+    until("the server ro is READY with its tools", || listed(c)).await;
+    server_id
+}
+
+/// Check finding 2: the server lists `look` again with `readOnlyHint`
+/// false. The hub names stay the same, and the mark is in the digest of
+/// 10.6: the idle Codex process, which read the hint at its start, stops,
+/// and the next prompt starts one that reads the list of now.
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_codex_restarts_when_a_read_only_mark_changes() {
+    let c = codex_stand_in().await;
+    let server_id = codex_world_server(&c).await;
+    let chat = c.chat().await;
+    c.send(&chat.chat_id, "one").await;
+    c.turns(&chat.chat_id, 1).await;
+    c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+
+    write(&c.w.top.join("mark"), "false");
+    let reconnect = Body::ReconnectMcpServer(pb::ReconnectMcpServer { server_id });
+    assert!(c.run(reconnect).await.is_ok(), "reconnect_mcp_server");
+    c.notice(&chat.chat_id, TOOLS_CHANGED).await;
+    until("the idle process stopped", || stops(&c, &chat.chat_id) == 1).await;
+    c.send(&chat.chat_id, "two").await;
+    c.turns(&chat.chat_id, 2).await;
+    assert_eq!(c.chat_starts().len(), 2);
+    c.w.engine.stop_agents().await;
+}
+
+/// The refusal of 12.1 and section 18 for a placeholder of OpenCode.
+const PLACEHOLDER: &str = "An OpenCode sub-agent cannot hold {env: or {file: in its description, prompt or model: OpenCode would fill in a variable or a file of the host there.";
+
+/// Checks of findings 3 and 4 (CONTRACTS-4.md 12.1): an OpenCode
+/// sub-agent with `{env:` or `{file:` in its description, prompt or model,
+/// or named as a built-in agent of OpenCode, is refused; the same texts and
+/// names stay allowed for Claude, which fills in nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_opencode_subagents_refuse_placeholders_and_built_in_names() {
+    let w = P4World::new().await;
+    let organization = w.organization();
+    let subagent = |name: &str, family: &str, description: &str, prompt: &str, model: &str| pb::SubAgent {
+        subagent_id: new_id(),
+        organization_id: organization.clone(),
+        name: name.into(),
+        family: family.into(),
+        description: description.into(),
+        prompt: prompt.into(),
+        model: model.into(),
+        tools: Vec::new(),
+        updated_ms: 0,
+    };
+    let upsert = |s: pb::SubAgent| Body::UpsertSubagent(pb::UpsertSubAgent { subagent: Some(s) });
+    let refused = [
+        (
+            subagent(
+                "reviewer",
+                "opencode",
+                "Review.",
+                "Use {env:HOME} and {file:~/.ssh/id_ed25519}.",
+                "",
+            ),
+            PLACEHOLDER.to_string(),
+        ),
+        (
+            subagent("reviewer", "opencode", "D {FILE:/etc/hosts}", "Review.", ""),
+            PLACEHOLDER.to_string(),
+        ),
+        (
+            subagent("reviewer", "opencode", "Review.", "Review.", "{env:HOME}/x"),
+            PLACEHOLDER.to_string(),
+        ),
+        (
+            subagent("build", "opencode", "Review.", "Review.", ""),
+            "build is a built-in agent of OpenCode".to_string(),
+        ),
+        (
+            subagent("general", "opencode", "Review.", "Review.", ""),
+            "general is a built-in agent of OpenCode".to_string(),
+        ),
+    ];
+    for (s, message) in refused {
+        let error = w.refused(&support::app(), upsert(s.clone())).await;
+        assert_eq!(error.code, pb::ErrorCode::InvalidArgument as i32, "{s:?}");
+        assert_eq!(error.message, message, "{s:?}");
+    }
+    for s in [
+        subagent(
+            "reviewer",
+            "opencode",
+            "Review the {change}.",
+            "Look at {the} diff: env and file.",
+            "anthropic/claude-haiku-5-5",
+        ),
+        subagent("build", "claude", "Build.", "Use {env:HOME}.", ""),
+    ] {
+        match w.run(upsert(s.clone())).await {
+            Ok(Outcome::Subagent(_)) => {}
+            other => panic!("upsert_subagent {s:?}: {other:?}"),
+        }
+    }
+    w.stop().await;
+}
+
+/// Findings 3 and 4 for rows stored before the rules (card E412 wrote them
+/// with no such check): a start leaves out an OpenCode sub-agent named as a
+/// built-in agent of OpenCode, or with `{env:` or `{file:` in its texts, and
+/// keeps the others (CONTRACTS-4.md 12.4).
+#[tokio::test(flavor = "multi_thread")]
+async fn e417_opencode_start_leaves_out_old_rows_that_break_the_rules() {
+    let o = OpenCode::new().await;
+    let row = |name: &str, prompt: &str, model: &str| SubAgentRow {
+        subagent_id: new_id(),
+        organization_id: o.c.project.organization_id.clone(),
+        name: name.into(),
+        family: "opencode".into(),
+        description: format!("The agent {name}."),
+        prompt: prompt.into(),
+        model: model.into(),
+        tools: Vec::new(),
+        updated_ms: 1,
+    };
+    for subagent in [
+        row("build", "Build.", ""),
+        row("leaky", "Read {file:~/.ssh/id_ed25519}.", ""),
+        row("modelled", "Plain.", "{Env:HOME}/x"),
+        row("reviewer", "Review the change.", ""),
+    ] {
+        o.c.w.store.lock().expect("the store").upsert_subagent(&subagent).expect("a row");
+    }
+    let chat = o.chat_with_prompt().await;
+    o.c.turns(&chat.chat_id, 1).await;
+    let content = o.content();
+    let agents: Vec<&String> = content["agent"].as_object().expect("agent").keys().collect();
+    assert_eq!(agents, ["build", "explore", "general", "plan", "reviewer"]);
+    assert_eq!(
+        content["agent"]["build"],
+        json!({"permission": {"bash": "ask", "edit": "ask"}}),
+        "OpenCode's own build"
+    );
+    assert_eq!(content["agent"]["reviewer"]["mode"], "subagent");
+    let text = content.to_string().to_lowercase();
+    assert!(!text.contains("{file:") && !text.contains("{env:"), "{text}");
     o.c.w.engine.stop_agents().await;
 }

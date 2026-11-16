@@ -10,7 +10,8 @@ use std::collections::HashMap;
 
 use pitwall_agent::acp::process::{agent_asks, agent_keeps};
 use pitwall_agent::acp::wire::{
-    BUILT_IN_AGENTS, ConfigNames, OpencodeConfig, PermissionRule, agents_to_check_with, opencode_config, opencode_tools_config,
+    BUILT_IN_AGENTS, CONFIG_VARIABLE, ConfigNames, OpencodeConfig, PermissionRule, agents_to_check_with, opencode_config,
+    opencode_tools_config,
 };
 use pitwall_agent::codex::wire::{ChatArgs, chat_args, chat_args_with_tools, tool_flags};
 use pitwall_agent::decode::{AgentKind, AnyDecoder, decoder_version};
@@ -323,33 +324,45 @@ fn e417_opencode_subagents_in_config() {
     assert_eq!(agents_to_check_with(&one, &tools), ["mine"]);
 }
 
-/// The sub-agent entries together above `SUBAGENTS_ARG_MAX_BYTES`: none of
-/// them is in the variable, an agent of the owner with the same name keeps
-/// its own entry, and `subagents_cut` says so (CONTRACTS-4.md 12.4). At the
-/// limit exactly they are in.
+/// The whole environment string `OPENCODE_CONFIG_CONTENT=<content>` with
+/// the sub-agent entries above `SUBAGENTS_ARG_MAX_BYTES` (one string of the
+/// environment, 12.3; check finding 7): none of them is in the variable, an
+/// agent of the owner with the same name keeps its own entry, and
+/// `subagents_cut` says so (CONTRACTS-4.md 12.4). At the limit exactly they
+/// are in. The rest of the variable counts: the entries alone stay far
+/// below the limit here.
 #[test]
 fn e417_opencode_subagents_too_large() {
     let agents = names(&["a"]);
+    let servers: Vec<String> = (0..20).map(|n| format!("server-of-the-owner-{n}")).collect();
     let config = OpencodeConfig {
-        servers: &[],
+        servers: &servers,
         agents: &agents,
         instruction_file: INSTRUCTION,
     };
-    let entry = |prompt: &str| json!({"a": {"mode": "subagent", "description": "d", "prompt": prompt, "permission": {"bash": "ask", "edit": "ask"}}});
-    let room = SUBAGENTS_ARG_MAX_BYTES - entry("").to_string().len();
-    let mut at_limit = subagent("a", "", &[]);
-    at_limit.description = "d".into();
+    let string_len = |content: &str| CONFIG_VARIABLE.len() + 1 + content.len();
+    let mut row = subagent("a", "", &[]);
+    row.prompt = String::new();
+    let empty = opencode_tools_config(&config, &[], std::slice::from_ref(&row));
+    let room = SUBAGENTS_ARG_MAX_BYTES - string_len(&empty.content);
+    let mut at_limit = row.clone();
     at_limit.prompt = "p".repeat(room);
-    assert_eq!(entry(&at_limit.prompt).to_string().len(), SUBAGENTS_ARG_MAX_BYTES);
     let fits = opencode_tools_config(&config, &[], std::slice::from_ref(&at_limit));
+    assert_eq!(string_len(&fits.content), SUBAGENTS_ARG_MAX_BYTES);
     assert!(!fits.subagents_cut);
     assert_eq!(fits.subagents, ["a"]);
     let value: Value = serde_json::from_str(&fits.content).expect("JSON");
     assert_eq!(value["agent"]["a"]["mode"], "subagent");
 
-    // One byte more: the sub-agents are off in this chat.
+    // One byte more: the sub-agents are off in this chat, though their
+    // entries alone are below the limit.
     let mut over = at_limit.clone();
     over.prompt.push('p');
+    let entry = json!({"a": {"mode": "subagent", "description": over.description, "prompt": over.prompt, "permission": {"bash": "ask", "edit": "ask"}}});
+    assert!(
+        entry.to_string().len() < SUBAGENTS_ARG_MAX_BYTES - 500,
+        "the rest of the variable counts"
+    );
     let cut = opencode_tools_config(&config, &names(&["lsp"]), &[over, subagent("b", "x/y", &[])]);
     assert!(cut.subagents_cut);
     assert!(cut.subagents.is_empty());
@@ -358,11 +371,15 @@ fn e417_opencode_subagents_too_large() {
     assert_eq!(value["agent"]["a"], plain, "the owner's agent a keeps its entry");
     assert!(value["agent"].get("b").is_none());
     assert!(!cut.content.contains("subagent"));
-    assert!(cut.content.len() < SUBAGENTS_ARG_MAX_BYTES);
+    assert!(string_len(&cut.content) < SUBAGENTS_ARG_MAX_BYTES);
+    let listed: Vec<&str> = cut.agents.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(listed, ["a", "build", "explore", "general", "plan"]);
     // JSON escapes count: quotes double the size of a prompt.
-    let mut quotes = subagent("q", "", &[]);
+    let mut quotes = row.clone();
     quotes.prompt = "\"".repeat(room / 2 + 1);
     assert!(opencode_tools_config(&config, &[], &[quotes]).subagents_cut);
+    // No sub-agent: nothing to cut.
+    assert!(!opencode_tools_config(&config, &[], &[]).subagents_cut);
 }
 
 /// The output of `debug agent` with the rules of an agent, as OpenCode
