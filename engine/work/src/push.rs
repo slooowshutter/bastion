@@ -864,31 +864,44 @@ where
 ///   `ports::watch` reads `Engine::host_clients`, which leaves the task of
 ///   push out. That is the seam that this card uses; it needs no change of
 ///   `ports.rs` or `engine.rs`.
+///
+/// The engine keeps the handle of that task in a second task, which waits
+/// for its end: an end by a panic or an error is one `error` line with its
+/// cause, saying that pushes are off until the engine starts again (an end
+/// of the `host` stream is the engine's own stop, and says nothing).
 pub fn start(engine: &Engine) {
-    if !SENDER_IS_BUILT {
-        return;
-    }
-    let engine = engine.clone();
-    tokio::spawn(async move {
-        push_task(engine).await;
-    });
+    let (urls, curl) = apple();
+    let task = tokio::spawn(push_task(engine.clone(), urls, curl));
+    tokio::spawn(report_end(task));
 }
 
-/// The sender to Apple is card E708. Until it is merged, the task of
-/// `start` would stop at a `not_built("E708")` at every start of the engine:
-/// a panic in each engine of each test and of each build of `main`. So
-/// `start` does nothing until then. E708 sets this to true, or removes it.
-const SENDER_IS_BUILT: bool = false;
+/// Apple's two addresses and `/usr/bin/curl` (7.3). A test of this module
+/// gives the fake's in their place, for the engines that it starts on its
+/// own thread.
+fn apple() -> (ApnsUrls, PathBuf) {
+    #[cfg(test)]
+    if let Some(given) = tests::APPLE.with(|given| given.borrow().clone()) {
+        return given;
+    }
+    (ApnsUrls::apple(), PathBuf::from("/usr/bin/curl"))
+}
 
-/// The body of the task of `start`.
-async fn push_task(engine: Engine) {
+/// Waits for the end of the task of push, and logs an end by a panic or an
+/// error: from then on no push goes, and the owner learns why.
+async fn report_end(task: tokio::task::JoinHandle<Result<(), String>>) {
+    let cause = match task.await {
+        Ok(Ok(())) => return,
+        Ok(Err(cause)) => cause,
+        Err(error) if error.is_cancelled() => return,
+        Err(error) => error.to_string(),
+    };
+    tracing::error!(%cause, "push stopped: pushes are off until the engine starts again");
+}
+
+/// The body of the task of `start`. An `Err` is why it stopped.
+async fn push_task(engine: Engine, urls: ApnsUrls, curl: PathBuf) -> Result<(), String> {
     // 1. The sender, into the slot first, then its key on a blocking thread.
-    let sender = ApnsSender::new(
-        ApnsUrls::apple(),
-        engine.paths().state(),
-        PathBuf::from("/usr/bin/curl"),
-        APNS_TIMEOUT,
-    );
+    let sender = ApnsSender::new(urls, engine.paths().state(), curl, APNS_TIMEOUT);
     if engine.inner.apns.set(sender).is_err() {
         tracing::warn!("push was started twice: the sender of the first start stays");
     }
@@ -908,14 +921,8 @@ async fn push_task(engine: Engine) {
     let devices_file = engine.paths().devices_file();
     let devices = match tokio::task::spawn_blocking(move || DeviceStore::open(&devices_file)).await {
         Ok(Ok(devices)) => devices,
-        Ok(Err(error)) => {
-            tracing::error!(%error, "the devices file could not be read for push");
-            return;
-        }
-        Err(error) => {
-            tracing::error!(%error, "the devices file could not be read for push");
-            return;
-        }
+        Ok(Err(error)) => return Err(format!("the devices file could not be read: {error}")),
+        Err(error) => return Err(format!("the devices file could not be read: {error}")),
     };
 
     // 2 and 3. The streams, and each notification to `deliver`.
@@ -933,6 +940,7 @@ async fn push_task(engine: Engine) {
         }
     };
     watch(&engine, &engine.inner.push_watches_host, &SystemClock, deliver).await;
+    Ok(())
 }
 
 /// Steps 2 and 3 of `start`: follows the `host` stream and the session
@@ -1893,9 +1901,8 @@ mod tests {
     }
 
     /// An engine of a temp root with no network, as the tests of S7d make
-    /// it. Its own task of push stops at `not_built("E708")` today; once
-    /// built, it delivers to no device here, and these tests watch their own
-    /// task.
+    /// it. Its own task of push runs, with no key and no push row, so it
+    /// sends nothing; these tests watch a task of their own.
     async fn test_engine() -> (tempfile::TempDir, Engine) {
         let dir = tempfile::Builder::new().prefix("pw707a").tempdir_in("/tmp").expect("temp dir");
         let paths = pitwall_core::Paths::new(dir.path().join("root"));
@@ -2554,5 +2561,148 @@ mod tests {
         }
         // The lists reach the rule: many notifications, of each kind.
         assert!(notified > 20_000, "{notified}");
+    }
+
+    // ------------------------------------------- card E708, the second round
+
+    thread_local! {
+        /// The addresses and the curl that `start` gives the sender of an
+        /// engine started on this thread (`apple`); none: Apple's.
+        pub(super) static APPLE: std::cell::RefCell<Option<(ApnsUrls, PathBuf)>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// The error lines of `pitwall_work`, kept by a subscriber of one thread.
+    #[derive(Clone, Default)]
+    struct Errors(Arc<Mutex<Vec<String>>>);
+
+    struct Text(String);
+
+    impl tracing::field::Visit for Text {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            self.0.push_str(&format!(" {}={value:?}", field.name()));
+        }
+    }
+
+    impl tracing::Subscriber for Errors {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let metadata = event.metadata();
+            if *metadata.level() == tracing::Level::ERROR && metadata.target().starts_with("pitwall_work") {
+                let mut text = Text(String::new());
+                event.record(&mut text);
+                self.0.lock().expect("lock").push(text.0);
+            }
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    /// Point 5: the end of the task of push by a panic or an error is one
+    /// error line with its cause; the engine's own stop says nothing.
+    #[tokio::test]
+    async fn e708_a_dead_push_task_says_so_in_the_log() {
+        let errors = Errors::default();
+        let _guard = tracing::subscriber::set_default(errors.clone());
+        let take = || std::mem::take(&mut *errors.0.lock().expect("lock"));
+
+        report_end(tokio::spawn(async {
+            if std::hint::black_box(true) {
+                panic!("a fault of the task of push");
+            }
+            Ok(())
+        }))
+        .await;
+        let lines = take();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(
+            lines[0].contains("pushes are off until the engine starts again") && lines[0].contains("a fault of the task of push"),
+            "{lines:?}"
+        );
+
+        report_end(tokio::spawn(async { Err("the devices file could not be read: x".to_string()) })).await;
+        let lines = take();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("the devices file could not be read"), "{lines:?}");
+
+        report_end(tokio::spawn(async { Ok(()) })).await;
+        let stopped = tokio::spawn(std::future::pending::<Result<(), String>>());
+        stopped.abort();
+        report_end(stopped).await;
+        assert!(take().is_empty());
+    }
+
+    /// Point 8 (f): the task of push of a real engine, with the address of a
+    /// loopback Apple and the real curl, sends the push of a chat that needs
+    /// the owner to the phone of a push row.
+    #[tokio::test]
+    async fn e708_task_of_a_real_engine_reaches_the_sender() {
+        use pitwall_net::devices::{CLI_DEVICE_ID, PairedDevice};
+
+        let apple = crate::apns::test_apple::Apple::start(200, "").await;
+        let urls = ApnsUrls {
+            production: apple.origin.clone(),
+            sandbox: apple.origin.clone(),
+        };
+        APPLE.with(|given| *given.borrow_mut() = Some((urls, PathBuf::from("/usr/bin/curl"))));
+        let (_dir, engine) = test_engine().await;
+        APPLE.with(|given| given.borrow_mut().take());
+
+        // A key, and a paired phone with a push row.
+        crate::apns::test_apple::write_key(&engine.paths().state());
+        let devices = DeviceStore::open(&engine.paths().devices_file()).expect("the devices");
+        let device_id = pitwall_protocol::ids::new_id();
+        devices
+            .store_paired(&PairedDevice {
+                device_id: device_id.clone(),
+                name: "Phone".into(),
+                kind: pb::DeviceKind::Phone,
+                public_key: [vec![4u8], vec![7u8; 64]].concat(),
+                paired_ms: 1_794_400_000_000,
+                approved_by: CLI_DEVICE_ID.into(),
+            })
+            .expect("a keyed device");
+        let caller = pitwall_term::registry::Caller {
+            device_id,
+            local: false,
+            connection: 1,
+        };
+        let token = "5a".repeat(32);
+        let register = pb::RegisterPush {
+            token: token.clone(),
+            environment: pb::PushEnvironment::Production as i32,
+            topic: "dev.pitwall.phone".into(),
+        };
+        let store = engine.inner.options.store.clone();
+        crate::push_rows::register_push(&store, &devices, &caller, &register, 1).expect("registered");
+
+        // The task holds the `host` stream and its sender is in the slot;
+        // `set_push_key` would make it read the key again, as here.
+        for _ in 0..500 {
+            if engine.inner.apns.get().is_some() && engine.inner.push_watches_host.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let sender = engine.inner.apns.get().expect("the sender of the task");
+        sender.load_key();
+
+        ready_workspace(&engine);
+        publish_chat(&engine, chat("c", S::Running, 0, 0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        publish_chat(&engine, chat("c", S::RequiresAction, 0, 0));
+        for _ in 0..1_000 {
+            if !apple.paths().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(apple.paths(), vec![format!("/3/device/{token}")]);
     }
 }
