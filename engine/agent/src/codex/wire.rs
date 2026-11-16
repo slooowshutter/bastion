@@ -19,6 +19,8 @@
 //! Pure: no I/O, no clock, no log. Nothing here panics.
 
 use crate::rpc::{self, Dialect};
+use crate::tools::Family;
+use pitwall_core::limits::HUB_CALL_MAX;
 use pitwall_protocol::pb;
 use serde_json::{Value, json};
 
@@ -161,8 +163,10 @@ pub fn filesystem_table(profile: &[ProfileEntry]) -> String {
     table
 }
 
-/// The arguments of a chat process after the program (5.1), each an entry
-/// of the list (a `-c` and its value are two entries), in this order:
+/// The arguments of a chat process after the program as part 5 wrote them
+/// (5.1); the engine starts a process with `chat_args_with_tools`, which
+/// adds the flags of part 4 after entry 8. Each an entry of the list (a
+/// `-c` and its value are two entries), in this order:
 ///
 /// 1. each entry of `args.rest`;
 /// 2. `app-server`;
@@ -182,6 +186,66 @@ pub fn filesystem_table(profile: &[ProfileEntry]) -> String {
 /// an owner server is named `pitwall`; else `ServerName` for the first
 /// name that `server_name_ok` refuses.
 pub fn chat_args(args: &ChatArgs<'_>) -> Result<Vec<String>, ArgsError> {
+    build_chat_args(args, &[])
+}
+
+/// `chat_args` with the flags of part 4 (CONTRACTS-4.md 22.6, card E417)
+/// right after the two `mcp_servers.pitwall` flags (entries 7 and 8):
+/// `tool_flags(off)`. The same errors as `chat_args`.
+pub fn chat_args_with_tools(args: &ChatArgs<'_>, off: &[String]) -> Result<Vec<String>, ArgsError> {
+    build_chat_args(args, &tool_flags(off))
+}
+
+/// The flags of part 4, each `-c` and its `<key>=<value>` as two entries:
+/// `-c`, `mcp_servers.pitwall.tool_timeout_sec=<HUB_CALL_MAX in seconds>`
+/// (CONTRACTS-4.md 5.4: a call of the hub can wait for a card and then for
+/// a nested turn, and Codex stops an MCP call after 60 seconds by
+/// default), then for each built-in tool of Codex (10.3) that `off` names,
+/// in the order of 10.3, its flags of 10.5 (`off_flags`). A name of `off`
+/// that 10.3 does not list adds nothing. Each value is TOML written with
+/// `serde_json` (5.1).
+pub fn tool_flags(off: &[String]) -> Vec<String> {
+    let mut result = Vec::new();
+    push_flag(
+        &mut result,
+        "mcp_servers.pitwall.tool_timeout_sec",
+        &json_text(&json!(HUB_CALL_MAX.as_secs())),
+    );
+    for tool in Family::Codex.builtins().iter().filter(|tool| off.iter().any(|name| name == *tool)) {
+        for (key, value) in off_flags(tool) {
+            push_flag(&mut result, key, &json_text(&value));
+        }
+    }
+    result
+}
+
+/// The `-c` keys and values that turn off one built-in tool of Codex
+/// (CONTRACTS-4.md 10.5), in the order of 10.5. None for `apply_patch`: no
+/// flag turns it off, and it is locked (10.2 rule 4).
+fn off_flags(tool: &str) -> Vec<(&'static str, Value)> {
+    let off = |keys: &[&'static str]| -> Vec<(&'static str, Value)> { keys.iter().map(|key| (*key, json!(false))).collect() };
+    match tool {
+        // `unified_exec` gives the model a second command tool, `exec_command`.
+        "shell" => off(&["features.shell_tool", "features.unified_exec"]),
+        "web_search" => vec![("web_search", json!("disabled"))],
+        "view_image" => off(&["features.view_image"]),
+        "image_generation" => off(&["features.image_generation"]),
+        "browser_use" => off(&[
+            "features.browser_use",
+            "features.browser_use_external",
+            "features.browser_use_full_cdp_access",
+            "features.in_app_browser",
+        ]),
+        "computer_use" => off(&["features.computer_use"]),
+        "sleep_tool" => off(&["features.sleep_tool"]),
+        "tool_suggest" => off(&["features.tool_suggest"]),
+        _ => Vec::new(),
+    }
+}
+
+/// The arguments of `chat_args`, with `part4` (whole `-c` pairs) after
+/// entry 8.
+fn build_chat_args(args: &ChatArgs<'_>, part4: &[String]) -> Result<Vec<String>, ArgsError> {
     if args.owner_servers.iter().any(|name| name == "pitwall") {
         return Err(ArgsError::HubName);
     }
@@ -203,6 +267,7 @@ pub fn chat_args(args: &ChatArgs<'_>) -> Result<Vec<String>, ArgsError> {
         "mcp_servers.pitwall.args",
         &json_text(&json!(["--root", args.root, "mcp", "--chat", args.chat_id])),
     );
+    result.extend_from_slice(part4);
     push_flag(&mut result, "permissions.pitwall.filesystem", &filesystem_table(args.profile));
     push_flag(&mut result, "permissions.pitwall.network.enabled", "false");
     push_flag(&mut result, "default_permissions", &json_string("pitwall"));

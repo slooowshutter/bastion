@@ -209,7 +209,10 @@ impl ToolMemory {
         write(&self.memory).agents = agents;
     }
 
-    /// Every field of `ChatToolsInput` for this chat (10.4). `outside` is `family == Some(Claude)` (5.2).
+    /// Every field of `ChatToolsInput` for this chat (10.4). `outside` is true (5.2): since card
+    /// E417 the decoder of every kind reads the note `hub_approval`, so every chat gets the
+    /// outside tools and `run_agent`. Each outside tool keeps the read-only mark of its server
+    /// (`McpToolRow::read_only`), which gives its `readOnlyHint` in the hub (5.2).
     /// `builtins` of a Claude chat: the list of its last `session_started`, else the
     /// `agent_tools` row of `claude`, else `None`; Codex and OpenCode: `Family::builtins()`.
     /// `workspace` holds only the rows of this workspace, `organization` only those of its
@@ -257,8 +260,35 @@ impl ToolMemory {
             devices: memory.devices.clone(),
             agents: memory.agents.clone(),
             nested: chat.nested,
-            outside: chat.family == Some(Family::Claude),
+            outside: true,
         }
+    }
+
+    /// The built-in tools of the chat's family that are `OFF` for the chat (10.2 rule 1: the
+    /// row of its workspace, else the row of its organization), in the order of 10.3: what
+    /// 10.5 turns off on the command line of Codex and in the config of OpenCode. Empty for
+    /// Claude (its list is not fixed, card E413 reads it) and for no family.
+    pub fn off_builtins(&self, chat: &ChatFacts) -> Vec<String> {
+        let Some(family) = chat.family else {
+            return Vec::new();
+        };
+        let memory = read(&self.memory);
+        let state = |key: &str, workspace_id: &str| {
+            memory
+                .tool_states
+                .iter()
+                .find(|row| row.organization_id == chat.organization_id && row.workspace_id == workspace_id && row.key == key)
+                .and_then(|row| state_of(&row.state))
+        };
+        family
+            .builtins()
+            .iter()
+            .filter(|name| {
+                let key = format!("builtin:{}:{name}", family.name());
+                state(&key, &chat.workspace_id).or_else(|| state(&key, "")) == Some(pb::ToolState::Off)
+            })
+            .map(|name| (*name).to_string())
+            .collect()
     }
 
     /// The sorted hub names that `tools/list` offers the chat: a part of the digest of 10.6.

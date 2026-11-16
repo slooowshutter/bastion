@@ -807,7 +807,7 @@ fn e51_a_decoder_from_the_state_at_a_turn_start_goes_on_as_the_one_that_gave_it(
         let before = play_into(&mut first, &records[..=cut]);
         let state = first.state();
         let parsed_state: Value = serde_json::from_str(&state).expect("the state is JSON");
-        assert_eq!(parsed_state["decoder_version"], 1);
+        assert_eq!(parsed_state["decoder_version"], 2);
         let mut second = AnyDecoder::from_state(CODEX, &state).expect("from_state");
         assert_eq!(second.state(), state, "{name}: the same text again");
         let after = play_into(&mut second, &records[cut + 1..]);
@@ -833,7 +833,7 @@ fn e51_the_state_at_a_turn_start_holds_no_content() {
 fn e51_a_state_of_another_version_or_not_a_state_is_refused() {
     assert!(matches!(
         AnyDecoder::from_state(CODEX, r#"{"decoder_version":99}"#),
-        Err(DecodeError::Version { found: 99, known: 1 })
+        Err(DecodeError::Version { found: 99, known: 2 })
     ));
     assert!(matches!(AnyDecoder::from_state(CODEX, "not json"), Err(DecodeError::State(_))));
 }

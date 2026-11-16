@@ -36,6 +36,7 @@ fn tool(hub_name: &str, description: &str, input_schema: Value, kind: HubToolKin
         offered: true,
         why: String::new(),
         asks: false,
+        read_only: true,
     }
 }
 
@@ -175,13 +176,29 @@ fn e404_list_from_offered_tools() {
 }
 
 #[test]
-fn e404_read_only_hint_on_every_tool() {
+fn e404_read_only_hint_only_on_tools_that_read() {
     let list = json!({"jsonrpc": "2.0", "id": "list-1", "method": "tools/list"}).to_string();
-    let value = reply_of(step(&list, &context(), &tools()));
+    let only_reads = |mut tool: HubTool, read_only: bool| {
+        tool.read_only = read_only;
+        tool
+    };
+    let tools = vec![
+        workspace_info(),
+        only_reads(run_agent(), false),
+        only_reads(device_run(), false),
+        only_reads(outside("notion", "search", "notion__search"), true),
+        only_reads(outside("github", "create.issue", "github__create_issue"), false),
+    ];
+    let value = reply_of(step(&list, &context(), &tools));
     let listed = value["result"]["tools"].as_array().expect("a list of tools");
     assert_eq!(listed.len(), 5);
     for entry in listed {
-        assert_eq!(entry["annotations"], json!({"readOnlyHint": true}), "{entry}");
+        match entry["name"].as_str().expect("a name") {
+            // `workspace_info`, and an outside tool that its server marked read-only.
+            "workspace_info" | "notion__search" => assert_eq!(entry["annotations"], json!({"readOnlyHint": true}), "{entry}"),
+            // Codex asks before these: no `annotations` member at all (5.2).
+            _ => assert!(entry.get("annotations").is_none(), "{entry}"),
+        }
     }
 
     // With only `workspace_info`, the list is the one of `handle` plus the annotations (5.3).

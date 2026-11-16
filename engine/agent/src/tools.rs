@@ -246,7 +246,7 @@ pub struct ChatToolsInput {
     /// the registry: id, name
     pub agents: Vec<(String, String)>,
     pub nested: bool,
-    /// 5.2: false for a family other than `claude` until E417.
+    /// 5.2: false for a family other than `claude` until E417; true for every chat since.
     pub outside: bool,
 }
 
@@ -277,6 +277,12 @@ pub struct HubTool {
     pub why: String,
     /// True for an outside tool or `run_agent` in state `ON`: the engine asks first (section 9).
     pub asks: bool,
+    /// It only reads, so `tools/list` gives it `"annotations":{"readOnlyHint":true}` (5.2):
+    /// `workspace_info`, and an outside tool whose own server said `readOnlyHint` true
+    /// (`mcp_tool.read_only`). False for `run_agent`, `device_run` and every other outside
+    /// tool: Codex runs a tool with that hint with no question of its own (CONTRACTS-5.md
+    /// section 23, finding 33).
+    pub read_only: bool,
 }
 
 /// The list of the tools panel of a chat (10.4): the rows in the order of
@@ -437,6 +443,7 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
         offered,
         why,
         asks: false,
+        read_only: true,
     });
 
     let (state, _) = state_of(input, "hub:run_agent");
@@ -462,6 +469,7 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
         offered,
         why,
         asks: state == pb::ToolState::On,
+        read_only: false,
     });
 
     if !input.devices.is_empty() {
@@ -479,6 +487,7 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
             offered,
             why,
             asks: false,
+            read_only: false,
         });
     }
 
@@ -513,6 +522,7 @@ pub fn offered_hub_tools(input: &ChatToolsInput) -> Vec<HubTool> {
                 offered,
                 why,
                 asks: state == pb::ToolState::On,
+                read_only: tool_row.read_only,
             });
         }
     }

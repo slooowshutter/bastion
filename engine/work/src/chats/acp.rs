@@ -40,8 +40,9 @@
 //! **Every variable of the process** is built here from the entry, the
 //! engine and the workspace, never from a project file:
 //! `agent_check::chat_env` (the `OPENCODE_` rule of 7.1 is in its
-//! `agent_env`) with the value of `wire::opencode_config` for the flavor
-//! `opencode`.
+//! `agent_env`) with the value of `wire::opencode_tools_config` for the
+//! flavor `opencode` (with the tools that are off and the sub-agents of
+//! CONTRACTS-4.md 10.5 and 12.4, card E417).
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -51,6 +52,7 @@ use std::time::{Duration, Instant};
 use pitwall_agent::acp::process::{self, Configured, Conversation, OutputError, Setup, Step, Waits};
 use pitwall_agent::acp::wire::{self, Block, OpencodeConfig};
 use pitwall_agent::claude::driver::{AgentProcess, Output};
+use pitwall_agent::tools::Family;
 use pitwall_agent::{Source, rpc};
 use pitwall_core::EngineError;
 use pitwall_core::limits::APPROVAL_CHOICES_MAX;
@@ -61,9 +63,11 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::project_config::Check;
+use super::start::AGENTS_TOO_LARGE;
 use super::{Chat, Failed, IMAGE_TYPES, Picture, Recorded, State, approval_note, hub_tool, start_instruction};
 use crate::agent_check::{chat_env, engine_env};
 use crate::engine::{Engine, workspace_env, workspace_folder};
+use crate::tool_memory::ChatFacts;
 
 /// The variables of a process, in their order.
 type Env = Vec<(String, String)>;
@@ -140,6 +144,9 @@ struct AcpRun {
 pub(crate) struct AcpPrep {
     /// The owner allowed the project's own config of OpenCode (5.10).
     allowed: bool,
+    /// The sub-agents were too large for the variable of OpenCode, so they
+    /// are off in this chat (CONTRACTS-4.md 12.4): the notice of 12.3.
+    subagents_cut: bool,
     agent: pb::Agent,
     argv: Vec<String>,
     env: Env,
@@ -320,7 +327,7 @@ impl Engine {
     ///    and the environment of `agent_check::chat_env` (the engine with
     ///    the workspace on top, the `OPENCODE_` rule of `agent_env`, the
     ///    `env` of the entry), and for the flavor `opencode`
-    ///    `OPENCODE_CONFIG_CONTENT` from `acp::wire::opencode_config(…)`.
+    ///    `OPENCODE_CONFIG_CONTENT` from `acp::wire::opencode_tools_config(…)`.
     ///
     /// Then `acp_spawn` runs under the lock, after the checks of
     /// `Engine::start_holds` (no stop asked, no planned stop of the
@@ -329,7 +336,8 @@ impl Engine {
     /// has the cause." with `retry`), `process_started` (the note
     /// `process`; a note that cannot be written stops the process), the
     /// line of 7.1 with the first process of a chat of the flavor
-    /// `opencode`, and `initialize` of 7.2 step 1 with the timers of 5.2.
+    /// `opencode`, the notice of CONTRACTS-4.md 12.3 when its sub-agents
+    /// were too large, and `initialize` of 7.2 step 1 with the timers of 5.2.
     /// The rest of the handshake goes on in `acp_frame`: `session/new`
     /// with the hub entry of section 14 in `mcpServers`, or
     /// `session/resume` or `session/load` by 7.5, then step 3 (the model
@@ -396,6 +404,7 @@ impl Engine {
             chat_env(&engine, agent, &home, "a", &place, &extra)
         };
         let instruction = start_instruction(&project, &workspace);
+        let mut subagents_cut = false;
         let content = match opencode {
             false => None,
             true => {
@@ -406,7 +415,9 @@ impl Engine {
                     project: &project,
                     plain: !allowed,
                 };
-                let content = self.acp_owner_config(chat, token, agent, &program, &side, &env_of).await?;
+                let tools = self.acp_owner_config(chat, token, agent, &program, &side, &env_of).await?;
+                subagents_cut = tools.subagents_cut;
+                let content = tools.content;
                 tokio::task::spawn_blocking({
                     let (file, instruction) = (file.clone(), instruction.clone());
                     move || write_instruction(&file, &instruction)
@@ -428,6 +439,7 @@ impl Engine {
         };
         Ok(AcpPrep {
             allowed,
+            subagents_cut,
             agent: agent.clone(),
             argv: process::command_line(&program, &agent.command),
             env: env_of(content.as_deref()),
@@ -452,6 +464,7 @@ impl Engine {
     pub(super) async fn acp_spawn(&self, chat: &Arc<Chat>, st: &mut State, prep: AcpPrep, token: u64) -> Result<(), Failed> {
         let AcpPrep {
             allowed,
+            subagents_cut,
             agent,
             argv,
             env,
@@ -509,6 +522,9 @@ impl Engine {
         if first && opencode {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
+        if subagents_cut {
+            self.notice(chat, st, pb::NoticeLevel::Warning, AGENTS_TOO_LARGE);
+        }
         let waits = self.agent_waits();
         let setup = Setup {
             name: agent.name.clone(),
@@ -553,9 +569,13 @@ impl Engine {
 
     /// Step 3 of `acp_prepare` (7.1): `debug config` with the environment of
     /// the chat and no `OPENCODE_CONFIG_CONTENT`, then `debug agent` for
-    /// each agent that a wildcard rule needs, with the variable, each after
-    /// the check of 5.10 again when the place was plain. The answer is the
-    /// value of `OPENCODE_CONFIG_CONTENT`. Nothing that they print is
+    /// each agent that a wildcard rule needs (the sub-agent entries too,
+    /// CONTRACTS-4.md 12.4), with the variable, each after the check of
+    /// 5.10 again when the place was plain; its rules must end with those
+    /// of the agent's entry, the `deny` of each tool that is off included.
+    /// The answer holds the value of `OPENCODE_CONFIG_CONTENT`, with the
+    /// built-in tools that are off for the chat (10.5) and the sub-agents
+    /// of OpenCode of its organization (12.4). Nothing that they print is
     /// logged: it holds the owner's providers.
     async fn acp_owner_config(
         &self,
@@ -565,7 +585,7 @@ impl Engine {
         program: &str,
         place: &SidePlace<'_>,
         env_of: &(dyn Fn(Option<&str>) -> Env + Sync),
-    ) -> Result<String, Failed> {
+    ) -> Result<wire::ToolsConfig, Failed> {
         let wait = self.agent_waits().status;
         let env = env_of(None);
         let printed = self
@@ -575,13 +595,30 @@ impl Engine {
             tracing::warn!(chat = %chat.chat_id, "the output of `debug config` of OpenCode is no JSON object");
             failed_of(process::config_failure(&agent.name))
         })?;
-        let content = wire::opencode_config(&OpencodeConfig {
-            servers: &names.servers,
-            agents: &names.agents,
-            instruction_file: &self.instruction_file(&chat.chat_id).to_string_lossy(),
-        });
-        let env = env_of(Some(&content));
-        for name in wire::agents_to_check(&names) {
+        // CONTRACTS-4.md 10.5 and 12.4: the built-in tools that are off for
+        // the chat, and the sub-agents of OpenCode of its organization.
+        let facts = ChatFacts {
+            chat_id: chat.chat_id.clone(),
+            organization_id: place.project.organization_id.clone(),
+            workspace_id: place.workspace.workspace_id.clone(),
+            family: Some(Family::OpenCode),
+            nested: false,
+        };
+        let off = self.tool_memory().await.map_err(Failed::retry)?.off_builtins(&facts);
+        let subagents = self
+            .store(|s| s.subagents_of(&place.project.organization_id, Family::OpenCode.name()))
+            .map_err(Failed::retry)?;
+        let tools = wire::opencode_tools_config(
+            &OpencodeConfig {
+                servers: &names.servers,
+                agents: &names.agents,
+                instruction_file: &self.instruction_file(&chat.chat_id).to_string_lossy(),
+            },
+            &off,
+            &subagents,
+        );
+        let env = env_of(Some(&tools.content));
+        for name in wire::agents_to_check_with(&names, &tools) {
             if place.plain
                 && let Check::Refused(failed) = self
                     .project_config_check(place.workspace, place.project, pb::AgentKind::Acp, &agent.name)
@@ -591,18 +628,23 @@ impl Engine {
                 return Err(failed);
             }
             self.pause_point("acp:debug-agent").await;
-            let asks = match process::debug_agent_command(program, &name) {
-                Some(argv) => self
+            let wanted = tools
+                .agents
+                .iter()
+                .find(|(agent, _)| *agent == name)
+                .map(|(_, rules)| rules.as_slice());
+            let keeps = match (process::debug_agent_command(program, &name), wanted) {
+                (Some(argv), Some(wanted)) => self
                     .acp_command(chat, token, &argv, place.folder, &env, wait)
                     .await?
-                    .is_some_and(|printed| process::agent_asks(&printed)),
-                None => false,
+                    .is_some_and(|printed| process::agent_keeps(&printed, wanted)),
+                _ => false,
             };
-            if !asks {
+            if !keeps {
                 return Err(failed_of(process::agent_failure(&name)));
             }
         }
-        Ok(content)
+        Ok(tools)
     }
 
     /// A short command of OpenCode (7.1) with the process driver, as the
