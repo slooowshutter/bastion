@@ -16,8 +16,8 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private var inputHandler: (@MainActor (Data) -> Void)?
     private var resizeHandler: (@MainActor (_ cols: Int, _ rows: Int) -> Void)?
 
-    /// The notice "Sized by another device. Click to fit." over the bottom
-    /// of the view. Hidden unless `isYielded`.
+    /// The notice "Sized by another device. Click to fit." over the top of
+    /// the view. Hidden unless `isYielded`.
     private let banner = TerminalYieldBanner()
 
     /// True while this surface changes its own grid (`reset`, `takeHostSize`).
@@ -151,6 +151,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
             guard isYielded != oldValue else { return }
             banner.isHidden = !isYielded
             needsLayout = true
+            placeHostGrid()
         }
     }
 
@@ -180,6 +181,23 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         let width = metrics.cell.width * (CGFloat(cols) + 0.01) + metrics.scroller
         let height = metrics.cell.height * (CGFloat(rows) + 0.01)
         terminalView.frame = NSRect(x: 0, y: bounds.height - height, width: width, height: height)
+        placeHostGrid()
+    }
+
+    /// Puts the host's grid at the top left, under the banner while it
+    /// shows. A grid taller than that room moves up just enough that the
+    /// row of the cursor is in view, below the banner: the rows above it
+    /// go under the banner and off the top, as under the phone's bars.
+    private func placeHostGrid() {
+        guard showsHostGrid, let metrics = measure() else { return }
+        let room = bounds.height - (isYielded ? TerminalYieldBanner.height + 2 * TerminalYieldBanner.inset : 0)
+        let cursorRow = CGFloat(terminalView.terminalStateSnapshot().cursor.row)
+        let top = max(room, (cursorRow + 1) * metrics.cell.height)
+        let origin = NSPoint(x: 0, y: top - terminalView.frame.height)
+        guard terminalView.frame.origin != origin else { return }
+        applyingOwnGrid = true
+        terminalView.setFrameOrigin(origin)
+        applyingOwnGrid = false
         needsDisplay = true
     }
 
@@ -244,7 +262,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         let size = TerminalYieldBanner.fittingSize
         let width = min(size.width, max(0, bounds.width - 16))
         banner.frame = NSRect(
-            x: ((bounds.width - width) / 2).rounded(), y: TerminalYieldBanner.bottomInset,
+            x: ((bounds.width - width) / 2).rounded(), y: bounds.height - TerminalYieldBanner.inset - size.height,
             width: width, height: size.height)
     }
 
@@ -265,6 +283,8 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         let cleaned = bytes.contains(0) ? bytes.filter { $0 != 0 } : bytes
         terminalView.feed(byteArray: ArraySlice(cleaned))
         refreshTerminalSnapshot()
+        // The cursor may have moved off the rows in view.
+        placeHostGrid()
         terminalView.needsDisplay = true
     }
 

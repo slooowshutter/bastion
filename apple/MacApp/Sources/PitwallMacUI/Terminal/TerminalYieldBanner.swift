@@ -4,7 +4,7 @@ import PitwallKit
 // Card A714. The notice that a terminal keeps the size of another device
 // (CONTRACTS-7.md 11.4).
 
-/// The notice over the bottom of a terminal that another device sized:
+/// The notice over the top of a terminal that another device sized:
 /// "Sized by another device. Click to fit." It is a pill, centered, in the
 /// look of the other raised parts of the app: `raised`, a `lineStrong` edge,
 /// the interface font. The whole pill is one button.
@@ -20,8 +20,9 @@ final class TerminalYieldBanner: NSView {
     private static let action = "Click to fit."
 
     static let height: CGFloat = 30
-    /// The space between the pill and the bottom of the terminal.
-    static let bottomInset: CGFloat = 12
+    /// The space between the pill and the top of the terminal, and below it
+    /// before the first row of a grid that the host sized.
+    static let inset: CGFloat = 8
     private static let paddingX: CGFloat = 14
     private static let radius: CGFloat = 8
     private static let font = Theme.Font.ui(Theme.Metric.tabTitleSize, .medium)
