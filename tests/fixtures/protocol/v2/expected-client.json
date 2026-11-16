@@ -1,0 +1,56 @@
+{
+  "chats": [
+    {
+      "chat_id": "<id:11>",
+      "entries": [
+        [
+          "user_message",
+          "Write pitwall-v1 into pitwall-v1.txt."
+        ],
+        [
+          "assistant_text",
+          "I write the file."
+        ],
+        [
+          "tool_call",
+          "Write"
+        ],
+        [
+          "assistant_text",
+          "Done: pitwall-v1.txt holds pitwall-v1."
+        ]
+      ],
+      "state": "idle",
+      "title": "Write pitwall-v1 into pitwall-v1.txt.",
+      "workspace_id": "<id:6>"
+    }
+  ],
+  "terminal_bytes": [
+    {
+      "log": {
+        "bytes": 138,
+        "sha256": "04606b547c51f88638904dcbf008f3889b601d0eed2cdf9e22d8c7a34756924a"
+      },
+      "snapshot": {
+        "bytes": 121,
+        "sha256": "7841521b4b51ba05f01a68a0ce3a2f0b45340290ac0470a1b3e74d5d73e835ff"
+      },
+      "terminal_id": "<id:8>"
+    }
+  ],
+  "terminals": [
+    {
+      "cols": 100,
+      "rows": 30,
+      "state": "removed",
+      "terminal_id": "<id:8>"
+    }
+  ],
+  "workspaces": [
+    {
+      "name": "record",
+      "state": "ready",
+      "workspace_id": "<id:6>"
+    }
+  ]
+}
