@@ -40,6 +40,12 @@ use crate::engine::{Engine, failed, workspace_folder};
 /// `limits.rs` (the lead decides, E59 check, finding 15).
 const NAMED_MAX: usize = 10;
 
+/// The most entries of any kind that a walk takes (5.10 rule 6): what the
+/// digest leaves out counts for none of its limits, but more than twice
+/// `PROJECT_CONFIG_FILES_MAX` entries is too large as well, so a folder of a
+/// million `.lock` files is not walked at each check.
+const WALK_ENTRIES_MAX: usize = 2 * PROJECT_CONFIG_FILES_MAX;
+
 /// What the check of 5.10 found for one kind in one workspace.
 pub(crate) enum Check {
     /// Every place is plain: the start goes on.
@@ -70,9 +76,11 @@ pub(crate) struct Walk {
     pub(crate) found: Vec<Found>,
     /// More entries or more bytes than a digest covers were there: there
     /// is no digest (rule 6). Set at entry number
-    /// `PROJECT_CONFIG_FILES_MAX + 1` of the ones that the digest counts.
+    /// `PROJECT_CONFIG_FILES_MAX + 1` of the ones that the digest counts,
+    /// or at entry number `WALK_ENTRIES_MAX + 1` of all.
     pub(crate) over: bool,
-    /// One entry more than that: the walk stopped, so it saw less than all.
+    /// One entry more than that, or a folder with more names than the walk
+    /// may still take: the walk stopped, so it saw less than all.
     pub(crate) stopped: bool,
     /// A name that is not UTF-8: no digest, as for a control character.
     pub(crate) bad_name: bool,
@@ -82,6 +90,8 @@ pub(crate) struct Walk {
     /// The entries so far that the digest counts: not the ones that it
     /// leaves out (rule 6).
     counted: usize,
+    /// The entries so far, of any kind.
+    seen: usize,
     /// The bytes of the files so far.
     total: u64,
 }
@@ -106,9 +116,9 @@ impl Walk {
     /// a link, and the bytes of a file or the target of a link. `plain` is
     /// the rule of the kind for it. Not async.
     fn take(&mut self, place: &Path, rel: String, plain: &PlainRule) -> Option<EntryKind> {
-        // `push` set `over` at the entry before: no digest, and no need
-        // to see more.
-        if self.counted > PROJECT_CONFIG_FILES_MAX {
+        // `push` set `over` at the entry before, or a listing stopped the
+        // walk: no digest, and no need to see more.
+        if self.stopped || self.counted > PROJECT_CONFIG_FILES_MAX || self.seen > WALK_ENTRIES_MAX {
             self.stopped = true;
             return None;
         }
@@ -162,11 +172,13 @@ impl Walk {
         if self.total > PROJECT_CONFIG_TOTAL_MAX_BYTES {
             self.over = true;
         }
-        // What the digest leaves out counts for none of its limits.
+        // What the digest leaves out counts for none of its limits, only
+        // for the bound of the walk.
+        self.seen += 1;
         if !out_of_digest(&path, kind) {
             self.counted += 1;
         }
-        if self.counted > PROJECT_CONFIG_FILES_MAX {
+        if self.counted > PROJECT_CONFIG_FILES_MAX || self.seen > WALK_ENTRIES_MAX {
             self.over = true;
         }
         self.found.push(Found {
@@ -240,6 +252,13 @@ impl Walk {
                 match entry {
                     Ok(entry) => names.push(entry.file_name().as_bytes().to_vec()),
                     Err(error) => self.not_listed(&rel, &error),
+                }
+                // The walk would stop in this folder: a folder of a million
+                // names is not listed to its end (rule 6).
+                if self.seen + names.len() > WALK_ENTRIES_MAX + 1 {
+                    self.over = true;
+                    self.stopped = true;
+                    return;
                 }
             }
             names.sort();
@@ -486,7 +505,8 @@ fn claude_lock(rel: &str) -> bool {
 /// The entries that the digest leaves out (rule 6, as
 /// `config_digest::project_config_digest` does): a regular `.lock` file of
 /// `.claude/`, and `.opencode/node_modules`, which the walk takes as one
-/// entry. They count for no limit of the walk either.
+/// entry. They count for no limit of the digest, only for
+/// `WALK_ENTRIES_MAX`.
 fn out_of_digest(rel: &str, kind: EntryKind) -> bool {
     (kind == EntryKind::File && claude_lock(rel)) || rel == ".opencode/node_modules"
 }
@@ -1675,6 +1695,52 @@ mod tests {
         write(&w.join(".claude/rules/r1.md"), "x");
         let walked = walk(w, pb::AgentKind::Claude);
         assert!(walked.over && walked.digest().is_none());
+    }
+
+    /// 5.10 rule 6 (automated review of E66): the `.lock` files count for
+    /// no limit of the digest, but more than twice
+    /// `PROJECT_CONFIG_FILES_MAX` entries of any kind is too large as well,
+    /// and the walk stops: a folder of a million `.lock` files is not
+    /// walked whole at each check. In one folder, and spread over two.
+    #[test]
+    fn e66_too_many_lock_files_stop_the_walk() {
+        let too_large = |walked: &Walk| {
+            let notice = no_digest(walked, "Claude Code");
+            walked.over
+                && walked.stopped
+                && walked.digest().is_none()
+                && shown_config(walked).digest.is_empty()
+                && notice.action == "fix_on_host"
+                && notice.text.contains("too large to show")
+        };
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        write(&w.join(".claude/settings.json"), r#"{"model":"opus"}"#);
+        for n in 0..=2 * PROJECT_CONFIG_FILES_MAX {
+            write(&w.join(format!(".claude/x{n}.lock")), "1");
+        }
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert!(too_large(&walked), "over {}, stopped {}", walked.over, walked.stopped);
+        assert!(walked.found.len() <= 2 * PROJECT_CONFIG_FILES_MAX + 1, "{}", walked.found.len());
+
+        // `.claude/` and `rules/` with MAX locks each: 2 × MAX + 2 entries,
+        // and no folder alone holds more than the walk may take. It takes
+        // 2 × MAX + 1 of them, and stops.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let w = dir.path();
+        for n in 0..PROJECT_CONFIG_FILES_MAX {
+            write(&w.join(format!(".claude/rules/r{n}.lock")), "1");
+            write(&w.join(format!(".claude/x{n}.lock")), "1");
+        }
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert!(too_large(&walked), "over {}, stopped {}", walked.over, walked.stopped);
+        assert_eq!(walked.found.len(), 2 * PROJECT_CONFIG_FILES_MAX + 1);
+        // Two less: 2 × MAX entries, at the bound, have a digest.
+        std::fs::remove_file(w.join(".claude/x0.lock")).expect("remove");
+        std::fs::remove_file(w.join(".claude/x1.lock")).expect("remove");
+        let walked = walk(w, pb::AgentKind::Claude);
+        assert!(!walked.over && !walked.stopped && walked.digest().is_some());
+        assert_eq!(walked.found.len(), 2 * PROJECT_CONFIG_FILES_MAX);
     }
 
     /// E66 check, finding 6: a walk above a `FOLDER` project that stopped

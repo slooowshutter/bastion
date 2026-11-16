@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use common::codex_world::{CodexWorld, approvals, notices, turn_completed};
 use common::write;
+use pitwall_core::limits::{AGENT_PROCESSES_MAX, AGENTS_STOP_MAX};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
@@ -758,6 +759,121 @@ async fn e66_the_stop_of_the_check_kills_the_process_group() {
     assert!(exit["signal"].is_null(), "{exit}");
     assert_eq!(w.markers(), [("marker-eof".to_string(), pid.to_string())]);
     wait_group_gone(pid).await;
+}
+
+/// Sends a prompt that starts process number `count` of a chat, waits for
+/// its turn (the `count`th) and for the chat to be idle, and returns the
+/// process ID.
+async fn idle_process(w: &World, chat_id: &str, count: usize) -> i32 {
+    w.c.send(chat_id, "Reply with the single word: ready").await;
+    w.c.turns(chat_id, count).await;
+    w.c.wait_listed(chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    let pids = w.pids(chat_id);
+    assert_eq!(pids.len(), count, "one process for each prompt");
+    pids[count - 1]
+}
+
+/// The `count`th note `exit` of a chat: its reason and its signal.
+async fn exit_of(w: &World, chat_id: &str, count: usize) -> (String, Option<String>) {
+    w.wait_exits(chat_id, count).await;
+    let exit = w.c.notes(chat_id, "exit").remove(count - 1);
+    let reason = exit["reason"].as_str().unwrap_or_default().to_string();
+    (reason, exit["signal"].as_str().map(str::to_string))
+}
+
+/// 5.10 (automated review of E66): every other stop of a `claude` process
+/// runs the check first. A hook written into `.claude/settings.json` by a
+/// program outside the engine, with no turn ended since (so no check ran),
+/// must not run at a graceful stop: the owner's stop is then `SIGKILL` to
+/// the group (no marker of the stand-in, the group is gone). With a plain
+/// place, and with a place allowed with its bytes, it is the graceful stop
+/// of CONTRACTS-3.md 7. The stop of the engine checks too, and still ends
+/// within `AGENTS_STOP_MAX`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_every_other_stop_of_claude_checks_the_place_first() {
+    let w = World::scripted("text").await;
+    let settings = w.folder().join(".claude/settings.json");
+    let chat = w.claude_chat().await;
+    let id = chat.chat_id.as_str();
+
+    // The owner's stop, a hook written while the process was idle.
+    let pid = idle_process(&w, id, 1).await;
+    write(&settings, HOOKS);
+    w.c.stop_chat(id).await;
+    assert_eq!(exit_of(&w, id, 1).await, ("stopped".into(), Some("KILL".into())));
+    assert!(w.markers().is_empty(), "no end of stdin and no SIGTERM: {:?}", w.markers());
+    wait_group_gone(pid).await;
+
+    // A plain place: the graceful stop, with the end of stdin.
+    std::fs::remove_file(&settings).expect("remove");
+    let plain = idle_process(&w, id, 2).await;
+    w.c.stop_chat(id).await;
+    assert_eq!(exit_of(&w, id, 2).await, ("stopped".into(), None));
+    assert_eq!(w.markers(), [("marker-eof".to_string(), plain.to_string())]);
+    wait_group_gone(plain).await;
+
+    // A place allowed with its bytes: the graceful stop too.
+    write(&settings, HOOKS);
+    let shown = w.read().await;
+    assert!(matches!(w.allow(&shown.digest).await, Ok(Outcome::Done(_))));
+    let allowed = idle_process(&w, id, 3).await;
+    w.c.stop_chat(id).await;
+    assert_eq!(exit_of(&w, id, 3).await, ("stopped".into(), None));
+    assert_eq!(w.markers(), [("marker-eof".to_string(), format!("{plain}\n{allowed}"))]);
+    wait_group_gone(allowed).await;
+
+    // The stop of the engine, one byte after the allowed ones.
+    let pid = idle_process(&w, id, 4).await;
+    write(&settings, &format!("{HOOKS} "));
+    let began = std::time::Instant::now();
+    w.c.w.engine.stop_agents().await;
+    assert!(began.elapsed() < AGENTS_STOP_MAX, "{:?}", began.elapsed());
+    assert_eq!(exit_of(&w, id, 4).await, ("engine_stop".into(), Some("KILL".into())));
+    assert_eq!(w.markers(), [("marker-eof".to_string(), format!("{plain}\n{allowed}"))]);
+    wait_group_gone(pid).await;
+}
+
+/// The same for the idle stop at the limit of processes (CONTRACTS-3.md
+/// 6.2: one process more than `AGENT_PROCESSES_MAX` stops the one that was
+/// idle the longest), which does not go through the stop of a chat: the
+/// idle Claude process, whose place got a hook since its last check, ends by
+/// `SIGKILL`. (The idle stop after `AGENT_IDLE_STOP` cannot fire in a test:
+/// one hour, and no option of the engine makes it shorter. It is the stop of
+/// a chat, as `stop_chat` above.)
+#[tokio::test(flavor = "multi_thread")]
+async fn e66_the_idle_stop_at_the_limit_of_processes_checks_the_place_first() {
+    let w = World::scripted("text").await;
+    let idle = w.claude_chat().await;
+    let pid = idle_process(&w, &idle.chat_id, 1).await;
+    // Every other process is in a turn that waits: none of them is idle.
+    write(&w.c.bin.join("hold"), "");
+    let mut busy = Vec::new();
+    for _ in 1..AGENT_PROCESSES_MAX {
+        let chat = w.claude_chat().await;
+        w.c.send(&chat.chat_id, "Write the file").await;
+        busy.push(chat.chat_id);
+    }
+    for chat_id in &busy {
+        w.wait_turn_notes(chat_id, 1).await;
+    }
+    write(&w.folder().join(".claude/settings.json"), HOOKS);
+
+    // One process more, of a Codex chat of the workspace: its start stops
+    // the idle Claude process.
+    let codex = w.c.chat().await;
+    w.c.send(&codex.chat_id, "Reply with the single word pong").await;
+    assert_eq!(exit_of(&w, &idle.chat_id, 1).await, ("idle".into(), Some("KILL".into())));
+    assert!(w.markers().is_empty(), "no end of stdin and no SIGTERM: {:?}", w.markers());
+    wait_group_gone(pid).await;
+    w.c.turns(&codex.chat_id, 1).await;
+
+    // The others end with the engine, by `SIGKILL` as well.
+    w.c.w.engine.stop_agents().await;
+    for chat_id in &busy {
+        wait_group_gone(w.pids(chat_id)[0]).await;
+    }
+    assert!(w.markers().is_empty(), "{:?}", w.markers());
 }
 
 /// 5.10 rule 1 (E66 check): the walk above a project of kind `FOLDER`
