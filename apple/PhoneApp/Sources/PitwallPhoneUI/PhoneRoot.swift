@@ -203,6 +203,8 @@ struct PhoneLiveRoot: View {
     let model: PhoneModel
     let life: SystemPhoneLife
     let flow: PairingFlow
+    /// The notifications of the phone (card A710): row 25 and the taps.
+    let notifier: LocalNotifier
 
     @Environment(\.scenePhase) private var scenePhase
     @State private var path: [PhoneLiveRoute] = []
@@ -227,11 +229,18 @@ struct PhoneLiveRoot: View {
         // The whole app follows Dynamic Type up to this size and no further.
         .dynamicTypeSize(...PhoneTheme.largestTextSize)
         .task {
+            notifier.begin()
             PhoneRoot.began(model: model, flow: flow)
             loaded = true
             await AppLife(model: model).run()
         }
-        .onChange(of: scenePhase, initial: true) { _, phase in PhoneRoot.scenePhaseChanged(phase, life: life) }
+        .onChange(of: scenePhase, initial: true) { _, phase in
+            PhoneRoot.scenePhaseChanged(phase, life: life)
+            notifier.sceneChanged(active: phase == .active)
+        }
+        .onChange(of: PhoneRoot.notificationRoute(notifier.opening, hosts: model.hosts), initial: true) { _, route in
+            PhoneRoot.openNotification(route, model: model, notifier: notifier) { path = $0 }
+        }
         .onChange(of: PhoneRoot.progress(of: model), initial: true) { _, progress in flow.follow(progress) }
         .onChange(of: model.hosts.isEmpty, initial: true) { _, none in flow.hasRecords = !none }
         .onChange(of: screen) { old, new in
@@ -259,7 +268,7 @@ struct PhoneLiveRoot: View {
     }
 
     private var values: WorkspacesValues {
-        PhoneRoot.workspacesValues(hosts: model.hosts, facts: model.chatFacts, notificationsOff: false, now: Date())
+        PhoneRoot.workspacesValues(hosts: model.hosts, facts: model.chatFacts, notificationsOff: notifier.notificationsOff, now: Date())
     }
 
     private var actions: WorkspacesActions {
@@ -385,7 +394,7 @@ private struct PhoneNothingToShow: View {
 
 /// What a start made: the live parts, or why there are none.
 enum PhoneLaunch {
-    case ready(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow)
+    case ready(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow, notifier: LocalNotifier)
     /// The model could not be made (no folder for the app, no fixture).
     case failed
 }
@@ -406,6 +415,12 @@ final class PhoneLauncher {
     var launch: PhoneLaunch {
         _ = attempt
         if let built { return built }
+        // The launch of the process (`PhoneRoot.launchAtStart`), once, when it
+        // is for this start and did not fail.
+        if attempt == 0, let early = Self.atStart, early.start == start, case .ready = early.launch {
+            built = early.launch
+            return early.launch
+        }
         let made = PhoneRoot.launch(start)
         built = made
         return made
@@ -415,6 +430,9 @@ final class PhoneLauncher {
         built = nil
         attempt += 1
     }
+
+    /// What `PhoneRoot.launchAtStart` made for the whole process, once.
+    static var atStart: (start: PhoneStart, launch: PhoneLaunch)?
 }
 
 /// The live app, or the screen of a start that failed.
@@ -423,8 +441,8 @@ struct PhoneLaunchView: View {
 
     var body: some View {
         switch launcher.launch {
-        case .ready(let model, let life, let flow):
-            PhoneLiveRoot(model: model, life: life, flow: flow)
+        case .ready(let model, let life, let flow, let notifier):
+            PhoneLiveRoot(model: model, life: life, flow: flow, notifier: notifier)
         case .failed:
             PhoneStartFailed(retry: { launcher.retry() })
         }
@@ -722,6 +740,82 @@ extension PhoneRoot {
     }
 }
 
+// MARK: The notifications (card A710)
+
+/// Where a tap on a notification takes the app (7.2, 7.6).
+enum PhoneNotificationRoute: Equatable, Sendable {
+    /// No tap waits.
+    case none
+    /// The host of the tap is not current yet: wait for it.
+    case wait
+    /// No record or chat of this phone: the tap changes nothing.
+    case drop
+    /// The chat, on its record and in its workspace.
+    case open(recordID: String, workspaceID: String, chatID: String)
+}
+
+extension PhoneRoot {
+    /// The launch of the whole process, with no scene (card A710, 7.6): the
+    /// app's `init` calls it, before iOS finishes the launch, also when iOS
+    /// starts the app in the background for an action of a notification.
+    /// Once: it makes the model of the start of `arguments` (`launch`), reads
+    /// its records without dialing (`PhoneModel.loadRecords`), makes the
+    /// notifier and calls `begin()`, so the one delegate is set. The view
+    /// then uses the same model (`PhoneLauncher`). A start with no model
+    /// (`--screen`) or one that failed does nothing more here.
+    public static func launchAtStart(arguments: [String]) {
+        guard PhoneLauncher.atStart == nil else { return }
+        let start = start(for: arguments)
+        guard start != .sample else { return }
+        let made = launch(start)
+        PhoneLauncher.atStart = (start, made)
+        if case .ready(let model, _, _, let notifier) = made {
+            model.loadRecords()
+            notifier.begin()
+        }
+    }
+
+    /// The notification center of iOS (card A710); none on macOS.
+    @MainActor static func systemNotificationCenter() -> (any PhoneNotificationCenter)? {
+        #if os(iOS)
+        SystemPhoneNotificationCenter()
+        #else
+        nil
+        #endif
+    }
+
+    /// Where `opening` (`LocalNotifier.opening`) takes the app: the record
+    /// whose `firstHostID` is `h`, and the chat `c` when that host lists it;
+    /// `wait` while no record is read yet or that host is not current; else
+    /// `drop`.
+    static func notificationRoute(_ opening: PushPayload?, hosts: [PhoneHost]) -> PhoneNotificationRoute {
+        guard let opening else { return .none }
+        if hosts.isEmpty { return .wait }
+        guard let host = hosts.first(where: { $0.record.firstHostID == opening.hostID }) else { return .drop }
+        if let chat = host.work.chats.first(where: { $0.chatID == opening.chatID }) {
+            return .open(recordID: host.id, workspaceID: chat.workspaceID, chatID: chat.chatID)
+        }
+        return host.state == .ready && !host.catchingUp ? .drop : .wait
+    }
+
+    /// A tap that has its route: that chat is watched and its screen shown
+    /// over the workspaces (`setPath`); then the tap is done.
+    @MainActor static func openNotification(
+        _ route: PhoneNotificationRoute, model: PhoneModel, notifier: LocalNotifier, setPath: ([PhoneLiveRoute]) -> Void
+    ) {
+        switch route {
+        case .none, .wait:
+            return
+        case .drop:
+            notifier.opened()
+        case .open(let recordID, let workspaceID, let chatID):
+            if model.chatRecordID != recordID || model.chat?.chatID != chatID { model.watchChat(chatID, on: recordID) }
+            setPath([.chat(recordID: recordID, workspaceID: workspaceID)])
+            notifier.opened()
+        }
+    }
+}
+
 // MARK: The parts of the root (card A708)
 
 /// Why a start has no model.
@@ -778,7 +872,9 @@ extension PhoneRoot {
                 throw PhoneStartError.noModel
             }
             let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
-            return .ready(model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model)))
+            return .ready(
+                model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model)),
+                notifier: LocalNotifier(model: model, bundleIdentifier: Bundle.main.bundleIdentifier, makeCenter: systemNotificationCenter))
         } catch {
             rootLog.error("the app cannot start: \(String(describing: error), privacy: .public)")
             return .failed
