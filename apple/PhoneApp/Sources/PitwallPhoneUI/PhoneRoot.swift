@@ -1,9 +1,18 @@
+import Observation
 import PitwallKit
 import SwiftUI
+import os
 
 #if os(macOS)
 import AppKit
 #endif
+
+#if os(iOS)
+import UIKit
+#endif
+
+/// The log of the root. Never a key, a code, a link or the text of a chat.
+private let rootLog = Logger(subsystem: "dev.pitwall.phone", category: "root")
 
 /// The three main screens of the phone (card A701).
 public enum PhoneScreen: String, CaseIterable, Sendable {
@@ -52,6 +61,7 @@ enum PhoneStart: Equatable, Sendable {
 public struct PhoneRoot: View {
     private let workspaces = PhoneSample.workspaces
     @State private var path: [PhoneRoute]
+    @State private var launcher: PhoneLauncher
 
     /// How this run starts, from its arguments.
     let start: PhoneStart
@@ -59,6 +69,9 @@ public struct PhoneRoot: View {
     public init(arguments: [String]) {
         start = Self.start(for: arguments)
         _path = State(initialValue: Self.readsArguments ? Self.path(for: arguments) : [])
+        // Nothing is built here: SwiftUI may make this value again, and the
+        // model, its folder and its connections must be made once.
+        _launcher = State(initialValue: PhoneLauncher(start: Self.start(for: arguments)))
     }
 
     /// Whether this build reads `--fixture` and `--screen`: a debug build or
@@ -97,9 +110,15 @@ public struct PhoneRoot: View {
     }
 
     public var body: some View {
-        // Card A708 replaces the next line, for `start` `.live` and `.fixture`,
-        // with `PhoneLiveRoot` on `PhoneRoot.model(for: start, …)`; `.sample`
-        // keeps this stack. Until then every start shows the sample, as A701.
+        if start == .sample {
+            sampleStack
+        } else {
+            PhoneLaunchView(launcher: launcher)
+        }
+    }
+
+    /// `--screen`: the sample with no connection, as `PhoneSnapshot` draws it.
+    private var sampleStack: some View {
         NavigationStack(path: $path) {
             WorkspacesScreen(workspaces: workspaces, onOpen: { path.append(.chat($0.id)) })
                 .phoneHidesNavigationBar()
@@ -143,6 +162,26 @@ enum PhoneRootScreen: Equatable, Sendable {
     case workspaces
 }
 
+/// A screen above the workspaces of the live app: a chat or a terminal of
+/// one workspace on one record. Two records may hold a workspace with the
+/// same ID (one Mac paired twice), so a route names both.
+enum PhoneLiveRoute: Hashable, Sendable {
+    case chat(recordID: String, workspaceID: String)
+    case terminal(recordID: String, workspaceID: String)
+
+    var recordID: String {
+        switch self {
+        case .chat(let recordID, _), .terminal(let recordID, _): recordID
+        }
+    }
+
+    var workspaceID: String {
+        switch self {
+        case .chat(_, let workspaceID), .terminal(_, let workspaceID): workspaceID
+        }
+    }
+}
+
 /// The app on a `PhoneModel`, live or fixture: the pairing screens or the
 /// stack of the workspaces, the chat and the terminal, each from the values
 /// that `PhoneRoot` builds and with the actions that it wires (9.3). It runs
@@ -154,27 +193,280 @@ enum PhoneRootScreen: Equatable, Sendable {
 /// `PhoneModel.setActive(true, chatID:)` when the chat on screen changes
 /// while the app is active, and holds `onOpenURL`, which goes to
 /// `PhoneRoot.open(_:flow:)`. The chat screen's `onAppear` calls
-/// `PhoneModel.watchChat` and its `onDisappear` `unwatchChat`; the same for a
-/// terminal with `watchTerminal`.
+/// `PhoneRoot.chatScreenOpened` (`PhoneModel.watchChat`, unless that chat is
+/// watched already) and the chat is unwatched when no chat is in the path any
+/// more (`PhoneRoot.pathChanged`), so a terminal pushed over a chat leaves it
+/// watched; the same for a terminal with `watchTerminal`. A workspace that
+/// goes while its screen is open takes the app back to the list
+/// (`PhoneRoot.pruned`).
 struct PhoneLiveRoot: View {
     let model: PhoneModel
     let life: SystemPhoneLife
     let flow: PairingFlow
 
-    // `Text` until the card draws it (`some View` then): SwiftUI refuses
-    // a view whose body has the type `Never`, before the body runs.
-    var body: Text {
-        Self.notDrawn()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var path: [PhoneLiveRoute] = []
+    /// `start()` ran: before it the model has no record yet, and the first
+    /// screen of pairing must not flash for a phone that has one.
+    @State private var loaded = false
+
+    var body: some View {
+        let screen = PhoneRoot.screen(hosts: model.hosts, pairingState: PhoneRoot.pairingState(of: model), flowOpen: flow.isOpen)
+        Group {
+            if !loaded {
+                PhoneTheme.Color.bg.ignoresSafeArea()
+            } else if screen == .pairing {
+                PairingScreen(flow: flow)
+            } else {
+                stack
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PhoneTheme.Color.bg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        // The whole app follows Dynamic Type up to this size and no further.
+        .dynamicTypeSize(...PhoneTheme.largestTextSize)
+        .task {
+            PhoneRoot.began(model: model, flow: flow)
+            loaded = true
+            await AppLife(model: model).run()
+        }
+        .onChange(of: scenePhase, initial: true) { _, phase in PhoneRoot.scenePhaseChanged(phase, life: life) }
+        .onChange(of: PhoneRoot.progress(of: model), initial: true) { _, progress in flow.follow(progress) }
+        .onChange(of: model.hosts.isEmpty, initial: true) { _, none in flow.hasRecords = !none }
+        .onChange(of: screen) { old, new in
+            if old == .pairing, new == .workspaces { flow.close() }
+        }
+        .onChange(of: model.chat?.chatID) { _, chatID in
+            PhoneRoot.presenceFollows(model: model, phase: scenePhase, chatID: chatID)
+        }
+        .onChange(of: path) { _, routes in PhoneRoot.pathChanged(routes, model: model) }
+        .onChange(of: PhoneRoot.pruned(path, hosts: model.hosts)) { _, kept in
+            if kept != path { path = kept }
+        }
+        .onOpenURL { PhoneRoot.open($0, flow: flow) }
     }
 
-    private static func notDrawn() -> Text {
-        notBuilt("A708")
+    private var stack: some View {
+        NavigationStack(path: $path) {
+            WorkspacesScreen(values: values, actions: actions)
+                .phoneHidesNavigationBar()
+                .navigationDestination(for: PhoneLiveRoute.self) { route in
+                    destination(route)
+                        .phoneHidesNavigationBar()
+                }
+        }
+    }
+
+    private var values: WorkspacesValues {
+        PhoneRoot.workspacesValues(hosts: model.hosts, facts: model.chatFacts, notificationsOff: false, now: Date())
+    }
+
+    private var actions: WorkspacesActions {
+        WorkspacesActions(
+            open: { _ in },
+            tryAgain: { [model] in model.start(recordID: $0) },
+            pairAgain: { [model, flow] recordID in
+                if let record = model.hosts.first(where: { $0.id == recordID })?.record { flow.pairAgain(record) }
+            },
+            openSettings: { PhoneRoot.openSettings() },
+            openOnRecord: { [model] recordID, workspace in
+                guard PhoneRoot.canOpen(workspaceID: workspace.id, recordID: recordID, in: model.hosts) else { return }
+                path.append(.chat(recordID: recordID, workspaceID: workspace.id))
+            })
+    }
+
+    @ViewBuilder private func destination(_ route: PhoneLiveRoute) -> some View {
+        switch route {
+        case .chat(let recordID, let id):
+            PhoneChatLive(
+                model: model, recordID: recordID, workspaceID: id, back: back,
+                openTerminal: { path.append(.terminal(recordID: recordID, workspaceID: id)) })
+        case .terminal(let recordID, let id):
+            PhoneTerminalLive(model: model, recordID: recordID, workspaceID: id, back: back)
+        }
+    }
+
+    private func back() {
+        if !path.isEmpty { path.removeLast() }
+    }
+}
+
+/// The chat of a workspace on a record: the newest chat of it is watched
+/// when this screen opens, unless a chat of it is watched already.
+private struct PhoneChatLive: View {
+    let model: PhoneModel
+    let recordID: String
+    let workspaceID: String
+    let back: @MainActor @Sendable () -> Void
+    let openTerminal: @MainActor @Sendable () -> Void
+
+    @State private var opened = false
+
+    var body: some View {
+        Group {
+            if let values = PhoneRoot.chatValues(of: model, recordID: recordID, workspaceID: workspaceID) {
+                ChatScreen(
+                    values: values,
+                    actions: PhoneRoot.chatActions(of: model, recordID: recordID, back: back, openTerminal: openTerminal))
+            } else if opened {
+                PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
+            } else {
+                PhoneTheme.Color.bg.ignoresSafeArea()
+            }
+        }
+        .onAppear {
+            PhoneRoot.chatScreenOpened(model: model, recordID: recordID, workspaceID: workspaceID)
+            opened = true
+        }
+    }
+}
+
+/// The terminal of a workspace on a record: its first terminal is watched
+/// when this screen opens, unless one of that workspace is watched already.
+private struct PhoneTerminalLive: View {
+    let model: PhoneModel
+    let recordID: String
+    let workspaceID: String
+    let back: @MainActor @Sendable () -> Void
+
+    @State private var opened = false
+
+    var body: some View {
+        Group {
+            if let values = PhoneRoot.terminalValues(of: model, recordID: recordID, workspaceID: workspaceID) {
+                TerminalScreen(values: values, actions: PhoneRoot.terminalActions(of: model, recordID: recordID, back: back))
+            } else if opened {
+                PhoneNothingToShow(text: PhoneRoot.nothingToShow, back: back)
+            } else {
+                PhoneTheme.Color.bg.ignoresSafeArea()
+            }
+        }
+        .onAppear {
+            PhoneRoot.terminalScreenOpened(model: model, recordID: recordID, workspaceID: workspaceID)
+            opened = true
+        }
+    }
+}
+
+/// A screen that has nothing to show, with the way back: a workspace that
+/// is gone, or one with no chat or terminal yet. Never a dead end.
+private struct PhoneNothingToShow: View {
+    let text: String
+    let back: @MainActor @Sendable () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                PhoneBackButton(action: { back() })
+                Spacer(minLength: 0)
+            }
+            .frame(minHeight: PhoneTheme.Head.height)
+            Text(text)
+                .phoneFont(PhoneTheme.Workspaces.detailSize)
+                .foregroundStyle(PhoneTheme.Color.mute)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, PhoneTheme.Metric.side)
+                .padding(.top, PhoneTheme.Workspaces.groupTopFirst)
+                .accessibilityIdentifier("nothing.text")
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(PhoneTheme.Color.bg.ignoresSafeArea())
+        .phoneKeepsSwipeBack()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.nothing")
+    }
+}
+
+/// What a start made: the live parts, or why there are none.
+enum PhoneLaunch {
+    case ready(model: PhoneModel, life: SystemPhoneLife, flow: PairingFlow)
+    /// The model could not be made (no folder for the app, no fixture).
+    case failed
+}
+
+/// Makes the model of a start once, and again when the owner asks after a
+/// failure.
+@MainActor
+@Observable
+final class PhoneLauncher {
+    let start: PhoneStart
+    private(set) var attempt = 0
+    @ObservationIgnored private var built: PhoneLaunch?
+
+    init(start: PhoneStart) {
+        self.start = start
+    }
+
+    var launch: PhoneLaunch {
+        _ = attempt
+        if let built { return built }
+        let made = PhoneRoot.launch(start)
+        built = made
+        return made
+    }
+
+    func retry() {
+        built = nil
+        attempt += 1
+    }
+}
+
+/// The live app, or the screen of a start that failed.
+struct PhoneLaunchView: View {
+    let launcher: PhoneLauncher
+
+    var body: some View {
+        switch launcher.launch {
+        case .ready(let model, let life, let flow):
+            PhoneLiveRoot(model: model, life: life, flow: flow)
+        case .failed:
+            PhoneStartFailed(retry: { launcher.retry() })
+        }
+    }
+}
+
+/// The start failed: the text, and "Try again" (never a dead end).
+private struct PhoneStartFailed: View {
+    static let text = "Pitwall could not open its storage on this phone. Restart the phone, then try again."
+    let retry: @MainActor () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: PhoneTheme.Approval.buttonsTop) {
+            Text(Self.text)
+                .phoneFont(PhoneTheme.Chat.ownerSize, .medium, lineHeight: PhoneTheme.Chat.ownerLine)
+                .foregroundStyle(PhoneTheme.Color.text)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("start.text")
+            Button(action: retry) {
+                Text(PairingTexts.tryAgain)
+                    .phoneFont(PhoneTheme.Approval.buttonSize, .semibold)
+                    .foregroundStyle(PhoneTheme.Color.bg)
+                    .padding(.horizontal, PhoneTheme.Approval.inside)
+                    .frame(maxWidth: .infinity)
+                    .phoneMinHeight(PhoneTheme.Approval.buttonHeight, text: PhoneTheme.Approval.buttonSize)
+                    .background(Capsule().fill(PhoneTheme.Color.text))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityLabel(PairingTexts.tryAgain)
+            .accessibilityIdentifier("start.tryAgain")
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(PhoneTheme.Color.bg.ignoresSafeArea())
+        .preferredColorScheme(.dark)
+        .dynamicTypeSize(...PhoneTheme.largestTextSize)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("screen.start")
     }
 }
 
 extension PhoneRoot {
-    /// The model of a start. `.live`: `folder.prepare()` (an error is logged
-    /// and the app goes on), the records and `pairing.json` of `folder`,
+    /// The model of a start. `.live`: `folder.prepare()` (an error is thrown:
+    /// the start screen shows its text and "Try again", and no record is read
+    /// or written; `launch` logs the cause), the records and `pairing.json` of `folder`,
     /// `KeychainDeviceKeys(service: PhoneFolder.keychainService)`,
     /// `PhoneTheme.nextFreeColor`, the build of the bundle. `.fixture`: the
     /// folder of `FixtureHost.folder(in: folder.url)` (the app passes
@@ -185,14 +477,33 @@ extension PhoneRoot {
     /// `FixtureHost`. `.sample` has no model: it throws.
     /// Nothing is started.
     static func model(for start: PhoneStart, folder: PhoneFolder, life: any PhoneLife, names: any DeviceName) throws -> PhoneModel {
-        notBuilt("A708")
+        switch start {
+        case .live:
+            // Without the mark a record would go into a backup and come back
+            // on another phone with no key: so nothing is read or written.
+            try folder.prepare()
+            return PhoneModel(
+                records: folder.records, pairing: folder.pairing, keys: KeychainDeviceKeys(service: PhoneFolder.keychainService), life: life,
+                names: names, colorFor: PhoneTheme.nextFreeColor, build: appBuild)
+        case .fixture:
+            #if DEBUG || targetEnvironment(simulator)
+            let fixture = try FixtureHost.folder(in: folder.url)
+            return PhoneModel(
+                records: fixture.records, pairing: fixture.pairing, keys: try FixtureHost.keys(), life: life, names: names,
+                colorFor: PhoneTheme.nextFreeColor, build: appBuild, makeDialer: { _ in FixtureDialer() }, hasTailnet: { true })
+            #else
+            throw PhoneStartError.noFixture
+            #endif
+        case .sample:
+            throw PhoneStartError.noModel
+        }
     }
 
     /// `pairing` when `hosts` is empty, `pairingState` is set, or the flow
     /// is open (`PairingFlow.isOpen`: a link, the scanner, "Pair again");
     /// else `workspaces`.
     static func screen(hosts: [PhoneHost], pairingState: PairingState?, flowOpen: Bool) -> PhoneRootScreen {
-        notBuilt("A708")
+        hosts.isEmpty || pairingState != nil || flowOpen ? .pairing : .workspaces
     }
 
     /// The values of the workspaces screen from the model (9.1): the
@@ -210,10 +521,47 @@ extension PhoneRoot {
     /// pill of the first record; `catchingUp` when any
     /// host catches up; one `PairedHostRow` for each host whose `row` is
     /// set, in the order of the records; `notificationsOff` as given.
+    ///
+    /// What the Mac app does, which the phone follows (`WorkspaceList`,
+    /// `WorkController`, `AgentDot`): the Mac lists a workspace of any state
+    /// but `archived` and `restoring`; it has no group of "in progress" or
+    /// "done" from data (only organization and project), so the phone shows
+    /// one list with no group head, in the order of the screen (the dot, then
+    /// the newest first); a name and its line: a workspace that is being
+    /// made or failed shows its step text, as `WorkspaceList` has it; a ready
+    /// one shows the word of its dot (`AgentDot.label`), and for "needs you"
+    /// the tool of the approval, as the Mac's notification says it ("Approve
+    /// or deny: <tool>"), only when that chat waits now and its tool is
+    /// known. A workspace is known by its record and its ID: `recordIDs`.
+    /// The pill of the first record has no color (`hostMuted`) while that host
+    /// shows a row; the machine of a workspace keeps its own.
     static func workspacesValues(
         hosts: [PhoneHost], facts: [String: PhoneChatFacts], notificationsOff: Bool, now: Date
     ) -> WorkspacesValues {
-        notBuilt("A708")
+        let first = hosts.first
+        let organization = first?.work.organizations.first
+        let named = organization?.name ?? ""
+        let account = organization?.accounts.first?.name ?? ""
+        // One list, in the order of the screen. The Mac app has no group of
+        // work from data, so neither has the phone.
+        var rows: [(recordID: String, workspace: PhoneWorkspace)] = []
+        for host in hosts {
+            let chats = Dictionary(grouping: host.work.chats, by: \.workspaceID)
+            for space in host.work.workspaces where isListed(space) {
+                rows.append((host.id, workspace(space, on: host, chats: chats[space.workspaceID] ?? [], facts: facts, now: now)))
+            }
+        }
+        rows.sort { before($0, $1) }
+        return WorkspacesValues(
+            organization: named.isEmpty ? (first?.record.name ?? "") : named,
+            account: account.isEmpty ? nil : account,
+            host: first.map { machine(of: $0.record) } ?? PhoneMachine(name: "", shortName: "", color: PhoneTheme.Color.mute),
+            hostMuted: first?.row != nil,
+            workspaces: rows.map(\.workspace), recordIDs: rows.map(\.recordID),
+            // A host that shows its row shows that, not the bar: its model keeps it catching up.
+            catchingUp: hosts.contains { $0.catchingUp && $0.row == nil },
+            hostRows: hosts.compactMap { host in host.row.map { PairedHostRow(recordID: host.id, name: host.record.name, row: $0) } },
+            notificationsOff: notificationsOff)
     }
 
     /// The values of the chat screen of the workspace `workspaceID` from the
@@ -221,32 +569,116 @@ extension PhoneRoot {
     /// `isLoadingOlder`), or nil when the model watches none. Each approval
     /// that waits is a block `.approval` whose `request` is set, with
     /// `answering` from `model.answersOnTheirWay` and `answerFailed` from
-    /// `model.failedAnswers` for its chat and request (card A716).
+    /// `model.failedAnswers` for its chat and request (card A716). `hostRow`
+    /// is the row that the host of the chat shows now (section 10).
     static func chatValues(of model: PhoneModel, workspaceID: String) -> ChatValues? {
-        notBuilt("A708")
+        chatValues(of: model, recordID: nil, workspaceID: workspaceID)
+    }
+
+    /// `chatValues` for the chat of `recordID`: nil when the chat that the
+    /// model watches is on another record (two records may hold the same
+    /// workspace ID). With no `recordID`, the record of the watched chat.
+    static func chatValues(of model: PhoneModel, recordID wanted: String?, workspaceID: String) -> ChatValues? {
+        guard
+            let chat = model.chat, let recordID = model.chatRecordID, wanted == nil || wanted == recordID,
+            let host = model.hosts.first(where: { $0.id == recordID }),
+            let space = host.work.workspaces.first(where: { $0.workspaceID == workspaceID })
+        else { return nil }
+        let chats = host.work.chats(ofWorkspace: workspaceID)
+        let listed = host.work.chats.first { $0.chatID == chat.chatID }
+        let record = chat.state.chat.chatID == chat.chatID ? chat.state.chat : (listed ?? chat.state.chat)
+        guard record.workspaceID.isEmpty || record.workspaceID == workspaceID else { return nil }
+        let facts = model.chatFacts
+        let machine = machine(of: host.record)
+        let rows = ChatRows.make(chat.state, timeZone: .current, locale: .current)
+        let blocks = chatBlocks(rows, state: chat.state, chatID: chat.chatID, machine: machine, answers: model.answersOnTheirWay, failed: model.failedAnswers)
+        // The card shows the model and the effort of the record of the host when the stream has none yet.
+        let source = record.model.isEmpty && record.effort.isEmpty ? (listed ?? record) : record
+        let state = record.state
+        return ChatValues(
+            workspace: workspace(space, on: host, chats: chats, facts: facts, now: Date()),
+            tabs: chats.map { tab in
+                PhoneChatTab(
+                    id: tab.chatID, title: tab.title.isEmpty ? "New chat" : tab.title, state: PhoneAgentState(dot(of: tab, facts: facts)),
+                    selected: tab.chatID == chat.chatID)
+            },
+            blocks: blocks, model: AgentModels.name(source.model), effort: AgentModels.effortName(source.effort),
+            catchingUp: model.chatCatchingUp, chatID: chat.chatID, running: state == .starting || state == .running || state == .compacting,
+            hasOlder: chat.state.hasOlder, loadingOlder: chat.isLoadingOlder, hostRow: hostRow(of: host))
     }
 
     /// The values of the terminal screen of the workspace `workspaceID` from
     /// the terminal that the model watches (`.live` content, its size,
-    /// `catchingUp`, `notice`, `closed`), or nil when it watches none.
+    /// `catchingUp`, `notice`, `closed`) and the row of its host (`hostRow`),
+    /// or nil when it watches none.
     static func terminalValues(of model: PhoneModel, workspaceID: String) -> TerminalValues? {
-        notBuilt("A708")
+        terminalValues(of: model, recordID: nil, workspaceID: workspaceID)
+    }
+
+    /// `terminalValues` for the workspace of `recordID`: nil when the host of
+    /// that record does not hold the workspace, or lists the watched terminal
+    /// under another record only. With no `recordID`, the first record that
+    /// holds the workspace.
+    static func terminalValues(of model: PhoneModel, recordID wanted: String?, workspaceID: String) -> TerminalValues? {
+        guard
+            let terminal = model.terminal,
+            let host = model.hosts.first(where: { ($0.id == wanted || wanted == nil) && holds($0, workspaceID: workspaceID) }),
+            let space = host.work.workspaces.first(where: { $0.workspaceID == workspaceID })
+        else { return nil }
+        let listedHere = host.host.terminals.contains { $0.id == terminal.terminalID }
+        let listedElsewhere = model.hosts.contains { $0.id != host.id && $0.host.terminals.contains { $0.id == terminal.terminalID } }
+        if listedElsewhere && !listedHere { return nil }
+        let tabs = terminalTabs(on: host, workspaceID: workspaceID, watched: terminal.terminalID)
+        let chats = host.work.chats(ofWorkspace: workspaceID)
+        return TerminalValues(
+            workspace: workspace(space, on: host, chats: chats, facts: model.chatFacts, now: Date()), tabs: tabs, content: .live(terminal),
+            catchingUp: terminal.catchingUp, terminalID: terminal.terminalID, size: terminal.size, notice: terminal.notice,
+            closed: terminal.closed, hostRow: hostRow(of: host))
     }
 
     /// The actions of the chat screen on `model`: `selectChat` to
     /// `watchChat`, `send` to `PhoneModel.send`, `stop` to `interruptChat`,
-    /// `answer` to `answer`, `loadOlder` to `loadOlder`.
+    /// `answer` to `answer`, `loadOlder` to `loadOlder`. A tap on a tab
+    /// watches that chat on `recordID` (the record of the screen); with none
+    /// given, on the record of the chat that is watched, else on the one
+    /// record that lists the chat; never on a record by its place in the list.
     static func chatActions(
-        of model: PhoneModel, back: @escaping @MainActor @Sendable () -> Void,
+        of model: PhoneModel, recordID: String? = nil, back: @escaping @MainActor @Sendable () -> Void,
         openTerminal: @escaping @MainActor @Sendable () -> Void
     ) -> ChatActions {
-        notBuilt("A708")
+        ChatActions(
+            back: back, openTerminal: openTerminal,
+            selectChat: { [model] chatID in
+                let listed = model.hosts.filter { host in host.work.chats.contains { $0.chatID == chatID } }
+                let record = recordID ?? model.chatRecordID ?? (listed.count == 1 ? listed[0].id : nil)
+                if let record { model.watchChat(chatID, on: record) }
+            },
+            send: { [model] in try await model.send($0) },
+            stop: { [model] in model.interruptChat() },
+            answer: { [model] chatID, requestID, decision, choiceID in
+                model.answer(chatID: chatID, requestID: requestID, decision: decision, choiceID: choiceID)
+            },
+            loadOlder: { [model] in model.loadOlder() })
     }
 
     /// The actions of the terminal screen on `model`: `selectTerminal` to
-    /// `watchTerminal`, `input` and `fit` to the terminal model.
-    static func terminalActions(of model: PhoneModel, back: @escaping @MainActor @Sendable () -> Void) -> TerminalActions {
-        notBuilt("A708")
+    /// `watchTerminal`, `input` and `fit` to the terminal model. A tap on a
+    /// tab watches that terminal on `recordID` (the record of the screen);
+    /// with none given, on the one record that lists it, else, when it lists
+    /// none (a new terminal), on the only record there is. Never on the first
+    /// of several.
+    static func terminalActions(
+        of model: PhoneModel, recordID: String? = nil, back: @escaping @MainActor @Sendable () -> Void
+    ) -> TerminalActions {
+        TerminalActions(
+            back: back,
+            selectTerminal: { [model] terminalID in
+                if let record = terminalRecord(of: terminalID, wanted: recordID, hosts: model.hosts) {
+                    model.watchTerminal(terminalID, on: record)
+                }
+            },
+            input: { [model] in model.terminal?.input($0) },
+            fit: { [model] cols, rows in model.terminal?.fit(cols: cols, rows: rows) })
     }
 
     /// The actions of the pairing screens on `model` (`PairingActions`):
@@ -255,14 +687,355 @@ extension PhoneRoot {
     /// `PairingAddress.resolve`, `camera` to `PairingScanner.access()` on iOS
     /// and `.none` on macOS.
     static func pairingActions(of model: PhoneModel) -> PairingActions {
-        notBuilt("A708")
+        PairingActions(
+            pair: { [model] ask in
+                try model.pair(
+                    code: ask.code, phoneName: ask.phoneName, shownName: ask.shownName, host: ask.host, port: ask.port,
+                    pairAgainRecordID: ask.pairAgainRecordID)
+            },
+            cancel: { [model] in model.cancelPairing() },
+            tryAgain: { [model] in model.tryAgainPairing() },
+            confirmOtherHost: { [model] in model.confirmOtherHost($0) },
+            paired: { [model] in model.add($0) },
+            done: { [model] in model.endPairing() },
+            openSettings: { PhoneRoot.openSettings() },
+            camera: {
+                #if os(iOS)
+                PairingScanner.access()
+                #else
+                .none
+                #endif
+            },
+            resolve: { await PairingAddress.resolve($0) })
     }
 
     /// A link that opened the app (`onOpenURL`, 5.2 step 4):
     /// `flow.openLink(url)`, which opens the flow and asks first; the
     /// pairing screens show by `screen`. It never starts a request by itself.
     static func open(_ url: URL, flow: PairingFlow) {
-        notBuilt("A708")
+        flow.openLink(url)
+    }
+}
+
+// MARK: The parts of the root (card A708)
+
+/// Why a start has no model.
+private enum PhoneStartError: Error, CustomStringConvertible {
+    case noFixture, noModel
+
+    var description: String {
+        switch self {
+        case .noFixture: "this build has no fixture"
+        case .noModel: "a picture of the sample has no model"
+        }
+    }
+}
+
+extension PhoneAgentState {
+    /// The dot of the chats of a workspace as the list draws it.
+    fileprivate init(_ dot: AgentDot) {
+        switch dot {
+        case .needsYou: self = .needsYou
+        case .working: self = .working
+        case .error: self = .failed
+        case .unread: self = .unread
+        case .idle: self = .idle
+        }
+    }
+}
+
+extension PhoneRoot {
+    /// What the screens say when a workspace has no chat or no terminal to
+    /// show: with a way back.
+    static let nothingToShow = "Nothing to show here yet. Open this workspace on your Mac to start a chat or a terminal."
+
+    /// The build of this app, sent in `hello` (information, 2.1).
+    static var appBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
+    }
+
+    /// The model, the life and the flow of a start; a start that cannot be
+    /// made is logged with its cause and shown by `PhoneStartFailed`.
+    static func launch(_ start: PhoneStart) -> PhoneLaunch {
+        let life = SystemPhoneLife()
+        do {
+            let folder: PhoneFolder
+            switch start {
+            case .live:
+                folder = try PhoneFolder.standard()
+            case .fixture:
+                #if DEBUG || targetEnvironment(simulator)
+                folder = PhoneFolder(url: FixtureHost.parent)
+                #else
+                throw PhoneStartError.noFixture
+                #endif
+            case .sample:
+                throw PhoneStartError.noModel
+            }
+            let model = try model(for: start, folder: folder, life: life, names: SystemDeviceName())
+            return .ready(model: model, life: life, flow: PairingFlow(phoneName: model.phoneName, actions: pairingActions(of: model)))
+        } catch {
+            rootLog.error("the app cannot start: \(String(describing: error), privacy: .public)")
+            return .failed
+        }
+    }
+
+    /// The machine of a record: its name, short name and color.
+    static func machine(of record: HostRecord) -> PhoneMachine {
+        PhoneMachine(name: record.name, shortName: record.shortName, color: PhoneTheme.color(hex: record.colorHex))
+    }
+
+    /// The dot of one chat, as the Mac app computes it: `seenSeq` and
+    /// `lastTurnFailed` are known only for a chat that the phone watched in
+    /// this run, so no other chat ever shows "failed" (9.1).
+    static func dot(of chat: PWChat, facts: [String: PhoneChatFacts]) -> AgentDot {
+        let known = facts[chat.chatID]
+        return AgentDot.of(chat: chat, seenSeq: known?.seenSeq ?? 0, lastTurnFailed: known?.lastTurnFailed ?? false)
+    }
+
+    /// The Mac app lists every workspace but an archived one and one that is
+    /// being restored (`WorkController.isArchived`).
+    static func isListed(_ space: PWWorkspace) -> Bool {
+        space.state != .archived && space.state != .restoring
+    }
+
+    /// The order of the list: the dot (needs you, failed, working, unread,
+    /// idle), then the newest first, then the record and the ID.
+    private static func before(_ left: (recordID: String, workspace: PhoneWorkspace), _ right: (recordID: String, workspace: PhoneWorkspace)) -> Bool {
+        let (a, b) = (left.workspace, right.workspace)
+        if a.state != b.state { return a.state.rawValue < b.state.rawValue }
+        if a.created != b.created { return a.created > b.created }
+        return (left.recordID, a.id) < (right.recordID, b.id)
+    }
+
+    /// True when the work of `host` holds the workspace, and the list shows it.
+    static func holds(_ host: PhoneHost, workspaceID: String) -> Bool {
+        host.work.workspaces.contains { $0.workspaceID == workspaceID && isListed($0) }
+    }
+
+    /// The record that a terminal is watched on (`selectTerminal`): `wanted`,
+    /// the record of the screen, when given; else the one record that lists the
+    /// terminal; else, for a terminal that no record lists (a new one), the
+    /// only record there is. Never the first of several.
+    static func terminalRecord(of terminalID: String, wanted: String?, hosts: [PhoneHost]) -> String? {
+        if let wanted { return wanted }
+        let listed = hosts.filter { host in host.host.terminals.contains { $0.id == terminalID } }
+        if listed.count == 1 { return listed[0].id }
+        return listed.isEmpty && hosts.count == 1 ? hosts[0].id : nil
+    }
+
+    /// The tabs of the terminals of a workspace on `host`; the terminal on
+    /// screen (`watched`) is one of them, listed or not (a new terminal).
+    static func terminalTabs(on host: PhoneHost, workspaceID: String, watched: String) -> [PhoneTerminalTab] {
+        let machine = machine(of: host.record)
+        var tabs = host.host.terminals.filter { $0.workspaceID == workspaceID }.map { record in
+            PhoneTerminalTab(
+                id: record.id, title: record.name.isEmpty ? (record.title.isEmpty ? "Terminal" : record.title) : record.name, machine: machine,
+                selected: record.id == watched)
+        }
+        if !tabs.contains(where: { $0.id == watched }) {
+            tabs.append(PhoneTerminalTab(id: watched, title: "Terminal", machine: machine, selected: true))
+        }
+        return tabs
+    }
+
+    /// The row of 5.3 that `host` shows now, as the screens draw it, or nil.
+    static func hostRow(of host: PhoneHost) -> PairedHostRow? {
+        host.row.map { PairedHostRow(recordID: host.id, name: host.record.name, row: $0) }
+    }
+
+    /// One workspace of `host` as a row of the list (9.1), with its `chats`
+    /// (grouped once for the whole list by the caller). The host sends no
+    /// count of lines: they are zero. The line is what the Mac shows: the step
+    /// text of a workspace that is being made or failed (`WorkspaceList`),
+    /// else the word of the dot (`AgentDot.label`), and for "needs you" the
+    /// tool of the approval of a chat that waits now and whose tool is known
+    /// ("Approve or deny: <tool>", as the Mac's notification says it).
+    static func workspace(
+        _ space: PWWorkspace, on host: PhoneHost, chats: [PWChat], facts: [String: PhoneChatFacts], now: Date
+    ) -> PhoneWorkspace {
+        let dots = chats.map { dot(of: $0, facts: facts) }
+        let agent = AgentDot.of(workspace: dots)
+        var state = PhoneAgentState(agent)
+        var detail = agent.label
+        switch WorkspaceList.status(space.state) {
+        case .settingUp:
+            state = .working
+            detail = WorkspaceList.stepText(space.step)
+        case .failed:
+            state = .failed
+            let step = WorkspaceList.stepText(space.step)
+            detail = space.error.message.isEmpty ? step : step + ": " + space.error.message
+        default:
+            if agent == .needsYou {
+                // Only a chat that waits now, with an approval, and that the phone watched.
+                let tool = chats.first { $0.pendingApprovals > 0 && facts[$0.chatID]?.approvalTool.isEmpty == false }
+                    .flatMap { facts[$0.chatID]?.approvalTool }
+                if let tool { detail = "Approve or deny: \(tool)" }
+            }
+        }
+        let nowMs = UInt64(max(0, now.timeIntervalSince1970 * 1000))
+        let activeMs = chats.map(\.activeMs).max() ?? space.createdMs
+        let ageSeconds = Int((nowMs > activeMs ? nowMs - activeMs : 0) / 1000)
+        return PhoneWorkspace(
+            id: space.workspaceID, name: space.name.isEmpty ? "New workspace" : space.name, branch: space.branch,
+            folder: space.name, group: .inProgress, state: state, detail: detail, ageSeconds: ageSeconds, added: 0,
+            removed: 0, machine: machine(of: host.record), created: Int(clamping: space.createdMs))
+    }
+
+    /// The state of the request for the routing: the model's, and while a
+    /// request waits that has no state yet (a `pairing.json` taken up at the
+    /// start), `dialing`, so that no other screen shows first.
+    static func pairingState(of model: PhoneModel) -> PairingState? {
+        model.pairingState ?? (model.pairingRequest == nil ? nil : .dialing)
+    }
+
+    /// The progress of the request that runs, for `PairingFlow.follow`
+    /// (5.2): nil when no request lives.
+    static func progress(of model: PhoneModel) -> PairingProgress? {
+        guard let state = pairingState(of: model) else { return nil }
+        let request = model.pairingRequest
+        let again = request?.pairAgain == true ? request?.recordID : nil
+        return PairingProgress(
+            state: state, name: model.pairingName.isEmpty ? (request?.shownName ?? "") : model.pairingName,
+            host: request?.host ?? "", port: request?.port ?? Limits.portStable,
+            endsAt: request?.endsAt ?? Date(), phoneName: request?.phoneName ?? model.phoneName, pairAgainRecordID: again,
+            recordName: again.flatMap { id in model.hosts.first { $0.id == id }?.record.name })
+    }
+
+    /// The start of the live app: the model starts (it reads its records and
+    /// takes up a `pairing.json`), and the flow follows the request at once,
+    /// so that the first frame is the right screen.
+    static func began(model: PhoneModel, flow: PairingFlow) {
+        model.start()
+        flow.follow(progress(of: model))
+    }
+
+    /// A change of the scene phase goes to the life of the app (section 10).
+    static func scenePhaseChanged(_ phase: ScenePhase, life: SystemPhoneLife) {
+        life.send(phase)
+    }
+
+    /// The chat on screen changed: while the app is active, the presence
+    /// names it (7.4). In the background nothing is sent.
+    static func presenceFollows(model: PhoneModel, phase: ScenePhase, chatID: String?) {
+        if phase == .active { model.setActive(true, chatID: chatID) }
+    }
+
+    /// True when `workspaceID` is a workspace of the host of `recordID`.
+    static func canOpen(workspaceID: String, recordID: String, in hosts: [PhoneHost]) -> Bool {
+        hosts.contains { $0.id == recordID && holds($0, workspaceID: workspaceID) }
+    }
+
+    /// The path without the screens of a workspace that is gone: from the
+    /// first route whose record or workspace is not there any more. A host
+    /// that is still catching up has not said yet: its routes stay.
+    static func pruned(_ path: [PhoneLiveRoute], hosts: [PhoneHost]) -> [PhoneLiveRoute] {
+        for (index, route) in path.enumerated() {
+            guard let host = hosts.first(where: { $0.id == route.recordID }) else { return Array(path[..<index]) }
+            if !host.catchingUp && !holds(host, workspaceID: route.workspaceID) { return Array(path[..<index]) }
+        }
+        return path
+    }
+
+    /// The path changed: a chat or a terminal that no route holds any more is
+    /// not watched. A terminal pushed over a chat leaves the chat watched.
+    static func pathChanged(_ path: [PhoneLiveRoute], model: PhoneModel) {
+        if !path.contains(where: { if case .chat = $0 { true } else { false } }) { model.unwatchChat() }
+        if !path.contains(where: { if case .terminal = $0 { true } else { false } }) { model.unwatchTerminal() }
+    }
+
+    /// The chat screen of a workspace opened (`onAppear`): the newest chat of
+    /// it on that record is watched, unless a chat of it is watched already
+    /// (the terminal was pushed over the chat and went back): it stays, with
+    /// no new "Catching up…".
+    static func chatScreenOpened(model: PhoneModel, recordID: String, workspaceID: String) {
+        guard let host = model.hosts.first(where: { $0.id == recordID }) else { return }
+        let chats = host.work.chats(ofWorkspace: workspaceID)
+        if let watched = model.chat, model.chatRecordID == recordID, chats.contains(where: { $0.chatID == watched.chatID }) { return }
+        if let newest = chats.first { model.watchChat(newest.chatID, on: recordID) }
+    }
+
+    /// The terminal screen of a workspace opened: the first terminal of it on
+    /// that record is watched, unless one of it is watched already.
+    static func terminalScreenOpened(model: PhoneModel, recordID: String, workspaceID: String) {
+        guard let host = model.hosts.first(where: { $0.id == recordID }) else { return }
+        let terminals = host.host.terminals.filter { $0.workspaceID == workspaceID }
+        if let watched = model.terminal, terminals.contains(where: { $0.id == watched.terminalID }) { return }
+        if let first = terminals.first { model.watchTerminal(first.id, on: recordID) }
+    }
+
+    /// "Open Settings" (rows 14 and 25): the settings of the app.
+    @MainActor static func openSettings() {
+        #if os(iOS)
+        if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+        #endif
+    }
+
+    /// The blocks of a chat from its rows (9.1): the text of an agent through
+    /// `ChatText.blocks` (never read as Markdown here), the tools as lines,
+    /// each approval with its request and the answer on its way. Reasoning
+    /// and the "Working" row draw nothing on the phone: the stop button says it.
+    static func chatBlocks(
+        _ rows: [ChatRow], state: ChatState, chatID: String, machine: PhoneMachine,
+        answers: [PhoneApprovalKey: PhoneApprovalAnswer], failed: Set<PhoneApprovalKey>
+    ) -> [PhoneChatEntry] {
+        var blocks: [PhoneChatEntry] = []
+        for row in rows {
+            switch row {
+            case .user(let user):
+                blocks.append(PhoneChatEntry(id: user.id, block: .owner(time: user.time, text: ownerText(of: user.id, in: state))))
+            case .text(let text):
+                // One item gives several rows `<item>#<k>`: its text is read once, at k = 0.
+                guard text.id.hasSuffix("#0") else { continue }
+                let itemID = String(text.id.dropLast(2))
+                for (index, block) in ChatText.blocks(itemText(of: itemID, in: state)).enumerated() {
+                    blocks.append(PhoneChatEntry(id: "\(itemID)#\(index)", block: block))
+                }
+            case .tools(let tools):
+                let status = tools.running ? "running" : (tools.failed > 0 ? "failed" : "done")
+                blocks.append(PhoneChatEntry(id: tools.id, block: .tool(title: tools.title, status: status)))
+            case .approval(let approval):
+                let key = PhoneApprovalKey(chatID: chatID, requestID: approval.requestID)
+                let request = approval.engineQuestion ?? state.approvals.first { $0.id == approval.requestID }?.request
+                let summary = approval.summary
+                let command = summary.body.map { summary.box + "\n" + $0 } ?? summary.box
+                blocks.append(PhoneChatEntry(
+                    id: approval.id,
+                    block: .approval(PhoneApproval(
+                        detail: summary.detail ?? summary.title, command: command, machine: machine, request: request,
+                        answering: answers[key], answerFailed: failed.contains(key)))))
+            case .turnEnd(let end):
+                let parts = [end.model, end.time, end.duration, end.status ?? ""].filter { !$0.isEmpty }
+                blocks.append(PhoneChatEntry(id: end.id, block: .turnEnd(parts)))
+            case .notice(let notice):
+                blocks.append(PhoneChatEntry(id: notice.id, block: .agentText([.plain(notice.text)])))
+            case .restored(let restored):
+                blocks.append(PhoneChatEntry(id: restored.id, block: .agentText([.plain(restored.text)])))
+            case .reasoning, .working:
+                break
+            }
+        }
+        return blocks
+    }
+
+    private static func item(_ itemID: String, in state: ChatState) -> PWItem? {
+        for entry in state.entries where entry.id == itemID {
+            if case .item(let item) = entry.body { return item }
+        }
+        return nil
+    }
+
+    private static func itemText(of itemID: String, in state: ChatState) -> String {
+        item(itemID, in: state)?.text ?? ""
+    }
+
+    /// The text blocks of a message of the owner, one under the other.
+    private static func ownerText(of itemID: String, in state: ChatState) -> String {
+        (item(itemID, in: state)?.blocks ?? []).compactMap { block -> String? in
+            if case .text(let text)? = block.block { return text }
+            return nil
+        }.joined(separator: "\n")
     }
 }
 

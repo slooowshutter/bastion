@@ -399,13 +399,18 @@ extension PhoneTheme {
     /// first. `PhoneRoot` passes it as `colorFor` to `PhoneModel`, which
     /// hands it to each `PairingSession` (cards A707, A703, A723).
     @Sendable static func nextFreeColor(_ records: [HostRecord]) -> String {
-        notBuilt("A708")
+        let taken = Set(records.map { $0.colorHex.lowercased() })
+        return machineColors.first { !taken.contains($0) } ?? machineColors[0]
     }
 
     /// The color of a record, from its "#rrggbb" (`HostRecord.colorHex`);
     /// a text that is not one gives `mute`. For the machine of a workspace
     /// and of a terminal tab built from a record (card A708).
     static func color(hex: String) -> SwiftUI.Color {
-        notBuilt("A708")
+        let digits = hex.dropFirst()
+        guard hex.hasPrefix("#"), digits.count == 6, digits.allSatisfy(\.isHexDigit), let value = UInt32(digits, radix: 16) else {
+            return Color.mute
+        }
+        return SwiftUI.Color(hex: value)
     }
 }

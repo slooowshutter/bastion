@@ -44,7 +44,7 @@ public struct PhoneFolder: Sendable {
     /// makes the folder when it is missing, and marks it
     /// `isExcludedFromBackup` (a file written with `.atomic` loses a mark of
     /// its own, so the folder carries it). An error is thrown with its cause;
-    /// `PhoneRoot` logs it and goes on (the files still work).
+    /// `PhoneRoot` logs it and shows the start screen with "Try again"; nothing reads or writes the folder then.
     public func prepare() throws {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         var folder = url
