@@ -1,0 +1,35 @@
+{
+ "name": "picture",
+ "asked": "a `session/prompt` with an image block (the same 16x16 red PNG, base64, `mimeType` image/png) and a text block: What is the main color of the attached picture? Reply with one word. No tool is needed; the agent's `promptCapabilities.image` is read from `initialize`",
+ "argv": [
+  "opencode",
+  "acp"
+ ],
+ "work": "/Users/owner/pitwall-rec-5820/work-acp-picture",
+ "ok": true,
+ "failed_step": null,
+ "error": null,
+ "processes": [
+  {
+   "p": 1,
+   "t": 6.621,
+   "status": 0,
+   "ended_by": "stdin closed"
+  }
+ ],
+ "frames": 7,
+ "kinds": {
+  "notification session/update agent_message_chunk": 1,
+  "notification session/update available_commands_update": 1,
+  "notification session/update usage_update": 1,
+  "response": 4
+ },
+ "saved": {
+  "session": "ses_e1b02082cffequuBoCS0uZFD42",
+  "default_model": "opencode/big-pickle",
+  "stop": "end_turn"
+ },
+ "shell": [],
+ "notes": [],
+ "seconds": 6.622
+}
