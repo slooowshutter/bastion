@@ -117,13 +117,26 @@ final class PhoneRecordingSurface: PhoneTerminalSink {
 }
 
 /// Waits until `condition` holds, or records an issue after `seconds`.
+///
+/// The seconds count only the turns this wait really had. A test that draws
+/// pictures holds the main actor for seconds with no `await`, and such tests
+/// run back to back: neither this loop nor the readers of the model get a
+/// turn meanwhile. Counted by the wall clock, the wait ended before the
+/// model had run at all (found by the check of A715). So a sleep that another
+/// test held up counts for a few steps at most, and the condition is read
+/// once more at the end.
 @MainActor
 func phoneEventually(_ what: String, seconds: Double = 10, _ condition: @MainActor () async -> Bool) async {
-    let deadline = Date().addingTimeInterval(seconds)
-    while Date() < deadline {
+    let clock = ContinuousClock()
+    let step = Duration.milliseconds(5)
+    var left = Duration.seconds(seconds)
+    while left > .zero {
         if await condition() { return }
-        try? await Task.sleep(for: .milliseconds(5))
+        let before = clock.now
+        try? await Task.sleep(for: step)
+        left -= min(clock.now - before, step * 4)
     }
+    if await condition() { return }
     Issue.record("not in \(seconds) seconds: \(what)")
 }
 
