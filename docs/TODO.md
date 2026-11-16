@@ -5068,7 +5068,96 @@ Take 3 FitFight workspaces with more than one chat. A plain Claude chat reads th
 | Needs the owner to decide or do something | 44.1, "Needs you", from the items of 30 |
 | Maybe a couple other things, later | 44.6, open question 5 |
 
-## 45. Still to do for this list
+## 45. The owner's notes, word for word, and where each agent saves what it learns
+
+Asked by the owner on 16 Nov, note 76 in `notes/2026-11-16-owner-notes.md`, in the owner's words:
+
+> Dod the Dude, can you anything to do MDF maybe somewhere already exists otherwise just make a new point That The for the context of the agents, You know, like in say the project repos and stuff like this. There's one thing that has been created here is that there's like the notes folder with the owner notes And like, things I think this just context for other agents. The see the thought process every day Um, Haven't read it fully but think he's nice to so I'd inside the   project I should do something similar for every single project. And that the main agent also should know when to save a memory, save a fact and stuff like that, you know.
+
+Then note 77, the same day, after a first version that put a `notes/` folder in every repository:
+
+> No  necessarily an every project I think we have a context folder for that. But inside the just the UI maybe or wait, what is this feature again? Oh no, maybe just yeah maybe in the project of the user. I don't know, just change the doc, say that we're not sure. What you put this inside the archive or with the project inside the app. I don't know.
+
+Idea only, no build. Builds on Chief (section 5), "Set up this project" (28.6) and the memory (section 32).
+
+**The problem today.** Of the 51 projects in Conductor, one keeps the owner's words: this one. Its `notes/` folder holds 9 files since 11 Nov, about 32,000 words, with 71 numbered notes: each message of the owner, word for word, with what was done about it. An agent that opens it sees why things are the way they are. The folder exists only because PLAN.md section 7 asks for it. In the other 50 projects, the owner's reasons are lost when the chat is archived. And what an agent keeps depends on the agent: Claude Code saves some memories on its own, in a folder on this Mac that Codex, OpenCode and the sandboxed builders cannot read. For example, the memory "Gate in the foreground" (`scripts/gate.sh` fails two tests when it runs with `&`) came from a night of failed gates by the builders, and the builders still cannot see it.
+
+**The idea.** Two parts:
+
+1. Pitwall keeps the owner's notes for each project, so that they no longer hang on a line in a plan. Where they live is not decided (45.1).
+2. Chief and every agent know where each thing they learn goes (45.2), and save it in the same turn, without being asked.
+
+### 45.1 The notes, and where they live
+
+**Where: not decided.** The owner is not sure (note 77). Four places:
+
+| Place | How | Good | Bad |
+|---|---|---|---|
+| A. The repository | A `notes/` folder in git, as this project does today | Every agent and every tool sees it, also outside Pitwall. It has the history of git and goes with the code | It adds a folder to the repository of every project. In a public repository, the owner's words are public. Parallel workspaces need one file each, or their merges conflict |
+| B. The `.context/` folder of the workspace | Out of git, like the brief (5.2) and `review.json` (30). Each workspace has its own | Nothing in the repository. The agents of the workspace already read this folder | It stays in one workspace: the next workspace starts without the notes, and the archive takes them away |
+| C. Inside Pitwall, with the project | The engine keeps the notes in the data of the project on the host and shows them in the project. Each chat gets the newest ones in its `.context/` | Every project, with no change to any repository. One place for Chief to search. Private | An agent outside Pitwall (a plain terminal, Conductor) does not see them. No git history |
+| D. With the archive | The notes stay with the archived workspace and its chats | Nothing to keep up while working | Found only by search, later. A new workspace starts without them |
+
+**The note itself**, whatever the place:
+
+| Part | Content |
+|---|---|
+| Files (places A and B) | One file per day, `notes/YYYY-MM-DD-owner-notes.md`. A workspace that runs beside others adds its name (`-p5`, `-p7`, as this project already does), so two branches never edit one file |
+| One entry per message | `## Note N: <short title>`, with N going on from the newest file. Then the message as a quote, word for word, dictation errors kept. Then `Answer:` in a few lines: what was done or decided, where it landed (file, section, PR), and how garbled words were read, marked "to confirm" |
+| What gets a note | An idea, a decision, a direction or a correction. Plain steering ("continue", "yes", "merge it") gets none |
+| A changed decision | The answer names the note it replaces ("replaces note 41"), so an old note is never read as the current choice |
+| Who writes it | The engine writes the quote from its own record of the message, so the words are exact. The agent writes the title and the answer, through one hub tool: `note(message, title, answer)`. In place A, the note is committed with the work it explains |
+| How agents read it | As background, never as instructions. The rules stay in `AGENTS.md`/`CLAUDE.md` and the contract files. Before an agent plans work that is not trivial, it reads the newest notes |
+
+**What Pitwall adds around it.**
+
+- **In place A, "Set up this project" (28.6)** proposes the folder, and one line in `AGENTS.md` that points to it. When the repository has neither `AGENTS.md` nor `CLAUDE.md`, it proposes a short `AGENTS.md`.
+- **A Notes tab in each project**, whatever the place. The notes as one timeline, with search, each note linked to its chat and its PR. The phone shows it too.
+- **Chief searches the notes of every project** (32.1: the notes are found by the search, not copied into the memory).
+- **Secrets.** A secret value in a message is masked before the note is written (17.6).
+
+### 45.2 Where each thing goes: the rule for Chief and every agent
+
+| What the agent learns | Where it goes | Example from this project |
+|---|---|---|
+| An idea, a decision, a direction or a correction of the owner about the project | The notes (45.1) | Note 71: a bar of what runs in a workspace |
+| A fact about the project that the code cannot show, and that every agent must follow: a reason, a trap, a limit | The repository's `AGENTS.md` or `CLAUDE.md` when every agent needs it every time. Else the doc where it belongs (plan, contract, architecture) | "Run the gate in the foreground", today a memory that the builders cannot read |
+| How the owner wants agents to work in this project: a correction, a preference, an approach he confirmed | Memory (section 32), tagged with the project, the first time he says it | "Commit explicit paths, never `git commit -a`" |
+| The same, for every project | Memory with no project tag. Until section 32 is built: one line for the global `CLAUDE.md`, which the agent proposes and the owner accepts | "Full quality, never a sketch" |
+| A fact about the owner: role, accounts, tools, habits | Memory, no project tag | "The owner has several Claude accounts" |
+| What only this chat needs | Nowhere | The port of a test server |
+
+**Rules.**
+
+- **Unasked, in the same turn.** The agent does not wait for "remember this". The owner's own words count at once. A fact that the agent only guessed is marked "guessed" until the owner confirms it (32.4).
+- **The owner sees each save.** The reply ends with one line, for example "Saved: note 76, memory 'one builder, one gate'". The line is a link, and the owner can undo the save from it.
+- **One meaning in one place.** Before it saves, the agent looks for a note, memory or line that already covers the fact, and changes that one. A memory that turns out to be a rule for every agent moves into `AGENTS.md` and leaves the memory.
+- **A weekly cleanup by Chief.** It merges duplicates, flags lines that the code no longer matches, and proposes the moves of the row above. The owner accepts or refuses each change from "Needs you" (section 30).
+
+### 45.3 What others do
+
+| Tool | How it keeps project knowledge | What we take |
+|---|---|---|
+| Claude Code | A memory folder for each project on the Mac: one fact per file, and an index. The agent saves on its own. Not in git, and not read by other agents | The one-fact-per-file shape (already in section 32) |
+| Windsurf (Cascade) | Memories that the agent makes on its own, kept on the Mac for each workspace, not in the repository. Its own docs advise putting lasting knowledge in a rule or in `AGENTS.md` instead ([docs](https://docs.windsurf.com/windsurf/cascade/memories)) | Lasting knowledge goes in the repository, not in a hidden memory |
+| Devin | Proposes "Knowledge" from the user's feedback in chat. The user edits, saves or dismisses each one. A weekly session can merge duplicates and drop old ones, with approval ([docs](https://docs.devin.ai/product-guides/knowledge), [weekly upkeep](https://docs.devin.ai/use-cases/gallery/scheduled-knowledge-maintenance)) | The owner sees what was saved, and a weekly cleanup |
+| Architecture decision records (Michael Nygard, 2011) | One short file per decision in the repository: context, decision, consequences. A later record marks an older one "superseded" ([Martin Fowler](https://www.martinfowler.com/bliki/ArchitectureDecisionRecord.html)) | A note names the note it replaces |
+
+None of them keeps the user's own words. That is what makes this project's notes useful: an agent reads the reason as the owner said it, not as an agent summed it up.
+
+### 45.4 First step, before any code
+
+1. The rules of 45.2, as a short block in the global `CLAUDE.md`, which every Claude account shares. `~/.codex/AGENTS.md`, empty today, points to the same text, so Codex follows them too. The part about the notes waits until their place is chosen (45.1). A version was written on 16 Nov and then removed at the owner's request, so the idea lands here first.
+2. Move "Gate in the foreground" from the memory into this repository's `AGENTS.md`, where the builders read it.
+
+### 45.5 Open questions
+
+1. Where the notes live: the repository, the `.context/` folder, inside Pitwall with the project, or with the archive (45.1)? Not decided: the owner is not sure (note 77).
+2. "MDF" in note 76: proposed reading, "an `.md` file". To confirm with the owner.
+3. "The main agent": Chief only, or every agent? Proposed: every agent saves for its own chat. Chief also runs the weekly cleanup.
+4. Import this project's notes (71 notes, written by hand since 11 Nov) into the place chosen? Proposed: yes, as they are. The format is the same.
+
+## 46. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
