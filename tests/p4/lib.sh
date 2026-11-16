@@ -31,6 +31,7 @@ engine_log="$root/state/pitwalld.log"
 wait_s="${WAIT_S:-300}"
 current="start"
 passed=()
+skipped=()
 
 tool() { "$PITWALL" --root "$root" "$@"; }
 
@@ -77,7 +78,10 @@ ask() {
     printf '%s' "$answer"
 }
 
-# Waits until a command succeeds: what, seconds, command...
+# Waits until a command succeeds: what, seconds, command... The command runs
+# again at each try, so a check of the store must be a function (or a
+# command) that reads the store itself: `test "$(q …)" = 1` reads it once,
+# before the wait.
 wait_until() {
     local what="$1" tries=$(( $2 * 2 ))
     shift 2
@@ -155,7 +159,17 @@ log_has_no_token() {
     [ "$found" = 0 ] || { echo "      $found lines of the log look like a token (not printed)"; return 1; }
 }
 
+# A step that this run leaves out: its name, then why. `finish` names it.
+skip() {
+    skipped+=("$1 (skipped)")
+    echo "skip  $1: $2"
+}
+
 finish() {
     echo
-    echo "$script PASSED: ${passed[*]}"
+    if [ "${#skipped[@]}" -gt 0 ]; then
+        echo "$script PASSED, except: ${skipped[*]}. Passed: ${passed[*]}"
+    else
+        echo "$script PASSED: ${passed[*]}"
+    fi
 }

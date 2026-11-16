@@ -55,6 +55,10 @@ public struct ToolsDrawerModel: Equatable, Sendable {
     /// opened. Such a row with `next_prompt` says "Counts from the next
     /// prompt." under its description.
     public var changedKeys: Set<String> = []
+    /// The keys whose state at the scope of this drawer is not known: in the
+    /// "Tools" tab of an organization, a row that the workspace of the chat
+    /// read set (11.2). Such a row shows no state, and says why.
+    public var unknownKeys: Set<String> = []
 
     public init(tools: PWChatTools, agentName: String, servers: [PWMcpServer] = []) {
         self.tools = tools
@@ -126,6 +130,10 @@ public enum ToolsDrawerID {
     public static func description(_ key: String) -> String { "tools.description.\(key)" }
     public static func why(_ key: String) -> String { "tools.why.\(key)" }
     public static func nextPrompt(_ key: String) -> String { "tools.nextPrompt.\(key)" }
+    /// The menu of a row in `unknownKeys`, which stands for its switch, and
+    /// the line under it that says why the row shows no state.
+    public static func choose(_ key: String) -> String { "tools.choose.\(key)" }
+    public static func unknown(_ key: String) -> String { "tools.unknown.\(key)" }
     /// The head of a group, and its dot, by its title.
     public static func group(_ title: String) -> String { "tools.group.\(title)" }
     public static func dot(_ title: String) -> String { "tools.dot.\(title)" }
@@ -139,6 +147,11 @@ public enum ToolsDrawerID {
     public static let askEachTime = "ask"
     public static let always = "always"
     public static let inherit = "inherit"
+    public static let on = "on"
+    public static let off = "off"
+
+    /// The line of a row in `unknownKeys`.
+    public static let unknownText = "Set for one workspace. Open the tab from a chat of another workspace to see the organization's."
 }
 
 /// The body of the tools drawer: a scroll view with one view for each of
@@ -166,6 +179,12 @@ public enum ToolsDrawerID {
 ///   - a row whose `scope` is `WORKSPACE`: the same pop-up (or one with
 ///     only this item) also has "Use the setting of the organization"
 ///     (`.inherit`). No other row has that item.
+///   - a row whose key is in `unknownKeys` (not `locked`): no switch and no
+///     state, but a pull-down (`ToolsDrawerID.choose(key)`) with "Ask each
+///     time" (`.on`) and "Always" (`.always`) for a row that asks, else "On"
+///     (`.on`), then "Off" (`.off`); and the line `ToolsDrawerID.unknownText`
+///     (`ToolsDrawerID.unknown(key)`) under the description, or as the
+///     tooltip of the pull-down of a group head.
 ///
 ///   Each menu item has its own `target` and `action` and its
 ///   `representedObject` (`ToolsDrawerID.askEachTime`, `always`,
@@ -245,14 +264,18 @@ public final class ToolsDrawerView: NSView {
         for row in storedModel.rows {
             switch row {
             case .group(let title, let dot, let entry):
-                built.append(ToolsGroupView(title: title, dot: dot, entry: entry, first: built.isEmpty, send: send))
+                let unknown = entry.map { storedModel.unknownKeys.contains($0.key) } ?? false
+                built.append(ToolsGroupView(title: title, dot: dot, entry: entry, unknown: unknown, first: built.isEmpty, send: send))
                 if title == "Built-in", !storedModel.tools.builtinKnown {
                     built.append(ToolsLabelView(text: "The agent did not report its tools yet.", id: ToolsDrawerID.notReported))
                 }
             case .subHead(let server):
                 built.append(ToolsLabelView(text: server, id: ToolsDrawerID.subHead(server)))
             case .tool(let entry):
-                built.append(ToolRowView(entry: entry, changed: storedModel.changedKeys.contains(entry.key), send: send))
+                built.append(
+                    ToolRowView(
+                        entry: entry, changed: storedModel.changedKeys.contains(entry.key), unknown: storedModel.unknownKeys.contains(entry.key),
+                        send: send))
             }
         }
         if storedModel.tools.cut {
@@ -307,7 +330,7 @@ private final class ToolsGroupView: ToolsItem {
     private let controls: ToolsControls?
     private let topGap: CGFloat
 
-    init(title: String, dot: ToolsDot?, entry: PWToolEntry?, first: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+    init(title: String, dot: ToolsDot?, entry: PWToolEntry?, unknown: Bool, first: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
         titleLabel = shellLabel(title, font: Theme.Font.ui(Theme.Metric.headerMetaSize, .semibold), color: Theme.Color.soft)
         topGap = first ? 0 : Theme.Review.treeGap
         if let dot {
@@ -320,7 +343,7 @@ private final class ToolsGroupView: ToolsItem {
         } else {
             dotView = nil
         }
-        controls = entry.map { ToolsControls(entry: $0, send: send) }
+        controls = entry.map { ToolsControls(entry: $0, unknown: unknown, send: send) }
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.group(title))
         addSubview(titleLabel)
@@ -364,9 +387,10 @@ private final class ToolRowView: ToolsItem {
     private let descriptionLabel: NSTextField?
     private let whyLabel: NSTextField?
     private let nextPromptLabel: NSTextField?
+    private let unknownLabel: NSTextField?
     private let controls: ToolsControls
 
-    init(entry: PWToolEntry, changed: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+    init(entry: PWToolEntry, changed: Bool, unknown: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
         let nameColor = entry.offered ? Theme.Color.body : Theme.Color.mute
         nameLabel = shellLabel(Self.shortName(entry), font: Theme.Font.mono(Theme.Chat.toolNameSize), color: nameColor)
         // The group head already says the server: the full name is kept for the tooltip and VoiceOver.
@@ -391,14 +415,19 @@ private final class ToolRowView: ToolsItem {
         } else {
             nextPromptLabel = nil
         }
-        controls = ToolsControls(entry: entry, send: send)
+        let unknown = unknown && !entry.locked && !entry.key.isEmpty
+        unknownLabel = unknown ? shellLabel(ToolsDrawerID.unknownText, font: small, color: Theme.Color.mute) : nil
+        // One line, cut in a narrow drawer: the whole text on hover.
+        unknownLabel?.toolTip = ToolsDrawerID.unknownText
+        controls = ToolsControls(entry: entry, unknown: unknown, send: send)
         super.init(frame: .zero)
         identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.row(entry.key))
         descriptionLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.description(entry.key))
         whyLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.why(entry.key))
         nextPromptLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.nextPrompt(entry.key))
+        unknownLabel?.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.unknown(entry.key))
         addSubview(nameLabel)
-        for label in [descriptionLabel, whyLabel, nextPromptLabel] {
+        for label in [descriptionLabel, whyLabel, nextPromptLabel, unknownLabel] {
             if let label { addSubview(label) }
         }
         for view in controls.views { addSubview(view) }
@@ -425,7 +454,7 @@ private final class ToolRowView: ToolsItem {
         return entry.name
     }
 
-    private var lines: [NSTextField] { [descriptionLabel, whyLabel, nextPromptLabel].compactMap { $0 } }
+    private var lines: [NSTextField] { [descriptionLabel, whyLabel, nextPromptLabel, unknownLabel].compactMap { $0 } }
 
     private var verticalPadding: CGFloat { (Theme.Review.treeRowHeight - fittedSize(nameLabel).height) / 2 }
 
@@ -468,7 +497,9 @@ private final class ToolsControls: NSObject {
 
     private var isOn: Bool { entry.state == .on || entry.state == .always }
 
-    init(entry: PWToolEntry, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
+    /// `unknown`: the state of the entry at this scope is not known, so it
+    /// gets no switch, only the pull-down of `makeChoices`.
+    init(entry: PWToolEntry, unknown: Bool, send: @escaping @MainActor (ToolsDrawerAction) -> Void) {
         self.entry = entry
         self.send = send
         super.init()
@@ -483,6 +514,8 @@ private final class ToolsControls: NSObject {
             view.imageScaling = .scaleProportionallyDown
             view.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.lock(entry.key))
             lock = view
+        } else if hasKey, unknown {
+            popup = makeChoices()
         } else if hasKey {
             let control = NSSwitch()
             control.controlSize = .small
@@ -494,7 +527,7 @@ private final class ToolsControls: NSObject {
             toggle = control
         }
         // A locked row cannot be changed: no menu either.
-        if hasKey, !entry.locked {
+        if hasKey, !entry.locked, !unknown {
             let chooses = entry.asks || entry.state == .always
             let inherits = entry.scope == .workspace
             if chooses || inherits {
@@ -519,13 +552,7 @@ private final class ToolsControls: NSObject {
             head.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
             menu.addItem(head)
         }
-        func add(_ title: String, _ id: String) {
-            let item = NSMenuItem(title: title, action: #selector(picked(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = id
-            item.attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.Font.ui(Theme.Sheet.metaSize), .foregroundColor: Theme.Color.soft])
-            menu.addItem(item)
-        }
+        func add(_ title: String, _ id: String) { menu.addItem(choice(title, id)) }
         if chooses {
             add("Ask each time", ToolsDrawerID.askEachTime)
             add("Always", ToolsDrawerID.always)
@@ -536,6 +563,42 @@ private final class ToolsControls: NSObject {
         }
         button.menu = menu
         syncMenu(button)
+        return button
+    }
+
+    /// One item of a menu, picked by `picked(_:)`.
+    private func choice(_ title: String, _ id: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(picked(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = id
+        item.attributedTitle = NSAttributedString(string: title, attributes: [.font: Theme.Font.ui(Theme.Sheet.metaSize), .foregroundColor: Theme.Color.soft])
+        return item
+    }
+
+    /// The pull-down of an entry whose state is not known: no item is
+    /// selected, and each one sets its state at the scope of the drawer.
+    private func makeChoices() -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: true)
+        button.isBordered = false
+        button.controlSize = .small
+        button.font = Theme.Font.ui(Theme.Sheet.metaSize)
+        button.identifier = NSUserInterfaceItemIdentifier(ToolsDrawerID.choose(entry.key))
+        button.setAccessibilityLabel(entry.name)
+        button.toolTip = ToolsDrawerID.unknownText
+        let menu = button.menu ?? NSMenu()
+        menu.removeAllItems()
+        // A pull-down menu takes its first item as the button itself.
+        let head = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        head.image = NSImage(systemSymbolName: "ellipsis", accessibilityDescription: nil)
+        menu.addItem(head)
+        if entry.asks {
+            menu.addItem(choice("Ask each time", ToolsDrawerID.askEachTime))
+            menu.addItem(choice("Always", ToolsDrawerID.always))
+        } else {
+            menu.addItem(choice("On", ToolsDrawerID.on))
+        }
+        menu.addItem(choice("Off", ToolsDrawerID.off))
+        button.menu = menu
         return button
     }
 
@@ -556,9 +619,10 @@ private final class ToolsControls: NSObject {
     @objc private func picked(_ item: NSMenuItem) {
         let state: PWToolState
         switch item.representedObject as? String {
-        case ToolsDrawerID.askEachTime: state = .on
+        case ToolsDrawerID.askEachTime, ToolsDrawerID.on: state = .on
         case ToolsDrawerID.always: state = .always
         case ToolsDrawerID.inherit: state = .inherit
+        case ToolsDrawerID.off: state = .off
         default: return
         }
         send(.set(key: entry.key, state: state))
