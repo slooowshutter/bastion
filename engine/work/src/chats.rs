@@ -1799,6 +1799,10 @@ impl Engine {
                 st.want_start = true;
             }
             (Some(run), true) if run.ready => {
+                // ACP: the model of the chat first after the start of `list_models` (CONTRACTS-5.md 11.2).
+                if st.decoder.kind() == AgentKind::Acp && self.acp_before_prompt(chat, st).await {
+                    return;
+                }
                 // Codex takes a picture as its path (CONTRACTS-5.md 5.3):
                 // its bytes are not read.
                 if st.decoder.kind() != AgentKind::Codex && !self.pictures_ready(chat, st) {
@@ -2402,6 +2406,15 @@ impl Engine {
         let (input, request) = (st.pending[index].input.clone(), st.pending[index].request.clone());
         let kind = st.decoder.kind();
         if kind != AgentKind::Claude {
+            let decision = match outcome {
+                pb::ApprovalOutcome::AllowOnce => pb::ApprovalOption::AllowOnce,
+                _ => pb::ApprovalOption::Deny,
+            };
+            // An answer that the options of the agent cannot carry writes
+            // nothing, and the card stays (CONTRACTS-5.md 9.3).
+            if kind == AgentKind::Acp {
+                acp::acp_answer_check(&request, decision)?;
+            }
             // The note first, then the answer (CONTRACTS-5.md 9.1 rule 2).
             // The message is for a chat with `deny_message` only (9.1 rule 4).
             self.record(
@@ -2410,10 +2423,6 @@ impl Engine {
                 Source::Engine,
                 &notes::approval(&answer.request_id, outcome, pb::ApprovalBy::User),
             )?;
-            let decision = match outcome {
-                pb::ApprovalOutcome::AllowOnce => pb::ApprovalOption::AllowOnce,
-                _ => pb::ApprovalOption::Deny,
-            };
             match kind {
                 AgentKind::Codex => self.codex_answer(&chat, &mut st, &request, decision).await?,
                 _ => self.acp_answer(&chat, &mut st, &request, decision).await?,

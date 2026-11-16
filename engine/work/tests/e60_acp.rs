@@ -12,9 +12,10 @@
 //! of the engine. The wrapper finds the files of its test beside the root
 //! of the engine (`<top>/bin`, from `PITWALL_PROJECT_ROOT`): it writes each
 //! start into `opencode-starts.jsonl` (its arguments, its folder, its
-//! `OPENCODE_` and `PITWALL_` variables and the names of all of them),
-//! answers `debug config` and `debug agent`, counts the starts of `acp`
-//! and gives `--process <n>` to the replay agent, or plays a stand-in.
+//! process ID, its `OPENCODE_` and `PITWALL_` variables and the names of
+//! all of them), answers `debug config` and `debug agent` (or never ends,
+//! with a background child in its group), counts the starts of `acp` and
+//! gives `--process <n>` to the replay agent, or plays a stand-in.
 
 mod common;
 
@@ -23,8 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use common::archive_world::{archive, choices, in_state, preview};
 use common::codex_world::{CodexWorld, approvals, items, notices, turn_completed};
+use common::engine_world::PATIENCE;
 use common::write;
+use pitwall_core::limits::JOURNAL_SEGMENT_MAX_BYTES;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::agent_event::Body as EventBody;
 use pitwall_protocol::pb::command::Body;
@@ -38,7 +42,7 @@ const SERVERS_OFF: &str = "Your own MCP servers of OpenCode are off in a Pitwall
 
 /// The program of the agent `opencode` in a test.
 const WRAPPER: &str = r#"#!/usr/bin/env python3
-import json, os, sys, time
+import json, os, subprocess, sys, time
 REPLAY = "REPLAY_AGENT"
 args = sys.argv[1:]
 if args[:1] == ["--version"]:
@@ -52,15 +56,29 @@ def read(name, default=""):
             return f.read().strip()
     except OSError:
         return default
+def released():
+    while not os.path.exists(os.path.join(here, "release")):
+        time.sleep(0.05)
+def hang():
+    # A command that never ends, with a background child in its group: the
+    # stop of the engine must reach both.
+    child = subprocess.Popen(["/bin/sleep", "120"], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with open(os.path.join(here, "group-" + kind), "w") as f:
+        f.write("%d %d" % (os.getpid(), child.pid))
+    time.sleep(120)
 # `acp` for OpenCode; no argument for a plain ACP agent (7.1).
 kind = "acp" if args[:1] in ([], ["acp"]) else "-".join(args[:2])
 with open(os.path.join(here, "opencode-starts.jsonl"), "a") as f:
     env = {k: v for k, v in os.environ.items() if k.startswith(("OPENCODE_", "PITWALL_"))}
-    f.write(json.dumps({"kind": kind, "argv": args, "cwd": os.getcwd(), "env": env, "names": sorted(os.environ)}) + "\n")
+    f.write(json.dumps({"kind": kind, "argv": args, "cwd": os.getcwd(), "pid": os.getpid(), "env": env,
+                        "names": sorted(os.environ)}) + "\n")
 mode = read("mode")
 if kind == "debug-config":
     if mode == "hang-config":
-        time.sleep(120)
+        hang()
+    if mode == "slow-config":
+        released()
     if mode == "writes-at-start":
         # OpenCode writes into `.opencode/` when it loads a plugin (5.10 rule 7).
         with open(os.path.join(".opencode", "package.json"), "w") as f:
@@ -69,7 +87,7 @@ if kind == "debug-config":
     sys.exit(0)
 if kind == "debug-agent":
     if mode == "hang-agent":
-        time.sleep(120)
+        hang()
     print(read("debug-agent", '{"permission": [{"permission": "bash", "pattern": "*", "action": "ask"}, {"permission": "edit", "pattern": "*", "action": "ask"}]}'))
     sys.exit(0)
 if kind != "acp":
@@ -78,17 +96,25 @@ n = int(read("count", "0")) + 1
 with open(os.path.join(here, "count"), "w") as f:
     f.write(str(n))
 STANDS_IN = ("silent", "no-session", "no-config", "no-cancel", "held-prompt", "v2", "logged-out",
-             "config-error", "resume-refused", "ends-early", "no-options")
+             "config-error", "resume-refused", "ends-early", "no-options", "stand-in", "ask-always",
+             "prompt-logged-out", "late-config", "pad")
 if mode in STANDS_IN:
-    # A stand-in that leaves one answer out, gives an error answer, or
-    # holds a prompt until the test writes the file `release`.
+    # A stand-in that leaves one answer out, gives an error answer, holds a
+    # prompt or a model change until the test writes the file `release`,
+    # asks for an approval, or prints much after its session.
     current = "a/one"
     def options():
         return [{"id": "model", "category": "model", "currentValue": current,
                  "options": [{"value": "a/one", "name": "One"}, {"value": "a/two", "name": "Two"}]}]
+    asked = None
     for line in sys.stdin:
         message = json.loads(line)
         method, id_ = message.get("method"), message.get("id")
+        if method is None and asked is not None and id_ == 0:
+            # The answer of the owner: the turn ends.
+            print(json.dumps({"jsonrpc": "2.0", "id": asked, "result": {"stopReason": "end_turn"}}), flush=True)
+            asked = None
+            continue
         if method is None or id_ is None or mode == "silent":
             continue
         result, error = None, None
@@ -106,16 +132,37 @@ if mode in STANDS_IN:
         elif method == "session/set_config_option" and mode == "config-error":
             error = "Invalid value for the option model"
         elif method == "session/set_config_option" and mode not in ("no-config", "no-session"):
+            if mode == "late-config":
+                released()
             current = message["params"]["value"]
             result = {"configOptions": options()}
+        elif method == "session/prompt" and mode == "ask-always":
+            # Only `allow_always` and `reject_once`, as a second ACP agent can.
+            asked = id_
+            print(json.dumps({"jsonrpc": "2.0", "id": 0, "method": "session/request_permission", "params": {
+                "sessionId": "s1",
+                "toolCall": {"toolCallId": "call_1", "title": "ls", "kind": "execute", "status": "pending",
+                             "rawInput": {"command": "ls"}},
+                "options": [{"optionId": "always", "kind": "allow_always", "name": "Always allow"},
+                            {"optionId": "reject", "kind": "reject_once", "name": "Reject"}]}}), flush=True)
+            continue
+        elif method == "session/prompt" and mode == "prompt-logged-out":
+            error = "Unauthorized: run opencode auth login"
         elif method == "session/prompt" and mode != "no-cancel":
-            while mode == "held-prompt" and not os.path.exists(os.path.join(here, "release")):
-                time.sleep(0.05)
+            if mode == "held-prompt":
+                released()
             result = {"stopReason": "end_turn"}
         else:
             continue
         answer = {"result": result} if error is None else {"error": {"code": -32000, "message": error}}
         print(json.dumps(dict({"jsonrpc": "2.0", "id": id_}, **answer)), flush=True)
+        if mode == "pad" and method == "session/new":
+            # After its session, lines that end just past a segment of the
+            # journal (JOURNAL_SEGMENT_MAX_BYTES, 64 MiB): the next record
+            # opens a new segment file.
+            for _ in range(16):
+                sys.stdout.write("x" * 4194304 + "\n")
+            sys.stdout.flush()
     sys.exit(0)
 python = sys.executable
 os.execv(python, [python, REPLAY, "--fixture", read("fixture"), "--process", str(n)])
@@ -148,6 +195,14 @@ fn wrapper() -> &'static Path {
 /// handshake, or `debug config`): room for a start of Python on a loaded
 /// Mac. The test is of the limit of the engine, not of the speed of the Mac.
 const ROOM: Duration = Duration::from_secs(5);
+
+/// What a wait at its limit may take above it on a loaded Mac: the upper
+/// bound of each test of a wait is the short wait plus this. For
+/// `AGENT_INIT_MAX` (180 s), `AGENT_INIT_WAIT` (60 s) and
+/// `AGENT_INTERRUPT_WAIT` (15 s) a start that waited the contract's number
+/// in place of `agent_waits()` fails the test; `AGENT_STATUS_WAIT` (10 s)
+/// is below the bound of its two tests.
+const LOAD: Duration = Duration::from_secs(10);
 
 /// Short waits for one wait at its limit; the others stay long.
 fn short(edit: impl FnOnce(&mut AgentWaits)) -> AgentWaits {
@@ -311,7 +366,49 @@ impl Acp {
         });
         assert!(matches!(self.c.run(allow).await, Ok(Outcome::Done(_))));
     }
+
+    /// The process IDs that a command of the wrapper that never ends
+    /// wrote: its own, and the one of its background child.
+    async fn group(&self, kind: &str) -> Vec<i32> {
+        let file = self.c.bin.join(format!("group-{kind}"));
+        let read = || -> Vec<i32> {
+            std::fs::read_to_string(&file)
+                .unwrap_or_default()
+                .split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect()
+        };
+        within(STOPPED, "the process IDs of a command", || read().len() == 2).await;
+        read()
+    }
+
+    /// The notices with this action.
+    async fn notices_with(&self, chat_id: &str, action: &str) -> usize {
+        notices(&self.c.events(chat_id).await)
+            .iter()
+            .filter(|notice| notice.action == action)
+            .count()
+    }
 }
+
+/// True while the process lives.
+fn alive(pid: i32) -> bool {
+    rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// Waits until `done` holds, at most `limit`.
+async fn within(limit: Duration, what: &str, done: impl Fn() -> bool) {
+    let deadline = Instant::now() + limit;
+    while !done() {
+        assert!(Instant::now() < deadline, "never in {limit:?}: {what}");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// The stop of the driver (end of input, `SIGTERM` after `AGENT_STOP_WAIT`,
+/// `SIGKILL` after `AGENT_KILL_WAIT`), with room for a loaded Mac; far
+/// below the 120 seconds of a command that never ends.
+const STOPPED: Duration = Duration::from_secs(20);
 
 // ------------------------------------------------------------ the rows of 19.2
 
@@ -662,28 +759,37 @@ async fn e60_list_models_starts_a_process_and_answers_after_step_two() {
 // ------------------------------------------------------------ the waits of section 20
 
 /// `AGENT_STATUS_WAIT` of `debug config` (7.1): no end, the start failed
-/// with `retry`, and no `acp` started.
+/// with `retry` at the short wait of the test, no `acp` started, and the
+/// command and its background child are gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_debug_config_that_does_not_end_fails_the_start_at_its_wait() {
     let a = Acp::new("text").await;
     a.c.set("mode", "hang-config");
-    a.c.w
-        .engine
-        .set_agent_waits(short(|waits| waits.status = Duration::from_millis(900)));
+    let wait = Duration::from_millis(900);
+    a.c.w.engine.set_agent_waits(short(|waits| waits.status = wait));
     let chat = a.chat().await;
     let started = Instant::now();
     a.c.send(&chat.chat_id, "one").await;
     let notice =
         a.c.notice(&chat.chat_id, "Pitwall could not read the MCP servers of OpenCode.")
             .await;
-    assert!(started.elapsed() >= Duration::from_millis(900));
+    let waited = started.elapsed();
+    assert!(waited >= wait, "{waited:?}");
+    assert!(waited < wait + LOAD, "{waited:?}");
     assert_eq!(notice.action, "retry");
     assert!(a.starts("acp").is_empty());
     assert_eq!(a.c.listed(&chat.chat_id).queued, 1);
+    let group = a.group("debug-config").await;
+    assert_eq!(group.len(), 2);
+    within(STOPPED, "the end of `debug config` and of its child", || {
+        group.iter().all(|pid| !alive(*pid))
+    })
+    .await;
 }
 
 /// `AGENT_STATUS_WAIT` of `debug agent` (7.1): an agent with a wildcard
-/// rule, and `debug agent` does not end: `fix_on_host`.
+/// rule, and `debug agent` does not end: `fix_on_host` at the short wait of
+/// the test, and the command and its background child are gone.
 #[tokio::test(flavor = "multi_thread")]
 async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
     let a = Acp::new("text").await;
@@ -693,13 +799,21 @@ async fn e60_debug_agent_that_does_not_end_fails_the_start_at_its_wait() {
         r#"{"mcp": {}, "agent": {"review": {"permission": {"*": "allow"}}}}"#,
     );
     // `debug config` must end within the same wait.
-    a.c.w.engine.set_agent_waits(short(|waits| waits.status = ROOM));
+    let wait = ROOM;
+    a.c.w.engine.set_agent_waits(short(|waits| waits.status = wait));
     let chat = a.chat().await;
     let started = Instant::now();
     a.c.send(&chat.chat_id, "one").await;
     let notice = a.c.notice(&chat.chat_id, "The agent review of your OpenCode config").await;
-    assert!(started.elapsed() >= ROOM);
+    let waited = started.elapsed();
+    assert!(waited >= wait, "{waited:?}");
+    assert!(waited < wait + LOAD, "{waited:?}");
     assert_eq!(notice.action, "fix_on_host");
+    let group = a.group("debug-agent").await;
+    within(STOPPED, "the end of `debug agent` and of its child", || {
+        group.iter().all(|pid| !alive(*pid))
+    })
+    .await;
     assert_eq!(a.starts("debug-agent")[0]["argv"], json!(["debug", "agent", "review"]));
     let content: Value =
         serde_json::from_str(a.starts("debug-agent")[0]["env"]["OPENCODE_CONFIG_CONTENT"].as_str().expect("set")).expect("JSON");
@@ -757,7 +871,9 @@ async fn e60_list_models_fails_at_the_wait_of_the_whole_handshake() {
     let chat = a.chat().await;
     let started = Instant::now();
     let error = a.list_models(&chat.chat_id).await.expect_err("no list");
-    assert!(started.elapsed() >= Duration::from_millis(1500));
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(1500), "{waited:?}");
+    assert!(waited < Duration::from_millis(1500) + LOAD, "{waited:?}");
     assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
     assert_eq!(error.message, "OpenCode did not finish its start in time.");
     let notice = a.c.notice(&chat.chat_id, "OpenCode did not finish its start in time.").await;
@@ -787,7 +903,9 @@ async fn e60_a_model_change_with_no_answer_goes_back_at_its_wait() {
         .await;
     assert_eq!(updated.model, "a/two", "the row changes at once");
     let notice = a.c.notice(&chat.chat_id, "OpenCode did not take the model a/two.").await;
-    assert!(started.elapsed() >= ROOM);
+    let waited = started.elapsed();
+    assert!(waited >= ROOM, "{waited:?}");
+    assert!(waited < ROOM + LOAD, "{waited:?}");
     assert_eq!(notice.action, "choose_model");
     a.c.wait_listed(&chat.chat_id, "the model of the agent", |chat| chat.model == "a/one")
         .await;
@@ -813,7 +931,9 @@ async fn e60_a_turn_that_does_not_end_after_an_interrupt_stops_the_process() {
     let started = Instant::now();
     a.c.interrupt(&chat.chat_id).await;
     let events = a.c.turns(&chat.chat_id, 1).await;
-    assert!(started.elapsed() >= Duration::from_millis(900));
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(900), "{waited:?}");
+    assert!(waited < Duration::from_millis(900) + LOAD, "{waited:?}");
     assert_eq!(a.c.sent_requests(&chat.chat_id, "session/cancel")[0]["params"]["sessionId"], "s1");
     let ended = events.iter().find_map(turn_completed).expect("end").clone();
     assert_eq!(ended.status(), pb::TurnStatus::Failed);
@@ -1089,4 +1209,277 @@ async fn e60_list_models_of_a_codex_chat() {
     assert_eq!(models.efforts, ["low", "medium", "high", "xhigh", "max", "ultra"]);
     let sides = a.c.starts().into_iter().filter(|start| start["chat"] == false).count();
     assert_eq!(sides, 1, "the list is kept");
+}
+
+// ------------------------------------------------------------ the fix round of the checker (16 Nov)
+
+/// 9.1 rule 2 and 9.3: an agent that offers only `allow_always` and
+/// `reject_once`, answered `ALLOW_ONCE`: `INVALID_ARGUMENT`, and nothing is
+/// written: no note `approval`, no line to the agent, and the card stays.
+/// `DENY` then takes the option `reject`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_an_answer_that_the_options_of_the_agent_cannot_carry_writes_nothing() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "ask-always");
+    let chat = a.chat_with("").await;
+    a.c.send(&chat.chat_id, "one").await;
+    let events =
+        a.c.wait(&chat.chat_id, "the approval", |events| !approvals(events).is_empty())
+            .await;
+    let asked = approvals(&events).remove(0);
+    let ids: Vec<&str> = asked.choices.iter().map(|choice| choice.id.as_str()).collect();
+    assert_eq!(ids, ["always", "reject"]);
+    a.c.wait_listed(&chat.chat_id, "the card", |chat| chat.state() == pb::SessionState::RequiresAction)
+        .await;
+    let once = Body::AnswerApproval(pb::AnswerApproval {
+        chat_id: chat.chat_id.clone(),
+        request_id: asked.request_id.clone(),
+        decision: pb::ApprovalOption::AllowOnce as i32,
+        ..Default::default()
+    });
+    let error = a.c.run(once).await.expect_err("no option of that kind");
+    assert_eq!(error.code, pb::ErrorCode::InvalidArgument as i32);
+    assert!(a.c.notes(&chat.chat_id, "approval").is_empty(), "no note");
+    assert!(a.c.sent(&chat.chat_id).iter().all(|line| line["id"] != 0), "nothing for the agent");
+    let events = a.c.events(&chat.chat_id).await;
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(event.body, Some(EventBody::ApprovalResolved(_)))),
+        "the card stays"
+    );
+    assert_eq!(a.c.listed(&chat.chat_id).state(), pb::SessionState::RequiresAction);
+
+    a.c.answer(&chat.chat_id, &asked.request_id, pb::ApprovalOption::Deny).await;
+    a.c.turns(&chat.chat_id, 1).await;
+    let answers: Vec<Value> = a.c.sent(&chat.chat_id).into_iter().filter(|line| line["id"] == 0).collect();
+    assert_eq!(
+        answers,
+        [json!({"jsonrpc": "2.0", "id": 0, "result": {"outcome": {"outcome": "selected", "optionId": "reject"}}})]
+    );
+    let notes = a.c.notes(&chat.chat_id, "approval");
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0]["outcome"], "deny");
+}
+
+/// 7.3: an error answer to `session/prompt` with the words of 7.2 ends the
+/// turn `FAILED` with the agent's words, and the notice "<name> is not
+/// logged in." with the action `login` follows; the process lives on.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_a_prompt_that_fails_for_a_login_asks_for_a_login() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "prompt-logged-out");
+    let chat = a.chat_with("").await;
+    a.c.send(&chat.chat_id, "one").await;
+    let notice = a.c.notice(&chat.chat_id, "OpenCode is not logged in.").await;
+    assert_eq!((notice.level(), notice.action.as_str()), (pb::NoticeLevel::Error, "login"));
+    let events = a.c.turns(&chat.chat_id, 1).await;
+    let ended = events.iter().find_map(turn_completed).expect("the end").clone();
+    assert_eq!(ended.status(), pb::TurnStatus::Failed);
+    assert_eq!(ended.error_category, "agent");
+    assert_eq!(ended.error_message, "Unauthorized: run opencode auth login");
+    assert!(a.c.notes(&chat.chat_id, "exit").is_empty(), "the process lives on");
+    assert_eq!(a.starts("acp").len(), 1);
+}
+
+/// A planned stop of the engine that comes while `debug config` runs
+/// (each side command can take `AGENT_STATUS_WAIT`, under the lock of the
+/// chat): no agent starts after it, and the prompt stays `ACCEPTED`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_a_stop_of_the_engine_during_debug_config_starts_no_agent() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "slow-config");
+    let chat = a.chat().await;
+    a.c.send(&chat.chat_id, "one").await;
+    within(PATIENCE, "`debug config`", || a.starts("debug-config").len() == 1).await;
+    let engine = a.c.w.engine.clone();
+    let stop = tokio::spawn(async move { engine.stop_agents().await });
+    // The stop began: it waits for the lock of the chat.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    a.c.set("release", "");
+    stop.await.expect("the stop of the agents");
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+    assert_eq!(a.c.listed(&chat.chat_id).queued, 1, "the prompt stays ACCEPTED");
+}
+
+/// The same with an archive of the workspace (CONTRACTS-6.md 7.4): from
+/// `ARCHIVING` on, no agent starts after `debug config`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_an_archive_during_debug_config_starts_no_agent() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "slow-config");
+    let chat = a.chat().await;
+    a.c.send(&chat.chat_id, "one").await;
+    within(PATIENCE, "`debug config`", || a.starts("debug-config").len() == 1).await;
+    let id = a.c.workspace.workspace_id.clone();
+    let seen = preview(&a.c.w, &id).await.expect("the preview");
+    let archived = archive(&a.c.w, &id, choices(&seen, &[]));
+    let release = async {
+        in_state(&a.c.w, &id, pb::WorkspaceState::Archiving).await;
+        a.c.set("release", "");
+    };
+    let (archived, ()) = tokio::join!(archived, release);
+    assert_eq!(archived.expect("the archive").state, pb::WorkspaceState::Archived as i32);
+    assert!(a.starts("acp").is_empty(), "{:?}", a.starts(""));
+}
+
+/// 11.2: the start of `list_models` sends no step 3. A model that the
+/// agent does not list stays in the row, with no notice; a model that it
+/// lists is set before the first prompt of that process (7.3), and the one
+/// that it does not list gets the failure rule of 11.3 there.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_list_models_sets_the_model_only_before_the_first_prompt() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "stand-in");
+    let unlisted = a.chat_with("z/none").await;
+    let models = a.list_models(&unlisted.chat_id).await.expect("the models");
+    let ids: Vec<&str> = models.models.iter().map(|model| model.id.as_str()).collect();
+    assert_eq!(ids, ["a/one", "a/two"]);
+    assert_eq!(a.c.listed(&unlisted.chat_id).model, "z/none", "the model of the owner stays");
+    assert!(a.c.sent_requests(&unlisted.chat_id, "session/set_config_option").is_empty());
+    let errors = notices(&a.c.events(&unlisted.chat_id).await)
+        .into_iter()
+        .filter(|notice| notice.level() == pb::NoticeLevel::Error)
+        .count();
+    assert_eq!(errors, 0, "no notice");
+
+    let chosen = a.chat_with("a/two").await;
+    a.list_models(&chosen.chat_id).await.expect("the models");
+    assert!(a.c.sent_requests(&chosen.chat_id, "session/set_config_option").is_empty());
+    a.c.send(&chosen.chat_id, "one").await;
+    a.c.turns(&chosen.chat_id, 1).await;
+    assert_eq!(
+        a.methods(&chosen.chat_id),
+        ["initialize", "session/new", "session/set_config_option", "session/prompt"]
+    );
+    assert_eq!(
+        a.c.sent_requests(&chosen.chat_id, "session/set_config_option")[0]["params"]["value"],
+        "a/two"
+    );
+    assert_eq!(a.c.listed(&chosen.chat_id).model, "a/two");
+
+    a.c.send(&unlisted.chat_id, "one").await;
+    let notice = a.c.notice(&unlisted.chat_id, "z/none is not a model of this agent.").await;
+    assert_eq!(notice.action, "choose_model");
+    a.c.wait_listed(&unlisted.chat_id, "the model of the agent", |chat| chat.model == "a/one")
+        .await;
+    assert!(a.c.sent_requests(&unlisted.chat_id, "session/prompt").is_empty());
+    assert_eq!(a.c.listed(&unlisted.chat_id).queued, 1, "the prompt stays ACCEPTED");
+    assert_eq!(a.starts("acp").len(), 2);
+}
+
+/// 11.3: the answer to a model change that comes after its wait still
+/// says what the agent has: the row takes that model, so the chat never
+/// shows a model that the agent does not have.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_a_late_answer_to_a_model_change_sets_the_model_of_the_agent() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "late-config");
+    a.c.w.engine.set_agent_waits(short(|waits| waits.init = ROOM));
+    let chat = a.chat_with("").await;
+    a.c.send(&chat.chat_id, "one").await;
+    a.c.turns(&chat.chat_id, 1).await;
+    a.c.wait_listed(&chat.chat_id, "IDLE", |chat| chat.state() == pb::SessionState::Idle)
+        .await;
+    a.update(pb::UpdateChat {
+        chat_id: chat.chat_id.clone(),
+        model: Some("a/two".to_string()),
+        ..Default::default()
+    })
+    .await;
+    a.c.notice(&chat.chat_id, "OpenCode did not take the model a/two.").await;
+    a.c.wait_listed(&chat.chat_id, "the model of before", |chat| chat.model == "a/one")
+        .await;
+    a.c.set("release", "");
+    a.c.wait_listed(&chat.chat_id, "the model that the agent took late", |chat| chat.model == "a/two")
+        .await;
+    a.c.send(&chat.chat_id, "two").await;
+    a.c.turns(&chat.chat_id, 2).await;
+    assert_eq!(
+        a.c.sent_requests(&chat.chat_id, "session/set_config_option").len(),
+        1,
+        "the agent has the model of the row"
+    );
+}
+
+/// Gives a folder the mode 0500 while it lives, and 0700 back.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn new(folder: &Path) -> ReadOnly {
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o500)).expect("mode");
+        ReadOnly(folder.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
+/// A process whose note `process` cannot be written (the journal of the
+/// chat is at the end of a segment, and its folder takes no new file) has
+/// no conversation and no timer: it is stopped at once, and frees its slot.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_a_process_whose_note_cannot_be_written_is_stopped() {
+    let a = Acp::new("text").await;
+    a.c.set("mode", "pad");
+    a.add_plain("plain", "plain-agent", true).await;
+    let chat = a.chat_of("plain", "").await;
+    // Process 1 prints lines that end just past the first segment of the
+    // journal after its session; the next record needs a new segment file.
+    a.list_models(&chat.chat_id).await.expect("the models");
+    let dir = a.c.w.top.join("root/state/chats").join(&chat.chat_id);
+    let size = || std::fs::metadata(dir.join("000001.seg")).map_or(0, |meta| meta.len());
+    within(PATIENCE, "a full segment", || size() >= JOURNAL_SEGMENT_MAX_BYTES).await;
+    assert!(!dir.join("000002.seg").exists());
+    let _read_only = ReadOnly::new(&dir);
+    a.c.stop_chat(&chat.chat_id).await;
+    let error = a.list_models(&chat.chat_id).await.expect_err("no start");
+    assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
+    assert!(error.message.contains("the journal of the chat"), "{}", error.message);
+    within(PATIENCE, "the second start", || a.starts("acp").len() == 2).await;
+    let starts = a.starts("acp");
+    let pid = starts[1]["pid"].as_i64().expect("a process ID") as i32;
+    within(STOPPED, "the end of the process whose note was not written", || !alive(pid)).await;
+}
+
+/// 5.10 at every start of a chat that has a session: a resume after
+/// `stop_chat`, after a restart of the engine, and the start that
+/// `list_models` makes. A plugin of the project written after the first
+/// start is refused each time, with no `debug config` and no `acp`.
+#[tokio::test(flavor = "multi_thread")]
+async fn e60_the_check_of_5_10_runs_at_each_start_of_a_chat_with_a_session() {
+    let mut a = Acp::new("text").await;
+    a.c.set("mode", "stand-in");
+    let chat = a.chat_with("").await;
+    a.c.send(&chat.chat_id, "one").await;
+    a.c.turns(&chat.chat_id, 1).await;
+    a.c.wait_listed(&chat.chat_id, "the session", |chat| chat.native_session_id == "s1")
+        .await;
+    a.c.stop_chat(&chat.chat_id).await;
+    write(&a.c.folder().join(".opencode/plugin/x.ts"), "export default {}\n");
+
+    // A resume after `stop_chat`.
+    a.c.send(&chat.chat_id, "two").await;
+    a.c.notice(&chat.chat_id, "This workspace has config of OpenCode").await;
+    assert_eq!(a.notices_with(&chat.chat_id, "project_config").await, 1);
+
+    // A resume after a restart of the engine.
+    a.c.w.restart(true).await;
+    a.c.retry(&chat.chat_id).await;
+    a.c.wait(&chat.chat_id, "the refusal after a restart", |events| {
+        notices(events).iter().filter(|notice| notice.action == "project_config").count() == 2
+    })
+    .await;
+
+    // The start of `list_models`.
+    let error = a.list_models(&chat.chat_id).await.expect_err("refused");
+    assert_eq!(error.code, pb::ErrorCode::FailedPrecondition as i32);
+    assert!(error.message.contains("config of OpenCode"), "{}", error.message);
+    assert_eq!(a.notices_with(&chat.chat_id, "project_config").await, 3);
+
+    assert_eq!(a.starts("debug-config").len(), 1);
+    assert_eq!(a.starts("acp").len(), 1);
 }

@@ -2,21 +2,36 @@
 //! (CONTRACTS-5.md section 7, OpenCode first): the seam that card E59 left
 //! in the session manager, with the same shape as `codex.rs`. The session
 //! manager (`chats.rs`) calls each function below at the same moment as
-//! its Codex twin, for a chat whose agent entry has the kind `ACP`.
+//! its Codex twin, for a chat whose agent entry has the kind `ACP`; round 2
+//! of E60 filled the bodies with the ACP conversation of
+//! `pitwall_agent::acp::process` (round 1), with no change to `chats.rs` or
+//! `start.rs`. The fix round of 16 Nov added two calls in `chats.rs`:
+//! `acp_answer_check` before the note of an answer, and
+//! `acp_before_prompt` before the head of the queue is given.
 //!
-//! The order of the wire is the conversation of round 1
-//! (`pitwall_agent::acp::process::Conversation`): it does no I/O, and this
-//! file does what each of its steps says, through the one path of every
-//! record (`send_line`, `notice_with`, `record`). The decoder of E52 makes
-//! every event; the conversation reads a line only for the answers to its
-//! own requests and the requests of the agent.
+//! The order of the wire is the conversation of round 1: it does no I/O,
+//! and this file does what each of its steps says, through the one path of
+//! every record (`send_line`, `notice_with`, `record`). The decoder of E52
+//! makes every event; the conversation reads a line only for the answers to
+//! its own requests and the requests of the agent.
 //!
-//! What the session manager already does for every kind, and these do not
-//! do again: the journal and the decoder (`record`), the notes `process`,
-//! `turn`, `approval` (of an answer of the owner) and `exit`, the queue,
-//! the checkpoints, the idle stop, `AGENT_PROCESSES_MAX`, the stop
+//! What the session manager already does for every kind, and these must
+//! not do again: the journal and the decoder (`record`), the notes
+//! `process`, `turn`, `approval` (of an answer of the owner; the
+//! `cancelled` ones of an interrupt are written here, 7.4) and `exit`, the
+//! queue, the checkpoints, the idle stop, `AGENT_PROCESSES_MAX`, the stop
 //! sequence, and the timer of `AGENT_INTERRUPT_WAIT` from the command
 //! `interrupt_chat` (so the conversation's own `Step::Stop` is not used).
+//!
+//! The tools of E59 to reuse: `Engine::project_config_check` and
+//! `Engine::allow_project_config_again` (5.10, `project_config.rs`),
+//! `Engine::process_started` (the slot, the number, the tasks and the note
+//! `process` of a process that started: `chats.rs`), `Engine::notice_with`
+//! (a notice with its action of 18.6), `Engine::agent_waits` (the waits of
+//! section 20, short in a test), `codex::program_of` (3.4), `Failed`, and
+//! the process driver's `AgentProcess::start_command(argv, cwd, env,
+//! chat_id)`, which clears the engine's environment and gives the child
+//! exactly `env` (as `codex::process::start` does for Codex).
 //!
 //! **Every variable of the process** is built here from the entry, the
 //! engine and the workspace, never from a project file:
@@ -35,6 +50,7 @@ use pitwall_agent::{Source, notes, rpc};
 use pitwall_core::EngineError;
 use pitwall_core::limits::APPROVAL_CHOICES_MAX;
 use pitwall_protocol::pb;
+use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::prompt_block::Block as PromptBlock;
 use serde_json::Value;
 
@@ -46,14 +62,17 @@ use crate::engine::{Engine, workspace_env, workspace_folder};
 /// The variables of a process, in their order.
 type Env = Vec<(String, String)>;
 
-/// What the session manager keeps of the conversation of one ACP chat.
+/// What the session manager keeps of the conversation of one ACP chat: the
+/// conversation of its process (which holds the host requests with no
+/// answer, the open `session/prompt` and the pending approvals), and the
+/// newest `configOptions` of the chat (7.2, 11.2).
 #[derive(Default)]
 pub(crate) struct AcpState {
     /// The conversation of the process of now.
     run: Option<AcpRun>,
     /// The next start is the one of `list_models` (11.2): steps 1 and 2 of
-    /// the handshake; the model and the effort of the chat are set after
-    /// them as a change of 11.3.
+    /// the handshake; the model and the effort of the chat are set before
+    /// the first prompt of that process (7.3).
     pub(super) models_only: bool,
     /// The newest `configOptions` of the chat (7.2), for `list_models`:
     /// those of the live process, or of a start that failed after step 2
@@ -89,8 +108,10 @@ struct AcpRun {
     /// ends (`run.ready` is false), so a prompt that waits for the change
     /// stays `ACCEPTED` when the agent does not take it (11.3).
     changing: bool,
-    /// The handshake was the start of `list_models` (11.2).
-    models_only: bool,
+    /// The handshake was the start of `list_models` (11.2), with no step 3:
+    /// the model and the effort of the chat are set before the first prompt
+    /// of this process, as 7.3 says (`acp_before_prompt`).
+    change_due: bool,
 }
 
 /// The variables of the engine whose name and value are both UTF-8, in
@@ -147,6 +168,14 @@ fn option_for(request: &Value, decision: pb::ApprovalOption) -> Result<Option<St
     Err(EngineError::invalid("the agent offered no answer of this kind"))
 }
 
+/// 9.1 rule 2 and 9.3, before the note of an answer of the owner to an
+/// approval of ACP: `INVALID_ARGUMENT` when the options of the agent's
+/// request cannot carry `decision`. Then nothing is written, the agent gets
+/// no line, and the card stays.
+pub(super) fn acp_answer_check(request: &Value, decision: pb::ApprovalOption) -> Result<(), EngineError> {
+    option_for(request, decision).map(|_| ())
+}
+
 /// A failure of the conversation as the session manager writes it.
 fn failed_of(failure: process::Failure) -> Failed {
     Failed::new(failure.text, failure.action)
@@ -156,19 +185,68 @@ impl Engine {
     /// Starts the process of an ACP chat (7.1, 7.2 step 1). In this order,
     /// and no program of the agent before the first one:
     ///
-    /// 1. For the flavor `opencode`, the check of 5.10. A plain ACP agent
-    ///    (no flavor) has no check.
-    /// 2. The program of 3.4; none: "<name> is not installed on this host."
-    ///    with `install`.
-    /// 3. For the flavor `opencode`: `<program> debug config` (the names of
-    ///    the owner's servers and agents), then `debug agent <name>` for
-    ///    each agent with a wildcard rule (7.1), each at most
-    ///    `agent_waits().status`.
-    /// 4. The instruction file of section 15 (OpenCode).
-    /// 5. The command line and the environment of 7.1.
-    /// 6. `process_started` (the note `process`), and with the first
-    ///    process of an OpenCode chat the line of 7.1.
-    /// 7. `initialize` (7.2 step 1); the rest comes to `acp_frame`.
+    /// 1. For the flavor `opencode`, the check of 5.10
+    ///    (`project_config_check` with the kind `ACP` and the name of the
+    ///    entry): `Refused` is the error as it is (its notice has the action
+    ///    `project_config` or `fix_on_host`); `Allowed` is kept for step 7.
+    ///    A plain ACP agent (no flavor) has no check.
+    /// 2. The program of 3.4 (`codex::program_of`); none: the notice
+    ///    "<name> is not installed on this host." with the action `install`.
+    /// 3. For the flavor `opencode`: `<program> debug config` in the folder
+    ///    of the workspace, with the environment of the chat and without
+    ///    `OPENCODE_CONFIG_CONTENT`, at most `agent_waits().status`; the
+    ///    keys of its `mcp` and `agent` members. A failure, no JSON object,
+    ///    or no end in time: "Pitwall could not read the MCP servers of
+    ///    <name>." with `retry`. Then `debug agent <name>` for each agent
+    ///    with a wildcard rule (7.1), each at most `agent_waits().status`;
+    ///    rules that do not ask before every command and every edit
+    ///    (`process::agent_asks`: the last rule with the pattern `*` for
+    ///    `bash` or `edit` is not `ask`, or a later rule allows), or no
+    ///    answer: "The agent <name> of your OpenCode config allows commands
+    ///    or edits with a rule that Pitwall cannot override. Change its
+    ///    permission in the config of OpenCode." with `fix_on_host`.
+    /// 4. For the flavor `opencode`, the instruction file
+    ///    `<root>/state/chats/<chat_id>/instruction.md` (mode 0600) with
+    ///    `start_instruction` (section 15). A plain ACP agent gets it in its
+    ///    first prompt (15.3).
+    /// 5. The command line of 7.1 (`command` as it is, no argument added),
+    ///    in the folder of the workspace, with the environment of
+    ///    CONTRACTS-3.md 6.2 (the engine plus `workspace_env`), then the
+    ///    `env` of the entry, every `OPENCODE_` variable of the engine
+    ///    removed but `OPENCODE_CONFIG` and `OPENCODE_CONFIG_DIR`, and for
+    ///    the flavor `opencode` `OPENCODE_CONFIG_CONTENT` from
+    ///    `acp::wire::opencode_config(…)` with the servers to turn off, the
+    ///    agents and the instruction file. A planned stop of the engine or
+    ///    an archive of the workspace that began during step 3 starts
+    ///    nothing. `take_slot` first; a start that fails frees it
+    ///    (`free_slot`) and is "<name> did not start. The log of the engine
+    ///    has the cause." with `retry` (the path in the log).
+    /// 6. `process_started` (the note `process`; a note that cannot be
+    ///    written stops the process), then with the first process of a
+    ///    chat of the flavor `opencode` the notice of 7.1 with the level
+    ///    `info`: "Your own MCP servers of OpenCode are off in a Pitwall
+    ///    chat. The tools of Pitwall are on." (`st.had_process` is false
+    ///    before the first one).
+    /// 7. `initialize` of 7.2 step 1, with the timers of 5.2 (each request
+    ///    of the handshake `agent_waits().init`, the whole of it
+    ///    `agent_waits().init_max`). The rest of the handshake goes on in
+    ///    `acp_frame`: `session/new` with the hub entry of section 14 in
+    ///    `mcpServers`, or `session/resume` or `session/load` by 7.5 (with
+    ///    neither: `session/new` and the warning of 7.5), then step 3 (the
+    ///    model and the effort, 7.2; for the start of `list_models` before
+    ///    the first prompt instead, 11.2). After an allowed start the digest
+    ///    is taken again when the session is up (`allow_project_config_again`,
+    ///    5.10 rule 7). The process is ready after the last answer of the
+    ///    handshake: `run.ready` true, `set_slot(…, Some(now))`, then
+    ///    `start_head(chat, st, false)`, as `codex_ready` does.
+    ///
+    /// Every failure of the handshake (no answer, an error answer, a
+    /// `protocolVersion` other than `ACP_PROTOCOL_VERSION`: "This agent
+    /// speaks version <n> of ACP. Pitwall speaks version 1." with
+    /// `manage_agents`; a model or an effort that the option does not list:
+    /// `choose_model`; the words of 7.2: `login`; a resume refused:
+    /// `new_session`; else `retry`) stops the process with `begin_stop` and
+    /// writes its notice with `notice_with`; the prompt stays `ACCEPTED`.
     pub(super) async fn acp_start(&self, chat: &Arc<Chat>, st: &mut State, agent: &pb::Agent) -> Result<(), Failed> {
         let models_only = std::mem::take(&mut st.acp.models_only);
         st.acp.failed = None;
@@ -191,7 +269,11 @@ impl Engine {
                 Check::Refused(failed) => return Err(failed),
             },
         };
-        let program = program_of(self.paths(), agent)
+        // 3.4 reads the settings file and looks along `PATH`: disk work.
+        let (paths, entry) = (self.paths().clone(), agent.clone());
+        let program = tokio::task::spawn_blocking(move || program_of(&paths, &entry))
+            .await
+            .map_err(|error| Failed::retry(EngineError::internal("the program of the agent", error)))?
             .ok_or_else(|| Failed::new(format!("{} is not installed on this host.", agent.name), "install"))?
             .to_string_lossy()
             .into_owned();
@@ -226,6 +308,15 @@ impl Engine {
         };
         let env = env_of(content.as_deref());
         let argv = process::command_line(&program, &agent.command);
+        // `debug config` and `debug agent` can take `AGENT_STATUS_WAIT`
+        // each: a planned stop of the engine, or an archive of the
+        // workspace, that began meanwhile waits for the lock of this chat,
+        // and no agent starts for it.
+        if self.chats_stopping() {
+            return Err(Failed::retry(EngineError::new(ErrorCode::ShuttingDown, "the engine stops")));
+        }
+        let now = self.workspace(&st.row.workspace_id).map_err(Failed::retry)?;
+        self.not_archived(&now).map_err(Failed::retry)?;
         self.take_slot(&chat.chat_id).map_err(Failed::retry)?;
         let (child, output) = match AgentProcess::start_command(&argv, &folder, &env, &chat.chat_id) {
             Ok(started) => started,
@@ -242,9 +333,15 @@ impl Engine {
         let resume = !st.row.native_session_id.is_empty();
         let first = !st.had_process;
         let model = st.row.model.clone();
-        let generation = self
-            .process_started(chat, st, child, output, model, resume)
-            .map_err(Failed::retry)?;
+        let generation = match self.process_started(chat, st, child, output, model, resume) {
+            Ok(generation) => generation,
+            Err(error) => {
+                // No conversation and no timer would ever end it: it is
+                // stopped, and its slot is free.
+                self.begin_stop(chat, st, "stopped");
+                return Err(Failed::retry(error));
+            }
+        };
         if first && opencode {
             self.notice(chat, st, pb::NoticeLevel::Info, process::SERVERS_OFF);
         }
@@ -280,7 +377,7 @@ impl Engine {
             allowed,
             armed: None,
             changing: false,
-            models_only,
+            change_due: models_only,
         });
         self.acp_apply(chat, st, steps).await;
         Ok(())
@@ -377,11 +474,12 @@ impl Engine {
                 Step::Session { .. } => self.acp_session(chat, st).await,
                 Step::Ready => {
                     self.acp_keep_options(st);
-                    let models_only = st.acp.run.as_ref().is_some_and(|run| run.models_only);
-                    // 11.2: the model and the effort of the chat after the
-                    // start of `list_models`; and a change that came during
-                    // the handshake.
-                    if models_only || std::mem::take(&mut st.acp.change_waits) {
+                    // A change that came during the handshake is set now.
+                    // After the start of `list_models` the model and the
+                    // effort of the chat wait for the first prompt (11.2),
+                    // and that change with them.
+                    let due = st.acp.run.as_ref().is_some_and(|run| run.change_due);
+                    if std::mem::take(&mut st.acp.change_waits) && !due {
                         steps.extend(self.acp_change(chat, st));
                     } else {
                         self.acp_ready(chat, st).await;
@@ -394,11 +492,16 @@ impl Engine {
                     // The prompt stays `ACCEPTED` (CONTRACTS-3.md 7.3).
                     self.begin_stop(chat, st, "stopped");
                 }
+                // 7.3: after the end of the turn, which holds the agent's words (8.1).
+                Step::NotLoggedIn(failure) => {
+                    self.notice_with(chat, st, pb::NoticeLevel::Error, &failure.text, failure.action, "");
+                }
                 Step::Configured(configured) => {
                     if let Some(more) = self.acp_configured(chat, st, configured).await {
                         steps.extend(more);
                     }
                 }
+                Step::LateConfigured { model, effort } => self.acp_late(st, model, effort),
                 // The decoder ended the turn, and the session manager does
                 // the rest; it also runs the wait of an interrupt.
                 Step::TurnEnded | Step::Stop => {}
@@ -466,6 +569,8 @@ impl Engine {
         match run.conversation.configure(&model, &effort, Instant::now()) {
             Ok(steps) => {
                 run.changing = true;
+                // It sets what step 3 would have set.
+                run.change_due = false;
                 if let Some(process_run) = st.run.as_mut() {
                     process_run.ready = false;
                 }
@@ -533,6 +638,24 @@ impl Engine {
         None
     }
 
+    /// A late answer to a change (11.3): the row takes what the agent has
+    /// now, and so does the list of `list_models`. Not while a newer change
+    /// of the owner runs or waits: its own end puts the row right.
+    fn acp_late(&self, st: &mut State, model: String, effort: String) {
+        self.acp_keep_options(st);
+        let newer = st.acp.change_waits || st.acp.run.as_ref().is_some_and(|run| run.changing);
+        if newer || (st.row.model == model && st.row.effort == effort) {
+            return;
+        }
+        st.row.model = model;
+        st.row.effort = effort;
+        self.save_row(st);
+        let model = st.row.model.clone();
+        if let Some(process_run) = st.run.as_mut() {
+            process_run.model = model;
+        }
+    }
+
     /// The timer of the waits of the conversation (section 20): one task
     /// sleeps until its next deadline, and a newer earlier one gets a task
     /// of its own.
@@ -570,11 +693,21 @@ impl Engine {
 
     /// One line of the agent, after `record` (the decoder of E52 made its
     /// events): the answers to the host requests of the handshake (7.2,
-    /// 7.5) and of a change (11.3), and the requests of the agent (7.6):
-    /// `session/request_permission` of an open turn waits for the owner,
-    /// one with no open turn is answered at once with `cancelled`, and
-    /// every other request with the error `-32601`. Nothing is written to a
-    /// process that is being stopped.
+    /// 7.5) and of `session/set_config_option` outside it (11.3, with
+    /// `agent_waits().init` and its failure rule: the row goes back, the
+    /// notice "<name> did not take the model <value>." with
+    /// `choose_model`); the newest `configOptions` of each answer; the
+    /// requests of the agent (7.6): `session/request_permission` of an open
+    /// turn waits for the owner (`recorded.approval` is true), one with no
+    /// open turn is answered at once with the outcome `cancelled`, and
+    /// every other request with the error `-32601` (`fs/write_text_file`
+    /// and `fs/read_text_file` too). Nothing is written to a process that
+    /// is being stopped (`st.process` is `None`).
+    ///
+    /// Also: an answer to `session/set_config_option` that comes after its
+    /// wait sets the row to what the agent has (11.3), and an error answer
+    /// to `session/prompt` with the words of 7.2 gets the notice "<name> is
+    /// not logged in." with `login` (7.3).
     pub(super) async fn acp_frame(&self, chat: &Arc<Chat>, st: &mut State, recorded: &Recorded, line: &[u8]) {
         if st.process.is_none() {
             return;
@@ -598,11 +731,15 @@ impl Engine {
 
     /// Step 3 of a turn for ACP (7.3), after the note `turn` and its row:
     /// `session/prompt` with the blocks (a picture in `pictures` as an image
-    /// block when the agent takes pictures, then its path; any other
-    /// attachment as its path; for a plain ACP agent the block of 15.3 first
-    /// in a new native session). A change of the model or the effort was
-    /// set before the head of the queue was given (`acp_change`).
-    /// `session/prompt` has no wait: its answer ends the turn (section 10).
+    /// block when the chat has the capability `images`, followed by its
+    /// path; without it, and for any other attachment, its path; for a
+    /// plain ACP agent the block of 15.3 first in a new native session). A
+    /// model or an effort that changed since the last turn was set before
+    /// the head of the queue was given (`acp_turn_ended`,
+    /// `acp_before_prompt`), so that a prompt stays `ACCEPTED` when the
+    /// agent does not take it (11.3). `session/prompt` has no wait: its
+    /// answer ends the turn (section 10). `run.model` is the model of the
+    /// turn.
     pub(super) async fn acp_prompt(
         &self,
         chat: &Arc<Chat>,
@@ -665,9 +802,10 @@ impl Engine {
     }
 
     /// `interrupt_chat` with a turn that runs (7.4): for each pending
-    /// approval the note `approval` with the outcome `cancelled` by `user`
-    /// and the answer `cancelled`, then the notification `session/cancel`.
-    /// The session manager runs the timer of `AGENT_INTERRUPT_WAIT`.
+    /// approval of the chat the note `approval` with the outcome
+    /// `cancelled` by `user` and the answer `cancelled`, then the
+    /// notification `session/cancel`. The session manager runs the timer of
+    /// `AGENT_INTERRUPT_WAIT` from the command.
     pub(super) async fn acp_interrupt(&self, chat: &Arc<Chat>, st: &mut State) -> Result<(), EngineError> {
         let Some(run) = st.acp.run.as_mut() else { return Ok(()) };
         let steps = run.conversation.interrupt(Instant::now());
@@ -676,10 +814,12 @@ impl Engine {
     }
 
     /// The answer of the owner to an approval of ACP (9.3), after its note:
-    /// `request` is the agent's `session/request_permission` as it came; the
-    /// answer is the option ID of the first option whose kind is `decision`,
-    /// or the outcome `cancelled` for `DENY` of a request with no usable
-    /// option. Card E61 adds `choice_id`.
+    /// `request` is the agent's `session/request_permission` as it came
+    /// (its JSON `id` and its `options`); the answer is the option ID of
+    /// the first option whose kind is `decision` (`acp::wire`), or the
+    /// outcome `cancelled` for `DENY` of a request with no usable choice.
+    /// Card E61 adds `choice_id`. An answer that no option carries was
+    /// refused before the note (`acp_answer_check`).
     pub(super) async fn acp_answer(
         &self,
         chat: &Arc<Chat>,
@@ -695,6 +835,34 @@ impl Engine {
             return Ok(());
         };
         self.send_line(chat, st, &line, None).await
+    }
+
+    /// Before the head of the queue goes to a ready process (11.2, 7.3): the
+    /// first prompt of the process that `list_models` started gets step 3
+    /// of 7.2 first, as a change of 11.3. True when that change began: its
+    /// end gives the head (`acp_configured`), or leaves it `ACCEPTED` when
+    /// the agent does not take it. False: the head goes now.
+    ///
+    /// A boxed future: `acp_configured` comes back to `start_head`, which
+    /// calls this.
+    pub(super) fn acp_before_prompt<'a>(
+        &'a self,
+        chat: &'a Arc<Chat>,
+        st: &'a mut State,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move {
+            let due = st
+                .acp
+                .run
+                .as_ref()
+                .is_some_and(|run| run.change_due && run.conversation.ready() && !run.conversation.turn_open() && !run.changing);
+            if !due {
+                return false;
+            }
+            let steps = self.acp_change(chat, st);
+            self.acp_apply(chat, st, steps).await;
+            true
+        })
     }
 
     /// `update_chat` changed the model or the effort of a chat whose
@@ -718,8 +886,10 @@ impl Engine {
     }
 
     /// The end of a turn of an ACP chat, after the session manager's
-    /// `end_turn`: a change of the model or the effort that came during the
-    /// turn is set now, before the head of the queue (7.3).
+    /// `end_turn` (`failed`: the turn ended `FAILED`): a change of the
+    /// model or the effort that came during the turn is set now, before
+    /// the head of the queue (7.3). The conversation dropped what it kept
+    /// of the turn at the answer to `session/prompt`.
     pub(super) async fn acp_turn_ended(&self, chat: &Arc<Chat>, st: &mut State, _failed: bool) {
         if st.process.is_none() || !std::mem::take(&mut st.acp.change_waits) {
             return;
@@ -729,10 +899,11 @@ impl Engine {
     }
 
     /// The end of a process of an ACP chat, after its note `exit`
-    /// (`stopped`: the engine stopped it): a process that ended by itself
-    /// before its handshake was done is a failed start, with its notice and
-    /// action. The conversation of the process is dropped; the list of a
-    /// start that failed stays for `list_models` (11.2).
+    /// (`stopped`: the engine stopped it; `ready`: its handshake was done):
+    /// a process that ended by itself before its handshake was done is a
+    /// failed start, with its notice and action; the conversation of the
+    /// process is dropped. The list of a start that failed stays for
+    /// `list_models` (11.2).
     pub(super) async fn acp_exited(&self, chat: &Arc<Chat>, st: &mut State, stopped: bool, _ready: bool) {
         st.acp.change_waits = false;
         if let Some(mut run) = st.acp.run.take()

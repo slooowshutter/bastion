@@ -359,8 +359,17 @@ pub enum Step {
     Failed(Failure),
     /// The answer to the open `session/prompt` came: the turn ended (7.3).
     TurnEnded,
+    /// After `TurnEnded`: that answer was an error with the words of 7.2
+    /// (7.3). The note `notice` with the level `error`, this text and this
+    /// action (`login`); the process lives on.
+    NotLoggedIn(Failure),
     /// A change of `configure` ended (11.3).
     Configured(Configured),
+    /// The answer to a `session/set_config_option` came after its wait
+    /// (11.3): the agent has these values now, the current ones of the
+    /// newest `configOptions`. The row takes them, so the chat never shows
+    /// a model that the agent does not have.
+    LateConfigured { model: String, effort: String },
     /// The turn did not end within `AGENT_INTERRUPT_WAIT` of the first
     /// `interrupt`: the caller stops the process, and the note `exit` ends
     /// the turn (7.4).
@@ -609,10 +618,11 @@ impl Conversation {
     }
 
     /// The `session/prompt` of a turn (7.3), after the note `turn`. Its
-    /// answer, at the end of the turn, gives `Step::TurnEnded`; it has no
-    /// wait. `journaled`: the blocks for the `sent` record when they are not
-    /// `blocks` (a picture). For a plain ACP agent the first prompt of a
-    /// session made by this process starts with the block of 15.3.
+    /// answer, at the end of the turn, gives `Step::TurnEnded` (and then
+    /// `Step::NotLoggedIn` for an error answer with the words of 7.2); it
+    /// has no wait. `journaled`: the blocks for the `sent` record when they
+    /// are not `blocks` (a picture). For a plain ACP agent the first prompt
+    /// of a session made by this process starts with the block of 15.3.
     /// `FAILED_PRECONDITION` when the process is not ready, a turn runs, or
     /// a change of `configure` runs.
     pub fn prompt(&mut self, blocks: &[Block<'_>], journaled: Option<&[Block<'_>]>) -> Result<Outgoing, EngineError> {
@@ -728,23 +738,25 @@ impl Conversation {
         vec![Step::Failed(failure)]
     }
 
+    /// The word rule of 7.2 on the message of an error answer: with one of
+    /// its words, "<name> is not logged in." with `login`.
+    fn login_failure(&self, message: &str) -> Option<Failure> {
+        let lower = message.to_lowercase();
+        LOGIN_WORDS.iter().any(|word| lower.contains(word)).then(|| Failure {
+            text: format!("{} is not logged in.", self.setup.name),
+            action: LOGIN,
+        })
+    }
+
     /// The failure of an error answer to `initialize` or `session/new`
     /// (7.2): the word rule.
     fn error_failure(&self, message: &str) -> Failure {
-        let lower = message.to_lowercase();
-        if LOGIN_WORDS.iter().any(|word| lower.contains(word)) {
-            Failure {
-                text: format!("{} is not logged in.", self.setup.name),
-                action: LOGIN,
-            }
-        } else {
-            // The decoder shows the message of the agent (8.1): it is not
-            // written a second time.
-            Failure {
-                text: format!("{} did not start.", self.setup.name),
-                action: RETRY,
-            }
-        }
+        // The decoder shows the message of the agent (8.1): it is not
+        // written a second time.
+        self.login_failure(message).unwrap_or_else(|| Failure {
+            text: format!("{} did not start.", self.setup.name),
+            action: RETRY,
+        })
     }
 
     /// A request of the agent (7.6). Each one is answered, so that the agent
@@ -780,6 +792,10 @@ impl Conversation {
                 && let Ok(result) = answer
             {
                 self.keep_options(result);
+                return vec![Step::LateConfigured {
+                    model: current_of(&self.options, MODEL),
+                    effort: current_of(&self.options, EFFORT),
+                }];
             }
             return Vec::new();
         };
@@ -791,7 +807,9 @@ impl Conversation {
                 self.prompt = None;
                 self.pending.clear();
                 self.interrupt_at = None;
-                vec![Step::TurnEnded]
+                // 7.3: an error answer with the words of 7.2 gets the action `login`.
+                let login = answer.err().and_then(|message| self.login_failure(message));
+                std::iter::once(Step::TurnEnded).chain(login.map(Step::NotLoggedIn)).collect()
             }
             _ => Vec::new(),
         }
@@ -1659,6 +1677,28 @@ mod tests {
         assert!(fake.after(Duration::from_secs(60)).is_empty());
     }
 
+    #[test]
+    fn e60_an_error_answer_to_a_prompt_with_the_words_of_a_login_asks_for_a_login() {
+        let (mut fake, _) = Fake::up(setup(), options("m", None));
+        fake.conversation.prompt(&[Block::Text("go")], None).expect("a prompt");
+        let steps = fake.agent(json!({"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"Unauthorized: run opencode auth login"}}));
+        assert_eq!(
+            steps,
+            [
+                Step::TurnEnded,
+                Step::NotLoggedIn(Failure {
+                    text: "OpenCode is not logged in.".to_string(),
+                    action: LOGIN
+                })
+            ]
+        );
+        assert!(!fake.conversation.turn_open());
+        // Any other error answer only ends the turn: the decoder shows its words.
+        fake.conversation.prompt(&[Block::Text("again")], None).expect("a prompt");
+        let steps = fake.agent(json!({"jsonrpc":"2.0","id":4,"error":{"code":-32000,"message":"The model is overloaded"}}));
+        assert_eq!(steps, [Step::TurnEnded]);
+    }
+
     // ------------------------------------------------------------ 11.3
 
     #[test]
@@ -1715,6 +1755,34 @@ mod tests {
         // The late answer still says what the agent has now.
         fake.agent(json!({"jsonrpc":"2.0","id":3,"result":{"configOptions":options(DEEPSEEK, None)}}));
         assert_eq!(current_of(fake.conversation.config_options(), MODEL), DEEPSEEK);
+    }
+
+    #[test]
+    fn e60_a_late_answer_to_a_change_says_what_the_agent_has() {
+        let (mut fake, _) = Fake::up(setup(), options("opencode/big-pickle", Some("low")));
+        fake.conversation.configure(DEEPSEEK, "", fake.now).expect("idle");
+        let refused = fake.after(Duration::from_secs(60));
+        assert!(matches!(refused[..], [Step::Configured(Configured::Refused { .. })]), "{refused:?}");
+        let steps = fake.agent(json!({"jsonrpc":"2.0","id":3,"result":{"configOptions":options(DEEPSEEK, Some("high"))}}));
+        assert_eq!(
+            steps,
+            [Step::LateConfigured {
+                model: DEEPSEEK.to_string(),
+                effort: "high".to_string()
+            }]
+        );
+        assert!(
+            fake.agent(json!({"jsonrpc":"2.0","id":3,"result":{"configOptions":options("x", None)}}))
+                .is_empty(),
+            "once"
+        );
+        // A late error answer: the agent did not take it, and nothing changes.
+        fake.conversation.configure("opencode/big-pickle", "", fake.now).expect("idle");
+        fake.after(Duration::from_secs(60));
+        assert!(
+            fake.agent(json!({"jsonrpc":"2.0","id":4,"error":{"code":-1,"message":"no"}}))
+                .is_empty()
+        );
     }
 
     #[test]
