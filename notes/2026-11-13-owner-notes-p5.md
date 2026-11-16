@@ -106,3 +106,9 @@ Relayed by the planning chat (workspace caracas-v1) at about 20:25, from the own
 Still the order of p5-6: build E58, E60, E61, E63, E66, then merge main once, pass the gate, merge PR #13.
 
 Answer: the lead stopped the old chat's E58 gate (it overlapped the fault), told the three running builders (E58, E60 round 2, E66, resumed at 19:50 on Opus because each was near its end) that results from before 20:00 do not count, and gave part 5 one gate at a time (`mkdir /tmp/p5-gate.lock` around each card gate). E60 and E66 get one Opus check round each; E61 is a hard card (Opus); E63's scripts go to Sonnet.
+
+## Note p5-8: after the crash of the Mac (16 Nov, 01:10)
+
+> The Mac ran out of memory at 21:30 and Conductor was force-quit: every builder and gate died. You are the lead again, now on account b. First check your card folders: unfinished builder work is still on disk, uncommitted. Keep it and finish from it. Then continue your queue. To avoid another crash: one builder and one gate at a time in this workspace, Sonnet for plain cards, one check round per card. Push your branch after each merged card.
+
+Answer: the three folders held the work of E58, E60 round 2 and E66, each past its build (the account-a lead and its three Opus builders had stopped on the 5-hour limit between 21:08 and 21:18, before the crash; the load was near 900). Kept and committed in each folder by the lead; E58 to its gate and the lead's review of the typed line (its card asks no checker), E66 and E60 to their one Opus check round, one at a time, beside one gate.
