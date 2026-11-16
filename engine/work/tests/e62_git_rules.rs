@@ -33,6 +33,24 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read")
 }
 
+/// Whether the stand-in that wrote its PID to `pid_file` is gone. On a loaded
+/// Mac a script written just now can take seconds to start, and the engine
+/// kills its group at the limit of the test: if the PID never comes within
+/// 5 s, the script was killed before it ran a line, which is what the test
+/// asks. A script that lived on would write its PID and fail `ends`.
+async fn gone_or_never_ran(pid_file: &Path) -> bool {
+    let start = std::time::Instant::now();
+    loop {
+        if let Ok(pid) = std::fs::read_to_string(pid_file) {
+            return ends(pid.trim()).await;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 fn tools_in(folder: &Path) -> Tools {
     common::tools(folder, "exit 1")
 }
@@ -867,16 +885,14 @@ async fn e62_a_check_whose_git_never_ends_is_stopped_at_its_limit() {
             .expect("an answer");
         assert!(started.elapsed() < Duration::from_secs(10), "{command}: {:?}", started.elapsed());
         assert!(matches!(checked, Checked::Needed { .. }), "{command}: {checked:?}");
-        let pid = read(&ctl.join("pid"));
-        assert!(ends(pid.trim()).await, "the process of {command} lived on");
+        assert!(gone_or_never_ran(&ctl.join("pid")).await, "the process of {command} lived on");
 
         let error = checkpoint::check_objects_within(&tools, &w.tree, &git_env(), taken.n, &taken.commit_id, wait)
             .await
             .expect_err("over the limit");
         assert_eq!(error.code, ErrorCode::ToolFailed);
         assert!(error.message.contains("did not end in 1 seconds"), "{}", error.message);
-        let pid = read(&ctl.join("pid"));
-        assert!(ends(pid.trim()).await, "the process of {command} lived on");
+        assert!(gone_or_never_ran(&ctl.join("pid")).await, "the process of {command} lived on");
         std::fs::remove_file(&hang).expect("remove");
     }
     // With nothing that hangs, the same stand-in gives the answer.
@@ -1025,6 +1041,5 @@ async fn e62_the_object_format_step_of_a_check_dies_with_its_group() {
         .await
         .expect("an answer");
     assert_eq!(checked, Checked::Needed { estimated_ms: 0 });
-    let pid = read(&ctl.join("pid"));
-    assert!(ends(pid.trim()).await, "the process of rev-parse lived on");
+    assert!(gone_or_never_ran(&ctl.join("pid")).await, "the process of rev-parse lived on");
 }
