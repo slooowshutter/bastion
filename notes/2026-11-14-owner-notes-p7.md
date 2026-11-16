@@ -160,3 +160,7 @@ The App ID `com.marclamy.bastion` was registered with Push. The lead then said t
 
 > Both, two app-only keys (recommended)
 
+## p7-16, 17 Nov 2026, about 00:17: after the lead left the two keys ready in two tabs, for his own clicks on "Register" and "Download"
+
+> done
+
