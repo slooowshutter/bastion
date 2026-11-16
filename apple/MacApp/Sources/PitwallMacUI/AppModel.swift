@@ -401,6 +401,7 @@ public final class AppModel {
             try file.save(records)
         }
         order = records.map(\.id)
+        presence.start()
         for record in records {
             try await connect(record)
         }
@@ -413,6 +414,7 @@ public final class AppModel {
     public func stop() async {
         chat.saveDrafts()
         stopping = true
+        presence.stop()
         for id in order {
             guard let host = hosts[id] else { continue }
             await host.connection.stop()
@@ -521,7 +523,12 @@ public final class AppModel {
         return record
     }
 
-    private func connect(_ record: HostRecord) async throws {
+    /// Tests only (card A713): the connection of a host, in place of one to its endpoint.
+    var makeConnection: (@MainActor (HostRecord) -> Connection)?
+
+    /// Connects to a host. A test calls it with `makeConnection` set: a host in memory, no engine.
+    func connect(_ record: HostRecord) async throws {
+        if !order.contains(record.id) { order.append(record.id) }
         guard let token = try tokens.token(forHost: record.id) else {
             notice("\(record.name) has no token on this Mac. Pair it again.")
             return
@@ -535,7 +542,7 @@ public final class AppModel {
         // the one of this app. A remote host gets the same programs from the
         // same deploy, so its build is the build of this engine too.
         let build = await engine.build ?? ""
-        let connection = Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
+        let connection = makeConnection?(record) ?? Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
         let id = record.id
         let listener = Task { [weak self] in
             for await event in connection.events {
@@ -588,10 +595,13 @@ public final class AppModel {
             hosts[hostID] = host
             if state == .ready { review.reconnected(hostID) }
             if state != .ready {
+                presence.hostGone(hostID)
                 // The reason of the last failure, for the "+" menu.
-                let connection = host.connection
+                let (connection, name) = (host.connection, host.record.name)
                 Task { [weak self] in
-                    let failure = await connection.lastFailure
+                    var failure = await connection.lastFailure
+                    // The "+" menu says which side to update (CONTRACTS-7.md 2.2).
+                    if state == .rejected(.updateRequired) { failure = Self.updateText(await connection.lastReject, hostName: name) }
                     guard let self, var current = self.hosts[hostID], current.failure != failure else { return }
                     current.failure = failure
                     self.hosts[hostID] = current
@@ -607,6 +617,8 @@ public final class AppModel {
         case .welcome(let welcome):
             host.record = firstWelcome(welcome, of: host)
             hosts[hostID] = host
+            connections[hostID, default: 0] += 1
+            presence.hostReady(hostID, version: welcome.protocol)
         case .host(let message):
             let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
             if effect == .subscribeAgain {
@@ -622,9 +634,18 @@ public final class AppModel {
             if case .resumeReset? = message.body { notifier.reset() }
             chat.receive(message, from: hostID)
             followTerminals(of: hostID)
+            if case .resumeReset(let reset)? = message.body { hostStream(of: hostID, epoch: reset.epoch) }
+            for terminal in hosts[hostID]?.state.terminals ?? [] {
+                if case .exited = terminal.state {
+                    forgetSize(terminal.id)
+                } else {
+                    hostSize(terminal.id, TerminalSizeRule.Size(cols: terminal.cols, rows: terminal.rows))
+                }
+            }
             if let change { toolsChanged(change, onHost: hostID) }
         case .terminalReset(let terminalID, let cols, let rows):
             views.surface(for: terminalID).reset(cols: cols, rows: rows)
+            hostSize(terminalID, TerminalSizeRule.Size(cols: cols, rows: rows))
         case .terminalOutput(let terminalID, let bytes):
             views.surface(for: terminalID).feed(bytes)
             return
@@ -634,21 +655,30 @@ public final class AppModel {
                 hosts[hostID] = host
             } else {
                 // The snapshot was drawn at the size of the host. Now the
-                // view takes the size of its frame. It does that while the
-                // terminal still counts as behind, so its own report is not
-                // sent: the size goes out one time, below.
+                // view takes the size of its frame, and the size goes out
+                // one time, below. A view that keeps the size of another
+                // device keeps it (CONTRACTS-7.md 11.4).
+                becameCurrent(terminalID, onHost: hostID)
                 let surface = views.surface(for: terminalID)
-                surface.fit()
+                if let sized = sizing[terminalID], sized.rule.yielded {
+                    surface.takeHostSize(cols: sized.host.cols, rows: sized.host.rows)
+                } else {
+                    surface.fit()
+                }
                 host.catchingUp.remove(terminalID)
                 hosts[hostID] = host
-                // Always, not only when the view saw a change: the view may
-                // have changed its size while the connection was down
-                // (CONTRACTS.md section 12).
-                resize(terminalID, cols: surface.cols, rows: surface.rows)
+                // Not only when the view saw a change: the view may have
+                // changed its size while the connection was down
+                // (CONTRACTS.md section 12). The rule sends the view's size
+                // unless the host has it already, or will have it.
+                if sizing[terminalID]?.rule.yielded != true {
+                    frameChanged(terminalID, cols: surface.cols, rows: surface.rows)
+                }
             }
         case .terminalClosed(let terminalID):
             host.watched.remove(terminalID)
             host.catchingUp.remove(terminalID)
+            forgetSize(terminalID)
             hosts[hostID] = host
         case .terminalStreamFailed(let terminalID, _, let message):
             notice("\(host.record.name): the stream of terminal \(terminalID.prefix(8)) stopped: \(message)")
@@ -667,12 +697,14 @@ public final class AppModel {
         for terminalID in now.subtracting(host.watched) {
             let surface = views.surface(for: terminalID)
             surface.onInput = { [weak self] bytes in self?.input(bytes, to: terminalID) }
-            surface.onResize = { [weak self] cols, rows in self?.resize(terminalID, cols: cols, rows: rows) }
+            surface.onResize = { [weak self] cols, rows in self?.frameChanged(terminalID, cols: cols, rows: rows) }
+            surface.onOwnerUsed = { [weak self] in self?.ownerUsed(terminalID) }
             host.catchingUp.insert(terminalID)
             Task { await connection.watchTerminal(terminalID) }
         }
         for terminalID in host.watched.subtracting(now) {
             host.catchingUp.remove(terminalID)
+            forgetSize(terminalID)
             Task { await connection.unwatchTerminal(terminalID) }
         }
         host.watched = now
@@ -706,7 +738,13 @@ public final class AppModel {
     private func rejected(_ hostID: String, _ code: PWRejectCode) {
         guard var host = hosts[hostID] else { return }
         guard host.record.isLocal, code == .unknownDevice, !host.tokenRenewed else {
-            notice("\(host.record.name) refused this Mac: \(code)")
+            guard code == .updateRequired else {
+                notice("\(host.record.name) refused this Mac: \(code)")
+                return
+            }
+            // Which side is too old: the range of the reject (CONTRACTS-7.md 2.2).
+            let (connection, name) = (host.connection, host.record.name)
+            Task { [weak self] in self?.notice(Self.updateText(await connection.lastReject, hostName: name)) }
             return
         }
         host.tokenRenewed = true
@@ -984,6 +1022,139 @@ public final class AppModel {
         Task { _ = try? await host.connection.run(.resizeTerminal(resize)) }
     }
 
+    // MARK: - The size of a terminal with two viewers (card A713, CONTRACTS-7.md 11.4)
+
+    /// The size rule of a watched terminal, and the last size that its host told.
+    private struct TerminalSizing {
+        var rule: TerminalSizeRule
+        var host: TerminalSizeRule.Size
+        /// The number of the connection at which the stream last became current.
+        var connection = -1
+        /// The grid that the frame gave while the connection was down.
+        var frameWhileDown: TerminalSizeRule.Size?
+    }
+
+    private var sizing: [String: TerminalSizing] = [:]
+    /// The `resize_terminal` commands of each terminal that wait for their answer.
+    private var resizesWaiting: [String: Int] = [:]
+    /// The welcomes of each host: the number of its connection.
+    private var connections: [String: Int] = [:]
+    /// The epoch of each host's `host` stream: the start count of its engine.
+    private var engineStarts: [String: UInt32] = [:]
+
+    /// A snapshot of the `host` stream. Another epoch: the engine started
+    /// again, and may have come back at older sizes. The next size of each
+    /// terminal counts as known, as at a first watch, so the Mac sends its
+    /// own size as it always did.
+    private func hostStream(of hostID: String, epoch: UInt32) {
+        if let known = engineStarts[hostID], known != epoch {
+            for terminal in hosts[hostID]?.state.terminals ?? [] { forgetSize(terminal.id) }
+        }
+        engineStarts[hostID] = epoch
+    }
+
+    /// The rule of a terminal starts again, and its banner goes.
+    private func forgetSize(_ terminalID: String) {
+        sizing[terminalID] = nil
+        if views.terminalIDs.contains(terminalID) { views.surface(for: terminalID).isYielded = false }
+    }
+
+    /// The stream of a terminal became current. On a new connection the
+    /// sizes on their way are gone, unless their commands still wait (the
+    /// connection sends those again); a stream reset on the same connection
+    /// keeps them. A frame changed while the connection was down counts now.
+    private func becameCurrent(_ terminalID: String, onHost hostID: String) {
+        guard var sized = sizing[terminalID] else { return }
+        let wasYielded = sized.rule.yielded
+        var size: TerminalSizeRule.Size?
+        let connection = connections[hostID, default: 0]
+        if sized.connection != connection {
+            sized.connection = connection
+            if resizesWaiting[terminalID, default: 0] == 0 { size = sized.rule.becameCurrent() }
+        }
+        if let frame = sized.frameWhileDown {
+            sized.frameWhileDown = nil
+            size = sized.rule.frameChanged(fitted: frame) ?? size
+        }
+        sizing[terminalID] = sized
+        if let size { sendSize(terminalID, size) }
+        obey(terminalID, wasYielded: wasYielded, take: nil)
+    }
+
+    /// Sends a size that the rule gave, also while the stream catches up.
+    private func sendSize(_ terminalID: String, _ size: TerminalSizeRule.Size) {
+        guard let connection = hosts.values.first(where: { $0.watched.contains(terminalID) })?.connection else { return }
+        var resize = PWResizeTerminal()
+        resize.terminalID = terminalID
+        resize.cols = UInt32(size.cols)
+        resize.rows = UInt32(size.rows)
+        resizesWaiting[terminalID, default: 0] += 1
+        Task { [weak self] in
+            _ = try? await connection.run(.resizeTerminal(resize))
+            self?.resizesWaiting[terminalID, default: 1] -= 1
+        }
+    }
+
+    /// A size of a terminal from its host: its record on the `host` stream,
+    /// or the size of a reset. Only a change is news for the rule. The first
+    /// size is not: the Mac then sends its own size, as it always did (11.1).
+    private func hostSize(_ terminalID: String, _ size: TerminalSizeRule.Size) {
+        guard var sized = sizing[terminalID] else {
+            var rule = TerminalSizeRule(fitted: size)
+            _ = rule.hostSize(size)
+            sizing[terminalID] = TerminalSizing(rule: rule, host: size)
+            return
+        }
+        guard sized.host != size else { return }
+        sized.host = size
+        let wasYielded = sized.rule.yielded
+        let take = sized.rule.hostSize(size)
+        sizing[terminalID] = sized
+        obey(terminalID, wasYielded: wasYielded, take: take ? size : nil)
+    }
+
+    /// The frame of a view gave it a new grid.
+    private func frameChanged(_ terminalID: String, cols: Int, rows: Int) {
+        guard var sized = sizing[terminalID] else { return resize(terminalID, cols: cols, rows: rows) }
+        let grid = TerminalSizeRule.Size(cols: cols, rows: rows)
+        // A drag while the connection is down would queue a burst of sizes:
+        // the last one counts when the stream is current again.
+        guard hosts.values.first(where: { $0.watched.contains(terminalID) })?.connectionState == .ready else {
+            sized.frameWhileDown = grid
+            sizing[terminalID] = sized
+            return
+        }
+        let wasYielded = sized.rule.yielded
+        let size = sized.rule.frameChanged(fitted: grid)
+        sizing[terminalID] = sized
+        if let size { sendSize(terminalID, size) }
+        obey(terminalID, wasYielded: wasYielded, take: nil)
+    }
+
+    /// The owner clicked or typed into a view, or clicked its banner.
+    private func ownerUsed(_ terminalID: String) {
+        guard var sized = sizing[terminalID] else { return }
+        let wasYielded = sized.rule.yielded
+        let size = sized.rule.ownerUsed()
+        sizing[terminalID] = sized
+        if let size { sendSize(terminalID, size) }
+        obey(terminalID, wasYielded: wasYielded, take: nil)
+    }
+
+    /// The view does what the rule answered: it takes the host's size, or,
+    /// when it stops yielding, the grid of its own frame again (11.4, the
+    /// fourth change). The banner shows while it yields.
+    private func obey(_ terminalID: String, wasYielded: Bool, take: TerminalSizeRule.Size?) {
+        guard let yielded = sizing[terminalID]?.rule.yielded else { return }
+        let surface = views.surface(for: terminalID)
+        surface.isYielded = yielded
+        if let take {
+            surface.takeHostSize(cols: take.cols, rows: take.rows)
+        } else if wasYielded, !yielded {
+            surface.fit()
+        }
+    }
+
     // MARK: - The model of the shell
 
     private func workHosts() -> [WorkHost] {
@@ -995,7 +1166,7 @@ public final class AppModel {
         }
     }
 
-    private func tabInputs() -> [HostTabsInput] {
+    func tabInputs() -> [HostTabsInput] {
         order.compactMap { id in
             guard let host = hosts[id] else { return nil }
             let record = host.record
@@ -1098,6 +1269,7 @@ public final class AppModel {
         let dots = chat.railDots()
         shell.unreadCount = NextUnread.count(rail: dots)
         notifier.update(current: dots, onScreenChatID: chat.shown?.chatID, appActive: appIsActive(), now: Date())
+        presence.chatInFront(chat.shown)
         if hadKeyboard, let shownView, shownView.window != nil {
             shell.window?.makeFirstResponder(shownView)
         }
@@ -1173,6 +1345,33 @@ public final class AppModel {
         }
         return pairing
     }()
+
+    /// The presence of this Mac on each host of protocol 2 (card A713, CONTRACTS-7.md 7.4).
+    lazy var presence = MacPresence { [weak self] hostID, presence in self?.sendPresence(presence, toHost: hostID) }
+    /// The last `set_presence` of each host: the next one waits for it, so they arrive in order.
+    private var presenceSends: [String: Task<Void, Never>] = [:]
+
+    private func sendPresence(_ presence: MacPresence.Presence, toHost hostID: String) {
+        guard let host = hosts[hostID] else { return }
+        let (connection, name, before) = (host.connection, host.record.name, presenceSends[hostID])
+        presenceSends[hostID] = Task {
+            await before?.value
+            do {
+                try await connection.setPresence(active: presence.active, chatID: presence.chatID)
+            } catch {
+                NSLog("Pitwall: %@ did not take the presence of this Mac: %@", name, "\(error)")
+            }
+        }
+    }
+
+    /// The text of 2.2 for a `reject` `UPDATE_REQUIRED`. The Mac sends
+    /// `protocol_min` `Limits.protocolVersionMin`: a host whose highest
+    /// version is below it is too old, and so is a host of protocol 1, which
+    /// sends no range (`protocol_max` 0). Else this Mac is too old.
+    static func updateText(_ reject: PWReject?, hostName: String) -> String {
+        guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Pitwall on \(hostName)." }
+        return "Update Pitwall on this Mac."
+    }
 
     private func notice(_ text: String) {
         lastNotice = text
@@ -1609,16 +1808,21 @@ extension AppModel {
 
     /// The "Tools" tab of an organization (11.2): the keys of the last chat
     /// read for it, at the scope of the organization. A row whose state
-    /// came from the workspace of that chat does not show that state: the
-    /// app does not know the row of the organization, so it shows the
-    /// default (`ON`, scope `DEFAULT`), with no "Use the setting of the
+    /// came from the workspace of that chat does not show that state, and
+    /// does not guess the one of the organization either, which the app
+    /// does not know: its key is in `unknownKeys`, so it shows no state and
+    /// says why, and its items (on, off, and "Always" for a tool that asks)
+    /// still set the organization. Its entry is left as the default (`ON`,
+    /// scope `DEFAULT`, `asks` as in 10.4), with no "Use the setting of the
     /// organization". Every known server has its `server:<name>` row, also
     /// when no chat was read, so a new organization can turn a server off (6.1).
     static func organizationToolsModel(listed: PWChatTools?, servers: [PWMcpServer]) -> ToolsDrawerModel {
         var tools = listed ?? PWChatTools()
         tools.chatID = ""
+        var unknown: Set<String> = []
         for index in tools.tools.indices where tools.tools[index].scope == .workspace {
             let entry = tools.tools[index]
+            unknown.insert(entry.key)
             tools.tools[index].state = .on
             tools.tools[index].scope = .default
             // In state ON, a hub tool of a server and `run_agent` ask (10.4).
@@ -1636,7 +1840,9 @@ extension AppModel {
             tools.tools.append(entry)
         }
         if listed == nil { tools.builtinKnown = true }
-        return ToolsDrawerModel(tools: tools, agentName: "", servers: servers)
+        var model = ToolsDrawerModel(tools: tools, agentName: "", servers: servers)
+        model.unknownKeys = unknown
+        return model
     }
 
     private func setSubAgents(_ change: (inout SubAgentsModel) -> Void) {

@@ -33,7 +33,8 @@ hands "In that chat, send this prompt:" \
       "A card \"Run another agent\" shows. Click Allow once."
 wait_until "the card of run_agent" "$wait_s" chat_has "$chat" approval_requested "mcp__pitwall__run_agent"
 wait_until "the card is answered: allow once, by the owner" "$wait_s" chat_has "$chat" approval_resolved "allow_once by user"
-wait_until "the nested chat in the store" "$wait_s" test -n "$(q "select chat_id from chat where parent_chat_id = '$chat' limit 1")"
+nested_made() { test -n "$(q "select chat_id from chat where parent_chat_id = '$chat' limit 1")"; }
+wait_until "the nested chat in the store" "$wait_s" nested_made
 nested="$(q "select chat_id from chat where parent_chat_id = '$chat' order by created_ms desc limit 1")"
 is_uuid "$nested" || fail "the nested chat has no ID"
 ok "the nested chat: $nested"

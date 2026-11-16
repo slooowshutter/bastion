@@ -1,3 +1,4 @@
+import PitwallKit
 import SwiftUI
 
 #if os(iOS)
@@ -261,3 +262,411 @@ private final class PhoneSwipeBackDelegate: NSObject, UIGestureRecognizerDelegat
     }
 }
 #endif
+
+// MARK: The values of the screens (CONTRACTS-7.md 9.3)
+
+// Each screen takes one plain value and one set of actions. `PhoneRoot`
+// (card A708) builds the values from `PhoneModel` (card A707) and wires the
+// actions to it; nobody changes a call in a file of another card. The sample
+// of card A701 is one value of each type (`sample`), so the pictures of the
+// approved look and the app draw from the same fields. Every control of the
+// approved screens has an action here, or its doc says that it only shows.
+
+/// What the workspaces screen shows (card A708, `WorkspacesScreen`).
+struct WorkspacesValues: Equatable, Sendable {
+    /// The name of the first organization of the first host
+    /// (`WorkState.organizations`).
+    var organization: String
+    /// The line under the organization: the name of the account that the
+    /// organization uses first for its agent (`AgentAccount.name` of the
+    /// first of `PWOrganization.accounts` on the `host` stream, for example
+    /// "Claude b"). Nil: no line. No "% used": a host does not send it. The
+    /// sample keeps its text for the pictures of card A701.
+    var account: String?
+    /// The machine of the pill: the first record. It only shows. A workspace
+    /// on another machine says so.
+    var host: PhoneMachine
+    /// The host of the pill shows a row of 5.3 now: its pill has no color of
+    /// the machine (`mute`), because the host is not connected.
+    var hostMuted: Bool = false
+    var workspaces: [PhoneWorkspace]
+    /// The record that each of `workspaces` belongs to, in the same order
+    /// (two records may hold a workspace with the same ID). In the order of
+    /// the screen: `PhoneWorkspaceOrder.ordered`. Empty for the sample, which
+    /// has one machine and no record.
+    var recordIDs: [String] = []
+    /// True while the `host` stream of a host catches up (section 10): the
+    /// bar "Catching up…" (`CatchingUpBar`) shows under the head.
+    var catchingUp: Bool
+    /// The rows of 5.3 that come on a paired host (2, 3, 5, 13, 15, 19 to
+    /// 24), one for each host that has one, under the head, in the order of
+    /// the records. Their texts are `PairingTexts.hostText` (card A709).
+    var hostRows: [PairedHostRow]
+    /// Row 25 of 5.3: the bar "Notifications are off for Pitwall…" under the
+    /// head. Its source is the permission of notifications (the cards A710
+    /// and A719, another skeleton); until then `PhoneRoot` passes false.
+    var notificationsOff: Bool
+
+    /// The sample of card A701, as the pictures show it.
+    static let sample = WorkspacesValues(
+        organization: PhoneSample.organization, account: PhoneSample.account, host: PhoneSample.host,
+        workspaces: PhoneSample.workspaces, catchingUp: false,
+        hostRows: [], notificationsOff: false)
+}
+
+/// What the workspaces screen does (card A708). Each closure is wired by
+/// `PhoneRoot` to `PhoneModel` or to the stack. The host pill only shows.
+struct WorkspacesActions: Sendable {
+    /// A tap on a row: the chat of that workspace opens.
+    var open: @MainActor @Sendable (PhoneWorkspace) -> Void
+    /// "Try again" of the row of a paired host: `PhoneModel.start(recordID:)`.
+    var tryAgain: @MainActor @Sendable (_ recordID: String) -> Void
+    /// "Pair again" of rows 20 to 23: the first screen of 5.2 for that
+    /// record (`PairingFlow.pairAgain`, card A709).
+    var pairAgain: @MainActor @Sendable (_ recordID: String) -> Void
+    /// "Open Settings" of row 25: the settings of the app.
+    var openSettings: @MainActor @Sendable () -> Void
+    /// A tap on a row of a record (called after `open`): the chat of that
+    /// workspace on that record. The root wires this one, so that a workspace
+    /// that two records hold opens on the record that was tapped.
+    var openOnRecord: @MainActor @Sendable (_ recordID: String, _ workspace: PhoneWorkspace) -> Void = { _, _ in }
+
+    /// Actions that do nothing: the pictures.
+    static let none = WorkspacesActions(open: { _ in }, tryAgain: { _ in }, pairAgain: { _ in }, openSettings: {})
+}
+
+/// One row of 5.3 on a paired host (card A708 draws it with
+/// `PairedHostRowView`). `name` is the name of the record: the proven
+/// `host_name` of the pairing, cleaned by the name rule when the record was
+/// written (4.7), shown as text and never passed to anything else.
+struct PairedHostRow: Equatable, Sendable, Identifiable {
+    var recordID: String
+    var name: String
+    var row: HostRow
+    var id: String { recordID }
+}
+
+/// What the chat screen shows (card A722, `ChatScreen.init(values:actions:)`):
+/// the fields that `ChatScreen` reads from `SamplePhoneData` in card A701,
+/// under the same names, plus `catchingUp`, the chat and its state.
+struct ChatValues: Equatable, Sendable {
+    var workspace: PhoneWorkspace
+    /// The chats of the workspace, as tabs; the selected one is on screen.
+    var tabs: [PhoneChatTab]
+    /// An approval is a block `.approval` with its `request`, `answering`
+    /// and `answerFailed` (card A716).
+    var blocks: [PhoneChatEntry]
+    /// The model and the effort of the chat (`PWChat.model`, `effort`),
+    /// which the composer shows. Its menus, and the attach button, only show
+    /// on the phone (9.1: no attachments in part 7).
+    var model: String
+    var effort: String
+    /// `PhoneModel.chatCatchingUp` (section 10): `CatchingUpBar` shows above
+    /// the composer, Send and the buttons of an approval are off.
+    var catchingUp: Bool
+    /// The `chat_id` that the actions name.
+    var chatID: String
+    /// True while the state of the chat is `STARTING`, `RUNNING` or
+    /// `COMPACTING` (9.1): the stop button shows in place of Send.
+    var running: Bool
+    /// The chat has events older than the first block (`ChatState.hasOlder`):
+    /// the top of the list asks `actions.loadOlder`.
+    var hasOlder: Bool
+    /// A page of older events is on its way (`ChatModel.isLoadingOlder`).
+    var loadingOlder: Bool
+    /// The row of 5.3 that the host of this chat shows now (`PhoneHost.row`),
+    /// or nil: row 19 shows over the last state (section 10). The chat screen
+    /// (card A722) draws it with `PairedHostRowView`; `PhoneRoot` fills it.
+    var hostRow: PairedHostRow? = nil
+
+    /// The sample of card A701, as the pictures show it.
+    static let sample = ChatValues(
+        workspace: PhoneSample.chatWorkspace, tabs: PhoneChatSample.tabs, blocks: PhoneChatSample.blocks,
+        model: PhoneChatSample.model, effort: PhoneChatSample.effort, catchingUp: false, chatID: PhoneChatSample.tabs[0].id,
+        running: false, hasOlder: false, loadingOlder: false)
+}
+
+/// What the chat screen does (card A722 calls them, card A708 wires them).
+struct ChatActions: Sendable {
+    var back: @MainActor @Sendable () -> Void
+    var openTerminal: @MainActor @Sendable () -> Void
+    /// A tap on a tab: that chat (`PhoneModel.watchChat`).
+    var selectChat: @MainActor @Sendable (_ chatID: String) -> Void
+    /// `send_prompt` with one text block (`PhoneModel.send`). A throw leaves
+    /// the text in the composer; the error shows under it.
+    var send: @MainActor @Sendable (String) async throws -> Void
+    /// `interrupt_chat { chat_id }`: the stop button (`PhoneModel.interruptChat`).
+    var stop: @MainActor @Sendable () -> Void
+    /// `answer_approval`: `(chatID, requestID, decision, choiceID)`, with an
+    /// empty `choiceID` when the request has no choices (9.1, card A716).
+    var answer: @MainActor @Sendable (
+        _ chatID: String, _ requestID: String, _ decision: PWApprovalOption, _ choiceID: String
+    ) -> Void
+    /// Older events (`read_events`, `PhoneModel.loadOlder`).
+    var loadOlder: @MainActor @Sendable () -> Void
+    /// The buttons of the row of the host, when `ChatValues.hostRow` is set:
+    /// "Try again" and "Pair again" do what they do on the list, and the chat
+    /// stays open (`PhoneRoot` fills it).
+    var hostRow: WorkspacesActions = .none
+
+    /// Actions that do nothing: the pictures.
+    static let none = ChatActions(
+        back: {}, openTerminal: {}, selectChat: { _ in }, send: { _ in }, stop: {}, answer: { _, _, _, _ in }, loadOlder: {})
+}
+
+/// What a terminal view draws from.
+enum TerminalContent: Equatable, Sendable {
+    /// All the bytes at once: the sample of card A701.
+    case bytes(Data)
+    /// Why the sample has no bytes (its file could not be read).
+    case unreadable(String)
+    /// A terminal of a host: its model feeds the view (card A717). Equal
+    /// when it is the same model.
+    case live(PhoneTerminalModel)
+
+    static func == (left: TerminalContent, right: TerminalContent) -> Bool {
+        switch (left, right) {
+        case (.bytes(let a), .bytes(let b)): a == b
+        case (.unreadable(let a), .unreadable(let b)): a == b
+        case (.live(let a), .live(let b)): a === b
+        default: false
+        }
+    }
+}
+
+/// What the terminal screen shows (card A717, `TerminalScreen.init(values:actions:)`):
+/// the fields that `TerminalScreen` reads in card A701, plus `catchingUp`,
+/// the terminal, its size, its notice and its end.
+struct TerminalValues: Equatable, Sendable {
+    var workspace: PhoneWorkspace
+    /// The terminals of the workspace, as tabs; the selected one is on screen.
+    var tabs: [PhoneTerminalTab]
+    var content: TerminalContent
+    /// `PhoneTerminalModel.catchingUp` (section 10): `CatchingUpBar` shows
+    /// over the top of the terminal; typed keys wait in the input queue.
+    var catchingUp: Bool
+    /// The terminal that the actions name.
+    var terminalID: String
+    /// `PhoneTerminalModel.size`: the grid of the view (11.3). `nil` when no
+    /// size is known yet: the view fits its frame, as the sample.
+    var size: TerminalSizeRule.Size?
+    /// `PhoneTerminalModel.notice` (dropped keys), shown under the head in
+    /// `mute` text, or nil.
+    var notice: String?
+    /// `PhoneTerminalModel.closed`: the terminal ended; the view keeps its
+    /// last screen and the keys are off.
+    var closed: Bool
+    /// The row of 5.3 that the host of this terminal shows now, or nil: row
+    /// 19 shows over the last state (section 10). The terminal screen (card
+    /// A717) draws it with `PairedHostRowView`; `PhoneRoot` fills it.
+    var hostRow: PairedHostRow? = nil
+
+    /// The sample of card A701, as the pictures show it.
+    static let sample: TerminalValues = {
+        let content: TerminalContent
+        switch PhoneTerminalSample.bytes {
+        case .success(let data): content = .bytes(data)
+        case .failure(let error): content = .unreadable(error.localizedDescription)
+        }
+        return TerminalValues(
+            workspace: PhoneSample.chatWorkspace, tabs: PhoneTerminalSample.tabs, content: content, catchingUp: false,
+            terminalID: PhoneTerminalSample.tabs[0].id, size: nil, notice: nil, closed: false)
+    }()
+}
+
+/// What the terminal screen does (card A717 calls them, card A708 wires them).
+/// The keyboard button only moves the keyboard of the phone.
+struct TerminalActions: Sendable {
+    var back: @MainActor @Sendable () -> Void
+    /// A tap on a tab: that terminal (`PhoneModel.watchTerminal`).
+    var selectTerminal: @MainActor @Sendable (_ terminalID: String) -> Void
+    /// Typed bytes and the keys of the key bar (`PhoneTerminalModel.input`).
+    var input: @MainActor @Sendable (Data) -> Void
+    /// "Fit to this phone" (11.3): one `resize_terminal` with this size
+    /// (`PhoneTerminalModel.fit`). The only `resize_terminal` that the phone
+    /// ever sends.
+    var fit: @MainActor @Sendable (_ cols: Int, _ rows: Int) -> Void
+    /// The buttons of the row of the host, when `TerminalValues.hostRow` is
+    /// set: as on the list, and the terminal stays open (`PhoneRoot` fills it).
+    var hostRow: WorkspacesActions = .none
+
+    /// Actions that do nothing: the pictures.
+    static let none = TerminalActions(back: {}, selectTerminal: { _ in }, input: { _ in }, fit: { _, _ in })
+}
+
+// MARK: Bars (S7e)
+
+/// The bar "Catching up…" of section 10: a thin bar in `mute` text on the
+/// `bg` of the screen, with no spinner that moves the layout. It shows under
+/// the head of the workspaces (card A708 places it), above the composer of a
+/// chat (card A722) and over the top of a terminal (card A717), while the
+/// stream of that screen waits for its resume answer (CONTRACTS.md 4.4).
+/// Built by S7e, so that no card waits for another to draw it.
+struct CatchingUpBar: View {
+    /// The text of the bar, word for word (section 10).
+    static let text = "Catching up…"
+
+    var body: some View {
+        Text(Self.text)
+            .phoneFont(PhoneTheme.Workspaces.groupSize)
+            .foregroundStyle(PhoneTheme.Color.mute)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, PhoneTheme.Metric.side)
+            .padding(.vertical, PhoneTheme.Metric.hostDotSmall)
+            .background(PhoneTheme.Color.bg)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("catching-up")
+    }
+}
+
+/// Row 25 of 5.3, under the head of the workspaces (card A708 places it):
+/// the text of row 25 in `mute` and "Open Settings", which calls
+/// `actions.openSettings`. Built by S7e, as `CatchingUpBar`.
+struct NotificationsOffBar: View {
+    var actions: WorkspacesActions
+
+    private var row: PairingTexts.Row? { PairingTexts.rows[25] }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: PhoneTheme.Metric.side) {
+            Text(row?.text ?? "")
+                .phoneFont(PhoneTheme.Workspaces.groupSize)
+                .foregroundStyle(PhoneTheme.Color.mute)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { actions.openSettings() } label: {
+                Text(row?.buttons.first ?? "")
+                    .phoneFont(PhoneTheme.Workspaces.groupSize, .medium)
+                    .foregroundStyle(PhoneTheme.Color.text)
+                    .tapTarget()
+            }
+            .buttonStyle(PhonePlainStyle())
+            .accessibilityIdentifier("notifications.settings")
+        }
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.vertical, PhoneTheme.Metric.hostDotSmall)
+        .background(PhoneTheme.Color.bg)
+    }
+}
+
+/// One row of 5.3 on a paired host (card A708): a raised panel with a thin
+/// line, the sign of its row (the same signs as the pairing screens give the
+/// same rows), the text of `PairingTexts.hostText(row.row, name: row.name)`
+/// and its buttons (`PairingTexts.hostButtons`), on the `bg` of the screen
+/// like the bars. Row 19 shows over the last state: the screens stay
+/// readable under it. A tap goes through `tap`. Simulator test of card A718:
+/// `a718_simHostRowTryAgainDials`.
+struct PairedHostRowView: View {
+    var row: PairedHostRow
+    var actions: WorkspacesActions
+
+    @Environment(\.dynamicTypeSize) private var setting
+
+    private typealias A = PhoneTheme.Approval
+    private typealias W = PhoneTheme.Workspaces
+
+    private var titles: [String] { PairingTexts.hostButtons(row.row) }
+
+    /// The sign of the row: the symbol and the color that the pairing
+    /// screens give the same row (`PairingScreen`), and for rows 19 to 23 the
+    /// sign of the pairing row that says the same.
+    private var mark: (symbol: String, color: Color) {
+        switch row.row {
+        case .noTailnet: ("network.slash", PhoneTheme.Color.amber)
+        case .forbidden: ("person.crop.circle.badge.exclamationmark", PhoneTheme.Color.amber)
+        case .updateThisApp, .refusedUnknownCode, .updateHost: ("arrow.down.circle", PhoneTheme.Color.blue)
+        case .secureStorage, .keyMissing: ("lock", PhoneTheme.Color.amber)
+        case .unreachable: ("wifi.exclamationmark", PhoneTheme.Color.amber)
+        case .unverified: ("exclamationmark.shield", PhoneTheme.Color.del)
+        case .unknownDevice, .revoked: ("xmark.circle", PhoneTheme.Color.del)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: A.buttonsTop) {
+            HStack(alignment: .top, spacing: W.rowDotGap) {
+                Image(systemName: mark.symbol)
+                    .phoneFont(A.icon)
+                    .foregroundStyle(mark.color)
+                    .frame(width: A.icon * PhoneTheme.factor(setting), height: W.nameLine * PhoneTheme.factor(setting))
+                    .accessibilityHidden(true)
+                // The name is the text of a host: shown as text, never read as
+                // Markdown (9.4). `verbatim` keeps it so.
+                Text(verbatim: PairingTexts.hostText(row.row, name: row.name))
+                    .phoneFont(W.detailSize)
+                    .foregroundStyle(PhoneTheme.Color.body)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityIdentifier("host-row.\(row.recordID).text")
+            }
+            buttons
+        }
+        .padding(A.inside)
+        .background(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .fill(PhoneTheme.Color.raised)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: A.radius, style: .continuous)
+                .strokeBorder(PhoneTheme.Color.line, lineWidth: PhoneTheme.Metric.hairline)
+        )
+        .padding(.horizontal, PhoneTheme.Metric.side)
+        .padding(.vertical, A.detailTop)
+        .background(PhoneTheme.Color.bg)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("host-row.\(row.recordID)")
+    }
+
+    /// The buttons side by side; one under the other when they do not fit.
+    private var buttons: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: A.buttonGap) { ForEach(Array(titles.enumerated()), id: \.offset) { button($0.offset, $0.element) } }
+            VStack(alignment: .leading, spacing: A.buttonGap) {
+                ForEach(Array(titles.enumerated()), id: \.offset) { button($0.offset, $0.element) }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func button(_ index: Int, _ title: String) -> some View {
+        let filled = index == 0
+        return Button { tap(title) } label: {
+            Text(title)
+                .phoneFont(W.pillSize, filled ? .semibold : .medium)
+                .foregroundStyle(filled ? PhoneTheme.Color.bg : PhoneTheme.Color.body)
+                .lineLimit(1)
+                .padding(.horizontal, A.inside)
+                .phoneMinHeight(W.pillHeight * max(1, PhoneTheme.factor(setting)), text: W.pillSize)
+                .background {
+                    Capsule().fill(filled ? PhoneTheme.Color.text : PhoneTheme.Color.raised)
+                    Capsule().strokeBorder(filled ? PhoneTheme.Color.text : PhoneTheme.Color.faint, lineWidth: PhoneTheme.Metric.hairline)
+                }
+                .clipShape(Capsule())
+                .tapTarget(height: W.pillHeight)
+        }
+        .buttonStyle(PhonePlainStyle())
+        .accessibilityLabel(title)
+        .accessibilityIdentifier("host-row.\(row.recordID).\(Self.identifier(title))")
+    }
+
+    /// The identifier of a button by its title: "Try again" is `tryAgain`.
+    static func identifier(_ title: String) -> String {
+        title.split(separator: " ").enumerated().map { index, word in
+            index == 0 ? word.lowercased() : word.prefix(1).uppercased() + word.dropFirst().lowercased()
+        }.joined()
+    }
+
+    /// The button with the title `title` of this row was tapped: "Try again"
+    /// calls `actions.tryAgain(recordID)`, "Pair again"
+    /// `actions.pairAgain(recordID)`. A title that the row does not have
+    /// calls nothing.
+    func tap(_ title: String) {
+        guard titles.contains(title) else { return }
+        switch title {
+        case PairingTexts.tryAgain: actions.tryAgain(row.recordID)
+        case PairingTexts.pairAgain: actions.pairAgain(row.recordID)
+        default: break
+        }
+    }
+}

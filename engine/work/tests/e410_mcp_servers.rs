@@ -1544,6 +1544,105 @@ async fn e410_finish_after_a_new_url_is_refused() {
     w.stop().await;
 }
 
+/// Code check 3, finding 7: the URL of the server changes while the code of
+/// a login is exchanged at the old site. The login is refused after the
+/// exchange: the token of the old site is not stored, and the new site never
+/// gets it. The old code checked the row only before the exchange, so it
+/// stored that token for the new URL and the runner sent it there.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_a_new_url_during_the_exchange_is_refused() {
+    let w = P4World::new().await;
+    let old_token = new_id();
+    // The token endpoint of the old site answers when the test says so,
+    // within the wait of the exchange (`mcp_connect`).
+    let (go, waiting) = std::sync::mpsc::channel::<()>();
+    let waiting = std::sync::Mutex::new(waiting);
+    let site = oauth_site(&old_token);
+    let old_site = HttpServer::start(move |request: &Request| {
+        if request.path() == "/token" {
+            let _ = waiting.lock().expect("lock").recv_timeout(Duration::from_secs(8));
+        }
+        site(request)
+    })
+    .await;
+    let new_site = HttpServer::start(oauth_site(&new_id())).await;
+    let server = http("notion", &old_site.url("/mcp"), McpAuth::Oauth, "");
+    let made = w.upsert_server(server.clone()).await;
+    w.wait_server(&made.server_id, State::NeedsLogin).await;
+    let login = begin(&w, &made.server_id, 4567).await.expect("a login");
+    let state = member(&query(&login.authorize_url), "state").to_string();
+    let finished = finish(&w, &made.server_id, &login.flow_id, "code-1", &state);
+    let changed = async {
+        until("the token request", || old_site.requests().iter().any(|r| r.path() == "/token")).await;
+        let moved = pb::McpServer {
+            url: new_site.url("/mcp"),
+            ..server.clone()
+        };
+        upsert(&w, &moved).await.expect("the new URL");
+        go.send(()).expect("the token endpoint waits");
+    };
+    let (finished, ()) = tokio::join!(finished, changed);
+    let error = finished.expect_err("a login that the new URL made old");
+    assert_eq!(error.code, ErrorCode::NotFound as i32);
+    assert_eq!(error.message, "The login took too long, or the engine restarted. Log in again.");
+    let now = w.wait_server(&made.server_id, State::NeedsLogin).await;
+    assert!(!now.secrets_set.contains(&"oauth".to_string()), "{:?}", now.secrets_set);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let bearer = format!("Bearer {old_token}");
+    assert!(
+        new_site
+            .requests()
+            .iter()
+            .all(|r| r.header("authorization") != Some(bearer.as_str())),
+        "the new site got the token of the old one"
+    );
+    w.stop().await;
+}
+
+/// Code check 3, finding 8: an edit that takes a new site (so its header
+/// goes) and a new name runs beside the add of a server of that name. The
+/// one that comes second is refused, and an edit that is refused keeps its
+/// header. The old edit removed the header before the check that refused
+/// it: the server kept its old site and lost its login.
+#[tokio::test(flavor = "multi_thread")]
+async fn e410_a_refused_edit_keeps_its_secrets() {
+    let w = P4World::new().await;
+    let old = pb::McpServer {
+        enabled: false,
+        ..http("x", "http://127.0.0.1:9/mcp", McpAuth::Header, "X-Api-Key")
+    };
+    let made = upsert(&w, &old).await.expect("the server");
+    assert!(matches!(
+        secret(&w, &made.server_id, "header", "the-key").await,
+        Ok(Outcome::Done(_))
+    ));
+    let slot = format!("{}/header", made.server_id);
+    assert!(secrets_file(&w).contains(&slot));
+    let edit = pb::McpServer {
+        name: "y".to_string(),
+        url: "http://127.0.0.1:10/mcp".to_string(),
+        ..old.clone()
+    };
+    let other = pb::McpServer {
+        enabled: false,
+        ..http("y", "http://127.0.0.1:11/mcp", McpAuth::None, "")
+    };
+    // The edit starts first; its removal of the header waits for the disk.
+    let (edited, added) = tokio::join!(upsert(&w, &edit), upsert(&w, &other));
+    match (edited, added) {
+        (Ok(_), Err(error)) => {
+            assert_eq!(error.code, ErrorCode::AlreadyExists as i32);
+            assert!(!secrets_file(&w).contains(&slot), "the header of the old site stays");
+        }
+        (Err(error), Ok(_)) => {
+            assert_eq!(error.code, ErrorCode::AlreadyExists as i32);
+            assert!(secrets_file(&w).contains(&slot), "a refused edit removed the header");
+        }
+        other => panic!("one of the two is refused: {other:?}"),
+    }
+    w.stop().await;
+}
+
 /// A stdio server that lists one tool, then says that its tools changed,
 /// and then answers each `tools/list` with no tool and a `nextCursor`.
 const ENDLESS_LIST: &str = r#"import json, sys
