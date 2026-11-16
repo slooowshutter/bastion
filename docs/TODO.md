@@ -4934,7 +4934,141 @@ Steps 1 to 3 answer "Chief knows where each ask comes from, and I see them all",
 | Was it talked about more | 43.6, the status "Talking" and the count of messages |
 | The trace of the request: X? the app SDK? what was sent originally (note 74) | 43.7: every hop, the first hop for each door, and what changed on the way |
 
-## 44. Still to do for this list
+## 44. A card for each workspace, like a README: what it is, what all its chats said, how it changed, and what waits on the owner
+
+Asked by the owner on 16 Nov, note 75 in `notes/2026-11-16-owner-notes-whitehorse.md`, in the owner's words:
+
+> I don't know if we have it inside the to-do but we should put something like every workspace should have like a README note of what it is. Kind of like a little card like like what is like the number of like a things to do for the owner like  something like this where it's like a little resume of it. What was talked about maybe like big highlights of like couple sentences of the whole conversation and of all the conversations. And the evolutions maybe. And then needs a to-do or like needs needs the owner to decide. Or do something, you know. Maybe a couple other things. But for now I think that's good.
+
+**The problem.** A workspace has no front page. Its name is a city (B6), so it says nothing about the work. To know what a workspace is about, the owner opens it and scrolls its chats, or asks the agent, which costs a message and part of the limit. A workspace with three chats over four days has no one place that says what it is, what was decided, how the goal changed, and what is still on the owner.
+
+**The idea.** Every workspace gets a card, like a README: one short page that the engine and a small model keep fresh by themselves. It is the first thing the owner sees of a workspace, and the first thing Chief and every new chat read.
+
+**What it completes.** Three parts of this list each cover one piece: the brief of each chat (5.2: goal, done, next, open question), the stage and "left before merge" of the workspace (35), and the owner's own items (30). None covers the whole workspace over time. The card puts the three together, for all the chats of the workspace, and adds what is new: a summary of everything that was said, and the evolution.
+
+### 44.1 What the card holds
+
+| Part | Content | Who writes it |
+|---|---|---|
+| Title | A plain name of the work, "Sign up with Apple". The city stays as the small ID beside it | The small model, when the first chat has a goal. The owner can rename it |
+| What it is | One sentence: the goal of the workspace, in plain words | The small model. When the owner edits it, it stays as he wrote it |
+| Needs you | A red count, then the first 3 items: decide, test or do. Each opens its item in "Needs you" (30) | The engine, from the items of 30 for this workspace |
+| Where it is | The stage and the "next" line of 35: "In review · 3 left · next: you test `/signup`" | The engine (35) |
+| Summary | 2 to 3 sentences about all the chats together: what was asked, what was built, what is left | The small model |
+| Highlights | At most 5 lines: the decisions, results and surprises that matter. Each links to the message it comes from | The small model |
+| Evolution | One dated line for each change of direction or big fact: "14 Nov: started as a login fix", "15 Nov: the owner asked for Apple sign-in too", "16 Nov: PR #61 open". Oldest on top. A line is never rewritten | The small model for changes of goal and decisions. The engine for facts: chat started, PR opened, merged |
+| Chats | One line for each chat: its title, its agent, when it was last active. Hover shows its brief (5.2) | The engine and 5.2 |
+| Facts | Branch, base, +/-, PR, checks, ports, last activity, tokens spent | The engine, no AI |
+
+What it looks like, on the Mac, in the right drawer of design 15 "Focus":
+
+```
+┌─ Sign up with Apple ──────────────────────── whitehorse · FitFight ─┐
+│ Adds Apple sign-in to the iPhone app and the web app.                │
+│                                                                      │
+│ ● 2 need you                                                         │
+│   Decide: keep sign-in by email as well?                             │
+│   Test: /signup on the phone                                         │
+│ In review · 3 left · next: you test /signup                          │
+│                                                                      │
+│ Summary                                                              │
+│ Started as a fix for the login crash on iOS 26. The owner then asked │
+│ for Apple sign-in. Both are built. The web part waits on one key     │
+│ that only the owner can add.                                         │
+│                                                                      │
+│ Highlights                                                           │
+│ · The crash came from a stale token, fixed in AuthStore.swift        │
+│ · Apple sign-in uses the provider of the auth service, no new server │
+│ · 1 check fails: the web build has no Apple key                      │
+│                                                                      │
+│ Evolution                                                            │
+│ 14 Nov  Started: the login crash                                     │
+│ 15 Nov  Owner: add Apple sign-in too                                 │
+│ 16 Nov  PR #61 open · 2 checks pass, 1 fails                         │
+│                                                                      │
+│ Chats (3)  Fix login crash · Apple sign-in · Review    12 min ago    │
+│ whitehorse/apple-signin · +412 -38 · PR #61 · :3000                  │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 44.2 Where it shows
+
+- **The workspace rail of design 15:** the red count on the dot of each workspace. Hover shows the title, the "What it is" line and the count.
+- **Top of the workspace:** the title and "What it is", above the stage line of 35.5. A click opens the full card in a right drawer.
+- **After a pause:** when the owner comes back to a workspace after 8 hours or more, the card opens first, so he reads where it is before the chat.
+- **The board and the Pit wall (5.2, 35.5):** each board card shows the title, "What it is" and the count, in place of the city name.
+- **The phone (part 7):** the list of workspaces shows the title and the count. A tap opens the card before the chat. The owner reads it and answers a "needs you" item without the full chat, which suits a small screen.
+- **Chief and every agent:** Chief reads cards, not chats (5.2), so it uses little of the limit. A new chat in the workspace gets the card in its start instruction (28.1), so it knows the history and the owner does not repeat it.
+- **The file `.context/README.md`** in the worktree: the same card as Markdown. Any agent reads it, in Pitwall or not. `.context` is ignored by git, so it never lands in a commit.
+
+### 44.3 How it stays fresh, and what it costs
+
+- **Facts** (the count, the stage, the chats, the PR, +/-): the engine, at once, no tokens.
+- **Summary, highlights, evolution:** the small model of 5.2 (Haiku 5.5), in the same pass as the brief, when a chat goes quiet. It reads the old card and the new brief of that chat, not the whole chats. So one pass reads a few hundred lines at most.
+- **The evolution only grows.** The model adds a line when the goal or a decision changes, and never rewrites an old one. A wrong line is fixed by a new line ("16 Nov: Apple sign-in dropped"), so the history stays true.
+- **Every line has a source.** Each highlight and each evolution line keeps a link to its message, like the citations of Slack's recaps. A line with no source is not shown.
+- **The owner's edits win.** A title or "What it is" that he changed is pinned. The model does not change it again.
+
+### 44.4 What the best do, and what we take
+
+Checked on 16 Nov, from search results. Read each page again before the build.
+
+| Who | What they do | What we take |
+|---|---|---|
+| Linear, project updates | A written update with a health mark (On track, At risk, Off track). The newest shows on the project page, the older ones under an Updates tab | Newest state on top, history kept below it. No health mark: the stage of 35 says it from facts (35.8) |
+| Slack AI recaps | Key highlights of a channel in one click, and a daily recap of chosen channels. Each line links to its original message | Highlights, each with a link to its source |
+| Claude Code session recap | A short summary when the user comes back to a session after a pause, and `/recap` on demand. About 400 characters at most, per a third-party guide. The official docs did not describe it on 16 Nov | Open the card first after a pause. Keep the summary short |
+
+**What nobody does.** One card for a piece of work that spans several chats, with what waits on the owner and how the goal changed. Each tool above summarizes one channel, one session or one project status.
+
+Sources:
+
+- [Linear: project updates](https://linear.app/docs/project-updates)
+- [Slack: Slack AI has arrived](https://slack.com/blog/news/slack-ai-has-arrived)
+- [Claude Code session recap, a third-party guide](https://www.memorylake.ai/en/blogs/claude-code-session-recap), and [the GitHub issue about the missing docs](https://github.com/anthropics/claude-code/issues/48084)
+
+### 44.5 How it would be built
+
+- In the host engine: one card record for each workspace, built from the facts that 5.2, 30 and 35 already have. One event to the app when it changes, like the stage event of 35.7.
+- The small-model pass of 5.2 gets one more output: the new summary, at most 5 highlights, and 0 or 1 evolution line. Same call, longer answer.
+- The engine writes `.context/README.md` after each change.
+- The app: the count on the rail dot, the title line at the top, the drawer. The phone: the same card.
+- Before 5.2 exists, the fact parts work on the engine alone: the title from the branch name, the count, the stage, the chats and the facts.
+
+### 44.6 Left out, and why
+
+- **A health mark** ("on track", "at risk"): 35.8 leaves it out. The list of what is left says more.
+- **A full rewrite of the card each time:** it would lose the history and change words the owner already read. Only the summary is rewritten; the evolution only grows.
+- **A card for a whole project:** the owner said "for now I think that's good". Open question 1.
+- **The "couple other things"** the owner mentioned but did not name. Open question 5.
+
+### 44.7 First test, before any code
+
+Take 3 FitFight workspaces with more than one chat. A plain Claude chat reads their chats and writes the card of 44.1 as `.context/README.md`, one time each. The owner reads each card on the phone. Pass: in under 30 seconds, without a chat, he can say what the workspace is and what it needs from him.
+
+### 44.8 Open questions, each with a proposal
+
+1. **"All the conversations":** the chats of one workspace, or every workspace of a project? Proposed: the card covers all the chats of one workspace. A project card that sums its workspaces comes later, if the owner wants it.
+2. **The file.** Proposed: `.context/README.md`, the owner's word. The card takes the place of `.context/brief.md` (5.2, 35.5): the chat briefs become its Chats part, so there is one file, not two.
+3. **When does the card open first?** Proposed: after 8 hours away from the workspace, a number in CONTRACTS.md when built.
+4. **Which part of PLAN.md?** Proposed: the fact parts with section 35, in the engine. The written parts with the briefs of Chief (5.2).
+5. **"A couple other things":** what else goes on the card? Proposed: nothing more until the owner names them.
+
+### 44.9 Every point of note 75, and where it is
+
+| The owner asked | Where |
+|---|---|
+| Is it in the to-do already? | Partly: the brief of each chat (5.2), the stage (35), "Needs you" (30). Nothing for the whole workspace over time. "What it completes", above |
+| Every workspace has a README note of what it is | 44.1, Title and "What it is". 44.2, `.context/README.md` |
+| A little card, a little resume of it | 44.1, the mock |
+| The number of things to do for the owner | 44.1, "Needs you", the red count. 44.2, the dot of the rail |
+| What was talked about, big highlights, a couple of sentences | 44.1, Summary and Highlights |
+| Of the whole conversation and of all the conversations | 44.1, the Summary covers every chat, and the Chats part. Open question 1 |
+| The evolutions | 44.1, Evolution. 44.3, it only grows |
+| Needs the owner to decide or do something | 44.1, "Needs you", from the items of 30 |
+| Maybe a couple other things, later | 44.6, open question 5 |
+
+## 45. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
