@@ -148,3 +148,9 @@ With a screenshot of the page "Certificates, Identifiers & Profiles" of his Appl
 
 > its connected
 
+## p7-14, 17 Nov 2026, about 00:06: the answer to the lead's question
+
+The lead asked which bundle ID to register in his Apple developer account, and said what it would create with the choice: the App ID with Push Notifications on, and one APNs key for that app only (Sandbox & Production), the file moved to a private folder outside the repository, nothing on a host. The three options: `com.marclamy.bastion` (recommended), `dev.pitwall.phone`, nothing now. His choice:
+
+> com.marclamy.bastion (recommended)
+
