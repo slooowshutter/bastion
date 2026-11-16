@@ -20,7 +20,7 @@ set -uo pipefail
 # Nov 2026, a night of false "load" failures). Start again with the default.
 if [ -z "${PITWALL_GATE_SIGNALS:-}" ] && perl -e 1 2>/dev/null; then
     export PITWALL_GATE_SIGNALS=1
-    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- bash "$0" "$@"
+    exec perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec @ARGV or die "$!\n"' -- "$BASH" "$0" "$@"
 fi
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
@@ -101,6 +101,8 @@ step() {  # step <name> <command...>
 # schema too. scripts/proto-compat.py needs protoc and nothing else.
 step "e710_selftest" python3 scripts/proto-compat.py selftest
 step "the schema only adds to protocol 1" python3 scripts/proto-compat.py breaking --old tests/fixtures/protocol/v1/pitwall.proto --new proto/pitwall/v1/pitwall.proto
+step "migrations selftest" python3 scripts/migrations-check.py selftest
+step "migration files only add" python3 scripts/migrations-check.py check
 
 if [ "$only" != "--swift" ]; then
     step "golden frames match the schema" python3 scripts/gen-golden-frames.py --check

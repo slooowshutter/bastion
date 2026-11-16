@@ -968,7 +968,8 @@ async fn delete(shared: &Arc<Shared>) {
                 .await
                 .is_err()
             {
-                tracing::debug!(at = %at, "the answer of the DELETE at the stop took too long");
+                // No URL in the log of the engine (section 15): a service can keep its key in the path.
+                tracing::debug!("the answer of the DELETE at the stop took too long");
             }
         }
         Err(error) => tracing::debug!(%error, "the DELETE at the stop failed"),

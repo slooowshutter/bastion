@@ -39,10 +39,10 @@ const LINE_KEEP: usize = HUB_MESSAGE_MAX_BYTES + 2;
 /// other line waits for its answer.
 ///
 /// `run` is **one loop** that waits at once for three things: the next line
-/// of `input` (read in a task of its own that sends whole lines over a
-/// channel, because a read of a line is not cancel-safe), the next frame of
-/// the engine (`client.next`, which reads a channel and can be raced in
-/// `tokio::select!` with no loss), and a ping timer of `PING_INTERVAL`. It
+/// of `input` (`read_line_capped`, which keeps what it read of a line in
+/// `raw` and `cut`, so a `tokio::select!` can drop it with no loss), the
+/// next frame of the engine (`client.next`, which reads a channel and can be
+/// raced in `tokio::select!` with no loss), and a ping timer of `PING_INTERVAL`. It
 /// sends with `client.send_frame` of a frame that it encodes itself
 /// (`encode_client`), and keeps a map of the `command_id`s that wait, each
 /// with what to do with its result.
@@ -128,16 +128,17 @@ where
                     continue;
                 }
                 let eof = read == 0;
-                let was_cut = std::mem::take(&mut cut);
-                if was_cut {
-                    raw.clear();
-                    write_line(&mut output, TOO_LARGE).await?;
-                } else if let Some(message) = line_of(&raw) {
-                    let message = message.to_vec();
-                    raw.clear();
-                    if message.len() > HUB_MESSAGE_MAX_BYTES {
+                let message = match line_kind(&raw, std::mem::take(&mut cut)) {
+                    Line::Blank => None,
+                    Line::TooLarge => {
                         write_line(&mut output, TOO_LARGE).await?;
-                    } else if goes_beside(&message) {
+                        None
+                    }
+                    Line::Send(message) => Some(message.to_vec()),
+                };
+                raw.clear();
+                if let Some(message) = message {
+                    if goes_beside(&message) {
                         let calls = waiting.values().filter(|waited| matches!(waited, Waiting::Call)).count();
                         if calls >= HUB_CALLS_MAX {
                             write_line(&mut output, &too_many_line(&message)).await?;
@@ -154,8 +155,6 @@ where
                         reading_input = false;
                         last_sent = Instant::now();
                     }
-                } else {
-                    raw.clear();
                 }
                 if eof {
                     reading_input = false;
@@ -339,9 +338,12 @@ fn skip_value(text: &[u8], at: usize) -> Option<usize> {
 
 /// Reads up to the next `\n` as `read_until` does, and as cancel-safe (the
 /// state is `raw` and `cut`), but keeps at most `LINE_KEEP` bytes of a line
-/// before its `\n`: a line above the limit is never held whole. `cut`
-/// becomes true when a dropped byte is not a space, a tab or a `\r`, so a
-/// blank line stays blank. The answer is the count of bytes read.
+/// before its `\n`: a line above the limit is never held whole. Past
+/// `LINE_KEEP`, the last byte of `raw` stands for the last byte read, and
+/// `cut` becomes true as soon as the line cannot be blank (rule 2): a byte
+/// that is not a space, a tab or a `\r`, or any byte after a `\r` (a `\r`
+/// counts as the line end only right before `\n`). So a blank line stays
+/// blank. The answer is the count of bytes read.
 async fn read_line_capped<R: AsyncBufRead + Unpin>(input: &mut R, raw: &mut Vec<u8>, cut: &mut bool) -> std::io::Result<usize> {
     let mut read = 0;
     loop {
@@ -355,8 +357,15 @@ async fn read_line_capped<R: AsyncBufRead + Unpin>(input: &mut R, raw: &mut Vec<
         };
         let keep = LINE_KEEP.saturating_sub(raw.len()).min(part.len());
         raw.extend_from_slice(&part[..keep]);
-        if part[keep..].iter().any(|byte| !matches!(byte, b' ' | b'\t' | b'\r')) {
-            *cut = true;
+        if let Some((&last, before)) = part[keep..].split_last()
+            && let Some(held) = raw.last_mut()
+        {
+            // `held` is the byte read before the dropped ones: a `\r` there
+            // is followed by more, so it is no line end.
+            if std::iter::once(&*held).chain(before).any(|byte| !matches!(byte, b' ' | b'\t')) || !matches!(last, b' ' | b'\t' | b'\r') {
+                *cut = true;
+            }
+            *held = last;
         }
         if done {
             raw.push(b'\n');
@@ -367,6 +376,28 @@ async fn read_line_capped<R: AsyncBufRead + Unpin>(input: &mut R, raw: &mut Vec<
         if done {
             return Ok(read);
         }
+    }
+}
+
+/// What `run` does with one whole line of `read_line_capped`.
+enum Line<'a> {
+    /// Rule 2: nothing is sent and nothing is written.
+    Blank,
+    /// Rule 3: `TOO_LARGE` is written.
+    TooLarge,
+    /// The message, with no line end.
+    Send(&'a [u8]),
+}
+
+/// Rules 2 and 3 for a line that `read_line_capped` read into `raw`, with its `cut`.
+fn line_kind(raw: &[u8], cut: bool) -> Line<'_> {
+    if cut {
+        return Line::TooLarge;
+    }
+    match line_of(raw) {
+        None => Line::Blank,
+        Some(message) if message.len() > HUB_MESSAGE_MAX_BYTES => Line::TooLarge,
+        Some(message) => Line::Send(message),
     }
 }
 
@@ -507,5 +538,93 @@ mod tests {
         let (mut raw, mut cut) = (Vec::new(), false);
         read_line_capped(&mut reader, &mut raw, &mut cut).await.expect("read");
         assert!(!cut && line_of(&raw).is_none());
+    }
+
+    // Main's #11 (review finding 16 of 13 Nov) had these three tests on its
+    // own reader. They come back here on `read_line_capped` and `line_kind`,
+    // which `run` uses.
+
+    /// What `run` does with each line of `input`, read in parts of at most
+    /// `part` bytes: "blank", "too large", or the message.
+    async fn lines_of(input: &[u8], part: usize) -> Vec<String> {
+        let mut input = tokio::io::BufReader::with_capacity(part, input);
+        let (mut raw, mut cut) = (Vec::new(), false);
+        let mut seen = Vec::new();
+        loop {
+            let read = read_line_capped(&mut input, &mut raw, &mut cut).await.expect("a read of memory");
+            if read == 0 && raw.is_empty() {
+                return seen;
+            }
+            assert!(raw.len() <= LINE_KEEP + 1, "{} bytes held", raw.len());
+            seen.push(match line_kind(&raw, std::mem::take(&mut cut)) {
+                Line::Blank => "blank".to_string(),
+                Line::TooLarge => "too large".to_string(),
+                Line::Send(message) => String::from_utf8_lossy(message).into_owned(),
+            });
+            raw.clear();
+        }
+    }
+
+    #[tokio::test]
+    async fn lead_a_line_past_the_limit_is_not_held_and_the_next_one_is_sent() {
+        // Review finding 16.
+        let mut input = vec![b'x'; LINE_KEEP * 4];
+        input.extend_from_slice(b"\n{}\n");
+        for part in [1000, LINE_KEEP, input.len()] {
+            assert_eq!(lines_of(&input, part).await, ["too large", "{}"], "parts of {part}");
+        }
+        // Also when the input ends with no line end.
+        assert_eq!(lines_of(&input[..LINE_KEEP * 4], 1000).await, ["too large"]);
+    }
+
+    #[tokio::test]
+    async fn lead_the_limit_counts_the_message_without_its_line_end() {
+        // Review finding 16: holding less must not move the limit.
+        let fits = "a".repeat(HUB_MESSAGE_MAX_BYTES);
+        for part in [1000, 7, LINE_KEEP] {
+            let seen = lines_of(format!("{fits}\r\n{fits}\n{fits}").as_bytes(), part).await;
+            assert_eq!(seen, [fits.as_str(), fits.as_str(), fits.as_str()], "parts of {part}");
+            let seen = lines_of(format!("{fits}a\r\n{fits}\r\r\n{fits}a").as_bytes(), part).await;
+            assert_eq!(seen, ["too large", "too large", "too large"], "parts of {part}");
+        }
+    }
+
+    #[tokio::test]
+    async fn lead_a_blank_line_past_the_limit_is_still_skipped() {
+        // Review finding 16: rule 2 comes before rule 3, as with the whole
+        // line in memory.
+        let spaces = " \t".repeat(LINE_KEEP);
+        for part in [1000, 7, LINE_KEEP] {
+            let blank = format!("{spaces}\n{spaces}\r\n{spaces}\r");
+            assert_eq!(
+                lines_of(blank.as_bytes(), part).await,
+                ["blank", "blank", "blank"],
+                "parts of {part}"
+            );
+            // A `\r` that is not the line end, and a byte after the spaces.
+            let not_blank = format!("{spaces}\r \n{spaces}x\n");
+            assert_eq!(
+                lines_of(not_blank.as_bytes(), part).await,
+                ["too large", "too large"],
+                "parts of {part}"
+            );
+        }
+    }
+
+    /// Code check 3, finding 1: a `\r` inside a line past the limit is not a
+    /// line end, also when it is the last byte kept. The old reader took any
+    /// dropped `\r` as blank, and `line_of` stripped a kept one, so both
+    /// lines were skipped as blank and nothing was written.
+    #[tokio::test]
+    async fn e40_a_cr_inside_a_line_past_the_limit_is_not_blank() {
+        let kept = format!("{}\r{}\n", " ".repeat(LINE_KEEP - 1), " ".repeat(10));
+        let dropped = format!("{}\r{}\n", " \t".repeat(LINE_KEEP), " ".repeat(10));
+        for part in [1000, 7, LINE_KEEP] {
+            assert_eq!(lines_of(kept.as_bytes(), part).await, ["too large"], "parts of {part}");
+            assert_eq!(lines_of(dropped.as_bytes(), part).await, ["too large"], "parts of {part}");
+        }
+        // The same `\r` as the last byte before `\n` is the line end.
+        let ended = format!("{}\r\n", " ".repeat(LINE_KEEP + 10));
+        assert_eq!(lines_of(ended.as_bytes(), 7).await, ["blank"]);
     }
 }

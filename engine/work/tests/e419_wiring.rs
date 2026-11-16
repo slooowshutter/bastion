@@ -748,6 +748,76 @@ async fn e419_delete_workspace_removes_its_tool_rows() {
     assert_eq!(left, [("", "builtin:claude:Bash")], "the rows of the workspace stay");
 }
 
+/// Code check 3, finding 11: `remove_project` of a plain folder removes its
+/// one workspace, and the tool rows of that workspace go with it (4.2 rule
+/// 3). The old code removed only the workspace row; its tool rows stayed.
+#[tokio::test(flavor = "multi_thread")]
+async fn e419_remove_project_removes_its_tool_rows() {
+    let w = P4World::new().await;
+    let workspace = w.workspace("plain").await;
+    let organization_id = w.organization();
+    for (workspace_id, key) in [
+        (workspace.workspace_id.as_str(), "builtin:claude:WebSearch"),
+        ("", "builtin:claude:Bash"),
+    ] {
+        let set = Body::SetToolState(pb::SetToolState {
+            organization_id: organization_id.clone(),
+            workspace_id: workspace_id.to_string(),
+            key: key.to_string(),
+            state: ToolState::Off as i32,
+        });
+        assert!(matches!(w.run(set).await, Ok(Outcome::Done(_))));
+    }
+    let remove = Body::RemoveProject(pb::RemoveProject {
+        project_id: workspace.project_id.clone(),
+    });
+    assert!(matches!(w.run(remove).await, Ok(Outcome::Done(_))));
+    let rows = w.stored(|s| s.tool_states());
+    let left: Vec<(&str, &str)> = rows.iter().map(|r| (r.workspace_id.as_str(), r.key.as_str())).collect();
+    assert_eq!(left, [("", "builtin:claude:Bash")], "the rows of the workspace stay");
+    w.stop().await;
+}
+
+/// Code check 3, finding 10: the snapshot of the start is made before the
+/// protected store is open, so it has no `secrets_set`. The start then sends
+/// `mcp_server_upserted` with the slots. The old start wrote them into the
+/// snapshot with no event: a client that subscribed in between kept "not
+/// set" for a server that is off.
+#[tokio::test(flavor = "multi_thread")]
+async fn e419_start_sends_the_slots_of_a_server() {
+    let mut w = P4World::new().await;
+    let made = w
+        .upsert_server(pb::McpServer {
+            enabled: false,
+            ..P4World::echo_server("quiet", &["TOKEN"], &[])
+        })
+        .await;
+    w.set_secret(&made.server_id, "env:TOKEN", "value").await;
+    // A subscriber of the new engine from before its start, as a client that
+    // came between the snapshot and the open of the protected store.
+    let early = Arc::new(std::sync::Mutex::new(None));
+    let slot = early.clone();
+    w.restart_with(move |registry| {
+        *slot.lock().expect("lock") = Some(registry.subscribe_host());
+    })
+    .await;
+    let mut host = early.lock().expect("lock").take().expect("subscribed before the start");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match tokio::time::timeout(left, host.events.recv()).await {
+            Ok(Ok((_, pb::host_event::Event::McpServerUpserted(server)))) if server.server_id == made.server_id => {
+                assert_eq!(server.secrets_set, ["env:TOKEN"]);
+                break;
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => panic!("the host events: {error}"),
+            Err(_) => panic!("no mcp_server_upserted with the slots of the server"),
+        }
+    }
+    w.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn e419_set_secret_debug_hides_value() {
     let marker = format!("marker-{}", new_id());
