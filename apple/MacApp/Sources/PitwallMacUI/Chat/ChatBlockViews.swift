@@ -1146,38 +1146,56 @@ public enum ChatBlockViews {
         return count
     }
 
-    /// What the card shows for a command of Codex. The engine sends it as the
-    /// JSON `{"command":…,"cwd":…}` (CONTRACTS-5.md 9.2); the card shows the
-    /// command as the web does: "$ <command>", with the script of
-    /// `<shell> -lc <script>` and with no folder. Any other box is as it is.
+    /// What the card shows for a command approval of Codex. The engine sends
+    /// its input as the JSON `{"command":…,"cwd":…}` and no other key
+    /// (CONTRACTS-5.md 9.2, `tool_name` `shell`); the card shows "$ <command>"
+    /// as the web does, with the script of `<shell> -lc <script>`, and the
+    /// folder on the detail line ("in <cwd>", in full: the card does not know
+    /// the workspace's folder). The row has no tool name, so the shape is the
+    /// test: exactly these two keys, both text, under a title of a tool
+    /// ("Use …"). Anything else, an extra key included, shows as it is, whole.
     static func shownSummary(_ summary: ApprovalSummary) -> ApprovalSummary {
-        guard !summary.boxIsCommand, let data = summary.box.data(using: .utf8),
+        guard !summary.boxIsCommand, summary.title.hasPrefix("Use "), let data = summary.box.data(using: .utf8),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let command = object["command"] as? String
+            Set(object.keys) == ["command", "cwd"],
+            let command = object["command"] as? String, let cwd = object["cwd"] as? String
         else { return summary }
         var shown = summary
         shown.box = shellScript(of: command) ?? command
         shown.boxIsCommand = true
+        let folder = cwd.isEmpty ? nil : "in \(cwd)"
+        shown.detail = [folder, summary.detail].compactMap { $0 }.joined(separator: " · ")
+        if shown.detail?.isEmpty == true { shown.detail = nil }
         return shown
     }
 
-    /// The script of `<shell> -c <script>` (or `-lc`, `-ic`), or nil when the
-    /// text is no such command.
+    /// The script of `/bin/zsh`, `/bin/bash` or `/bin/sh` with `-lc` or `-c`
+    /// and one more word, when `command` splits into exactly these three
+    /// words with no doubt (quotes closed, nothing that a shell would expand
+    /// or run outside a quote). Otherwise nil: the card shows the command as
+    /// it came.
     static func shellScript(of command: String) -> String? {
         var words: [String] = []
         var word = ""
         var started = false
         var quote: Character?
         var escaped = false
+        let unsafe = Set("|&;<>()$`*?[]{}~#!\n\r")
         for char in command {
             if escaped {
+                // In double quotes only these four stay escaped; any other keeps its backslash.
+                if quote == "\"", !"\\\"$`".contains(char) { word.append("\\") }
                 word.append(char)
                 escaped = false
-            } else if let open = quote {
-                if char == open {
+            } else if quote == "'" {
+                if char == "'" { quote = nil } else { word.append(char) }
+            } else if quote == "\"" {
+                if char == "\"" {
                     quote = nil
-                } else if char == "\\", open == "\"" {
+                } else if char == "\\" {
                     escaped = true
+                } else if char == "$" || char == "`" {
+                    return nil
                 } else {
                     word.append(char)
                 }
@@ -1187,22 +1205,22 @@ public enum ChatBlockViews {
             } else if char == "\\" {
                 escaped = true
                 started = true
-            } else if char == " " || char == "\t" {
+            } else if char == " " {
                 if started {
                     words.append(word)
                     word = ""
                     started = false
                 }
+            } else if unsafe.contains(char) || char == "\t" {
+                return nil
             } else {
                 word.append(char)
                 started = true
             }
         }
         if started { words.append(word) }
-        let shells = ["sh", "bash", "zsh", "dash", "ksh"]
-        guard words.count == 3, quote == nil,
-            shells.contains(words[0].split(separator: "/").last.map(String.init) ?? ""),
-            words[1].hasPrefix("-"), words[1].hasSuffix("c"), words[1].dropFirst().allSatisfy(\.isLetter)
+        guard quote == nil, !escaped, words.count == 3, ["/bin/zsh", "/bin/bash", "/bin/sh"].contains(words[0]),
+            words[1] == "-lc" || words[1] == "-c"
         else { return nil }
         return words[2]
     }

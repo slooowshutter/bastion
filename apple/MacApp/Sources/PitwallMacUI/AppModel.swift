@@ -974,9 +974,21 @@ public final class AppModel {
             open.cols = UInt32(size.cols)
             open.rows = UInt32(size.rows)
         }
-        let result = try await host.connection.run(.openTerminal(open))
+        let sized = open.cols > 0
+        if sized { sizedOpensInFlight += 1 }
+        let result: PWCommandResult
+        do {
+            result = try await host.connection.run(.openTerminal(open))
+        } catch {
+            if sized { settleHeldFrames(opened: nil) }
+            throw error
+        }
+        var openedID: String?
+        if case .terminal(let info)? = Optional(result.result) { openedID = info.terminalID }
+        if sized { settleHeldFrames(opened: openedID) }
         switch result.result {
         case .terminal(let info):
+            if sized { openedAtSize.insert(info.terminalID) }
             openedTabID = info.terminalID
             render()
             return info.terminalID
@@ -1194,6 +1206,7 @@ public final class AppModel {
     /// The rule of a terminal starts again, and its banner goes.
     private func forgetSize(_ terminalID: String) {
         sizing[terminalID] = nil
+        openedAtSize.remove(terminalID)
         if views.terminalIDs.contains(terminalID) { views.surface(for: terminalID).isYielded = false }
     }
 
@@ -1251,8 +1264,40 @@ public final class AppModel {
         obey(terminalID, wasYielded: wasYielded, take: take ? size : nil)
     }
 
+    /// The terminals that were opened with a size (`newTerminal`) and whose view is not in a window yet.
+    private var openedAtSize: Set<String> = []
+    /// How many opens with a size wait for their answer, and the grids that
+    /// views without a window told meanwhile.
+    private var sizedOpensInFlight = 0
+    private var heldFrames: [String: TerminalSizeRule.Size] = [:]
+
+    /// An open with a size is answered. The view of the terminal that it
+    /// opened keeps no stand-in grid; the views of others tell theirs now.
+    private func settleHeldFrames(opened: String?) {
+        sizedOpensInFlight -= 1
+        guard sizedOpensInFlight == 0 else { return }
+        let held = heldFrames
+        heldFrames = [:]
+        for (id, grid) in held where id != opened {
+            frameChanged(id, cols: grid.cols, rows: grid.rows)
+        }
+    }
+
     /// The frame of a view gave it a new grid.
     private func frameChanged(_ terminalID: String, cols: Int, rows: Int) {
+        // A terminal opened at the size of its tab: until its view is in a
+        // window, the grid of the view is a stand-in (the size of a view
+        // nobody placed), and sending it would make the shell draw its
+        // prompt again for nothing. The view's place tells the real size.
+        // While an open is on its way the terminal is not known yet: the
+        // frame waits for the answer (`newTerminal`).
+        if openedAtSize.contains(terminalID) {
+            guard views.terminalIDs.contains(terminalID), views.surface(for: terminalID).window != nil else { return }
+            openedAtSize.remove(terminalID)
+        } else if sizedOpensInFlight > 0, views.terminalIDs.contains(terminalID), views.surface(for: terminalID).window == nil {
+            heldFrames[terminalID] = TerminalSizeRule.Size(cols: cols, rows: rows)
+            return
+        }
         guard var sized = sizing[terminalID] else { return resize(terminalID, cols: cols, rows: rows) }
         let grid = TerminalSizeRule.Size(cols: cols, rows: rows)
         // A drag while the connection is down would queue a burst of sizes:
