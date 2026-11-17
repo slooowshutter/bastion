@@ -37,3 +37,13 @@ Asked: a throwaway engine on the 14 for the drill (port 48000, under `/tmp`, rem
 ## p8-2, 17 Nov 2026: the word
 
 > Yes to 1 to 4; 5, 6 and 7 wait. a: yes. b: yes. c: run the Linux VM on the 14.
+
+## p8-3, 17 Nov 2026: status questions
+
+> status?
+
+> wdym
+
+> what about now? status?
+
+Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8b.
