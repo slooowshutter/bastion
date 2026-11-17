@@ -298,7 +298,7 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     let graphite = StyleTokens.of("graphite")
     var (list, terminal) = try grounds(try scene.png())
     #expect(close(list, graphite.frame.color()))
-    #expect(close(terminal, graphite.work.color()))
+    #expect(close(terminal, graphite.frame.color()))
 
     scene.style.select("clay")
     scene.root.layoutSubtreeIfNeeded()
