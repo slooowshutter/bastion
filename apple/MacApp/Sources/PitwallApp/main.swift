@@ -28,6 +28,9 @@ import PitwallMacUI
 
 let arguments = CommandLine.arguments
 
+/// The theme in front, for the life of the program (card A904).
+let styleModel = MainActor.assumeIsolated { StyleModel(defaults: .standard) }
+
 func value(after flag: String) -> String? {
     guard let index = arguments.firstIndex(of: flag), index + 1 < arguments.count else { return nil }
     return arguments[index + 1]
@@ -198,6 +201,9 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             ])
         main.addItem(window)
         NSApplication.shared.windowsMenu = window.submenu
+        #if DEBUG
+            main.addItem(DevMenu.make(style: styleModel))
+        #endif
         return main
     }
 }
@@ -351,6 +357,19 @@ MainActor.assumeIsolated {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        #if DEBUG
+            let menu = NSMenu()
+            let appItem = NSMenuItem(title: "Pitwall", action: nil, keyEquivalent: "")
+            appItem.submenu = NSMenu(title: "Pitwall")
+            appItem.submenu?.addItem(
+                NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+            menu.addItem(appItem)
+            let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+            windowItem.submenu = NSMenu(title: "Window")
+            menu.addItem(windowItem)
+            menu.addItem(DevMenu.make(style: styleModel))
+            app.mainMenu = menu
+        #endif
         let controller = FocusWindowController(shell: shell)
         if arguments.contains("--background") {
             // For a look by a script: the window opens behind the other
