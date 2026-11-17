@@ -308,7 +308,7 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     try png.write(to: shotsDir.appendingPathComponent("a910-after-clay.png"))
     (list, terminal) = try grounds(png)
     #expect(close(list, clay.frame.color()))
-    #expect(close(terminal, clay.work.color()))
+    #expect(close(terminal, clay.frame.color()))
     // Nothing made again: the same list, the same surface, the same screen.
     #expect(try dock.panel() === panel)
     #expect(try dock.terminal("t-tests").surface === surface)

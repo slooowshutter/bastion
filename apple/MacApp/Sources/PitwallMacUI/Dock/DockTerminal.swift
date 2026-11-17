@@ -5,7 +5,7 @@ import PitwallKit
 // the colors of the theme in front.
 
 /// The view of a terminal's tab: its `SwiftTermSurface`, with design 15's
-/// room around the text, on the theme's `work`. The surface is made once,
+/// room around the text, on the theme's `frame`. The surface is made once,
 /// with the view, and lives as long: a tab behind or in another group keeps
 /// it and its screen. It takes its bytes once, when it first has its size,
 /// so the text wraps at the width of the tab; each new size of the tab
@@ -35,16 +35,16 @@ final class DockTerminalView: NSView {
         applyColors()
     }
 
-    /// The theme's `work` behind the text, `text` for the text that has no
+    /// The theme's `frame` behind the text, `text` for the text that has no
     /// color of its own, and `accent` for the cursor.
     private func applyColors() {
         let tokens = style.tokens
-        surface.setColors(background: tokens.work.color(), text: tokens.text.color(), cursor: tokens.accent.color())
+        surface.setColors(background: tokens.frame.color(), text: tokens.text.color(), cursor: tokens.accent.color())
         needsDisplay = true
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        style.tokens.work.color().setFill()
+        style.tokens.frame.color().setFill()
         bounds.fill()
     }
 
