@@ -5264,7 +5264,42 @@ None of them keeps the user's own words. That is what makes this project's notes
 3. "The main agent": Chief only, or every agent? Proposed: every agent saves for its own chat. Chief also runs the weekly cleanup.
 4. Import this project's notes (71 notes, written by hand since 11 Nov) into the place chosen? Proposed: yes, as they are. The format is the same.
 
-## 46. Still to do for this list
+## 46. Env files open organized, with "Raw" one click away
+
+Asked by the owner on 16 Nov, after the connection finder (fitfight, `.context/env-detect`):
+
+> they take one someone opens any environment. So env local, env example whatever. We should have a toggle button to have the view that you have on the right is very nice. And we should absolutely propose a view like this. So because it's always a mess to like see variables like environment variables, you know. […] Maybe we should have the view on the right by default. And then on the top right we should have a button like view like raw text or something. […] I'm just wondering if the user doesn't use hashtag. What about this? Um, it would be still nice to parse them and organize them properly
+
+**Built in the testing UI** (`testing-ui/app/variants/v11-env.tsx`, logic in `app/shared/env-file.ts`, proof in `tests/env/env-view.mjs`), so the native app has a model to copy.
+
+**What it is.** Any `.env`, `.env.*` or `*.env` file opens as a list, not as text. "Organized | Raw" sits at the top right of the file; the last pick is kept for the next env file.
+
+| Part | Content |
+|---|---|
+| Groups | One for each service, with its color and kind: Supabase (Backends), Postgres (Databases), Stripe (Payments)… "App" first, then in the order the file first names each one, "Other" last |
+| How a key finds its group | 1. A name in the key or a host in the value (`STRIPE_`, `*.supabase.co`). 2. The 345-branch regex of the connection finder (data stores). 3. The app's own settings (`PORT`, `NODE_ENV`, `APP_URL`). 4. Keys that share a first word (`COCKPIT_URL`, `COCKPIT_TOKEN` make "Cockpit"). So a file with no `#` heading is still in order |
+| Headings | When the file's own `#` lines split it in two or more, a "Services / Headings" choice groups by them instead |
+| A row | The line, the key, the value, the comment that goes with it, and copy on hover. A click on the line number opens the raw text at that line |
+| Secrets | Hidden until a click. A key keeps its kind readable (`sk_test_••••`, `sb_secret_••••`); an address keeps its shape with the password hidden (`postgresql://postgres:••••@host`) |
+| Marks | Public (`NEXT_PUBLIC_`, `VITE_`…: the browser gets it), Live (a live Stripe key), Commented out (`# KEY=…`), Replaced (a later line sets it again, and the later one wins), the engine of an address when the group says another name (a Postgres URL under Supabase) |
+| Missing | The keys of `.env.example` that this file lacks, in their group, marked Missing. The summary counts them |
+| Filter | By key, comment, shown value or group |
+| "+" | On a group: a new key there, its prefix typed already (`STRIPE_`). At the top: a new variable; its name picks its group, and the form says where it lands ("Goes to Stripe", "New group: Loops"). With Headings, the top "+" makes a new `# heading`. On a missing key: set it. Each is written into the file: under the group's last line, or at the end under a heading (the template's heading for a missing key). A key the file sets already is refused |
+
+**Rules.**
+
+- The view only adds lines. Changing or deleting a line stays in Raw.
+- A value is shown only after a click, and only on this Mac. A template (`.env.example`) shows its values: they are placeholders.
+- It reads files the way dotenv does: `export`, quotes, a `#` after a space ends the value, a double-quoted value may run over several lines, the last line wins.
+
+**Open questions, each with a proposal.**
+
+1. Change or delete a value in the list? Proposed: not at first. Raw is one click away. Adding is built (owner, 17 Nov: "a + icon for new category/key").
+2. A setting for the default (Organized or Raw)? Proposed: no. The last pick is kept, which is the same thing without a setting.
+3. Show the same groups in the raw text (a colored dot in the gutter, as the finder does)? Proposed: later, if the owner misses it.
+4. Warn when `.env.example` holds what looks like a real key? Proposed: yes, as a mark on the row. Not built.
+
+## 47. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.

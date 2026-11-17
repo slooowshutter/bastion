@@ -1,0 +1,411 @@
+/*
+ * The Tools page: its two tables (a row for each tool or server, a column for each Mac or agent) and the few things
+ * affectUI's items cannot guess here. Written ".aui-theme.aui-theme ..." where a rule must win over an item's own
+ * styles (they are hoisted by React 19).
+ */
+
+/* The card of a table: the table goes to its edges. */
+.aui-theme.aui-theme .ui-crdc.tools-card {
+    gap: 0;
+    padding: 2px 0 0;
+    overflow: hidden;
+}
+.aui-theme .tools-card__note {
+    padding: 10px 16px 12px;
+    border-top: 0.5px solid var(--at-line);
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--at-soft);
+}
+
+/* The table ------------------------------------------------------------------------------------------------------ */
+
+.aui-theme .tools-table {
+    width: 100%;
+    min-width: 640px;
+    border-collapse: collapse;
+    table-layout: fixed;
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--at-text);
+}
+.aui-theme .tools-table thead th {
+    padding: 12px 8px 10px 14px;
+    font-size: 13px;
+    font-weight: 500;
+    text-align: start;
+    vertical-align: bottom;
+}
+.aui-theme .tools-table thead th:first-child {
+    padding-left: 16px;
+    font-weight: 400;
+    color: var(--at-soft);
+}
+.aui-theme .tools-table thead th[data-mac] {
+    width: 150px;
+}
+.aui-theme .tools-table thead th span:not(.sr-only) {
+    display: block;
+    font-size: 12.5px;
+    font-weight: 400;
+    line-height: 18px;
+    color: var(--at-soft);
+}
+/* A group of rows: its name, and room above it. */
+.aui-theme .tools-table__group th {
+    padding: 16px 16px 6px;
+    font-size: 12.5px;
+    font-weight: 500;
+    text-align: start;
+    color: var(--at-soft);
+}
+.aui-theme .tools-table tbody:first-of-type .tools-table__group th {
+    padding-top: 6px;
+}
+.aui-theme .tools-table tbody tr:not(.tools-table__group) {
+    border-top: 0.5px solid var(--at-line);
+}
+.aui-theme .tools-table tbody th[scope="row"] {
+    padding: 9px 8px 9px 16px;
+    font-weight: 400;
+    text-align: start;
+    vertical-align: middle;
+}
+.aui-theme .tools-table td {
+    padding: 4px 6px;
+    vertical-align: middle;
+}
+.aui-theme .tools-table__name {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-weight: 500;
+}
+.aui-theme .tools-table__name code {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--at-soft);
+}
+.aui-theme .tools-table__does {
+    display: block;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--at-soft);
+    overflow-wrap: anywhere;
+}
+.aui-theme .tools-table__does code {
+    font-size: 12px;
+}
+.aui-theme .tools-table__warning {
+    display: block;
+    margin-top: 1px;
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--at-amber);
+}
+
+/* A tool on one Mac: its version and its login. When something can be done, the cell is a button: the pointer or the
+   keyboard on it shows what it does, in place of what it says. */
+.aui-theme .tools-cell {
+    display: grid;
+    align-content: center;
+    width: 100%;
+    min-height: 44px;
+    padding: 3px 8px;
+    border-radius: var(--aui-radius);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--at-text);
+    text-align: start;
+}
+.aui-theme .tools-cell > * {
+    grid-area: 1 / 1;
+}
+.aui-theme .tools-cell__rest {
+    display: grid;
+    transition: opacity 120ms ease;
+}
+.aui-theme .tools-cell[data-quiet] .tools-cell__rest {
+    color: var(--at-soft);
+}
+.aui-theme .tools-cell small {
+    font-size: 12.5px;
+    line-height: 18px;
+    color: var(--at-soft);
+}
+.aui-theme .tools-cell small[data-tone="amber"] {
+    color: var(--at-amber);
+}
+.aui-theme .tools-cell__act {
+    align-self: center;
+    font-weight: 500;
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.aui-theme button.tools-cell {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+.aui-theme button.tools-cell:hover,
+.aui-theme button.tools-cell:focus-visible {
+    background: var(--at-press);
+}
+.aui-theme button.tools-cell:hover .tools-cell__rest,
+.aui-theme button.tools-cell:focus-visible .tools-cell__rest {
+    opacity: 0;
+}
+.aui-theme button.tools-cell:hover .tools-cell__act,
+.aui-theme button.tools-cell:focus-visible .tools-cell__act {
+    opacity: 1;
+}
+.aui-theme button.tools-cell:focus-visible {
+    outline: 2px solid var(--aui-focus);
+    outline-offset: -2px;
+}
+.aui-theme .tools-cell[data-busy] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--at-soft);
+}
+
+/* The same on every Mac, or on for every agent: one block across the columns, so the rows that differ stand out. */
+.aui-theme .tools-same {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 32px;
+    padding: 0 12px 0 8px;
+    border-radius: var(--aui-radius);
+    background: var(--at-tint);
+    font-size: 12.5px;
+    color: var(--at-soft);
+}
+/* A tool no Mac has: the same block, quieter, and a button. The pointer on it shows what it does. */
+.aui-theme .tools-same[data-quiet] {
+    display: grid;
+    width: 100%;
+    background: none;
+    box-shadow: inset 0 0 0 1px var(--at-line);
+    text-align: start;
+}
+.aui-theme .tools-same[data-quiet] > * {
+    grid-area: 1 / 1;
+    justify-self: start;
+}
+.aui-theme button.tools-same {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+.aui-theme button.tools-same:hover,
+.aui-theme button.tools-same:focus-visible {
+    background: var(--at-press);
+}
+.aui-theme button.tools-same:hover .tools-cell__rest,
+.aui-theme button.tools-same:focus-visible .tools-cell__rest {
+    opacity: 0;
+}
+.aui-theme button.tools-same .tools-cell__act {
+    color: var(--at-text);
+}
+.aui-theme button.tools-same:hover .tools-cell__act,
+.aui-theme button.tools-same:focus-visible .tools-cell__act {
+    opacity: 1;
+}
+.aui-theme button.tools-same:focus-visible {
+    outline: 2px solid var(--aui-focus);
+    outline-offset: -2px;
+}
+.aui-theme .tools-same:not([data-quiet]) > :last-child:not(:first-child) {
+    overflow: hidden;
+    color: var(--at-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* MCP servers ---------------------------------------------------------------------------------------------------- */
+
+.aui-theme .mcp-table {
+    min-width: 0;
+}
+.aui-theme .mcp-table thead th:nth-child(2) {
+    width: 196px;
+}
+.aui-theme .mcp-table thead th[data-number] {
+    width: 64px;
+}
+.aui-theme .mcp-table thead th[data-client] {
+    width: 96px;
+    padding-right: 4px;
+    padding-left: 4px;
+    text-align: center;
+}
+.aui-theme .mcp-table thead th:last-child {
+    width: 156px;
+}
+.aui-theme .mcp-table td {
+    padding: 8px 8px 8px 14px;
+}
+.aui-theme .mcp-table [data-number] {
+    text-align: end;
+}
+.aui-theme .mcp-table td[data-number] {
+    color: var(--at-text);
+}
+.aui-theme .mcp-state {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    white-space: nowrap;
+}
+.aui-theme .mcp-state i {
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: var(--at-green);
+}
+.aui-theme .mcp-state[data-state="login"] {
+    color: var(--at-amber);
+}
+.aui-theme .mcp-state[data-state="login"] i {
+    background: var(--at-amber);
+}
+.aui-theme .mcp-state[data-state="failed"] {
+    color: var(--at-red);
+}
+.aui-theme .mcp-state[data-state="failed"] i {
+    background: var(--at-red);
+}
+.aui-theme .mcp-state--inline {
+    display: none;
+    margin-top: 1px;
+    font-size: 12.5px;
+    line-height: 18px;
+    white-space: normal;
+}
+/* A narrow tab: the state and the count of tools leave their columns and come under the server's name. */
+@container (max-width: 999px) {
+    .aui-theme .mcp-table {
+        min-width: 600px;
+    }
+    .aui-theme .mcp-table [data-wide] {
+        display: none;
+    }
+    .aui-theme .mcp-state--inline {
+        display: flex;
+    }
+    .aui-theme .mcp-table thead th[data-client] {
+        width: 72px;
+        font-size: 12.5px;
+        line-height: 16px;
+    }
+    .aui-theme .mcp-table thead th:last-child {
+        width: 136px;
+    }
+}
+.aui-theme .mcp-table td.mcp-cells {
+    padding: 0;
+}
+.aui-theme .mcp-cells > div {
+    position: relative;
+    display: grid;
+    align-items: center;
+    min-height: 44px;
+}
+.aui-theme .mcp-cells__marks {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    justify-items: center;
+    transition: opacity 140ms ease;
+}
+/* On everywhere: the block covers the marks. The pointer or the keyboard on the row brings the marks back, to turn
+   the server off for one agent. */
+.aui-theme .mcp-cells__block {
+    position: absolute;
+    inset: 6px 10px;
+    justify-content: center;
+    transition: opacity 140ms ease;
+}
+.aui-theme .mcp-cells[data-everywhere] .mcp-cells__marks {
+    opacity: 0;
+}
+.aui-theme tr:hover > .mcp-cells[data-everywhere] .mcp-cells__block,
+.aui-theme .mcp-cells[data-everywhere]:focus-within .mcp-cells__block {
+    opacity: 0;
+    pointer-events: none;
+}
+.aui-theme tr:hover > .mcp-cells[data-everywhere] .mcp-cells__marks,
+.aui-theme .mcp-cells[data-everywhere]:focus-within .mcp-cells__marks {
+    opacity: 1;
+}
+/* One agent's mark: a check when the server is on for it, a ring when it is off, a barred circle when it cannot be. */
+.aui-theme .mcp-mark {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--aui-radius);
+    color: var(--at-text);
+    transition: background-color 120ms ease;
+}
+.aui-theme button.mcp-mark {
+    cursor: pointer;
+}
+.aui-theme .mcp-mark[data-cell="on"] {
+    background: var(--at-press);
+}
+.aui-theme .mcp-mark[data-cell="off"] i {
+    width: 9px;
+    height: 9px;
+    border: 1.5px solid color-mix(in srgb, var(--at-soft) 70%, transparent);
+    border-radius: 999px;
+}
+.aui-theme .mcp-mark[data-cell="never"] {
+    color: color-mix(in srgb, var(--at-soft) 62%, transparent);
+}
+.aui-theme button.mcp-mark:hover {
+    background: color-mix(in srgb, var(--at-text) 14%, transparent);
+}
+.aui-theme .mcp-mark:focus-visible {
+    outline: 2px solid var(--aui-focus);
+    outline-offset: 1px;
+}
+.aui-theme .mcp-mark--small {
+    width: 18px;
+    height: 18px;
+    border-radius: calc(var(--aui-radius) * 0.6);
+}
+.aui-theme .mcp-table td.mcp-action {
+    padding-right: 12px;
+    text-align: end;
+    white-space: nowrap;
+}
+
+/* "Make this Mac match": the plan lists installs, so its own "Add step" and its hint on renaming make no sense here.
+   The hint says what a removed step means instead (the words come from the page, in --plan-note). */
+.aui-theme.aui-theme .tools-plan .ui-aplc__add {
+    display: none;
+}
+.aui-theme.aui-theme .tools-plan .ui-aplc__hint {
+    font-size: 0;
+}
+.aui-theme.aui-theme .tools-plan .ui-aplc__hint::before {
+    content: var(--plan-note);
+    font-size: 12.5px;
+    line-height: 18px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .aui-theme .tools-cell,
+    .aui-theme button.tools-same,
+    .aui-theme .tools-cell__rest,
+    .aui-theme .tools-cell__act,
+    .aui-theme .mcp-cells__marks,
+    .aui-theme .mcp-cells__block,
+    .aui-theme .mcp-mark {
+        transition: none;
+    }
+}

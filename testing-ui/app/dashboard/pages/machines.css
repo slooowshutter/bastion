@@ -1,0 +1,88 @@
+/*
+ * The Machines page: the few colors and shapes its own rows need, and what affectUI's Card cannot guess here.
+ * Written ".aui-theme.aui-theme ..." so a rule wins over the item's own styles (they are hoisted by React 19).
+ */
+
+/* The Mac shown in depth carries the accent around its card, as the agent in depth does on the page Agents. */
+.aui-theme.aui-theme .ui-crdc.mac-card[data-selected],
+.aui-theme.aui-theme .ui-crdc.mac-card[data-selected][data-interactive]:hover {
+    background: var(--ui-crdc-surface);
+    box-shadow: 0 0 0 1.5px var(--at-accent), var(--ui-crdc-shadow);
+}
+
+/* Keep awake: the words at the start of the footer, the switch at its end, under a quiet line. */
+.aui-theme.aui-theme .mac-card__foot {
+    margin: 2px calc(var(--ui-crdc-pad) * -1) calc(var(--ui-crdc-pad) * -1);
+    padding: 10px var(--ui-crdc-pad) 12px;
+    border-top: 0.5px solid var(--at-line);
+}
+
+/* A row of a Mac's lists: an agent, a terminal, an allowed command. An agent's row is a button. */
+.aui-theme .mac-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    min-height: 36px;
+    padding: 4px 8px;
+    border-radius: var(--aui-radius);
+    font-size: 13px;
+    line-height: 20px;
+    color: var(--at-text);
+    text-align: start;
+}
+.aui-theme button.mac-row {
+    cursor: pointer;
+    transition: background-color 120ms ease;
+}
+.aui-theme button.mac-row:hover {
+    background: var(--at-tint);
+}
+.aui-theme button.mac-row:focus-visible {
+    outline: 2px solid var(--aui-focus);
+    outline-offset: -2px;
+}
+/* An action of a row shows under the pointer and under the keyboard. */
+.aui-theme .mac-row .mac-row__action {
+    opacity: 0;
+    transition: opacity 120ms ease;
+}
+.aui-theme .mac-row:hover .mac-row__action,
+.aui-theme .mac-row .mac-row__action:focus-visible {
+    opacity: 1;
+}
+@media (hover: none) {
+    .aui-theme .mac-row .mac-row__action {
+        opacity: 1;
+    }
+}
+
+/* An action inside a line of facts: it reads as text until the pointer is on it. */
+.aui-theme .mac-link {
+    border-radius: 4px;
+    color: var(--at-accent);
+    text-decoration: underline;
+    text-decoration-color: color-mix(in srgb, var(--at-accent) 40%, transparent);
+    text-underline-offset: 3px;
+    cursor: pointer;
+}
+.aui-theme .mac-link:hover {
+    text-decoration-color: var(--at-accent);
+}
+.aui-theme .mac-link:focus-visible {
+    outline: 2px solid var(--aui-focus);
+    outline-offset: 2px;
+}
+
+/* An interactive Card makes every control inside it "position: relative", to keep it above its stretched title.
+   The Switch's own input must stay laid over its track, or the track drops under the label. */
+.aui-theme.aui-theme .ui-crdc.mac-card .ui-swc .ui-swc__input {
+    position: absolute;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .aui-theme button.mac-row,
+    .aui-theme .mac-row .mac-row__action {
+        transition: none;
+    }
+}
