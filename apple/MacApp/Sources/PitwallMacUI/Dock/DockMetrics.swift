@@ -31,6 +31,9 @@ enum DockMetrics {
     static let branchFont: CGFloat = 12.5
     static let branchGlyph: CGFloat = 13
     static let branchSpacing: CGFloat = 6
+    /// Card A908. The space after the state of the workspace at the right
+    /// of the title bar (`pr-3`).
+    static let titleTrail: CGFloat = 12
 
     // Tabs.
 
@@ -44,6 +47,10 @@ enum DockMetrics {
     static let tabMinimum: CGFloat = 24
     /// The count after a title sits this much closer to it (`-ml-0.5`).
     static let asideTuck: CGFloat = 2
+    /// Card A908. The glyph of a file's tab (`FileGlyph`, `size={14}`), and
+    /// its stroke (`strokeWidth={1.5}`). It sits `tabSpacing` before the title.
+    static let fileGlyph: CGFloat = 14
+    static let fileGlyphStroke: CGFloat = 1.5
     /// The close button of a tab (`size-5`), its glyph, and how far it
     /// reaches into the tab's padding (`-mr-1.5`).
     static let closeButton: CGFloat = 20

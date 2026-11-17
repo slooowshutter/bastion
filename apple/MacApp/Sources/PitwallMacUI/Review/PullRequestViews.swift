@@ -763,6 +763,16 @@ public final class ChecksDrawerView: NSView {
         emptyLabel.frame = NSRect(x: 0, y: Theme.Review.emptyTop, width: width, height: fittedSize(emptyLabel).height)
     }
 
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the ground of the list, the labels, and the rows, made again.
+    func applyColors() {
+        content.layer?.backgroundColor = Theme.Color.surface.cgColor
+        noteLabel.textColor = Theme.Color.amber
+        emptyLabel.textColor = Theme.Color.mute
+        rebuildRows()
+        needsLayout = true
+    }
+
     /// Writes the model into the rows, the note and the empty text. Sends
     /// no action.
     private func applyModel() {

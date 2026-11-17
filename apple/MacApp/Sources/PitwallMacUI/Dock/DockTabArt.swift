@@ -24,6 +24,7 @@ struct DockTabArt {
     /// does: a hovered tab shows it over the end of its title.
     func width(of panel: DockPanel, front: Bool) -> CGFloat {
         var width = DockMetrics.tabPadding * 2 + ceil(title(panel, lit: true).size().width)
+        if panel.glyph != nil { width += DockMetrics.fileGlyph + DockMetrics.tabSpacing }
         if let aside = aside(panel) { width += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
         return front ? width + DockMetrics.tabSpacing + DockMetrics.closeButton - DockMetrics.closeOverlap : width
     }
@@ -63,6 +64,12 @@ struct DockTabArt {
         let text = title(panel, lit: front || hover)
         let textSize = text.size()
         var x = rect.minX + DockMetrics.tabPadding
+        if let glyph = panel.glyph {
+            // The web's `p.mute` for the glyph, as for the count.
+            let box = CGRect(x: x, y: (rect.midY - DockMetrics.fileGlyph / 2).rounded(), width: DockMetrics.fileGlyph, height: DockMetrics.fileGlyph)
+            glyph.draw(in: box, size: DockMetrics.fileGlyph, color: tokens.soft.color())
+            x += DockMetrics.fileGlyph + DockMetrics.tabSpacing
+        }
         text.draw(at: CGPoint(x: x, y: (rect.midY - textSize.height / 2).rounded()))
         x += ceil(textSize.width)
         if let aside = aside(panel) {
@@ -114,6 +121,8 @@ struct DockTabArt {
 /// The line icons of the dock, as Lucide draws them on a 24-point grid.
 enum DockGlyph {
     case close, plus, branch
+    /// Card A908. Lucide's `file-code`, before the title of a file's tab.
+    case file
 
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor) {
@@ -142,8 +151,33 @@ enum DockGlyph {
             path.line(to: at(6, 3))
             path.appendOval(in: CGRect(origin: at(15, 3), size: CGSize(width: 6 * scale, height: 6 * scale)))
             path.appendOval(in: CGRect(origin: at(3, 15), size: CGSize(width: 6 * scale, height: 6 * scale)))
+        case .file:
+            // `M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8 … l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z`:
+            // the page with a folded corner, its corners of radius 2 as
+            // quarter circles; the small rounds of the fold are left out.
+            let round: CGFloat = 2 * 0.5523
+            path.move(to: at(6, 22))
+            path.curve(to: at(4, 20), controlPoint1: at(6 - round, 22), controlPoint2: at(4, 20 + round))
+            path.line(to: at(4, 4))
+            path.curve(to: at(6, 2), controlPoint1: at(4, 4 - round), controlPoint2: at(6 - round, 2))
+            path.line(to: at(14, 2))
+            path.line(to: at(20, 8))
+            path.line(to: at(20, 20))
+            path.curve(to: at(18, 22), controlPoint1: at(20, 20 + round), controlPoint2: at(18 + round, 22))
+            path.close()
+            // The fold, `M14 2v5a1 1 0 0 0 1 1h5`, and the two brackets.
+            path.move(to: at(14, 2))
+            path.line(to: at(14, 7))
+            path.curve(to: at(15, 8), controlPoint1: at(14, 7 + round / 2), controlPoint2: at(15 - round / 2, 8))
+            path.line(to: at(20, 8))
+            path.move(to: at(10, 12.5))
+            path.line(to: at(8, 15))
+            path.line(to: at(10, 17.5))
+            path.move(to: at(14, 12.5))
+            path.line(to: at(16, 15))
+            path.line(to: at(14, 17.5))
         }
-        path.lineWidth = DockMetrics.iconStroke * scale
+        path.lineWidth = (self == .file ? DockMetrics.fileGlyphStroke : DockMetrics.iconStroke) * scale
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         color.setStroke()

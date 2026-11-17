@@ -15,6 +15,8 @@ public struct DockPanel {
     /// around it sit back on `frame`.
     public var isWork: Bool
     public let view: NSView
+    /// Card A908. A line icon before the title: the file glyph of a file's tab.
+    var glyph: DockGlyph?
 
     public init(id: String, title: String, aside: String? = nil, monospaced: Bool = false, isWork: Bool = false, view: NSView) {
         self.id = id

@@ -47,13 +47,22 @@ final class DockChatHost: ChatHost {
     func join(_ dock: DockView, chat: ChatController) {
         self.dock = dock
         self.chat = chat
-        dock.onUse = { [weak self] panel in self?.tabUsed(panel) }
-        dock.onPlace = { [weak self] in self?.arrange() }
+        dock.onUse.append { [weak self] panel in self?.tabUsed(panel) }
+        dock.onPlace.append { [weak self] in self?.arrange() }
         if let first = frontChats.first, let workspaceID = chat.selection()?.workspace.workspaceID {
             history = [first]
             chat.show(first, inWorkspace: workspaceID)
         }
         chat.changed()
+    }
+
+    /// Card A908. The group of the chats, where a file opens as a tab (the
+    /// web's "home"): the group of the chat shown, else of any chat's tab.
+    var home: String? {
+        guard let dock else { return nil }
+        let shown = chat?.shown.map { Self.panelID($0.chatID) }
+        let group = shown.flatMap(dock.model.group(holding:)) ?? views.lazy.compactMap { dock.model.group(holding: Self.panelID($0.chatID)) }.first
+        return group?.id
     }
 
     private func view(of chatID: String) -> DockChatView? {

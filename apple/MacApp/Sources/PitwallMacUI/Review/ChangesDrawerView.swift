@@ -405,6 +405,19 @@ public final class ChangesDrawerView: NSView {
 
     public override var isFlipped: Bool { true }
 
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the labels, the lines, the ground of the diff, and the rows
+    /// of the files and of the diff, made again (the place of the scroll
+    /// stays).
+    func applyColors() {
+        for label in [noteLabel, diffNoteLabel, emptyLabel] { label.textColor = Theme.Color.mute }
+        for line in [rule, diffNoteRule] { line.layer?.backgroundColor = Theme.Color.line.cgColor }
+        diffScroll.backgroundColor = Theme.Color.bg
+        rebuildFileRows()
+        table.reloadData()
+        needsLayout = true
+    }
+
     public override func layout() {
         super.layout()
         let width = bounds.width

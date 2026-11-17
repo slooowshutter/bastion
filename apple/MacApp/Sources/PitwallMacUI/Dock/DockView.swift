@@ -34,15 +34,18 @@ public final class DockView: NSView {
     /// Called after each change that the person made, so it can be saved.
     public var onChange: ((DockLayout) -> Void)?
     /// Card A907. Called with a panel whose tab the person used: a click on
-    /// it, a drop of it, or "+" that opened it, after the change.
-    var onUse: ((String) -> Void)?
+    /// it, a drop of it, or "+" that opened it, after the change. Each owner
+    /// of panels (the chat, the review: card A908) adds its own.
+    var onUse: [(String) -> Void] = []
     /// Card A907. Called after the groups were placed again: the owner of a
-    /// view that moves from panel to panel (the chat's pane) puts it back.
-    var onPlace: (() -> Void)?
+    /// view that moves from panel to panel (the chat's pane) puts it back,
+    /// and the review draws the drawers whose tab came in front (card A908).
+    var onPlace: [() -> Void] = []
     public private(set) var placement = DockPlacement()
-    /// Every panel, in the order given: the "+" lists the closed ones so.
-    public let panels: [DockPanel]
-    private let byID: [String: DockPanel]
+    /// Every panel, in the order given, then the files opened since (card
+    /// A908): the "+" lists the closed ones so.
+    public private(set) var panels: [DockPanel]
+    private var byID: [String: DockPanel]
     /// What "Reset the layout" goes back to: the layout given at the start.
     private let standard: DockLayout
     private let style: StyleModel
@@ -117,7 +120,37 @@ public final class DockView: NSView {
     /// tells `onUse`.
     func change(using panel: String, _ body: (inout DockLayout) -> Void) {
         change(body)
-        onUse?(panel)
+        for use in onUse { use(panel) }
+    }
+
+    /// Card A908. Opens the tab of `panel` at the end of the group `group`
+    /// (as `DockLayout.add` does when it is nil or gone), in front. A panel
+    /// that the dock does not have yet is kept from now on, after the others.
+    func open(_ panel: DockPanel, in group: String?) {
+        if byID[panel.id] == nil {
+            panels.append(panel)
+            byID[panel.id] = panel
+        }
+        change { $0.add(panel.id, to: group) }
+    }
+
+    /// Card A908. Closes the tab of the panel `id` and forgets the panel: a
+    /// file whose editor closed. The "+" does not list it.
+    func remove(_ id: String) {
+        change { $0.close(id) }
+        panels.removeAll { $0.id == id }
+        byID[id] = nil
+    }
+
+    /// Card A908. The count or the name after the title of the panel `id`
+    /// (the changed files, the checks that passed): its tab is drawn again.
+    func setAside(_ aside: String?, of id: String) {
+        guard let index = panels.firstIndex(where: { $0.id == id }), panels[index].aside != aside else { return }
+        panels[index].aside = aside
+        byID[id] = panels[index]
+        if let group = model.group(holding: id), let view = groupViews[group.id] {
+            view.update(group, tokens: tokens, front: byID[group.active]?.view)
+        }
     }
 
     /// Shows `layout` in place of the one shown, without reporting it: a
@@ -181,7 +214,7 @@ public final class DockView: NSView {
         overlay.needsDisplay = true
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
-        onPlace?()
+        for placed in onPlace { placed() }
     }
 
     /// The tabs of the group `id`, in this view.

@@ -39,7 +39,8 @@ public enum ReviewID {
 
 @MainActor
 public final class ReviewController {
-    private let shell: FocusShellView
+    /// Its window: design 15's shell, or the dock (card A908).
+    private let shell: any ReviewHost
 
     // MARK: What the owner gives
 
@@ -142,7 +143,8 @@ public final class ReviewController {
     public private(set) var key: Key?
     /// Grows when the workspace changes: an answer for the one before changes nothing.
     private var generation = 0
-    private var shownDrawer: DrawerKind?
+    /// The drawers that showed at the last render (card A908: several in the dock).
+    private var shownDrawers: [DrawerKind] = []
     private var pollTask: Task<Void, Never>?
 
     /// The state of the `git:` stream of the workspace on the screen.
@@ -183,13 +185,14 @@ public final class ReviewController {
     private var filesView: FilesDrawerView?
     private var changesView: ChangesDrawerView?
     private var checksView: ChecksDrawerView?
-    private var hintView: DrawerHintView?
+    /// The hint of each drawer: in the dock, several show at once.
+    private var hintViews: [DrawerKind: DrawerHintView] = [:]
     private var peekView: PeekView?
     private let header = HeaderPartsView()
     private var overlay: SheetOverlay?
     private var keyMonitor: Any?
 
-    public init(shell: FocusShellView) {
+    public init(shell: any ReviewHost) {
         self.shell = shell
         header.counts.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("counts"))
         header.pullRequest.identifier = NSUserInterfaceItemIdentifier(ReviewID.part("pr"))
@@ -240,7 +243,7 @@ public final class ReviewController {
             fileDiffError = ""
             isPushing = false
             pushError = ""
-            shownDrawer = nil
+            shownDrawers = []
             filesView = nil
             changesView = nil
             if let sample, next != nil { seed(sample) }
@@ -331,7 +334,7 @@ public final class ReviewController {
     /// header always, the diff of the selected file with the Changes drawer).
     public func refresh() {
         guard key != nil else { return }
-        if shownDrawer == .files || peek != nil { loadFiles() }
+        if shownDrawers.contains(.files) || peek != nil { loadFiles() }
         loadDiff()
     }
 
@@ -378,7 +381,7 @@ public final class ReviewController {
 
     private func renderHeader() {
         guard let selection = ready, isGit(selection) || !portLinks().isEmpty else {
-            shell.setHeaderRight(nil)
+            shell.setHeaderRight(nil, width: 0)
             shell.changesCount = 0
             return
         }
@@ -471,17 +474,35 @@ public final class ReviewController {
 
     // MARK: - The drawers
 
+    /// The body of each drawer that the window shows (card A908: design 15
+    /// shows one at most, the dock each tab in front).
     private func renderDrawer() {
-        let drawer = shell.model.drawer
-        let opened = drawer != shownDrawer
-        shownDrawer = drawer
+        let drawers = shell.shownDrawers
+        let before = shownDrawers
+        shownDrawers = drawers
+        // A drawer that went lets go of its body first: in design 15 the
+        // next drawer takes the same place.
+        for drawer in before where !drawers.contains(drawer) {
+            shell.setDrawerBody(nil, of: drawer)
+        }
+        for drawer in drawers {
+            renderDrawer(drawer, opened: !before.contains(drawer))
+        }
+    }
+
+    /// The body of one drawer that shows. `opened`: it did not show at the
+    /// last render.
+    private func renderDrawer(_ drawer: DrawerKind, opened: Bool) {
         if drawer == .tools {
             renderTools(opened: opened)
             return
         }
-        guard let drawer, drawer != .terminal else {
-            shell.setDrawerBody(nil)
+        guard drawer != .terminal else {
+            shell.setDrawerBody(nil, of: drawer)
             return
+        }
+        func hint(_ text: String, button: String?, action: (@MainActor () -> Void)?) {
+            self.hint(drawer, text, button: button, action: action)
         }
         guard let selection = selection() else {
             hint("No workspace is open.", button: "Show workspaces") { [weak self] in self?.showWorkspaces() }
@@ -514,7 +535,7 @@ public final class ReviewController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 filesView = view
             }
-            shell.setDrawerBody(filesView)
+            shell.setDrawerBody(filesView, of: .files)
             // The owner types a name at once (the file finder of the drawer).
             if opened, filesView?.window != nil, !hasSheet, !otherSheetIsOpen() { filesView?.focusFilter() }
         case .changes:
@@ -537,7 +558,7 @@ public final class ReviewController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 changesView = view
             }
-            shell.setDrawerBody(changesView)
+            shell.setDrawerBody(changesView, of: .changes)
         case .checks:
             guard isGit(selection) else {
                 hint("This project is a plain folder, with no git: it has no pull request.", button: "Show its files") { [weak self] in
@@ -581,7 +602,7 @@ public final class ReviewController {
                 view.onAction = { [weak self] action in self?.send(action) }
                 checksView = view
             }
-            shell.setDrawerBody(checksView)
+            shell.setDrawerBody(checksView, of: .checks)
         case .terminal, .tools:
             break
         }
@@ -605,7 +626,7 @@ public final class ReviewController {
     private func renderTools(opened: Bool) {
         if opened { toolsOpened() }
         guard let model = tools() else {
-            shell.setDrawerBody(nil)
+            shell.setDrawerBody(nil, of: .tools)
             return
         }
         if let toolsView {
@@ -616,14 +637,15 @@ public final class ReviewController {
             view.onAction = { [weak self] action in self?.toolsAction(action) }
             toolsView = view
         }
-        shell.setDrawerBody(toolsView)
+        shell.setDrawerBody(toolsView, of: .tools)
     }
 
-    private func hint(_ text: String, button: String?, action: (@MainActor () -> Void)?) {
-        let view = hintView ?? DrawerHintView()
-        hintView = view
+    /// The drawer `drawer` has nothing to show: it says why, in a hint of its own.
+    private func hint(_ drawer: DrawerKind, _ text: String, button: String?, action: (@MainActor () -> Void)?) {
+        let view = hintViews[drawer] ?? DrawerHintView()
+        hintViews[drawer] = view
         view.show(text: text, button: button, action: action)
-        shell.setDrawerBody(view)
+        shell.setDrawerBody(view, of: drawer)
     }
 
     private func filesModel() -> FilesDrawerModel {
@@ -1075,7 +1097,7 @@ public final class ReviewController {
     }
 
     private func renderEditor() {
-        shell.setCover(shownEditor?.view)
+        shell.setCover(shownEditor?.view, path: shownEditor?.path)
     }
 
     // MARK: - Quit (review finding 5)
@@ -1185,7 +1207,7 @@ public final class ReviewController {
                     self.selectedChange = diff.files.first?.path
                     self.fileDiff = nil
                 }
-                if self.shownDrawer == .changes { self.loadFileDiff() }
+                if self.shownDrawers.contains(.changes) { self.loadFileDiff() }
             case .failure(let failure):
                 self.diffError = failure.message
             }
@@ -1539,7 +1561,7 @@ public final class ReviewController {
     /// revision of the open file every `filePollInterval`, the lists every
     /// `listPollInterval` (CONTRACTS-6.md 3.5 and 4.3).
     private func keepPolling() {
-        let needed = key != nil && sample == nil && (peek != nil || shownEditor != nil || shownDrawer == .files || shownDrawer == .changes)
+        let needed = key != nil && sample == nil && (peek != nil || shownEditor != nil || shownDrawers.contains(.files) || shownDrawers.contains(.changes))
         if !needed {
             pollTask?.cancel()
             pollTask = nil
@@ -1720,6 +1742,13 @@ final class DrawerHintView: FlippedView {
         fatalError("DrawerHintView is made in code")
     }
 
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the text and the button.
+    func applyColors() {
+        text.textColor = Theme.Color.mute
+        button.applyColors()
+    }
+
     func show(text: String, button title: String?, action: (@MainActor () -> Void)?) {
         self.text.stringValue = text
         self.action = action
@@ -1768,6 +1797,12 @@ private final class HintButton: NSButton {
 
     func measuredWidth() -> CGFloat {
         shellTextSize(title, font: titleFont).width + 2 * Theme.Sheet.buttonPaddingX
+    }
+
+    /// Card A908. The colors of `Theme.Color` again, after a change of the theme.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        show(title)
     }
 
     @objc private func fire() {

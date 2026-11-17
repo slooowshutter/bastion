@@ -5,13 +5,17 @@ import PitwallKit
 private let dockLogger = Logger(subsystem: "pitwall", category: "dock")
 
 /// The content of the dock's window: a title bar as the web's header (the
-/// workspace's name, the branch with its glyph), and the dock under it.
+/// workspace's name, the branch with its glyph, and at its right the state
+/// of the workspace from the review), and the dock under it.
 @MainActor
 final class DockRootView: NSView {
     let dock: DockView
     private let style: StyleModel
     private let title: String
     private let branch: String
+    /// Card A908. The review's state of the workspace, and its width.
+    private(set) var headerRight: NSView?
+    private var headerRightWidth: CGFloat = 0
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
 
@@ -34,9 +38,32 @@ final class DockRootView: NSView {
         needsDisplay = true
     }
 
+    /// Card A908. Puts the state of the workspace (the pull request and its
+    /// button, the counts of the diff, "Behind", the port links) at the
+    /// right of the title bar, `width` points wide, as the web's "Create
+    /// PR". `nil` removes it.
+    func setHeaderRight(_ view: NSView?, width: CGFloat) {
+        guard headerRight !== view || headerRightWidth != width else { return }
+        if headerRight !== view {
+            headerRight?.removeFromSuperview()
+            headerRight = view
+            // Under the dock's sheets, which go on top of every view.
+            if let view { addSubview(view, positioned: .above, relativeTo: dock) }
+        }
+        headerRightWidth = view == nil ? 0 : width
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar))
+        if let headerRight {
+            // In the right half: the title and the branch keep the left one.
+            let width = min(headerRightWidth, max(0, bounds.width / 2 - DockMetrics.titleTrail))
+            let height = min(max(headerRight.fittingSize.height, Theme.Review.chipHeight), DockMetrics.titleBar)
+            headerRight.frame = CGRect(
+                x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
+        }
         onLayout?()
     }
 
@@ -86,6 +113,11 @@ public final class DockWindowController: NSWindowController {
     /// The chat whose pane sits in the chat tabs (card A907). The window
     /// keeps it, and gives it the colors of each new theme.
     public internal(set) var chat: ChatController?
+    /// The review whose views sit in the tabs Changes, Files and Checks
+    /// (card A908). The window keeps it; its host gets the colors of each
+    /// new theme.
+    public internal(set) var review: ReviewController?
+    var reviewHost: DockReviewHost?
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
@@ -126,6 +158,7 @@ public final class DockWindowController: NSWindowController {
         Theme.style = style.tokens
         window?.backgroundColor = style.tokens.window.color()
         chat?.pane.applyColors()
+        reviewHost?.applyColors()
     }
 
     /// Goes back to the default layout (the Dev menu's "Reset the layout").

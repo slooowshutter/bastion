@@ -327,6 +327,18 @@ public final class FilesDrawerView: NSView {
         onAction?(target.kind == .folder ? .toggleFolder(target.id) : .open(target.id))
     }
 
+    /// Card A908. The colors of `Theme.Color` again, after a change of the
+    /// theme: the filter and the labels, and the rows, made again (the
+    /// place of the scroll stays).
+    func applyColors() {
+        filterBox.layer?.backgroundColor = Theme.Color.raised.cgColor
+        filterIconView.contentTintColor = Theme.Color.mute
+        filterField.textColor = Theme.Color.text
+        noteLabel.textColor = Theme.Color.mute
+        emptyLabel.textColor = Theme.Color.mute
+        table.reloadData()
+    }
+
     /// Puts the keyboard in the filter field (the owner calls it when the
     /// drawer opens).
     public func focusFilter() {

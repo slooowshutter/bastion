@@ -5,6 +5,8 @@ import PitwallKit
 // "Standings tie-break" of the fixture, each panel an empty tab with its
 // title and a few lines of the fixture, until the real panels move in
 // (docs/SWIFT-PORT.md step 4). Card A907: the chats are the real chat.
+// Card A908: Changes, Files and Checks are the real review, and a file it
+// opens is a tab with the chats.
 
 extension Fixture {
     /// The two terminals of the Terminal drawer of design 15 (`chatWindow`):
@@ -16,15 +18,15 @@ extension Fixture {
     /// Files, Checks and Search, and the two terminals with their host's name
     /// from `fixture.json`, in the default layout of `DockLayout.standard`.
     /// The chats are the real chat of design 15's sample (card A907), with
-    /// "Tie-break rule" and its approval card in front. It reads and saves
-    /// no layout until `keepLayout(in:)`.
+    /// "Tie-break rule" and its approval card in front. Changes, Files and
+    /// Checks are the real review of design 15's sample (card A908). It
+    /// reads and saves no layout until `keepLayout(in:)`.
     @MainActor
     public static func dockWindow(style: StyleModel) throws -> DockWindowController {
         let chips = try shellModel().hosts
         let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let work = chatWorkState()
         let states = chatStates()
-        let review = reviewSample()
         let workspace = work.workspaces.first { $0.workspaceID == chatWorkspaceID }
         func panel(_ id: String, _ title: String, aside: String? = nil, monospaced: Bool = false, lines: [String]) -> DockPanel {
             DockPanel(
@@ -37,17 +39,8 @@ extension Fixture {
         let records = work.chats.filter { $0.workspaceID == chatWorkspaceID }.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
         let chatHost = DockChatHost(chats: records.map { ($0.chatID, $0.title) }, style: style)
         let chats = chatHost.panels
-        let changes = panel(
-            "changes", "Changes", aside: "\(review.diff.files.count)",
-            lines: review.diff.files.map { file in
-                let path = file.path.split(separator: "/")
-                return "\(path.last ?? "")  \(path.dropLast().joined(separator: "/"))  +\(file.added) −\(file.removed)"
-            })
-        let files = panel("files", "Files", lines: review.listing.items.map(\.path))
-        let pullRequest = review.git.pullRequest
-        let checks = panel(
-            "checks", "Checks", aside: "\(pullRequest.checksPassed)/\(pullRequest.checks.count)",
-            lines: pullRequest.checks.map { "\($0.name)  \($0.state)" })
+        // Changes, Files and Checks; their counts come with the review's first render.
+        let reviewHost = DockReviewHost(style: style)
         let search = panel("search", "Search", lines: ["Search the files of \(workspace?.name ?? chatWorkspaceID)."])
         let terminals = dockTerminals.map { id, title, host in
             panel(
@@ -55,27 +48,33 @@ extension Fixture {
                 lines: (terminalLines[id] ?? "").replacing(/\u{1B}\[[0-9;]*m/, with: "").components(separatedBy: "\r\n"))
         }
 
-        let tools = [changes, files, checks, search]
+        let tools = reviewHost.panels + [search]
         let layout = DockLayout.standard(left: [workspaces.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id))
         let window = DockWindowController(
             title: workspace?.name ?? chatWorkspaceID, branch: workspace?.branch ?? "", workspaceID: chatWorkspaceID,
             panels: [workspaces] + chats + tools + terminals, layout: layout, style: style)
-        // Made after the window, whose theme is then in front: the chat's
-        // views take its colors from the start.
-        let chat = dockChat(on: chatHost, hosts: chips, work: work, states: states)
+        // Made after the window, whose theme is then in front: the views of
+        // the chat and of the review take its colors from the start.
+        let workHosts = chips.map { WorkHost(chip: $0, work: $0.id == workHostID ? work : WorkState()) }
+        let selection = workspace.map { workspace in
+            WorkSelection(hostID: workHostID, workspace: workspace, project: work.projects.first { $0.projectID == workspace.projectID })
+        }
+        let chat = dockChat(on: chatHost, hosts: workHosts, selection: selection, states: states)
         window.chat = chat
         chatHost.join(window.dock, chat: chat)
+        let review = dockReview(on: reviewHost, hosts: workHosts, selection: selection, chat: chat)
+        review.showWorkspaces = { [weak dock = window.dock] in dock?.change { $0.add("workspaces") } }
+        reviewHost.home = { [weak chatHost] in chatHost?.home }
+        window.review = review
+        window.reviewHost = reviewHost
+        reviewHost.join(window.dock, root: window.root, review: review)
         return window
     }
 
     /// The controller of the sample chats, joined as `chatWindow` joins it,
     /// with no host to send its commands to, and the dock as its window.
     @MainActor
-    private static func dockChat(on host: DockChatHost, hosts chips: [HostChip], work: WorkState, states: [String: ChatState]) -> ChatController {
-        let hosts = chips.map { WorkHost(chip: $0, work: $0.id == workHostID ? work : WorkState()) }
-        let selection = work.workspaces.first { $0.workspaceID == chatWorkspaceID }.map { workspace in
-            WorkSelection(hostID: workHostID, workspace: workspace, project: work.projects.first { $0.projectID == workspace.projectID })
-        }
+    private static func dockChat(on host: DockChatHost, hosts: [WorkHost], selection: WorkSelection?, states: [String: ChatState]) -> ChatController {
         let chat = ChatController(shell: host, defaults: nil)
         chat.selection = { selection }
         chat.hosts = { hosts }
@@ -91,6 +90,40 @@ extension Fixture {
         chat.locale = Locale(identifier: "en_US_POSIX")
         chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
         return chat
+    }
+
+    /// The review of design 15's sample (card A908), joined to the chat as
+    /// `chatWindow` joins it, with the dock as its window: a file that the
+    /// chat or the review opens is a tab with the chats.
+    @MainActor
+    private static func dockReview(on host: DockReviewHost, hosts: [WorkHost], selection: WorkSelection?, chat: ChatController) -> ReviewController {
+        let review = ReviewController(shell: host)
+        review.sample = reviewSample()
+        review.selection = { selection }
+        review.hosts = { hosts }
+        review.changed = { [weak review] in
+            review?.follow()
+            review?.render()
+        }
+        review.notice = { [weak chat] text in
+            NSLog("Pitwall: %@", text)
+            chat?.showNotice(text)
+        }
+        review.chatTitles = { [weak chat] in
+            guard let chat, let selection else { return [] }
+            return chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
+                .sorted { ($0.createdMs, $0.chatID) > ($1.createdMs, $1.chatID) }.map(\.title)
+        }
+        review.sendPrompt = { [weak chat] text, selection in
+            _ = await chat?.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
+        }
+        review.openDrawer = { [weak host] kind in host?.show(kind) }
+        review.otherSheetIsOpen = { [weak chat] in chat?.hasSheet == true }
+        chat.otherSheetIsOpen = { [weak review] in review?.hasSheet == true }
+        chat.openFile = { [weak host] path in host?.open(path) }
+        chat.showFolder = { [weak review] path in review?.showFolder(path) }
+        chat.turnEdited = { [weak review] hostID, workspaceID in review?.turnEdited(hostID: hostID, workspaceID: workspaceID) }
+        return review
     }
 }
 
