@@ -256,3 +256,170 @@ private final class BarButton: NSButton {
         onClick?()
     }
 }
+
+// MARK: - Part 8 (card A805)
+
+// The move items of the menu of the workspace header, and the bar of a
+// workspace in `MOVING` (CONTRACTS-8.md section 9). The wiring (card A806)
+// gives the hosts and opens the move sheet (card A804) on a pick.
+
+/// One host record as the move items see it.
+public struct MoveMenuHost: Equatable, Sendable {
+    /// The ID of the host record of the app.
+    public var recordID: String
+    /// Its `Welcome.host_id` (`HostRecord.firstHostID`); empty until its
+    /// first connection.
+    public var hostID: String
+    public var name: String
+    /// The Local engine of this Mac.
+    public var isLocal: Bool
+    /// Its connection is ready now.
+    public var connected: Bool
+    /// Its `Welcome.features` holds `move` (3.4).
+    public var hasMove: Bool
+
+    public init(recordID: String, hostID: String, name: String, isLocal: Bool, connected: Bool, hasMove: Bool) {
+        self.recordID = recordID
+        self.hostID = hostID
+        self.name = name
+        self.isLocal = isLocal
+        self.connected = connected
+        self.hasMove = hasMove
+    }
+}
+
+/// One move item of the menu of the workspace header.
+public struct MoveMenuItem: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        /// An item of the submenu "Move to ▸": the title is the host name.
+        case moveTo
+        /// "Take offline": the target is the Local engine of this Mac.
+        case takeOffline
+        /// "Send back to <host>": the host of `came_from_host_id`.
+        case sendBack
+    }
+
+    public var kind: Kind
+    public var title: String
+    /// The record of the target.
+    public var targetRecordID: String
+    /// False while a move runs in the app (one move at a time).
+    public var isOn: Bool
+
+    public init(kind: Kind, title: String, targetRecordID: String, isOn: Bool) {
+        self.kind = kind
+        self.title = title
+        self.targetRecordID = targetRecordID
+        self.isOn = isOn
+    }
+}
+
+public enum WorkspaceMoveMenuID {
+    /// The item "Move to" with its submenu.
+    public static let moveTo = "workspace.moveTo"
+    public static func moveToHost(_ recordID: String) -> String { "workspace.moveTo.\(recordID)" }
+    public static let takeOffline = "workspace.takeOffline"
+    public static let sendBack = "workspace.sendBack"
+}
+
+public enum WorkspaceMoveMenu {
+    /// The move items for `workspace`, which is on the record `here`
+    /// (section 9). Only for a workspace in `READY` on a host that is
+    /// connected and has the feature `move`; else none.
+    ///
+    /// - `.moveTo`: one for each other record that is connected and has
+    ///   `move`, the Local engine left out (it is "Take offline"), in the
+    ///   order of `hosts`; the title is its name.
+    /// - `.takeOffline` ("Take offline"): when `here` is not the Local
+    ///   engine and the Local engine is connected and has `move`.
+    /// - `.sendBack` ("Send back to <name>"): when `came_from_host_id` of
+    ///   the workspace is the `hostID` of another record that is connected
+    ///   and has `move`.
+    ///
+    /// Every item is off (`isOn` false) while `moveRuns`.
+    public static func items(for workspace: PWWorkspace, on here: String, hosts: [MoveMenuHost], moveRuns: Bool) -> [MoveMenuItem] {
+        notBuilt("A805")
+    }
+
+    /// The items as menu items, after a separator when `menu` has items:
+    /// "Move to" (`WorkspaceMoveMenuID.moveTo`) with a submenu of the
+    /// `.moveTo` items (each `WorkspaceMoveMenuID.moveToHost`), then "Take
+    /// offline" and "Send back to <name>", each enabled as `isOn` says.
+    /// Each item has a target and an action of its own, so
+    /// `performActionForItem(at:)` picks it as a click does; a pick calls
+    /// `pick` one time with its item. No item: `menu` as it was.
+    @MainActor
+    public static func add(_ items: [MoveMenuItem], to menu: NSMenu?, pick: @escaping @MainActor (MoveMenuItem) -> Void) -> NSMenu {
+        notBuilt("A805")
+    }
+}
+
+/// A button of the bar of a workspace in `MOVING` (section 9).
+public enum MoveBarButton: Equatable, Sendable {
+    /// "Go on" (7.1).
+    case goOn
+    /// "Cancel the move" (7.9).
+    case cancelMove
+    /// "Try again": `move_in_finish` again (7.8).
+    case tryAgain
+    /// "Remove the half-made copy…" (7.9).
+    case removeHalfMade
+}
+
+/// The bar of a workspace in `MOVING` (section 9).
+public struct MoveBarModel: Equatable, Sendable {
+    public var workspaceID: String
+    public var text: String
+    public var buttons: [MoveBarButton]
+    /// The bar of the bytes, 0 to 1, in the app that runs the move; else `nil`.
+    public var fraction: Double?
+
+    public init(workspaceID: String, text: String, buttons: [MoveBarButton], fraction: Double?) {
+        self.workspaceID = workspaceID
+        self.text = text
+        self.buttons = buttons
+        self.fraction = fraction
+    }
+
+    /// The bar of `workspace`, or `nil` when it is not `MOVING`:
+    ///
+    /// - The move runs in this app (`running`): "Moving to <targetName>…",
+    ///   the fraction of its bytes, no button.
+    /// - A target row (step `MOVE_IN`) with an error: "The move stopped:
+    ///   <message>", with "Try again" and "Remove the half-made copy…".
+    /// - Else "Moving", with "Go on" and "Cancel the move" when
+    ///   `bothConnected` (both hosts of the move are connected and this app
+    ///   knows the other one), and no button otherwise.
+    public static func make(_ workspace: PWWorkspace, running: MoveProgress?, targetName: String, bothConnected: Bool) -> MoveBarModel? {
+        notBuilt("A805")
+    }
+}
+
+public enum MoveBarID {
+    public static let text = "moveBar.text"
+    public static let bar = "moveBar.bar"
+    public static let goOn = "moveBar.goOn"
+    public static let cancelMove = "moveBar.cancelMove"
+    public static let tryAgain = "moveBar.tryAgain"
+    public static let removeHalfMade = "moveBar.removeHalfMade"
+}
+
+/// The bar of a workspace in `MOVING`, in the place and the look of
+/// `WorkspaceBarView` (`WorkspaceBarView.height`): a dot, the text, the
+/// bar of the bytes when `fraction` is there, and the buttons of `buttons`
+/// in their order, each an `NSControl` with its `MoveBarID`. A click sends
+/// its button through `onAction` and changes nothing.
+@MainActor
+public final class MoveBarView: NSView {
+    public var model: MoveBarModel
+    public var onAction: ((MoveBarButton) -> Void)?
+
+    public init(model: MoveBarModel) {
+        notBuilt("A805")
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) {
+        fatalError("this view is made in code")
+    }
+}

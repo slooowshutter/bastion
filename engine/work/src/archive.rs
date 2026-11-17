@@ -194,8 +194,10 @@ impl Engine {
         Err(failed(ErrorCode::FailedPrecondition, text))
     }
 
-    /// One archive, restore or delete of a workspace at a time.
-    fn archive_line(&self, workspace_id: &str) -> Arc<AsyncMutex<()>> {
+    /// One archive, restore or delete of a workspace at a time. The commands
+    /// of a move take the same line (CONTRACTS-8.md 7.12: a moving workspace
+    /// refuses what an archiving one refuses).
+    pub(crate) fn archive_line(&self, workspace_id: &str) -> Arc<AsyncMutex<()>> {
         match self.inner.archive_lines.lock() {
             Ok(mut lines) => lines.entry(workspace_id.to_string()).or_default().clone(),
             // A poisoned map only costs the order: the state of the row

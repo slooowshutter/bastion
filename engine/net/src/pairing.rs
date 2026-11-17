@@ -229,8 +229,9 @@ fn not_found() -> EngineError {
 }
 
 /// A scalar that the name rule forbids (CONTRACTS-7.md section 1, "Name
-/// rule"). U+200C and U+200D are allowed.
-fn forbidden(c: char) -> bool {
+/// rule"). U+200C and U+200D are allowed. Public for `pitwall machine`,
+/// which cleans what a machine prints with it (CONTRACTS-8.md 4.1 rule 5).
+pub fn forbidden(c: char) -> bool {
     matches!(
         u32::from(c),
         0x00..=0x1F
@@ -265,7 +266,9 @@ pub fn clean_host_name(name: &str) -> String {
 /// first forbidden scalar ("The name can't hold U+XXXX.", 4 to 6 upper-case
 /// hex digits), then longer than `DEVICE_NAME_MAX` characters ("The name is
 /// longer than <DEVICE_NAME_MAX> characters."). `Ok` when the name passes.
-pub(crate) fn check_device_name(name: &str) -> Result<(), String> {
+/// Public for `pitwall machine install --device-name` (CONTRACTS-8.md 4.2,
+/// `PW_NAME`).
+pub fn check_device_name(name: &str) -> Result<(), String> {
     if name.is_empty() {
         return Err("The name is empty.".into());
     }
