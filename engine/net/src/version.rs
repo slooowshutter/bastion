@@ -2,6 +2,14 @@
 //! (CONTRACTS-7.md section 2): the choice of the version, the reject with
 //! the range of the host, and what a connection of version 1 never gets.
 //!
+//! Part 8 only adds to protocol 2 (CONTRACTS-8.md 3.3): a connection of
+//! version 1 gets no command of a move, no field of a move in `Workspace`,
+//! and the new values of three enums as their nearest value of version 1
+//! (`MOVING` as `ARCHIVING`, so an old client refuses the same commands).
+//! The `rewrite_` functions do that to what the host sends: `conn.rs` calls
+//! them for the snapshots and events of the `host` stream, the command
+//! results, and the events of the `session:` streams.
+//!
 //! What the host does with what it does not know (CONTRACTS-7.md 2.5):
 //! `prost` drops an unknown field (CONTRACTS.md 13, decision 3), and keeps an
 //! unknown enum value as its number; a `ClientMessage` whose arm is unknown
@@ -11,8 +19,9 @@
 
 use pitwall_core::EngineError;
 use pitwall_protocol::pb::command::Body;
+use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
-use pitwall_protocol::pb::{self, RejectCode};
+use pitwall_protocol::pb::{self, CheckpointKind, RejectCode, WorkspaceState, WorkspaceStep};
 use pitwall_protocol::{PROTOCOL_VERSION, PROTOCOL_VERSION_MIN};
 
 /// What the host does with the version range of a `hello` or a
@@ -79,6 +88,15 @@ pub fn check_command(version: u32, command: &pb::Command) -> Result<(), EngineEr
                 | Body::SetPushKey(_)
                 | Body::BeginPairing(_)
                 | Body::EndPairing(_)
+                // Part 8 (CONTRACTS-8.md 3.3).
+                | Body::PreviewMove(_)
+                | Body::MoveOutPrepare(_)
+                | Body::MoveRead(_)
+                | Body::MoveOutFinish(_)
+                | Body::MoveCancel(_)
+                | Body::MoveInBegin(_)
+                | Body::MoveWrite(_)
+                | Body::MoveInFinish(_)
         )
     );
     if version < 2 && new_in_2 {
@@ -108,10 +126,12 @@ pub struct HostNumbers {
 impl HostNumbers {
     /// Starts the count of a subscription at the `seq` of its snapshot, and
     /// takes out of the snapshot what the version of the connection does not
-    /// have.
+    /// have, or sends it as version 1 knows it (`MOVING` as `ARCHIVING`,
+    /// CONTRACTS-8.md 3.3).
     pub fn start(version: u32, seq: u64, snapshot: &mut pb::HostSnapshot) -> HostNumbers {
         if version < 2 {
             snapshot.pair_offer = None;
+            snapshot.workspaces.iter_mut().for_each(old_workspace);
         }
         HostNumbers { version, last: seq }
     }
@@ -128,6 +148,73 @@ impl HostNumbers {
         }
         self.last += 1;
         Some(self.last)
+    }
+}
+
+/// An event of the `host` stream as a connection of `version` gets it
+/// (CONTRACTS-8.md 3.3). Nothing changes on version 2.
+pub fn rewrite_host_event(version: u32, event: &mut Event) {
+    if version < 2
+        && let Event::WorkspaceUpserted(workspace) = event
+    {
+        old_workspace(workspace);
+    }
+}
+
+/// A command result as a connection of `version` gets it: the results
+/// that hold a workspace, a checkpoint or the events of a chat
+/// (CONTRACTS-8.md 3.3). Nothing changes on version 2.
+pub fn rewrite_result(version: u32, result: &mut pb::CommandResult) {
+    if version >= 2 {
+        return;
+    }
+    match &mut result.result {
+        Some(Outcome::Workspace(workspace)) => old_workspace(workspace),
+        Some(Outcome::Checkpoint(checkpoint)) => old_checkpoint(checkpoint),
+        Some(Outcome::Checkpoints(list)) => list.checkpoints.iter_mut().for_each(old_checkpoint),
+        Some(Outcome::Events(list)) => list.events.iter_mut().for_each(|event| rewrite_agent_event(version, event)),
+        _ => {}
+    }
+}
+
+/// An event of a chat (of a `session:` stream or of `read_events`) as a
+/// connection of `version` gets it: a `CheckpointEvent` of a kind of part
+/// 8 says `BEFORE_ARCHIVE` (CONTRACTS-8.md 3.3). Nothing changes on
+/// version 2.
+pub fn rewrite_agent_event(version: u32, event: &mut pb::AgentEvent) {
+    if version < 2
+        && let Some(pb::agent_event::Body::Checkpoint(checkpoint)) = &mut event.body
+    {
+        checkpoint.kind = old_kind(checkpoint.kind);
+    }
+}
+
+/// A workspace of part 8 as version 1 knows it: `MOVING` is `ARCHIVING`,
+/// the steps of a move are `ARCHIVE`, and the four fields of a move are
+/// not sent. `MOVED` is in the schema of version 1 and stays.
+fn old_workspace(workspace: &mut pb::Workspace) {
+    if workspace.state == WorkspaceState::Moving as i32 {
+        workspace.state = WorkspaceState::Archiving as i32;
+    }
+    if workspace.step == WorkspaceStep::MoveOut as i32 || workspace.step == WorkspaceStep::MoveIn as i32 {
+        workspace.step = WorkspaceStep::Archive as i32;
+    }
+    workspace.moved_to_host_id.clear();
+    workspace.moved_ms = 0;
+    workspace.came_from_host_id.clear();
+    workspace.move_id.clear();
+}
+
+fn old_checkpoint(checkpoint: &mut pb::Checkpoint) {
+    checkpoint.kind = old_kind(checkpoint.kind);
+}
+
+/// `BEFORE_MOVE` and `BEFORE_MOVE_IN` are `BEFORE_ARCHIVE` on version 1.
+fn old_kind(kind: i32) -> i32 {
+    if kind == CheckpointKind::BeforeMove as i32 || kind == CheckpointKind::BeforeMoveIn as i32 {
+        CheckpointKind::BeforeArchive as i32
+    } else {
+        kind
     }
 }
 

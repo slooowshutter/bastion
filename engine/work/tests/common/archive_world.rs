@@ -255,6 +255,7 @@ pub fn delete_body(workspace_id: &str, name: &str) -> Body {
     Body::DeleteWorkspace(pb::DeleteWorkspace {
         workspace_id: workspace_id.to_string(),
         name: name.to_string(),
+        even_if_changed: false,
     })
 }
 

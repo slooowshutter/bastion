@@ -471,6 +471,16 @@ message Command {
     // `pairing_offer`; `end_pairing` answers `done`.
     BeginPairing begin_pairing = 85;
     EndPairing end_pairing = 86;
+    // Part 8 (CONTRACTS-8.md section 3). Protocol 2 only. A token device
+    // that is not `cli`, except `preview_move` (any device).
+    PreviewMove preview_move = 90;
+    MoveOutPrepare move_out_prepare = 91;
+    MoveRead move_read = 92;
+    MoveOutFinish move_out_finish = 93;
+    MoveCancel move_cancel = 94;
+    MoveInBegin move_in_begin = 95;
+    MoveWrite move_write = 96;
+    MoveInFinish move_in_finish = 97;
   }
 }
 
@@ -546,6 +556,18 @@ message CommandResult {
     DeviceRunResult device_run_result = 37;
     // Part 7. For begin_pairing (CONTRACTS-7.md 4.2). Protocol 2 only.
     PairingOffer pairing_offer = 50;
+    // Part 8 (CONTRACTS-8.md section 3). Protocol 2 only. move_out_finish
+    // and move_in_finish answer `workspace`, move_cancel `done`.
+    // For preview_move.
+    MovePreview move_preview = 60;
+    // For move_out_prepare.
+    MoveManifest move_manifest = 61;
+    // For move_read.
+    MoveChunk move_chunk = 62;
+    // For move_in_begin.
+    MoveInStatus move_in_status = 63;
+    // For move_write.
+    MoveWritten move_written = 64;
   }
 }
 
@@ -881,6 +903,10 @@ enum WorkspaceState {
   WORKSPACE_STATE_MOVED = 6;
   // `step` says where it stopped, and `error` why.
   WORKSPACE_STATE_FAILED = 7;
+  // Part 8: a move runs: on the source from `move_out_prepare` to
+  // `move_out_finish`, on the target in `move_in_finish` (CONTRACTS-8.md 7).
+  // Sent as ARCHIVING on a connection of protocol 1.
+  WORKSPACE_STATE_MOVING = 8;
 }
 
 // The steps of `create_workspace`, in their order (CONTRACTS-2.md section 6).
@@ -896,6 +922,10 @@ enum WorkspaceStep {
   // Part 6: the step of ARCHIVING and RESTORING (CONTRACTS-6.md 7.1).
   WORKSPACE_STEP_ARCHIVE = 8;
   WORKSPACE_STEP_RESTORE = 9;
+  // Part 8: the step of MOVING on the source and on the target
+  // (CONTRACTS-8.md 7.3, 7.8). Sent as ARCHIVE on a connection of protocol 1.
+  WORKSPACE_STEP_MOVE_OUT = 10;
+  WORKSPACE_STEP_MOVE_IN = 11;
 }
 
 message Workspace {
@@ -921,6 +951,16 @@ message Workspace {
   uint64 created_ms = 11;
   // Part 6: when the workspace was archived. 0: it is not.
   uint64 archived_ms = 12;
+  // Part 8 (CONTRACTS-8.md 7, 9). None is sent on a connection of protocol 1.
+  // MOVED: the `Welcome.host_id` of the host that holds it now.
+  string moved_to_host_id = 13;
+  // MOVED: when it moved. 0: it did not.
+  uint64 moved_ms = 14;
+  // The `Welcome.host_id` of the host that it came from by its last move.
+  // Empty: it never moved here. "Send back" moves it there.
+  string came_from_host_id = 15;
+  // MOVING: the move that runs. Empty otherwise.
+  string move_id = 16;
 }
 
 // Makes a workspace. The result comes at once, in the state CREATING. The
@@ -1402,6 +1442,12 @@ enum CheckpointKind {
   CHECKPOINT_KIND_BEFORE_RESTORE = 3;
   // Part 6: the last state of a workspace before its archive.
   CHECKPOINT_KIND_BEFORE_ARCHIVE = 4;
+  // Part 8: the state that a move carries, made by the source
+  // (CONTRACTS-8.md 7.3), and the old copy of a target that held the
+  // workspace as MOVED (7.11). Sent as BEFORE_ARCHIVE on a connection of
+  // protocol 1.
+  CHECKPOINT_KIND_BEFORE_MOVE = 5;
+  CHECKPOINT_KIND_BEFORE_MOVE_IN = 6;
 }
 
 message CheckpointEvent {
@@ -1811,6 +1857,10 @@ message DeleteWorkspace {
   string workspace_id = 1;
   // The name of the workspace, typed by the owner.
   string name = 2;
+  // Part 8: for the old copy of a MOVED workspace that changed after its
+  // move, the second typed confirmation of the owner (CONTRACTS-8.md 7.12).
+  // Never sent on a connection of protocol 1.
+  bool even_if_changed = 3;
 }
 
 enum UsageKey {
@@ -2716,4 +2766,248 @@ message SetPushKey {
   string key_id = 2;
   // The team ID of the developer account, 10 characters.
   string team_id = 3;
+}
+
+// ====================================================================== part 8
+// Other hosts: the move of a workspace between two engines, through the app
+// (CONTRACTS-8.md sections 3, 7 and 8). Every message here exists in
+// protocol 2 only: none travels on a connection of protocol 1
+// (CONTRACTS-8.md 3.3). Engines never connect to each other: the app reads
+// the package from the source and writes it to the target, one chunk at a
+// time.
+
+// What the source shows before a move. Nothing changes.
+message PreviewMove {
+  string workspace_id = 1;
+}
+
+// One shared folder of the project, with its size, for the box "also move
+// it" of the sheet. Off unless the owner checks it.
+message MoveSharedFolder {
+  // The entry of `shared_folders`: relative to the main folder.
+  string path = 1;
+  uint64 bytes = 2;
+  // Files in it, counted up to MOVE_PACK_ENTRIES_MAX.
+  uint64 files = 3;
+  // More files than one pack holds: it cannot travel.
+  bool too_large = 4;
+}
+
+// What a target needs for the chats: one entry for each agent and account
+// of a chat of the workspace (CONTRACTS-8.md 7.7, 8.2).
+message MoveNeed {
+  // `Agent.agent_id` of the chat.
+  string agent_id = 1;
+  // `Chat.account`: an alias, or `provider:<name>`.
+  string account = 2;
+}
+
+// One file of a package (CONTRACTS-8.md 7.4).
+message MoveFile {
+  // "repo.bundle", "worktree.pack", "chats.pack", "shared.pack" or
+  // "rows.json".
+  string name = 1;
+  uint64 bytes = 2;
+  // SHA-256 of the bytes, 64 lower-case hex characters.
+  string sha256 = 3;
+}
+
+// What a package holds (CONTRACTS-8.md 7.4). At most MOVE_MANIFEST_MAX_BYTES
+// encoded. The "head" of a preview has every field but `move_id`,
+// `checkpoint_n`, `checkpoint_commit`, `head_commit`, `checkpoint_max` and
+// `files`; its `bytes` is the estimate of the preview.
+message MoveManifest {
+  // 1. A target refuses another number (the lack VERSION).
+  uint32 version = 1;
+  string move_id = 2;
+  // The `Welcome.host_id` of the source.
+  string source_host_id = 3;
+  string workspace_id = 4;
+  // The workspace.
+  string name = 5;
+  string branch = 6;
+  string start_ref = 7;
+  // The project.
+  string project_name = 8;
+  // As `Project.origin_url`: no user, no password, empty for a path of the
+  // host. Empty: no origin, and the bundle holds the base branch too.
+  string origin_url = 9;
+  string base_branch = 10;
+  // The organization of the project on the source.
+  string organization_id = 11;
+  string organization_name = 12;
+  // The checkpoint that the move carries (kind BEFORE_MOVE), and its commit.
+  uint32 checkpoint_n = 13;
+  string checkpoint_commit = 14;
+  // The commit of the branch when the move was made.
+  string head_commit = 15;
+  repeated MoveNeed needs = 16;
+  repeated MoveFile files = 17;
+  // The sum of `files.bytes`; in a head, the estimate of the preview.
+  uint64 bytes = 18;
+  // The highest checkpoint number in the package.
+  uint32 checkpoint_max = 19;
+  // The chats of the workspace, in `rows.json` and `chats.pack`.
+  repeated string chat_ids = 20;
+}
+
+message MovePreview {
+  // The package without shared folders, the bundle counted with
+  // `git rev-list --disk-usage`.
+  uint64 bytes = 1;
+  repeated MoveSharedFolder shared = 2;
+  // What does not travel and stays in the old copy on this host: the lost
+  // entries of the kinds IGNORED and NESTED_REPO (CONTRACTS-6.md 7.3).
+  repeated LostFile stays = 3;
+  // Chats with a turn that runs: the move interrupts them.
+  repeated string running_chats = 4;
+  // Terminals that are alive: the move closes them.
+  repeated string live_terminals = 5;
+  // Chats with prompts in their queue: `move_out_prepare` refuses.
+  repeated string queued_chats = 6;
+  // Chats whose agent session cannot travel: their next prompt on the
+  // target starts a new session (CONTRACTS-8.md 8.5).
+  repeated string new_session_chats = 7;
+  // The manifest that the app sends with `check_only` to a target.
+  MoveManifest head = 8;
+}
+
+// Starts a move on the source: the agents stop at a turn boundary, the
+// terminals close, a checkpoint, the package. The workspace is MOVING and
+// read-only from here (CONTRACTS-8.md 7.3). For a move that is prepared
+// already, the answer is its manifest again.
+message MoveOutPrepare {
+  string workspace_id = 1;
+  // `MoveSharedFolder.path` of the shared folders that the owner checked.
+  repeated string include_shared = 2;
+  // The `Welcome.host_id` of the target, kept as `moved_to_host_id`.
+  string target_host_id = 3;
+  // The bundle holds the whole history: no `--not --remotes=origin`.
+  bool full_bundle = 4;
+}
+
+// One chunk of a file of the package, from the source.
+message MoveRead {
+  string move_id = 1;
+  // `MoveFile.name`.
+  string file = 2;
+  uint64 offset = 3;
+}
+
+message MoveChunk {
+  string file = 1;
+  uint64 offset = 2;
+  // At most MOVE_CHUNK_BYTES. Empty at or past the end of the file.
+  bytes data = 3;
+}
+
+// The source becomes MOVED, after the target answered READY.
+message MoveOutFinish {
+  string move_id = 1;
+}
+
+// Ends a move that did not finish, on the host that gets it
+// (CONTRACTS-8.md 7.9). The result is `done`.
+message MoveCancel {
+  string move_id = 1;
+}
+
+// The checks of the target, and, with a whole manifest and no lack, the
+// start of the move there. Sent again, it says how far each file came.
+message MoveInBegin {
+  MoveManifest manifest = 1;
+  // The organization of this host that takes the workspace.
+  string organization_id = 2;
+  // A project of kind GIT of this host that the owner chose. Empty: the
+  // order of CONTRACTS-8.md 7.7.
+  string project_id = 3;
+  // Only the checks. Nothing is stored; `manifest` can be a head.
+  bool check_only = 4;
+}
+
+enum MoveLackKind {
+  MOVE_LACK_KIND_UNSPECIFIED = 0;
+  MOVE_LACK_KIND_VERSION = 1;
+  MOVE_LACK_KIND_WORKSPACE = 2;
+  MOVE_LACK_KIND_ORGANIZATION = 3;
+  MOVE_LACK_KIND_PROJECT = 4;
+  MOVE_LACK_KIND_GITHUB_LOGIN = 5;
+  MOVE_LACK_KIND_AGENT = 6;
+  MOVE_LACK_KIND_ACCOUNT = 7;
+  MOVE_LACK_KIND_BRANCH = 8;
+  MOVE_LACK_KIND_DISK = 9;
+  // The engine has no git or no gh (CONTRACTS-8.md 7.7).
+  MOVE_LACK_KIND_TOOLS = 10;
+}
+
+// Where a move stands on a target that knows its `move_id`
+// (CONTRACTS-8.md 7.7).
+enum MoveState {
+  MOVE_STATE_UNSPECIFIED = 0;
+  // Opened by `move_in_begin`; `move_in_finish` has not begun.
+  MOVE_STATE_OPEN = 1;
+  // `move_in_finish` began; `step` and `error` say where it stands.
+  MOVE_STATE_FINISHING = 2;
+  // The workspace is READY here: the source can take `move_out_finish`.
+  MOVE_STATE_FINISHED = 3;
+  MOVE_STATE_CANCELLED = 4;
+}
+
+// One thing that the target lacks for this move (CONTRACTS-8.md 7.7).
+message MoveLack {
+  MoveLackKind kind = 1;
+  // The fixed text of 7.7 with its names, for people.
+  string text = 2;
+}
+
+message MoveFileStatus {
+  string name = 1;
+  // The bytes of this file that the target holds: the next offset.
+  uint64 received = 2;
+}
+
+message MoveInStatus {
+  // Empty with `check_only`, or when a lack stopped the move.
+  string move_id = 1;
+  repeated MoveLack lacks = 2;
+  // The project is not on this host: `move_in_finish` clones it from origin
+  // with the GitHub login of the organization.
+  bool will_clone = 3;
+  // The workspace is here as MOVED: `move_in_finish` keeps its old copy
+  // first (CONTRACTS-8.md 7.11).
+  bool replaces_old_copy = 4;
+  repeated MoveFileStatus files = 5;
+  // Free bytes on the volume of the root of this host.
+  uint64 free_bytes = 6;
+  // For a `move_id` that this host knows: where it stands. Then nothing else
+  // was checked. UNSPECIFIED: a new move.
+  MoveState state = 7;
+  // FINISHING: the step of `move_in_finish` that runs or stopped (7.8).
+  uint32 step = 8;
+  // FINISHING: why it stopped, when it did.
+  Error error = 9;
+}
+
+// One chunk of a file of the package, to the target.
+message MoveWrite {
+  string move_id = 1;
+  string file = 2;
+  // Must be what the target holds of that file now.
+  uint64 offset = 3;
+  // At most MOVE_CHUNK_BYTES.
+  bytes data = 4;
+}
+
+message MoveWritten {
+  string file = 1;
+  // The bytes of this file that the target holds now.
+  uint64 received = 2;
+  // False: `offset` was not `received`, and nothing was written.
+  bool written = 3;
+}
+
+// Builds the workspace on the target from the package (CONTRACTS-8.md 7.8).
+// The result is the workspace, READY.
+message MoveInFinish {
+  string move_id = 1;
 }

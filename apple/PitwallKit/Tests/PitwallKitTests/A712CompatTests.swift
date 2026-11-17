@@ -321,6 +321,8 @@ private final class CompatApp {
         case .archived: return "archived"
         case .restoring: return "restoring"
         case .moved: return "moved"
+        // Part 8 (CONTRACTS-8.md 3.3): a host of protocol 1 never sends it.
+        case .moving: return "moving"
         case .unspecified: return "unspecified"
         case .UNRECOGNIZED: return "unrecognized"
         }

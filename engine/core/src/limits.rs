@@ -1,7 +1,7 @@
 //! Every number of CONTRACTS.md section 5, of CONTRACTS-2.md section 10, of
 //! CONTRACTS-3.md section 12, of CONTRACTS-6.md section 14, of
-//! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16 and of
-//! CONTRACTS-7.md section 14. Code never
+//! CONTRACTS-5.md section 20, of CONTRACTS-4.md section 16, of
+//! CONTRACTS-7.md section 14 and of CONTRACTS-8.md section 12. Code never
 //! writes one of these numbers a second time. The Swift copy is `Limits.swift` in PitwallKit.
 
 use std::time::Duration;
@@ -805,3 +805,73 @@ pub const APNS_TIMEOUT: Duration = Duration::from_secs(10);
 /// `apns-expiration`: Apple drops a push that it could not deliver by then
 /// (engine only).
 pub const PUSH_EXPIRY: Duration = Duration::from_secs(3_600);
+
+// ------------------------------------------------ part 8 (CONTRACTS-8.md 12)
+// The names that are "client too" are also in `Limits.swift`.
+
+/// `data` of one `move_read` or `move_write`: far below `MAX_MESSAGE_FRAME`
+/// with its envelope (CONTRACTS-8.md 7.6) (client too).
+pub const MOVE_CHUNK_BYTES: usize = 524_288;
+
+/// The files of one package, shared folders included (4 GiB): about seven
+/// minutes through the app at 10 MB/s (CONTRACTS-8.md 7.3) (client too).
+pub const MOVE_PACKAGE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// Free bytes that a target keeps above three times the package at
+/// `move_in_begin` (the package, what is unpacked, the checkout) and twice
+/// at `move_in_finish`, and that a source keeps above the package
+/// (CONTRACTS-8.md 7.3, 7.7, 7.8).
+pub const MOVE_DISK_SPARE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Entries of one pack; also where the count of the files of a shared folder
+/// stops in a preview (CONTRACTS-8.md 7.5). As `FILE_LIST_MAX`.
+pub const MOVE_PACK_ENTRIES_MAX: usize = 200_000;
+
+/// A path, or the target of a link, in a pack (CONTRACTS-8.md 7.5).
+pub const MOVE_PACK_PATH_MAX_BYTES: usize = 4_096;
+
+/// One encoded `MoveManifest`. It holds five files and the needs of the
+/// chats, and travels inside one `move_in_begin` (CONTRACTS-8.md 7.7).
+pub const MOVE_MANIFEST_MAX_BYTES: usize = 65_536;
+
+/// `rows.json` of a package, which a target reads whole (CONTRACTS-8.md 7.4).
+pub const MOVE_ROWS_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Characters of an SSH name (CONTRACTS-8.md 4.1): the longest host name.
+pub const SSH_NAME_MAX: usize = 253;
+
+/// `ConnectTimeout` of ssh and scp (CONTRACTS-8.md 4.1).
+pub const MACHINE_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// One run of the probe on a machine (CONTRACTS-8.md 4.1).
+pub const MACHINE_PROBE_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// One copy, or one run of the script, in `pitwall machine install`. It
+/// holds `MACHINE_TURN_WAIT` (CONTRACTS-8.md 4.1).
+pub const MACHINE_STEP_TIMEOUT: Duration = Duration::from_secs(900);
+
+/// The wait for the turns of chats that run before the programs of a host
+/// are replaced (as step 4b of `deploy-host.sh`, CONTRACTS-8.md 4.3).
+pub const MACHINE_TURN_WAIT: Duration = Duration::from_secs(600);
+
+/// Between two looks at the turns that run (CONTRACTS-8.md 4.3).
+pub const MACHINE_TURN_STEP: Duration = Duration::from_secs(5);
+
+/// launchd forgets a job that stops: more than the `ExitTimeOut` of the
+/// LaunchAgent (CONTRACTS-8.md 4.3).
+pub const MACHINE_JOB_WAIT: Duration = Duration::from_secs(40);
+
+/// The new engine answers `doctor` after its start (CONTRACTS-8.md 4.3).
+pub const MACHINE_ENGINE_WAIT: Duration = Duration::from_secs(15);
+
+/// Free bytes on the volume of the root that a machine needs for an
+/// install (CONTRACTS-8.md 4.4). `DISK_LOW_BYTES` stays the warning.
+pub const MACHINE_DISK_MIN_BYTES: u64 = 10_000_000_000;
+
+/// What the tool reads of one run of the script on a machine
+/// (CONTRACTS-8.md 4.1).
+pub const MACHINE_OUTPUT_MAX_BYTES: usize = 1_048_576;
+
+/// The lowest git of a host: the engine uses `rev-parse --path-format`
+/// (CONTRACTS-2.md 11, named in CONTRACTS-8.md 12).
+pub const GIT_MIN_VERSION: (u32, u32) = (2, 31);
