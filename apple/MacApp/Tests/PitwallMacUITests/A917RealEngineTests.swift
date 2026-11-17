@@ -606,13 +606,24 @@ struct A917RealEngineTests {
             let code = try #require(find(editor, EditorID.code) as? CodeView)
             #expect(code.cursorLine == 3, "the editor is at the line of the click")
             // Another line of the same file: the open tab goes there.
-            let first = try #require(changes.model.diffRows.firstIndex { row in
-                if case .line(let line, let target) = row { return line.text == "# the repo" && target == 1 }
+            let second = try #require(changes.model.diffRows.firstIndex { row in
+                if case .line(let line, let target) = row { return line.text == "second line" && target == 2 }
                 return false
             })
-            rig.inTheme { changes.activateDiffRow(first) }
+            rig.inTheme { changes.activateDiffRow(second) }
             rig.layout()
-            #expect(rig.view.panel(file)?.view === editor && code.cursorLine == 1)
+            #expect(rig.view.panel(file)?.view === editor && code.cursorLine == 2)
+            // With the file's tab closed, a click on a line opens it again,
+            // at that line once its text is read.
+            rig.view.change { $0.close(file) }
+            rig.layout()
+            try await a917Eventually("the file's tab closed") { rig.view.panel(file) == nil }
+            rig.inTheme { changes.activateDiffRow(row) }
+            rig.layout()
+            try await a917Eventually("the file opens again, at line 3") {
+                guard let again = rig.view.panel(file)?.view as? EditorView, again !== editor, again.text.contains("third line") else { return false }
+                return (find(again, EditorID.code) as? CodeView)?.cursorLine == 3 && rig.view.model.group(holding: file)?.active == file
+            }
             rig.bringForward("chat:\(try #require(rig.app.chat.shown?.chatID))")
             rig.bringForward(file)
             try rig.picture("a917-changes.png")

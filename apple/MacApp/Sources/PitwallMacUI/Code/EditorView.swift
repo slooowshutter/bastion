@@ -249,6 +249,8 @@ public final class EditorView: NSView {
     private let web = Theme.Code.Web.isOn
     private var storedModel = EditorModel()
     private var shownDocument: EditorDocument?
+    /// Card A917. The line of a diff that opened the file, until its text is read.
+    private var lineToShow: Int?
     private var hasAppliedDocument = false
     private var lastDirty = false
 
@@ -309,6 +311,23 @@ public final class EditorView: NSView {
         codeView.text = document?.text ?? ""
         codeView.language = CodeLanguage.of(path: document?.path ?? "")
         codeView.isEditable = document != nil && document?.readOnly == nil
+        if document != nil, let line = lineToShow {
+            lineToShow = nil
+            codeView.show(line: line, flash: true)
+        }
+    }
+
+    /// Card A917. Puts the cursor at the start of `line` (from 1), the line
+    /// in the middle of the code with the flash of a line of a diff, as the
+    /// peek does: the dock opens a clicked line of a diff in the editor, not
+    /// in a peek. Before the file is read, the line waits for its text.
+    func show(line: Int) {
+        guard storedModel.document != nil else {
+            lineToShow = line
+            return
+        }
+        lineToShow = nil
+        codeView.show(line: line, flash: true)
     }
 
     private var canSave: Bool {

@@ -195,11 +195,17 @@ final class DockReviewHost: ReviewHost {
 
     /// The dock has no peek window: a file that design 15 would peek at
     /// opens as a tab, as the peek's "Open full" opens it, and comes in
-    /// front. A second open of the same file brings its tab forward.
+    /// front. A second open of the same file brings its tab forward. Card
+    /// A917: the line that the peek would show (a click on a line of the
+    /// diff) goes with the file into its editor.
     func setPeek(_ view: NSView?) {
         guard let peek = view as? PeekView else { return }
+        let (path, line) = (peek.model.path, peek.model.line)
         peek.onAction?(.openFull)
-        if let cover { bringForward(cover.path) }
+        guard let cover else { return }
+        bringForward(cover.path)
+        // Another file stays when the person kept its text that is not saved.
+        if let line, cover.path == path { (cover.view as? EditorView)?.show(line: line) }
     }
 
     /// The editor is the view of a tab `file:<path>`, titled with the name
