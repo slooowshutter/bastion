@@ -1721,6 +1721,15 @@ fn body_name(body: &Body) -> &'static str {
         Body::SetPushKey(_) => "set_push_key",
         Body::BeginPairing(_) => "begin_pairing",
         Body::EndPairing(_) => "end_pairing",
+        // Part 8 (CONTRACTS-8.md 3.1). The arms that run them come with S8.
+        Body::PreviewMove(_) => "preview_move",
+        Body::MoveOutPrepare(_) => "move_out_prepare",
+        Body::MoveRead(_) => "move_read",
+        Body::MoveOutFinish(_) => "move_out_finish",
+        Body::MoveCancel(_) => "move_cancel",
+        Body::MoveInBegin(_) => "move_in_begin",
+        Body::MoveWrite(_) => "move_write",
+        Body::MoveInFinish(_) => "move_in_finish",
     }
 }
 

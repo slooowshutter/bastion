@@ -782,6 +782,8 @@ async fn workspace(paths: &Paths, command: WorkspaceCommand) -> Result<(), Strin
                 Body::DeleteWorkspace(pb::DeleteWorkspace {
                     workspace_id: find(&id)?,
                     name,
+                    // The second confirmation of a changed old copy is the app's (CONTRACTS-8.md 7.12).
+                    even_if_changed: false,
                 }),
             )
             .await?;

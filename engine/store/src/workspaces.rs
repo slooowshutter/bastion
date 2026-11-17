@@ -74,6 +74,12 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         setup_terminal_id: row.get("setup_terminal_id")?,
         created_ms: u64_of(created_ms, "created_ms")?,
         archived_ms: u64_of(archived_ms.unwrap_or(0), "archived_ms")?,
+        // Part 8 (CONTRACTS-8.md 10.1). A stub of the drafts of C8: shared
+        // change S8 reads the four columns of 0006_part8.sql here.
+        moved_to_host_id: String::new(),
+        moved_ms: 0,
+        came_from_host_id: String::new(),
+        move_id: String::new(),
     })
 }
 
