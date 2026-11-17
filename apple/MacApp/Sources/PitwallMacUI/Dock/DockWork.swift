@@ -28,6 +28,32 @@ final class DockWorkShell: WorkShell {
         DockPanel(id: Self.panelID, title: "Workspaces", view: view)
     }
 
+    init() {
+        view.beforePlacing = { [weak self] in self?.showMarks() }
+    }
+
+    /// Card A914. The marks of the list's rows: the state of the agents of
+    /// each workspace of the host that the list shows, as design 15's rail
+    /// shows it (`ChatController.decorate`): a ready workspace with chats
+    /// has the dot of its chats. The chat is the window's, which joins
+    /// after the work: so this runs at each placing of the tab too.
+    private func showMarks() {
+        guard let list = (view.list as? WorkPanelView)?.list else { return }
+        let dots = agentDots()
+        if list.agentDots != dots { list.agentDots = dots }
+    }
+
+    private func agentDots() -> [String: AgentDot] {
+        guard let work, let hostID = work.currentHostID, let chat = (dock?.window?.windowController as? DockWindowController)?.chat,
+            let state = work.hosts().first(where: { $0.chip.id == hostID })?.work
+        else { return [:] }
+        var dots: [String: AgentDot] = [:]
+        for workspace in state.workspaces where workspace.state == .ready && !chat.chats(ofWorkspace: workspace.workspaceID, onHost: hostID).isEmpty {
+            dots[workspace.workspaceID] = chat.dot(ofWorkspace: workspace.workspaceID, onHost: hostID)
+        }
+        return dots
+    }
+
     /// Joins the dock, its title bar and the controller: each change of the
     /// work draws here (`render`), and it draws once now.
     func join(_ dock: DockView, root: DockRootView, work: WorkController) {
@@ -70,8 +96,10 @@ final class DockWorkShell: WorkShell {
     }
 
     /// The list fills the tab: the tab's width, not design 15's `width`.
+    /// Each render of the work gives it the marks of the agents again.
     func setPanel(_ view: NSView?, width: CGFloat) {
         self.view.setList(view)
+        showMarks()
     }
 
     func setSheet(_ view: NSView?) {
@@ -86,8 +114,9 @@ final class DockWorkShell: WorkShell {
 }
 
 /// The view of the tab Workspaces: design 15's panel of the list over the
-/// whole tab, and at its foot, under a line, the bar of the selected
-/// workspace while it is not ready (setting up, failed, archiving).
+/// whole tab, and at its foot the bar of the selected workspace while it is
+/// not ready (setting up, failed, archiving). Card A914: the bar has the
+/// list's quiet look, on `tint` and rounded as a row, with no rule.
 @MainActor
 final class DockWorkView: NSView {
     /// Design 15's panel draws a line on its right edge, where it meets the
@@ -100,6 +129,9 @@ final class DockWorkView: NSView {
     /// The bar of the selected workspace, and its height.
     private(set) var bar: NSView?
     private var barHeight: CGFloat = 0
+    /// Card A914. Called before each placing: the shell gives the list the
+    /// marks of the agents.
+    var beforePlacing: (() -> Void)?
 
     init() {
         super.init(frame: .zero)
@@ -124,7 +156,11 @@ final class DockWorkView: NSView {
         if bar !== view {
             bar?.removeFromSuperview()
             bar = view
-            if let view { addSubview(view) }
+            if let view {
+                // It sits on the card that `draw` paints, not on a color of its own.
+                view.layer?.backgroundColor = nil
+                addSubview(view)
+            }
         }
         barHeight = view == nil ? 0 : height
         needsLayout = true
@@ -142,15 +178,19 @@ final class DockWorkView: NSView {
     }
 
     private func place() {
+        beforePlacing?()
         let foot = bar == nil ? 0 : barHeight + DockMetrics.line
         list?.frame = CGRect(x: 0, y: 0, width: bounds.width + Self.panelEdge, height: max(0, bounds.height - foot))
         bar?.frame = CGRect(x: 0, y: bounds.height - barHeight, width: bounds.width, height: barHeight)
     }
 
-    /// The line between the list and the bar.
+    /// The card under the bar: `tint`, inside the list's side padding, with
+    /// the corners of a row of the list.
     override func draw(_ dirtyRect: NSRect) {
         guard bar != nil else { return }
-        Theme.Color.line.setFill()
-        CGRect(x: 0, y: bounds.height - barHeight - DockMetrics.line, width: bounds.width, height: DockMetrics.line).fill(using: .sourceOver)
+        let inset = Theme.List.inset
+        let card = CGRect(x: inset, y: bounds.height - barHeight + 2, width: max(0, bounds.width - 2 * inset), height: max(0, barHeight - 4))
+        Theme.Color.hoverWash.setFill()
+        NSBezierPath(roundedRect: card, xRadius: Theme.List.rowRadius, yRadius: Theme.List.rowRadius).fill()
     }
 }

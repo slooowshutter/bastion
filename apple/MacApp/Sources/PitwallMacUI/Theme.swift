@@ -40,6 +40,9 @@ public enum Theme {
         /// both looks: design 15's value is the one its views use today.
         let agentText, composerBorder, sendOff, toolBox, approvalBoxFill: NSColor
         let approvalWarm, approvalWarmSoft: NSColor
+        /// Card A914. The web's `mute` and `faint` for the list of
+        /// workspaces (`Theme.List`). Design 15's list never reads them.
+        let listMute, listFaint: NSColor
 
         /// Design 15's colors: `Color` with no style.
         static let design15 = Palette(
@@ -72,7 +75,9 @@ public enum Theme {
             toolBox: .clear,
             approvalBoxFill: NSColor(srgbHex: 0x000000),
             approvalWarm: NSColor(srgbHex: 0xf5894d),
-            approvalWarmSoft: NSColor(srgbHex: 0xa0a0a6))
+            approvalWarmSoft: NSColor(srgbHex: 0xa0a0a6),
+            listMute: NSColor(srgbHex: 0x6c6c73),
+            listFaint: NSColor(srgbHex: 0x3f3f45))
     }
 
     /// Card A912. `a` at the share `t` over `b`, in sRGB.
@@ -1071,6 +1076,115 @@ public enum Theme {
         public static let tableHeadSize: CGFloat = 11
     }
 
+    /// Card A914. The list of workspaces in the web's look: the tab
+    /// Workspaces of the dock (`testing-ui/app/variants/v11-graphite-dock.tsx`,
+    /// `WorkspacesPanel` 327 to 409, `StateMark` 297, the arc of `Working`
+    /// 277). The list reads these only while `webLook` is true: design 15's
+    /// list keeps its own numbers. Tailwind's units: `px-2` is 8, `h-7` 28.
+    /// The web's `press` and `tint` are `Color.hover` and `Color.hoverWash`
+    /// in a theme; its `text` and `soft` are ours.
+    public enum List {
+        /// True while a style is set (the dock's window lives).
+        public static var webLook: Bool { chat.isWeb }
+
+        /// The web's `mute` and `faint` (`p`, 70 and 71). Graphite's are
+        /// #908F89 and #63625E: its `soft` at 83 and 52 percent over its
+        /// `window`. Each theme gets the same shares of its own.
+        public static var mute: NSColor { palette.listMute }
+        public static var faint: NSColor { palette.listFaint }
+
+        /// The list `px-2 pb-3` (342); ours: 8 above the first heading.
+        public static let inset: CGFloat = 8
+        public static let top: CGFloat = 8
+        public static let bottom: CGFloat = 12
+        /// The groups `mt-4` apart (346).
+        public static let groupGap: CGFloat = 16
+        /// Ours: the projects of an organization, 6 apart.
+        public static let projectGap: CGFloat = 6
+
+        /// A heading (349): `h-7 gap-2 rounded-lg px-3 text-[12.5px]` in
+        /// `mute`, `text` under the pointer; its count in `faint`; at its
+        /// right a chevron of 14 that shows under the pointer, and always
+        /// when the group is folded.
+        public static let headingHeight: CGFloat = 28
+        public static let headingPaddingX: CGFloat = 12
+        public static let headingSize: CGFloat = 12.5
+        public static let headingGap: CGFloat = 8
+        public static let chevron: CGFloat = 14
+        /// Ours: the buttons of a heading (settings, new workspace), design
+        /// 15's icons of 12 on 20, 2 apart, left of the chevron. They show
+        /// under the pointer.
+        public static let headingButton: CGFloat = 20
+        public static let headingIcon: CGFloat = 12
+        public static let headingButtonGap: CGFloat = 2
+
+        /// A row (368): `mt-0.5 h-8 gap-2 rounded-[10px] px-3`; the mark in
+        /// a slot `w-[10px]`; the name `text-[13px] leading-5`, in `text`
+        /// and 500 when selected, in `text` when its agent speaks, else
+        /// `soft`; it fades out over its last 28 (`fadeRight`, 87).
+        public static let rowGap: CGFloat = 2
+        public static let rowHeight: CGFloat = 32
+        public static let rowRadius: CGFloat = 10
+        public static let rowPaddingX: CGFloat = 12
+        public static let markSlot: CGFloat = 10
+        public static let rowInnerGap: CGFloat = 8
+        public static let nameSize: CGFloat = 13
+        public static let fade: CGFloat = 28
+        /// Ours, for the step of a workspace that is setting up or failed
+        /// (the web's older picture has a second line): 12 in `mute`, the
+        /// row 48 high.
+        public static let detailSize: CGFloat = 12
+        public static let detailRowHeight: CGFloat = 48
+        /// Ours: "Try again" and "Discard" of a failed row, 22 high,
+        /// `rounded-[7px] px-2.5` on `tint`, 12 in `soft`, 4 apart.
+        public static let buttonHeight: CGFloat = 22
+        public static let buttonRadius: CGFloat = 7
+        public static let buttonPaddingX: CGFloat = 10
+        public static let buttonSize: CGFloat = 12
+        public static let buttonGap: CGFloat = 4
+
+        /// The machine of a row (390): `rounded-[5px] px-1.5 text-[11px]
+        /// leading-[18px]` on `tint`, in `soft`.
+        public static let chipSize: CGFloat = 11
+        public static let chipHeight: CGFloat = 18
+        public static let chipPaddingX: CGFloat = 6
+        public static let chipRadius: CGFloat = 5
+
+        /// The marks (297, 277): a dot `size-[7px]`, the one that needs the
+        /// owner in apricot with a ring of 3 at 16 percent; the arc of an
+        /// agent at work `size-[10px]`, a line of 1.5, `soft` at 28 percent
+        /// with a head in `soft`, a turn in 1.6 seconds.
+        public static let dot: CGFloat = 7
+        public static let dotRing: CGFloat = 3
+        public static let dotRingAlpha: CGFloat = 0.16
+        public static let arc: CGFloat = 10
+        public static let arcLine: CGFloat = 1.5
+        public static let arcTrackAlpha: CGFloat = 0.28
+        public static let arcTurn: CFTimeInterval = 1.6
+
+        /// The footer (401): `px-2 pb-2`; the button `h-10 gap-2.5
+        /// rounded-[10px] px-3`; the initial in `size-6 rounded-[7px]
+        /// text-[11.5px] font-medium`, `text` on `press`; the name 13 in
+        /// `soft`.
+        public static let footerHeight: CGFloat = 40
+        public static let footerBottom: CGFloat = 8
+        public static let footerGap: CGFloat = 10
+        public static let initialSide: CGFloat = 24
+        public static let initialRadius: CGFloat = 7
+        public static let initialSize: CGFloat = 11.5
+        public static let footerNameSize: CGFloat = 13
+
+        /// Ours: the machines in one quiet line at the top, as the web's
+        /// tabs of a group: 24 high, 12 at each side, `rounded-lg`, 12.5;
+        /// the one shown in `text` on `press`, the others in `mute`.
+        public static let machineTop: CGFloat = 8
+        public static let machineHeight: CGFloat = 24
+        public static let machinePaddingX: CGFloat = 12
+        public static let machineRadius: CGFloat = 8
+        public static let machineGap: CGFloat = 2
+        public static let machineSize: CGFloat = 12.5
+    }
+
     public enum Font {
         /// Text of the interface. Design 15 uses Inter. The app uses the
         /// system font (CONTRACTS.md section 13, item 13).
@@ -1151,7 +1265,11 @@ extension Theme.Palette {
             // and the amber of the states; its quiet words are a light warm
             // grey (515, 529): apricot at a quarter over `text` and `soft`.
             approvalWarm: Theme.mix(design15.orange, design15.amber, 0.5),
-            approvalWarmSoft: Theme.mix(Theme.mix(design15.orange, design15.amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25))
+            approvalWarmSoft: Theme.mix(Theme.mix(design15.orange, design15.amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25),
+            // Card A914. The web's `mute` (#908F89) and `faint` (#63625E)
+            // are Graphite's `soft` at 83 and 52 percent over its `window`.
+            listMute: RGB.mix(tokens.soft, tokens.window, 0.83).color(),
+            listFaint: RGB.mix(tokens.soft, tokens.window, 0.52).color())
     }
 }
 

@@ -795,6 +795,9 @@ final class WorkPanelView: FlippedView {
     private let archived = ArchivedListView(rows: [])
     private let archivedScroll = NSScrollView()
     private let archivedLine = shellLine()
+    /// Card A914. The foot of the list in the web's look: the organization
+    /// of the selected workspace. Design 15 has none: it stays hidden.
+    private let footer = ListFooterView()
 
     init() {
         super.init(frame: .zero)
@@ -818,6 +821,8 @@ final class WorkPanelView: FlippedView {
         archivedLine.isHidden = true
         addSubview(archivedScroll)
         addSubview(archivedLine)
+        footer.isHidden = true
+        addSubview(footer)
     }
 
     func showArchived(_ rows: [ArchivedRow], onAction: @escaping @MainActor (ArchivedListAction) -> Void) {
@@ -843,6 +848,17 @@ final class WorkPanelView: FlippedView {
         }
         if list.sections != sections { list.sections = sections }
         if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+        // Card A914. The usual machine is the first host: the list of
+        // another one names it on each row, as the web's rows away from home.
+        let machine = hosts.first?.id == currentHostID ? nil : hosts.first { $0.id == currentHostID }
+        if list.machine != machine { list.machine = machine }
+        let organization = sections.first { section in
+            section.projects.contains { project in project.rows.contains { $0.id == selectedWorkspaceID } }
+        }
+        if footer.name != organization?.name {
+            footer.name = organization?.name
+            needsLayout = true
+        }
     }
 
     /// The chips of the hosts shown, made again.
@@ -873,10 +889,16 @@ final class WorkPanelView: FlippedView {
             line.layer?.backgroundColor = Theme.Color.line.cgColor
         }
         makeChips()
+        footer.applyColors()
+        needsLayout = true
     }
 
     override func layout() {
         super.layout()
+        if Theme.List.webLook {
+            layoutWeb()
+            return
+        }
         let width = bounds.width - 1
         var top: CGFloat = 0
         if !chips.isEmpty {
@@ -903,6 +925,103 @@ final class WorkPanelView: FlippedView {
         list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown))
         edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
     }
+
+    /// Card A914. The web's look: the machines in one quiet line with no
+    /// rule under it, the list, the group "Archived", and the footer at the
+    /// bottom.
+    private func layoutWeb() {
+        let width = bounds.width - 1
+        let inset = Theme.List.inset
+        var top: CGFloat = 0
+        if !chips.isEmpty {
+            var x = inset
+            for chip in chips {
+                let chipWidth = chip.measuredWidth()
+                chip.frame = NSRect(x: x, y: Theme.List.machineTop, width: chipWidth, height: Theme.List.machineHeight)
+                x += chipWidth + Theme.List.machineGap
+            }
+            top = Theme.List.machineTop + Theme.List.machineHeight
+        }
+        chipLine.isHidden = true
+        footer.isHidden = footer.name == nil
+        let foot = footer.isHidden ? 0 : Theme.List.footerHeight + Theme.List.footerBottom
+        footer.frame = NSRect(
+            x: inset, y: bounds.height - Theme.List.footerBottom - Theme.List.footerHeight, width: max(0, width - 2 * inset),
+            height: Theme.List.footerHeight)
+        let wanted = archived.preferredHeight
+        let shown = wanted == 0 ? 0 : min(wanted + 8, ((bounds.height - top - foot) / 3).rounded())
+        archivedScroll.isHidden = wanted == 0
+        archivedLine.isHidden = wanted == 0
+        archivedScroll.frame = NSRect(x: 0, y: bounds.height - foot - shown, width: width, height: shown)
+        archived.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
+        archivedScroll.documentView?.frame = NSRect(x: 0, y: 0, width: width, height: wanted)
+        archivedLine.frame = NSRect(x: 0, y: bounds.height - foot - shown, width: width, height: 1)
+        list.frame = NSRect(x: 0, y: top, width: width, height: max(0, bounds.height - top - shown - foot))
+        edgeLine.frame = NSRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height)
+    }
+}
+
+/// Card A914. The foot of the list in the web's look (its `WorkspacesPanel`
+/// footer): the initial of the organization of the selected workspace in a
+/// small square on `press`, and its name in `soft`. The web shows at its
+/// right the share of the account's 5-hour window used; the list does not
+/// know it (the usage sheet asks the host only while it is open, and the
+/// chats keep their limits to themselves), so the name stands alone.
+@MainActor
+private final class ListFooterView: FlippedView {
+    /// The name of the organization. `nil`: no workspace is selected, and
+    /// the footer is hidden.
+    var name: String? {
+        didSet {
+            nameField.stringValue = name ?? ""
+            initialField.stringValue = name?.first.map { String($0).uppercased() } ?? ""
+            toolTip = name
+            setAccessibilityLabel(name)
+            needsLayout = true
+        }
+    }
+
+    private let square = NSView()
+    private let initialField = shellLabel("", font: Theme.Font.ui(Theme.List.initialSize, .medium), color: Theme.Color.text)
+    private let nameField = FadingLabel.make("", font: Theme.Font.ui(Theme.List.footerNameSize), color: Theme.Color.soft)
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(WorkID.footer)
+        nameField.identifier = NSUserInterfaceItemIdentifier(WorkID.footerName)
+        square.wantsLayer = true
+        square.layer?.cornerRadius = Theme.List.initialRadius
+        square.addSubview(initialField)
+        addSubview(square)
+        addSubview(nameField)
+        applyColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ListFooterView is made in code")
+    }
+
+    func applyColors() {
+        square.layer?.backgroundColor = Theme.Color.hover.cgColor
+        initialField.textColor = Theme.Color.text
+        nameField.textColor = Theme.Color.soft
+    }
+
+    override func layout() {
+        super.layout()
+        let side = Theme.List.initialSide
+        let left = Theme.List.rowPaddingX
+        square.frame = NSRect(x: left, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        let initial = fittedSize(initialField)
+        initialField.frame = NSRect(
+            x: ((side - initial.width) / 2).rounded(), y: ((side - initial.height) / 2).rounded(), width: initial.width, height: initial.height)
+        let nameLeft = left + side + Theme.List.footerGap
+        let size = fittedSize(nameField)
+        nameField.frame = NSRect(
+            x: nameLeft, y: ((bounds.height - size.height) / 2).rounded(), width: max(0, bounds.width - Theme.List.rowPaddingX - nameLeft),
+            height: size.height)
+    }
 }
 
 /// One host at the top of the panel: its dot and its name. The chip of the
@@ -911,8 +1030,24 @@ final class WorkPanelView: FlippedView {
 private final class HostChipButton: ShellButton {
     private let dot = NSView()
     private let label: NSTextField
+    /// Card A914. In the web's look: no dot and no border; the machine shown
+    /// in `text` on `press`, another in `mute`, on `tint` under the pointer.
+    private let isWeb = Theme.List.webLook
+    private let selected: Bool
 
     init(host: HostChip, selected: Bool) {
+        self.selected = selected
+        if isWeb {
+            label = shellLabel(host.name, font: Theme.Font.ui(Theme.List.machineSize), color: selected ? Theme.Color.text : Theme.List.mute)
+            super.init(frame: .zero)
+            identifier = NSUserInterfaceItemIdentifier(WorkShellID.host(host.id))
+            toolTip = host.name
+            setAccessibilityLabel(host.name)
+            layer?.cornerRadius = Theme.List.machineRadius
+            layer?.backgroundColor = selected ? Theme.Color.hover.cgColor : nil
+            addSubview(label)
+            return
+        }
         label = shellLabel(
             host.name, font: Theme.Font.ui(Theme.Metric.headerMetaSize, selected ? .medium : .regular),
             color: selected ? Theme.Color.text : Theme.Color.soft)
@@ -936,11 +1071,43 @@ private final class HostChipButton: ShellButton {
     }
 
     func measuredWidth() -> CGFloat {
-        10 + Theme.Metric.tabDot + 6 + fittedSize(label).width + 10
+        if isWeb { return fittedSize(label).width + 2 * Theme.List.machinePaddingX }
+        return 10 + Theme.Metric.tabDot + 6 + fittedSize(label).width + 10
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        guard isWeb else { return }
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard isWeb, !selected else {
+            super.mouseEntered(with: event)
+            return
+        }
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+        label.textColor = Theme.Color.soft
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard isWeb, !selected else {
+            super.mouseExited(with: event)
+            return
+        }
+        layer?.backgroundColor = nil
+        label.textColor = Theme.List.mute
     }
 
     override func layout() {
         super.layout()
+        if isWeb {
+            let size = fittedSize(label)
+            label.frame = NSRect(
+                x: Theme.List.machinePaddingX, y: ((bounds.height - size.height) / 2).rounded(), width: size.width, height: size.height)
+            return
+        }
         let side = Theme.Metric.tabDot
         let size = fittedSize(label)
         dot.frame = NSRect(x: 10, y: (bounds.height - side) / 2, width: side, height: side)
