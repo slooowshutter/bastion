@@ -15,8 +15,14 @@ public enum Theme {
         didSet {
             guard style != oldValue else { return }
             palette = style.map(Palette.init) ?? .design15
+            chat = style == nil ? .design15 : .web
         }
     }
+
+    /// Card A912. The lengths of the chat for one style: design 15's with
+    /// no style, the web's (`ChatLook.web`) with one. Written only on the
+    /// main actor, by `style`.
+    nonisolated(unsafe) private static var chat = ChatLook.design15
 
     /// The colors that `Color` gives, made once for each style: a read
     /// makes no color. Written only on the main actor, by `style`.
@@ -30,6 +36,10 @@ public enum Theme {
         /// Card A909. The six colors of `Theme.Chat` that follow the theme.
         let codeBackground, linkUnderline, toolHeadHover, keyCapBackground: NSColor
         let composerFocusBorder, composerPlaceholder: NSColor
+        /// Card A912. The colors of the web's chat that the views read in
+        /// both looks: design 15's value is the one its views use today.
+        let agentText, composerBorder, sendOff, toolBox, approvalBoxFill: NSColor
+        let approvalWarm, approvalWarmSoft: NSColor
 
         /// Design 15's colors: `Color` with no style.
         static let design15 = Palette(
@@ -55,7 +65,23 @@ public enum Theme {
             toolHeadHover: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.05),
             keyCapBackground: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.04),
             composerFocusBorder: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.25),
-            composerPlaceholder: NSColor(srgbHex: 0x55555b))
+            composerPlaceholder: NSColor(srgbHex: 0x55555b),
+            agentText: NSColor(srgbHex: 0xd0d0d4),
+            composerBorder: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14),
+            sendOff: NSColor(srgbHex: 0x131314),
+            toolBox: .clear,
+            approvalBoxFill: NSColor(srgbHex: 0x000000),
+            approvalWarm: NSColor(srgbHex: 0xf5894d),
+            approvalWarmSoft: NSColor(srgbHex: 0xa0a0a6))
+    }
+
+    /// Card A912. `a` at the share `t` over `b`, in sRGB.
+    static func mix(_ a: NSColor, _ b: NSColor, _ t: CGFloat) -> NSColor {
+        guard let a = a.usingColorSpace(.sRGB), let b = b.usingColorSpace(.sRGB) else { return a }
+        func part(_ x: CGFloat, _ y: CGFloat) -> CGFloat { x * t + y * (1 - t) }
+        return NSColor(
+            srgbRed: part(a.redComponent, b.redComponent), green: part(a.greenComponent, b.greenComponent),
+            blue: part(a.blueComponent, b.blueComponent), alpha: part(a.alphaComponent, b.alphaComponent))
     }
 
     /// The colors of the chat and the shell. With no `style`, design 15's.
@@ -158,29 +184,38 @@ public enum Theme {
     /// the minimum and the maximum line height of its paragraph style. The
     /// number after each value is its line in `v15-focus-peek.tsx`. "Ours"
     /// marks a part that design 15 does not draw.
+    ///
+    /// Card A912. A value that is a `var` follows `Theme.style`: with no
+    /// style it is design 15's, as written here; with one it is the web's
+    /// Graphite Dock chat, in `ChatLook.web` with the web's line for each.
     public enum Chat {
+        /// True while the chat wears the web's look: a style is set (the
+        /// dock window). A view draws a block of another shape then (the
+        /// owner's message in a bubble, the meta line as one sentence).
+        public static var webLook: Bool { chat.isWeb }
+
         // MARK: The column
 
         /// The column of the chat with its side padding. 395.
-        public static let columnWidth: CGFloat = 680
+        public static var columnWidth: CGFloat { chat.columnWidth }
         /// Inside the column, at each side. So text is at most 648 wide. 395.
-        public static let sidePadding: CGFloat = 16
+        public static var sidePadding: CGFloat { chat.sidePadding }
         /// Above the first row. 395.
-        public static let topPadding: CGFloat = 40
+        public static var topPadding: CGFloat { chat.topPadding }
         /// Under the last row. 395.
-        public static let bottomPadding: CGFloat = 48
+        public static var bottomPadding: CGFloat { chat.bottomPadding }
         /// `ChatGap.message`: above a message of the owner and above the answer after it. 395.
-        public static let gapMessage: CGFloat = 36
+        public static var gapMessage: CGFloat { chat.gapMessage }
         /// `ChatGap.block`: between the blocks of one answer. 414.
-        public static let gapBlock: CGFloat = 16
+        public static var gapBlock: CGFloat { chat.gapBlock }
         /// `ChatGap.paragraph`: between the blocks of one text. 306.
-        public static let gapParagraph: CGFloat = 12
+        public static var gapParagraph: CGFloat { chat.gapParagraph }
         /// `ChatGap.listItem`: between the items of one list. 311.
-        public static let gapListItem: CGFloat = 8
+        public static var gapListItem: CGFloat { chat.gapListItem }
         /// The list counts as "at the bottom" within this distance. Ours.
         public static let stickDistance: CGFloat = 24
         /// The text of an empty chat: its size, in `mute`, centered. 397.
-        public static let emptySize: CGFloat = 16
+        public static var emptySize: CGFloat { chat.emptySize }
         /// The text of an empty chat starts this far under the top padding. 397.
         public static let emptyTop: CGFloat = 128
 
@@ -195,49 +230,49 @@ public enum Theme {
         /// Between the name line and the text. 404.
         public static let userNameBelow: CGFloat = 6
         /// The text of the owner: medium, in `text`. 409.
-        public static let userTextSize: CGFloat = 19
-        public static let userTextWeight = NSFont.Weight.medium
+        public static var userTextSize: CGFloat { chat.userTextSize }
+        public static var userTextWeight: NSFont.Weight { chat.userTextWeight }
         /// 19 times 1.5. 409.
-        public static let userTextLineHeight: CGFloat = 28.5
+        public static var userTextLineHeight: CGFloat { chat.userTextLineHeight }
         /// Inline code in a message of the owner. 409.
-        public static let userCodeSize: CGFloat = 15
+        public static var userCodeSize: CGFloat { chat.userCodeSize }
         /// "Restore to here": size, in `mute`, `text` under the pointer. Ours.
         public static let restoreSize: CGFloat = 12
 
         // MARK: A text of the agent
 
         /// The text of the agent, in `body`. 306.
-        public static let textSize: CGFloat = 16
+        public static var textSize: CGFloat { chat.textSize }
         /// 16 times 1.7. 306.
-        public static let textLineHeight: CGFloat = 27.2
+        public static var textLineHeight: CGFloat { chat.textLineHeight }
         /// Bold text: this weight, in `text`. 309.
-        public static let boldWeight = NSFont.Weight.semibold
+        public static var boldWeight: NSFont.Weight { chat.boldWeight }
         /// Inline code: monospaced, in `text`. 307.
-        public static let codeSize: CGFloat = 13.5
+        public static var codeSize: CGFloat { chat.codeSize }
         /// Behind inline code: white at 9 percent. 307.
         public static var codeBackground: NSColor { palette.codeBackground }
         /// Behind inline code: the radius, and the space around the text. 307.
-        public static let codeRadius: CGFloat = 6
-        public static let codePaddingX: CGFloat = 6
-        public static let codePaddingY: CGFloat = 2
+        public static var codeRadius: CGFloat { chat.codeRadius }
+        public static var codePaddingX: CGFloat { chat.codePaddingX }
+        public static var codePaddingY: CGFloat { chat.codePaddingY }
         /// A link is `text` with a line under it: white at 35 percent. 308.
         public static var linkUnderline: NSColor { palette.linkUnderline }
         /// Headings of level 1, 2, and 3 or more: semibold, in `text`. Ours, on the scale of 306.
-        public static let heading1Size: CGFloat = 20
-        public static let heading2Size: CGFloat = 17
-        public static let heading3Size: CGFloat = 16
+        public static var heading1Size: CGFloat { chat.heading1Size }
+        public static var heading2Size: CGFloat { chat.heading2Size }
+        public static var heading3Size: CGFloat { chat.heading3Size }
         public static let headingWeight = NSFont.Weight.semibold
         /// The line height of a heading is its size times this. Ours.
         public static let headingLineHeightFactor: CGFloat = 1.4
         /// The bullet "•" or the number "1." of a list item, in `faint`. 310.
         /// The text of the item starts this far after the mark starts. `parts.tsx` 254.
-        public static let listIndent: CGFloat = 20
+        public static var listIndent: CGFloat { chat.listIndent }
         /// Each level of a nested list is this much more to the right. Ours.
-        public static let listLevelIndent: CGFloat = 20
+        public static var listLevelIndent: CGFloat { chat.listLevelIndent }
         /// A quote: a bar of this width in `line` at the left, the text in `soft`. Ours.
         public static let quoteBarWidth: CGFloat = 2
         /// From the left edge of the bar to the text of the quote. Ours.
-        public static let quoteIndent: CGFloat = 14
+        public static var quoteIndent: CGFloat { chat.quoteIndent }
         /// A rule: a line of this height in `line`, with `ruleSpace` above and under it. Ours.
         public static let ruleHeight: CGFloat = 1
         public static let ruleSpace: CGFloat = 8
@@ -245,11 +280,11 @@ public enum Theme {
         // MARK: A code block (ours, in the language of the approval box, 361)
 
         /// The code: monospaced, in `body`, on `surface`, with a border of 1 in `line`.
-        public static let codeBlockSize: CGFloat = 13
-        public static let codeBlockLineHeight: CGFloat = 20
-        public static let codeBlockRadius: CGFloat = 10
-        public static let codeBlockPaddingX: CGFloat = 14
-        public static let codeBlockPaddingY: CGFloat = 12
+        public static var codeBlockSize: CGFloat { chat.codeBlockSize }
+        public static var codeBlockLineHeight: CGFloat { chat.codeBlockLineHeight }
+        public static var codeBlockRadius: CGFloat { chat.codeBlockRadius }
+        public static var codeBlockPaddingX: CGFloat { chat.codeBlockPaddingX }
+        public static var codeBlockPaddingY: CGFloat { chat.codeBlockPaddingY }
         /// The head line: the language at the left and "Copy" at the right,
         /// both in `mute`, with a line of 1 in `line` under it.
         public static let codeBlockHeadHeight: CGFloat = 28
@@ -261,47 +296,47 @@ public enum Theme {
         /// above and under. Lines of 1 in `line` between rows and columns and
         /// around the table. The head row is semibold in `text`.
         public static let tableCellPadding: CGFloat = 12
-        public static let tableTextSize: CGFloat = 14
-        public static let tableLineHeight: CGFloat = 22
+        public static var tableTextSize: CGFloat { chat.tableTextSize }
+        public static var tableLineHeight: CGFloat { chat.tableLineHeight }
         public static let tableRadius: CGFloat = 10
 
         // MARK: The end of a turn, a notice, "Working"
 
         /// The line at the end of a turn, in `faint`. 418.
-        public static let turnEndSize: CGFloat = 12
+        public static var turnEndSize: CGFloat { chat.turnEndSize }
         /// The height of that line. 418.
-        public static let turnEndLineHeight: CGFloat = 18
+        public static var turnEndLineHeight: CGFloat { chat.turnEndLineHeight }
         /// Between its parts. 418.
         public static let turnEndGap: CGFloat = 10
         /// A notice, and "Files restored": size and line height. Info is
         /// `mute`, a warning is `amber`, an error is `del`. Ours.
-        public static let noticeSize: CGFloat = 13.5
+        public static var noticeSize: CGFloat { chat.noticeSize }
         public static let noticeLineHeight: CGFloat = 20
         /// "Working": the text size, in `mute`. 427.
-        public static let workingSize: CGFloat = 14
+        public static var workingSize: CGFloat { chat.workingSize }
         /// The height of the row of "Working". 427.
         public static let workingLineHeight: CGFloat = 20
         /// The dot before "Working", in `amber`. It pulses. 428.
-        public static let workingDot: CGFloat = 8
+        public static var workingDot: CGFloat { chat.workingDot }
         /// Between the dot and "Working". 427.
         public static let workingGap: CGFloat = 10
 
         // MARK: A group of tool calls
 
         /// The head of a group and each line of it: text size and line height. 273, 331.
-        public static let toolSize: CGFloat = 13.5
-        public static let toolLineHeight: CGFloat = 26
+        public static var toolSize: CGFloat { chat.toolSize }
+        public static var toolLineHeight: CGFloat { chat.toolLineHeight }
         /// The head of a group: its height (26 and 4 above and under). 331.
-        public static let toolHeadHeight: CGFloat = 34
+        public static var toolHeadHeight: CGFloat { chat.toolHeadHeight }
         public static let toolHeadRadius: CGFloat = 8
         /// Behind the head while the pointer is over it: white at 5 percent. 331.
         public static var toolHeadHover: NSColor { palette.toolHeadHover }
         /// The chevron of a group. 332.
-        public static let toolChevron: CGFloat = 16
+        public static var toolChevron: CGFloat { chat.toolChevron }
         /// Between the chevron and the title, and between the parts of a line. 273, 331.
-        public static let toolGap: CGFloat = 10
+        public static var toolGap: CGFloat { chat.toolGap }
         /// The check at the right of a group of one call that is done. 336.
-        public static let toolCheck: CGFloat = 14
+        public static var toolCheck: CGFloat { chat.toolCheck }
         /// Between the check and its word. 335.
         public static let toolCheckGap: CGFloat = 6
         /// The spinner of a group or a line that runs. Ours.
@@ -313,11 +348,11 @@ public enum Theme {
         /// Between the head and the first line. 341.
         public static let toolLinesTop: CGFloat = 4
         /// The column of the verb, in `mute`. 274.
-        public static let toolVerbWidth: CGFloat = 62
+        public static var toolVerbWidth: CGFloat { chat.toolVerbWidth }
         /// The name of a call: monospaced, in `body`. 278.
-        public static let toolNameSize: CGFloat = 12.5
+        public static var toolNameSize: CGFloat { chat.toolNameSize }
         /// The status at the right of a line: monospaced. 286.
-        public static let toolMetaSize: CGFloat = 11.5
+        public static var toolMetaSize: CGFloat { chat.toolMetaSize }
         /// The command and the output of a call: monospaced, the command in
         /// `body`, the output in `soft`. Ours.
         public static let outputSize: CGFloat = 12
@@ -333,27 +368,27 @@ public enum Theme {
 
         /// The line of a reasoning: the title in `mute`, then the first line
         /// of the text in `faint`. 317.
-        public static let reasoningSize: CGFloat = 13.5
-        public static let reasoningLineHeight: CGFloat = 26
+        public static var reasoningSize: CGFloat { chat.reasoningSize }
+        public static var reasoningLineHeight: CGFloat { chat.reasoningLineHeight }
         /// The icon before the title, in `mute`. 318.
-        public static let reasoningIcon: CGFloat = 16
+        public static var reasoningIcon: CGFloat { chat.reasoningIcon }
         /// Between the icon, the title and the first line. 317.
-        public static let reasoningGap: CGFloat = 10
+        public static var reasoningGap: CGFloat { chat.reasoningGap }
         /// The open text, in `mute`: its line height. Ours.
-        public static let reasoningTextLineHeight: CGFloat = 21
+        public static var reasoningTextLineHeight: CGFloat { chat.reasoningTextLineHeight }
 
         // MARK: An approval card
 
         /// The card: `surface`, a border of 1. 353.
-        public static let approvalRadius: CGFloat = 16
-        public static let approvalPadding: CGFloat = 20
+        public static var approvalRadius: CGFloat { chat.approvalRadius }
+        public static var approvalPadding: CGFloat { chat.approvalPadding }
         /// The border of a card that waits: `orange` at 50 percent. Else `line`. 353.
         public static let approvalWaitingBorder = NSColor(srgbRed: 245 / 255, green: 137 / 255, blue: 77 / 255, alpha: 0.5)
         /// The title line, in `soft`. The name of the machine is medium, in `text`. 354.
-        public static let approvalTitleSize: CGFloat = 14
+        public static var approvalTitleSize: CGFloat { chat.approvalTitleSize }
         public static let approvalTitleHeight: CGFloat = 20
         /// The icon before the title, in `orange`. 355.
-        public static let approvalIcon: CGFloat = 18
+        public static var approvalIcon: CGFloat { chat.approvalIcon }
         /// Between the icon, the title and the machine. 354.
         public static let approvalTitleGap: CGFloat = 10
         /// The dot of the machine, and the space between it and the name. 357, 358.
@@ -361,17 +396,17 @@ public enum Theme {
         public static let approvalHostGap: CGFloat = 6
         /// The detail under the title line, in `soft`: one line. Ours.
         public static let approvalDetailTop: CGFloat = 4
-        public static let approvalDetailSize: CGFloat = 12.5
-        public static let approvalDetailHeight: CGFloat = 18
+        public static var approvalDetailSize: CGFloat { chat.approvalDetailSize }
+        public static var approvalDetailHeight: CGFloat { chat.approvalDetailHeight }
         /// The box under the title: monospaced, in `text`, on `bg`, with a
         /// line of 1 in `line` inside its edge. "$ " is in `mute`. The body
         /// after the first text (a file, a change) is in `soft`. 361.
-        public static let approvalBoxTop: CGFloat = 12
-        public static let approvalBoxSize: CGFloat = 13.5
+        public static var approvalBoxTop: CGFloat { chat.approvalBoxTop }
+        public static var approvalBoxSize: CGFloat { chat.approvalBoxSize }
         public static let approvalBoxLineHeight: CGFloat = 20
         public static let approvalBoxRadius: CGFloat = 8
-        public static let approvalBoxPaddingX: CGFloat = 14
-        public static let approvalBoxPaddingY: CGFloat = 10
+        public static var approvalBoxPaddingX: CGFloat { chat.approvalBoxPaddingX }
+        public static var approvalBoxPaddingY: CGFloat { chat.approvalBoxPaddingY }
         /// The box is at most this many lines high. A longer text scrolls inside it. Ours.
         public static let approvalBoxMaxLines = 8
         /// A note under the box: its text size, the height of one note, and
@@ -382,18 +417,18 @@ public enum Theme {
         /// The opacity of "Allow" while it is off. Ours.
         public static let approvalOffOpacity: CGFloat = 0.4
         /// Between the box and the buttons. 366.
-        public static let approvalButtonsTop: CGFloat = 16
+        public static var approvalButtonsTop: CGFloat { chat.approvalButtonsTop }
         /// "Allow" and "Deny": a pill of this height. 367.
-        public static let approvalButtonHeight: CGFloat = 36
-        public static let approvalButtonSize: CGFloat = 14
+        public static var approvalButtonHeight: CGFloat { chat.approvalButtonHeight }
+        public static var approvalButtonSize: CGFloat { chat.approvalButtonSize }
         /// Between the two buttons. 366.
         public static let approvalButtonGap: CGFloat = 8
         /// "Allow": `text` behind, the word semibold in `bg`. 367.
-        public static let approvalAllowPaddingX: CGFloat = 20
-        public static let approvalAllowWeight = NSFont.Weight.semibold
+        public static var approvalAllowPaddingX: CGFloat { chat.approvalAllowPaddingX }
+        public static var approvalAllowWeight: NSFont.Weight { chat.approvalAllowWeight }
         /// "Deny": nothing behind, the word medium in `soft`. 373.
-        public static let approvalDenyPaddingX: CGFloat = 16
-        public static let approvalDenyWeight = NSFont.Weight.medium
+        public static var approvalDenyPaddingX: CGFloat { chat.approvalDenyPaddingX }
+        public static var approvalDenyWeight: NSFont.Weight { chat.approvalDenyWeight }
         /// The hint at the right of the buttons, in `mute`. 376.
         public static let hintSize: CGFloat = 12
         /// Between the parts of the hint. 376.
@@ -409,22 +444,22 @@ public enum Theme {
         // MARK: The composer
 
         /// The box is at most this wide, centered. 443.
-        public static let composerMaxWidth: CGFloat = 712
+        public static var composerMaxWidth: CGFloat { chat.composerMaxWidth }
         /// At each side of the box when the pane is narrow. 442.
-        public static let composerSidePadding: CGFloat = 16
+        public static var composerSidePadding: CGFloat { chat.composerSidePadding }
         /// Under the box. 442.
-        public static let composerBottomPadding: CGFloat = 24
+        public static var composerBottomPadding: CGFloat { chat.composerBottomPadding }
         /// The box: `surface`, a border of 1 in `lineStrong`. 443.
-        public static let composerRadius: CGFloat = 20
+        public static var composerRadius: CGFloat { chat.composerRadius }
         /// The border while the text has the keyboard: white at 25 percent. 443.
         public static var composerFocusBorder: NSColor { palette.composerFocusBorder }
         /// The text, in `text`. 455.
-        public static let composerTextSize: CGFloat = 16
+        public static var composerTextSize: CGFloat { chat.composerTextSize }
         /// 16 times 1.5. 455.
-        public static let composerLineHeight: CGFloat = 24
+        public static var composerLineHeight: CGFloat { chat.composerLineHeight }
         /// At each side of the text, and above it. 455.
-        public static let composerPaddingX: CGFloat = 20
-        public static let composerPaddingTop: CGFloat = 16
+        public static var composerPaddingX: CGFloat { chat.composerPaddingX }
+        public static var composerPaddingTop: CGFloat { chat.composerPaddingTop }
         /// The text is at least this many lines high. 453.
         public static let composerMinLines = 2
         /// The text grows to this many lines, then it scrolls. Ours.
@@ -433,34 +468,34 @@ public enum Theme {
         public static var composerPlaceholder: NSColor { palette.composerPlaceholder }
         /// The row of controls under the text: its height (the send button),
         /// the space above it, under it and at its sides, and between two controls. 458.
-        public static let controlRowHeight: CGFloat = 32
+        public static var controlRowHeight: CGFloat { chat.controlRowHeight }
         public static let controlRowTop: CGFloat = 4
-        public static let controlRowBottom: CGFloat = 12
-        public static let controlRowPaddingX: CGFloat = 12
-        public static let controlGap: CGFloat = 4
+        public static var controlRowBottom: CGFloat { chat.controlRowBottom }
+        public static var controlRowPaddingX: CGFloat { chat.controlRowPaddingX }
+        public static var controlGap: CGFloat { chat.controlGap }
         /// The text of the controls. The model is medium in `text`, the effort is `soft`. 458, 459, 463.
-        public static let controlSize: CGFloat = 13
+        public static var controlSize: CGFloat { chat.controlSize }
         /// A pill of the row: the model, the effort. 459.
         public static let pillHeight: CGFloat = 28
-        public static let pillPaddingX: CGFloat = 10
+        public static var pillPaddingX: CGFloat { chat.pillPaddingX }
         /// The small arrow of a pill, in `mute`, and the space before it. 459, 461.
-        public static let pillChevron: CGFloat = 14
-        public static let pillGap: CGFloat = 6
+        public static var pillChevron: CGFloat { chat.pillChevron }
+        public static var pillGap: CGFloat { chat.pillGap }
         /// The model pill is at most this wide, its name cut with "…": the
         /// name of a model of an ACP agent can be long
         /// ("OpenCode/DeepSeek V4.1 Flash Free"). Card A42.
         public static let modelPillMaxWidth: CGFloat = 160
         /// The attach button: round, with an icon of 16 in `mute`. 467, 468.
         public static let attachButton: CGFloat = 28
-        public static let attachIcon: CGFloat = 16
+        public static var attachIcon: CGFloat { chat.attachIcon }
         /// The dictation button: round, with an icon of 18 in `mute`, 8 after "Runs on". 473, 474.
-        public static let micButton: CGFloat = 30
-        public static let micIcon: CGFloat = 18
-        public static let micLeft: CGFloat = 8
+        public static var micButton: CGFloat { chat.micButton }
+        public static var micIcon: CGFloat { chat.micIcon }
+        public static var micLeft: CGFloat { chat.micLeft }
         /// The send button: round. With something to send: `text` behind and
         /// the arrow in `bg`. Else `raised` behind and the arrow in `mute`. 476.
-        public static let sendButton: CGFloat = 32
-        public static let sendIcon: CGFloat = 16
+        public static var sendButton: CGFloat { chat.sendButton }
+        public static var sendIcon: CGFloat { chat.sendIcon }
         /// "Runs on <machine>", in `mute`, with the dot of the machine before it. 470, 471.
         public static let runsOnSize: CGFloat = 12
         public static let runsOnDot: CGFloat = 6
@@ -559,6 +594,99 @@ public enum Theme {
         /// Card A39.
         public static let modelMenuWidth: CGFloat = 280
         public static let modelSpinnerSize: CGFloat = 14
+
+        // MARK: Card A912: parts that only the web's chat draws
+
+        /// The title of an empty chat above `emptyText`: its size, weight,
+        /// tracking (a share of the size) and the space under it.
+        public static var emptyTitleSize: CGFloat { chat.emptyTitleSize }
+        public static var emptyTitleWeight: NSFont.Weight { chat.emptyTitleWeight }
+        public static var emptyTitleTracking: CGFloat { chat.emptyTitleTracking }
+        public static var emptyTitleGap: CGFloat { chat.emptyTitleGap }
+        /// The owner's message: a bubble on `raised` at the right, at most
+        /// this share of the column wide, with these corners and paddings.
+        public static var bubbleRadius: CGFloat { chat.bubbleRadius }
+        public static var bubblePaddingX: CGFloat { chat.bubblePaddingX }
+        public static var bubblePaddingY: CGFloat { chat.bubblePaddingY }
+        public static var bubbleMaxShare: CGFloat { chat.bubbleMaxShare }
+        /// The time under the bubble, in `mute`, right aligned: its size,
+        /// the line it sits in, the space above it and at its right.
+        public static var userTimeSize: CGFloat { chat.userTimeSize }
+        public static var userTimeLineHeight: CGFloat { chat.userTimeLineHeight }
+        public static var userTimeTop: CGFloat { chat.userTimeTop }
+        public static var userTimeRight: CGFloat { chat.userTimeRight }
+        /// Inline code keeps this much room at each side of its text, so
+        /// its background does not touch the words around it.
+        public static var codeSideSpace: CGFloat { chat.codeSideSpace }
+        /// The weight of a link of the agent's text.
+        public static var linkWeight: NSFont.Weight { chat.linkWeight }
+        /// The head of a tool group reaches this far out of the column at
+        /// its left, so its chevron stands in line with the text.
+        public static var toolHeadInset: CGFloat { chat.toolHeadInset }
+        /// Between the verb, the name and the status of a tool line.
+        public static var toolLineGap: CGFloat { chat.toolLineGap }
+        /// The word at the right end of a group's head ("done").
+        public static var toolStatusSize: CGFloat { chat.toolStatusSize }
+        /// The name of a file in a tool line: the interface font.
+        public static var toolPathSize: CGFloat { chat.toolPathSize }
+        /// The lines of an open group sit in a box on `toolBox`.
+        public static var toolBoxRadius: CGFloat { chat.toolBoxRadius }
+        public static var toolBoxPaddingX: CGFloat { chat.toolBoxPaddingX }
+        public static var toolBoxPaddingY: CGFloat { chat.toolBoxPaddingY }
+        /// An approval card is at most this wide.
+        public static var approvalMaxWidth: CGFloat { chat.approvalMaxWidth }
+        /// The ring around the dot before the title of a card.
+        public static var approvalDotRing: CGFloat { chat.approvalDotRing }
+        /// The corners of a button of a card.
+        public static var approvalButtonRadius: CGFloat { chat.approvalButtonRadius }
+        /// A second button of the style "allow" (the web's "Always allow"):
+        /// `hover` behind, the title in `text`.
+        public static var approvalSecondaryPaddingX: CGFloat { chat.approvalSecondaryPaddingX }
+        /// The weight of the model's name in its picker.
+        public static var modelWeight: NSFont.Weight { chat.modelWeight }
+        /// A picker: the space at the right of its chevron, and its corners.
+        public static var pillPaddingRight: CGFloat { chat.pillPaddingRight }
+        public static var pillRadius: CGFloat { chat.pillRadius }
+        /// The corners of attach and dictate: round when it is above half
+        /// their size.
+        public static var iconButtonRadius: CGFloat { chat.iconButtonRadius }
+        /// More space before the send button.
+        public static var sendLeft: CGFloat { chat.sendLeft }
+        /// The menu of a picker, drawn in the window above the box: its
+        /// corners, its padding, the space between it and the box, and how
+        /// far left of its picker it starts, so their texts line up.
+        public static var menuRadius: CGFloat { chat.menuRadius }
+        public static var menuPadding: CGFloat { chat.menuPadding }
+        public static var menuGap: CGFloat { chat.menuGap }
+        public static var menuShift: CGFloat { chat.menuShift }
+        /// The width of the model menu and of the other menus.
+        public static var modelMenuWebWidth: CGFloat { chat.modelMenuWebWidth }
+        public static var menuWidth: CGFloat { chat.menuWidth }
+        /// A row of a menu: its height, corners, side padding, the space
+        /// between its parts, its text, its note in `mute`, its check.
+        public static var menuRowHeight: CGFloat { chat.menuRowHeight }
+        public static var menuRowRadius: CGFloat { chat.menuRowRadius }
+        public static var menuRowPaddingX: CGFloat { chat.menuRowPaddingX }
+        public static var menuRowGap: CGFloat { chat.menuRowGap }
+        public static var menuRowSize: CGFloat { chat.menuRowSize }
+        public static var menuNoteSize: CGFloat { chat.menuNoteSize }
+        public static var menuCheck: CGFloat { chat.menuCheck }
+        /// The head of a group of a menu (the agent), in `mute`: its size,
+        /// and the space above and under it.
+        public static var menuHeadSize: CGFloat { chat.menuHeadSize }
+        public static var menuHeadTop: CGFloat { chat.menuHeadTop }
+        public static var menuHeadBottom: CGFloat { chat.menuHeadBottom }
+        /// Above and under a line between two parts of a menu.
+        public static var menuSeparatorSpace: CGFloat { chat.menuSeparatorSpace }
+        /// The colors of the web's chat, from the tokens (`Palette`).
+        public static var agentText: NSColor { palette.agentText }
+        public static var composerBorder: NSColor { palette.composerBorder }
+        public static var sendOff: NSColor { palette.sendOff }
+        public static var toolBox: NSColor { palette.toolBox }
+        public static var approvalBoxFill: NSColor { palette.approvalBoxFill }
+        /// The warm color of a waiting approval card, and its quiet words.
+        public static var approvalWarm: NSColor { palette.approvalWarm }
+        public static var approvalWarmSoft: NSColor { palette.approvalWarmSoft }
     }
 
     /// The colors and sizes of code: the peek and the editor (cards A25,
@@ -1007,6 +1135,370 @@ extension Theme.Palette {
             toolHeadHover: tokens.text.color(tokens.tintAlpha),
             keyCapBackground: tokens.text.color(0.04),
             composerFocusBorder: tokens.text.color(0.25),
-            composerPlaceholder: tokens.faint.color())
+            composerPlaceholder: tokens.faint.color(),
+            // Card A912, the web's chat (v11-graphite-dock.tsx): the agent's
+            // text inherits `text` (543); the composer's ring is white at 5
+            // percent (670); the send button with nothing to send is white
+            // at 7 percent (721); an open tool group sits on white at 3
+            // percent (473); the command of an approval on a dark glass,
+            // the window at 50 percent (503). White is the theme's `text`.
+            agentText: tokens.text.color(),
+            composerBorder: tokens.text.color(0.05),
+            sendOff: tokens.text.color(0.07),
+            toolBox: tokens.text.color(0.03),
+            approvalBoxFill: tokens.window.color(0.5),
+            // The web's one warm object is apricot (67), between the orange
+            // and the amber of the states; its quiet words are a light warm
+            // grey (515, 529): apricot at a quarter over `text` and `soft`.
+            approvalWarm: Theme.mix(design15.orange, design15.amber, 0.5),
+            approvalWarmSoft: Theme.mix(Theme.mix(design15.orange, design15.amber, 0.5), RGB.mix(tokens.text, tokens.soft, 0.5).color(), 0.25))
     }
+}
+
+/// Card A912. The lengths and weights of the chat that differ between
+/// design 15 and the web's Graphite Dock chat. A new value is design 15's
+/// (the value that `Theme.Chat` documents with its line in
+/// `v15-focus-peek.tsx`); `web` holds the web's, each with its line in
+/// `testing-ui/app/variants/v11-graphite-dock.tsx`. Tailwind's units: `px-4`
+/// is 16 points, `leading-[1.6]` a line 1.6 times the size, and so on. The
+/// chat's text size is the web's setting "Chat text size", 13.5 by default
+/// (`v11-settings.ts` 227). The web's faces are not bundled: the system font
+/// takes their sizes and weights.
+struct ChatLook: Sendable {
+    var isWeb = false
+    var columnWidth: CGFloat = 680
+    var sidePadding: CGFloat = 16
+    var topPadding: CGFloat = 40
+    var bottomPadding: CGFloat = 48
+    var gapMessage: CGFloat = 36
+    var gapBlock: CGFloat = 16
+    var gapParagraph: CGFloat = 12
+    var gapListItem: CGFloat = 8
+    var emptySize: CGFloat = 16
+    var userTextSize: CGFloat = 19
+    var userTextWeight: NSFont.Weight = .medium
+    var userTextLineHeight: CGFloat = 28.5
+    var userCodeSize: CGFloat = 15
+    var textSize: CGFloat = 16
+    var textLineHeight: CGFloat = 27.2
+    var boldWeight: NSFont.Weight = .semibold
+    var codeSize: CGFloat = 13.5
+    var codeRadius: CGFloat = 6
+    var codePaddingX: CGFloat = 6
+    var codePaddingY: CGFloat = 2
+    var heading1Size: CGFloat = 20
+    var heading2Size: CGFloat = 17
+    var heading3Size: CGFloat = 16
+    var listIndent: CGFloat = 20
+    var listLevelIndent: CGFloat = 20
+    var quoteIndent: CGFloat = 14
+    var codeBlockSize: CGFloat = 13
+    var codeBlockLineHeight: CGFloat = 20
+    var codeBlockRadius: CGFloat = 10
+    var codeBlockPaddingX: CGFloat = 14
+    var codeBlockPaddingY: CGFloat = 12
+    var tableTextSize: CGFloat = 14
+    var tableLineHeight: CGFloat = 22
+    var turnEndSize: CGFloat = 12
+    var turnEndLineHeight: CGFloat = 18
+    var noticeSize: CGFloat = 13.5
+    var workingSize: CGFloat = 14
+    var workingDot: CGFloat = 8
+    var toolSize: CGFloat = 13.5
+    var toolLineHeight: CGFloat = 26
+    var toolHeadHeight: CGFloat = 34
+    var toolChevron: CGFloat = 16
+    var toolGap: CGFloat = 10
+    var toolCheck: CGFloat = 14
+    var toolVerbWidth: CGFloat = 62
+    var toolNameSize: CGFloat = 12.5
+    var toolMetaSize: CGFloat = 11.5
+    var reasoningSize: CGFloat = 13.5
+    var reasoningLineHeight: CGFloat = 26
+    var reasoningIcon: CGFloat = 16
+    var reasoningGap: CGFloat = 10
+    var reasoningTextLineHeight: CGFloat = 21
+    var approvalRadius: CGFloat = 16
+    var approvalPadding: CGFloat = 20
+    var approvalTitleSize: CGFloat = 14
+    var approvalIcon: CGFloat = 18
+    var approvalDetailSize: CGFloat = 12.5
+    var approvalDetailHeight: CGFloat = 18
+    var approvalBoxTop: CGFloat = 12
+    var approvalBoxSize: CGFloat = 13.5
+    var approvalBoxPaddingX: CGFloat = 14
+    var approvalBoxPaddingY: CGFloat = 10
+    var approvalButtonsTop: CGFloat = 16
+    var approvalButtonHeight: CGFloat = 36
+    var approvalButtonSize: CGFloat = 14
+    var approvalAllowPaddingX: CGFloat = 20
+    var approvalAllowWeight: NSFont.Weight = .semibold
+    var approvalDenyPaddingX: CGFloat = 16
+    var approvalDenyWeight: NSFont.Weight = .medium
+    var composerMaxWidth: CGFloat = 712
+    var composerSidePadding: CGFloat = 16
+    var composerBottomPadding: CGFloat = 24
+    var composerRadius: CGFloat = 20
+    var composerTextSize: CGFloat = 16
+    var composerLineHeight: CGFloat = 24
+    var composerPaddingX: CGFloat = 20
+    var composerPaddingTop: CGFloat = 16
+    var controlRowHeight: CGFloat = 32
+    var controlRowBottom: CGFloat = 12
+    var controlRowPaddingX: CGFloat = 12
+    var controlGap: CGFloat = 4
+    var controlSize: CGFloat = 13
+    var pillPaddingX: CGFloat = 10
+    var pillChevron: CGFloat = 14
+    var pillGap: CGFloat = 6
+    var attachIcon: CGFloat = 16
+    var micButton: CGFloat = 30
+    var micIcon: CGFloat = 18
+    var micLeft: CGFloat = 8
+    var sendButton: CGFloat = 32
+    var sendIcon: CGFloat = 16
+    var emptyTitleSize: CGFloat = 0
+    var emptyTitleWeight: NSFont.Weight = .regular
+    var emptyTitleTracking: CGFloat = 0
+    var emptyTitleGap: CGFloat = 0
+    var bubbleRadius: CGFloat = 0
+    var bubblePaddingX: CGFloat = 0
+    var bubblePaddingY: CGFloat = 0
+    var bubbleMaxShare: CGFloat = 1
+    var userTimeSize: CGFloat = 12
+    var userTimeLineHeight: CGFloat = 18
+    var userTimeTop: CGFloat = 0
+    var userTimeRight: CGFloat = 0
+    var codeSideSpace: CGFloat = 0
+    var linkWeight: NSFont.Weight = .regular
+    var toolHeadInset: CGFloat = 0
+    var toolLineGap: CGFloat = 10
+    var toolStatusSize: CGFloat = 13.5
+    var toolPathSize: CGFloat = 12.5
+    var toolBoxRadius: CGFloat = 0
+    var toolBoxPaddingX: CGFloat = 0
+    var toolBoxPaddingY: CGFloat = 0
+    var approvalMaxWidth: CGFloat = .greatestFiniteMagnitude
+    var approvalDotRing: CGFloat = 0
+    var approvalButtonRadius: CGFloat = 18
+    var approvalSecondaryPaddingX: CGFloat = 20
+    var modelWeight: NSFont.Weight = .medium
+    var pillPaddingRight: CGFloat = 10
+    var pillRadius: CGFloat = 0
+    var iconButtonRadius: CGFloat = .greatestFiniteMagnitude
+    var sendLeft: CGFloat = 0
+    var menuRadius: CGFloat = 0
+    var menuPadding: CGFloat = 0
+    var menuGap: CGFloat = 0
+    var menuShift: CGFloat = 0
+    var modelMenuWebWidth: CGFloat = 0
+    var menuWidth: CGFloat = 0
+    var menuRowHeight: CGFloat = 0
+    var menuRowRadius: CGFloat = 0
+    var menuRowPaddingX: CGFloat = 0
+    var menuRowGap: CGFloat = 0
+    var menuRowSize: CGFloat = 13
+    var menuNoteSize: CGFloat = 12
+    var menuCheck: CGFloat = 0
+    var menuHeadSize: CGFloat = 12
+    var menuHeadTop: CGFloat = 0
+    var menuHeadBottom: CGFloat = 0
+    var menuSeparatorSpace: CGFloat = 0
+
+    /// Design 15's chat, as it was before this card.
+    static let design15 = ChatLook()
+
+    /// The web's chat.
+    static let web: ChatLook = {
+        var look = ChatLook()
+        look.isWeb = true
+        // The column: `mx-auto w-full max-w-[1080px] px-7` (93), `pb-6 pt-5` (609).
+        look.columnWidth = 1080
+        look.sidePadding = 28
+        look.topPadding = 20
+        look.bottomPadding = 24
+        // Messages `space-y-6` (618); the blocks of an answer `space-y-3`
+        // (583); the paragraphs of a text `space-y-2.5` (543); a list
+        // `space-y-1.5` (548).
+        look.gapMessage = 24
+        look.gapBlock = 12
+        look.gapParagraph = 10
+        look.gapListItem = 6
+        // An empty chat (612, 613): "What should we change?" 19, medium,
+        // `tracking-[-0.015em]`; under it, `mt-1.5`, the text at 13.5 in `mute`.
+        look.emptySize = 13.5
+        look.emptyTitleSize = 19
+        look.emptyTitleWeight = .medium
+        look.emptyTitleTracking = -0.015
+        look.emptyTitleGap = 6
+        // The owner's message (569 to 577): a bubble `max-w-[80%]
+        // rounded-[14px] px-3.5 py-2` on `raised`, its text at the chat
+        // size with `leading-[1.55]`, its code `text-[0.87em]`; the time
+        // under it, `mt-1 pr-1 text-[11.5px]` in `mute`.
+        look.userTextSize = 13.5
+        look.userTextWeight = .regular
+        look.userTextLineHeight = 13.5 * 1.55
+        look.userCodeSize = 13.5 * 0.87
+        look.bubbleRadius = 14
+        look.bubblePaddingX = 14
+        look.bubblePaddingY = 8
+        look.bubbleMaxShare = 0.8
+        look.userTimeSize = 11.5
+        look.userTimeLineHeight = 16
+        look.userTimeTop = 4
+        look.userTimeRight = 4
+        // The agent's text (543 to 548): the chat size, `leading-[1.6]`,
+        // bold `font-medium`, links `font-medium`; inline code
+        // `rounded-[5px] px-[5px] py-[2px] text-[0.87em]`; a bullet and its
+        // text `gap-2.5` apart, 16 from the bullet's start (ours, for the
+        // width of "1." too).
+        look.textSize = 13.5
+        look.textLineHeight = 13.5 * 1.6
+        look.boldWeight = .medium
+        look.linkWeight = .medium
+        look.codeSize = 13.5 * 0.87
+        look.codeRadius = 5
+        look.codePaddingX = 5
+        look.codePaddingY = 2
+        look.codeSideSpace = 5
+        look.listIndent = 16
+        look.listLevelIndent = 16
+        // Ours, on the scale of the chat size: headings, quotes, code
+        // blocks (the editor's code is 12.5, `leading` 1.6) and tables.
+        look.heading1Size = 17
+        look.heading2Size = 15
+        look.heading3Size = 13.5
+        look.quoteIndent = 12
+        look.codeBlockSize = 12.5
+        look.codeBlockLineHeight = 20
+        look.codeBlockPaddingX = 12
+        look.codeBlockPaddingY = 10
+        look.tableTextSize = 13
+        look.tableLineHeight = 21
+        // The meta line under an answer (588): `text-[11.5px]` in `mute`,
+        // in the line of the agent's face (20).
+        look.turnEndSize = 11.5
+        look.turnEndLineHeight = 20
+        look.noticeSize = 13
+        // The working sign (623, and the arc of `Working`, 284): 13 in
+        // `soft`, `gap-2.5` after an arc of `size-[10px]`.
+        look.workingSize = 13
+        look.workingDot = 10
+        // A tool group (456 to 476): the head `h-7 gap-2 px-2 -mx-2
+        // rounded-lg text-[13px]`, its chevron 14; one call's status
+        // `gap-1.5 text-[12.5px]` with a check of 13; the open lines in a
+        // box `mt-1 rounded-[10px] px-3 py-1` on white at 3 percent.
+        look.toolSize = 13
+        look.toolHeadHeight = 28
+        look.toolHeadInset = 8
+        look.toolChevron = 14
+        look.toolGap = 8
+        look.toolCheck = 13
+        look.toolStatusSize = 12.5
+        look.toolBoxRadius = 10
+        look.toolBoxPaddingX = 12
+        look.toolBoxPaddingY = 4
+        // A tool line (414 to 433): `h-7 gap-3 text-[13px]`, the verb
+        // `w-[58px]`, a file at 13, a command `text-[12px]` monospaced,
+        // the status `text-[12px]`.
+        look.toolLineHeight = 28
+        look.toolLineGap = 12
+        look.toolVerbWidth = 58
+        look.toolPathSize = 13
+        look.toolNameSize = 12
+        look.toolMetaSize = 12
+        // The thought (555): the chat size less 0.5, `leading-[1.55]`;
+        // "Thought." in `soft`, the text in `mute`, a space apart.
+        look.reasoningSize = 13
+        look.reasoningLineHeight = 20
+        look.reasoningIcon = 0
+        // The labels' own insets make the space between "Thought." and the text.
+        look.reasoningGap = 0
+        look.reasoningTextLineHeight = 20
+        // The approval card (503 to 531): `max-w-[720px] rounded-[12px]
+        // p-3.5`; the title `gap-2.5
+        // text-[13.5px]` after a dot `size-[7px]` with a ring of 3; the box
+        // `mt-2.5 rounded-[8px] px-3 py-2 text-[12.5px] leading-5`; the
+        // buttons `mt-3 gap-2`, `h-[30px] rounded-[8px] text-[13px]`:
+        // Allow `px-3.5 font-medium`, Always allow `px-3`, Deny `px-3`.
+        look.approvalMaxWidth = 720
+        look.approvalRadius = 12
+        look.approvalPadding = 14
+        look.approvalTitleSize = 13.5
+        look.approvalIcon = 7
+        look.approvalDotRing = 3
+        look.approvalDetailSize = 13
+        look.approvalDetailHeight = 20
+        look.approvalBoxTop = 10
+        look.approvalBoxSize = 12.5
+        look.approvalBoxPaddingX = 12
+        look.approvalBoxPaddingY = 8
+        look.approvalButtonsTop = 12
+        look.approvalButtonHeight = 30
+        look.approvalButtonRadius = 8
+        look.approvalButtonSize = 13
+        look.approvalAllowPaddingX = 14
+        look.approvalAllowWeight = .medium
+        look.approvalSecondaryPaddingX = 12
+        look.approvalDenyPaddingX = 12
+        look.approvalDenyWeight = .regular
+        // The composer (688 to 745): in the column, `pb-4`; the box
+        // `rounded-[14px]`; the text `px-3.5 pt-3 text-[13.5px]
+        // leading-[21px]`, two rows; the row `gap-0.5 px-1.5 pb-1.5 pt-1`;
+        // a picker `h-7 gap-1 rounded-lg pl-2 pr-1.5 text-[12.5px]` with a
+        // chevron of 13, the model in the regular weight; attach and dictate
+        // `size-7 rounded-lg` (270) with icons of 14; "Runs on" `mr-1.5
+        // text-[12px]`; send `ml-1 size-7 rounded-full` with an arrow of 15.
+        look.composerMaxWidth = 1080 - 2 * 28
+        look.composerSidePadding = 28
+        look.composerBottomPadding = 16
+        look.composerRadius = 14
+        look.composerTextSize = 13.5
+        look.composerLineHeight = 21
+        look.composerPaddingX = 14
+        look.composerPaddingTop = 12
+        look.controlRowHeight = 28
+        look.controlRowBottom = 6
+        look.controlRowPaddingX = 6
+        look.controlGap = 2
+        look.controlSize = 12.5
+        look.modelWeight = .regular
+        look.pillPaddingX = 8
+        look.pillPaddingRight = 6
+        look.pillRadius = 8
+        look.pillChevron = 13
+        look.pillGap = 4
+        look.attachIcon = 14
+        look.micButton = 28
+        look.micIcon = 14
+        look.micLeft = 6
+        look.iconButtonRadius = 8
+        look.sendButton = 28
+        look.sendIcon = 15
+        look.sendLeft = 4
+        // A picker's menu (645 to 660, 746 to 787): `bottom-[calc(100%+8px)]
+        // rounded-[12px] p-1.5`, at the picker's left less 8 (683); the
+        // model's `w-[348px]`, the effort's `w-[176px]`; a row `h-8 gap-2.5
+        // rounded-lg px-2.5 text-[13px]`, its note `text-[12px]`, its check
+        // 14; the head of a group `px-2.5 pb-1 pt-1.5 text-[12px]`, groups
+        // `mt-1.5` apart.
+        look.menuRadius = 12
+        look.menuPadding = 6
+        look.menuGap = 8
+        look.menuShift = 8
+        look.modelMenuWebWidth = 348
+        look.menuWidth = 176
+        look.menuRowHeight = 32
+        look.menuRowRadius = 8
+        look.menuRowPaddingX = 10
+        look.menuRowGap = 10
+        look.menuRowSize = 13
+        look.menuNoteSize = 12
+        look.menuCheck = 14
+        look.menuHeadSize = 12
+        look.menuHeadTop = 6
+        look.menuHeadBottom = 4
+        look.menuSeparatorSpace = 6
+        return look
+    }()
 }

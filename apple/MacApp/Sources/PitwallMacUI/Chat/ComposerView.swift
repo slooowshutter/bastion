@@ -170,6 +170,10 @@ public enum ComposerID {
     public static func removeAttachment(_ id: String) -> String { "composer.removeAttachment.\(id)" }
     /// The row of a prompt that waits, and its "x".
     public static func queueRow(_ id: String) -> String { "composer.queueRow.\(id)" }
+    /// Card A912. The open menu of a picker in the web's look, and its
+    /// item at `index` (the index of the item in the picker's `menu`).
+    public static let menu = "composer.menu"
+    public static func menuItem(_ index: Int) -> String { "composer.menuItem.\(index)" }
     public static func cancelQueued(_ id: String) -> String { "composer.cancelQueued.\(id)" }
 }
 
@@ -483,6 +487,13 @@ public final class ComposerView: NSView {
     private var anotherModelItem: NSMenuItem?
     /// The popover of "Another model…". Read by the tests.
     private(set) var anotherModelPopover: NSPopover?
+    /// Card A912. The menu of a picker in the web's look, open in the
+    /// composer's superview above the box, and the identifier of its picker.
+    private(set) var webMenu: ComposerMenuView?
+    private var webMenuPicker: String?
+    private var webMenuMonitor: Any?
+    /// What had the keyboard before the menu took it.
+    private weak var webMenuPreviousResponder: NSResponder?
     private var modelNameForm: ModelNameForm?
 
     /// The text of `model.draft` is in the box from the start.
@@ -496,7 +507,7 @@ public final class ComposerView: NSView {
         box.layer?.backgroundColor = Theme.Color.surface.cgColor
         box.layer?.cornerRadius = Look.composerRadius
         box.layer?.borderWidth = 1
-        box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        box.layer?.borderColor = Look.composerBorder.cgColor
         addSubview(box)
 
         textView.identifier = NSUserInterfaceItemIdentifier(ComposerID.text)
@@ -663,10 +674,12 @@ public final class ComposerView: NSView {
     /// theme: the box, the text (what is typed stays, with its selection),
     /// and the chips, the controls and the queue, made again.
     func applyColors() {
+        // An open menu of the web's look was drawn in the old colors.
+        closeWebMenu()
         box.layer?.backgroundColor = Theme.Color.surface.cgColor
         // The border of a box being typed into is the focus border.
         let typing = textView.window?.firstResponder === textView
-        box.layer?.borderColor = (typing ? Look.composerFocusBorder : Theme.Color.lineStrong).cgColor
+        box.layer?.borderColor = (typing ? Look.composerFocusBorder : Look.composerBorder).cgColor
         placeholderLabel.textColor = Look.composerPlaceholder
         textView.typingAttributes = textAttributes()
         if let storage = textView.textStorage {
@@ -708,8 +721,13 @@ public final class ComposerView: NSView {
         ]
     }
 
+    /// Card A912. The web's placeholder (712), in place of the default one.
+    static let webPlaceholder = "Ask for a change"
+    private static let defaultPlaceholder = ComposerModel().placeholder
+
     private func updatePlaceholder() {
-        placeholderLabel.stringValue = storedModel.placeholder
+        let web = Look.webLook && storedModel.placeholder == Self.defaultPlaceholder
+        placeholderLabel.stringValue = web ? Self.webPlaceholder : storedModel.placeholder
         placeholderLabel.isHidden = !textView.string.isEmpty
     }
 
@@ -765,13 +783,13 @@ public final class ComposerView: NSView {
             var loaded: PWModelList?
             if case .loaded(let list)? = storedModel.modelList { loaded = list }
             model = PickerPill(
-                text: ModelChoices.label(modelID: storedModel.modelID, list: loaded), weight: .medium, color: Theme.Color.text)
+                text: ModelChoices.label(modelID: storedModel.modelID, list: loaded), weight: Look.modelWeight, color: Theme.Color.text)
             model.identifier = NSUserInterfaceItemIdentifier(ComposerID.model)
             refreshListMenu()
             model.menu = listMenu
         } else {
             model = makePickerPill(
-                id: ComposerID.model, text: storedModel.modelLabel, weight: .medium, color: Theme.Color.text,
+                id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
                 choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
         }
         model.isEnabled = enabled
@@ -799,7 +817,7 @@ public final class ComposerView: NSView {
                 accountPill = account
                 addControl(account)
             }
-        } else {
+        } else if !Look.webLook {
             let chip = AccountChipView(text: ModelChoices.accountLabel(storedModel.account))
             chip.identifier = NSUserInterfaceItemIdentifier(ComposerID.account)
             accountChip = chip
@@ -867,6 +885,10 @@ public final class ComposerView: NSView {
         }
         for (index, item) in items.enumerated() { listMenu.insertItem(item, at: index) }
         listMenuModelItems = items
+        if let open = webMenu, open.source === listMenu {
+            open.reload()
+            placeWebMenu()
+        }
     }
 
     private func makeSpinnerRow() -> NSView {
@@ -896,7 +918,7 @@ public final class ComposerView: NSView {
     /// The model, effort and account pickers of part 3 and card A36a.
     private func buildPartThreePickers(enabled: Bool) {
         let model = makePickerPill(
-            id: ComposerID.model, text: storedModel.modelLabel, weight: .medium, color: Theme.Color.text,
+            id: ComposerID.model, text: storedModel.modelLabel, weight: Look.modelWeight, color: Theme.Color.text,
             choices: AgentModels.models, current: storedModel.modelID, selector: #selector(modelItemPicked(_:)))
         model.isEnabled = enabled
         modelPill = model
@@ -933,7 +955,9 @@ public final class ComposerView: NSView {
 
         let enabled = storedModel.isEnabled
 
-        if !storedModel.agentName.isEmpty {
+        // Card A912. The web's row has no agent chip: the agent heads the
+        // model's menu instead.
+        if !storedModel.agentName.isEmpty, !Look.webLook {
             buildAgentChip()
         }
 
@@ -961,7 +985,7 @@ public final class ComposerView: NSView {
             let send = makeRoundButton(
                 id: ComposerID.send, symbol: "arrow.up", icon: Look.sendIcon, diameter: Look.sendButton,
                 color: isSendOn ? Theme.Color.bg : Theme.Color.mute,
-                background: isSendOn ? Theme.Color.text : Theme.Color.raised,
+                background: isSendOn ? Theme.Color.text : Look.sendOff,
                 selector: #selector(sendPressed))
             send.isEnabled = isSendOn
             sendOrStop = send
@@ -981,10 +1005,13 @@ public final class ComposerView: NSView {
             hostLabel = label
             addControl(label)
 
-            let dot = DotView(color: NSColor(hexString: storedModel.hostColorHex) ?? Theme.Color.mute)
-            dot.identifier = NSUserInterfaceItemIdentifier(ComposerID.hostDot)
-            hostDot = dot
-            addControl(dot)
+            // The web writes "Runs on" with no dot (729).
+            if !Look.webLook {
+                let dot = DotView(color: NSColor(hexString: storedModel.hostColorHex) ?? Theme.Color.mute)
+                dot.identifier = NSUserInterfaceItemIdentifier(ComposerID.hostDot)
+                hostDot = dot
+                addControl(dot)
+            }
         }
     }
 
@@ -1003,6 +1030,95 @@ public final class ComposerView: NSView {
     private func addControl(_ view: NSView) {
         controlViews.append(view)
         box.addSubview(view)
+        if Look.webLook, let pill = view as? PickerPill {
+            pill.onOpen = { [weak self] pill in self?.toggleWebMenu(from: pill) }
+            pill.showsOpen = pill.identifier?.rawValue == webMenuPicker
+        }
+    }
+
+    // MARK: - The web's menu (card A912)
+
+    /// Opens the menu of `pill` the way the web does (645 to 787): a panel
+    /// above the box, in the window, with the items of the pill's `menu`.
+    /// A pick does what the item of the `NSMenu` does. A second click on
+    /// the pill, a click elsewhere, or Escape closes it.
+    ///
+    /// The panel sits in the window's content view, outside the chat's
+    /// pane, and has the keyboard while it is open: so Return and Escape go
+    /// to the menu, as they go to a system menu, and never answer an
+    /// approval card (the chat answers only keys that the pane has).
+    func toggleWebMenu(from pill: NSView) {
+        let id = pill.identifier?.rawValue
+        let wasOpen = webMenuPicker != nil && webMenuPicker == id
+        closeWebMenu()
+        guard !wasOpen, let menu = pill.menu, let host = window?.contentView ?? superview else { return }
+        menu.delegate?.menuWillOpen?(menu)
+        var head: String?
+        if id == ComposerID.model, !storedModel.agentName.isEmpty { head = storedModel.agentName }
+        if id == ComposerID.effort { head = "Effort" }
+        let view = ComposerMenuView(menu: menu, head: head, width: id == ComposerID.model ? Look.modelMenuWebWidth : Look.menuWidth)
+        view.onPick = { [weak self] index in
+            self?.closeWebMenu()
+            menu.performActionForItem(at: index)
+        }
+        view.onClose = { [weak self] in self?.closeWebMenu() }
+        host.addSubview(view)
+        webMenu = view
+        webMenuPicker = id
+        for case let other as PickerPill in controlViews { other.showsOpen = other.identifier?.rawValue == id }
+        placeWebMenu()
+        webMenuPreviousResponder = window?.firstResponder
+        window?.makeFirstResponder(view)
+        webMenuMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            MainActor.assumeIsolated { self?.closeWebMenuOnClickOutside(event) }
+            return event
+        }
+    }
+
+    func closeWebMenu() {
+        if let monitor = webMenuMonitor { NSEvent.removeMonitor(monitor) }
+        webMenuMonitor = nil
+        if let menu = webMenu, let window = menu.window, window.firstResponder === menu {
+            // The keyboard goes back where it was (the text of the box).
+            let previous = webMenuPreviousResponder
+            let stillThere = (previous as? NSView)?.window === window
+            window.makeFirstResponder(stillThere ? previous : nil)
+        }
+        webMenuPreviousResponder = nil
+        webMenu?.removeFromSuperview()
+        webMenu = nil
+        webMenuPicker = nil
+        for case let pill as PickerPill in controlViews { pill.showsOpen = false }
+    }
+
+    /// A click outside the menu and its picker closes it.
+    private func closeWebMenuOnClickOutside(_ event: NSEvent) {
+        guard let menu = webMenu, event.window === window else { return }
+        let inMenu = menu.bounds.contains(menu.convert(event.locationInWindow, from: nil))
+        let picker = controlViews.first { $0.identifier?.rawValue == webMenuPicker }
+        let inPicker = picker.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+        if !inMenu, !inPicker { closeWebMenu() }
+    }
+
+    /// The menu's bottom is `menuGap` above the box, and its text in line
+    /// with its picker's (683); it stays over the composer's superview (the
+    /// chat's pane).
+    private func placeWebMenu() {
+        guard let menu = webMenu, let host = menu.superview,
+            let picker = controlViews.first(where: { $0.identifier?.rawValue == webMenuPicker })
+        else { return }
+        let pill = picker.convert(picker.bounds, to: host)
+        let boxRect = box.convert(box.bounds, to: host)
+        let room = (superview ?? self).convert((superview ?? self).bounds, to: host)
+        let size = NSSize(width: min(menu.menuWidth, room.width - 2 * Look.menuGap), height: menu.preferredHeight)
+        let x = max(room.minX + Look.menuGap, min(pill.minX - Look.menuShift, room.maxX - Look.menuGap - size.width))
+        let y = host.isFlipped ? boxRect.minY - Look.menuGap - size.height : boxRect.maxY + Look.menuGap
+        menu.frame = NSRect(origin: NSPoint(x: x, y: y), size: size)
+    }
+
+    public override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        closeWebMenu()
     }
 
     // MARK: - Layout
@@ -1041,9 +1157,14 @@ public final class ComposerView: NSView {
 
         layoutControls(boxWidth: boxWidth)
         layoutQueue(boxX: boxX, boxWidth: boxWidth, boxHeight: height)
+        placeWebMenu()
     }
 
     private func layoutControls(boxWidth: CGFloat) {
+        if Look.webLook {
+            layoutWebControls(boxWidth: boxWidth)
+            return
+        }
         let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
         let modelWidth = fitRow(boxWidth: boxWidth)
         var left = Look.controlRowPaddingX
@@ -1089,6 +1210,70 @@ public final class ComposerView: NSView {
         }
         if let dot = hostDot {
             dot.frame = NSRect(x: right - Look.runsOnDot, y: center - Look.runsOnDot / 2, width: Look.runsOnDot, height: Look.runsOnDot)
+        }
+    }
+
+    /// Card A912. The web's row (717 to 745): the model, the effort (and the
+    /// account, which the web does not have) and attach at the left; "Runs
+    /// on", dictate and send at the right. When the box is too narrow for
+    /// all of them, they go in this order, so no two ever overlap: "Runs
+    /// on" (the web cuts it first), the account, dictate, attach, the
+    /// effort; then the model gets narrower, down to "…". Send always stays.
+    private func layoutWebControls(boxWidth: CGFloat) {
+        let center = 1 + Look.controlRowBottom + Look.controlRowHeight / 2
+        let gap = Look.controlGap
+        let hostWidth = hostLabel.map { ceil($0.fittingSize.width) + 2 } ?? 0
+        // Each control that can go, in the order it goes, with the room it takes.
+        var droppable: [(view: NSView, room: CGFloat)] = []
+        if let label = hostLabel { droppable.append((label, hostWidth + Look.micLeft - gap)) }
+        if let pill = accountPill { droppable.append((pill, pill.preferredWidth + gap)) }
+        if let button = dictateButton { droppable.append((button, Look.micButton + gap)) }
+        if let button = attachButton { droppable.append((button, Look.attachButton + gap)) }
+        if let pill = effortPill { droppable.append((pill, pill.preferredWidth + gap)) }
+
+        let room = boxWidth - 2 * Look.controlRowPaddingX
+        var need = droppable.reduce(0) { $0 + $1.room }
+        if let button = sendOrStop { need += button.diameter + Look.sendLeft + gap }
+        var modelWidth = modelPill.map { min($0.preferredWidth, Look.modelPillMaxWidth) } ?? 0
+        need += modelWidth
+        var hidden = Set<ObjectIdentifier>()
+        for item in droppable where need > room {
+            hidden.insert(ObjectIdentifier(item.view))
+            need -= item.room
+        }
+        if let pill = modelPill, need > room {
+            modelWidth = max(pill.minimumWidth, modelWidth - (need - room))
+        }
+        // Inside `layout`: a view that is hidden again marks the row for one
+        // more layout, so the value is set only when it changes.
+        for item in droppable {
+            let hide = hidden.contains(ObjectIdentifier(item.view))
+            if item.view.isHidden != hide { item.view.isHidden = hide }
+        }
+
+        var left = Look.controlRowPaddingX
+        func place(_ view: NSView?, width: CGFloat, height: CGFloat) {
+            guard let view, !view.isHidden else { return }
+            view.frame = NSRect(x: left, y: center - height / 2, width: width, height: height)
+            left = view.frame.maxX + gap
+        }
+        place(modelPill, width: modelWidth, height: Look.pillHeight)
+        place(effortPill, width: effortPill?.preferredWidth ?? 0, height: Look.pillHeight)
+        place(accountPill, width: accountPill?.preferredWidth ?? 0, height: Look.pillHeight)
+        place(attachButton, width: Look.attachButton, height: Look.attachButton)
+
+        var right = boxWidth - Look.controlRowPaddingX
+        if let button = sendOrStop {
+            button.frame = NSRect(x: right - button.diameter, y: center - button.diameter / 2, width: button.diameter, height: button.diameter)
+            right = button.frame.minX - Look.sendLeft - gap
+        }
+        if let button = dictateButton, !button.isHidden {
+            button.frame = NSRect(x: right - Look.micButton, y: center - Look.micButton / 2, width: Look.micButton, height: Look.micButton)
+            right = button.frame.minX - Look.micLeft
+        }
+        if let label = hostLabel, !label.isHidden {
+            let height = ceil(label.fittingSize.height)
+            label.frame = NSRect(x: right - hostWidth, y: center - height / 2, width: hostWidth, height: height)
         }
     }
 
@@ -1276,7 +1461,9 @@ public final class ComposerView: NSView {
     }
 
     private func makeRoundButton(id: String, symbol: String, icon: CGFloat, diameter: CGFloat, color: NSColor, background: NSColor?, selector: Selector) -> RoundButton {
-        let button = RoundButton(diameter: diameter)
+        // Attach and dictate are the web's rounded squares (270); send stays round.
+        let square = background == nil ? Look.iconButtonRadius : .greatestFiniteMagnitude
+        let button = RoundButton(diameter: diameter, radius: min(diameter / 2, square))
         button.identifier = NSUserInterfaceItemIdentifier(id)
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: icon, weight: .regular))
@@ -1313,7 +1500,7 @@ extension ComposerView: NSTextViewDelegate {
     }
 
     public func textDidEndEditing(_ notification: Notification) {
-        box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        box.layer?.borderColor = Look.composerBorder.cgColor
     }
 }
 
@@ -1395,12 +1582,13 @@ private final class PickerPill: NSControl {
         label.maximumNumberOfLines = 1
         // Card A42: a pill narrower than its text cuts it at its end.
         label.lineBreakMode = .byTruncatingTail
-        let chrome = Look.pillPaddingX * 2 + 2 + Look.pillGap + Look.pillChevron
+        let chrome = Look.pillPaddingX + Look.pillPaddingRight + 2 + Look.pillGap + Look.pillChevron
         preferredWidth = chrome + ceil(label.fittingSize.width)
         minimumWidth = chrome + ceil(shellTextSize("…", font: Theme.Font.ui(Look.controlSize, weight)).width)
         super.init(frame: .zero)
         cell = NSCell()
         wantsLayer = true
+        layer?.cornerRadius = Look.pillRadius
         addSubview(label)
         chevron.image = NSImage(systemSymbolName: "chevron.down", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.pillChevron, weight: .regular))
@@ -1418,7 +1606,7 @@ private final class PickerPill: NSControl {
         // Card A42: the text gets what the pill leaves it, and the whole
         // text is the tooltip of a pill that cuts it.
         let fullWidth = ceil(label.fittingSize.width) + 2
-        let room = max(0, bounds.width - Look.pillPaddingX * 2 - Look.pillGap - Look.pillChevron)
+        let room = max(0, bounds.width - Look.pillPaddingX - Look.pillPaddingRight - Look.pillGap - Look.pillChevron)
         let labelWidth = min(fullWidth, room)
         // Set only when it changes: a new tooltip is work for AppKit.
         let tip = labelWidth < fullWidth ? label.stringValue : nil
@@ -1438,17 +1626,251 @@ private final class PickerPill: NSControl {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
     }
 
+    /// Card A912. In the web's look a click calls this in place of the
+    /// system menu: the composer draws the menu.
+    var onOpen: ((PickerPill) -> Void)?
+    /// While its menu is open the pill keeps the wash behind it (686).
+    var showsOpen = false {
+        didSet { if showsOpen != oldValue { layer?.backgroundColor = (showsOpen ? Theme.Color.hoverWash : NSColor.clear).cgColor } }
+    }
+
     override func mouseEntered(with event: NSEvent) {
         layer?.backgroundColor = Theme.Color.hoverWash.cgColor
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = NSColor.clear.cgColor
+        layer?.backgroundColor = (showsOpen ? Theme.Color.hoverWash : NSColor.clear).cgColor
     }
 
     override func mouseDown(with event: NSEvent) {
         guard isEnabled, let menu else { return }
+        if let onOpen {
+            onOpen(self)
+            return
+        }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: bounds.minY), in: self)
+    }
+}
+
+/// Card A912. The menu of a picker in the web's look (`Menu` and `MenuItem`,
+/// 636 to 662): a panel on `raised` with corners of `menuRadius`, a line of
+/// 1 in `line` and a deep shadow; the head of its group in `mute`; a row for
+/// each item of `menu`: its title in `text`, its note in `mute`, a check at
+/// the right end of the chosen one; a line for a separator. An item that is
+/// a view (the models that load) shows that view. The items stay those of
+/// the `NSMenu`: a pick is `performActionForItem(at:)` through `onPick`.
+@MainActor
+final class ComposerMenuView: NSView {
+    /// The menu whose items the view shows.
+    let source: NSMenu
+    let menuWidth: CGFloat
+    private let head: String?
+    var onPick: ((Int) -> Void)?
+    var onClose: (() -> Void)?
+    private(set) var preferredHeight: CGFloat = 0
+    private var rows: [ComposerMenuRow] = []
+    private var highlighted: Int?
+
+    init(menu: NSMenu, head: String?, width: CGFloat) {
+        source = menu
+        self.head = head
+        menuWidth = width
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ComposerID.menu)
+        wantsLayer = true
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.cornerRadius = Look.menuRadius
+        layer?.borderWidth = 1
+        layer?.borderColor = Theme.Color.line.cgColor
+        // The web's two shadows, as one: deep and soft, under the panel.
+        layer?.shadowColor = NSColor.black.cgColor
+        layer?.shadowOpacity = 0.7
+        layer?.shadowRadius = 22
+        layer?.shadowOffset = CGSize(width: 0, height: -14)
+        setAccessibilityRole(.menu)
+        reload()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ComposerMenuView is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// Makes the rows again from the items of `source`.
+    func reload() {
+        subviews.forEach { $0.removeFromSuperview() }
+        rows = []
+        highlighted = nil
+        let pad = Look.menuPadding
+        let inner = menuWidth - 2 * pad
+        var y = pad
+        if let head {
+            let label = NSTextField(labelWithString: head)
+            label.font = Theme.Font.ui(Look.menuHeadSize)
+            label.textColor = Theme.Color.mute
+            let height = ceil(label.fittingSize.height)
+            y += Look.menuHeadTop
+            label.frame = NSRect(x: pad + Look.menuRowPaddingX, y: y, width: inner - 2 * Look.menuRowPaddingX, height: height)
+            addSubview(label)
+            y += height + Look.menuHeadBottom
+        }
+        for (index, item) in source.items.enumerated() {
+            if item.isSeparatorItem {
+                let line = NSView(frame: NSRect(x: pad + Look.menuRowPaddingX, y: y + Look.menuSeparatorSpace, width: inner - 2 * Look.menuRowPaddingX, height: 1))
+                line.wantsLayer = true
+                line.layer?.backgroundColor = Theme.Color.line.cgColor
+                addSubview(line)
+                y += 2 * Look.menuSeparatorSpace + 1
+                continue
+            }
+            if let view = item.view {
+                // The row of the models that load: its text in line with the others'.
+                view.removeFromSuperview()
+                view.frame = NSRect(x: pad + Look.menuRowPaddingX - Look.pillPaddingX, y: y, width: inner, height: Look.menuRowHeight)
+                addSubview(view)
+                y += Look.menuRowHeight
+                continue
+            }
+            let row = ComposerMenuRow(item: item, index: index, width: inner)
+            row.frame = NSRect(x: pad, y: y, width: inner, height: Look.menuRowHeight)
+            row.onPick = { [weak self] in self?.onPick?(index) }
+            row.onHover = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.highlight(self.rows.firstIndex { $0 === row })
+            }
+            addSubview(row)
+            rows.append(row)
+            y += Look.menuRowHeight
+        }
+        preferredHeight = y + pad
+    }
+
+    private func highlight(_ index: Int?) {
+        highlighted = index
+        for (place, row) in rows.enumerated() { row.isHighlighted = place == index }
+    }
+
+    /// The arrows move the highlight over the items that can be picked.
+    func moveHighlight(by step: Int) {
+        let enabled = rows.indices.filter { rows[$0].item.isEnabled }
+        guard !enabled.isEmpty else { return }
+        let current = highlighted.flatMap { enabled.firstIndex(of: $0) }
+        let next = current.map { max(0, min(enabled.count - 1, $0 + step)) } ?? (step > 0 ? 0 : enabled.count - 1)
+        highlight(enabled[next])
+    }
+
+    func pickHighlighted() {
+        guard let highlighted, rows.indices.contains(highlighted), rows[highlighted].item.isEnabled else { return }
+        onPick?(rows[highlighted].index)
+    }
+
+    // The keyboard, as in a system menu: the arrows move, Return picks,
+    // Escape closes.
+    override var acceptsFirstResponder: Bool { true }
+
+    override func keyDown(with event: NSEvent) {
+        switch event.keyCode {
+        case 53: onClose?()
+        case 125: moveHighlight(by: 1)
+        case 126: moveHighlight(by: -1)
+        case 36, 76: pickHighlighted()
+        default: super.keyDown(with: event)
+        }
+    }
+}
+
+/// One item of a `ComposerMenuView`.
+@MainActor
+final class ComposerMenuRow: NSView {
+    let item: NSMenuItem
+    let index: Int
+    var onPick: (() -> Void)?
+    var onHover: (() -> Void)?
+    var isHighlighted = false {
+        didSet { layer?.backgroundColor = (isHighlighted ? Theme.Color.hoverWash : NSColor.clear).cgColor }
+    }
+
+    init(item: NSMenuItem, index: Int, width: CGFloat) {
+        self.item = item
+        self.index = index
+        super.init(frame: NSRect(x: 0, y: 0, width: width, height: Look.menuRowHeight))
+        identifier = NSUserInterfaceItemIdentifier(ComposerID.menuItem(index))
+        wantsLayer = true
+        layer?.cornerRadius = Look.menuRowRadius
+        let height = Look.menuRowHeight
+        var x = Look.menuRowPaddingX
+        var right = width - Look.menuRowPaddingX
+        if item.state == .on {
+            let check = NSImageView(frame: NSRect(x: right - Look.menuCheck, y: (height - Look.menuCheck) / 2, width: Look.menuCheck, height: Look.menuCheck))
+            check.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Chosen")?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Look.menuCheck - 2, weight: .medium))
+            check.contentTintColor = Theme.Color.text
+            addSubview(check)
+            right = check.frame.minX - Look.menuRowGap
+        }
+        let title = NSTextField(labelWithString: "")
+        if item.attributedTitle != nil, let attributed = item.attributedTitle {
+            title.attributedStringValue = attributed
+        } else {
+            title.stringValue = item.title
+            title.font = Theme.Font.ui(Look.menuRowSize)
+            title.textColor = item.isEnabled ? Theme.Color.text : Theme.Color.mute
+        }
+        title.lineBreakMode = .byTruncatingTail
+        let titleSize = title.fittingSize
+        let titleWidth = min(ceil(titleSize.width), right - x)
+        title.frame = NSRect(x: x, y: ((height - titleSize.height) / 2).rounded(), width: titleWidth, height: titleSize.height)
+        addSubview(title)
+        x = title.frame.maxX + Look.menuRowGap
+        var note = ""
+        if #available(macOS 14.4, *) { note = item.subtitle ?? "" }
+        if !note.isEmpty, x < right {
+            let label = NSTextField(labelWithString: note)
+            label.font = Theme.Font.ui(Look.menuNoteSize)
+            label.textColor = Theme.Color.mute
+            label.lineBreakMode = .byTruncatingTail
+            let size = label.fittingSize
+            label.frame = NSRect(x: x, y: ((height - size.height) / 2).rounded(), width: min(ceil(size.width), right - x), height: size.height)
+            addSubview(label)
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.menuItem)
+        setAccessibilityLabel(item.title)
+        setAccessibilityEnabled(item.isEnabled)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("ComposerMenuRow is made in code") }
+
+    override var isFlipped: Bool { true }
+
+    /// The labels take no click: the row does.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        if item.isEnabled { onHover?() }
+    }
+
+    /// The press waits for its release, as a menu's does.
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        guard item.isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+        onPick?()
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard item.isEnabled else { return false }
+        onPick?()
+        return true
     }
 }
 
@@ -1632,7 +2054,7 @@ private final class RoundButton: NSButton {
         didSet { applyBackground() }
     }
 
-    init(diameter: CGFloat) {
+    init(diameter: CGFloat, radius: CGFloat) {
         self.diameter = diameter
         super.init(frame: .zero)
         wantsLayer = true
@@ -1640,7 +2062,7 @@ private final class RoundButton: NSButton {
         bezelStyle = .regularSquare
         imagePosition = .imageOnly
         imageScaling = .scaleProportionallyDown
-        layer?.cornerRadius = diameter / 2
+        layer?.cornerRadius = radius
         applyBackground()
     }
 
