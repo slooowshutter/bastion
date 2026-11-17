@@ -19,7 +19,7 @@ use pitwall_protocol::pb::ErrorCode;
 use pitwall_protocol::pb::command::Body;
 use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_protocol::pb::host_event::Event;
-use pitwall_store::{GitLoginRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
+use pitwall_store::{GitLoginRow, IntentRow, ProjectRow, SharedStore, Store, StoreError, TerminalRow};
 use pitwall_term::registry::{Caller, DeviceSubscription, OpenSpec, Registry, RestartPlace, Upper};
 use pitwall_term::session::State as SessionState;
 use prost::Message;
@@ -405,12 +405,16 @@ impl Engine {
         }
         // An archive, a restore or a delete that did not finish goes on
         // (CONTRACTS-6.md 7.1): the short part now, the long part beside
-        // the start, when the engine is whole. Every other intent is of a
-        // creation, which the owner tries again.
+        // the start, when the engine is whole. A move too, by its own rules
+        // (CONTRACTS-8.md 7.10). Every other intent is of a creation, which
+        // the owner tries again.
         let mut unfinished = Vec::new();
+        let mut moves_on = Vec::new();
         for intent in engine.store(|s| s.open_intents())? {
             if crate::archive::is_archive_intent(&intent.kind) {
                 unfinished.extend(engine.intent_at_start(intent).await);
+            } else if is_move_intent(&intent.kind) {
+                moves_on.extend(engine.move_intent_at_start(intent).await);
             } else {
                 engine.store(|s| s.close_intent(&intent.intent_id, now_ms()))?;
             }
@@ -453,6 +457,9 @@ impl Engine {
         });
         for intent in unfinished {
             tokio::spawn(engine.clone().go_on(intent));
+        }
+        for intent in moves_on {
+            tokio::spawn(engine.clone().go_on_move(intent));
         }
         // Part 6: the ports of the workspaces, while a client watches.
         tokio::spawn(crate::ports::watch(Arc::downgrade(&engine.inner)));
@@ -548,7 +555,7 @@ impl Engine {
         Ok(organization_env(self.paths(), &project.organization_id, &login))
     }
 
-    fn add_context(&self) -> Result<AddContext, EngineError> {
+    pub(crate) fn add_context(&self) -> Result<AddContext, EngineError> {
         Ok(AddContext {
             store: self.inner.options.store.clone(),
             tools: self.tools()?.clone(),
@@ -561,7 +568,7 @@ impl Engine {
     }
 
     /// The projects folder of this host (CONTRACTS-2.md 5.1).
-    fn projects_folder(&self) -> PathBuf {
+    pub(crate) fn projects_folder(&self) -> PathBuf {
         let named = std::fs::read(self.paths().settings_file())
             .ok()
             .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok())
@@ -579,7 +586,7 @@ impl Engine {
 
     /// The projects folder, after a look with a time limit
     /// (`check_folder_access`).
-    async fn checked_projects_folder(&self) -> Result<PathBuf, EngineError> {
+    pub(crate) async fn checked_projects_folder(&self) -> Result<PathBuf, EngineError> {
         let folder = self.projects_folder();
         check_folder_access(&folder).await?;
         Ok(folder)
@@ -814,10 +821,12 @@ impl Engine {
     // ---------------------------------------------------------- commands
 
     /// The guards of part 4 (CONTRACTS-4.md section 2, "Where" and "Only the
-    /// app changes the tools"; 14.5 rule 1). `execute_command` runs them
-    /// before `run`, so before the arm of the command.
+    /// app changes the tools"; 14.5 rule 1), and of part 8 (CONTRACTS-8.md
+    /// 3.2). `execute_command` runs them before `run`, so before the arm of
+    /// the command. `approver` is `DeviceStore::is_approver` of the caller,
+    /// read before (`is_approver`) for a command of a move only.
     /// The texts are fixed: no field of the command goes into them.
-    fn guard(&self, body: &Body, caller: &Caller) -> Result<(), EngineError> {
+    fn guard(&self, body: &Body, caller: &Caller, approver: bool) -> Result<(), EngineError> {
         let cli = caller.device_id == CLI_DEVICE_ID;
         let refused = |text: &str| Err(EngineError::new(ErrorCode::FailedPrecondition, text));
         match body {
@@ -851,7 +860,31 @@ impl Engine {
             Body::RunDeviceCommand(_) if self.inner.role == EngineRole::Host || !caller.local || cli => {
                 refused("only the app runs a device command, on the local socket of its Local engine")
             }
+            // Part 8: a move is the Mac app's. An agent on the host can speak as `cli`.
+            _ if needs_approver(body) && cli => refused("Use the app."),
+            // A keyed device, or any device when the file cannot be read.
+            _ if needs_approver(body) && !approver => refused("Move a workspace from a Mac."),
             _ => Ok(()),
+        }
+    }
+
+    /// `DeviceStore::is_approver` of the caller (CONTRACTS-8.md 3.2), read
+    /// off the async threads. It fails closed: a device file that cannot be
+    /// read, or a read that did not end, is no approver, and the log says
+    /// why.
+    async fn is_approver(&self, caller: &Caller) -> bool {
+        let (file, device_id) = (self.paths().devices_file(), caller.device_id.clone());
+        let read = tokio::task::spawn_blocking(move || DeviceStore::open(&file).map(|devices| devices.is_approver(&device_id))).await;
+        match read {
+            Ok(Ok(approver)) => approver,
+            Ok(Err(error)) => {
+                tracing::error!(%error, "the device file cannot be read, no device moves a workspace");
+                false
+            }
+            Err(error) => {
+                tracing::error!(%error, "the read of the device file did not end, no device moves a workspace");
+                false
+            }
         }
     }
 
@@ -1014,6 +1047,16 @@ impl Engine {
             Body::RegisterPush(_) | Body::RemovePush(_) | Body::SetPresence(_) | Body::SetPushKey(_) => {
                 self.push_command(body, caller).await.map(done)
             }
+            // Part 8 (CONTRACTS-8.md section 3). `guard` ran before these
+            // arms. Each card of 15.2 puts its function here.
+            Body::PreviewMove(_) => move_not_built(),
+            Body::MoveOutPrepare(_) => move_not_built(),
+            Body::MoveRead(_) => move_not_built(),
+            Body::MoveOutFinish(_) => move_not_built(),
+            Body::MoveCancel(_) => move_not_built(),
+            Body::MoveInBegin(_) => move_not_built(),
+            Body::MoveWrite(_) => move_not_built(),
+            Body::MoveInFinish(_) => move_not_built(),
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1058,7 +1101,7 @@ impl Engine {
         })
     }
 
-    fn organization_or_first(&self, organization_id: &str) -> Result<String, EngineError> {
+    pub(crate) fn organization_or_first(&self, organization_id: &str) -> Result<String, EngineError> {
         if organization_id.is_empty() {
             self.store(|s| s.first_organization_id())
         } else {
@@ -1068,7 +1111,7 @@ impl Engine {
 
     /// The environment of a login that works: `GH_CONFIG_DIR`. `NOT_FOUND`
     /// for no such login, `FAILED_PRECONDITION` when it is logged out.
-    async fn logged_in_env(&self, git_login_id: &str) -> Result<Vec<(String, String)>, EngineError> {
+    pub(crate) async fn logged_in_env(&self, git_login_id: &str) -> Result<Vec<(String, String)>, EngineError> {
         self.store(|s| s.git_login(git_login_id))?
             .ok_or_else(|| EngineError::not_found(format!("no GitHub login {git_login_id}")))?;
         let folder = self.paths().gh_login(git_login_id);
@@ -1429,6 +1472,10 @@ impl Engine {
                 // Part 4 (the table of CONTRACTS-4.md section 2).
                 | Body::FinishMcpLogin(_)
                 | Body::RunDeviceCommand(_)
+                // Part 8 (the table of CONTRACTS-8.md 3.1).
+                | Body::MoveOutPrepare(_)
+                | Body::MoveOutFinish(_)
+                | Body::MoveInFinish(_)
         )
     }
 
@@ -1448,8 +1495,11 @@ impl Engine {
         let Some(body) = command.body else {
             return answer(Err(EngineError::invalid("the command has no body")));
         };
+        // Before the guard, off the async threads: it reads `devices.json`
+        // (CONTRACTS-8.md 3.2).
+        let approver = needs_approver(&body) && self.is_approver(caller).await;
         // Before the stored results too: a result of the app never goes to a caller that the guard refuses.
-        if let Err(error) = self.guard(&body, caller) {
+        if let Err(error) = self.guard(&body, caller, approver) {
             return answer(Err(error));
         }
         let stored = Engine::is_stored(&body);
@@ -1565,6 +1615,17 @@ impl Upper for Engine {
                 | Some(Body::ListChatTools(_))
                 | Some(Body::ReadSubagent(_))
                 | Some(Body::RunDeviceCommand(_))
+                // Part 8 (the table of CONTRACTS-8.md 3.1): a move stops
+                // agents, packs and unpacks files, and runs git; a chunk is
+                // a disk read or an `fsync`.
+                | Some(Body::PreviewMove(_))
+                | Some(Body::MoveOutPrepare(_))
+                | Some(Body::MoveRead(_))
+                | Some(Body::MoveOutFinish(_))
+                | Some(Body::MoveCancel(_))
+                | Some(Body::MoveInBegin(_))
+                | Some(Body::MoveWrite(_))
+                | Some(Body::MoveInFinish(_))
         )
     }
 
@@ -1639,6 +1700,37 @@ impl Upper for Engine {
         let engine = self.clone();
         Box::pin(async move { engine.watch_session(&chat_id, position, lagged).await })
     }
+}
+
+/// The commands of a move that only an approver that is not `cli` sends:
+/// every command of CONTRACTS-8.md 3.1 but `preview_move` (3.2).
+fn needs_approver(body: &Body) -> bool {
+    matches!(
+        body,
+        Body::MoveOutPrepare(_)
+            | Body::MoveRead(_)
+            | Body::MoveOutFinish(_)
+            | Body::MoveCancel(_)
+            | Body::MoveInBegin(_)
+            | Body::MoveWrite(_)
+            | Body::MoveInFinish(_)
+    )
+}
+
+/// The answer of a command of a move until the card that owns it is built
+/// (CONTRACTS-8.md 15.1). The contract names no error for that time.
+fn move_not_built() -> Result<Outcome, EngineError> {
+    Err(failed(ErrorCode::FailedPrecondition, "not built"))
+}
+
+/// The kinds of the intents of a move (CONTRACTS-8.md 7.3, 7.8, 10.1).
+pub(crate) const MOVE_OUT: &str = "move_out";
+pub(crate) const MOVE_IN: &str = "move_in";
+
+/// True for an intent of a move, which a start of the engine leaves to
+/// the rules of CONTRACTS-8.md 7.10.
+fn is_move_intent(kind: &str) -> bool {
+    [MOVE_OUT, MOVE_IN].contains(&kind)
 }
 
 /// The snake-case name of a command, for an error that must not hold a field
@@ -1835,6 +1927,25 @@ impl Engine {
         let push = usize::from(self.inner.push_watches_host.load(std::sync::atomic::Ordering::SeqCst));
         self.registry().host_watchers().saturating_sub(push)
     }
+
+    // ---------------------------------------- part 8 at a start of the engine
+
+    /// An intent of a move that a start of the engine finds (CONTRACTS-8.md
+    /// 7.10), before the chats are read. The answer is the intent when the
+    /// move goes on by itself: `go_on_move` runs it beside the start, once
+    /// the engine is whole. The rules are those of the cards E806c
+    /// (`move_out`) and E809a (`move_in`); until they are built nothing is
+    /// done, and the intent stays open as it is: nothing is removed at a
+    /// start.
+    async fn move_intent_at_start(&self, intent: IntentRow) -> Option<IntentRow> {
+        tracing::info!(kind = %intent.kind, step = intent.step, workspace = %intent.subject_id, "a move that did not finish stays as it is");
+        None
+    }
+
+    /// Goes on with a move that the engine was stopped in, from the step of
+    /// its intent (CONTRACTS-8.md 7.10). Nothing yet: see
+    /// `move_intent_at_start`.
+    async fn go_on_move(self, _intent: IntentRow) {}
 }
 
 /// The copy step of a workspace, for `create.rs` and `copy_again`.
@@ -2467,5 +2578,174 @@ mod part7_tests {
         assert!(error.message.contains("a fault while the store lock is held"), "{}", error.message);
         assert!(!store.is_poisoned());
         engine.store(|s| s.chats()).expect("the store serves");
+    }
+}
+
+#[cfg(test)]
+mod part8_tests {
+    //! Shared change S8: the guard of the commands of a move
+    //! (CONTRACTS-8.md 3.2). Each test passes now and stays true when the
+    //! cards of part 8 are built: a caller that the guard lets through gets
+    //! whatever the arm answers, never a text of the guard.
+
+    use pitwall_term::registry::RegistryOptions;
+
+    use super::*;
+
+    const USE_THE_APP: &str = "Use the app.";
+    const FROM_A_MAC: &str = "Move a workspace from a Mac.";
+
+    /// An engine of the upper part on a temp root, with no network.
+    async fn s8_engine(dir: &Path) -> (Engine, Paths) {
+        let paths = Paths::new(dir.join("root"));
+        std::fs::create_dir_all(dir.join("root/state")).expect("state");
+        let store: SharedStore = Arc::new(Mutex::new(Store::open(&paths.store(), 1_000).expect("store")));
+        let mut options = RegistryOptions::new(paths.clone());
+        options.shell = vec!["/bin/sh".into()];
+        options.store = Some(store.clone());
+        let registry = Registry::load(options).await.expect("the registry");
+        let engine = Engine::start(EngineOptions {
+            paths: paths.clone(),
+            store,
+            registry,
+            tools: Err(EngineError::not_found("no tools in this test")),
+            home: dir.join("home"),
+            documents_synced: false,
+            desktop_synced: false,
+        })
+        .await
+        .expect("the engine");
+        (engine, paths)
+    }
+
+    /// The seven commands that only an approver that is not `cli` sends.
+    fn approver_commands() -> [Body; 7] {
+        [
+            Body::MoveOutPrepare(pb::MoveOutPrepare::default()),
+            Body::MoveRead(pb::MoveRead::default()),
+            Body::MoveOutFinish(pb::MoveOutFinish::default()),
+            Body::MoveCancel(pb::MoveCancel::default()),
+            Body::MoveInBegin(pb::MoveInBegin::default()),
+            Body::MoveWrite(pb::MoveWrite::default()),
+            Body::MoveInFinish(pb::MoveInFinish::default()),
+        ]
+    }
+
+    fn caller(device_id: &str, local: bool) -> Caller {
+        Caller {
+            device_id: device_id.to_string(),
+            local,
+            connection: 1,
+        }
+    }
+
+    /// The text of the guard that refused `body` from `caller` with the
+    /// command ID `command_id`, or `None` when the guard let it through.
+    async fn s8_refusal(engine: &Engine, caller: &Caller, body: Body, command_id: &str) -> Option<String> {
+        let what = format!("{} from {caller:?}", body_name(&body));
+        let command = pb::Command {
+            command_id: command_id.to_string(),
+            body: Some(body),
+        };
+        match Upper::execute_from(engine, command, caller).await.result {
+            Some(Outcome::Error(error)) if [USE_THE_APP, FROM_A_MAC].contains(&error.message.as_str()) => {
+                assert_eq!(error.code, ErrorCode::FailedPrecondition as i32, "{what}");
+                Some(error.message)
+            }
+            Some(_) => None,
+            None => panic!("{what}: no result"),
+        }
+    }
+
+    /// 3.2: `cli` gets "Use the app." (it is a token device of the file, so
+    /// only the guard keeps it out); a keyed phone, a revoked device and an
+    /// unknown one get "Move a workspace from a Mac.", on either carrier; a
+    /// token device passes on both. `preview_move` is open to every device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_guard_cli_and_keyed() {
+        let dir = tempfile::Builder::new().prefix("pw-s8g").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths) = s8_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        devices.issue(CLI_DEVICE_ID, "pitwall").expect("the device of the tool");
+        let mac = new_id();
+        devices.issue(&mac, "MacBook").expect("a token device");
+        let revoked = new_id();
+        devices.issue(&revoked, "Old Mac").expect("a token device");
+        devices.revoke(&revoked).expect("revoke");
+        let phone = new_id();
+        devices
+            .store_paired(&pitwall_net::devices::PairedDevice {
+                device_id: phone.clone(),
+                name: "Phone".into(),
+                kind: pb::DeviceKind::Phone,
+                public_key: [vec![4u8], vec![7u8; 64]].concat(),
+                paired_ms: 1_794_400_000_000,
+                approved_by: mac.clone(),
+            })
+            .expect("a keyed device");
+        assert!(devices.is_approver(CLI_DEVICE_ID), "the tool is a token device");
+
+        for body in approver_commands() {
+            let name = body_name(&body);
+            let refused = async |caller: Caller| s8_refusal(&engine, &caller, body.clone(), &new_id()).await;
+            assert_eq!(refused(caller(CLI_DEVICE_ID, true)).await.as_deref(), Some(USE_THE_APP), "{name}");
+            for local in [false, true] {
+                for device in [&phone, &revoked, &new_id()] {
+                    assert_eq!(refused(caller(device, local)).await.as_deref(), Some(FROM_A_MAC), "{name} {local}");
+                }
+                assert_eq!(refused(caller(&mac, local)).await, None, "{name}: the Mac passes, local {local}");
+            }
+        }
+        for device in [CLI_DEVICE_ID, &phone, &mac] {
+            let preview = Body::PreviewMove(pb::PreviewMove::default());
+            assert_eq!(
+                s8_refusal(&engine, &caller(device, true), preview, &new_id()).await,
+                None,
+                "{device}"
+            );
+        }
+    }
+
+    /// 3.2: a device file that cannot be read makes no device an approver,
+    /// not even one that was; `cli` is still told to use the app. The guard
+    /// runs before the stored results: a result that the Mac got before is
+    /// not given again to a caller that the guard refuses now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_guard_fails_closed() {
+        let dir = tempfile::Builder::new().prefix("pw-s8f").tempdir_in("/tmp").expect("temp dir");
+        let (engine, paths) = s8_engine(dir.path()).await;
+        let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+        let mac = new_id();
+        devices.issue(&mac, "MacBook").expect("a token device");
+        let mac = caller(&mac, false);
+        let prepared = new_id();
+        let prepare = Body::MoveOutPrepare(pb::MoveOutPrepare::default());
+        assert_eq!(s8_refusal(&engine, &mac, prepare.clone(), &prepared).await, None, "the Mac passes");
+
+        std::fs::write(paths.devices_file(), "{ not json").expect("a broken device file");
+        assert!(DeviceStore::open(&paths.devices_file()).is_err(), "the file does not parse");
+        for body in approver_commands() {
+            let name = body_name(&body);
+            let refused = s8_refusal(&engine, &mac, body.clone(), &new_id()).await;
+            assert_eq!(refused.as_deref(), Some(FROM_A_MAC), "{name}");
+            let refused = s8_refusal(&engine, &caller(CLI_DEVICE_ID, true), body, &new_id()).await;
+            assert_eq!(refused.as_deref(), Some(USE_THE_APP), "{name}");
+        }
+        assert_eq!(
+            s8_refusal(&engine, &mac, prepare, &prepared).await.as_deref(),
+            Some(FROM_A_MAC),
+            "the same command ID: refused, not the stored result"
+        );
+        let preview = Body::PreviewMove(pb::PreviewMove::default());
+        assert_eq!(
+            s8_refusal(&engine, &mac, preview, &new_id()).await,
+            None,
+            "preview_move needs no file"
+        );
+
+        // A file that is gone is an empty store: no approver either.
+        std::fs::remove_file(paths.devices_file()).expect("remove");
+        let body = Body::MoveInFinish(pb::MoveInFinish::default());
+        assert_eq!(s8_refusal(&engine, &mac, body, &new_id()).await.as_deref(), Some(FROM_A_MAC));
     }
 }

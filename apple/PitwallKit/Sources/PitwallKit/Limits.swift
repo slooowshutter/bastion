@@ -249,4 +249,12 @@ public enum Limits {
     /// The port of the stable engine, for a typed name or a link with no
     /// port (`PORT_STABLE`).
     public static let portStable = 7_433
+
+    // Part 8: CONTRACTS-8.md section 12, the names that a client needs.
+
+    /// `data` of one `move_read` or `move_write`, in bytes (`MOVE_CHUNK_BYTES`).
+    public static let moveChunkBytes = 524_288
+    /// The files of one package, shared folders included, in bytes
+    /// (`MOVE_PACKAGE_MAX_BYTES`).
+    public static let movePackageMaxBytes: UInt64 = 4_294_967_296
 }

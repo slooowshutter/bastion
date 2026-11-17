@@ -817,8 +817,10 @@ pub const MOVE_CHUNK_BYTES: usize = 524_288;
 /// minutes through the app at 10 MB/s (CONTRACTS-8.md 7.3) (client too).
 pub const MOVE_PACKAGE_MAX_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
-/// Free bytes that a target keeps above twice the package: the package and
-/// what is unpacked from it (CONTRACTS-8.md 7.7).
+/// Free bytes that a target keeps above three times the package at
+/// `move_in_begin` (the package, what is unpacked, the checkout) and twice
+/// at `move_in_finish`, and that a source keeps above the package
+/// (CONTRACTS-8.md 7.3, 7.7, 7.8).
 pub const MOVE_DISK_SPARE_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Entries of one pack; also where the count of the files of a shared folder
