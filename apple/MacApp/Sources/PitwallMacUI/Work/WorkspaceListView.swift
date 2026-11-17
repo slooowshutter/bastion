@@ -328,6 +328,12 @@ public final class WorkspaceListView: NSView {
             guard let self else { return }
             self.archivedOpen.toggle()
             self.rebuild()
+            // The group opens at the foot of the list: its rows come into view.
+            guard self.archivedOpen, let last = self.blocks.last?.view,
+                let head = self.blocks.first(where: { $0.view.identifier?.rawValue == ArchivedListID.head })?.view
+            else { return }
+            self.layoutSubtreeIfNeeded()
+            self.content.scrollToVisible(head.frame.union(last.frame))
         }
         addWeb(heading, key: "archived", height: Theme.List.headingHeight, gap: Theme.List.groupGap)
         guard archivedOpen else { return }
