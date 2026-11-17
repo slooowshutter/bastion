@@ -491,7 +491,7 @@ Gives `move_preview { bytes, shared, stays, running_chats, live_terminals, queue
 
 **Steps**, with the intent `move_out` (subject: the workspace), its step written before each:
 
-1. State `MOVING`, step `MOVE_OUT`, `Workspace.move_id` a new ID, the row of `move` (side `out`). Every chat is marked as being stopped, a turn that runs is interrupted (its end is the turn boundary of D6), every process is stopped, pending approvals end: CONTRACTS-6.md 7.4 step 1.
+1. State `MOVING`, step `MOVE_OUT`, `Workspace.move_id` a new ID, the row of `move` (side `out`). Every chat is marked as being stopped, a turn that runs is interrupted (its end is the turn boundary of D6), every process is stopped, pending approvals end: CONTRACTS-6.md 7.4 step 1. `Workspace.moved_to_host_id` is set to `target_host_id` here (so another app can "Go on" to the right host, 7.1), and cleared again whenever the workspace goes back to `READY` (lead, 17 Nov, from S8b).
 2. Every terminal of the workspace is closed (7.4 step 2).
 3. A checkpoint of the kind `BEFORE_MOVE`. `checkpoint.rs` treats it as `BEFORE_ARCHIVE` (S8: `matches!(kind, BeforeArchive | BeforeMove | BeforeMoveIn)` in its two places): the skip-worktree and assume-unchanged flags are cleared in the scratch index, and the owner's index is kept (CONTRACTS-6.md decision 35). It writes no note in any chat, as an archive. A failure: back to `READY`, `TOOL_FAILED` `the checkpoint failed: nothing moved`.
 4. The package (7.4) in `state/moves/<move_id>/`. Above `MOVE_PACKAGE_MAX_BYTES`: back to `READY`, `LIMIT_EXCEEDED` `the package is larger than <n> GB`. A git or disk error: back to `READY`, `TOOL_FAILED` `the package could not be made. The log of the engine has the cause.`
