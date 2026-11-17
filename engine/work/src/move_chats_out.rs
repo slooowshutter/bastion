@@ -200,6 +200,21 @@ fn codex_entries(home: &Path, chat: &ChatRow) -> Result<Vec<PackEntry>, EngineEr
             format!("{} is no UTF-8 path", relative.display()),
         ));
     };
+    // The target takes only date folders of 4, 2 and 2 digits (8.4): a file
+    // in another folder would make it refuse the whole package.
+    let dated = parts.len() == 4
+        && parts[..3]
+            .iter()
+            .zip([4, 2, 2])
+            .all(|(part, length)| part.len() == length && part.bytes().all(|byte| byte.is_ascii_digit()));
+    if !dated {
+        tracing::info!(
+            chat = %chat.chat_id,
+            path = %relative.display(),
+            "a Codex session file outside sessions/<yyyy>/<mm>/<dd>/ is left out of chats.pack: the chat starts a new session"
+        );
+        return Ok(Vec::new());
+    }
     Ok(vec![PackEntry {
         path: format!("codex/{}/{}", chat.chat_id, parts.join("/")),
         from: folder.join(&relative),
@@ -310,6 +325,19 @@ mod tests {
                 put(&folder.join(&file), b"a rollout\n");
             }
             journal_only(&w.out(&[chat(CHAT, "codex", account, id)]));
+        }
+    }
+
+    #[test]
+    fn e807a_codex_odd_date_folders_not_carried() {
+        let id = "01a1d054-29c4-76b3-ae9f-7d7e6775e80c";
+        for day in ["26/11/17", "2026/1/17", "2026/11/017"] {
+            let w = World::new();
+            put(
+                &w.home.join(".codex/sessions").join(day).join(format!("rollout-x-{id}.jsonl")),
+                b"a rollout\n",
+            );
+            journal_only(&w.out(&[chat(CHAT, "codex", "a", id)]));
         }
     }
 
