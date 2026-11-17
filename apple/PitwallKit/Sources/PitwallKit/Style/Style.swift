@@ -22,28 +22,51 @@ public struct RGB: Sendable, Hashable, Codable {
     /// case. The alpha of eight digits is dropped, as `toHex6` of the web
     /// does. Nil for anything else (the web's `#rgba` is read as `#rgb`).
     public init?(hex: String) {
-        notBuilt("A901")
+        var digits = Substring(hex.trimmingCharacters(in: .whitespacesAndNewlines))
+        if digits.hasPrefix("#") { digits = digits.dropFirst() }
+        let isHex = digits.unicodeScalars.allSatisfy { $0.isASCII && Character($0).isHexDigit }
+        guard isHex else { return nil }
+        let six: String
+        switch digits.count {
+        case 3, 4: six = digits.prefix(3).map { "\($0)\($0)" }.joined()
+        case 6, 8: six = String(digits.prefix(6))
+        default: return nil
+        }
+        guard let value = UInt32(six, radix: 16) else { return nil }
+        self.init(red: UInt8((value >> 16) & 0xff), green: UInt8((value >> 8) & 0xff), blue: UInt8(value & 0xff))
     }
 
     /// `#rrggbb` in lower case.
     public var hex: String {
-        notBuilt("A901")
+        String(format: "#%02x%02x%02x", red, green, blue)
     }
 
     /// Throws `DecodingError.dataCorrupted` for a string that `init?(hex:)` refuses.
     public init(from decoder: any Decoder) throws {
-        notBuilt("A901")
+        let text = try decoder.singleValueContainer().decode(String.self)
+        guard let color = RGB(hex: text) else {
+            throw DecodingError.dataCorrupted(
+                DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Not a color: \(text)"))
+        }
+        self = color
     }
 
     public func encode(to encoder: any Encoder) throws {
-        notBuilt("A901")
+        var container = encoder.singleValueContainer()
+        try container.encode(hex)
     }
 
     /// `top` over `under` at `amount` (0 to 1): each channel is
     /// `top * amount + under * (1 - amount)`, rounded as JavaScript's
     /// `Math.round` (a half goes up). The web's `mix`.
     public static func mix(_ top: RGB, _ under: RGB, _ amount: Double) -> RGB {
-        notBuilt("A901")
+        // The channels are never negative, so `rounded()` (a half away from
+        // zero) is the same as JavaScript's `Math.round` (a half up) here.
+        func channel(_ a: UInt8, _ b: UInt8) -> UInt8 {
+            let value = (Double(a) * amount + Double(b) * (1 - amount)).rounded()
+            return UInt8(min(255, max(0, value)))
+        }
+        return RGB(red: channel(top.red, under.red), green: channel(top.green, under.green), blue: channel(top.blue, under.blue))
     }
 }
 
@@ -117,7 +140,20 @@ public struct ShapeSpec: Sendable, Hashable {
     public let bar: Double
 
     public static func of(_ shape: TabShape) -> ShapeSpec {
-        notBuilt("A901")
+        switch shape {
+        case .cursor:
+            return ShapeSpec(label: "Flush", note: "Square tabs with a colored top edge", panelRadius: 2, tabRadius: 0, tabMarginBlock: 0, tabMarginInline: 0, buttonRadius: 3, edge: .flush, activeFill: .surface, split: .line, gap: 8, bar: 35)
+        case .framed:
+            return ShapeSpec(label: "Framed", note: "Outlined tabs with a colored top edge", panelRadius: 5, tabRadius: 0, tabMarginBlock: 5, tabMarginInline: 2, buttonRadius: 4, edge: .framed, activeFill: .raised, split: .gap, gap: 8, bar: 44)
+        case .soft:
+            return ShapeSpec(label: "Soft", note: "Rounded tabs on a lighter fill", panelRadius: 14, tabRadius: 8, tabMarginBlock: 8, tabMarginInline: 1, buttonRadius: 8, edge: .none, activeFill: .raised, split: .gap, gap: 8, bar: 44)
+        case .capsule:
+            return ShapeSpec(label: "Pill", note: "Round outlined tabs", panelRadius: 18, tabRadius: .infinity, tabMarginBlock: 7, tabMarginInline: 3, buttonRadius: .infinity, edge: .outline, activeFill: .raised, split: .gap, gap: 8, bar: 44)
+        case .affect:
+            return ShapeSpec(label: "Card", note: "Outlined tabs with soft corners", panelRadius: 16, tabRadius: 9, tabMarginBlock: 8, tabMarginInline: 2, buttonRadius: 9, edge: .outline, activeFill: .raised, split: .gap, gap: 8, bar: 44)
+        case .underline:
+            return ShapeSpec(label: "Underline", note: "A colored line under the tab in front", panelRadius: 6, tabRadius: 0, tabMarginBlock: 0, tabMarginInline: 2, buttonRadius: 5, edge: .underline, activeFill: .clear, split: .line, gap: 8, bar: 35)
+        }
     }
 }
 
@@ -140,8 +176,26 @@ public struct ThemeColors: Sendable, Hashable, Codable {
     }
 
     public subscript(key: ColorKey) -> RGB {
-        get { notBuilt("A901") }
-        set { notBuilt("A901") }
+        get {
+            switch key {
+            case .window: window
+            case .sheet: sheet
+            case .raised: raised
+            case .text: text
+            case .soft: soft
+            case .accent: accent
+            }
+        }
+        set {
+            switch key {
+            case .window: window = newValue
+            case .sheet: sheet = newValue
+            case .raised: raised = newValue
+            case .text: text = newValue
+            case .soft: soft = newValue
+            case .accent: accent = newValue
+            }
+        }
     }
 }
 
@@ -200,7 +254,8 @@ public struct ThemeCustom: Sendable, Hashable, Codable {
 
     /// True when it changes nothing.
     public var isEmpty: Bool {
-        notBuilt("A901")
+        split == nil && gap == nil && radius == nil && shape == nil && line == nil && tabLine == nil
+            && tabBar == nil && depth == nil && colors.isEmpty
     }
 }
 
@@ -224,7 +279,20 @@ public struct ThemeLook: Sendable, Hashable {
     /// from `bar`); `tabLine` is true and `depth` is `Themes.defaultDepth`
     /// unless changed.
     public init(_ theme: ThemeDef, custom: ThemeCustom = ThemeCustom()) {
-        notBuilt("A901")
+        let shape = custom.shape ?? theme.shape
+        let base = ShapeSpec.of(shape)
+        var colors = theme.colors
+        for (key, value) in custom.colors { colors[key] = value }
+        self.theme = theme
+        self.shape = shape
+        self.split = custom.split ?? base.split
+        self.gap = custom.gap ?? base.gap
+        self.radius = custom.radius ?? base.panelRadius
+        self.colors = colors
+        self.line = custom.line
+        self.tabLine = custom.tabLine ?? true
+        self.tabBar = custom.tabBar ?? base.bar
+        self.depth = custom.depth ?? Themes.defaultDepth
     }
 }
 
@@ -305,7 +373,52 @@ public struct StyleTokens: Sendable, Hashable {
     public let body: Face
 
     public init(_ look: ThemeLook) {
-        notBuilt("A901")
+        let d = look.depth / 100
+        let colors = look.colors
+        let spec = ShapeSpec.of(look.shape)
+        let flush = look.split == .line
+        // The web's `light` and `dark`: the alpha is `alpha * d`, not rounded.
+        func light(_ alpha: Double, inset: Bool, x: Double = 0, y: Double, blur: Double, spread: Double = 0) -> Shadow {
+            Shadow(inset: inset, x: x, y: y, blur: blur, spread: spread, color: colors.text, alpha: alpha * d)
+        }
+        func dark(_ alpha: Double, y: Double, blur: Double, spread: Double = 0) -> Shadow {
+            Shadow(inset: false, x: 0, y: y, blur: blur, spread: spread, color: RGB(red: 0, green: 0, blue: 0), alpha: alpha * d)
+        }
+        self.window = colors.window
+        self.sheet = colors.sheet
+        self.frame = RGB.mix(colors.window, colors.sheet, 0.8 * d)
+        self.work = RGB.mix(colors.raised, colors.sheet, 0.22 * d)
+        self.raised = colors.raised
+        self.text = colors.text
+        self.soft = colors.soft
+        self.faint = RGB.mix(colors.soft, colors.window, 0.65)
+        self.accent = colors.accent
+        self.line = look.line ?? colors.text
+        self.lineAlpha = look.line == nil ? 0.09 : 1
+        self.tintAlpha = Themes.tintAlpha
+        self.pressAlpha = Themes.pressAlpha
+        self.panelRadius = flush ? 0 : look.radius
+        self.gap = flush ? 0 : look.gap
+        self.split = look.split
+        self.shape = look.shape
+        self.spec = spec
+        self.fillsTab = spec.activeFill == .surface
+        self.tabLine = look.tabLine
+        self.tabBar = look.tabBar
+        self.depth = look.depth
+        self.panelShadow = [
+            light(0.06, inset: true, y: 1, blur: 0),
+            dark(0.45, y: 1, blur: 2),
+            dark(0.9, y: 18, blur: 40, spread: -22),
+        ]
+        self.cardShadow = [
+            light(0.07, inset: true, y: 0, blur: 0, spread: 1),
+            light(0.06, inset: true, y: 1, blur: 0),
+            dark(0.3, y: 1, blur: 2),
+            dark(0.75, y: 12, blur: 28, spread: -16),
+        ]
+        self.display = look.theme.display
+        self.body = look.theme.ui ?? .system
     }
 }
 
@@ -319,13 +432,11 @@ public enum Themes {
 
     /// The 21 themes of the web, in its order, with its exact ids, names,
     /// notes, shapes, colors and faces. The first is the default.
-    public static var all: [ThemeDef] {
-        notBuilt("A901")
-    }
+    public static let all: [ThemeDef] = catalog
 
     /// The theme with this id, or nil.
     public static func named(_ id: String) -> ThemeDef? {
-        notBuilt("A901")
+        all.first { $0.id == id }
     }
 }
 
@@ -339,17 +450,19 @@ public struct StyleSettings: Sendable, Hashable, Codable {
 
     /// The first theme, with no change.
     public init() {
-        notBuilt("A901")
+        themeID = Themes.all[0].id
+        customs = [:]
     }
 
     /// The theme in front with its changes. An id that no theme has gives
     /// the first theme, so an old setting never breaks the app.
     public var look: ThemeLook {
-        notBuilt("A901")
+        let theme = Themes.named(themeID) ?? Themes.all[0]
+        return ThemeLook(theme, custom: customs[theme.id] ?? ThemeCustom())
     }
 
     /// Sets the changes of one theme. An empty change removes its entry.
     public mutating func setCustom(_ custom: ThemeCustom, for themeID: String) {
-        notBuilt("A901")
+        customs[themeID] = custom.isEmpty ? nil : custom
     }
 }
