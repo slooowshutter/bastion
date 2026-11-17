@@ -108,7 +108,7 @@ final class FixtureDock {
         let window = FixtureDock(model: try Fixture.shellModel(), state: Fixture.workState())
         window.work.railClick(Fixture.workspaceID)
         // Asked once the workspace shows: the dock gives each workspace a layout of its own.
-        if let drawer { window.show(drawer) }
+        window.show(drawer)
         if let panel { window.open(panel) }
         // Laid out, as design 15's window was in its window (`host`).
         window.root.layoutSubtreeIfNeeded()
@@ -135,7 +135,7 @@ final class FixtureDock {
         window.chat.setAgentStatuses(AgentSamples.statuses, ofHost: Fixture.workHostID)
         if agents { window.chat.setModelList(AgentSamples.models, ofChat: AgentSamples.codexChat.chatID, model: AgentSamples.codexChat.model) }
         window.work.railClick(Fixture.chatWorkspaceID)
-        if let drawer { window.show(drawer) }
+        window.show(drawer)
         if let panel { window.open(panel) }
         // Laid out, as design 15's window was in its window (`host`).
         window.root.layoutSubtreeIfNeeded()
@@ -274,11 +274,23 @@ final class FixtureDock {
     }
 
     /// Asks for a drawer, as design 15's icon bar did: its tab comes forward.
-    func show(_ drawer: DrawerKind) {
+    /// `nil`, as design 15's window opened with no drawer: the placeholder
+    /// Search comes in front of the review's tabs, so none of them shows.
+    func show(_ drawer: DrawerKind?) {
+        guard let drawer else {
+            dock.bringTabForward(DockAppHost.searchID)
+            return
+        }
+        // The terminals are made when they are first asked for, as design
+        // 15's Terminal drawer made them.
+        if drawer == .terminal { terminalsAsked = true }
         model.drawer = drawer
         refresh()
         root.layoutSubtreeIfNeeded()
     }
+
+    /// True once the terminals were asked for (`show(.terminal)`).
+    private var terminalsAsked = false
 
     /// The Tools drawer of the sample chat. `nil` when a file of part 4 is
     /// not read (the log says why).
@@ -334,7 +346,7 @@ final class FixtureDock {
     /// surface fed once with its lines, when it first has its size.
     private func terminal(_ id: String) -> NSView? {
         if let known = terminals[id] { return known }
-        guard let lines = Fixture.terminalLines[id] else { return nil }
+        guard terminalsAsked, let lines = Fixture.terminalLines[id] else { return nil }
         let view = DockTerminalView(feed: Data(lines.utf8), style: style)
         terminals[id] = view
         return view

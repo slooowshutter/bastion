@@ -298,8 +298,7 @@ private func diff(_ rows: [(String, String, UInt32, UInt32)], added: UInt64, rem
 
 @MainActor @Test func a35_theDiffFillsTheHeaderAndTheChangesDrawer() async throws {
     let rows = Shared<[(String, String, UInt32, UInt32)]>([("web/new.ts", "web/old.ts", 5, 2), ("web/z.ts", "", 1200, 0)])
-    // Card A920: Checks in front of Changes at the start, as design 15 had no drawer open.
-    try await withA35(drawer: .checks, answer: { command in
+    try await withA35(answer: { command in
         switch command.body {
         case .diffWorkspace:
             let now = rows.value
@@ -851,6 +850,10 @@ private func pullRequest(_ number: UInt32, _ state: PWPullRequestState = .open, 
             }
         })
         let usage = UsageController(shell: bench.window.dock)
+        // Card A920: the work counts this sheet as the app's work counts its
+        // usage sheet (`AppModel`), so a render of the work leaves it in place.
+        let otherSheet = bench.window.work.chatSheetIsOpen
+        bench.window.work.chatSheetIsOpen = { otherSheet() || usage.hasSheet }
         usage.now = { now }
         usage.timeZone = zone
         usage.host = { ("home", bench.connection) }
