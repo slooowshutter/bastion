@@ -298,7 +298,9 @@ guard arguments.contains("--fixture") else {
         if arguments.contains("--background") {
             // For a run by a script: the window opens behind the other apps
             // and does not take the keyboard from the person.
-            controller.window?.orderBack(nil)
+            // Ordered once the app runs: a window ordered back before that
+            // never comes on the screen, and accessibility does not see it.
+            Task { @MainActor in controller.window?.orderBack(nil) }
         } else {
             controller.showWindow(nil)
             app.activate(ignoringOtherApps: true)
@@ -429,7 +431,9 @@ MainActor.assumeIsolated {
         if arguments.contains("--background") {
             // For a look by a script: the window opens behind the other
             // apps and does not take the keyboard from the person.
-            controller.window?.orderBack(nil)
+            // Ordered once the app runs: a window ordered back before that
+            // never comes on the screen, and accessibility does not see it.
+            Task { @MainActor in controller.window?.orderBack(nil) }
         } else {
             controller.showWindow(nil)
             app.activate(ignoringOtherApps: true)
