@@ -58,3 +58,11 @@ Answer: the work goes on with the next cards of `docs/SWIFT-PORT.md`, one builde
 > No open chat in ndjamena-v1 is on another account.
 
 Answer: every account of `claude-lb` shares the chats (its `projects` folder is a link to account a's), and Conductor keeps one Claude process per chat whose account is fixed when it starts. `claude-lb move` ends the idle process of a chat so that the next message starts it again on the account in front, on the same conversation. The owner built it; this chat moved from account b (94 percent of its week) to account a (17 percent) and went on. Pitwall's part 6 does the same by itself.
+
+## Note 89: delete the old design
+
+> is all done?
+
+> yeah delete old design only good design is what is in the testing-ui
+
+Answer: two cards. A920 deletes design 15's window (its shell, rail, drawers, peek window, `--focus`), makes the dock the app's only window, and retires or moves to the dock every test that used design 15. A921 keeps one set of values: the web's, with the theme always set; the values of design 15 go. Both wait for the 5-hour window of account a (88 percent at 16:36, it resets at 19:49), or start at once on an account with room.
