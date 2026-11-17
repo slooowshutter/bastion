@@ -72,3 +72,13 @@ Answer: two cards. A920 deletes design 15's window (its shell, rail, drawers, pe
 > and of course never delete the testing-ui folder
 
 Answer: kept as a rule. Cards A920 and A921 forbid any change to `testing-ui/`; it stays the reference of the design, and design 15's deletion touches only `apple/MacApp`.
+
+## Note 91: PR #64 marked ready to merge; the usage reset
+
+The lead of the port moved to the workspace djibouti (the handoff is `.context` only). Its first look at `claude-lb` showed account b at 98 percent of its week, so it stopped before A920 and switched Conductor to account a.
+
+> why is this marekd as ready to merge lmao . also i just used a reset... so it' sok
+
+With a screenshot of Conductor showing PR #64 "Ready to merge", and a second one of claude.ai's usage page: this week 56 percent used, after the reset.
+
+Answer: GitHub calls a pull request ready when it is not a draft, has no conflict and no failing check; PR #64's only check is GitGuardian, so nothing in it says the port is unfinished. PR #64 is now a draft; it goes back to ready when the owner wants to merge it. With the reset, the work goes on: card A920 started (Opus builder), then A921.
