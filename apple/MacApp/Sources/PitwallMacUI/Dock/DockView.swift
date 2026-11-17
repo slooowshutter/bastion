@@ -234,6 +234,71 @@ public final class DockView: NSView {
         }
     }
 
+    // MARK: Renaming a tab (card A919)
+
+    /// The title that the field of a tab starts with, `nil` for a tab that
+    /// is not renamed here (only a chat's is). The owner of the panels sets it.
+    var renameText: (String) -> String? = { _ in nil }
+    /// Keeps the new title of the tab `panel`.
+    var onRename: (_ panel: String, _ title: String) -> Void = { _, _ in }
+    /// The field went away, with or without a new title.
+    var onRenameEnded: () -> Void = {}
+    /// The tab whose title the field holds, and the field.
+    private(set) var renaming: String?
+    private(set) var renameField: DockRenameField?
+
+    func canRename(_ panel: String) -> Bool {
+        renameText(panel) != nil
+    }
+
+    /// Shows the field over the tab of `panel`, with its title selected.
+    func beginRename(_ panel: String) {
+        endRename(commit: false)
+        guard let text = renameText(panel) else { return }
+        let field = DockRenameField(text: text, tokens: tokens)
+        field.onEnd = { [weak self] commit in self?.endRename(commit: commit) }
+        renaming = panel
+        renameField = field
+        placeRename()
+        // A tab that is not on the screen has no field.
+        guard renameField === field else { return }
+        window?.makeFirstResponder(field.field)
+        field.field.currentEditor()?.selectAll(nil)
+    }
+
+    /// Takes the field away. `commit`: its text is the new title, when it
+    /// has one and it is another than before.
+    func endRename(commit: Bool) {
+        guard let panel = renaming, let field = renameField else { return }
+        renaming = nil
+        renameField = nil
+        let title = field.text
+        field.detach()
+        field.removeFromSuperview()
+        if commit, !title.isEmpty, title != field.start {
+            onRename(panel, title)
+        }
+        onRenameEnded()
+    }
+
+    /// The field over its tab, as wide as a longer title needs inside the
+    /// group. A tab that went (closed, moved to another group, behind a
+    /// maximized one) takes its field away and keeps the old title.
+    private func placeRename() {
+        guard let panel = renaming, let field = renameField else { return }
+        guard let group = model.group(holding: panel), let view = groupViews[group.id], let index = group.tabs.firstIndex(of: panel),
+            view.tabRects.indices.contains(index), field.superview == nil || field.superview === view
+        else {
+            endRename(commit: false)
+            return
+        }
+        if field.superview == nil { view.addSubview(field) }
+        let tab = view.tabRects[index]
+        let room = view.bounds.width - tokens.tabBlock - tab.minX
+        field.frame = CGRect(x: tab.minX, y: tab.minY, width: max(tab.width, min(DockMetrics.renameMinWidth, room)), height: tab.height)
+        field.tokens = tokens
+    }
+
     @objc private func styleChanged(_ note: Notification) {
         tokens = style.tokens
         place()
@@ -250,6 +315,8 @@ public final class DockView: NSView {
         placement = model.placement(in: rootRect, gap: tokens.groupGap)
         let shown = Set(placement.groups.map(\.id))
         for (id, view) in groupViews where !shown.contains(id) {
+            // A field that leaves the window ends its editing: it keeps nothing then.
+            if renameField?.superview === view { endRename(commit: false) }
             view.show(nil)
             view.removeFromSuperview()
             groupViews[id] = nil
@@ -273,6 +340,7 @@ public final class DockView: NSView {
         overlay.needsDisplay = true
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
+        placeRename()
         for placed in onPlace { placed() }
     }
 

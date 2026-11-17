@@ -771,7 +771,9 @@ public final class ChatController {
         }
     }
 
-    private func rename(_ chatID: String, to title: String) {
+    /// The new title of a chat, from the field of design 15's header or of
+    /// a tab of the dock (card A919).
+    func rename(_ chatID: String, to title: String) {
         guard let hostID = selection()?.hostID else { return }
         command("The chat was not renamed", onHost: hostID) { _ = try await $0.updateChat(chatID, title: title) }
     }

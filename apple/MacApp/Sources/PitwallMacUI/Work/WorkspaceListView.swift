@@ -122,9 +122,19 @@ public final class WorkspaceListView: NSView {
         didSet { if machine != oldValue, Theme.List.webLook { rebuild() } }
     }
 
+    /// Card A919. The archived workspaces, the group "Archived" at the end
+    /// of the list in the web's look (design 15 shows them under the list,
+    /// in its own view), and what its buttons send.
+    var archived: [ArchivedRow] = [] {
+        didSet { if archived != oldValue, Theme.List.webLook { rebuild() } }
+    }
+    var onArchivedAction: ((ArchivedListAction) -> Void)?
+
     /// Card A914. The groups folded by their heading, in the web's look:
     /// "o:" or "p:" and the ID of the organization or the project.
     private var folded: Set<String> = []
+    /// Card A919. The group "Archived" is folded until its heading opens it.
+    private var archivedOpen = false
     /// The heading or row under the pointer, so that it keeps its hover
     /// when the list is made again under it.
     private var hovered: String?
@@ -304,6 +314,29 @@ public final class WorkspaceListView: NSView {
         let add = AddProjectRow()
         add.onClick = { [weak self] in self?.send(.addProject) }
         addWeb(add, key: "add", height: Theme.List.rowHeight, gap: sections.isEmpty ? 0 : Theme.List.groupGap)
+        rebuildArchived()
+    }
+
+    /// Card A919. The group "Archived" at the end of the list, as design 15
+    /// has it at the foot of its panel: a heading like an organization's,
+    /// folded until a click, and a row for each archived workspace, the
+    /// newest archive first.
+    private func rebuildArchived() {
+        guard !archived.isEmpty else { return }
+        let heading = ListHeading(id: ArchivedListID.head, name: "Archived", count: archived.count, open: archivedOpen, isProject: false)
+        heading.onClick = { [weak self] in
+            guard let self else { return }
+            self.archivedOpen.toggle()
+            self.rebuild()
+        }
+        addWeb(heading, key: "archived", height: Theme.List.headingHeight, gap: Theme.List.groupGap)
+        guard archivedOpen else { return }
+        for row in archived {
+            let view = ArchivedListRow(row: row)
+            view.onRestore = { [weak self] in self?.onArchivedAction?(.restore(row.id)) }
+            view.onDelete = { [weak self] in self?.onArchivedAction?(.delete(row.id)) }
+            addWeb(view, key: "a:" + row.id, height: ArchivedListRow.height(for: row), gap: Theme.List.rowGap)
+        }
     }
 
     /// Puts a view of the web's look into the list, inside its side
@@ -753,6 +786,115 @@ private final class QuietButton: HoverButton {
         layer?.backgroundColor = (isHovered ? Theme.Color.hover : Theme.Color.hoverWash).cgColor
         attributedTitle = NSAttributedString(
             string: title, attributes: [.font: titleFont, .foregroundColor: isHovered ? Theme.Color.text : Theme.Color.soft])
+    }
+}
+
+/// Card A919. One archived workspace as the web's row: 32 high, its name
+/// fading out in `soft` where the names of the other rows start (their
+/// slot of the marks is empty here), the day of its archive at the right in
+/// `mute`. Under the pointer "Restore" and "Delete" take the place of the
+/// day, as "Try again" and "Discard" do on a failed row. While a restore or
+/// a delete runs, the row says so and has no button. A failure is a second
+/// line in `del`, with the whole text as its tooltip, and both buttons.
+@MainActor
+private final class ArchivedListRow: HoverButton {
+    static func height(for row: ArchivedRow) -> CGFloat {
+        if case .failed = row.state { return Theme.List.detailRowHeight }
+        return Theme.List.rowHeight
+    }
+
+    var onRestore: (() -> Void)?
+    var onDelete: (() -> Void)?
+
+    private let nameField: FadingLabel
+    /// The day of the archive, "Restoring…" or "Deleting…" on the first
+    /// line; a failure on the second. `nil`: nothing to say.
+    private let metaField: NSTextField?
+    private let failed: Bool
+    private var actions: [QuietButton] = []
+
+    init(row: ArchivedRow) {
+        nameField = FadingLabel.make(row.name.isEmpty ? "New workspace" : row.name, font: Theme.Font.ui(Theme.List.nameSize), color: Theme.Color.soft)
+        nameField.identifier = NSUserInterfaceItemIdentifier(ArchivedListID.name(row.id))
+        let meta: String
+        switch row.state {
+        case .archived: meta = row.date
+        case .restoring: meta = "Restoring…"
+        case .deleting: meta = "Deleting…"
+        case .failed(let text): meta = text
+        }
+        if case .failed = row.state {
+            failed = true
+            metaField = FadingLabel.make(meta, font: Theme.Font.ui(Theme.List.detailSize), color: Theme.Color.del)
+            metaField?.toolTip = meta
+        } else {
+            failed = false
+            metaField = meta.isEmpty ? nil : shellLabel(meta, font: Theme.Font.ui(Theme.List.detailSize), color: Theme.List.mute)
+        }
+        metaField?.identifier = NSUserInterfaceItemIdentifier(ArchivedListID.meta(row.id))
+        super.init()
+        identifier = NSUserInterfaceItemIdentifier(ArchivedListID.row(row.id))
+        toolTip = row.name
+        setAccessibilityLabel(meta.isEmpty ? row.name : "\(row.name), \(meta)")
+        layer?.cornerRadius = Theme.List.rowRadius
+        addSubview(nameField)
+        if let metaField { addSubview(metaField) }
+        switch row.state {
+        case .archived, .failed:
+            let restore = QuietButton(title: "Restore", id: ArchivedListID.restore(row.id))
+            restore.onClick = { [weak self] in self?.onRestore?() }
+            let delete = QuietButton(title: "Delete", id: ArchivedListID.delete(row.id))
+            delete.onClick = { [weak self] in self?.onDelete?() }
+            actions = [restore, delete]
+            actions.forEach(addSubview)
+        case .restoring, .deleting:
+            break
+        }
+        hoverChanged()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ArchivedListRow is made in code")
+    }
+
+    override func hoverChanged() {
+        layer?.backgroundColor = isHovered ? Theme.Color.hoverWash.cgColor : nil
+        for button in actions {
+            button.alphaValue = isHovered ? 1 : 0
+        }
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let nameMiddle = Theme.List.rowHeight / 2 - (failed ? 1 : 0)
+        let left = Theme.List.rowPaddingX + Theme.List.markSlot + Theme.List.rowInnerGap
+        var right = bounds.width - Theme.List.rowPaddingX
+        let showsActions = isHovered && !actions.isEmpty
+        for button in actions.reversed() {
+            let width = button.measuredWidth()
+            button.frame = NSRect(
+                x: right - width, y: (nameMiddle - Theme.List.buttonHeight / 2).rounded(), width: width, height: Theme.List.buttonHeight)
+            right -= width + Theme.List.buttonGap
+        }
+        right = showsActions ? right - Theme.List.rowInnerGap + Theme.List.buttonGap : bounds.width - Theme.List.rowPaddingX
+        // The day, or what runs, at the end of the first line.
+        if let metaField, !failed {
+            metaField.isHidden = showsActions
+            if !showsActions {
+                let size = fittedSize(metaField)
+                metaField.frame = NSRect(x: right - size.width, y: (nameMiddle - size.height / 2).rounded(), width: size.width, height: size.height)
+                right -= size.width + Theme.List.rowInnerGap
+            }
+        }
+        let name = fittedSize(nameField)
+        nameField.frame = NSRect(x: left, y: (nameMiddle - name.height / 2).rounded(), width: max(0, right - left), height: name.height)
+        // A failure under the name, as the step of a failed workspace.
+        if let metaField, failed {
+            metaField.frame = NSRect(
+                x: left, y: nameField.frame.maxY + 2, width: max(0, bounds.width - Theme.List.rowPaddingX - left), height: fittedSize(metaField).height)
+        }
     }
 }
 

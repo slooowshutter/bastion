@@ -17,6 +17,9 @@ final class DockRootView: NSView {
     /// Card A911. False when the second part of the title is no branch (the
     /// folder of a terminal of no workspace): it has no branch glyph then.
     private(set) var isBranch = true
+    /// Card A919. After the branch, in `mute`: the project's name and the
+    /// workspace's port ("web :3000"). Empty: nothing.
+    private(set) var detail = ""
     /// Card A911. The machine of what the window shows, at the right of the
     /// title bar, before the review's state.
     let hostChip: DockHostChipView
@@ -50,14 +53,27 @@ final class DockRootView: NSView {
 
     /// Card A910. Names another workspace: a choice in the list of
     /// workspaces. The window takes its name too. Card A911: `isBranch`
-    /// false, the second part is no branch and has no glyph.
-    func show(title: String, branch: String, isBranch: Bool = true) {
-        guard title != self.title || branch != self.branch || isBranch != self.isBranch else { return }
+    /// false, the second part is no branch and has no glyph. Card A919:
+    /// `detail`, the project and the port (`detail(of:)`).
+    func show(title: String, branch: String, isBranch: Bool = true, detail: String = "") {
+        guard title != self.title || branch != self.branch || isBranch != self.isBranch || detail != self.detail else { return }
         self.title = title
         self.branch = branch
         self.isBranch = isBranch
+        self.detail = detail
         window?.title = title
         needsDisplay = true
+    }
+
+    /// Card A919. What the title bar says after the branch: the name of the
+    /// project of the workspace, and its port when it has one, as design
+    /// 15's "web :3000". "" with neither, and with no workspace.
+    static func detail(of selection: WorkSelection?) -> String {
+        guard let selection else { return "" }
+        var parts: [String] = []
+        if let name = selection.project?.name, !name.isEmpty { parts.append(name) }
+        if selection.workspace.portBase != 0 { parts.append(":\(selection.workspace.portBase)") }
+        return parts.joined(separator: " ")
     }
 
     /// Card A911. Shows the chip of `host` at the right of the title bar.
@@ -132,22 +148,63 @@ final class DockRootView: NSView {
                 ).fill()
             }
         }
-        let size = DockMetrics.windowTitle
-        let name = NSAttributedString(
-            string: title,
-            attributes: [.font: tokens.font(size, .semibold), .foregroundColor: tokens.text.color(), .kern: DockMetrics.titleTracking * size])
+        let name = nameText(tokens)
         let nameSize = name.size()
         name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
-        guard !branch.isEmpty else { return }
-        var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
-        if isBranch {
-            let glyph = CGRect(
-                x: x, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2, width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
-            DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
-            x = glyph.maxX + DockMetrics.branchSpacing
+        if !branch.isEmpty {
+            var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
+            if isBranch {
+                let glyph = CGRect(
+                    x: x, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2, width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
+                DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
+                x = glyph.maxX + DockMetrics.branchSpacing
+            }
+            let text = branchText(tokens)
+            text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
         }
-        let text = NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
-        text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+        if let rect = detailRect {
+            // A long one is cut with "…" before the chips at the right.
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            NSAttributedString(
+                string: detail, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: Theme.List.mute, .paragraphStyle: paragraph]
+            ).draw(with: rect, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+        }
+    }
+
+    private func nameText(_ tokens: StyleTokens) -> NSAttributedString {
+        let size = DockMetrics.windowTitle
+        return NSAttributedString(
+            string: title,
+            attributes: [.font: tokens.font(size, .semibold), .foregroundColor: tokens.text.color(), .kern: DockMetrics.titleTracking * size])
+    }
+
+    private func branchText(_ tokens: StyleTokens) -> NSAttributedString {
+        NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
+    }
+
+    /// Card A919. Where the project and the port go: `titleSpacing` after
+    /// the branch (after the title with no branch), as the web's header
+    /// spaces its parts, and no further than `titleSpacing` before the
+    /// chips at the right. `nil` with no detail, or no room for it.
+    var detailRect: CGRect? {
+        guard !detail.isEmpty else { return nil }
+        let tokens = style.tokens
+        var x = DockMetrics.titleLead + ceil(nameText(tokens).size().width) + DockMetrics.titleSpacing
+        if !branch.isEmpty {
+            if isBranch { x += DockMetrics.branchGlyph + DockMetrics.branchSpacing }
+            x += ceil(branchText(tokens).size().width) + DockMetrics.titleSpacing
+        }
+        var right = bounds.width - DockMetrics.titleTrail
+        if !hostChip.isHidden {
+            right = hostChip.frame.minX
+        } else if let headerRight, headerRightWidth > 0 {
+            right = headerRight.frame.minX
+        }
+        let size = NSAttributedString(string: detail, attributes: [.font: tokens.font(DockMetrics.branchFont)]).size()
+        let width = min(ceil(size.width), right - DockMetrics.titleSpacing - x)
+        guard width > 0 else { return nil }
+        return CGRect(x: x, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: width, height: ceil(size.height))
     }
 }
 

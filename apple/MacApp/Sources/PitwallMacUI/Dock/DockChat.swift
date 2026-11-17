@@ -77,6 +77,14 @@ final class DockChatHost: ChatHost {
         self.chat = chat
         dock.onUse.append { [weak self] panel in self?.tabUsed(panel) }
         dock.onPlace.append { [weak self] in self?.arrange() }
+        // Card A919. A chat's tab is renamed in place, through the call of
+        // design 15's header; the tab takes the title that the host gives.
+        dock.renameText = { [weak self] panel in self?.renameText(panel) }
+        dock.onRename = { [weak self] panel, title in
+            guard let self, let chatID = self.chatID(ofPanel: panel) else { return }
+            self.chat?.rename(chatID, to: title)
+        }
+        dock.onRenameEnded = { [weak self] in self?.chat?.focusComposer() }
         if let first = frontChats.first, let workspaceID = chat.selection()?.workspace.workspaceID {
             history = [first]
             chat.show(first, inWorkspace: workspaceID)
@@ -95,6 +103,19 @@ final class DockChatHost: ChatHost {
 
     private func view(of chatID: String) -> DockChatView? {
         views.first { $0.chatID == chatID }
+    }
+
+    /// The chat of a tab of the dock. `nil`: the tab is no chat's.
+    private func chatID(ofPanel panel: String) -> String? {
+        views.first { Self.panelID($0.chatID) == panel }?.chatID
+    }
+
+    /// Card A919. The text that the rename field of a chat's tab starts
+    /// with: the chat's title, empty for a chat with none (as design 15's).
+    private func renameText(_ panel: String) -> String? {
+        guard let chatID = chatID(ofPanel: panel) else { return nil }
+        guard let chat, let selection = chat.selection() else { return "" }
+        return chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID).first { $0.chatID == chatID }?.title ?? ""
     }
 
     /// True when the tab of the chat is in front of a group on the screen.

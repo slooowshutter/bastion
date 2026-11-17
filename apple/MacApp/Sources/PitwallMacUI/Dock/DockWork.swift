@@ -21,6 +21,14 @@ final class DockWorkShell: WorkShell {
     private weak var root: DockRootView?
     private weak var work: WorkController?
     private var sheet: NSView?
+    /// Card A919. The archived workspaces of a host, and what the buttons of
+    /// their group do: the archive's (`ArchiveController`). The list shows
+    /// them as its last group.
+    private var archivedRows: @MainActor (_ hostID: String) -> [ArchivedRow] = { _ in [] }
+    private var archivedAction: @MainActor (_ action: ArchivedListAction, _ hostID: String) -> Void = { _, _ in }
+    /// Card A919. The archive of a dock with no app (the fixture's): made by
+    /// `join`, with this shell as the host of its sheets. The app has its own.
+    private(set) var archive: ArchiveController?
 
     /// The tab Workspaces. A tool: it sits back on `frame`, as design 15's
     /// panel sits on its `surface`.
@@ -55,13 +63,54 @@ final class DockWorkShell: WorkShell {
     }
 
     /// Joins the dock, its title bar and the controller: each change of the
-    /// work draws here (`render`), and it draws once now.
+    /// work draws here (`render`), and it draws once now. Card A919: with an
+    /// archive of its own for the group "Archived", whose sheet (delete)
+    /// covers the window as the work's do.
     func join(_ dock: DockView, root: DockRootView, work: WorkController) {
-        self.dock = dock
         self.root = root
-        self.work = work
+        let archive = ArchiveController(shell: self)
+        archive.selection = { [weak work] in work?.selected }
+        archive.hosts = { [weak work] in work?.hosts() ?? [] }
+        archive.changed = { [weak self] in self?.render() }
+        archive.notice = { [weak work] text in work?.notice(text) }
+        archive.otherSheetIsOpen = { [weak self, weak work] in
+            let window = self?.dock?.window?.windowController as? DockWindowController
+            return work?.sheet != nil || window?.chat?.hasSheet == true || window?.review?.hasSheet == true
+        }
+        archive.showWorkspace = { [weak work] workspaceID, hostID in work?.show(workspaceID: workspaceID, onHost: hostID) }
+        self.archive = archive
+        // The work leaves the sheet of the archive in place.
+        let otherSheet = work.chatSheetIsOpen
+        work.chatSheetIsOpen = { [weak archive] in otherSheet() || archive?.hasSheet == true }
+        attach(
+            dock, work: work, archived: { [weak archive] hostID in archive?.rows(ofHost: hostID) ?? [] },
+            action: { [weak archive] action, hostID in archive?.send(action, onHost: hostID) })
         work.changed = { [weak self] in self?.render() }
         render()
+    }
+
+    /// Card A919. Knows the dock and the work, whose owner draws them (the
+    /// app's `DockAppHost`, or `join`): the list gets the marks of the
+    /// agents and the group "Archived" from them at each render.
+    /// `archived` and `action` are the archive's rows and buttons.
+    func attach(
+        _ dock: DockView, work: WorkController, archived: @escaping @MainActor (String) -> [ArchivedRow],
+        action: @escaping @MainActor (ArchivedListAction, String) -> Void
+    ) {
+        self.dock = dock
+        self.work = work
+        archivedRows = archived
+        archivedAction = action
+    }
+
+    /// Card A919. The group "Archived" of the host that the list shows, as
+    /// the last group of the list.
+    private func showArchived() {
+        guard let list = (view.list as? WorkPanelView)?.list, let work else { return }
+        let hostID = work.currentHostID ?? ""
+        list.archived = archivedRows(hostID)
+        let action = archivedAction
+        list.onArchivedAction = { action($0, hostID) }
     }
 
     /// After each change of the work: the list is open, the title bar names
@@ -76,8 +125,9 @@ final class DockWorkShell: WorkShell {
             return
         }
         let selected = work.selected?.workspace
-        root?.show(title: selected.map(WorkspaceHeader.title) ?? "", branch: selected?.branch ?? "")
+        root?.show(title: selected.map(WorkspaceHeader.title) ?? "", branch: selected?.branch ?? "", detail: DockRootView.detail(of: work.selected))
         work.render()
+        archive?.render()
     }
 
     /// The colors of a new theme, which `Theme.style` holds already, for the
@@ -96,10 +146,12 @@ final class DockWorkShell: WorkShell {
     }
 
     /// The list fills the tab: the tab's width, not design 15's `width`.
-    /// Each render of the work gives it the marks of the agents again.
+    /// Each render of the work gives it the marks of the agents again, and
+    /// the archived workspaces (card A919).
     func setPanel(_ view: NSView?, width: CGFloat) {
         self.view.setList(view)
         showMarks()
+        showArchived()
     }
 
     func setSheet(_ view: NSView?) {

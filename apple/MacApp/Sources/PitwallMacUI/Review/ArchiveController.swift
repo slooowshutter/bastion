@@ -15,7 +15,9 @@ import PitwallKit
 
 @MainActor
 public final class ArchiveController {
-    private let shell: any AppHost
+    /// The window of its sheets. Card A919: a `WorkShell`, so the dock of
+    /// the fixture, which has no `AppHost`, can host them too.
+    private let shell: any WorkShell
 
     // MARK: What the owner gives
 
@@ -60,7 +62,7 @@ public final class ArchiveController {
 
     private var overlay: SheetOverlay?
 
-    public init(shell: any AppHost) {
+    public init(shell: any WorkShell) {
         self.shell = shell
     }
 

@@ -121,6 +121,11 @@ public final class DockAppHost: AppHost {
         controller.work = work
         controller.chat = chat
         controller.review = review
+        // Card A919. The archived workspaces are the last group of the list
+        // itself, in the web's look: the group that design 15's panel shows
+        // under the list stays empty here.
+        workShell.attach(dock, work: work, archived: work.archivedRows, action: work.archivedAction)
+        work.archivedRows = { _ in [] }
         chatHost.join(dock, chat: chat)
         reviewHost.join(dock, root: root, review: review)
     }
@@ -156,7 +161,7 @@ public final class DockAppHost: AppHost {
         let selection = work?.selected
         let key = selection?.workspace.workspaceID ?? ""
         if let workspace = selection?.workspace {
-            root.show(title: shown.title, branch: workspace.branch)
+            root.show(title: shown.title, branch: workspace.branch, detail: DockRootView.detail(of: selection))
         } else {
             root.show(title: shown.title, branch: shown.subtitle, isBranch: false)
         }

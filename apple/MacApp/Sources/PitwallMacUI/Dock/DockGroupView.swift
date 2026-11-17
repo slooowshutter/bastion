@@ -287,6 +287,26 @@ final class DockGroupView: NSView {
     private func showMenu() {
         plusMenu().popUp(positioning: nil, at: CGPoint(x: plusRect.minX, y: plusRect.maxY + DockMetrics.plusLead), in: self)
     }
+
+    /// Card A919. The menu of a tab: "Rename…" on a chat's, which shows
+    /// the field over its title. `nil` for a tab that has none.
+    func tabMenu(for panel: String) -> NSMenu? {
+        guard let dock, dock.canRename(panel) else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let rename = DockMenuAction.item("Rename…") { [weak dock] in dock?.beginRename(panel) }
+        rename.identifier = DockTabMenuID.rename
+        menu.addItem(rename)
+        return menu
+    }
+
+    /// A right click (or a click with Control) on a tab opens its menu.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        switch spot(at: convert(event.locationInWindow, from: nil), hovering: true) {
+        case .tab(let index), .close(let index): tabMenu(for: group.tabs[index])
+        case .plus, nil: nil
+        }
+    }
 }
 
 /// Drawn over the panel's view and never hit: the outline of a group apart

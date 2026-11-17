@@ -77,6 +77,11 @@ enum DockMetrics {
     static let iconStroke: CGFloat = 1.6
     /// How far cut text dissolves at its end.
     static let fade: CGFloat = 28
+    /// Card A919. The field that renames a chat over its tab: at least as
+    /// wide as design 15's, for a longer title than the tab has. A text
+    /// field draws its text this far in, so it starts 2 before the title.
+    static let renameMinWidth: CGFloat = 180
+    static let renameTextInset: CGFloat = 2
 
     // Dragging.
 
