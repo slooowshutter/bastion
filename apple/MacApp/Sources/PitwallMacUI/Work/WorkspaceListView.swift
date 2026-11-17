@@ -466,3 +466,57 @@ private final class FlatButton: NSButton {
         onClick?()
     }
 }
+
+// MARK: - Part 8 (card A805)
+
+/// The rows of workspaces that move or moved (CONTRACTS-8.md section 9).
+/// `WorkspaceList` (PitwallKit) gives them the status `other`; these give
+/// them their line, their menu, and say that they are read-only.
+public enum WorkspaceMoveRows {
+    /// The line of a row: for `MOVED`, "On <name>" with the name of the
+    /// record whose `Welcome.host_id` is `moved_to_host_id` (`hostName`),
+    /// else "On another host"; for `MOVING`, "Moving"; `nil` for any other
+    /// state.
+    public static func detail(_ workspace: PWWorkspace, hostName: (String) -> String?) -> String? {
+        notBuilt("A805")
+    }
+
+    /// True for a workspace in `MOVING` or `MOVED`: no chat, no terminal, no
+    /// file change from the app (7.12). It is dim in the rail (the color of
+    /// `other`).
+    public static func isReadOnly(_ workspace: PWWorkspace) -> Bool {
+        notBuilt("A805")
+    }
+
+    /// `sections` with the line of each row of a workspace in `MOVING` or
+    /// `MOVED` (`detail`). Nothing else changes.
+    public static func apply(_ sections: [OrganizationSection], workspaces: [PWWorkspace], hostName: (String) -> String?) -> [OrganizationSection] {
+        notBuilt("A805")
+    }
+
+    /// The menu of a `MOVED` row: "Show on <name>" (`.showOn`, on when the
+    /// record of `moved_to_host_id` is known and connected, the title "Show
+    /// on another host" and off when it is not known), and "Remove the old
+    /// copy…" (`.removeOldCopy`, always on).
+    public static func movedItems(_ workspace: PWWorkspace, hostName: String?, connected: Bool) -> [MovedRowItem] {
+        notBuilt("A805")
+    }
+}
+
+/// One item of the menu of a `MOVED` row.
+public struct MovedRowItem: Equatable, Sendable {
+    public enum Kind: Equatable, Sendable {
+        case showOn
+        case removeOldCopy
+    }
+
+    public var kind: Kind
+    public var title: String
+    public var isOn: Bool
+
+    public init(kind: Kind, title: String, isOn: Bool) {
+        self.kind = kind
+        self.title = title
+        self.isOn = isOn
+    }
+}

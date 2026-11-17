@@ -105,6 +105,65 @@ enum Command {
         #[arg(long)]
         chat: String,
     },
+    /// Another machine, over SSH: its checks, the install of Pitwall there, its removal. One JSON line
+    /// for each check or step. With --root, the root on that machine (a test option)
+    Machine {
+        #[command(subcommand)]
+        command: MachineCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum MachineCommand {
+    /// Checks a machine over SSH and prints one JSON line for each check. Changes nothing.
+    Probe {
+        /// A name of ~/.ssh/config, host or user@host.
+        ssh_name: String,
+        /// The machine runs Pitwall already: fewer checks are required.
+        #[arg(long)]
+        update: bool,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+    /// Installs Pitwall on a machine over SSH, or updates it. One JSON line for each step.
+    Install {
+        ssh_name: String,
+        /// The machine runs Pitwall already: fewer checks are required.
+        #[arg(long)]
+        update: bool,
+        /// Makes a device token there for this name and prints it as the line "credential".
+        #[arg(long)]
+        device_name: Option<String>,
+        /// Does not wait for the turns of chats that run there.
+        #[arg(long)]
+        now: bool,
+        /// The programs to install: <folder>/<os>-<arch>/pitwalld and pitwall.
+        #[arg(long)]
+        programs: Option<PathBuf>,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+    /// Stops and removes the services of Pitwall on a machine. The root stays.
+    Remove {
+        ssh_name: String,
+        #[command(flatten)]
+        test: MachineTestOptions,
+    },
+}
+
+/// The test options of `pitwall machine` (CONTRACTS-8.md 4.1 rule 7), given
+/// together with the global --root, or not at all.
+#[derive(clap::Args)]
+struct MachineTestOptions {
+    /// The port of the test engine (a test option).
+    #[arg(long)]
+    port: Option<u16>,
+    /// The suffix of the labels of the test engine, 1 to 16 of [a-z0-9] (a test option).
+    #[arg(long)]
+    label_suffix: Option<String>,
+    /// An ssh config file for ssh and scp (a test option).
+    #[arg(long)]
+    ssh_config: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -329,9 +388,12 @@ async fn run() -> ExitCode {
             return fail(line.strip_prefix("error: ").unwrap_or(line));
         }
     };
-    let paths = Paths::new(args.root.unwrap_or_else(tool::default_root));
+    let paths = Paths::new(args.root.clone().unwrap_or_else(tool::default_root));
     let result = match args.command {
         Command::Doctor => return run_doctor(&paths).await,
+        // The tool on the client Mac (CONTRACTS-8.md 4.1): `--root` names the
+        // root on the machine, not one of this Mac.
+        Command::Machine { command } => return machine(args.root, command).await,
         Command::Frames { from, files, .. } => print_frames(from, &files),
         Command::Token { command } => token(&paths, command),
         Command::Pair { command } => pair_command(&paths, command).await,
@@ -355,6 +417,42 @@ async fn run() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => fail(&error),
+    }
+}
+
+/// `pitwall machine` (CONTRACTS-8.md sections 4 and 5): `machine.rs` (card
+/// E801b) and `machine_install.rs` (card E803a) print the lines and give the
+/// status.
+async fn machine(root: Option<PathBuf>, command: MachineCommand) -> ExitCode {
+    use pitwall_cli::machine_install::InstallArgs;
+    use pitwall_cli::machine_ssh::MachineArgs;
+    let machine_args = |ssh_name: String, test: MachineTestOptions| MachineArgs {
+        ssh_name,
+        root,
+        port: test.port,
+        label_suffix: test.label_suffix,
+        ssh_config: test.ssh_config,
+    };
+    match command {
+        MachineCommand::Probe { ssh_name, update, test } => pitwall_cli::machine::probe(&machine_args(ssh_name, test), update).await,
+        MachineCommand::Install {
+            ssh_name,
+            update,
+            device_name,
+            now,
+            programs,
+            test,
+        } => {
+            let args = InstallArgs {
+                machine: machine_args(ssh_name, test),
+                update,
+                device_name,
+                now,
+                programs,
+            };
+            pitwall_cli::machine_install::install(&args).await
+        }
+        MachineCommand::Remove { ssh_name, test } => pitwall_cli::machine_install::remove(&machine_args(ssh_name, test)).await,
     }
 }
 
@@ -467,6 +565,7 @@ async fn run_doctor(paths: &Paths) -> ExitCode {
         .map_or_else(|| PathBuf::from("/"), PathBuf::from);
     checks.extend(doctor::run_checks_part5(paths, &home).await);
     checks.push(doctor::check_host_key(paths));
+    checks.extend(doctor::run_checks_part8(paths).await);
     for check in &checks {
         println!("{:<4} {:<15} {}", if check.ok { "ok" } else { "FAIL" }, check.name, check.detail);
     }

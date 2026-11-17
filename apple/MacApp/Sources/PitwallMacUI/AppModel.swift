@@ -2201,3 +2201,71 @@ struct ChangedToolKeys: Equatable {
         self.chatID == chatID ? keys : []
     }
 }
+
+// MARK: - Part 8 (card A806)
+
+/// What the app knows of each of its hosts for a move (CONTRACTS-8.md
+/// section 9, 3.4): its record, whether it is connected, and the features
+/// of its `Welcome`. Plain values, so a test gives them. The wiring makes
+/// one from the hosts of the app (`AppModel.moveHosts`), and the menu of
+/// the workspace header (card A805), the move sheet (card A804), the rows
+/// of a `MOVED` workspace and "Send back" read it.
+public struct MoveHosts: Equatable, Sendable {
+    public struct Entry: Equatable, Sendable {
+        public var record: HostRecord
+        /// Its connection is ready now.
+        public var connected: Bool
+        /// `Welcome.features` of its last connection; empty before.
+        public var features: [String]
+
+        public init(record: HostRecord, connected: Bool, features: [String]) {
+            self.record = record
+            self.connected = connected
+            self.features = features
+        }
+    }
+
+    /// In the order of the host file.
+    public var entries: [Entry]
+
+    public init(entries: [Entry]) {
+        self.entries = entries
+    }
+
+    /// The record whose `Welcome.host_id` is `hostID`
+    /// (`HostRecord.firstHostID`), or `nil`: the lookup of a
+    /// `moved_to_host_id` and a `came_from_host_id`.
+    public func record(forHostID hostID: String) -> HostRecord? {
+        notBuilt("A806")
+    }
+
+    /// The hosts as the move items see them (`MoveMenuHost`): `hostID` is
+    /// `firstHostID` (empty while `nil`), `isLocal` from the endpoint,
+    /// `hasMove` when `features` holds `move`.
+    public var menuHosts: [MoveMenuHost] {
+        notBuilt("A806")
+    }
+
+    /// The target of "Take offline" for a workspace of the record
+    /// `recordID`: the record of the Local engine, when it is not
+    /// `recordID`, is connected and has `move`; else `nil` (section 9).
+    public func takeOfflineTarget(from recordID: String) -> HostRecord? {
+        notBuilt("A806")
+    }
+
+    /// The target of "Send back" for `workspace` of the record `recordID`:
+    /// the record whose `firstHostID` is `came_from_host_id`, when it is
+    /// another record, connected, with `move`; else `nil` (section 9).
+    public func sendBackTarget(of workspace: PWWorkspace, from recordID: String) -> HostRecord? {
+        notBuilt("A806")
+    }
+}
+
+extension AppModel {
+    /// The hosts of the app now, for a move (`MoveHosts`): every record of
+    /// the host file, connected when its connection is ready, with the
+    /// features of its last `welcome` (which the app keeps from then on).
+    public var moveHosts: MoveHosts {
+        notBuilt("A806")
+    }
+}

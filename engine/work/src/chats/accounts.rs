@@ -32,13 +32,13 @@ use super::AGENT;
 
 /// The config folder of an account of `claude`, as a folder of the disk:
 /// the default folder `<home>/.claude` for the alias `a` (CONTRACTS-3.md 3.2).
-pub(super) fn config_folder(home: &Path, account: &str) -> PathBuf {
+pub(crate) fn config_folder(home: &Path, account: &str) -> PathBuf {
     config_dir(home, account).unwrap_or_else(|| home.join(".claude"))
 }
 
 /// The name that Claude gives the folder of the transcripts of a working
 /// folder: every character that is not an ASCII letter or digit is `-`.
-pub(super) fn encoded_folder(folder: &Path) -> String {
+pub(crate) fn encoded_folder(folder: &Path) -> String {
     folder
         .to_string_lossy()
         .chars()
@@ -274,7 +274,7 @@ pub fn account_folder(home: &Path, kind: &str, account: &str) -> Option<PathBuf>
 /// The config folder of an account of `codex` on the disk (13.1): `a` is
 /// the default folder `<home>/.codex` (`CODEX_HOME` not set), `<x>` is
 /// `<home>/.codex-<x>`. `None` for a name that `account_folder` refuses.
-pub(super) fn codex_folder(home: &Path, account: &str) -> Option<PathBuf> {
+pub(crate) fn codex_folder(home: &Path, account: &str) -> Option<PathBuf> {
     match account {
         "a" => Some(home.join(".codex")),
         _ => account_folder(home, "codex", account),
@@ -283,7 +283,7 @@ pub(super) fn codex_folder(home: &Path, account: &str) -> Option<PathBuf> {
 
 /// Step 1 of CONTRACTS-5.md 13.2: 36 characters, hex digits and `-` in the
 /// form 8-4-4-4-12.
-pub(super) fn is_uuid(id: &str) -> bool {
+pub(crate) fn is_uuid(id: &str) -> bool {
     let parts: Vec<&str> = id.split('-').collect();
     id.len() == 36
         && parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12])
@@ -315,7 +315,7 @@ fn digit_folders(folder: &Path) -> io::Result<Vec<std::ffi::OsString>> {
 /// end of each file name is compared with `-<id>.jsonl` as text: the ID is
 /// never put into a pattern or a shell line. `None` when there is none (or
 /// no `sessions` folder). Only a regular file counts. Blocking.
-pub(super) fn find_codex_session(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
+pub(crate) fn find_codex_session(home: &Path, id: &str) -> io::Result<Option<PathBuf>> {
     let end = format!("-{id}.jsonl");
     let sessions = Path::new("sessions");
     let years = match digit_folders(&home.join(sessions)) {

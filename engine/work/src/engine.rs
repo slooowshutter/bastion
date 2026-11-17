@@ -1048,15 +1048,56 @@ impl Engine {
                 self.push_command(body, caller).await.map(done)
             }
             // Part 8 (CONTRACTS-8.md section 3). `guard` ran before these
-            // arms. Each card of 15.2 puts its function here.
-            Body::PreviewMove(_) => move_not_built(),
-            Body::MoveOutPrepare(_) => move_not_built(),
-            Body::MoveRead(_) => move_not_built(),
-            Body::MoveOutFinish(_) => move_not_built(),
-            Body::MoveCancel(_) => move_not_built(),
-            Body::MoveInBegin(_) => move_not_built(),
-            Body::MoveWrite(_) => move_not_built(),
-            Body::MoveInFinish(_) => move_not_built(),
+            // arms. Each runs as a task of its own (3.1), in the file of its
+            // card: `move_out.rs` (E806a), `move_out_end.rs` (E806c),
+            // `move_in.rs` (E808a), `move_in_write.rs` (E808b),
+            // `move_finish.rs` (E809a).
+            Body::PreviewMove(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.preview_move(ask).await })
+                    .await
+                    .map(Outcome::MovePreview)
+            }
+            Body::MoveOutPrepare(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_out_prepare(ask).await })
+                    .await
+                    .map(Outcome::MoveManifest)
+            }
+            Body::MoveRead(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_read(ask).await })
+                    .await
+                    .map(Outcome::MoveChunk)
+            }
+            Body::MoveOutFinish(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_out_finish(ask).await })
+                    .await
+                    .map(Outcome::Workspace)
+            }
+            Body::MoveCancel(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_cancel(ask).await }).await.map(done)
+            }
+            Body::MoveInBegin(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_in_begin(ask).await })
+                    .await
+                    .map(Outcome::MoveInStatus)
+            }
+            Body::MoveWrite(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_write(ask).await })
+                    .await
+                    .map(Outcome::MoveWritten)
+            }
+            Body::MoveInFinish(ask) => {
+                let engine = self.clone();
+                self.move_task(async move { engine.move_in_finish(ask).await })
+                    .await
+                    .map(Outcome::Workspace)
+            }
             // The connection layer answers these before the upper engine (8.1).
             Body::AnswerPair(_) | Body::BeginPairing(_) | Body::EndPairing(_) => Err(EngineError::internal(
                 "a command",
@@ -1717,12 +1758,6 @@ fn needs_approver(body: &Body) -> bool {
     )
 }
 
-/// The answer of a command of a move until the card that owns it is built
-/// (CONTRACTS-8.md 15.1). The contract names no error for that time.
-fn move_not_built() -> Result<Outcome, EngineError> {
-    Err(failed(ErrorCode::FailedPrecondition, "not built"))
-}
-
 /// The kinds of the intents of a move (CONTRACTS-8.md 7.3, 7.8, 10.1).
 pub(crate) const MOVE_OUT: &str = "move_out";
 pub(crate) const MOVE_IN: &str = "move_in";
@@ -1813,7 +1848,7 @@ fn body_name(body: &Body) -> &'static str {
         Body::SetPushKey(_) => "set_push_key",
         Body::BeginPairing(_) => "begin_pairing",
         Body::EndPairing(_) => "end_pairing",
-        // Part 8 (CONTRACTS-8.md 3.1). The arms that run them come with S8.
+        // Part 8 (CONTRACTS-8.md 3.1).
         Body::PreviewMove(_) => "preview_move",
         Body::MoveOutPrepare(_) => "move_out_prepare",
         Body::MoveRead(_) => "move_read",
@@ -1934,18 +1969,89 @@ impl Engine {
     /// 7.10), before the chats are read. The answer is the intent when the
     /// move goes on by itself: `go_on_move` runs it beside the start, once
     /// the engine is whole. The rules are those of the cards E806c
-    /// (`move_out`) and E809a (`move_in`); until they are built nothing is
-    /// done, and the intent stays open as it is: nothing is removed at a
-    /// start.
+    /// (`move_out_end::intent_at_start`) and E809a
+    /// (`move_finish::intent_at_start`). They run as a task of their own: a
+    /// panic there (a card that is not built yet, or a fault) is logged with
+    /// its cause, the intent stays open as it is, and the start goes on.
+    /// Nothing is removed at a start.
     async fn move_intent_at_start(&self, intent: IntentRow) -> Option<IntentRow> {
-        tracing::info!(kind = %intent.kind, step = intent.step, workspace = %intent.subject_id, "a move that did not finish stays as it is");
-        None
+        let (engine, kind, step) = (self.clone(), intent.kind.clone(), intent.step);
+        let task = tokio::spawn(async move {
+            if intent.kind == MOVE_OUT {
+                crate::move_out_end::intent_at_start(&engine, intent).await
+            } else {
+                crate::move_finish::intent_at_start(&engine, intent).await
+            }
+        });
+        match task.await {
+            Ok(answer) => answer,
+            Err(error) => {
+                let error = self.move_panicked("the start rule of a move", error);
+                tracing::error!(%error, kind, step, "a move that did not finish stays as it is");
+                None
+            }
+        }
     }
 
     /// Goes on with a move that the engine was stopped in, from the step of
-    /// its intent (CONTRACTS-8.md 7.10). Nothing yet: see
-    /// `move_intent_at_start`.
-    async fn go_on_move(self, _intent: IntentRow) {}
+    /// its intent (CONTRACTS-8.md 7.10), beside the start (`Engine::start`
+    /// spawns it).
+    async fn go_on_move(self, intent: IntentRow) {
+        if intent.kind == MOVE_OUT {
+            crate::move_out_end::go_on(self, intent).await
+        } else {
+            crate::move_finish::go_on(self, intent).await
+        }
+    }
+
+    /// Runs a command of a move as a task of its own (CONTRACTS-8.md 3.1): a
+    /// client that goes away does not stop it between two steps. A panic of
+    /// the task (a body of a card that is not built yet, or a fault) answers
+    /// this one command with `INTERNAL` and its cause, and the connection
+    /// serves on.
+    async fn move_task<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = Result<T, EngineError>> + Send + 'static,
+    ) -> Result<T, EngineError> {
+        match tokio::spawn(work).await {
+            Ok(result) => result,
+            Err(error) => Err(self.move_panicked("a command of a move", error)),
+        }
+    }
+
+    /// The end of a task of a move that panicked or was cancelled: one log
+    /// line with the cause, the store lock cleared of its poison (as
+    /// `push_panicked`, whose reasons hold here too), and the error to
+    /// answer.
+    fn move_panicked(&self, what: &str, error: tokio::task::JoinError) -> EngineError {
+        let cause = match error.try_into_panic() {
+            Ok(panic) => panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+                .unwrap_or_else(|| "a panic".to_string()),
+            Err(error) => error.to_string(),
+        };
+        tracing::error!(what, cause, "a task of a move ended early");
+        self.inner.options.store.clear_poison();
+        EngineError::internal("this command failed", cause)
+    }
+
+    /// `move_cancel` (CONTRACTS-8.md 7.9) goes to the side of the move on
+    /// this host: `move_cancel_out` (card E806c) or `move_cancel_in` (card
+    /// E808b). An unknown `move_id`, or a text that is no ID: done.
+    async fn move_cancel(&self, ask: pb::MoveCancel) -> Result<(), EngineError> {
+        if !is_valid_id(&ask.move_id) {
+            return Ok(());
+        }
+        match self.store(|s| s.move_row(&ask.move_id))? {
+            None => Ok(()),
+            Some(row) => match row.side {
+                pitwall_store::MoveSide::Out => self.move_cancel_out(&row).await,
+                pitwall_store::MoveSide::In => self.move_cancel_in(&row).await,
+            },
+        }
+    }
 }
 
 /// The copy step of a workspace, for `create.rs` and `copy_again`.
