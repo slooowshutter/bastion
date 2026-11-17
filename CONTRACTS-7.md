@@ -1142,6 +1142,14 @@ The host for these is `cargo run -p pitwall-cli --example p7_host -- --root <tem
 5. **What only a real phone shows**: the key in the Secure Enclave, the camera reading the QR code, a push to a phone whose app was killed, "Allow" with Face ID from the locked screen, "Deny" from the locked screen in the time that iOS gives an action, iOS ending the background task, what a short name resolves to through MagicDNS, and that `getifaddrs` shows the `utun` address of Tailscale to another app on iOS (5.2 step 0: only a `utun` interface counts; if iOS hides it, `TailnetCheck` must change before the first real pairing).
 6. **The first pairing**: "Add a phone" on his Mac, the QR code read by the iPhone Camera, then "Allow" on his Mac: that click is the approval.
 
+**Done in his developer account on 17 Nov 2026** (his choices, notes p7-14 and p7-15; the lead filled the forms in his browser, he clicked "Register" and "Download" for a key himself):
+
+- The App ID `com.marclamy.bastion`, with Push Notifications. It is not `dev.pitwall.phone`: an App ID cannot be renamed, and he chose the form of his other apps.
+- One APNs key for that App ID only, for the Sandbox (builds installed from Xcode): "Bastion push sandbox". The real engine accepted the file (`pitwall push key`, on a test host that was then removed). A second key, "Bastion push production" (TestFlight and App Store), is prepared and waits for his click. Apple has no key for one app and both environments; the engine holds one key at a time.
+- The files are on his Mac, outside every repository and outside the build folders.
+
+**Still open before a real push:** the bundle ID of the app (`apple/PhoneApp/project.yml`) and the push topic that the sender uses must change from `dev.pitwall.phone` to `com.marclamy.bastion`, as one small card with its tests. The frozen session of `tests/fixtures/protocol/v2/` keeps the old topic: it is a recording. Until then points 1 and 3 above read with the new ID.
+
 ## 17. What the lead decided
 
 The decisions A to G of the card C7 hold as written, with the lead's design of round 4 in place of B.2, B.3 and B.6 (D57). Where the card was silent, the writer chose, each with its reason. "(Round 2)" and "(Round 3)" mark what those versions changed or added; "(Round 4)" what the fourth version changed, after the third check and the lead's design; "(Round 5)" what the fifth version changed, after the fourth check; **"(Round 6)" marks what this version changed or added**, after the fifth check (each fix of `CHECK-5.md`, applied as the checker wrote it; not checked again). D41, D43, D45, D57, D61, D65, D66, D68 and D75 are the lead's own decisions.
