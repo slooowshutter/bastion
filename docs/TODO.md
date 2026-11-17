@@ -170,6 +170,7 @@ One page in the settings. One row for each device of the owner that runs the eng
 
 A macOS guest for computer use, or a remote sandbox, is a later idea (3.6). It is not a device row yet. Idea only, not started.
 A Linux computer is a later idea (3.6): the persistent VM that Grok Bot keeps. Idea only, not started.
+A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 40). The devices page stays the list of Macs and phones. Idea only, not started.
 
 The owner asked to see "everything that is connected on the network, the account, whatever". So the page shows three groups, each from one source:
 
@@ -403,6 +404,8 @@ The owner's answer of 11 Nov, in his words:
 Asked by the owner on 11 Nov, notes 25 and 26 in `notes/2026-11-11-owner-notes.md` (his words). Research: `research/09-software-factory.md`. Proposed as part 9, after part 3 (the chat and the tool hub). Nothing in part 1 changes.
 
 **The idea.** You talk to one main agent, by text or voice, and it talks to every workspace and chat. You stop clicking through each workspace and work at a higher level. With the board and the checks below, Pitwall becomes a "lit" software factory: agents build, you write the goals and the checks, and you read what is risky. Not a "dark" factory, where nobody reads the code.
+
+A user dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 40). Idea only, not started.
 
 **Why Pitwall can do it better.** Cursor, Claude Code and Codex manage only their own agents. Pitwall's engine runs the whole home Mac: every agent of every vendor (Claude, Codex, OpenCode), every project, both organizations, every terminal, port and process. So the main agent needs no new system, only tools on what the engine already tracks (ARCHITECTURE.md 4.1, section 19, B10).
 
@@ -2870,6 +2873,8 @@ Asked by the owner on 13 Nov, note 60 in `notes/2026-11-13-owner-notes.md`, in t
 
 **The idea.** One page, the main column of the Pit wall, the first screen of the app (5.7, decision 2). It lists everything that waits on the owner, from every workspace, chat and project of both organizations, in three kinds: **decide**, **test**, **do**. Each item carries what is needed to act on it right there: the question and its options, or a button that opens the new page in the running app, or the steps. The answer goes back to the chat that asked. The engine adds and closes items the moment something happens, and Chief writes, merges and ranks them. The owner never opens a workspace just to find out what it wants.
 
+A dashboard of the owner's feedback and of grocery suggestions, on the Mac and the iPhone, is a later idea (section 40). This page stays the tasks that wait. Idea only, not started.
+
 ### 30.1 What the best do, and what we take
 
 Checked on 13 Nov, mostly in vendor docs and changelogs.
@@ -3179,7 +3184,7 @@ Asked by the owner on 13 Nov, note 62 in `notes/2026-11-13-owner-notes.md`, in t
 
 Idea only, no build. Builds on Chief (section 5), Ideas (section 19) and "Needs you" (section 30).
 
-A notebook for one workspace or one conversation is a different idea (section 33). This section is the memory of the owner, across projects.
+A notebook for one workspace or one conversation is a different idea (section 33). This section is the memory of the owner, across projects. Whether feedback on a suggestion is stored in this memory is open (section 39).
 
 **The idea.** One memory of everything Pitwall learns about the owner and the owner's work: who the owner is, how things should be done, what was decided, and why. Chief and every other agent can search it. No agent asks again what the owner already said, and Chief can answer "what did we decide about payments in FitFight?" across every project and every chat.
 
@@ -3523,6 +3528,8 @@ The video, the images and the transcript stay on the home Mac. They are private.
 
 A Library view on the dashboard, beside the Pit wall (section 5). One row for each saved post: author, the first line of the text, the date saved, the tags, the status. Open a row for the note, the transcript and the thread. The phone shows the same list. The phone does not call X. The home Mac does.
 
+A user dashboard of the owner's feedback and of grocery suggestions is a later idea (section 40). Idea only, not started.
+
 Chief, on the home Mac, reads rows whose status is new.
 
 - It writes a short note, in plain words: what this is, and why it might matter for his projects. The note points at the saved post.
@@ -3565,3 +3572,77 @@ Idea only. Not started. Not in PLAN.md. No X app, no token, no library screen, n
 - Ideas added 13 Nov, all idea only and not started: 15.10, 15.11, 15.12, 26.1, 26.2, 26.3 and 33. They are not in PLAN.md.
 - Ideas added 15 Nov, all idea only and not started: 3.6, 34, 35 and 36. They are not in PLAN.md. Pointers only, not new sections: 3.1, 6, 9 and 29 point at 3.6. 7.4, 12.4, 15.9 point 15, 17.6 and 30.2 point at 34. Section 35 is intra-turn prompting. No other section points at it. One sentence in 19.6 points at 36.
 - Ideas added 14 Nov, all idea only and not started: 3.6 and 29.1. They are not in PLAN.md. The question of where a habit runs, in 15.9 point 15, points at 3.6. It is not a new section.
+- Ideas added 17 Nov, all idea only and not started, in the three sections below: 38, 39 and 40. They are not in PLAN.md. Section 38 is Franprix images on a grocery suggestion. Section 39 is feedback as a tool of the agent. Section 40 is one user dashboard, on the Mac and the iPhone, for that feedback and those suggestions. 40 points at 3, 5, 30 and 36. One sentence in 3.1, in section 5, in section 30, in 32 and in 36.4 points at them.
+
+## 38. Franprix images on grocery suggestions (17 Nov)
+
+Asked by the owner on 17 Nov (note 67). Idea only, no build. Not started. Not in PLAN.md.
+
+**What he asked.** When the Pitwall agent recommends groceries, it first tries to find each product's image on the Franprix website (franprix.fr), the French supermarket chain he shops at in Paris. It shows that image with the suggestion, before it suggests the item. When no Franprix image or product can be found, it says so, or it suggests an item that is available at Franprix instead. It does not invent an image.
+
+Feedback on a suggestion is section 39. The page that shows the image and the status (found or not found) is section 40.
+
+**The login rule.** PLAN.md section 6: Pitwall does not read, store, forward or reuse a vendor login or a session token. A Franprix account is not copied, and it is not used to search the site.
+
+### 38.1 Open questions
+
+None of these is decided.
+
+1. How to search Franprix. The site's own search, or its product pages. No official public API is assumed.
+2. Whether an image URL can be hotlinked, or the image has to be cached.
+3. What to do when an item is out of stock or missing.
+4. How a generic grocery item is matched to one specific Franprix product.
+5. Respecting the site's terms. The terms were not read.
+
+### 38.2 Status
+
+Idea only. Not started. Not in PLAN.md. No search, no image, no cache, and no Franprix login.
+
+## 39. Feedback as a tool of the agent (17 Nov)
+
+Asked by the owner on 17 Nov (note 68). Idea only, no build. Not started. Not in PLAN.md.
+
+Section 38 is the grocery image. This section is how the owner answers a suggestion.
+
+**What he asked.** Feedback is a tool of the Pitwall agent. With that tool the owner can rate, correct, or reject a suggestion, for example a grocery suggestion. The agent records the feedback and uses it in later suggestions.
+
+The history of that feedback is on the dashboard of section 40. Where the record is kept, the memory of section 32 or a preference, is open below.
+
+### 39.1 Open questions
+
+None of these is decided.
+
+1. Where the feedback is stored, and how a later suggestion reuses it. The memory of section 32, or preferences.
+2. What the UI is on the Mac and on the iPhone. Thumbs, a short note, or both. Not designed.
+3. Whether the agent can ask for feedback itself.
+4. Privacy. What is kept, who can read it, and what, if anything, is written into a log (17.6).
+
+### 39.2 Status
+
+Idea only. Not started. Not in PLAN.md. No tool, no screen, and no stored feedback.
+
+## 40. A user dashboard: feedback and grocery suggestions (17 Nov)
+
+Asked by the owner on 17 Nov (note 69). Idea only, no build. Not started. Not in PLAN.md.
+
+The owner wants sections 38 and 39 in one place, in the Pitwall app, on the Mac and on the iPhone.
+
+**What it shows.**
+
+- The feedback the owner gave the agent: the history, the ratings, and the corrections (section 39).
+- The grocery suggestions, each with its Franprix image and a status, found or not found (section 38). A suggestion with no image says so. The page does not invent an image.
+
+**Beside the other pages.** The devices page (section 3) is the list of Macs and phones. The phone is a screen (3.1), so this dashboard is on the iPhone and on the Mac. The Pit wall is the first screen (section 5, 5.2). "Needs you" (section 30) is the tasks, decisions and tests from workspaces. The saved-tweet library (section 36) is a view beside the Pit wall. This page is the feedback and the grocery suggestions. Where it sits in the navigation, next to those, is open below. One sentence in 3.1, in section 5, in section 30 and in 36.4 points here.
+
+### 40.1 Open questions
+
+None of these is decided.
+
+1. What the dashboard shows first.
+2. Whether the owner can edit or delete feedback there.
+3. Where it sits in the app's navigation.
+
+### 40.2 Status
+
+Idea only. Not started. Not in PLAN.md. No screen on the Mac, and none on the iPhone.
+
