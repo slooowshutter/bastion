@@ -967,6 +967,141 @@ public enum Theme {
         public static let countBadge: CGFloat = 14
         public static let countBadgePaddingX: CGFloat = 4
         public static let countBadgeSize: CGFloat = 9
+
+        /// Card A915. Changes, Files and Checks of the dock, as the web draws
+        /// them (`testing-ui/app/variants/v11-graphite-dock.tsx`: `Tree` 863
+        /// to 912, `FilesPanel` 913, `ChangesPanel` 925 to 978, `Diff` 979 to
+        /// 1061, `Quiet` 1062, `ChecksPanel` 1075 to 1097, `Counts` 305,
+        /// `FileGlyph` 317, the field of `SearchPanel` 1113). The drawers read
+        /// these only while `isOn`: design 15's drawers keep the values
+        /// above. Tailwind's units: `px-2` is 8, `h-8` 32. The web's `press`
+        /// and `tint` are `Color.hover` and `Color.hoverWash` in a theme; its
+        /// `text` and `soft` are ours; its `mute` and `faint` are `List`'s.
+        public enum Web {
+            /// True while a style is set (the dock's window lives).
+            public static var isOn: Bool { chat.isWeb }
+
+            /// The web's `mute` and `faint` (`p`, 70 and 71), as the list's.
+            public static var mute: NSColor { palette.listMute }
+            public static var faint: NSColor { palette.listFaint }
+            /// The web's green and red (`p`, 68 and 69): every theme has them.
+            public static let green = NSColor(srgbHex: 0x7bc58f)
+            public static let red = NSColor(srgbHex: 0xe5857b)
+            /// Behind an added and a removed line of the diff (1043).
+            public static let addWash = NSColor(srgbRed: 123 / 255, green: 197 / 255, blue: 143 / 255, alpha: 0.085)
+            public static let delWash = NSColor(srgbRed: 229 / 255, green: 133 / 255, blue: 123 / 255, alpha: 0.09)
+            /// The number of an added or removed line: its color at 60 percent (1030).
+            public static let toneAlpha: CGFloat = 0.6
+
+            // MARK: A list (Changes 941, Files 916, Checks 1079)
+
+            /// The list `px-2` at each side; a row `rounded-lg px-3 gap-2`.
+            public static let listInset: CGFloat = 8
+            public static let rowRadius: CGFloat = 8
+            public static let rowPaddingX: CGFloat = 12
+            public static let rowGap: CGFloat = 8
+            /// A row's text, and the smaller text beside it (a folder, a count, a time).
+            public static let textSize: CGFloat = 13
+            public static let metaSize: CGFloat = 12
+            /// `FileGlyph`: Lucide's `file-code`, `braces` (".json") or
+            /// `file-text` (".md", ".txt"), 15 with a line of 1.5, in `mute`.
+            public static let glyph: CGFloat = 15
+            public static let glyphStroke: CGFloat = 1.5
+            /// The other icons' line (`stroke`, 85).
+            public static let iconStroke: CGFloat = 1.6
+            /// A count or a time: the face of the row with figures of one width (`tabular-nums`).
+            public static var metaFont: NSFont { NSFont.monospacedDigitSystemFont(ofSize: metaSize, weight: .regular) }
+
+            // MARK: Changes (925 to 978)
+
+            /// A row `h-8`; the list `pb-2.5`, at most this share of the
+            /// panel, with a line under it only when it scrolls.
+            public static let changeRowHeight: CGFloat = 32
+            public static let changeListBottom: CGFloat = 10
+            public static let changeListMaxShare: CGFloat = 0.4
+            /// "−3" stands `ml-1.5` after "+12" (`Counts`, 308).
+            public static let countGap: CGFloat = 6
+
+            // MARK: The diff (979 to 1061)
+
+            /// The code: the editor's size (`editor.size`, 12.5) and its line,
+            /// 1.6 times it, rounded (`v11-palette.tsx` 181).
+            public static let codeSize: CGFloat = 12.5
+            public static let lineHeight: CGFloat = 20
+            /// One column of numbers `w-[46px] text-right`, the mark
+            /// `w-7 text-center`, the code `pr-12` (1029 to 1036).
+            public static let numberWidth: CGFloat = 46
+            public static let signWidth: CGFloat = 28
+            public static let codeRight: CGFloat = 48
+            /// The name of a hunk's place `pl-5` in `mute` (1022). As in the
+            /// web's picture (`v11-wide.png`): 6 under it, and 16 above it
+            /// when a hunk comes before.
+            public static let placeLeft: CGFloat = 20
+            public static let placeBelow: CGFloat = 6
+            public static let placeAbove: CGFloat = 16
+            /// Under the last line (1015).
+            public static let diffBottom: CGFloat = 32
+            /// The right end of the diff dissolves over this width (1003).
+            public static let fade: CGFloat = 40
+            /// A note in place of lines: `px-5 pt-2 text-[12.5px]` in `mute` (996).
+            public static let noteSize: CGFloat = 12.5
+            public static let noteTop: CGFloat = 8
+
+            // MARK: Files (863 to 913)
+
+            /// A row `h-7 pr-3`, `12 + depth × 16` from the left; the tree `pb-4`.
+            public static let treeRowHeight: CGFloat = 28
+            public static let treeIndentBase: CGFloat = 12
+            public static let treeIndentStep: CGFloat = 16
+            public static let treeBottom: CGFloat = 16
+            /// A folder's chevron, 14 in `mute`, turned down when it is open.
+            public static let chevron: CGFloat = 14
+            /// A changed file's mark at the right, `size-[5px]` round.
+            public static let markDot: CGFloat = 5
+            /// The filter, as the search field (1113): `px-3 pb-2`, `h-8
+            /// gap-2.5 rounded-[9px] px-3` on `raised`, an icon of 14 in
+            /// `mute`, the text 13 in `text`, its placeholder in `mute`.
+            public static let filterInset: CGFloat = 12
+            public static let filterHeight: CGFloat = 32
+            public static let filterRadius: CGFloat = 9
+            public static let filterPaddingX: CGFloat = 12
+            public static let filterGap: CGFloat = 10
+            public static let filterIcon: CGFloat = 14
+            public static let filterBottom: CGFloat = 8
+
+            // MARK: Checks (1075 to 1097)
+
+            /// A row `h-8 gap-3 px-3`; the mark in a slot `w-4`: a check or
+            /// a cross of 14 with a line of 2, a circle with a minus of 14,
+            /// or `Working` (`List.arc`).
+            public static let checkRowHeight: CGFloat = 32
+            public static let checkGap: CGFloat = 12
+            public static let checkSlot: CGFloat = 16
+            public static let checkIcon: CGFloat = 14
+            public static let checkStroke: CGFloat = 2
+
+            // MARK: Quiet (1062): what a panel says when it has nothing to show
+
+            /// The title 13 in `soft`; under it, `mt-1`, the line 12.5 in
+            /// `mute` with a line height of 1.5. Centred, at most this wide,
+            /// `px-5` from the sides.
+            public static let quietTitleSize: CGFloat = 13
+            public static let quietDetailSize: CGFloat = 12.5
+            public static let quietDetailLineHeight: CGFloat = 18.75
+            public static let quietGap: CGFloat = 4
+            public static let quietSide: CGFloat = 20
+            public static let quietWidth: CGFloat = 320
+            /// The block stands this share of the free room above it, so it
+            /// reads as centred.
+            public static let quietRise: CGFloat = 0.42
+            /// Its button as the web's quiet button ("Always allow", 526):
+            /// `h-[30px] rounded-[8px] px-3 text-[13px]` on `press`, `mt-3`.
+            public static let buttonHeight: CGFloat = 30
+            public static let buttonRadius: CGFloat = 8
+            public static let buttonPaddingX: CGFloat = 12
+            public static let buttonSize: CGFloat = 13
+            public static let buttonTop: CGFloat = 12
+        }
     }
 
     /// The sheets of part 6: the pull request, the push with force, the

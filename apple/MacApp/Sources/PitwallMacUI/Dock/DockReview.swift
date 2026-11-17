@@ -250,9 +250,12 @@ final class DockReviewView: NSView {
 
     override var isFlipped: Bool { true }
 
-    /// The room of the body.
+    /// The room of the body. Card A915: the filter of Files has a ground
+    /// of its own, so it stands at least as far under the bar as the tree
+    /// stands under it, also where the tabs sit flush on the bar's line.
     var bodyRect: CGRect {
-        let top = min(style.tokens.tabBlock, bounds.height)
+        let block = body is FilesDrawerView ? max(style.tokens.tabBlock, Theme.Review.Web.filterBottom) : style.tokens.tabBlock
+        let top = min(block, bounds.height)
         return CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)
     }
 

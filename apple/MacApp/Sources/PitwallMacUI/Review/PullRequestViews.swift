@@ -649,6 +649,8 @@ public enum ChecksID {
     public static func row(_ name: String) -> String { "checks.row.\(name)" }
     public static func name(_ name: String) -> String { "checks.name.\(name)" }
     public static func word(_ name: String) -> String { "checks.word.\(name)" }
+    /// Card A915. The mark of the state of a check, in the web's look.
+    public static func mark(_ name: String) -> String { "checks.mark.\(name)" }
     public static let note = "checks.note"
     public static let empty = "checks.empty"
 }
@@ -693,6 +695,9 @@ public final class ChecksDrawerView: NSView {
     private let noteLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.noteSize), color: Theme.Color.amber)
     private let emptyLabel = shellLabel("", font: Theme.Font.ui(Theme.Review.emptySize), color: Theme.Color.mute)
     private var rows: [CheckRowButton] = []
+    /// Card A915. True in the dock: the view wears the web's look
+    /// (`Theme.Review.Web`) for its life. False: design 15's, as before.
+    private let web = Theme.Review.Web.isOn
 
     public var model: ChecksDrawerModel {
         get { storedModel }
@@ -727,6 +732,13 @@ public final class ChecksDrawerView: NSView {
         emptyLabel.alignment = .center
         addSubview(emptyLabel)
 
+        if web {
+            // The web's `ChecksPanel` (1075): the list on the panel's own
+            // ground, the note at 12, the empty text as its `Quiet`.
+            content.layer?.backgroundColor = nil
+            noteLabel.font = Theme.Font.ui(Theme.Review.Web.metaSize)
+            quietLabel(emptyLabel, detail: false)
+        }
         applyModel()
     }
 
@@ -739,6 +751,10 @@ public final class ChecksDrawerView: NSView {
 
     public override func layout() {
         super.layout()
+        if web {
+            layoutTheWebsWay()
+            return
+        }
         let width = bounds.width
         let height = bounds.height
         let padding = Theme.Review.bodyPaddingX
@@ -763,12 +779,33 @@ public final class ChecksDrawerView: NSView {
         emptyLabel.frame = NSRect(x: 0, y: Theme.Review.emptyTop, width: width, height: fittedSize(emptyLabel).height)
     }
 
+    /// Card A915. The list `px-2` with rows `h-8`; the note at the bottom.
+    private func layoutTheWebsWay() {
+        let look = Theme.Review.Web.self
+        let width = bounds.width
+        let height = bounds.height
+        let contentWidth = max(0, width - 2 * look.listInset)
+        let noteHeight = storedModel.note.isEmpty ? 0 : Theme.Review.noteHeight
+        let areaHeight = max(0, height - noteHeight)
+        let rowsHeight = CGFloat(rows.count) * look.checkRowHeight
+        scroll.frame = NSRect(x: look.listInset, y: 0, width: contentWidth, height: areaHeight)
+        content.frame = NSRect(x: 0, y: 0, width: contentWidth, height: max(rowsHeight, areaHeight))
+        for (index, row) in rows.enumerated() {
+            row.frame = NSRect(x: 0, y: CGFloat(index) * look.checkRowHeight, width: contentWidth, height: look.checkRowHeight)
+        }
+        if noteHeight > 0 {
+            noteLabel.frame = NSRect(
+                x: look.listInset + look.rowPaddingX, y: height - noteHeight, width: max(0, contentWidth - look.rowPaddingX), height: noteHeight)
+        }
+        placeQuiet(title: emptyLabel, in: bounds)
+    }
+
     /// Card A908. The colors of `Theme.Color` again, after a change of the
     /// theme: the ground of the list, the labels, and the rows, made again.
     func applyColors() {
-        content.layer?.backgroundColor = Theme.Color.surface.cgColor
+        content.layer?.backgroundColor = web ? nil : Theme.Color.surface.cgColor
         noteLabel.textColor = Theme.Color.amber
-        emptyLabel.textColor = Theme.Color.mute
+        emptyLabel.textColor = web ? Theme.Color.soft : Theme.Color.mute
         rebuildRows()
         needsLayout = true
     }
@@ -806,10 +843,29 @@ public final class ChecksDrawerView: NSView {
 private final class CheckRowButton: ShellButton {
     private let iconView = NSImageView()
     private let nameField = shellLabel("", font: Theme.Font.ui(Theme.Review.checkNameSize), color: Theme.Color.text)
-    private let wordField = shellLabel("", font: Theme.Font.mono(Theme.Review.checkMetaSize), color: Theme.Color.mute)
+    private let wordField: NSTextField
+    /// Card A915. The web's row (1081): Lucide's marks, or its `Working`.
+    private let web = Theme.Review.Web.isOn
+    private let markView = CheckMarkView()
 
     override init(frame frameRect: NSRect) {
+        if Theme.Review.Web.isOn {
+            // The word keeps its text (`state.word`) and is drawn as the web writes it: "Skipped".
+            let word = TypesetLabel.make("", font: Theme.Review.Web.metaFont, color: Theme.Review.Web.mute)
+            word.shown = { $0.prefix(1).uppercased() + $0.dropFirst() }
+            wordField = word
+        } else {
+            wordField = shellLabel("", font: Theme.Font.mono(Theme.Review.checkMetaSize), color: Theme.Color.mute)
+        }
         super.init(frame: frameRect)
+        if web {
+            layer?.cornerRadius = Theme.Review.Web.rowRadius
+            nameField.font = Theme.Font.ui(Theme.Review.Web.textSize)
+            addSubview(markView)
+            addSubview(nameField)
+            addSubview(wordField)
+            return
+        }
         layer?.cornerRadius = Theme.Review.rowRadius
         iconView.wantsLayer = true
         iconView.imageScaling = .scaleProportionallyDown
@@ -821,6 +877,10 @@ private final class CheckRowButton: ShellButton {
     func configure(check: CheckInfo) {
         identifier = NSUserInterfaceItemIdentifier(ChecksID.row(check.name))
         isEnabled = isOpenableURL(check.url)
+        if web {
+            configureTheWebsWay(check)
+            return
+        }
 
         iconView.image = symbol(for: check.state)
         iconView.contentTintColor = Self.color(for: check.state)
@@ -853,8 +913,46 @@ private final class CheckRowButton: ShellButton {
         layer?.backgroundColor = nil
     }
 
+    /// Card A915. The mark of the state in `checkSlot`; the name in `text`
+    /// (`mute` when skipped or cancelled); at the right, in `mute`, the word
+    /// of a state that the mark does not say alone ("Running", "Skipped",
+    /// "Cancelled"). The web shows a check's time there; a check of the
+    /// schema has none, so a passed or failed one shows its mark only.
+    private func configureTheWebsWay(_ check: CheckInfo) {
+        markView.state = check.state
+        markView.identifier = NSUserInterfaceItemIdentifier(ChecksID.mark(check.name))
+        nameField.stringValue = check.name
+        nameField.identifier = NSUserInterfaceItemIdentifier(ChecksID.name(check.name))
+        nameField.textColor = check.state == .skipped || check.state == .cancelled ? Theme.Review.Web.mute : Theme.Color.text
+        wordField.stringValue = check.state.word
+        wordField.identifier = NSUserInterfaceItemIdentifier(ChecksID.word(check.name))
+        wordField.isHidden = check.state == .passed || check.state == .failed
+        toolTip = check.state.word.prefix(1).uppercased() + check.state.word.dropFirst()
+    }
+
+    private func layoutTheWebsWay() {
+        let look = Theme.Review.Web.self
+        let width = bounds.width
+        let height = bounds.height
+        var x = look.rowPaddingX
+        markView.frame = NSRect(x: x, y: ((height - look.checkSlot) / 2).rounded(), width: look.checkSlot, height: look.checkSlot)
+        x += look.checkSlot + look.checkGap
+        var right = width - look.rowPaddingX
+        if !wordField.isHidden {
+            let wordSize = fittedSize(wordField)
+            wordField.frame = NSRect(x: right - wordSize.width, y: ((height - wordSize.height) / 2).rounded() + 1, width: wordSize.width, height: wordSize.height)
+            right -= wordSize.width + look.checkGap
+        }
+        let nameSize = fittedSize(nameField)
+        nameField.frame = NSRect(x: x, y: ((height - nameSize.height) / 2).rounded(), width: max(0, min(nameSize.width, right - x)), height: nameSize.height)
+    }
+
     override func layout() {
         super.layout()
+        if web {
+            layoutTheWebsWay()
+            return
+        }
         let width = bounds.width
         let height = bounds.height
         var x = Theme.Review.checkRowPaddingX
@@ -904,5 +1002,93 @@ private final class CheckRowButton: ShellButton {
         let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
         image?.isTemplate = true
         return image
+    }
+}
+
+/// Card A915. The mark of a check in the web's `ChecksPanel` (1083 to
+/// 1086): a check of 14 with a line of 2 in green, a cross in red, the
+/// web's `Working` (the list's arc, which turns) for a check that runs, a
+/// circle with a minus in `faint` for a skipped or cancelled one. Its
+/// accessibility label says the state.
+@MainActor
+private final class CheckMarkView: FlippedView {
+    var state: CheckInfo.State = .passed {
+        didSet { update() }
+    }
+    private var arc: CALayer?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        setAccessibilityElement(true)
+        setAccessibilityRole(.image)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("CheckMarkView is made in code")
+    }
+
+    private func update() {
+        setAccessibilityLabel(state.word)
+        arc?.removeFromSuperlayer()
+        arc = nil
+        if state == .pending { addArc() }
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        if state == .pending { addArc() }
+    }
+
+    /// The web's `Working`, as the list of workspaces draws it: a ring at
+    /// 28 percent with a quarter in `soft` that turns, still when the
+    /// person asked for less motion.
+    private func addArc() {
+        arc?.removeFromSuperlayer()
+        let side = Theme.List.arc
+        let line = Theme.List.arcLine
+        let box = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+        let holder = CALayer()
+        holder.frame = box
+        let path = CGPath(ellipseIn: CGRect(x: line / 2, y: line / 2, width: side - line, height: side - line), transform: nil)
+        let track = CAShapeLayer()
+        track.frame = holder.bounds
+        track.path = path
+        track.fillColor = nil
+        track.lineWidth = line
+        track.strokeColor = Theme.Color.soft.withAlphaComponent(Theme.List.arcTrackAlpha).cgColor
+        let head = CAShapeLayer()
+        head.frame = holder.bounds
+        head.path = path
+        head.fillColor = nil
+        head.lineWidth = line
+        head.strokeColor = Theme.Color.soft.cgColor
+        head.strokeStart = 0
+        head.strokeEnd = 0.25
+        head.lineCap = .round
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let turn = CABasicAnimation(keyPath: "transform.rotation.z")
+            turn.fromValue = 0
+            turn.toValue = -2 * CGFloat.pi
+            turn.duration = Theme.List.arcTurn
+            turn.repeatCount = .infinity
+            head.add(turn, forKey: "turn")
+        }
+        holder.addSublayer(track)
+        holder.addSublayer(head)
+        layer?.addSublayer(holder)
+        arc = holder
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let look = Theme.Review.Web.self
+        switch state {
+        case .passed: ReviewGlyph.check.draw(in: bounds, size: look.checkIcon, stroke: look.checkStroke, color: look.green)
+        case .failed: ReviewGlyph.cross.draw(in: bounds, size: look.checkIcon, stroke: look.checkStroke, color: look.red)
+        case .skipped, .cancelled: ReviewGlyph.circleMinus.draw(in: bounds, size: look.checkIcon, stroke: look.iconStroke, color: look.faint)
+        case .pending: break
+        }
     }
 }

@@ -1724,6 +1724,13 @@ final class DrawerHintView: FlippedView {
     private let text = NSTextField(wrappingLabelWithString: "")
     private let button = HintButton()
     private var action: (@MainActor () -> Void)?
+    /// Card A915. True in the dock: the hint is the web's `Quiet` (1062),
+    /// its title in `text` and the rest of what it says in `detail`.
+    private let web = Theme.Review.Web.isOn
+    private let detail = NSTextField(wrappingLabelWithString: "")
+
+    /// The identifier of the line under the title, in the web's look.
+    static let detailID = "review.hint.detail"
 
     init() {
         super.init(frame: .zero)
@@ -1735,6 +1742,24 @@ final class DrawerHintView: FlippedView {
         addSubview(text)
         button.onClick = { [weak self] in self?.action?() }
         addSubview(button)
+        if web {
+            quietLabel(text, detail: false)
+            quietLabel(detail, detail: true)
+            detail.identifier = NSUserInterfaceItemIdentifier(Self.detailID)
+            addSubview(detail)
+        }
+    }
+
+    /// Card A915. A hint as the web's `Quiet` says it: its first sentence,
+    /// or what comes before its first colon, as the title; the rest, with a
+    /// capital, as the line under it. One sentence is a title alone.
+    static func quietParts(_ hint: String) -> (title: String, detail: String) {
+        let cuts = [hint.range(of: ": "), hint.range(of: ". ")].compactMap { $0 }
+        guard let cut = cuts.min(by: { $0.lowerBound < $1.lowerBound }) else { return (hint, "") }
+        let rest = hint[cut.upperBound...].trimmingCharacters(in: .whitespaces)
+        guard !rest.isEmpty else { return (hint, "") }
+        // The title ends with a full stop, also where the hint had a colon.
+        return (hint[..<cut.lowerBound] + ".", rest.prefix(1).uppercased() + rest.dropFirst())
     }
 
     @available(*, unavailable)
@@ -1745,12 +1770,20 @@ final class DrawerHintView: FlippedView {
     /// Card A908. The colors of `Theme.Color` again, after a change of the
     /// theme: the text and the button.
     func applyColors() {
-        text.textColor = Theme.Color.mute
+        text.textColor = web ? Theme.Color.soft : Theme.Color.mute
+        if web { detail.attributedStringValue = quietDetailText(detail.stringValue) }
         button.applyColors()
     }
 
     func show(text: String, button title: String?, action: (@MainActor () -> Void)?) {
-        self.text.stringValue = text
+        if web {
+            let parts = Self.quietParts(text)
+            self.text.stringValue = parts.title
+            detail.attributedStringValue = quietDetailText(parts.detail)
+            detail.isHidden = parts.detail.isEmpty
+        } else {
+            self.text.stringValue = text
+        }
         self.action = action
         button.isHidden = title == nil
         if let title { button.show(title) }
@@ -1759,6 +1792,10 @@ final class DrawerHintView: FlippedView {
 
     override func layout() {
         super.layout()
+        if web {
+            placeQuiet(title: text, detail: detail, button: button, buttonWidth: button.measuredWidth(), in: bounds)
+            return
+        }
         let side: CGFloat = 32
         let width = max(0, bounds.width - 2 * side)
         let height = ceil(text.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 10_000)).height ?? 0)
@@ -1772,7 +1809,10 @@ final class DrawerHintView: FlippedView {
 @MainActor
 private final class HintButton: NSButton {
     var onClick: (@MainActor () -> Void)?
-    private let titleFont = Theme.Font.ui(Theme.Sheet.buttonSize, .medium)
+    /// Card A915. In the dock, the web's quiet button ("Always allow", 526):
+    /// 13 in `text` on `press`, corners of 8, `px-3`.
+    private let web = Theme.Review.Web.isOn
+    private let titleFont = Theme.Review.Web.isOn ? Theme.Font.ui(Theme.Review.Web.buttonSize) : Theme.Font.ui(Theme.Sheet.buttonSize, .medium)
 
     init() {
         super.init(frame: .zero)
@@ -1780,8 +1820,8 @@ private final class HintButton: NSButton {
         isBordered = false
         wantsLayer = true
         focusRingType = .none
-        layer?.backgroundColor = Theme.Color.raised.cgColor
-        layer?.cornerRadius = Theme.Sheet.buttonRadius
+        layer?.backgroundColor = (web ? Theme.Color.hover : Theme.Color.raised).cgColor
+        layer?.cornerRadius = web ? Theme.Review.Web.buttonRadius : Theme.Sheet.buttonRadius
         target = self
         action = #selector(fire)
     }
@@ -1796,12 +1836,12 @@ private final class HintButton: NSButton {
     }
 
     func measuredWidth() -> CGFloat {
-        shellTextSize(title, font: titleFont).width + 2 * Theme.Sheet.buttonPaddingX
+        shellTextSize(title, font: titleFont).width + 2 * (web ? Theme.Review.Web.buttonPaddingX : Theme.Sheet.buttonPaddingX)
     }
 
     /// Card A908. The colors of `Theme.Color` again, after a change of the theme.
     func applyColors() {
-        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.backgroundColor = (web ? Theme.Color.hover : Theme.Color.raised).cgColor
         show(title)
     }
 
