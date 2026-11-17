@@ -138,3 +138,37 @@ It came from another Claude session ("caracas-v1-26"), which says it is the plan
 
 > A718: this is the last round. Merge what passes, and list whatever is still open as known gaps for the UX pass. Then do E713 and finish part 7.
 
+## p7-12, 16 Nov 2026, about 23:57: after the lead's last report (part 7 ended; the list of what the lead needs from the owner)
+
+> can youuse my browser to set/get them?
+
+## p7-13, 17 Nov 2026, about 00:00: after the lead said that Chrome was not signed in to the Apple developer account
+
+With a screenshot of the page "Certificates, Identifiers & Profiles" of his Apple developer account, signed in, in the tab that the lead had opened.
+
+> its connected
+
+## p7-14, 17 Nov 2026, about 00:06: the answer to the lead's question
+
+The lead asked which bundle ID to register in his Apple developer account, and said what it would create with the choice: the App ID with Push Notifications on, and one APNs key for that app only (Sandbox & Production), the file moved to a private folder outside the repository, nothing on a host. The three options: `com.marclamy.bastion` (recommended), `dev.pitwall.phone`, nothing now. His choice:
+
+> com.marclamy.bastion (recommended)
+
+## p7-15, 17 Nov 2026, about 00:13: the answer to the lead's second question
+
+The App ID `com.marclamy.bastion` was registered with Push. The lead then said that Apple offers "Sandbox & Production" only as a key for the whole team, that a key for this app only is either Sandbox (builds installed from Xcode) or Production (TestFlight and App Store), and asked which to create. The four options: both, two app-only keys (recommended); Production only; Sandbox only; no key now. His choice:
+
+> Both, two app-only keys (recommended)
+
+## p7-16, 17 Nov 2026, about 00:17: after the lead left the two keys ready in two tabs, for his own clicks on "Register" and "Download"
+
+> done
+
+## p7-17, 17 Nov 2026, about 00:31: after the lead said that the Sandbox key is stored and the Production key waits for his click
+
+> status?
+
+## p7-18, 17 Nov 2026, about 01:43
+
+> can i archive this workspace?
+
