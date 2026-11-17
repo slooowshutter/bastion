@@ -46,3 +46,15 @@ Answer: `PitwallApp` is a product of SwiftPM, not a command on the PATH. From th
 > This is pretty good so far. I mean, not a stuff that are not done but yeah what I was done was nice. lets go on
 
 Answer: the work goes on with the next cards of `docs/SWIFT-PORT.md`, one builder at a time, the usage checked after each, a stop before 97 percent: first "+" for a new chat and a new terminal in the tab bars, then the web's look for the other panels.
+
+## Note 88: continue a chat on another account
+
+> let's do on Yeah, the only thing is that I don't know how it's possible, but like, you know, like the thing is that when I switch account on conductor, I can't retry or continue the conversation when I hit my limit. I have to start a new conversation. But I had some agent change, I don't know if they copied the conversation in the other account or whatever, but they managed to do something. So that on the same conversation I can switch to the other account. You know what I mean?
+
+> what is move exactly hwo does that work
+
+> done i made it but a-v1/swift-ui-transfer-plan)
+> marclamy ➜  swift-ui-transfer-plan git:(ndjamena-v1/swift-ui-transfer-plan) claude-lb move ndjamena-v1
+> No open chat in ndjamena-v1 is on another account.
+
+Answer: every account of `claude-lb` shares the chats (its `projects` folder is a link to account a's), and Conductor keeps one Claude process per chat whose account is fixed when it starts. `claude-lb move` ends the idle process of a chat so that the next message starts it again on the account in front, on the same conversation. The owner built it; this chat moved from account b (94 percent of its week) to account a (17 percent) and went on. Pitwall's part 6 does the same by itself.
