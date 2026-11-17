@@ -33,3 +33,16 @@ Answer: PR #61 was already merged into main (17 Nov, 00:56 UTC). This workspace 
 > good night!
 
 Answer: point 6 of `docs/SWIFT-PORT.md` section 6 is settled: every view of design 15, "Focus", goes, and a lead card retires its tests as each view is replaced, each behavior proved again in the new view. Work started the same night, one builder at a time, with the usage of the Claude account checked after each agent and a stop before 97 percent: card A901 (the 21 themes as values in PitwallKit, checked against values generated from the web's own code) and card A902 (a spike of the dock in AppKit, with a report and pictures).
+
+## Note 86: the commands did not run
+
+> marclamy ➜  swift-ui-transfer-plan git:(ndjamena-v1/swift-ui-transfer-plan) PitwallApp --dock
+> zsh: command not found: PitwallApp
+
+Answer: `PitwallApp` is a product of SwiftPM, not a command on the PATH. From the repo root, with `DEVELOPER_DIR` set to the release Xcode: `swift run --package-path apple/MacApp PitwallApp --fixture --dock` for the sample, and `… PitwallApp --engine-bin engine/target/debug --root /tmp/pitwall-try --dock` for a real engine in a try folder. The description of PR #64 says the same.
+
+## Note 87: go on
+
+> This is pretty good so far. I mean, not a stuff that are not done but yeah what I was done was nice. lets go on
+
+Answer: the work goes on with the next cards of `docs/SWIFT-PORT.md`, one builder at a time, the usage checked after each, a stop before 97 percent: first "+" for a new chat and a new terminal in the tab bars, then the web's look for the other panels.
