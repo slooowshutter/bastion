@@ -14,6 +14,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::Duration;
 
 use pitwall_protocol::not_built;
 
@@ -140,6 +141,22 @@ pub async fn install_with(
     log: &mut (dyn Write + Send),
 ) -> bool {
     let _ = (programs, tailscale, tool, args, out, log);
+    not_built("E803a")
+}
+
+/// `install_with` with `step_wait` in place of `MACHINE_STEP_TIMEOUT` for
+/// each copy and each run of the script: `install_with` is this with
+/// `MACHINE_STEP_TIMEOUT`, and a test reaches the wait with a short one.
+pub async fn install_within(
+    programs: &Programs,
+    tailscale: &[PathBuf],
+    tool: &Path,
+    args: &InstallArgs,
+    step_wait: Duration,
+    out: &mut (dyn Write + Send),
+    log: &mut (dyn Write + Send),
+) -> bool {
+    let _ = (programs, tailscale, tool, args, step_wait, out, log);
     not_built("E803a")
 }
 

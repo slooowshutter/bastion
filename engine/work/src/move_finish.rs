@@ -84,11 +84,20 @@ impl Engine {
     ///    project row as `open_project` makes it;
     /// 4. `git bundle verify` (a missing prerequisite after one `git fetch
     ///    origin`: `FAILED_PRECONDITION` `ORIGIN_LACKS`); `git fetch <bundle>
-    ///    +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*
-    ///    +refs/heads/<branch>:refs/pitwall/move/<move_id>/head`; the branch
-    ///    here passes when it is missing or its tip is an ancestor of that
-    ///    head (`git merge-base --is-ancestor`), else `FAILED_PRECONDITION`
-    ///    `BRANCH_ON_HOST` <branch> `BRANCH_HAS_MORE`;
+    ///    +refs/pitwall/cp/<id>/*:refs/pitwall/cp/<id>/*`, with
+    ///    `+refs/heads/<branch>:refs/pitwall/move/<move_id>/head` only when
+    ///    `git bundle list-heads` names `refs/heads/<branch>` (a branch with
+    ///    no commit of its own drops out of a thin bundle); else
+    ///    `refs/pitwall/move/<move_id>/head` is set to
+    ///    `manifest.head_commit` once `git cat-file -e
+    ///    <head_commit>^{commit}` passes (after `git fetch origin`; else
+    ///    `ORIGIN_LACKS`). Either way that head must equal
+    ///    `manifest.head_commit`, else `FAILED_PRECONDITION`
+    ///    `move_pack::DAMAGED` (the lead's change of 7.8 step 4, commit
+    ///    cc62520c of the lead branch). The branch here passes when it is
+    ///    missing or its tip is an ancestor of that head (`git merge-base
+    ///    --is-ancestor`), else `FAILED_PRECONDITION` `BRANCH_ON_HOST`
+    ///    <branch> `BRANCH_HAS_MORE`;
     /// 5. the workspace row, before the old copy or the branch is touched:
     ///    made (or the `MOVED` row updated) in `MOVING`, step `MOVE_IN`,
     ///    `move_id` set, `came_from_host_id` the manifest's
