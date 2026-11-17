@@ -504,7 +504,7 @@ public final class ComposerView: NSView {
 
         box.identifier = NSUserInterfaceItemIdentifier(ComposerID.box)
         box.wantsLayer = true
-        box.layer?.backgroundColor = Theme.Color.surface.cgColor
+        box.layer?.backgroundColor = Self.boxColor.cgColor
         box.layer?.cornerRadius = Look.composerRadius
         box.layer?.borderWidth = 1
         box.layer?.borderColor = Look.composerBorder.cgColor
@@ -672,11 +672,14 @@ public final class ComposerView: NSView {
 
     /// Card A907. The colors of `Theme.Color` again, after a change of the
     /// theme: the box, the text (what is typed stays, with its selection),
+    /// The box: design 15's `surface`, or in the dock the web's lighter `raised` (A912, set by the lead).
+    private static var boxColor: NSColor { Theme.style == nil ? Theme.Color.surface : Theme.Color.raised }
+
     /// and the chips, the controls and the queue, made again.
     func applyColors() {
         // An open menu of the web's look was drawn in the old colors.
         closeWebMenu()
-        box.layer?.backgroundColor = Theme.Color.surface.cgColor
+        box.layer?.backgroundColor = Self.boxColor.cgColor
         // The border of a box being typed into is the focus border.
         let typing = textView.window?.firstResponder === textView
         box.layer?.borderColor = (typing ? Look.composerFocusBorder : Look.composerBorder).cgColor

@@ -176,9 +176,9 @@ private let review = Fixture.chatIDs[1]
     try png.write(to: shotsDir.appendingPathComponent("a907-after-clay.png"))
     #expect(dock.pane === pane)
     #expect(close(try dock.color(in: png, atPane: background), clay.work.color()))
-    // The box of the composer is `surface`, and "Allow", in a row made
+    // The box of the composer is `raised` in the dock (A912), and "Allow", in a row made
     // before the change, is `text`: both Clay's now.
-    #expect(close(try dock.color(in: png, of: ComposerID.box) { CGPoint(x: $0.minX + 10, y: $0.midY) }, clay.frame.color()))
+    #expect(close(try dock.color(in: png, of: ComposerID.box) { CGPoint(x: $0.minX + 10, y: $0.midY) }, clay.raised.color()))
     #expect(close(try dock.color(in: png, of: ChatBlockID.allow("req-1")) { CGPoint(x: $0.minX + 4, y: $0.midY) }, clay.text.color()))
     #expect(!close(clay.text.color(), graphite.text.color()))
 }
