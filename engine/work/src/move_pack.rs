@@ -26,8 +26,6 @@ use pitwall_core::EngineError;
 use pitwall_core::limits::{MOVE_PACK_ENTRIES_MAX, MOVE_PACK_PATH_MAX_BYTES};
 use pitwall_protocol::pb::ErrorCode;
 
-use crate::copy;
-
 /// The first 8 bytes of every pack.
 pub const PACK_MAGIC: &[u8; 8] = b"PWPACK1\n";
 
@@ -45,14 +43,14 @@ pub const SAME_NAME: &str = "two files of the package have the same name on this
 /// Which pack of a package: each has its own rule for links (7.5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackKind {
-    /// `worktree.pack`: a link is allowed when its target is relative and,
-    /// joined to the folder of the link, stays inside the root of the pack;
-    /// never at `.context` or at a path that the copy list matches.
+    /// `worktree.pack`: no link at all, as `Chats` (7.5, lead, 17 Nov): the
+    /// engine writes below `.context/` and the copy list after the unpack.
     Worktree,
     /// `chats.pack`: no link at all. The writer leaves a link out with a log
     /// line; the reader refuses the whole pack for one.
     Chats,
-    /// `shared.pack`: a link as in `Worktree`, with no rule of the copy list.
+    /// `shared.pack`: a link is allowed when its target is relative and
+    /// resolves, through folders of this pack only, inside its root.
     Shared,
 }
 
@@ -133,7 +131,7 @@ impl From<PackError> for EngineError {
 /// link's data is its target text, a folder has size 0; `mode` is the
 /// permission bits (`mode & 0o7777`). No link is followed. A FIFO, a socket
 /// or a device is left out with a log line, and so is any link in a
-/// `Chats` pack. An entry whose `from` is missing is `Io`.
+/// `Chats` or a `Worktree` pack. An entry whose `from` is missing is `Io`.
 ///
 /// `PackError::TooLarge` past `MOVE_PACK_ENTRIES_MAX` entries, or for a path
 /// or a link target above `MOVE_PACK_PATH_MAX_BYTES`; the file `to` is
@@ -179,11 +177,10 @@ pub fn write_pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<Pa
 /// a control character, not UTF-8, a `.git` part in any case); a path whose
 /// parent is not a folder entry that this pack made before it; a path seen
 /// twice; an unknown kind; data shorter than its size; anything after the
-/// end, or no end; a link in a `Chats` pack; in a `Worktree` or `Shared`
-/// pack, a link whose target is absolute or, joined to the folder of the
-/// link, leaves the root of the pack; in a `Worktree` pack, a link at
-/// `.context` or at a path that a pattern of `copy_list` matches
-/// (`copy::matches`).
+/// end, or no end; a link in a `Chats` or a `Worktree` pack; in a `Shared`
+/// pack, a link whose target is absolute, or that pops with `..` a part
+/// that is not a folder of this pack, or the root. `copy_list` needs no
+/// rule now that no link travels in `worktree.pack`.
 ///
 /// Each file is made with `O_CREAT | O_EXCL | O_NOFOLLOW` and the mode
 /// `mode & 0o777`; a folder with `mode & 0o777` once its entries are in; a
@@ -194,9 +191,9 @@ pub fn read_pack(kind: PackKind, pack: &Path, into: &Path, copy_list: &[String])
     // `create`, not `create_all`: a folder that is there already is never
     // written into, and is not ours to remove.
     DirBuilder::new().mode(0o700).create(into).map_err(io("make the folder", into))?;
+    let _ = copy_list;
     let mut reader = Reader {
         kind,
-        copy_list,
         pack,
         into,
         input: BufReader::new(file),
@@ -343,8 +340,8 @@ impl Writer<'_> {
     }
 
     fn link(&mut self, path: &[u8], mode: u32, from: &Path) -> Result<(), PackError> {
-        if self.kind == PackKind::Chats {
-            tracing::info!(path = %String::from_utf8_lossy(path), "a link is left out of chats.pack");
+        if self.kind != PackKind::Shared {
+            tracing::info!(path = %String::from_utf8_lossy(path), kind = ?self.kind, "a link is left out of the pack: it stays in the old copy");
             return Ok(());
         }
         let target = std::fs::read_link(from).map_err(io("read the link", from))?;
@@ -397,7 +394,6 @@ impl Writer<'_> {
 
 struct Reader<'a> {
     kind: PackKind,
-    copy_list: &'a [String],
     pack: &'a Path,
     into: &'a Path,
     input: BufReader<File>,
@@ -521,11 +517,8 @@ impl Reader<'_> {
     }
 
     fn link(&mut self, path: &str, size: u64) -> Result<(), PackError> {
-        if self.kind == PackKind::Chats {
-            return Err(damaged(format!("the link {path} in chats.pack")));
-        }
-        if self.kind == PackKind::Worktree && self.engine_writes_below(path) {
-            return Err(damaged(format!("the link {path} at a path that the engine writes at or below")));
+        if self.kind != PackKind::Shared {
+            return Err(damaged(format!("the link {path} in a pack of the kind {:?}", self.kind)));
         }
         let length = match usize::try_from(size) {
             Ok(length) if length <= MOVE_PACK_PATH_MAX_BYTES => length,
@@ -540,27 +533,6 @@ impl Reader<'_> {
         }
         self.links.push((path.to_owned(), target));
         Ok(())
-    }
-
-    /// In `worktree.pack`, the engine writes later at `.context`, at
-    /// `.context/attachments` and at the paths of the copy list, through any
-    /// link among their folders: so no link there, nor at a folder above a
-    /// copy-list path. With no regard to ASCII case, as the Mac's disk.
-    fn engine_writes_below(&self, path: &str) -> bool {
-        let path = path.to_ascii_lowercase();
-        if path == ".context" || path == ".context/attachments" {
-            return true;
-        }
-        let parts: Vec<&str> = path.split('/').collect();
-        self.copy_list.iter().any(|pattern| {
-            let pattern = pattern.to_ascii_lowercase();
-            let pattern_parts: Vec<&str> = pattern.split('/').collect();
-            // `*` and `?` never cross a `/`: a folder above what the pattern
-            // names has fewer parts, each matching the part at its place.
-            let above =
-                parts.len() < pattern_parts.len() && parts.iter().zip(&pattern_parts).all(|(part, pattern)| copy::matches(pattern, part));
-            above || copy::matches(&pattern, &path)
-        })
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], PackError> {
@@ -764,16 +736,11 @@ mod tests {
     }
 
     fn read(kind: PackKind, bytes: &[u8]) -> Read {
-        read_with(kind, bytes, &[])
-    }
-
-    fn read_with(kind: PackKind, bytes: &[u8], copy_list: &[&str]) -> Read {
         let dir = tempfile::tempdir().expect("temp dir");
         let pack = dir.path().join("the.pack");
         std::fs::write(&pack, bytes).expect("write the pack");
         let into = dir.path().join("out");
-        let copy_list: Vec<String> = copy_list.iter().map(|pattern| pattern.to_string()).collect();
-        let result = read_pack(kind, &pack, &into, &copy_list);
+        let result = read_pack(kind, &pack, &into, &[]);
         Read { _dir: dir, into, result }
     }
 
@@ -804,7 +771,7 @@ mod tests {
         let file = raw(KIND_FILE, b"a", 0o644, u64::MAX, b"some bytes");
         assert_damaged(&read(PackKind::Worktree, &pack(&[file])), "a file of u64::MAX bytes");
         let link = raw(KIND_LINK, b"l", 0o777, u64::MAX, b"a");
-        assert_damaged(&read(PackKind::Worktree, &pack(&[link])), "a link target of u64::MAX bytes");
+        assert_damaged(&read(PackKind::Shared, &pack(&[link])), "a link target of u64::MAX bytes");
     }
 
     #[test]
@@ -826,7 +793,7 @@ mod tests {
             raw(KIND_FOLDER, b"b", 0o755, 0, b""),
             raw(KIND_LINK, b"l", 0o777, 6, b"a/../b"),
         ];
-        let read = read(PackKind::Worktree, &pack(&entries));
+        let read = read(PackKind::Shared, &pack(&entries));
         assert_eq!(read.result.as_ref().map(|count| count.entries).ok(), Some(3));
         assert_eq!(std::fs::read_link(read.into.join("l")).expect("a link"), Path::new("a/../b"));
     }
@@ -909,7 +876,7 @@ mod tests {
                 "through a shared folder of the worktree",
             ),
         ] {
-            assert_damaged(&read(PackKind::Worktree, &pack(&entries)), what);
+            assert_damaged(&read(PackKind::Shared, &pack(&entries)), what);
         }
     }
 
@@ -942,29 +909,25 @@ mod tests {
         }
     }
 
-    /// Check of E805, minor 3: the engine writes below `.context/attachments`
-    /// and below the folders of a copy-list path, so no link there.
+    /// 7.5 (lead, 17 Nov): `worktree.pack` holds no link. The writer leaves
+    /// one out and writes the rest; the reader refuses one, even inside.
     #[test]
-    fn e805_link_above_a_copy_path_refused() {
-        let at_config = [folder("real"), link("config", "real")];
-        assert_damaged(
-            &read_with(PackKind::Worktree, &pack(&at_config), &["config/*.json"]),
-            "a link at a folder of a copy-list path",
-        );
-        let shared = read_with(PackKind::Shared, &pack(&at_config), &["config/*.json"]);
-        shared.result.as_ref().expect("shared.pack has no rule of the copy list");
-        let attachments = [folder(".context"), folder("x"), link(".context/attachments", "../x")];
-        assert_damaged(&read(PackKind::Worktree, &pack(&attachments)), "a link at .context/attachments");
-    }
-
-    /// Check of E805, minor 4: the Mac's disk takes `.CONTEXT` for `.context`
-    /// and `.ENV` for `.env`.
-    #[test]
-    fn e805_link_at_context_any_case_refused() {
-        let context = [folder("x"), link(".CONTEXT", "x")];
-        assert_damaged(&read(PackKind::Worktree, &pack(&context)), ".CONTEXT");
-        let env = [raw(KIND_FILE, b"real", 0o644, 1, b"x"), link(".ENV", "real")];
-        assert_damaged(&read_with(PackKind::Worktree, &pack(&env), &[".env*"]), ".ENV");
+    fn e805_no_link_in_worktree_pack() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src = dir.path().join("src");
+        std::fs::create_dir_all(&src).expect("folder");
+        std::fs::write(src.join("plan.md"), b"plan").expect("write");
+        std::os::unix::fs::symlink("plan.md", src.join("to-plan")).expect("a link");
+        let to = dir.path().join("the.pack");
+        let entries = [PackEntry {
+            path: ".context".into(),
+            from: src,
+        }];
+        write_pack(PackKind::Worktree, &entries, &to).expect("the writer");
+        let want = [(KIND_FOLDER, ".context".to_string()), (KIND_FILE, ".context/plan.md".to_string())];
+        assert_eq!(decode(&std::fs::read(&to).expect("read the pack")), want);
+        let inside = [raw(KIND_FILE, b"a", 0o644, 1, b"a"), link("l", "a")];
+        assert_damaged(&read(PackKind::Worktree, &pack(&inside)), "a link in worktree.pack");
     }
 
     /// Check of E805, minor 5: entries that overlap would write a path twice.
