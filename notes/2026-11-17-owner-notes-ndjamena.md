@@ -23,3 +23,13 @@ Answer: the plan is `docs/SWIFT-PORT.md`. His order is kept, with a step 0 befor
 With a screenshot of the da-nang workspace: PR #61, "Ready to merge".
 
 Answer: PR #61 was already merged into main (17 Nov, 00:56 UTC). This workspace now starts from that main, and the plan's step 0 marks the merge as done.
+
+## Note 85: work on it, retire all of the old design
+
+> let's work on som e of it yes retire all old design for the new
+
+> im going to sleep do soem but check usage doesn't go above 97% after that stop
+
+> good night!
+
+Answer: point 6 of `docs/SWIFT-PORT.md` section 6 is settled: every view of design 15, "Focus", goes, and a lead card retires its tests as each view is replaced, each behavior proved again in the new view. Work started the same night, one builder at a time, with the usage of the Claude account checked after each agent and a stop before 97 percent: card A901 (the 21 themes as values in PitwallKit, checked against values generated from the web's own code) and card A902 (a spike of the dock in AppKit, with a report and pictures).

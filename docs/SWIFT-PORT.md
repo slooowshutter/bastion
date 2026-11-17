@@ -1,6 +1,6 @@
 # Moving the testing UI into the Mac app
 
-Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status: a proposal. Section 6 lists what needs the owner.
+Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status: started on 17 Nov with cards A901 (the themes as values) and A902 (a spike of the dock). Section 6 lists what still needs the owner.
 
 The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is found. The Mac app (`apple/MacApp`, AppKit) still wears design 15, "Focus": a rail, drawers and a peek window. This plan moves the chosen look, Graphite Dock (v11), and everything around it into the Mac app, and then retires Focus.
 
@@ -126,6 +126,6 @@ The owner asked if every tab must be designed first, to compare their layouts. P
 3. **Dev features.** A Debug build with a Dev menu and one list of flags. No roles until a second person uses the app. Proposed: yes.
 4. **Onboarding.** Setup on real things, then the tour from one tab to the full layout, on a sample workspace. Proposed: yes.
 5. **Designing every tab first.** Not needed: each panel card adds its own step to the tour. Proposed: yes.
-6. **The old tests of Focus.** A lead card retires them as their views go, each behavior proved again. Needs your OK.
+6. **The old tests of Focus.** Settled on 17 Nov (note 85): all of the old design goes. A lead card retires its tests as their views go, each behavior proved again.
 7. **Which themes ship.** Your 3 to 5 favorites of the 21. Needs your pick, in step 0.
 8. **AppKit and SwiftUI.** AppKit for the chat, the terminal, the editor and the dock; SwiftUI for the new rich panels. Proposed: yes.
