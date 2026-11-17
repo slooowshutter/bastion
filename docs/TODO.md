@@ -5480,7 +5480,93 @@ Specs go in a new `formal/` folder, one file for each flow, each with a state ch
 3. TLA+ or Lean first? Proposed: TLA+. Pitwall's hard bugs are in the order of messages between the engine, the Mac and the phone, which is what TLA+ checks. Lean proves algorithms, and Pitwall has no hard one yet.
 4. Who writes the specs and the properties? Proposed: an agent writes them from ARCHITECTURE.md. The owner reads only the state chart and the invariants, in plain words.
 
-## 50. Still to do for this list
+## 50. An icon for each project, found in its own files, and project settings in the settings window
+
+Asked by the owner on 17 Nov, with two screenshots of Conductor (its sidebar of workspaces, and its settings window):
+
+> on the left side with all the workspace, we have an icon for it. And it would be nice if whenever you use a […] project which you work for favicon for a logos and stuff like this. And then we can use those directly inside the workspace. […] there's like settings for everything for the whole app. But then there's also settings on the left bottom per repo. And so per repo we can set the the image, the icon, whatever. And so here maybe also on the icon page we could see all the icons that are loaded from the user's project so that they can select one or they can upload one.
+
+**What Conductor does.** Read from the screenshots and from Conductor's own database on this Mac, read only, on 17 Nov.
+
+| Where | What shows |
+|---|---|
+| Sidebar | Each workspace row starts with the icon of its repository. The list is grouped by stage (Done, In review, In progress), so rows of many repositories mix, and the icon tells them apart before the name does |
+| Settings window | The left column has the app's pages ("Personal", "Agents & environment"), then "Repositories": one row for each repository, with its icon. A click opens that repository's own settings |
+| No image | A grey tile with the first letter of the name. 10 of the 17 repositories in the screenshot show one |
+| Where the image comes from | An upload: Conductor keeps it in its database, as a `data:` image in the `icon` field of the repository. 19 of the owner's 50 are uploads. Or a file of the repository: BlendAI has no upload, and shows the logo of its own files |
+
+**In Pitwall today.** The sidebar groups workspaces under an organization, then a header for each project: its name, a gear and a "+". The gear opens the project's settings as a sheet (`ProjectSettingsSheet`). There is no image anywhere, and the settings window has no list of projects.
+
+**What it is.**
+
+1. When a project is added, the engine looks for images in its files: favicons, app icons and logos.
+2. The best one becomes the project's icon by itself. The owner never has to set one.
+3. The icon shows everywhere the project or one of its workspaces shows.
+4. The project settings get an "Icon" page: every image found, in a grid, to pick one, or an upload.
+5. The settings window lists the projects at the bottom of its left column, each with its icon, as Conductor does. A click opens the same project settings as the gear.
+
+**Where the engine looks.**
+
+| Kind | Files |
+|---|---|
+| App icon, Apple | The largest image of an `AppIcon.appiconset` (its `Contents.json` names the files) |
+| App icon, Android | `ic_launcher*.png` in `mipmap-*`, the largest |
+| App icon, desktop | `build/icon.png`, `src-tauri/icons/`, any `.icns` |
+| Browser extension | The `icons` of its `manifest.json` |
+| Web | `favicon*.ico`, `favicon*.svg`, `favicon*.png`, `apple-touch-icon*.png`, `icon.*` and `apple-icon.*` (Next.js `app/`) |
+| Linked from a page | `<link rel="icon">` and `rel="apple-touch-icon"` in `index.html`, the `icons` of `manifest.json` and `site.webmanifest` |
+| Logo | `logo*.*`, `*-logo.*` |
+
+- The list of files comes from `git ls-files`, so `node_modules` and build output are never read. A project that is not in git: a walk of its folder that skips the same folders.
+- Only image types: SVG, PNG, ICO, ICNS, JPEG, WebP.
+- Tried on the owner's repositories on 17 Nov, with the names of this table: 53 of the owner's 97 local repositories have at least one image. The 44 others have none at all (scripts, tools, notes), so they keep the letter tile until the owner uploads one. BlendAI gives `public/favicon/apple-touch-icon.png` and `assets/blend-logo.svg`, among others.
+
+**Which one wins.**
+
+1. The owner's pick.
+2. An app icon (Apple, Android, desktop, extension): it is square and made to be seen small.
+3. A favicon or an `icon.*`, the largest square one.
+4. A logo, only when it is square or close to square. A wide logo with the name in letters cannot be read at sidebar size.
+5. Else the tile with the first letter. Its color comes from the name, so it is the same on every Mac and on the phone.
+
+Inside one kind: square first, then the larger size, then the shorter path (`public/favicon.svg` before `apps/admin/public/favicon.svg`). A repository with several apps shows all their images in the grid, and the owner picks.
+
+**Where it shows.**
+
+- The header of the project in the sidebar, before its name.
+- Each workspace row, as in Conductor, before its title.
+- The top bar of an open workspace.
+- The project list of the settings window.
+- Every list that mixes projects: "Needs you" (section 30), the stages (section 35), the command bar (section 31), search (section 11).
+- The phone app's list of workspaces, and the notices on the Mac and the phone (a notice can carry a small image).
+
+**The "Icon" page of the project settings.**
+
+| Part | Content |
+|---|---|
+| Now | The icon, large, and beside it at sidebar size, on a light and on a dark background, so the owner sees it as it will look |
+| Found in the project | A grid of every image found. Under each one, in grey: its path and its size (`public/favicon.svg · SVG`, `ios/…/AppIcon-1024.png · 1024×1024`). A click picks it. The one the engine chose has a small mark, "Picked by itself" |
+| Upload | "Choose a file…", or drop or paste an image. PNG, SVG, JPEG, ICO, WebP. An image that is not square fits inside the square, and is not cut |
+| Letter | "Use the letter": the tile, in place of an image |
+| Look again | Reads the files again, after the owner added a logo |
+| Reset | Back to the engine's pick |
+
+**Rules.**
+
+- The engine reads the files, because the project is on its host, often another Mac. The chosen icon travels with the project, as one small image, so every Mac and the phone show it with no extra request.
+- An upload is kept by the engine with the project's settings. It is never written into the repository.
+- The search reads files only. It runs no code and makes no request to the internet.
+- A file that is too big, or that is not a valid image, is skipped, and the log says which file and why. The largest file read and the size of the stored icon are numbers for CONTRACTS.md when this is built.
+
+**Open questions, each with a proposal.**
+
+1. Also get images from the internet: the avatar of the GitHub owner, or the favicon of the live site? Proposed: no at first. The files cover more than half of the owner's repositories, and a request to the outside tells a server which projects the owner has. Later, a button "Get from GitHub", only on a click.
+2. The icon on each workspace row, even under its own project header, where it repeats? Proposed: yes, as the owner asked: the eye finds a project by its color, and the lists of sections 30 and 35 mix projects.
+3. Keep a pick of a file in the repository, so another host or another person gets the same icon? Proposed: yes, as a path in the committed project file of section 2 ("Where settings live"), if that file is built. An upload stays in the engine.
+4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
+5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
+
+## 51. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
