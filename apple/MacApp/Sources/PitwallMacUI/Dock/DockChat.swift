@@ -16,7 +16,8 @@ import PitwallKit
 @MainActor
 final class DockChatHost: ChatHost {
     /// The view of each chat's tab, in the order of the chats.
-    let views: [DockChatView]
+    private(set) var views: [DockChatView]
+    private let style: StyleModel
     private weak var dock: DockView?
     private weak var chat: ChatController?
     private var pane: NSView?
@@ -27,11 +28,38 @@ final class DockChatHost: ChatHost {
     private var placed: String?
 
     init(chats: [(id: String, title: String)], style: StyleModel) {
-        views = chats.map { DockChatView(chatID: $0.id, title: $0.title, style: style) }
-        for view in views {
-            let chatID = view.chatID
-            view.onShow = { [weak self] in self?.use(chatID) }
+        self.style = style
+        views = []
+        views = chats.map(makeView)
+    }
+
+    private func makeView(_ chat: (id: String, title: String)) -> DockChatView {
+        let view = DockChatView(chatID: chat.id, title: chat.title, style: style)
+        view.onShow = { [weak self] in self?.use(chat.id) }
+        return view
+    }
+
+    /// Card A911. The chats of the workspace that the app shows now, in
+    /// their order: each keeps its view and takes its title, a new one gets
+    /// a view, and the view of one that went is dropped. Returns the panels
+    /// of the new ones and the ids of the panels that went; the owner of the
+    /// dock puts them in or takes them out.
+    func update(chats: [(id: String, title: String)]) -> (added: [DockPanel], removed: [String]) {
+        let ids = Set(chats.map(\.id))
+        let removed = views.filter { !ids.contains($0.chatID) }.map { Self.panelID($0.chatID) }
+        var added: [DockPanel] = []
+        views = chats.map { chat in
+            if let view = view(of: chat.id) {
+                view.title = chat.title
+                return view
+            }
+            let view = makeView(chat)
+            added.append(DockPanel(id: Self.panelID(chat.id), title: chat.title, isWork: true, view: view))
+            return view
         }
+        history.removeAll { !ids.contains($0) }
+        if let placed, !ids.contains(placed) { self.placed = nil }
+        return (added, removed)
     }
 
     /// The id of a chat's panel in the dock.
@@ -153,7 +181,10 @@ final class DockChatView: NSView {
     static func hintID(_ chatID: String) -> String { "dock.chat.hint.\(chatID)" }
 
     let chatID: String
-    let title: String
+    /// Card A911: a chat that the agent names takes its new title.
+    var title: String {
+        didSet { titleLabel.stringValue = title }
+    }
     /// A click on the view while another tab holds the pane.
     var onShow: (() -> Void)?
     private let style: StyleModel

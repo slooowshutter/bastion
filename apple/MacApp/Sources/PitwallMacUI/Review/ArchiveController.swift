@@ -15,7 +15,7 @@ import PitwallKit
 
 @MainActor
 public final class ArchiveController {
-    private let shell: FocusShellView
+    private let shell: any AppHost
 
     // MARK: What the owner gives
 
@@ -60,7 +60,7 @@ public final class ArchiveController {
 
     private var overlay: SheetOverlay?
 
-    public init(shell: FocusShellView) {
+    public init(shell: any AppHost) {
         self.shell = shell
     }
 

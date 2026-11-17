@@ -34,6 +34,10 @@ enum DockMetrics {
     /// Card A908. The space after the state of the workspace at the right
     /// of the title bar (`pr-3`).
     static let titleTrail: CGFloat = 12
+    /// Card A911. The dot of the host chip in the title bar (design 15's
+    /// `tabDot`), and the space between the chip and the review's state.
+    static let hostDot: CGFloat = 6
+    static let hostGap: CGFloat = 12
 
     // Tabs.
 

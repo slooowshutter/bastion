@@ -90,7 +90,7 @@ public struct FileTokenStore: TokenStore {
     }
 }
 
-/// The app behind the window. It owns the shell view and changes its model.
+/// The app behind the window. It owns its window (`host`) and changes its model.
 @MainActor
 public final class AppModel {
     /// What the app holds for one host.
@@ -122,7 +122,14 @@ public final class AppModel {
         var deviceListener: Task<Void, Never>?
     }
 
+    /// Design 15's window. With the dock as the window (card A911) it is
+    /// made but shows nowhere, and nothing draws into it: it goes with
+    /// design 15 in step 5.
     public let shell: FocusShellView
+    /// The window of the app: `shell`, or the dock (card A911).
+    public let host: any AppHost
+    /// The dock, when it is the window (card A911).
+    private let dock: DockAppHost?
     /// The workspaces, the list, the sheets and their commands (card A16).
     public let work: WorkController
     /// The chat of the selected workspace (card A23).
@@ -164,23 +171,28 @@ public final class AppModel {
     public private(set) var lastNotice: String?
 
     /// `defaults`: where the chat screen keeps the selected chat, the seen
-    /// position and the draft of each chat.
-    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard) {
+    /// position and the draft of each chat. `dock` (card A911): the dock is
+    /// the window in place of design 15's shell.
+    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard, dock: DockAppHost? = nil) {
         self.config = config
         self.tokens = tokens
         self.engine = LocalEngine(
             config: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot),
             tokens: tokens)
-        self.shell = FocusShellView(
+        let shell = FocusShellView(
             model: ShellModel(
                 title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [],
                 selectedTabID: nil, drawer: nil))
-        self.work = WorkController(shell: shell)
-        self.chat = ChatController(shell: shell, defaults: defaults)
-        self.review = ReviewController(shell: shell)
-        self.usage = UsageController(shell: shell)
-        self.archive = ArchiveController(shell: shell)
-        shell.onAction = { [weak self] action in self?.handle(action) }
+        let host: any AppHost = dock ?? shell
+        self.shell = shell
+        self.host = host
+        self.dock = dock
+        self.work = WorkController(shell: host)
+        self.chat = ChatController(shell: host, defaults: defaults)
+        self.review = ReviewController(shell: host)
+        self.usage = UsageController(shell: host)
+        self.archive = ArchiveController(shell: host)
+        host.onAction = { [weak self] action in self?.handle(action) }
         work.hosts = { [weak self] in self?.workHosts() ?? [] }
         work.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
         work.changed = { [weak self] in self?.render() }
@@ -269,7 +281,11 @@ public final class AppModel {
             self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
         }
         review.showWorkspaces = { [weak self] in
-            guard let self, !self.work.isListOpen else { return }
+            guard let self, !self.work.isListOpen else {
+                // The dock's list is always open: its tab comes forward.
+                self?.dock?.showWorkspaces()
+                return
+            }
             self.work.toggleList()
         }
         review.openDrawer = { [weak self] kind in
@@ -309,8 +325,16 @@ public final class AppModel {
             let work = self?.hosts[hostID]?.work
             return (work?.chats ?? [], work?.agents ?? [])
         }
-        shell.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
+        host.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
+        // Card A911: each terminal of the dock is a tab with its own view,
+        // and closing that tab closes the terminal.
+        dock?.join(
+            work: work, chat: chat, review: review,
+            terminalView: { [weak self] terminalID in self?.terminalView(terminalID, self?.surface(of: terminalID)) },
+            closeTerminal: { [weak self] terminalID in
+                Task { await self?.closeTerminal(terminalID) }
+            })
     }
 
     /// Where a forward to a port of a workspace goes (CONTRACTS-6.md
@@ -338,7 +362,7 @@ public final class AppModel {
         notifier.onOpen = { [weak self] chatID, workspaceID in
             self?.showChat(chatID, inWorkspace: workspaceID)
             NSApp?.activate(ignoringOtherApps: true)
-            self?.shell.window?.makeKeyAndOrderFront(nil)
+            self?.host.window?.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -370,7 +394,7 @@ public final class AppModel {
     /// host on the tailnet. `nil` for the Local engine: this Mac is the screen.
     /// `hostID` `nil`: the host of the chip.
     public func hostChipMenu(forHost hostID: String? = nil) -> NSMenu? {
-        guard let hostID = hostID ?? shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+        guard let hostID = hostID ?? host.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
         return HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
     }
 
@@ -389,22 +413,24 @@ public final class AppModel {
     /// is on the screen, else the composer of the chat.
     private func focusContent() {
         if let id = selectedTabID, let view = surface(of: id), view.window != nil {
-            shell.window?.makeFirstResponder(view)
+            host.window?.makeFirstResponder(view)
         } else {
             chat.focusComposer()
         }
     }
 
     /// The app as people run it: the tokens of its hosts are in the Keychain.
-    /// With `tokensFile`, for a try: the tokens are in that file.
-    public convenience init(config: AppConfig, tokensFile: URL? = nil) {
+    /// With `tokensFile`, for a try: the tokens are in that file. `dock`
+    /// (card A911): the dock is the window in place of design 15's shell.
+    public convenience init(config: AppConfig, tokensFile: URL? = nil, dock: DockAppHost? = nil) {
         if let tokensFile {
             // A try keeps what it remembers of its chats away from the
             // settings of the installed app.
             self.init(
-                config: config, tokens: FileTokenStore(url: tokensFile), defaults: UserDefaults(suiteName: "dev.pitwall.try") ?? .standard)
+                config: config, tokens: FileTokenStore(url: tokensFile), defaults: UserDefaults(suiteName: "dev.pitwall.try") ?? .standard,
+                dock: dock)
         } else {
-            self.init(config: config, tokens: KeychainTokenStore(service: AppModel.keychainService))
+            self.init(config: config, tokens: KeychainTokenStore(service: AppModel.keychainService), dock: dock)
         }
     }
 
@@ -837,6 +863,11 @@ public final class AppModel {
     /// Opens or closes the list of the workspaces (the menu item "Workspaces",
     /// the button at the bottom of the rail).
     public func toggleWorkspaceList() {
+        // The dock's list is always open: its tab comes forward (card A911).
+        if let dock {
+            dock.showWorkspaces()
+            return
+        }
         work.toggleList()
     }
 
@@ -858,8 +889,10 @@ public final class AppModel {
         let menu = TerminalTabs.newTerminalMenu(hosts: inputs) { [weak self] hostID in
             Task { try? await self?.newTerminal(onHost: hostID) }
         }
-        let place = shell.window.map { shell.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
-        menu.popUp(positioning: nil, at: place, in: shell)
+        // Design 15's shell is a view; the dock's menu goes into the content of its window.
+        guard let view = host as? NSView ?? host.window?.contentView else { return }
+        let place = view.window.map { view.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
+        menu.popUp(positioning: nil, at: place, in: view)
     }
 
     /// Opens a terminal on a host and selects its tab. Returns its ID. With
@@ -992,7 +1025,7 @@ public final class AppModel {
 
     /// The tab after the selected one (`offset` 1) or before it (-1), around the ends.
     public func selectNeighbor(_ offset: Int) {
-        let tabs = shell.model.tabs
+        let tabs = host.model.tabs
         guard !tabs.isEmpty else { return }
         let at = tabs.firstIndex { $0.id == selectedTabID } ?? 0
         select(tabs[(at + offset + tabs.count) % tabs.count].id)
@@ -1215,6 +1248,12 @@ public final class AppModel {
     /// Builds the model of the shell from the stores and shows the view of
     /// the selected tab.
     private func render() {
+        // Card A911. The list of workspaces lives in a tab of the dock: a
+        // choice closes it, as in design 15, and it opens again at once.
+        if dock != nil, !work.isListOpen {
+            work.toggleList()
+            return
+        }
         let inputs = tabInputs()
         // The tab bar shows the terminals of the selected workspace. With no
         // workspace: the terminals that belong to none.
@@ -1287,13 +1326,16 @@ public final class AppModel {
         // window for a moment. It keeps the keyboard when it had it: the
         // steps of a new workspace change the model while the owner types.
         let shownView = shownTerminalID.flatMap { surface(of: $0) }
-        let hadKeyboard = shownView.map { (shell.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
-        if shell.model != model {
-            shell.model = model
+        let hadKeyboard = shownView.map { (host.window?.firstResponder as? NSView)?.isDescendant(of: $0) == true } ?? false
+        if host.model != model {
+            host.model = model
         }
+        // The dock has every drawer as a tab: a drawer only brings its tab
+        // forward once, and the next ask does it again.
+        if dock != nil { drawer = nil }
         work.render()
         chat.render()
-        if drawer == .tools, let shown = chat.shown, toolsAsked != shown.chatID {
+        if host.shownDrawers.contains(.tools), let shown = chat.shown, toolsAsked != shown.chatID {
             readChatTools()
         }
         review.render()
@@ -1304,21 +1346,21 @@ public final class AppModel {
         pairing.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
-        shell.unreadCount = NextUnread.count(rail: dots)
+        host.unreadCount = NextUnread.count(rail: dots)
         notifier.update(current: dots, onScreenChatID: chat.shown?.chatID, appActive: appIsActive(), now: Date())
         presence.chatInFront(chat.shown)
         if hadKeyboard, let shownView, shownView.window != nil {
-            shell.window?.makeFirstResponder(shownView)
+            host.window?.makeFirstResponder(shownView)
         }
         let view = selected.flatMap { surface(of: $0.id) }
         loginViews = loginViews.filter { chat.isAgentTerminal($0.key) }
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
-            shell.setTerminalView(terminalView(selected?.id, view))
+            host.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
             if let view, view.window != nil, work.sheet == nil, !chat.hasSheet, !pairing.hasSheet {
-                shell.window?.makeFirstResponder(view)
+                host.window?.makeFirstResponder(view)
             }
         }
         onChange?()
@@ -1397,7 +1439,7 @@ public final class AppModel {
     private var devicePanels: [String: DeviceCardPanel] = [:]
     /// "Add a phone" (card A713a): the sheet, fed with each host's connection and `HostState`.
     lazy var pairing: PairingController = {
-        let pairing = PairingController(shell: shell, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
+        let pairing = PairingController(shell: host, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
             self?.hosts[hostID].map { PairingHost(record: $0.record, connection: $0.connection, state: $0.state, isReady: $0.connectionState == .ready) }
         }
         pairing.otherSheetIsOpen = { [weak self] in
@@ -1634,13 +1676,13 @@ extension AppModel {
 
     /// `session_started` of a chat.
     private func sessionStarted(_ chatID: String) {
-        guard drawer == .tools, chat.shown?.chatID == chatID else { return }
+        guard host.shownDrawers.contains(.tools), chat.shown?.chatID == chatID else { return }
         readChatTools()
     }
 
     /// An event of the `host` stream changed the tools of a host (11.3).
     private func toolsChanged(_ change: ToolsChange, onHost hostID: String) {
-        if drawer == .tools, let shown = chat.shown, shown.hostID == hostID,
+        if host.shownDrawers.contains(.tools), let shown = chat.shown, shown.hostID == hostID,
             let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: hostID),
             change.asksForChat(organizationID: organizationID, workspaceID: shown.workspaceID)
         {
@@ -1665,7 +1707,7 @@ extension AppModel {
     /// tailnet, "MCP servers…", and the two switches of the device tool for
     /// a host on the tailnet (14.2 rule 1).
     private func fullHostChipMenu() -> NSMenu? {
-        guard let hostID = shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+        guard let hostID = host.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
         var menu = HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
         menu = HostChipMenu.addServersItem(to: menu) { [weak self] in self?.openServersSheet(onHost: hostID) }
         if !record.isLocal {
@@ -1687,15 +1729,15 @@ extension AppModel {
         let overlay = SheetOverlay(content: view, size: McpServersSheet.size)
         overlay.onCancel = { [weak self] in self?.closeServersSheet() }
         serversSheet = (hostID, McpServersModel(), view)
-        shell.setSheet(overlay)
-        shell.window?.makeFirstResponder(overlay)
+        host.setSheet(overlay)
+        host.window?.makeFirstResponder(overlay)
         renderServersSheet()
     }
 
     private func closeServersSheet() {
         guard serversSheet != nil else { return }
         serversSheet = nil
-        shell.setSheet(nil)
+        host.setSheet(nil)
         render()
     }
 
@@ -1704,7 +1746,7 @@ extension AppModel {
     private func renderServersSheet() {
         guard let sheet = serversSheet else { return }
         // Another sheet took the place of this one.
-        guard sheet.view.superview?.superview === shell, let host = hosts[sheet.hostID] else {
+        guard let overlay = sheet.view.superview, overlay === self.host.shownSheet, let host = hosts[sheet.hostID] else {
             serversSheet = nil
             return
         }
@@ -1834,7 +1876,7 @@ extension AppModel {
 
     /// The organization settings over the window, when they show.
     private func organizationSheet() -> OrganizationSettingsSheet? {
-        shell.subviews.lazy.compactMap { ($0 as? SheetOverlay)?.content as? OrganizationSettingsSheet }.first
+        (host.shownSheet as? SheetOverlay)?.content as? OrganizationSettingsSheet
     }
 
     /// Gives the organization settings that show their "Tools" and

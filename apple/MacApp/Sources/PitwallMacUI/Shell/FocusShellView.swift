@@ -828,6 +828,11 @@ extension FocusShellView: ReviewHost {
     }
 }
 
+/// Card A911: design 15's shell is a window of the app as it is.
+extension FocusShellView: AppHost {
+    public var shownSheet: NSView? { sheetView }
+}
+
 /// The window of the app: the shell fills it, also under the title bar.
 @MainActor
 public final class FocusWindowController: NSWindowController {

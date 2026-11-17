@@ -17,6 +17,9 @@ import PitwallMacUI
 //                                              in a try: adds that folder as a project at the start. With
 //                                              --new-workspace: also makes a workspace and opens a terminal in it
 //   PitwallApp --root <folder> --show-list     in a try: the list of workspaces is open at the start
+//   PitwallApp --dock                          the app in the window of Graphite Dock (v11) in place of design 15's (card A911).
+//                                              The layout of each workspace is kept in the folder dock/ beside the host file
+//                                              (with --root: <folder>/dock). Every flag of a try above works with it
 //   PitwallApp --fixture                       the window of design 15 with sample data, no engine: a chat in the middle
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --drawer terminal     with one drawer open: files, changes, checks or terminal
@@ -247,7 +250,14 @@ guard arguments.contains("--fixture") else {
                 fail("the host was not added: \(error)")
             }
         }
-        let model = AppModel(config: config, tokensFile: tokensFile)
+        // `--dock`: the dock is the window (card A911).
+        let dock =
+            arguments.contains("--dock")
+            ? DockAppHost(style: styleModel, store: DockStore(directory: config.hostsFile.deletingLastPathComponent().appendingPathComponent("dock")))
+            : nil
+        let model = AppModel(config: config, tokensFile: tokensFile, dock: dock)
+        // What the window shows: design 15's shell, or the dock's title bar and dock.
+        let content: NSView = dock?.controller.window?.contentView ?? model.shell
         // With `--root` and `--window-dump`, the signal USR1 makes the app
         // write its window into `<root>/window.png` and the text of the
         // selected terminal into `<root>/window.txt`. A script can then see
@@ -261,10 +271,9 @@ guard arguments.contains("--fixture") else {
             let target = config.localRoot.appendingPathComponent("window.png")
             source.setEventHandler {
                 MainActor.assumeIsolated {
-                    let size = model.shell.window?.contentLayoutRect.size ?? model.shell.bounds.size
+                    let size = content.window?.contentLayoutRect.size ?? content.bounds.size
                     do {
-                        try PrivateFile.write(
-                            Snapshotter.png(of: model.shell, size: model.shell.bounds.size == .zero ? size : model.shell.bounds.size), to: target)
+                        try PrivateFile.write(Snapshotter.png(of: content, size: content.bounds.size == .zero ? size : content.bounds.size), to: target)
                         // The text that the view of the selected terminal holds.
                         let lines = model.selectedTerminalID.flatMap { model.surface(of: $0) }?.screenLines() ?? []
                         try PrivateFile.write(
@@ -284,7 +293,7 @@ guard arguments.contains("--fixture") else {
         app.mainMenu = commands.mainMenu()
         NSWorkspace.shared.notificationCenter.addObserver(
             commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
-        let controller = FocusWindowController(shell: model.shell)
+        let controller: NSWindowController = dock?.controller ?? FocusWindowController(shell: model.shell)
         controller.window?.delegate = commands
         if arguments.contains("--background") {
             // For a run by a script: the window opens behind the other apps
@@ -313,7 +322,8 @@ guard arguments.contains("--fixture") else {
                     }
                 }
                 if tokensFile != nil, arguments.contains("--show-list") {
-                    model.work.toggleList()
+                    // The dock's list is always open: its tab comes forward.
+                    model.toggleWorkspaceList()
                 }
             } catch {
                 let alert = NSAlert()

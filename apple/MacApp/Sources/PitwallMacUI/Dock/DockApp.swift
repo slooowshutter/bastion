@@ -1,0 +1,456 @@
+import AppKit
+import OSLog
+import PitwallKit
+
+private let appDockLogger = Logger(subsystem: "pitwall", category: "dock")
+
+// Card A911. The dock as the window of the app (`PitwallApp --dock`): the
+// real workspaces, chats, review, editor and terminals of the engine, in
+// the panels of cards A905 to A910. What design 15 shows goes so:
+//
+// - the title and the subtitle: the title bar's name and branch; the host
+//   chip and its menu: at the right of the title bar, before the review's
+//   state (the pull request);
+// - the rail: not shown, the tab Workspaces replaces it, with the count of
+//   the chats that wait for the owner after its title;
+// - the terminal tabs: a tab `term:<id>` for each, holding that terminal's
+//   own surface; a tab used selects its terminal, and closing a tab closes
+//   its terminal;
+// - the drawers: each is a tab, so a drawer only brings its tab forward;
+//   Tools is a tab that the "+" lists;
+// - every sheet covers the window's content.
+//
+// The layout is kept for each workspace in a `DockStore`; a workspace with
+// no saved layout gets `DockLayout.standard`.
+
+/// The dock as the window of an `AppModel`: the window of its work
+/// (`DockWorkShell`), of its chat (`DockChatHost`) and of its review
+/// (`DockReviewHost`), with the terminals and the title bar of the app.
+@MainActor
+public final class DockAppHost: AppHost {
+    /// The tab Search, a placeholder until it has a view.
+    static let searchID = "search"
+    /// The drawers that have a tab: the review's three, and Tools.
+    static let kinds: [DrawerKind] = [.changes, .files, .checks, .tools]
+
+    /// The id of a terminal's tab.
+    static func terminalPanelID(_ terminalID: String) -> String { "term:\(terminalID)" }
+
+    /// The window: its title bar and its dock. It keeps the controllers of
+    /// the app and gives them the colors of each new theme.
+    public let controller: DockWindowController
+    let workShell: DockWorkShell
+    let chatHost: DockChatHost
+    let reviewHost: DockReviewHost
+    private let style: StyleModel
+    private let store: DockStore?
+    private var dock: DockView { controller.dock }
+    private var root: DockRootView { controller.root }
+
+    private weak var work: WorkController?
+    private weak var chat: ChatController?
+    /// The view of a terminal: its surface, or the surface under the line of
+    /// an agent's login. `nil` while the app has none.
+    private var terminalView: @MainActor (String) -> NSView? = { _ in nil }
+    /// Stops the processes of a terminal (`AppModel.closeTerminal`).
+    private var closeTerminal: @MainActor (String) -> Void = { _ in }
+
+    private var shown: ShellModel
+    /// The view of each terminal's tab, by terminal id.
+    private var terminals: [String: DockSurfaceView] = [:]
+    /// The terminals whose tab was open at the last placing of the groups.
+    private var openTerminals: Set<String> = []
+    /// The terminals whose tab the person closed, until the host closed them.
+    private var closing: Set<String> = []
+    /// The workspace whose layout the dock shows, "" for none; `nil` before the first.
+    private var layoutKey: String?
+    /// The selected terminal and the drawer of the model last shown.
+    private var selectedTab: String?
+    private var drawer: DrawerKind?
+    private var sheet: NSView?
+    /// True while the dock is changed here, not by the person.
+    private var applying = false
+    private var syncing = false
+    private var syncAgain = false
+
+    /// The window, in the theme in front of `style`, with the tabs
+    /// Workspaces, Changes, Files, Checks and Search in the standard layout,
+    /// and Tools closed. `store`: where the layout of each workspace is
+    /// kept; `nil` keeps none.
+    public init(style: StyleModel, store: DockStore?) {
+        self.style = style
+        self.store = store
+        let workShell = DockWorkShell()
+        let reviewHost = DockReviewHost(style: style, kinds: Self.kinds)
+        self.workShell = workShell
+        self.reviewHost = reviewHost
+        chatHost = DockChatHost(chats: [], style: style)
+        let model = ShellModel(
+            title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [], selectedTabID: nil, drawer: nil)
+        shown = model
+        let search = DockPanel(
+            id: Self.searchID, title: "Search", view: DockPlaceholderView(title: "Search", lines: ["Search is not built yet."], style: style))
+        let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
+        controller = DockWindowController(
+            title: model.title, branch: "", workspaceID: "", panels: [workShell.panel] + reviewHost.panels + [search],
+            layout: DockLayout.standard(left: [DockWorkShell.panelID], middle: [], right: tools, bottom: []), style: style)
+        controller.workShell = workShell
+        controller.reviewHost = reviewHost
+        root.hostChip.onClick = { [weak self] chip in self?.onHostChip?(chip) }
+        reviewHost.home = { [weak self] in self?.workHome }
+        dock.onUse.append { [weak self] panel in self?.used(panel) }
+        dock.onPlace.append { [weak self] in self?.placed() }
+    }
+
+    /// Joins the controllers of the app. `terminalView` gives the view of
+    /// a terminal, `closeTerminal` stops one whose tab the person closed.
+    func join(
+        work: WorkController, chat: ChatController, review: ReviewController, terminalView: @escaping @MainActor (String) -> NSView?,
+        closeTerminal: @escaping @MainActor (String) -> Void
+    ) {
+        self.work = work
+        self.chat = chat
+        self.terminalView = terminalView
+        self.closeTerminal = closeTerminal
+        controller.work = work
+        controller.chat = chat
+        controller.review = review
+        chatHost.join(dock, chat: chat)
+        reviewHost.join(dock, root: root, review: review)
+    }
+
+    /// Brings the tab Workspaces forward: the menu item "Workspaces", and
+    /// "Show workspaces" of a drawer.
+    func showWorkspaces() {
+        dock.change { $0.add(DockWorkShell.panelID) }
+    }
+
+    // MARK: Following the app
+
+    /// Shows what the app shows now: the title bar, the chats and the
+    /// terminals of the selected workspace in the layout of that workspace,
+    /// the selected terminal and the drawer asked for. A change that this
+    /// causes (a chat selected by its tab) shows once this one is done.
+    private func sync() {
+        guard !syncing else {
+            syncAgain = true
+            return
+        }
+        syncing = true
+        defer { syncing = false }
+        repeat {
+            syncAgain = false
+            applying = true
+            syncOnce()
+            applying = false
+        } while syncAgain
+    }
+
+    private func syncOnce() {
+        let selection = work?.selected
+        let key = selection?.workspace.workspaceID ?? ""
+        if let workspace = selection?.workspace {
+            root.show(title: shown.title, branch: workspace.branch)
+        } else {
+            root.show(title: shown.title, branch: shown.subtitle, isBranch: false)
+        }
+        root.setHost(shown.headerHostID.flatMap { id in shown.hosts.first { $0.id == id } })
+
+        let records = selection.flatMap { selection in chat?.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) } ?? []
+        let chats = chatHost.update(chats: records.map { (id: $0.chatID, title: $0.title.isEmpty ? "New chat" : $0.title) })
+        let terms = updateTerminals()
+        let added = chats.added + terms.added
+        let removed = chats.removed + terms.removed
+        if key != layoutKey {
+            enter(key, added: added, removed: removed)
+        } else if !added.isEmpty || !removed.isEmpty {
+            change(added: added, removed: removed)
+        }
+        for record in records {
+            dock.setTitle(record.title.isEmpty ? "New chat" : record.title, of: DockChatHost.panelID(record.chatID))
+        }
+        openMissingTerminals()
+        dock.standard = standardLayout()
+
+        if shown.selectedTabID != selectedTab {
+            selectedTab = shown.selectedTabID
+            if let id = selectedTab { bringForward(terminal: id) }
+        }
+        if shown.drawer != drawer {
+            drawer = shown.drawer
+            if let kind = drawer { bringForward(kind) }
+        }
+    }
+
+    /// The terminals of the model: a view for each new one, its title, its
+    /// host and its state on its tab, and its view from the app. Returns
+    /// the panels of the new ones and the ids of those that went.
+    private func updateTerminals() -> (added: [DockPanel], removed: [String]) {
+        let ids = Set(shown.tabs.map(\.id))
+        let gone = terminals.keys.filter { !ids.contains($0) }
+        for id in gone { terminals[id] = nil }
+        closing.formIntersection(ids)
+        var added: [DockPanel] = []
+        for tab in shown.tabs {
+            let host = shown.hosts.first { $0.id == tab.hostID }?.name ?? ""
+            let aside = TabButton.statusWord(tab.status).map { host.isEmpty ? $0 : "\(host) · \($0)" } ?? host
+            let panelID = Self.terminalPanelID(tab.id)
+            let view: DockSurfaceView
+            if let known = terminals[tab.id] {
+                view = known
+                dock.setTitle(tab.title, of: panelID)
+                dock.setAside(aside.isEmpty ? nil : aside, of: panelID)
+            } else {
+                view = DockSurfaceView(terminalID: tab.id, style: style)
+                terminals[tab.id] = view
+                added.append(DockPanel(id: panelID, title: tab.title, aside: aside.isEmpty ? nil : aside, monospaced: true, view: view))
+            }
+            view.hold(terminalView(tab.id))
+        }
+        return (added, gone.map(Self.terminalPanelID))
+    }
+
+    /// Another workspace: its chats and terminals take the place of the old
+    /// one's, in the layout saved for it, else the standard one, and each
+    /// change of the layout is saved for it from now on.
+    private func enter(_ key: String, added: [DockPanel], removed: [String]) {
+        dock.onChange = nil
+        reviewHost.leaveWorkspace()
+        for id in removed { dock.forget(id) }
+        for panel in added { dock.register(panel) }
+        // A saved layout whose tabs are all gone shows nothing: the standard one then.
+        let saved = store?.load(workspace: key).flatMap { layout in layout.panels.contains { dock.panel($0) != nil } ? layout : nil }
+        dock.use(saved ?? fronted(standardLayout()))
+        layoutKey = key
+        guard let store else { return }
+        dock.onChange = { layout in
+            do {
+                try store.save(layout, workspace: key)
+            } catch {
+                appDockLogger.error("The layout of \(key, privacy: .public) was not saved: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    /// Chats or terminals came or went in the workspace on the screen. A
+    /// layout that is still the standard one becomes the new standard one;
+    /// else a new chat joins the chats and a new terminal the terminals,
+    /// behind the tab in front there (the chat and the terminal that the
+    /// app shows come forward by themselves).
+    private func change(added: [DockPanel], removed: [String]) {
+        if isStandard {
+            for id in removed { dock.forget(id) }
+            for panel in added { dock.register(panel) }
+            let layout = fronted(standardLayout())
+            dock.change { $0 = layout }
+            return
+        }
+        for id in removed { dock.remove(id) }
+        for panel in added {
+            dock.register(panel)
+            if panel.id.hasPrefix("chat:") { addBehind(panel.id, to: workHome) }
+        }
+    }
+
+    /// Each terminal of the model has a tab: closing a tab closes its
+    /// terminal, so one with none is one that the layout did not know yet.
+    private func openMissingTerminals() {
+        for tab in shown.tabs where !closing.contains(tab.id) {
+            let id = Self.terminalPanelID(tab.id)
+            guard dock.panel(id) != nil, dock.model.group(holding: id) == nil else { continue }
+            if let group = terminalsGroup {
+                addBehind(id, to: group)
+            } else if let tools = toolsGroup {
+                // Under the tools, as the standard layout has the terminals.
+                let front = dock.model.group(tools)?.active
+                dock.change { layout in
+                    layout.add(id, to: tools)
+                    layout.move(id, to: tools, edge: .bottom)
+                    if let front { layout.activate(front) }
+                }
+            } else {
+                dock.change { $0.add(id) }
+            }
+        }
+    }
+
+    /// Opens the tab of `panel` in `group` behind the tab in front there.
+    private func addBehind(_ panel: String, to group: String?) {
+        let front = group.flatMap { dock.model.group($0)?.active }
+        dock.change { layout in
+            layout.add(panel, to: group)
+            if let front { layout.activate(front) }
+        }
+    }
+
+    /// The tab of a terminal comes forward, among the terminals.
+    private func bringForward(terminal terminalID: String) {
+        let id = Self.terminalPanelID(terminalID)
+        guard dock.panel(id) != nil, !closing.contains(terminalID) else { return }
+        let group = terminalsGroup
+        dock.change { $0.add(id, to: group) }
+    }
+
+    /// A drawer asked for: its tab comes forward. The terminal drawer is the
+    /// tab of the selected terminal.
+    private func bringForward(_ kind: DrawerKind) {
+        switch kind {
+        case .terminal:
+            if let id = shown.selectedTabID ?? shown.tabs.first?.id { bringForward(terminal: id) }
+        case .files, .changes, .checks, .tools:
+            reviewHost.show(kind)
+        }
+    }
+
+    // MARK: The layout
+
+    /// The web's first layout for what the workspace has now: Workspaces at
+    /// the left, the chats and the open file in the middle, the tools at
+    /// the right, and the terminals under them. With no chat and no file
+    /// the terminals take the middle, as in design 15. Tools is closed.
+    private func standardLayout() -> DockLayout {
+        let chats = chatHost.views.map { DockChatHost.panelID($0.chatID) }
+        let files = dock.panels.map(\.id).filter { $0.hasPrefix("file:") && dock.model.group(holding: $0) != nil }
+        let tools = DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]
+        let terms = shown.tabs.filter { !closing.contains($0.id) }.map { Self.terminalPanelID($0.id) }.filter { dock.panel($0) != nil }
+        let work = chats + files
+        return DockLayout.standard(left: [DockWorkShell.panelID], middle: work.isEmpty ? terms : work, right: tools, bottom: work.isEmpty ? [] : terms)
+    }
+
+    /// `layout` with the chat on the screen and the selected terminal in
+    /// front, so placing it changes neither.
+    private func fronted(_ layout: DockLayout) -> DockLayout {
+        var layout = layout
+        if let chatID = chat?.shown?.chatID { layout.activate(DockChatHost.panelID(chatID)) }
+        if let id = shown.selectedTabID { layout.activate(Self.terminalPanelID(id)) }
+        return layout
+    }
+
+    /// True when the groups hold the tabs of the standard layout, in any
+    /// order and any size.
+    private var isStandard: Bool {
+        dock.model.groups.map { Set($0.tabs) } == dock.standard.groups.map { Set($0.tabs) }
+    }
+
+    /// The group of the chats, where a chat or a file opens; with no chat,
+    /// the group of the tools.
+    private var workHome: String? {
+        chatHost.home ?? toolsGroup
+    }
+
+    private var toolsGroup: String? {
+        (DockReviewHost.kinds.map(DockReviewHost.panelID) + [Self.searchID]).lazy.compactMap { self.dock.model.group(holding: $0)?.id }.first
+    }
+
+    private var terminalsGroup: String? {
+        dock.model.groups.first { $0.tabs.contains { $0.hasPrefix("term:") } }?.id
+    }
+
+    // MARK: What the person does in the dock
+
+    /// A tab used: a terminal's selects it, as design 15's tab bar does.
+    private func used(_ panel: String) {
+        guard panel.hasPrefix("term:") else { return }
+        let terminalID = String(panel.dropFirst(5))
+        guard terminals[terminalID] != nil else { return }
+        onAction?(.selectTab(terminalID))
+    }
+
+    /// After each placing of the groups: a terminal whose tab the person
+    /// closed is closed.
+    private func placed() {
+        let open = Set(terminals.keys.filter { dock.model.group(holding: Self.terminalPanelID($0)) != nil })
+        let closed = openTerminals.subtracting(open)
+        openTerminals = open
+        guard !applying else { return }
+        for terminalID in closed where terminals[terminalID] != nil && !closing.contains(terminalID) {
+            closing.insert(terminalID)
+            closeTerminal(terminalID)
+        }
+    }
+
+    // MARK: AppHost
+
+    public var model: ShellModel {
+        get { shown }
+        set {
+            shown = newValue
+            sync()
+        }
+    }
+
+    /// Each terminal's tab holds its own view (`terminalView`), also when
+    /// several are in front at once: the dock has no one slot to fill.
+    public func setTerminalView(_ view: NSView?) {}
+
+    public var onAction: (@MainActor (ShellAction) -> Void)?
+    public var onHostChip: (@MainActor (NSView) -> Void)?
+
+    /// After the title of the tab Workspaces, as design 15's rail has it on
+    /// its button. "Next Unread" is in the menu.
+    public var unreadCount = 0 {
+        didSet { dock.setAside(unreadCount > 0 ? NextUnread.countText(unreadCount) : nil, of: DockWorkShell.panelID) }
+    }
+
+    public var shownSheet: NSView? { sheet }
+
+    public var window: NSWindow? { controller.window }
+
+    /// One sheet at a time over the window's content, as in design 15: a
+    /// new one takes the place of the one before.
+    public func setSheet(_ view: NSView?) {
+        guard sheet !== view else { return }
+        sheet?.removeFromSuperview()
+        sheet = view
+        guard let view else { return }
+        view.frame = root.bounds
+        view.autoresizingMask = [.width, .height]
+        root.addSubview(view)
+    }
+
+    // MARK: ChatHost
+
+    public func setChat(_ view: NSView?) {
+        // The chats of the workspace may have changed with no change of the model.
+        sync()
+        chatHost.setChat(view)
+    }
+
+    /// The chat's tabs are not shown: the dock's tabs are the chats.
+    public func setHeaderCenter(_ view: NSView?, width: CGFloat) {}
+
+    // MARK: ReviewHost
+
+    public func setHeaderRight(_ view: NSView?, width: CGFloat) {
+        reviewHost.setHeaderRight(view, width: width)
+    }
+
+    public var changesCount: Int {
+        get { reviewHost.changesCount }
+        set { reviewHost.changesCount = newValue }
+    }
+
+    public var shownDrawers: [DrawerKind] { reviewHost.shownDrawers }
+
+    public func setDrawerBody(_ view: NSView?, of kind: DrawerKind) {
+        reviewHost.setDrawerBody(view, of: kind)
+    }
+
+    public func setPeek(_ view: NSView?) {
+        reviewHost.setPeek(view)
+    }
+
+    public func setCover(_ view: NSView?, path: String?) {
+        reviewHost.setCover(view, path: path)
+    }
+
+    // MARK: WorkShell
+
+    public func setBar(_ view: NSView?, height: CGFloat) {
+        workShell.setBar(view, height: height)
+    }
+
+    public func setPanel(_ view: NSView?, width: CGFloat) {
+        workShell.setPanel(view, width: width)
+    }
+}

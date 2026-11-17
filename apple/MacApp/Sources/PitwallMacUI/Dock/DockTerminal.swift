@@ -72,3 +72,82 @@ final class DockTerminalView: NSView {
         surface.feed(bytes)
     }
 }
+
+/// Card A911. The view of the tab of one of the app's terminals: the view
+/// that the app gives for it (its `SwiftTermSurface`, or the surface under
+/// the line of an agent's login), with design 15's room around the text, on
+/// the theme's `frame`. The app makes the surface and feeds it; the tab
+/// only holds it, so it keeps its screen when the tab goes behind or moves.
+/// Each new size of the tab gives the surface a new frame, and the surface
+/// tells the app its new grid.
+@MainActor
+final class DockSurfaceView: NSView {
+    let terminalID: String
+    /// The view of the terminal in this tab, once the app gave it.
+    private(set) var content: NSView?
+    private let style: StyleModel
+
+    init(terminalID: String, style: StyleModel) {
+        self.terminalID = terminalID
+        self.style = style
+        super.init(frame: .zero)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    /// The terminal's surface, also inside the view of an agent's login.
+    var surface: SwiftTermSurface? {
+        content as? SwiftTermSurface ?? (content as? LoginTerminalView)?.terminal as? SwiftTermSurface
+    }
+
+    /// Puts the view of the terminal here, in the place of the one before.
+    func hold(_ view: NSView?) {
+        guard content !== view else { return }
+        if content?.superview === self { content?.removeFromSuperview() }
+        content = view
+        guard let view else { return }
+        addSubview(view)
+        applyColors()
+        place()
+    }
+
+    @objc private func styleChanged(_ note: Notification) {
+        applyColors()
+    }
+
+    /// The colors of the theme, as the terminals of the fixture take them
+    /// (`DockTerminalView`).
+    private func applyColors() {
+        let tokens = style.tokens
+        surface?.setColors(background: tokens.frame.color(), text: tokens.text.color(), cursor: tokens.accent.color())
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        style.tokens.frame.color().setFill()
+        bounds.fill()
+    }
+
+    override func layout() {
+        super.layout()
+        place()
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        place()
+    }
+
+    /// The view in the tab, inside design 15's paddings of a terminal.
+    private func place() {
+        let room = CGRect(
+            x: Theme.Metric.terminalPaddingX, y: Theme.Metric.terminalPaddingTop,
+            width: max(0, bounds.width - 2 * Theme.Metric.terminalPaddingX),
+            height: max(0, bounds.height - Theme.Metric.terminalPaddingTop - Theme.Metric.terminalPaddingBottom))
+        if let content, content.frame != room { content.frame = room }
+    }
+}

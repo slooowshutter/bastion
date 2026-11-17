@@ -14,6 +14,12 @@ final class DockRootView: NSView {
     /// The name and the branch of the workspace that the title bar shows.
     private(set) var title: String
     private(set) var branch: String
+    /// Card A911. False when the second part of the title is no branch (the
+    /// folder of a terminal of no workspace): it has no branch glyph then.
+    private(set) var isBranch = true
+    /// Card A911. The machine of what the window shows, at the right of the
+    /// title bar, before the review's state.
+    let hostChip: DockHostChipView
     /// Card A908. The review's state of the workspace, and its width.
     private(set) var headerRight: NSView?
     private var headerRightWidth: CGFloat = 0
@@ -25,8 +31,11 @@ final class DockRootView: NSView {
         self.branch = branch
         self.dock = dock
         self.style = style
+        hostChip = DockHostChipView(style: style)
         super.init(frame: .zero)
         addSubview(dock)
+        hostChip.isHidden = true
+        addSubview(hostChip, positioned: .above, relativeTo: dock)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
 
@@ -40,13 +49,24 @@ final class DockRootView: NSView {
     }
 
     /// Card A910. Names another workspace: a choice in the list of
-    /// workspaces. The window takes its name too.
-    func show(title: String, branch: String) {
-        guard title != self.title || branch != self.branch else { return }
+    /// workspaces. The window takes its name too. Card A911: `isBranch`
+    /// false, the second part is no branch and has no glyph.
+    func show(title: String, branch: String, isBranch: Bool = true) {
+        guard title != self.title || branch != self.branch || isBranch != self.isBranch else { return }
         self.title = title
         self.branch = branch
+        self.isBranch = isBranch
         window?.title = title
         needsDisplay = true
+    }
+
+    /// Card A911. Shows the chip of `host` at the right of the title bar.
+    /// `nil` removes it.
+    func setHost(_ host: HostChip?) {
+        guard host != hostChip.host else { return }
+        hostChip.host = host
+        hostChip.isHidden = host == nil
+        needsLayout = true
     }
 
     /// Card A908. Puts the state of the workspace (the pull request and its
@@ -68,12 +88,19 @@ final class DockRootView: NSView {
     override func layout() {
         super.layout()
         dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar))
+        var right = bounds.width - DockMetrics.titleTrail
         if let headerRight {
             // In the right half: the title and the branch keep the left one.
             let width = min(headerRightWidth, max(0, bounds.width / 2 - DockMetrics.titleTrail))
             let height = min(max(headerRight.fittingSize.height, Theme.Review.chipHeight), DockMetrics.titleBar)
             headerRight.frame = CGRect(
                 x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
+            if width > 0 { right = headerRight.frame.minX - DockMetrics.hostGap }
+        }
+        if !hostChip.isHidden {
+            let size = hostChip.intrinsicContentSize
+            hostChip.frame = CGRect(
+                x: right - size.width, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: size.width, height: size.height)
         }
         onLayout?()
     }
@@ -101,12 +128,79 @@ final class DockRootView: NSView {
         let nameSize = name.size()
         name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
         guard !branch.isEmpty else { return }
-        let glyph = CGRect(
-            x: DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2,
-            width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
-        DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
+        var x = DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing
+        if isBranch {
+            let glyph = CGRect(
+                x: x, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2, width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
+            DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
+            x = glyph.maxX + DockMetrics.branchSpacing
+        }
         let text = NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
-        text.draw(at: CGPoint(x: glyph.maxX + DockMetrics.branchSpacing, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+        text.draw(at: CGPoint(x: x, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+    }
+}
+
+/// Card A911. The chip of a machine in the title bar: a dot in its color
+/// and its name, as design 15's host chip. A click opens its menu
+/// (`onClick`, under the chip).
+@MainActor
+final class DockHostChipView: NSView {
+    static let id = "dock.hostChip"
+    var host: HostChip? {
+        didSet {
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+            setAccessibilityLabel(host?.name)
+            toolTip = host?.name
+        }
+    }
+    var onClick: (@MainActor (NSView) -> Void)?
+    private let style: StyleModel
+
+    init(style: StyleModel) {
+        self.style = style
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(Self.id)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    @objc private func styleChanged(_ note: Notification) {
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private var name: NSAttributedString {
+        let tokens = style.tokens
+        return NSAttributedString(string: host?.name ?? "", attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let text = name.size()
+        return NSSize(width: DockMetrics.hostDot + DockMetrics.branchSpacing + ceil(text.width), height: max(DockMetrics.hostDot, ceil(text.height)))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let host else { return }
+        (NSColor(hexString: host.colorHex) ?? style.tokens.soft.color()).setFill()
+        NSBezierPath(ovalIn: CGRect(x: 0, y: (bounds.height - DockMetrics.hostDot) / 2, width: DockMetrics.hostDot, height: DockMetrics.hostDot)).fill()
+        let text = name
+        text.draw(at: CGPoint(x: DockMetrics.hostDot + DockMetrics.branchSpacing, y: ((bounds.height - text.size().height) / 2).rounded()))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?(self)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        onClick?(self)
+        return true
     }
 }
 

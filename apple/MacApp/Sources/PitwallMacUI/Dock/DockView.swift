@@ -47,7 +47,8 @@ public final class DockView: NSView {
     public private(set) var panels: [DockPanel]
     private var byID: [String: DockPanel]
     /// What "Reset the layout" goes back to: the layout given at the start.
-    private let standard: DockLayout
+    /// Card A911: the app gives the one of each workspace it shows.
+    var standard: DockLayout
     private let style: StyleModel
     private var groupViews: [String: DockGroupView] = [:]
     private let overlay = DockDropOverlay()
@@ -140,6 +141,37 @@ public final class DockView: NSView {
         change { $0.close(id) }
         panels.removeAll { $0.id == id }
         byID[id] = nil
+    }
+
+    /// Card A911. Keeps `panel` from now on, after the others, with no tab:
+    /// a workspace that the app shows again, before its layout. A panel
+    /// that the dock has already is replaced.
+    func register(_ panel: DockPanel) {
+        if byID[panel.id] == nil {
+            panels.append(panel)
+        } else if let index = panels.firstIndex(where: { $0.id == panel.id }) {
+            panels[index] = panel
+        }
+        byID[panel.id] = panel
+    }
+
+    /// Card A911. Forgets the panel `id` and leaves the layout as it is: a
+    /// workspace that the app leaves, whose next layout (`use`) has no tab
+    /// for it. The "+" does not list it.
+    func forget(_ id: String) {
+        panels.removeAll { $0.id == id }
+        byID[id] = nil
+    }
+
+    /// Card A911. The title of the panel `id` (a chat that the agent named):
+    /// its tab is drawn again.
+    func setTitle(_ title: String, of id: String) {
+        guard let index = panels.firstIndex(where: { $0.id == id }), panels[index].title != title else { return }
+        panels[index].title = title
+        byID[id] = panels[index]
+        if let group = model.group(holding: id), let view = groupViews[group.id] {
+            view.update(group, tokens: tokens, front: byID[group.active]?.view)
+        }
     }
 
     /// Card A908. The count or the name after the title of the panel `id`

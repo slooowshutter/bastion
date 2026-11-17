@@ -16,13 +16,16 @@ import PitwallKit
 /// in front.
 @MainActor
 final class DockReviewHost: ReviewHost {
-    /// The drawers that have a tab, in the order of the tabs.
+    /// The drawers that have a tab in the fixture, in the order of the tabs.
     static let kinds: [DrawerKind] = [.changes, .files, .checks]
     /// The id of a drawer's panel in the dock: "changes", "files", "checks".
     static func panelID(_ kind: DrawerKind) -> String { kind.rawValue }
     /// The id of the panel of an open file.
     static func filePanelID(_ path: String) -> String { "file:\(path)" }
 
+    /// The drawers that have a tab here, in the order of the tabs. Card
+    /// A911: the app's dock has Tools too.
+    let kinds: [DrawerKind]
     /// The view of each drawer's tab.
     let views: [DrawerKind: DockReviewView]
     /// The group of the chats, where a file opens (the web's "home"). `nil`:
@@ -42,14 +45,23 @@ final class DockReviewHost: ReviewHost {
     /// The Changes view whose clicks open the file too.
     private weak var changesView: ChangesDrawerView?
 
-    init(style: StyleModel) {
-        views = Dictionary(uniqueKeysWithValues: Self.kinds.map { ($0, DockReviewView(style: style)) })
+    /// Card A911. What Tools shows while the chat on the screen has no list
+    /// of tools, as design 15's drawer says it.
+    private lazy var toolsHint: DrawerHintView = {
+        let hint = DrawerHintView()
+        hint.show(text: DrawerKind.tools.emptyText, button: nil, action: nil)
+        return hint
+    }()
+
+    init(style: StyleModel, kinds: [DrawerKind] = DockReviewHost.kinds) {
+        self.kinds = kinds
+        views = Dictionary(uniqueKeysWithValues: kinds.map { ($0, DockReviewView(style: style)) })
     }
 
     /// A tab for each drawer. The tools sit back on `frame`, as design 15's
     /// drawers sit on its `surface`.
     var panels: [DockPanel] {
-        Self.kinds.compactMap { kind in views[kind].map { DockPanel(id: Self.panelID(kind), title: kind.title, view: $0) } }
+        kinds.compactMap { kind in views[kind].map { DockPanel(id: Self.panelID(kind), title: kind.title, view: $0) } }
     }
 
     /// Joins the dock, its title bar and the controller, and draws the
@@ -76,7 +88,7 @@ final class DockReviewHost: ReviewHost {
     func show(_ kind: DrawerKind) {
         guard let dock, views[kind] != nil else { return }
         let id = Self.panelID(kind)
-        let beside = Self.kinds.lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first
+        let beside = kinds.lazy.compactMap { dock.model.group(holding: Self.panelID($0))?.id }.first
         dock.change { $0.add(id, to: beside) }
         review?.render()
     }
@@ -95,6 +107,16 @@ final class DockReviewHost: ReviewHost {
             default: break
             }
         }
+    }
+
+    /// Card A911. The app shows another workspace: the tab of the open file
+    /// goes with the old one, and its editor stays open in the review for
+    /// when that workspace comes back (the review gives it again then). The
+    /// next layout has no tab for it, which must not close the editor.
+    func leaveWorkspace() {
+        guard let cover else { return }
+        self.cover = nil
+        dock?.forget(Self.filePanelID(cover.path))
     }
 
     /// After each placing of the groups. A file whose tab the person closed
@@ -151,7 +173,7 @@ final class DockReviewHost: ReviewHost {
     /// The drawers whose tab is in front of a group on the screen.
     var shownDrawers: [DrawerKind] {
         guard let dock else { return [] }
-        return Self.kinds.filter { views[$0]?.superview?.superview === dock }
+        return kinds.filter { views[$0]?.superview?.superview === dock }
     }
 
     func setDrawerBody(_ view: NSView?, of kind: DrawerKind) {
@@ -165,8 +187,9 @@ final class DockReviewHost: ReviewHost {
                 if case .select(let path) = action { self?.open(path) }
             }
         }
-        if let view { bodies.add(view) }
-        holder.hold(view)
+        let body = view ?? (kind == .tools ? toolsHint : nil)
+        if let body { bodies.add(body) }
+        holder.hold(body)
     }
 
     /// The dock has no peek window: a file that design 15 would peek at

@@ -11,7 +11,7 @@ import PitwallKit
 
 @MainActor
 public final class UsageController {
-    private let shell: FocusShellView
+    private let shell: any AppHost
 
     /// The host that the sheet asks, with its connection. `nil`: none.
     var host: @MainActor () -> (id: String, connection: Connection)? = { nil }
@@ -32,7 +32,7 @@ public final class UsageController {
     private var asked = 0
     private var overlay: SheetOverlay?
 
-    public init(shell: FocusShellView) {
+    public init(shell: any AppHost) {
         self.shell = shell
     }
 
