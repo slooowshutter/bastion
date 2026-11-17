@@ -1,6 +1,6 @@
 # Moving the testing UI into the Mac app
 
-Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status: started on 17 Nov with cards A901 (the themes as values) and A902 (a spike of the dock). Section 6 lists what still needs the owner.
+Date: 17 Nov 2026. Asked by the owner in note 83 (`notes/2026-11-17-owner-notes-ndjamena.md`). Status on the morning of 17 Nov: cards A901 to A910 merged (the themes as values, the dock spike, the dock's model, the style in the app and its Dev menu, the new window behind `--dock`, Settings with its Theme page, and the real chat, review drawers, editor, workspaces list and terminals as panels of the new window on the sample data); A911 (the new window on the real engine) in progress. Section 6 lists what still needs the owner.
 
 The testing UI (`testing-ui/`, a Next.js app) is where the look of Pitwall is found. The Mac app (`apple/MacApp`, AppKit) still wears design 15, "Focus": a rail, drawers and a peek window. This plan moves the chosen look, Graphite Dock (v11), and everything around it into the Mac app, and then retires Focus.
 
