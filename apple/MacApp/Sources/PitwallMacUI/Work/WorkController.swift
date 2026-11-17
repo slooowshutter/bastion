@@ -66,7 +66,7 @@ public final class WorkController {
         case discard(workspaceID: String)
     }
 
-    private let shell: FocusShellView
+    private let shell: any WorkShell
 
     /// The hosts in their order, with what each said about its work.
     var hosts: @MainActor () -> [WorkHost] = { [] }
@@ -107,7 +107,7 @@ public final class WorkController {
     private var panel: WorkPanelView?
     private var overlay: SheetOverlay?
 
-    public init(shell: FocusShellView) {
+    public init(shell: any WorkShell) {
         self.shell = shell
     }
 
@@ -186,7 +186,7 @@ public final class WorkController {
     private func renderBar() {
         guard let selected, let model = WorkspaceBarModel.make(selected.workspace) ?? WorkspaceBarModel.archiving(selected.workspace) else {
             bar = nil
-            shell.setBar(nil)
+            shell.setBar(nil, height: 0)
             return
         }
         if let bar {
@@ -202,7 +202,7 @@ public final class WorkController {
     private func renderPanel() {
         guard isListOpen else {
             panel = nil
-            shell.setPanel(nil)
+            shell.setPanel(nil, width: 0)
             return
         }
         let view: WorkPanelView
@@ -839,22 +839,40 @@ final class WorkPanelView: FlippedView {
         if hosts != shownHosts || currentHostID != shownHostID {
             shownHosts = hosts
             shownHostID = currentHostID
-            for chip in chips {
-                chip.removeFromSuperview()
-            }
-            // One host needs no choice.
-            chips = hosts.count > 1
-                ? hosts.map { host in
-                    let chip = HostChipButton(host: host, selected: host.id == currentHostID)
-                    chip.onClick = { [weak self] in self?.onSelectHost?(host.id) }
-                    addSubview(chip)
-                    return chip
-                }
-                : []
-            needsLayout = true
+            makeChips()
         }
         if list.sections != sections { list.sections = sections }
         if list.selectedWorkspaceID != selectedWorkspaceID { list.selectedWorkspaceID = selectedWorkspaceID }
+    }
+
+    /// The chips of the hosts shown, made again.
+    private func makeChips() {
+        for chip in chips {
+            chip.removeFromSuperview()
+        }
+        // One host needs no choice.
+        chips = shownHosts.count > 1
+            ? shownHosts.map { host in
+                let chip = HostChipButton(host: host, selected: host.id == shownHostID)
+                chip.onClick = { [weak self] in self?.onSelectHost?(host.id) }
+                addSubview(chip)
+                return chip
+            }
+            : []
+        needsLayout = true
+    }
+
+    /// Card A910. The colors of `Theme` again, after the dock's window
+    /// changed its theme: the panel, its lines, and the chips and the rows,
+    /// which take theirs when they are made.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        list.applyColors()
+        list.layer?.backgroundColor = Theme.Color.surface.cgColor
+        for line in [chipLine, edgeLine, archivedLine] {
+            line.layer?.backgroundColor = Theme.Color.line.cgColor
+        }
+        makeChips()
     }
 
     override func layout() {

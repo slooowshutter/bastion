@@ -11,8 +11,9 @@ private let dockLogger = Logger(subsystem: "pitwall", category: "dock")
 final class DockRootView: NSView {
     let dock: DockView
     private let style: StyleModel
-    private let title: String
-    private let branch: String
+    /// The name and the branch of the workspace that the title bar shows.
+    private(set) var title: String
+    private(set) var branch: String
     /// Card A908. The review's state of the workspace, and its width.
     private(set) var headerRight: NSView?
     private var headerRightWidth: CGFloat = 0
@@ -35,6 +36,16 @@ final class DockRootView: NSView {
     override var isFlipped: Bool { true }
 
     @objc private func styleChanged(_ note: Notification) {
+        needsDisplay = true
+    }
+
+    /// Card A910. Names another workspace: a choice in the list of
+    /// workspaces. The window takes its name too.
+    func show(title: String, branch: String) {
+        guard title != self.title || branch != self.branch else { return }
+        self.title = title
+        self.branch = branch
+        window?.title = title
         needsDisplay = true
     }
 
@@ -118,6 +129,10 @@ public final class DockWindowController: NSWindowController {
     /// new theme.
     public internal(set) var review: ReviewController?
     var reviewHost: DockReviewHost?
+    /// The work whose list is the tab Workspaces (card A910). The window
+    /// keeps it; its shell gets the colors of each new theme.
+    public internal(set) var work: WorkController?
+    var workShell: DockWorkShell?
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
@@ -159,6 +174,7 @@ public final class DockWindowController: NSWindowController {
         window?.backgroundColor = style.tokens.window.color()
         chat?.pane.applyColors()
         reviewHost?.applyColors()
+        workShell?.applyColors()
     }
 
     /// Goes back to the default layout (the Dev menu's "Reset the layout").

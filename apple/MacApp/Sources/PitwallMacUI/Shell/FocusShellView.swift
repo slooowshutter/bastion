@@ -810,6 +810,10 @@ public final class FocusShellView: NSView {
 /// Card A907: design 15's shell is a window of the chat as it is.
 extension FocusShellView: ChatHost {}
 
+/// Card A910: design 15's shell is a window of the work as it is, with the
+/// list as a panel that opens and closes.
+extension FocusShellView: WorkShell {}
+
 /// Card A908: design 15's shell is a window of the review as it is, with
 /// one drawer at a time.
 extension FocusShellView: ReviewHost {

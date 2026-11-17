@@ -88,6 +88,22 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     public var cols: Int { terminalView.terminalDimensions.cols }
     public var rows: Int { terminalView.terminalDimensions.rows }
 
+    /// Card A910. The colors of a theme of the dock: the default background
+    /// and text, and the cursor. The 16 colors of the terminal's palette,
+    /// and the colors that the program writes, stay. Design 15 never calls
+    /// it: its terminals keep the colors of `init`.
+    public func setColors(background: NSColor, text: NSColor, cursor: NSColor) {
+        // The opacity rides on the alpha of the background (see `init`).
+        let opacity = terminalView.backgroundOpacity
+        terminalView.nativeBackgroundColor = background
+        terminalView.backgroundOpacity = opacity
+        terminalView.nativeForegroundColor = text
+        terminalView.caretColor = cursor
+        refreshTerminalSnapshot()
+        needsDisplay = true
+        terminalView.needsDisplay = true
+    }
+
     // The terminal fills its own default background (see `init`), but a
     // bitmap capture composites no layer, so the sheet paints its own black
     // first and the terminal's text sits on top of it.

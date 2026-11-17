@@ -6,7 +6,8 @@ import PitwallKit
 // title and a few lines of the fixture, until the real panels move in
 // (docs/SWIFT-PORT.md step 4). Card A907: the chats are the real chat.
 // Card A908: Changes, Files and Checks are the real review, and a file it
-// opens is a tab with the chats.
+// opens is a tab with the chats. Card A910: Workspaces is the real list of
+// workspaces, and the terminals are real terminals. Search waits.
 
 extension Fixture {
     /// The two terminals of the Terminal drawer of design 15 (`chatWindow`):
@@ -19,51 +20,58 @@ extension Fixture {
     /// from `fixture.json`, in the default layout of `DockLayout.standard`.
     /// The chats are the real chat of design 15's sample (card A907), with
     /// "Tie-break rule" and its approval card in front. Changes, Files and
-    /// Checks are the real review of design 15's sample (card A908). It
-    /// reads and saves no layout until `keepLayout(in:)`.
+    /// Checks are the real review of design 15's sample (card A908).
+    /// Workspaces is the real list of design 15's eleven workspaces, with
+    /// "Standings tie-break" selected, and each terminal is a real terminal
+    /// with design 15's lines (card A910). It reads and saves no layout
+    /// until `keepLayout(in:)`.
     @MainActor
     public static func dockWindow(style: StyleModel) throws -> DockWindowController {
         let chips = try shellModel().hosts
         let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
-        let work = chatWorkState()
+        let sample = chatWorkState()
         let states = chatStates()
-        let workspace = work.workspaces.first { $0.workspaceID == chatWorkspaceID }
-        func panel(_ id: String, _ title: String, aside: String? = nil, monospaced: Bool = false, lines: [String]) -> DockPanel {
-            DockPanel(
-                id: id, title: title, aside: aside, monospaced: monospaced,
-                view: DockPlaceholderView(title: title, lines: lines, monospaced: monospaced, style: style))
-        }
+        let workspace = sample.workspaces.first { $0.workspaceID == chatWorkspaceID }
 
-        let workspaces = panel(
-            "workspaces", "Workspaces", lines: work.workspaces.filter { $0.state != .archived }.map(\.name))
-        let records = work.chats.filter { $0.workspaceID == chatWorkspaceID }.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
+        let workShell = DockWorkShell()
+        let records = sample.chats.filter { $0.workspaceID == chatWorkspaceID }.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
         let chatHost = DockChatHost(chats: records.map { ($0.chatID, $0.title) }, style: style)
         let chats = chatHost.panels
         // Changes, Files and Checks; their counts come with the review's first render.
         let reviewHost = DockReviewHost(style: style)
-        let search = panel("search", "Search", lines: ["Search the files of \(workspace?.name ?? chatWorkspaceID)."])
+        let search = DockPanel(
+            id: "search", title: "Search",
+            view: DockPlaceholderView(title: "Search", lines: ["Search the files of \(workspace?.name ?? chatWorkspaceID)."], style: style))
         let terminals = dockTerminals.map { id, title, host in
-            panel(
-                "term:\(id)", title, aside: hosts[host], monospaced: true,
-                lines: (terminalLines[id] ?? "").replacing(/\u{1B}\[[0-9;]*m/, with: "").components(separatedBy: "\r\n"))
+            DockPanel(
+                id: "term:\(id)", title: title, aside: hosts[host], monospaced: true,
+                view: DockTerminalView(feed: Data((terminalLines[id] ?? "").utf8), style: style))
         }
 
         let tools = reviewHost.panels + [search]
-        let layout = DockLayout.standard(left: [workspaces.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id))
+        let layout = DockLayout.standard(left: [workShell.panel.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id))
         let window = DockWindowController(
             title: workspace?.name ?? chatWorkspaceID, branch: workspace?.branch ?? "", workspaceID: chatWorkspaceID,
-            panels: [workspaces] + chats + tools + terminals, layout: layout, style: style)
+            panels: [workShell.panel] + chats + tools + terminals, layout: layout, style: style)
         // Made after the window, whose theme is then in front: the views of
-        // the chat and of the review take its colors from the start.
-        let workHosts = chips.map { WorkHost(chip: $0, work: $0.id == workHostID ? work : WorkState()) }
+        // the work, the chat and the review take its colors from the start.
+        let workHosts = chips.map { WorkHost(chip: $0, work: $0.id == workHostID ? sample : WorkState()) }
+        let work = WorkController(shell: workShell)
+        work.hosts = { workHosts }
+        work.notice = { text in NSLog("Pitwall: %@", text) }
+        window.work = work
+        window.workShell = workShell
+        workShell.join(window.dock, root: window.root, work: work)
+        work.show(workspaceID: chatWorkspaceID, onHost: workHostID)
+        // The chats, the review and the terminals stay those of this workspace.
         let selection = workspace.map { workspace in
-            WorkSelection(hostID: workHostID, workspace: workspace, project: work.projects.first { $0.projectID == workspace.projectID })
+            WorkSelection(hostID: workHostID, workspace: workspace, project: sample.projects.first { $0.projectID == workspace.projectID })
         }
         let chat = dockChat(on: chatHost, hosts: workHosts, selection: selection, states: states)
         window.chat = chat
         chatHost.join(window.dock, chat: chat)
-        let review = dockReview(on: reviewHost, hosts: workHosts, selection: selection, chat: chat)
-        review.showWorkspaces = { [weak dock = window.dock] in dock?.change { $0.add("workspaces") } }
+        let review = dockReview(on: reviewHost, hosts: workHosts, selection: selection, chat: chat, work: work)
+        review.showWorkspaces = { [weak dock = window.dock] in dock?.change { $0.add(DockWorkShell.panelID) } }
         reviewHost.home = { [weak chatHost] in chatHost?.home }
         window.review = review
         window.reviewHost = reviewHost
@@ -92,11 +100,13 @@ extension Fixture {
         return chat
     }
 
-    /// The review of design 15's sample (card A908), joined to the chat as
-    /// `chatWindow` joins it, with the dock as its window: a file that the
-    /// chat or the review opens is a tab with the chats.
+    /// The review of design 15's sample (card A908), joined to the chat and
+    /// to the work as `chatWindow` joins them, with the dock as its window: a
+    /// file that the chat or the review opens is a tab with the chats.
     @MainActor
-    private static func dockReview(on host: DockReviewHost, hosts: [WorkHost], selection: WorkSelection?, chat: ChatController) -> ReviewController {
+    private static func dockReview(
+        on host: DockReviewHost, hosts: [WorkHost], selection: WorkSelection?, chat: ChatController, work: WorkController
+    ) -> ReviewController {
         let review = ReviewController(shell: host)
         review.sample = reviewSample()
         review.selection = { selection }
@@ -118,8 +128,12 @@ extension Fixture {
             _ = await chat?.sendPrompt(text, inWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         }
         review.openDrawer = { [weak host] kind in host?.show(kind) }
-        review.otherSheetIsOpen = { [weak chat] in chat?.hasSheet == true }
-        chat.otherSheetIsOpen = { [weak review] in review?.hasSheet == true }
+        review.retryWorkspace = { [weak work] workspaceID in work?.send(WorkspaceBarAction.retry(workspaceID: workspaceID)) }
+        review.openOrganizationSettings = { [weak work] organizationID in
+            work?.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
+        }
+        review.otherSheetIsOpen = { [weak chat, weak work] in chat?.hasSheet == true || work?.sheet != nil }
+        chat.otherSheetIsOpen = { [weak review, weak work] in review?.hasSheet == true || work?.sheet != nil }
         chat.openFile = { [weak host] path in host?.open(path) }
         chat.showFolder = { [weak review] path in review?.showFolder(path) }
         chat.turnEdited = { [weak review] hostID, workspaceID in review?.turnEdited(hostID: hostID, workspaceID: workspaceID) }
@@ -127,19 +141,17 @@ extension Fixture {
     }
 }
 
-/// The placeholder of a panel: its title and a few lines, in the theme in
-/// front. A terminal shows only its lines, in the monospaced face.
+/// The placeholder of a panel (Search, until it has a view): its title and
+/// a few lines, in the theme in front.
 @MainActor
 final class DockPlaceholderView: NSView {
     private let title: String
     private let lines: [String]
-    private let monospaced: Bool
     private let style: StyleModel
 
-    init(title: String, lines: [String], monospaced: Bool, style: StyleModel) {
+    init(title: String, lines: [String], style: StyleModel) {
         self.title = title
         self.lines = lines
-        self.monospaced = monospaced
         self.style = style
         super.init(frame: .zero)
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
@@ -162,21 +174,17 @@ final class DockPlaceholderView: NSView {
         NSGraphicsContext.saveGraphicsState()
         room.clip()
         var y = room.minY
-        if !monospaced {
-            let heading = NSAttributedString(
-                string: title, attributes: [.font: tokens.displayFont(DockMetrics.contentTitle), .foregroundColor: tokens.text.color()])
-            heading.draw(at: CGPoint(x: room.minX, y: y))
-            y += DockMetrics.contentLeading + DockMetrics.contentTitleGap
-        }
+        let heading = NSAttributedString(
+            string: title, attributes: [.font: tokens.displayFont(DockMetrics.contentTitle), .foregroundColor: tokens.text.color()])
+        heading.draw(at: CGPoint(x: room.minX, y: y))
+        y += DockMetrics.contentLeading + DockMetrics.contentTitleGap
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let font = monospaced ? tokens.monoFont(DockMetrics.monoTabFont) : tokens.font(DockMetrics.contentText)
-        let color = (monospaced ? tokens.text : tokens.soft).color()
-        // A terminal shows its last lines, its prompt at the foot, as one scrolled to its end.
-        let fits = max(0, Int((room.maxY - y) / DockMetrics.contentLeading))
-        let shown = monospaced ? Array(lines.suffix(fits)) : lines
-        for line in shown where y < room.maxY {
-            NSAttributedString(string: line, attributes: [.font: font, .foregroundColor: color, .paragraphStyle: paragraph])
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: tokens.font(DockMetrics.contentText), .foregroundColor: tokens.soft.color(), .paragraphStyle: paragraph,
+        ]
+        for line in lines where y < room.maxY {
+            NSAttributedString(string: line, attributes: attributes)
                 .draw(with: CGRect(x: room.minX, y: y, width: room.width, height: DockMetrics.contentLeading), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
             y += DockMetrics.contentLeading
         }

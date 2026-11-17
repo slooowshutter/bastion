@@ -124,6 +124,14 @@ public final class WorkspaceListView: NSView {
 
     override public var isFlipped: Bool { true }
 
+    /// Card A910. The colors of `Theme` again, after the dock's window
+    /// changed its theme: the rows take theirs when they are made, so they
+    /// are made again.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.bg.cgColor
+        rebuild()
+    }
+
     override public func layout() {
         super.layout()
         scrollView.frame = bounds
