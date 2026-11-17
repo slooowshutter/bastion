@@ -36,6 +36,18 @@ public final class DockAppHost: AppHost {
     /// The id of a terminal's tab.
     static func terminalPanelID(_ terminalID: String) -> String { "term:\(terminalID)" }
 
+    /// The word after the machine on a terminal's tab while its stream is
+    /// not live. `nil` for a live one.
+    static func statusWord(_ status: TerminalTab.Status) -> String? {
+        switch status {
+        case .live: nil
+        case .catchingUp: "catching up"
+        case .paused: "paused"
+        case .offline: "offline"
+        case .ended: "ended"
+        }
+    }
+
     /// The window: its title bar and its dock. It keeps the controllers of
     /// the app and gives them the colors of each new theme.
     public let controller: DockWindowController
@@ -204,7 +216,7 @@ public final class DockAppHost: AppHost {
         var added: [DockPanel] = []
         for tab in shown.tabs {
             let host = shown.hosts.first { $0.id == tab.hostID }?.name ?? ""
-            let aside = TabButton.statusWord(tab.status).map { host.isEmpty ? $0 : "\(host) · \($0)" } ?? host
+            let aside = Self.statusWord(tab.status).map { host.isEmpty ? $0 : "\(host) · \($0)" } ?? host
             let panelID = Self.terminalPanelID(tab.id)
             let view: DockSurfaceView
             if let known = terminals[tab.id] {
@@ -454,8 +466,8 @@ public final class DockAppHost: AppHost {
         reviewHost.setDrawerBody(view, of: kind)
     }
 
-    public func setPeek(_ view: NSView?) {
-        reviewHost.setPeek(view)
+    public func showCover() {
+        reviewHost.showCover()
     }
 
     public func setCover(_ view: NSView?, path: String?) {

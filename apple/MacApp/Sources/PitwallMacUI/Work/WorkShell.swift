@@ -1,10 +1,10 @@
 import AppKit
 
-// Card A910. What a `WorkController` needs of its window, so the work (the
-// list of workspaces, the bar of a workspace that is not ready, and the
-// sheets of the projects) can live in design 15's shell (`FocusShellView`)
-// or in the dock (`DockWorkShell`). `WorkHost` is taken: it is what the
-// controller knows about one host.
+// Card A910. What a `WorkController` needs of its window: where the work
+// (the list of workspaces, the bar of a workspace that is not ready, and
+// the sheets of the projects) goes. Since card A920 that is the dock
+// (`DockWorkShell`), design 15's shell being gone. `WorkHost` is taken: it
+// is what the controller knows about one host.
 
 /// The window of the work: where its bar, its list and its sheets go.
 @MainActor

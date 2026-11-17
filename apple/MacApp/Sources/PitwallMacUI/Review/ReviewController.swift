@@ -2,8 +2,8 @@ import AppKit
 import PitwallKit
 
 // Card A35 (lead). The review of the selected workspace joined to its host:
-// the Files, Changes and Checks drawers, the peek and the editor, and the
-// state of the workspace in the header (the counts of the diff, the pull
+// the Files, Changes and Checks drawers and the editor, and the state of
+// the workspace in the header (the counts of the diff, the pull
 // request, "Push", "Behind", the port links). `AppModel` owns one
 // controller and gives it the hosts. The fixture mode gives it sample data.
 // CONTRACTS-6.md sections 3 to 6 and 11.
@@ -35,11 +35,16 @@ public enum ReviewID {
     public static let hintButton = "review.hint.button"
     /// The parts of the header, by their name: "counts", "pr", "behind", "ports".
     public static func part(_ name: String) -> String { "review.header.\(name)" }
+    /// Card A920. The header itself, the body that a drawer shows, and the
+    /// editor of a file (design 15 named them in its `ShellID`).
+    public static let header = "review.header"
+    public static let drawerBody = "review.drawer.body"
+    public static let editor = "review.editor"
 }
 
 @MainActor
 public final class ReviewController {
-    /// Its window: design 15's shell, or the dock (card A908).
+    /// Its window: the dock (card A908).
     private let shell: any ReviewHost
 
     // MARK: What the owner gives
@@ -100,16 +105,6 @@ public final class ReviewController {
         public var workspaceID: String
     }
 
-    struct Peek {
-        var openPaths: [String] = []
-        var history: [String] = []
-        var path = ""
-        var line: Int?
-        /// What `read_file` gave for each open path.
-        var loaded: [String: PWFileContent] = [:]
-        var errors: [String: String] = [:]
-    }
-
     @MainActor
     final class EditorSession {
         var path: String
@@ -157,10 +152,6 @@ public final class ReviewController {
     private var filter = ""
     private var filesLoading = false
 
-    private(set) var peek: Peek?
-    /// The files of a peek whose revision is being read: host, workspace
-    /// and path. One read at a time for each (review finding 13).
-    private var peekPolls: Set<[String]> = []
     /// The editor of each workspace: what the owner typed stays while he
     /// looks at another workspace.
     private var editors: [Key: EditorSession] = [:]
@@ -187,10 +178,8 @@ public final class ReviewController {
     private var checksView: ChecksDrawerView?
     /// The hint of each drawer: in the dock, several show at once.
     private var hintViews: [DrawerKind: DrawerHintView] = [:]
-    private var peekView: PeekView?
     private let header = HeaderPartsView()
     private var overlay: SheetOverlay?
-    private var keyMonitor: Any?
 
     public init(shell: any ReviewHost) {
         self.shell = shell
@@ -234,7 +223,6 @@ public final class ReviewController {
             filesLoading = false
             expanded = []
             filter = ""
-            peek = nil
             diff = nil
             diffError = ""
             diffLoading = false
@@ -330,11 +318,11 @@ public final class ReviewController {
     }
 
     /// Reads again what the window shows: the list of the files when the
-    /// Files drawer or the peek is open, and the diff (the counts of the
+    /// Files drawer is open, and the diff (the counts of the
     /// header always, the diff of the selected file with the Changes drawer).
     public func refresh() {
         guard key != nil else { return }
-        if shownDrawers.contains(.files) || peek != nil { loadFiles() }
+        if shownDrawers.contains(.files) { loadFiles() }
         loadDiff()
     }
 
@@ -364,14 +352,12 @@ public final class ReviewController {
         return model
     }
 
-    /// Puts the parts of the header, the body of the drawer, the peek, the
-    /// editor and the sheets into the shell, as the state says now.
+    /// Puts the parts of the header, the bodies of the drawers, the editor
+    /// and the sheets into the window, as the state says now.
     public func render() {
-        installKeys()
         closeStaleForwards()
         renderHeader()
         renderDrawer()
-        renderPeek()
         renderEditor()
         renderSheet()
         keepPolling()
@@ -633,7 +619,7 @@ public final class ReviewController {
             if toolsView.model != model { toolsView.model = model }
         } else {
             let view = ToolsDrawerView(model: model)
-            view.identifier = NSUserInterfaceItemIdentifier(ShellID.drawerBody)
+            view.identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
             view.onAction = { [weak self] action in self?.toolsAction(action) }
             toolsView = view
         }
@@ -655,7 +641,7 @@ public final class ReviewController {
             return model
         }
         var model = FilesDrawerModel.make(
-            items: listing.items, expanded: expanded, filter: filter, selectedPath: peek?.path ?? shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
+            items: listing.items, expanded: expanded, filter: filter, selectedPath: shownEditor?.path ?? sampleOpenFile, cut: listing.cut,
             skippedNames: listing.skippedNames)
         if !filesError.isEmpty {
             // The list is the last one that was read.
@@ -754,148 +740,32 @@ public final class ReviewController {
             filter = text
             renderDrawer()
         case .open(let path):
-            openPeek(path, line: nil)
+            openFile(path, line: nil)
         }
     }
 
-    // MARK: - The peek
+    // MARK: - Opening a file
 
-    /// Shows a file in the peek, at a line when one is given.
-    public func openPeek(_ path: String, line: Int?) {
-        guard key != nil else { return }
-        var next = peek ?? Peek()
-        if !next.path.isEmpty, next.path != path { next.history.append(next.path) }
-        if !next.openPaths.contains(path) { next.openPaths.append(path) }
-        next.path = path
-        next.line = line
-        let isNew = peek == nil
-        peek = next
-        if let text = sample?.files[path] {
+    /// Card A920, in place of design 15's peek. Opens a file in the editor,
+    /// at a line when one is given: a file of Files, a line of a diff, a
+    /// changed file, a link of the chat. The editor comes forward, also
+    /// when its file was open already. With unsaved text of another file
+    /// the owner is asked first; when he keeps it, that file comes forward
+    /// and the line goes nowhere.
+    public func openFile(_ path: String, line: Int?) {
+        let content = sample?.files[path].map { text in
             var content = PWFileContent()
             content.path = path
             content.data = Data(text.utf8)
             content.bytes = UInt64(content.data.count)
             content.revision = "sample"
             content.text = true
-            peek?.loaded[path] = content
-        } else {
-            readForPeek(path)
+            return content
         }
-        // The list is read when a peek opens (3.5).
-        if isNew, listing == nil { loadFiles() }
-        changed()
-    }
-
-    @discardableResult
-    private func readForPeek(_ path: String) -> Task<Void, Never>? {
-        guard let key, sample == nil else { return nil }
-        guard let connection = connection(key.hostID) else {
-            peek?.errors[path] = "no connection to this host"
-            return nil
-        }
-        let mine = generation
-        return Task {
-            let result = await Self.attempt { try await connection.readFile(workspaceID: key.workspaceID, path: path) }
-            guard mine == self.generation, self.peek?.openPaths.contains(path) == true else { return }
-            switch result {
-            case .success(let content):
-                self.peek?.loaded[path] = content
-                self.peek?.errors[path] = nil
-            case .failure(let failure):
-                self.peek?.errors[path] = failure.message
-            }
-            self.renderPeek()
-        }
-    }
-
-    private func peekModel(_ peek: Peek) -> PeekModel {
-        var model = PeekModel()
-        model.path = peek.path
-        model.openPaths = peek.openPaths
-        model.canGoBack = !peek.history.isEmpty
-        model.line = peek.line
-        if let host = hosts().first(where: { $0.chip.id == key?.hostID })?.chip {
-            model.hostName = host.name
-            model.hostColorHex = host.colorHex
-        }
-        if let content = peek.loaded[peek.path] {
-            let document = EditorDocument.open(
-                path: peek.path, data: content.data, revision: content.revision, bytes: content.bytes, binary: content.binary,
-                isText: content.text)
-            model.text = document.text
-            model.status = document.readOnly?.text ?? ""
-        } else if let error = peek.errors[peek.path] {
-            model.status = "Not read: \(error)"
-            model.statusIsError = true
-        } else {
-            model.status = "Loading…"
-        }
-        return model
-    }
-
-    private func renderPeek() {
-        guard let peek else {
-            if peekView != nil {
-                peekView = nil
-                shell.setPeek(nil)
-            }
-            return
-        }
-        let model = peekModel(peek)
-        if let peekView {
-            if peekView.model != model { peekView.model = model }
-        } else {
-            let view = PeekView(model: model)
-            view.identifier = NSUserInterfaceItemIdentifier(ShellID.peek)
-            view.onAction = { [weak self] action in self?.send(action) }
-            peekView = view
-        }
-        shell.setPeek(peekView)
-    }
-
-    func send(_ action: PeekAction) {
-        guard var next = peek else { return }
-        switch action {
-        case .close:
-            peek = nil
-        case .retry:
-            next.errors[next.path] = nil
-            peek = next
-            readForPeek(next.path)
-        case .back:
-            guard let before = next.history.popLast() else { return }
-            next.path = before
-            next.line = nil
-            if !next.openPaths.contains(before) { next.openPaths.append(before) }
-            peek = next
-            if next.loaded[before] == nil { readForPeek(before) }
-        case .selectTab(let path):
-            guard next.openPaths.contains(path), path != next.path else { return }
-            next.history.append(next.path)
-            next.path = path
-            next.line = nil
-            peek = next
-        case .closeTab(let path):
-            next.openPaths.removeAll { $0 == path }
-            next.history.removeAll { $0 == path }
-            next.loaded[path] = nil
-            next.errors[path] = nil
-            if next.openPaths.isEmpty {
-                peek = nil
-            } else {
-                if next.path == path {
-                    next.path = next.history.popLast() ?? next.openPaths[next.openPaths.count - 1]
-                    next.line = nil
-                }
-                peek = next
-            }
-        case .openFull:
-            let path = next.path
-            let content = next.loaded[path]
-            peek = nil
-            openEditor(path, content: content)
-        }
-        changed()
+        openEditor(path, content: content)
+        guard let session = shownEditor else { return }
+        shell.showCover()
+        if let line, session.path == path { session.view.show(line: line) }
     }
 
     // MARK: - The editor
@@ -918,7 +788,7 @@ public final class ReviewController {
             if open.isDirty, !confirmDiscard(open.path) { return }
         }
         let session = EditorSession(path: path)
-        session.view.identifier = NSUserInterfaceItemIdentifier(ShellID.cover)
+        session.view.identifier = NSUserInterfaceItemIdentifier(ReviewID.editor)
         session.view.onAction = { [weak self, weak session] action in
             guard let self, let session else { return }
             self.send(action, in: session, of: key)
@@ -1135,9 +1005,9 @@ public final class ReviewController {
         }.map { ($0.key, $0.session.path) }
     }
 
-    /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). A
-    /// peek shows the new text. The editor never replaces what the owner
-    /// typed: it says "Changed on disk" (3.6).
+    /// The revision of the open file, every `FILE_POLL_INTERVAL` (3.5). The
+    /// editor never replaces what the owner typed: it says "Changed on
+    /// disk" (3.6).
     ///
     /// One look at a time for each file, the read of a new text included,
     /// and none while the host is not connected: a slow or absent host
@@ -1146,15 +1016,6 @@ public final class ReviewController {
     /// finding 13).
     public func pollOpenFile() {
         guard let key, sample == nil, isReady(key.hostID), let connection = connection(key.hostID) else { return }
-        let mine = generation
-        if let peek, let known = peek.loaded[peek.path], !known.revision.isEmpty, peekPolls.insert([key.hostID, key.workspaceID, peek.path]).inserted {
-            let path = peek.path
-            Task {
-                defer { self.peekPolls.remove([key.hostID, key.workspaceID, path]) }
-                guard let now = try? await connection.readFile(workspaceID: key.workspaceID, path: path, maxBytes: 0), mine == self.generation else { return }
-                if now.revision != known.revision, self.peek?.loaded[path]?.revision == known.revision { await self.readForPeek(path)?.value }
-            }
-        }
         if let session = editors[key], let document = session.model.document, !document.revision.isEmpty, !session.model.isSaving,
             session.model.conflict == nil, !session.model.deleted, !session.isPolling
         {
@@ -1250,7 +1111,7 @@ public final class ReviewController {
             }
             renderDrawer()
         case .openLine(let path, let line):
-            openPeek(path, line: line)
+            openFile(path, line: line)
         }
     }
 
@@ -1411,9 +1272,6 @@ public final class ReviewController {
     /// True while a sheet of this controller is over the window.
     public var hasSheet: Bool { pullRequestSheet != nil || forcePush != nil }
 
-    /// True while the peek takes the keys of the window.
-    public var hasPeek: Bool { peek != nil }
-
     private func renderSheet() {
         if let model = forcePush {
             if let sheet = overlay?.content as? ForcePushSheet {
@@ -1540,28 +1398,13 @@ public final class ReviewController {
         await forwarder.closeAll()
     }
 
-    // MARK: - Keys and the polls
-
-    private func installKeys() {
-        guard keyMonitor == nil else { return }
-        // The peek gets the keys of the window first (Escape, cmd-F, cmd-L).
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, event.window === self.shell.window, self.handleKey(event) else { return event }
-            return nil
-        }
-    }
-
-    /// A key of the window. True: the peek used it.
-    public func handleKey(_ event: NSEvent) -> Bool {
-        guard peek != nil, !hasSheet, !otherSheetIsOpen(), let peekView else { return false }
-        return peekView.handleKey(event)
-    }
+    // MARK: - The polls
 
     /// While a file or a list is on the screen, it is read again: the
     /// revision of the open file every `filePollInterval`, the lists every
     /// `listPollInterval` (CONTRACTS-6.md 3.5 and 4.3).
     private func keepPolling() {
-        let needed = key != nil && sample == nil && (peek != nil || shownEditor != nil || shownDrawers.contains(.files) || shownDrawers.contains(.changes))
+        let needed = key != nil && sample == nil && (shownEditor != nil || shownDrawers.contains(.files) || shownDrawers.contains(.changes))
         if !needed {
             pollTask?.cancel()
             pollTask = nil
@@ -1671,7 +1514,7 @@ final class HeaderPartsView: FlippedView {
 
     init() {
         super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(ShellID.headerRight)
+        identifier = NSUserInterfaceItemIdentifier(ReviewID.header)
         for part in parts { addSubview(part) }
     }
 
@@ -1734,7 +1577,7 @@ final class DrawerHintView: FlippedView {
 
     init() {
         super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(ShellID.drawerBody)
+        identifier = NSUserInterfaceItemIdentifier(ReviewID.drawerBody)
         text.identifier = NSUserInterfaceItemIdentifier(ReviewID.hintText)
         text.font = Theme.Font.ui(Theme.Review.emptySize)
         text.textColor = Theme.Color.mute

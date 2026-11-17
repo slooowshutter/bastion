@@ -3,13 +3,11 @@ import PitwallKit
 import PitwallMacUI
 
 // The program of the Mac app. Its window is the dock window of Graphite Dock
-// (v11); design 15's window stays behind `--focus` until a later card deletes
-// it (card A919).
+// (v11), the only one since card A920.
 //
 //   PitwallApp                                 the app: it starts the Local engine and shows it in the dock window. The
 //                                              layout of each workspace is kept in the folder dock/ beside the host file
 //                                              (with --root: <folder>/dock)
-//   PitwallApp --focus                         the app in design 15's window, in place of the dock window. Every flag works with it
 //   PitwallApp --dock                          accepted, and changes nothing: the dock window is the default (cards A911, A919)
 //   PitwallApp --engine-bin <folder>           where `pitwalld` and `pitwall` are (default: Contents/Helpers of the bundle, else beside this program)
 //   PitwallApp --root <folder>                 another folder for the Local engine and the host file, for a try.
@@ -29,19 +27,10 @@ import PitwallMacUI
 //   PitwallApp --fixture --screenshot out.png  draws the window into a PNG and ends
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
 //   PitwallApp --fixture --theme <id>          that theme in front for this run only, in defaults of their own that the run clears
-//   PitwallApp --fixture --focus               the window of design 15 with sample data: a chat in the middle. Only with it:
-//   PitwallApp --fixture --focus --drawer terminal  with one drawer open: files, changes, checks or terminal
-//   PitwallApp --fixture --focus --panel list  with the list of workspaces open, or with a sheet over it:
-//                                              list, add, project or organization
-//   PitwallApp --fixture --focus --nested      the chat also has an engine question and a nested run, with its tab
-//   PitwallApp --fixture --focus --agents      the workspace also has a Codex chat and an OpenCode chat (part 5); the Codex chat shows
 //   PitwallApp --fixture --settings            the Settings window alone (card A906). ⌘, opens it in the app and in every fixture
 //   PitwallApp --fixture --settings --screenshot out.png  draws the Settings window into a PNG and ends (with --size: at that size)
 
 let arguments = CommandLine.arguments
-
-/// The dock window, or design 15's with `--focus` (card A919).
-let appWindow = AppWindow(arguments: arguments)
 
 /// The theme in front, for the life of the program (card A904).
 let styleModel = MainActor.assumeIsolated { StyleModel(defaults: .standard) }
@@ -115,7 +104,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
         guard let text = NSApp.keyWindow?.firstResponder as? NSText else { return false }
         return text.tryToPerform(action, with: sender)
     }
-    /// The list of the workspaces, as the button at the bottom of the rail.
+    /// The list of the workspaces: its tab comes forward.
     @objc func toggleWorkspaces(_ sender: Any?) { model.toggleWorkspaceList() }
     @objc func nextTab(_ sender: Any?) { model.selectNeighbor(1) }
     @objc func previousTab(_ sender: Any?) { model.selectNeighbor(-1) }
@@ -256,12 +245,12 @@ guard arguments.contains("--fixture") else {
                 fail("the host was not added: \(error)")
             }
         }
-        // The dock is the window, or design 15's shell with `--focus` (card A919).
-        let (model, controller) = appWindow.open(
+        // The dock is the window (cards A919 and A920).
+        let (model, controller) = AppWindow.open(
             style: styleModel, layouts: config.hostsFile.deletingLastPathComponent().appendingPathComponent("dock")
         ) { AppModel(config: config, tokensFile: tokensFile, dock: $0) }
-        // What the window shows: the dock's title bar and dock, or design 15's shell.
-        let content: NSView = controller.window?.contentView ?? model.shell
+        // What the window shows: the dock's title bar and dock.
+        guard let content = controller.window?.contentView else { fail("the dock window has no content") }
         // With `--root` and `--window-dump`, the signal USR1 makes the app
         // write its window into `<root>/window.png` and the text of the
         // selected terminal into `<root>/window.txt`. A script can then see
@@ -376,12 +365,8 @@ MainActor.assumeIsolated {
             }
             controller = SettingsWindowController.shared(style: style)
             kept = controller
-        } else if appWindow == .dock {
-            // The window of Graphite Dock (v11), card A905; the default since card A919.
-            // The samples that only design 15's window has would be left out with no word.
-            for flag in ["--drawer", "--panel", "--nested", "--agents"] where arguments.contains(flag) {
-                fail("\(flag) is a flag of design 15's window: add --focus")
-            }
+        } else {
+            // The window of Graphite Dock (v11), card A905; the only one since card A920.
             let dock = try Fixture.dockWindow(style: style)
             if let path = value(after: "--screenshot") {
                 guard let content = dock.window?.contentView else { fail("the dock window has no content") }
@@ -391,31 +376,6 @@ MainActor.assumeIsolated {
             dock.keepLayout(in: DockStore(directory: URL.applicationSupportDirectory.appending(path: "Pitwall/dock", directoryHint: .isDirectory)))
             controller = dock
             kept = dock
-        } else {
-            var drawer: DrawerKind?
-            if let name = value(after: "--drawer") {
-                guard let kind = DrawerKind(rawValue: name) else { fail("unknown drawer \(name)") }
-                drawer = kind
-            }
-            var panel: Fixture.Panel?
-            if let name = value(after: "--panel") {
-                guard let kind = Fixture.Panel(rawValue: name) else { fail("unknown panel \(name): list, add, project or organization") }
-                panel = kind
-            }
-            // The window of design 15, with the chat in the middle (card A23).
-            let fixture = try Fixture.chatWindow(
-                drawer: drawer, panel: panel, nested: arguments.contains("--nested"), agents: arguments.contains("--agents"))
-            let shell = fixture.shell
-
-            if let path = value(after: "--screenshot") {
-                // A terminal draws only in a window. This one never comes on the screen.
-                let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-                window.contentView = shell
-                try Snapshotter.png(of: shell, size: size).write(to: URL(fileURLWithPath: path))
-                exit(0)
-            }
-            controller = FocusWindowController(shell: shell)
-            kept = fixture
         }
 
         let app = NSApplication.shared

@@ -1047,12 +1047,6 @@ public enum Theme {
         /// The small text at the right of a row: when it was archived, and
         /// its two buttons. Ours, on the scale of 243.
         public static let railRowMetaSize: CGFloat = 11
-        /// The count beside the button of the rail: at least 14 wide and
-        /// 14 high, round, 4 at each side, 9 semibold in `bg` on `blue`. 1018.
-        public static let countBadge: CGFloat = 14
-        public static let countBadgePaddingX: CGFloat = 4
-        public static let countBadgeSize: CGFloat = 9
-
         /// Card A915. Changes, Files and Checks of the dock, as the web draws
         /// them (`testing-ui/app/variants/v11-graphite-dock.tsx`: `Tree` 863
         /// to 912, `FilesPanel` 913, `ChangesPanel` 925 to 978, `Diff` 979 to

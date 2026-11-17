@@ -122,14 +122,11 @@ public final class AppModel {
         var deviceListener: Task<Void, Never>?
     }
 
-    /// Design 15's window. With the dock as the window (card A911) it is
-    /// made but shows nowhere, and nothing draws into it: it goes with
-    /// design 15 in step 5.
-    public let shell: FocusShellView
-    /// The window of the app: `shell`, or the dock (card A911).
+    /// The window of the app: the dock (cards A911 and A920).
     public let host: any AppHost
-    /// The dock, when it is the window (card A911).
-    private let dock: DockAppHost?
+    /// The same dock, for what only the dock has: its tab Workspaces, its
+    /// "+" and the views of its terminals.
+    private let dock: DockAppHost
     /// The workspaces, the list, the sheets and their commands (card A16).
     public let work: WorkController
     /// The chat of the selected workspace (card A23).
@@ -171,20 +168,15 @@ public final class AppModel {
     public private(set) var lastNotice: String?
 
     /// `defaults`: where the chat screen keeps the selected chat, the seen
-    /// position and the draft of each chat. `dock` (card A911): the dock is
-    /// the window in place of design 15's shell.
-    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard, dock: DockAppHost? = nil) {
+    /// position and the draft of each chat. `dock`: the window of the app
+    /// (card A911; since card A920 the only one).
+    public init(config: AppConfig, tokens: any TokenStore, defaults: UserDefaults = .standard, dock: DockAppHost) {
         self.config = config
         self.tokens = tokens
         self.engine = LocalEngine(
             config: LocalEngineConfig(enginePath: config.enginePath, toolPath: config.toolPath, root: config.localRoot),
             tokens: tokens)
-        let shell = FocusShellView(
-            model: ShellModel(
-                title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [],
-                selectedTabID: nil, drawer: nil))
-        let host: any AppHost = dock ?? shell
-        self.shell = shell
+        let host: any AppHost = dock
         self.host = host
         self.dock = dock
         self.work = WorkController(shell: host)
@@ -232,9 +224,8 @@ public final class AppModel {
         chat.isReady = { [weak self] hostID in self?.hosts[hostID]?.connectionState == .ready }
         chat.changed = { [weak self] in self?.render() }
         chat.notice = { [weak self] text in self?.notice(text) }
-        // The peek takes Return and Escape too: no approval is answered under it.
         chat.otherSheetIsOpen = { [weak self] in
-            self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true || self?.usage.hasSheet == true
+            self?.work.sheet != nil || self?.review.hasSheet == true || self?.usage.hasSheet == true
                 || self?.archive.hasSheet == true || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
@@ -280,14 +271,8 @@ public final class AppModel {
         review.openOrganizationSettings = { [weak self] organizationID in
             self?.work.send(WorkspaceListAction.organizationSettings(organizationID: organizationID))
         }
-        review.showWorkspaces = { [weak self] in
-            guard let self, !self.work.isListOpen else {
-                // The dock's list is always open: its tab comes forward.
-                self?.dock?.showWorkspaces()
-                return
-            }
-            self.work.toggleList()
-        }
+        // The dock's list is always open: its tab comes forward.
+        review.showWorkspaces = { [weak self] in self?.dock.showWorkspaces() }
         review.openDrawer = { [weak self] kind in
             self?.drawer = kind
             self?.render()
@@ -327,7 +312,7 @@ public final class AppModel {
         }
         host.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
-        dock?.plusSource = DockPlusSource(
+        dock.plusSource = DockPlusSource(
             agents: { [weak self] in self?.plusAgents() },
             newChat: { [weak self] agent in self?.plusNewChat(agent) },
             machines: { [weak self] in self?.plusMachines() },
@@ -335,7 +320,7 @@ public final class AppModel {
             newTerminalSized: { [weak self] hostID, room in self?.plusNewTerminal(onHost: hostID, room: room) })
         // Card A911: each terminal of the dock is a tab with its own view,
         // and closing that tab closes the terminal.
-        dock?.join(
+        dock.join(
             work: work, chat: chat, review: review,
             terminalView: { [weak self] terminalID in self?.terminalView(terminalID, self?.surface(of: terminalID)) },
             closeTerminal: { [weak self] terminalID in
@@ -426,9 +411,9 @@ public final class AppModel {
     }
 
     /// The app as people run it: the tokens of its hosts are in the Keychain.
-    /// With `tokensFile`, for a try: the tokens are in that file. `dock`
-    /// (card A911): the dock is the window in place of design 15's shell.
-    public convenience init(config: AppConfig, tokensFile: URL? = nil, dock: DockAppHost? = nil) {
+    /// With `tokensFile`, for a try: the tokens are in that file. `dock`:
+    /// the window of the app (card A911).
+    public convenience init(config: AppConfig, tokensFile: URL? = nil, dock: DockAppHost) {
         if let tokensFile {
             // A try keeps what it remembers of its chats away from the
             // settings of the installed app.
@@ -843,40 +828,18 @@ public final class AppModel {
         switch action {
         case .selectTab(let id):
             select(id)
-        case .addTab:
-            addTab()
-        case .toggleDrawer(let kind):
-            drawer = drawer == kind ? nil : kind
-            render()
-            // With a chat in the middle, the keyboard follows the Terminal drawer.
-            if chat.showsChat { focusContent() }
-        case .closeDrawer:
-            drawer = nil
-            render()
-            if chat.showsChat { focusContent() }
-        case .selectRailItem(let id):
-            work.railClick(id)
-        case .railButton:
-            work.toggleList()
-        case .search:
-            break
         }
     }
 
-    /// The "+" of the tab bar. With a workspace selected: a terminal in that
+    /// The list of the workspaces (the menu item "Workspaces"). The dock's
+    /// list is always open: its tab comes forward (card A911).
+    public func toggleWorkspaceList() {
+        dock.showWorkspaces()
+    }
+
+    /// New Terminal (cmd-T). With a workspace selected: a terminal in that
     /// workspace. Else, with one machine, a terminal there, and with more,
     /// the menu of the machines.
-    /// Opens or closes the list of the workspaces (the menu item "Workspaces",
-    /// the button at the bottom of the rail).
-    public func toggleWorkspaceList() {
-        // The dock's list is always open: its tab comes forward (card A911).
-        if let dock {
-            dock.showWorkspaces()
-            return
-        }
-        work.toggleList()
-    }
-
     public func addTab() {
         if let selected = work.selected {
             Task { try? await self.newTerminal(onHost: selected.hostID, workspaceID: selected.workspace.workspaceID) }
@@ -895,8 +858,8 @@ public final class AppModel {
         let menu = TerminalTabs.newTerminalMenu(hosts: inputs) { [weak self] hostID in
             Task { try? await self?.newTerminal(onHost: hostID) }
         }
-        // Design 15's shell is a view; the dock's menu goes into the content of its window.
-        guard let view = host as? NSView ?? host.window?.contentView else { return }
+        // The menu goes into the content of the window.
+        guard let view = host.window?.contentView else { return }
         let place = view.window.map { view.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
         menu.popUp(positioning: nil, at: place, in: view)
     }
@@ -1365,7 +1328,7 @@ public final class AppModel {
     private func render() {
         // Card A911. The list of workspaces lives in a tab of the dock: a
         // choice closes it, as in design 15, and it opens again at once.
-        if dock != nil, !work.isListOpen {
+        if !work.isListOpen {
             work.toggleList()
             return
         }
@@ -1447,7 +1410,7 @@ public final class AppModel {
         }
         // The dock has every drawer as a tab: a drawer only brings its tab
         // forward once, and the next ask does it again.
-        if dock != nil { drawer = nil }
+        drawer = nil
         work.render()
         chat.render()
         if host.shownDrawers.contains(.tools), let shown = chat.shown, toolsAsked != shown.chatID {

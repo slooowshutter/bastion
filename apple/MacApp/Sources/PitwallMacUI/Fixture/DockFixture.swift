@@ -10,7 +10,7 @@ import PitwallKit
 // workspaces, and the terminals are real terminals. Search waits.
 
 extension Fixture {
-    /// The two terminals of the Terminal drawer of design 15 (`chatWindow`):
+    /// The two terminals of the sample of design 15:
     /// their id, title and host.
     static let dockTerminals = [("t-tests", "tests", "home"), ("t-zsh", "zsh", "this")]
 
@@ -92,7 +92,7 @@ extension Fixture {
         return window
     }
 
-    /// The controller of the sample chats, joined as `chatWindow` joins it,
+    /// The controller of the sample chats, joined as design 15's window joined it,
     /// with no host to send its commands to, and the dock as its window.
     @MainActor
     private static func dockChat(
@@ -108,7 +108,7 @@ extension Fixture {
             chat?.follow()
             chat?.render()
         }
-        // The times of the reference picture, on every Mac (as `chatWindow`).
+        // The times of the reference picture, on every Mac.
         chat.now = { Date(timeIntervalSince1970: 1_794_493_380) }
         chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
         chat.locale = Locale(identifier: "en_US_POSIX")
@@ -153,7 +153,7 @@ extension Fixture {
     }
 
     /// The review of design 15's sample (card A908), joined to the chat and
-    /// to the work as `chatWindow` joins them, with the dock as its window: a
+    /// to the work as design 15's window joined them, with the dock as its window: a
     /// file that the chat or the review opens is a tab with the chats.
     @MainActor
     private static func dockReview(

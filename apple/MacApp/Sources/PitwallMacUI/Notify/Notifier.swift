@@ -176,85 +176,8 @@ extension SystemNotificationPoster: UNUserNotificationCenterDelegate {
 
 /// The identifiers of the small views of card A31.
 public enum UnreadID {
-    /// The badge of the rail, and its label.
-    public static let badge = "unread.badge"
-    public static let badgeText = "unread.badge.text"
     /// The menu item "Next Unread".
     public static let menuItem = "unread.next"
-}
-
-/// The count beside the button of the rail: how many chats need the
-/// owner, are unread or failed (`NextUnread.count`). A round badge on
-/// `Theme.Color.blue`: `Theme.Review.countBadge` high and at least as
-/// wide, with corners of half its height, and a label
-/// (`UnreadID.badgeText`) with `NextUnread.countText(count)` in
-/// `Theme.Font.ui(countBadgeSize, .semibold)`, `bg`, centered, with
-/// `countBadgePaddingX` at each side when the text is wider than one
-/// digit. The view has the identifier `UnreadID.badge`. With a count of 0
-/// it is hidden and its width is 0. It takes no click (`hitTest` gives
-/// `nil`): a click goes to the button under it.
-@MainActor
-public final class UnreadBadgeView: NSView {
-    private let label = NSTextField(labelWithString: "")
-    private var countValue = 0
-
-    public var count: Int {
-        get { countValue }
-        set {
-            countValue = newValue
-            label.stringValue = NextUnread.countText(newValue)
-            isHidden = newValue == 0
-            invalidateIntrinsicContentSize()
-            needsDisplay = true
-            needsLayout = true
-        }
-    }
-
-    public init(count: Int) {
-        super.init(frame: .zero)
-        identifier = NSUserInterfaceItemIdentifier(UnreadID.badge)
-        label.identifier = NSUserInterfaceItemIdentifier(UnreadID.badgeText)
-        label.font = Theme.Font.ui(Theme.Review.countBadgeSize, .semibold)
-        label.textColor = Theme.Color.bg
-        label.alignment = .center
-        addSubview(label)
-        self.count = count
-    }
-
-    @available(*, unavailable)
-    public required init?(coder: NSCoder) {
-        fatalError("UnreadBadgeView is made in code")
-    }
-
-    public override func draw(_ dirtyRect: NSRect) {
-        guard countValue > 0 else { return }
-        Theme.Color.blue.setFill()
-        let radius = Theme.Review.countBadge / 2
-        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
-    }
-
-    /// The size of the badge: `countBadge` high; as wide as its text plus
-    /// 2 times `countBadgePaddingX`, and at least `countBadge`. A width
-    /// and a height of 0 with a count of 0.
-    public override var intrinsicContentSize: NSSize {
-        guard countValue > 0 else { return .zero }
-        let look = Theme.Review.self
-        let width: CGFloat
-        if NextUnread.countText(countValue).count > 1 {
-            width = max(look.countBadge, label.fittingSize.width + 2 * look.countBadgePaddingX)
-        } else {
-            width = look.countBadge
-        }
-        return NSSize(width: width, height: look.countBadge)
-    }
-
-    public override func layout() {
-        super.layout()
-        let text = label.fittingSize
-        label.frame = NSRect(x: (bounds.width - text.width) / 2, y: (bounds.height - text.height) / 2, width: text.width, height: text.height)
-    }
-
-    public override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 public enum NextUnreadMenu {

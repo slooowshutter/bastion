@@ -1,14 +1,13 @@
 import AppKit
 
-// Card A911. What an `AppModel` needs of its window, so the app can live in
-// design 15's shell (`FocusShellView`) or in the dock (`DockAppHost`,
-// `PitwallApp --dock`). The window of the app is also the window of its
-// work, its chat and its review: the three seams of cards A907, A908 and
-// A910.
+// Card A911. What an `AppModel` needs of its window: since card A920 the
+// dock (`DockAppHost`), design 15's shell being gone. The window of the app
+// is also the window of its work, its chat and its review: the three seams
+// of cards A907, A908 and A910.
 
-/// The window of the app: what design 15 draws from a `ShellModel` (the
-/// header, the terminals, the drawer), the person's actions on it, and one
-/// sheet over all of it.
+/// The window of the app: what it shows from a `ShellModel` (the title,
+/// the terminals, the drawer asked for), the person's actions on it, and
+/// one sheet over all of it.
 @MainActor
 public protocol AppHost: ChatHost, ReviewHost, WorkShell {
     /// What the window shows. A new value draws it again.

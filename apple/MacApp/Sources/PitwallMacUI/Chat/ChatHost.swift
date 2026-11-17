@@ -1,8 +1,7 @@
 import AppKit
 
-// Card A907. What a `ChatController` needs of its window, so the chat can
-// live in design 15's shell (`FocusShellView`) or in the dock
-// (`DockChatHost`).
+// Card A907. What a `ChatController` needs of its window: since card A920,
+// the dock (`DockChatHost`), design 15's shell being gone.
 
 /// The window of a chat: where its pane, its tabs and its sheets go.
 @MainActor

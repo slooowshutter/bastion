@@ -1,8 +1,9 @@
 import Foundation
 
-/// Everything that the Focus shell draws. The shell (card A2) is a function
-/// of this value: the same model gives the same pixels. The fixture mode
-/// reads it from a file. The real app builds it from its stores (card A9).
+/// What the window of the app shows: the title, the machines, the terminals
+/// and the drawer asked for. Design 15's shell (card A2) drew it; since card
+/// A920 the dock reads it (`AppHost.model`). The fixture mode reads it from
+/// a file. The real app builds it from its stores (card A9).
 public struct ShellModel: Equatable, Sendable, Codable {
     /// The header, at the left: the main name.
     public var title: String
@@ -149,8 +150,7 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
         }
     }
 
-    /// The name of an SF Symbol for the drawer, for a menu. The icon bar
-    /// draws the marks of design 15 itself (`ShellMark.tool`).
+    /// The name of an SF Symbol for the drawer, for a menu.
     public var symbolName: String {
         switch self {
         case .files: "folder"
@@ -175,18 +175,8 @@ public enum DrawerKind: String, Equatable, Sendable, Codable, CaseIterable {
     }
 }
 
-/// What the person did in the shell.
+/// What the person did in the window. Card A920: the dock sends only the
+/// use of a terminal's tab; the rest was design 15's shell's.
 public enum ShellAction: Equatable, Sendable {
     case selectTab(String)
-    /// The "+" of the tab bar.
-    case addTab
-    /// An icon of the icon bar. The same icon again closes the drawer.
-    case toggleDrawer(DrawerKind)
-    /// The "x" of the drawer.
-    case closeDrawer
-    case selectRailItem(String)
-    /// The button at the bottom of the rail.
-    case railButton
-    /// The search icon.
-    case search
 }

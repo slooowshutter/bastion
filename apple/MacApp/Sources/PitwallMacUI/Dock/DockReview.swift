@@ -4,7 +4,7 @@ import PitwallKit
 // Card A908. The review in the dock: the tabs Changes, Files and Checks
 // hold the real views of the `ReviewController` (design 15's drawers), in
 // the colors of the theme in front, several in front at once. A file that
-// the review opens (design 15's editor over the chat, or its peek) is a tab
+// the review opens (design 15's editor over the chat) is a tab
 // `file:<path>` with the chats, as the web does. The state of the workspace
 // (the pull request) sits at the right of the title bar.
 
@@ -76,10 +76,9 @@ final class DockReviewHost: ReviewHost {
     }
 
     /// Opens the file at `path` as a tab with the chats, in front: a click
-    /// on a changed file, a link of the chat. It goes through the peek, as
-    /// in design 15, which the dock turns into the editor (`setPeek`).
+    /// on a changed file, a link of the chat.
     func open(_ path: String) {
-        review?.openPeek(path, line: nil)
+        review?.openFile(path, line: nil)
     }
 
     /// Brings the tab of a drawer in front, opening it again beside the
@@ -193,19 +192,12 @@ final class DockReviewHost: ReviewHost {
         holder.hold(body)
     }
 
-    /// The dock has no peek window: a file that design 15 would peek at
-    /// opens as a tab, as the peek's "Open full" opens it, and comes in
-    /// front. A second open of the same file brings its tab forward. Card
-    /// A917: the line that the peek would show (a click on a line of the
-    /// diff) goes with the file into its editor.
-    func setPeek(_ view: NSView?) {
-        guard let peek = view as? PeekView else { return }
-        let (path, line) = (peek.model.path, peek.model.line)
-        peek.onAction?(.openFull)
+    /// A file opened again: its tab comes in front, with the chats when it
+    /// was closed. (Card A920: the review gives the line of a click on the
+    /// diff to the editor itself, card A917's rule.)
+    func showCover() {
         guard let cover else { return }
         bringForward(cover.path)
-        // Another file stays when the person kept its text that is not saved.
-        if let line, cover.path == path { (cover.view as? EditorView)?.show(line: line) }
     }
 
     /// The editor is the view of a tab `file:<path>`, titled with the name
