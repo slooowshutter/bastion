@@ -1,56 +1,69 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
-import { ArrowLeft, ArrowUp, Braces, Check, ChevronDown, ChevronRight, CircleMinus, FileCode, FileText, GitBranch, GitPullRequest, Mic, Paperclip, Plus, RotateCcw, Search, X } from "lucide-react";
+import { ArrowLeft, ArrowUp, Braces, Check, ChevronDown, ChevronRight, CircleMinus, Database, FileCode, FileDiff, FileText, FolderTree, GitBranch, GitPullRequest, Layers, LayoutDashboard, ListChecks, Mic, Paperclip, Plus, RotateCcw, Search, Settings, X } from "lucide-react";
 import { DockviewReact, themeAbyssSpaced, type DockviewApi, type DockviewReadyEvent, type DockviewTheme, type IDockviewHeaderActionsProps, type IDockviewPanelHeaderProps, type IDockviewPanelProps, type IWatermarkPanelProps } from "dockview-react";
 import "dockview-react/dist/styles/dockview.css";
 import {
+    activeWorkspaceId,
     agentStateLabels,
-    changes,
-    checks,
     efforts,
-    fileTree,
     hosts,
     models,
     organizations,
     statusGroups,
-    terminalCwd,
-    terminals,
     workspaces,
     type AgentState,
+    type Change,
     type Chat,
     type ChatBlock,
+    type DiffLine,
     type ChatMessage,
     type TermLine,
+    type Terminal,
     type ToolCall,
     type TreeNode,
 } from "../shared/data";
-import type { Syntax } from "../shared/highlight";
 import { useIde } from "../shared/ide-state";
-import { CodeLine, CodeView, MatchText, RichText, baseName, compact, dirName, useDismiss, useSearchInputFocus, type CodeChrome } from "../shared/parts";
+import { CodeLine, CodeView, MatchText, RichText, baseName, compact, dirName, useDismiss, useRowWindow, useSearchInputFocus, widest, type CodeChrome } from "../shared/parts";
+import { LookRoot, PaletteLayer, openPalette, openSettings, useLook } from "./v11-palette";
+import { useThemeLook } from "./theme-explorer";
+import { connections } from "../data-area/data";
+import { AgentTagChip, DataNavProvider, Toast, clearAgentTags, removeAgentTag, useAgentTags } from "../data-area/kit";
+import { dataPageById } from "../data-area/registry";
+import { DataPageView, setActiveDataPage } from "../data-area/shell";
+import { DashboardView, setDashboardPage, type DashboardPageId } from "../dashboard";
+import { Avatar } from "@/components/ui/avatar";
+import { StatusBar } from "./statusbar";
+import { EnvModeSwitch, EnvView, useEnvMode } from "./v11-env";
+import { isEnvFile } from "../shared/env-file";
 
 // Graphite, with every panel a tab that can be dragged anywhere, as in VS Code.
 // Workspaces, each chat, each open file, Changes, Files, Checks, Search and each terminal are all tabs.
 // Drag a tab onto another row of tabs to join it. Drag it onto a panel to share it: the middle joins,
 // an edge splits the panel in two on that side. Every tab can be closed, and the "+" of any group
-// opens a closed one again. The layout is kept across reloads.
+// lists every tool, open or closed, and the chats and terminals that were closed. The layout is kept across reloads.
 // The docking itself is the library Dockview; this file gives it the Graphite look and feeds it our panels.
 
 const p = {
-    window: "#161615",
-    sheet: "#1E1E1D",
-    raised: "#272726",
-    menu: "#2A2A29",
-    line: "rgba(255,255,255,0.07)",
-    tint: "rgba(255,255,255,0.045)",
-    press: "rgba(255,255,255,0.075)",
-    text: "#EDECEA",
-    soft: "#A9A8A4",
-    mute: "#908F89",
-    faint: "#63625E",
-    ink: "#1A1A19",
+    window: "var(--theme-window, #161615)",
+    sheet: "var(--theme-sheet, #1E1E1D)",
+    // The layers of the theme (surfacesOf): the frame around the work, the work, and what lifts off it.
+    frame: "var(--theme-frame, #1A1A19)",
+    work: "var(--theme-work, #1E1E1D)",
+    card: "var(--theme-depth-card, none)",
+    raised: "var(--theme-raised, #272726)",
+    menu: "var(--theme-menu, #2A2A29)",
+    line: "var(--theme-line, rgba(255,255,255,0.07))",
+    tint: "var(--theme-tint, rgba(255,255,255,0.045))",
+    press: "var(--theme-press, rgba(255,255,255,0.075))",
+    text: "var(--theme-text, #EDECEA)",
+    soft: "var(--theme-soft, #A9A8A4)",
+    mute: "var(--theme-mute, #908F89)",
+    faint: "var(--theme-faint, #63625E)",
+    ink: "var(--theme-ink, #1A1A19)",
     apricot: "#F2A65A",
     green: "#7BC58F",
     red: "#E5857B",
@@ -69,8 +82,8 @@ const cssVars = {
     "--selection": "rgba(237,236,234,0.2)",
 } as React.CSSProperties;
 
-const syntax: Syntax = "vitesse-dark";
-const mono = "font-sf-mono";
+// The code font is a setting (Editor: Code font), so it is a variable that the root sets.
+const mono = "font-[family-name:var(--code-font)]";
 const stroke = 1.6;
 const ease: [number, number, number, number] = [0.2, 0, 0, 1];
 // Long secondary text dissolves at its end. No row of three dots.
@@ -92,22 +105,39 @@ const codeChrome: CodeChrome = {
 
 // The docking library in Graphite's clothes ---------------------------------------------------
 
+// Each workspace keeps its own arrangement of tabs, as it was left.
 const LAYOUT_KEY = "testing-ui.v11.layout";
+type Layout = ReturnType<DockviewApi["toJSON"]>;
 
-const dockTheme: DockviewTheme = {
+function readLayout(workspaceId: string): Layout | null {
+    // The key without a workspace is from before workspaces had their own layout; it was the first workspace's.
+    const raw = localStorage.getItem(`${LAYOUT_KEY}.${workspaceId}`) ?? (workspaceId === activeWorkspaceId ? localStorage.getItem(LAYOUT_KEY) : null);
+    try {
+        return raw ? (JSON.parse(raw) as Layout) : null;
+    } catch {
+        return null;
+    }
+}
+
+function writeLayout(workspaceId: string, dock: DockviewApi) {
+    localStorage.setItem(`${LAYOUT_KEY}.${workspaceId}`, JSON.stringify(dock.toJSON()));
+}
+
+// The theme decides how panels meet: apart by its gap, or flush with one line between them (.dv-lines).
+const dockTheme = (split: "gap" | "line", gap: number): DockviewTheme => ({
     ...themeAbyssSpaced,
     name: "graphite",
-    className: "dockview-theme-abyss-spaced dv-graphite",
-    gap: 8,
+    className: `dockview-theme-abyss-spaced dv-graphite${split === "line" ? " dv-lines" : ""}`,
+    gap: split === "line" ? 0 : gap,
     dndOverlayBorder: "1px solid rgba(237,236,234,0.22)",
-};
+});
 
 const dockCss = `
 .dockview-theme-abyss-spaced.dv-graphite {
     --dv-group-view-background-color: ${p.window};
-    --dv-tabs-and-actions-container-background-color: ${p.sheet};
-    --dv-activegroup-visiblepanel-tab-background-color: ${p.press};
-    --dv-inactivegroup-visiblepanel-tab-background-color: ${p.press};
+    --dv-tabs-and-actions-container-background-color: ${p.frame};
+    --dv-activegroup-visiblepanel-tab-background-color: var(--theme-tab-active, ${p.press});
+    --dv-inactivegroup-visiblepanel-tab-background-color: var(--theme-tab-active, ${p.press});
     --dv-activegroup-hiddenpanel-tab-background-color: transparent;
     --dv-inactivegroup-hiddenpanel-tab-background-color: transparent;
     --dv-activegroup-visiblepanel-tab-color: ${p.text};
@@ -120,18 +150,23 @@ const dockCss = `
     --dv-drag-over-background-color: rgba(237,236,234,0.07);
     --dv-icon-hover-background-color: ${p.tint};
     --dv-spacing-padding: 0px;
-    --dv-border-radius: 14px;
-    --dv-tab-border-radius: 8px;
+    --dv-border-radius: var(--theme-panel-radius, 14px);
+    --dv-tab-border-radius: var(--theme-tab-radius, 8px);
     --dv-tab-font-size: 13px;
     --dv-tabs-and-actions-container-font-size: 13px;
-    --dv-tabs-and-actions-container-height: 44px;
-    --dv-tab-margin-block: 8px;
-    --dv-tab-margin-inline: 1px;
+    --dv-tabs-and-actions-container-height: var(--theme-tab-bar, 44px);
+    /* A floating tab keeps at least 24 px of height in a short bar: its margin gives way first. */
+    --dv-tab-margin-block: min(var(--theme-tab-margin-block, 8px), calc((var(--theme-tab-bar, 44px) - 25px) / 2));
+    --dv-tab-margin-inline: var(--theme-tab-margin-inline, 1px);
     --dv-floating-group-border: none;
     padding: 0;
     background: transparent;
 }
-.dv-graphite .dv-groupview { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.045); overflow: hidden; }
+.dv-graphite .dv-groupview { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.045); overflow: hidden; --surface: ${p.frame}; }
+/* The panel in front of a group sets its layer: the work (chats, files, pages) is lit, the tools around it sit back in the frame. */
+.dv-graphite .dv-groupview:has(> .dv-content-container [data-surface="work"]) { --surface: ${p.work}; }
+.dv-graphite .dv-groupview > .dv-content-container { background-color: var(--surface); }
+.dv-graphite .dv-tab.dv-active-tab { box-shadow: var(--theme-tab-shadow, none); }
 .dv-graphite .dv-tab { padding: 0; transition: background-color 150ms, color 150ms; }
 .dv-graphite .dv-tab.dv-inactive-tab:hover { background-color: ${p.tint}; color: ${p.text}; }
 .dv-graphite .dv-tab:focus-visible::after, .dv-graphite .dv-tab:has(:focus-visible)::after { outline: none !important; }
@@ -139,9 +174,15 @@ const dockCss = `
 .dv-graphite .dv-tab.dv-active-tab .dock-close, .dv-graphite .dv-tab:hover .dock-close, .dv-graphite .dock-close:focus-visible { opacity: 1; }
 .dv-graphite .dv-drop-target-selection { border-radius: 12px; }
 .dv-graphite .dv-content-container { color: ${p.text}; }
+/* A full line under the tabs. The tabs stop one pixel short of it, so the tab in front sits on it instead of covering it. */
+.dv-graphite .dv-tabs-and-actions-container { box-shadow: inset 0 -1px var(--theme-tab-line, ${p.line}); }
+.dv-graphite .dv-tabs-container:not(.dv-tabs-container-vertical) .dv-tab { height: calc(var(--dv-tabs-and-actions-container-height) - 1px - 2 * var(--dv-tab-margin-block)); }
+.dockview-theme-abyss-spaced.dv-graphite.dv-lines { --dv-separator-border: ${p.line}; --dv-border-radius: 0px; --dv-sash-border-radius: 0px; }
+.dv-graphite.dv-lines .dv-groupview { box-shadow: none; }
+.dv-graphite.dv-lines .dv-drop-target-selection { border-radius: 0; }
 `;
 
-type Kind = "workspaces" | "chat" | "file" | "changes" | "files" | "checks" | "search" | "terminal";
+type Kind = "workspaces" | "chat" | "file" | "changes" | "files" | "checks" | "search" | "terminal" | "data" | "dashboard";
 type PanelParams = { kind: Kind; id?: string };
 
 // ponytail: one module-level note of which group asked for a new chat. A field in the shared state if two docks ever live at once.
@@ -150,7 +191,7 @@ let newChatGroup: string | null = null;
 type PanelDef = { id: string; component: Kind; title: string; params: PanelParams };
 
 /** Every panel that can exist, apart from files. A panel with no tab is a closed one, and the "+" menu offers it. */
-function allPanels(chats: Chat[]): PanelDef[] {
+function allPanels(chats: Chat[], terminals: Terminal[]): PanelDef[] {
     const fixed = (id: "workspaces" | "changes" | "files" | "checks" | "search", title: string): PanelDef => ({ id, component: id, title, params: { kind: id } });
     return [
         fixed("workspaces", "Workspaces"),
@@ -164,8 +205,8 @@ function allPanels(chats: Chat[]): PanelDef[] {
 }
 
 /** The first layout, and the one "Reset the layout" returns to: workspaces, chats, tools, terminals. */
-function buildDefault(dock: DockviewApi, chats: Chat[]) {
-    const defs = new Map(allPanels(chats).map((def) => [def.id, def]));
+function buildDefault(dock: DockviewApi, chats: Chat[], terminals: Terminal[]) {
+    const defs = new Map(allPanels(chats, terminals).map((def) => [def.id, def]));
     const add = (id: string, rest: { position?: { referencePanel: string; direction?: "left" | "right" | "below" }; initialWidth?: number; initialHeight?: number; inactive?: boolean }) => {
         const def = defs.get(id);
         if (def) dock.addPanel<PanelParams>({ ...def, ...rest });
@@ -175,9 +216,35 @@ function buildDefault(dock: DockviewApi, chats: Chat[]) {
     add("workspaces", { position: { referencePanel: first, direction: "left" }, initialWidth: 272 });
     add("changes", { position: { referencePanel: first, direction: "right" }, initialWidth: 470 });
     for (const id of ["files", "checks", "search"]) add(id, { position: { referencePanel: "changes" }, inactive: true });
-    const firstTerminal = `term:${terminals[0].id}`;
+    const firstTerminal = `term:${terminals[0]?.id}`;
     terminals.forEach((terminal, index) => add(`term:${terminal.id}`, index === 0 ? { position: { referencePanel: "changes", direction: "below" }, initialHeight: 250 } : { position: { referencePanel: firstTerminal }, inactive: true }));
     dock.getPanel(first)?.api.setActive();
+}
+
+/** Opens a Data page as a tab (12.2): the one already open comes forward, else a new tab joins the group asked, or the chats. */
+function openDataTab(dock: DockviewApi, page: string, groupId?: string) {
+    const id = `data:${page}`;
+    const open = dock.getPanel(id);
+    if (open) {
+        open.api.setActive();
+        return;
+    }
+    const module = dataPageById.get(page);
+    if (!module) return;
+    const group = (groupId ? dock.getGroup(groupId) : undefined) ?? dock.panels.find((panel) => panel.id.startsWith("chat:"))?.group;
+    dock.addPanel<PanelParams>({ id, component: "data", title: module.meta.title, params: { kind: "data", id: page }, position: group ? { referenceGroup: group.id } : undefined });
+}
+
+/** Opens the Dashboard as a tab, on the page asked: the tab already open comes forward. */
+function openDashboardTab(dock: DockviewApi, page?: DashboardPageId, groupId?: string) {
+    if (page) setDashboardPage(page);
+    const open = dock.getPanel("dashboard");
+    if (open) {
+        open.api.setActive();
+        return;
+    }
+    const group = (groupId ? dock.getGroup(groupId) : undefined) ?? dock.panels.find((panel) => panel.id.startsWith("chat:"))?.group;
+    dock.addPanel<PanelParams>({ id: "dashboard", component: "dashboard", title: "Dashboard", params: { kind: "dashboard" }, position: group ? { referenceGroup: group.id } : undefined });
 }
 
 // Small parts ---------------------------------------------------------------------------------
@@ -220,6 +287,12 @@ function Working({ label }: { label: string }) {
     );
 }
 
+/** The agent's face: affectUI's pixel mark, made from the chat's id, in the theme's accent. It twinkles while the agent works. */
+function AgentFace({ seed, working = false }: { seed: string; working?: boolean }) {
+    const tile = { "--ui-avt-tile": p.raised, "--ui-avt-tile-low": p.sheet, "--ui-avt-edge": p.line } as React.CSSProperties;
+    return <Avatar kind="agent" size={20} seed={seed} working={working} color="var(--theme-accent, #D9C7A5)" style={tile} data-demo="agent-face" />;
+}
+
 /** The state of an agent, as one small mark. Apricot is kept for the agent that waits for the owner. */
 function StateMark({ state }: { state: AgentState }) {
     const label = agentStateLabels[state];
@@ -229,45 +302,44 @@ function StateMark({ state }: { state: AgentState }) {
     return <span role="img" aria-label={label} title={label} className="size-[7px] shrink-0 rounded-full" style={{ background: color, boxShadow: state === "needs-you" ? "0 0 0 3px rgba(242,166,90,0.16)" : undefined }} />;
 }
 
-/** Once the owner has answered, nothing waits for him any more, so the apricot leaves the screen. */
-function settled(state: AgentState, answered: boolean): AgentState {
-    return state === "needs-you" && answered ? "idle" : state;
-}
-
 function Counts({ added, removed, colored = false, className = "text-[12px]" }: { added: number | string; removed: number | string; colored?: boolean; className?: string }) {
     return (
         <span className={`shrink-0 whitespace-nowrap tabular-nums ${className}`} style={{ color: p.mute }}>
-            <span style={{ color: colored ? p.green : undefined }}>+{added}</span>
+            <span style={{ color: colored ? p.green : undefined }}>+{added.toLocaleString("en-US")}</span>
             <span className="ml-1.5" style={{ color: colored ? p.red : undefined }}>
                 {"−"}
-                {removed}
+                {removed.toLocaleString("en-US")}
             </span>
         </span>
     );
 }
 
 function FileGlyph({ path, size = 15 }: { path: string; size?: number }) {
-    const Icon = path.endsWith(".json") ? Braces : path.endsWith(".md") ? FileText : FileCode;
+    const Icon = path.endsWith(".json") ? Braces : /\.(md|txt)$/.test(path) ? FileText : FileCode;
     return <Icon size={size} strokeWidth={1.5} className="shrink-0" style={{ color: p.mute }} aria-hidden />;
 }
 
 // Workspaces -----------------------------------------------------------------------------------
 
+// ponytail: module-level, so the folded groups survive the panel being rebuilt when a workspace's layout comes back.
+let foldedGroups = new Set(["done"]);
+
 function WorkspacesPanel() {
-    const { workspace, selectWorkspace, approval } = useIde();
-    const [folded, setFolded] = useState<Set<string>>(new Set(["done"]));
+    const { workspace, selectWorkspace, agentOf } = useIde();
+    const [folded, setFolded] = useState(foldedGroups);
     const org = organizations.find((item) => item.id === workspace.org) ?? organizations[0];
     const fold = (id: string) =>
         setFolded((set) => {
             const next = new Set(set);
             if (next.has(id)) next.delete(id);
             else next.add(id);
+            foldedGroups = next;
             return next;
         });
 
     return (
         <div className="flex h-full flex-col">
-            <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces">
+            <nav className="min-h-0 flex-1 overflow-y-auto px-2 pb-3" aria-label="Workspaces" data-demo="workspaces">
                 {statusGroups.map((group) => {
                     const rows = workspaces.filter((item) => item.status === group.id);
                     const open = !folded.has(group.id);
@@ -283,33 +355,31 @@ function WorkspacesPanel() {
                             {open
                                 ? rows.map((row) => {
                                       const selected = row.id === workspace.id;
-                                      const state = settled(row.agent, approval !== "pending");
+                                      const state = agentOf(row.id);
                                       const speaks = state === "needs-you" || state === "error" || state === "unread";
                                       return (
                                           <button
                                               key={row.id}
                                               type="button"
                                               onClick={() => selectWorkspace(row.id)}
+                                              data-demo={`ws-${row.id}`}
                                               aria-current={selected ? "true" : undefined}
-                                              className={`mt-0.5 block w-full rounded-[10px] px-3 pb-2 pt-[7px] text-left transition-colors duration-150 ${selected ? "bg-[var(--press)]" : "hover:bg-[var(--tint)]"}`}
+                                              title={row.host !== "home" ? `${row.title}, on ${hosts[row.host].name}` : row.title}
+                                              className={`mt-0.5 flex h-8 w-full items-center gap-2 rounded-[10px] px-3 text-left transition-colors duration-150 ${selected ? "bg-[var(--press)]" : "hover:bg-[var(--tint)]"}`}
                                           >
-                                              <span className="flex items-center gap-2.5">
-                                                  <span className="min-w-0 flex-1 truncate text-[13px] leading-5" style={{ color: selected || speaks ? p.text : p.soft, fontWeight: selected ? 500 : 400 }}>
-                                                      {row.title}
-                                                  </span>
+                                              {/* A fixed slot, so every title starts at the same place whether or not the agent shows a mark. */}
+                                              <span className="flex w-[10px] shrink-0 justify-center">
                                                   <StateMark state={state} />
                                               </span>
-                                              <span className="mt-px flex items-center gap-2 text-[12px] leading-[18px]" style={{ color: selected ? p.soft : p.mute }}>
-                                                  {row.host !== "home" ? (
-                                                      <span className="shrink-0 rounded-[5px] px-1.5 text-[11px]" style={{ background: p.tint, color: p.soft }}>
-                                                          {hosts[row.host].name}
-                                                      </span>
-                                                  ) : null}
-                                                  <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap" style={{ maskImage: fadeRight, WebkitMaskImage: fadeRight }}>
-                                                      {row.preview}
-                                                  </span>
-                                                  <Counts added={compact(row.added)} removed={compact(row.removed)} className="text-[11.5px]" />
+                                              <span className="min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[13px] leading-5" style={{ color: selected || speaks ? p.text : p.soft, fontWeight: selected ? 500 : 400, maskImage: fadeRight, WebkitMaskImage: fadeRight }}>
+                                                  {row.title}
                                               </span>
+                                              {row.host !== "home" ? (
+                                                  <span className="shrink-0 rounded-[5px] px-1.5 text-[11px] leading-[18px]" style={{ background: p.tint, color: p.soft }}>
+                                                      {hosts[row.host].short}
+                                                  </span>
+                                              ) : null}
+                                              <Counts added={compact(row.added)} removed={compact(row.removed)} colored={selected} className="text-[11.5px]" />
                                           </button>
                                       );
                                   })
@@ -371,13 +441,17 @@ function ToolLine({ call }: { call: ToolCall }) {
 function ToolGroup({ block, id }: { block: Extract<ChatBlock, { type: "tools" }>; id: string }) {
     const { openTools, toggleTools } = useIde();
     const reduce = useReducedMotion();
-    const open = openTools.has(id);
+    const { toolsOpen } = useLook();
+    // With "Open tool groups" on, a click folds a group instead of opening it.
+    const open = openTools.has(id) !== toolsOpen;
     const only = block.calls.length === 1 ? block.calls[0] : null;
     return (
         <div>
             <button
                 type="button"
                 onClick={() => toggleTools(id)}
+                data-demo="tool-group"
+                data-tools={id}
                 aria-expanded={open}
                 className="group -mx-2 flex h-7 w-[calc(100%+16px)] items-center gap-2 rounded-lg px-2 text-left text-[13px] text-[var(--soft)] transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--text)]"
             >
@@ -412,7 +486,7 @@ function Approval({ block }: { block: Extract<ChatBlock, { type: "approval" }> }
     if (approval !== "pending") {
         const denied = approval === "denied";
         return (
-            <div className="flex max-w-[720px] items-center gap-4 rounded-[10px] px-3 py-2" style={{ background: "rgba(255,255,255,0.03)" }}>
+            <div data-demo="approval" className="flex max-w-[720px] items-center gap-4 rounded-[10px] px-3 py-2" style={{ background: "rgba(255,255,255,0.03)" }}>
                 <code className={`min-w-0 flex-1 truncate ${mono} text-[12.5px]`} style={{ color: p.soft }}>
                     {block.command}
                 </code>
@@ -425,6 +499,7 @@ function Approval({ block }: { block: Extract<ChatBlock, { type: "approval" }> }
     }
     return (
         <div
+            data-demo="approval"
             className="max-w-[720px] rounded-[12px] p-3.5"
             style={{
                 background: "linear-gradient(180deg, rgba(242,166,90,0.105), rgba(242,166,90,0.06))",
@@ -445,10 +520,10 @@ function Approval({ block }: { block: Extract<ChatBlock, { type: "approval" }> }
                 {block.command}
             </div>
             <div className="mt-3 flex items-center gap-2">
-                <button type="button" onClick={() => answerApproval("allowed")} className="h-[30px] rounded-[8px] px-3.5 text-[13px] font-medium transition-colors duration-150 hover:bg-white" style={{ background: p.text, color: p.ink }}>
+                <button type="button" data-demo="allow" onClick={() => answerApproval("allowed")} className="h-[30px] rounded-[8px] px-3.5 text-[13px] font-medium transition-colors duration-150 hover:bg-white" style={{ background: p.text, color: p.ink }}>
                     Allow
                 </button>
-                <button type="button" onClick={() => answerApproval("always")} className="h-[30px] rounded-[8px] bg-white/[0.08] px-3 text-[13px] transition-colors duration-150 hover:bg-white/[0.13]" style={{ color: p.text }}>
+                <button type="button" data-demo="always-allow" onClick={() => answerApproval("always")} className="h-[30px] rounded-[8px] bg-white/[0.08] px-3 text-[13px] transition-colors duration-150 hover:bg-white/[0.13]" style={{ color: p.text }}>
                     Always allow
                 </button>
                 <button type="button" onClick={() => answerApproval("denied")} className="ml-auto h-[30px] rounded-[8px] px-3 text-[13px] text-[#CDB9A3] transition-colors duration-150 hover:bg-white/[0.07] hover:text-[var(--text)]">
@@ -460,11 +535,12 @@ function Approval({ block }: { block: Extract<ChatBlock, { type: "approval" }> }
 }
 
 function Block({ block, id }: { block: ChatBlock; id: string }) {
+    const look = useLook();
     if (block.type === "text") {
         return (
             <RichText
                 text={block.text}
-                className="space-y-2.5 text-[13.5px] leading-[1.6]"
+                className="space-y-2.5 text-[length:var(--chat-size)] leading-[1.6]"
                 codeClassName={`whitespace-nowrap rounded-[5px] bg-white/[0.07] px-[5px] py-[2px] ${mono} text-[0.87em]`}
                 linkClassName="cursor-pointer rounded-sm font-medium underline decoration-white/25 decoration-1 underline-offset-4 transition-colors duration-150 hover:decoration-white/70"
                 boldClassName="font-medium"
@@ -474,8 +550,9 @@ function Block({ block, id }: { block: ChatBlock; id: string }) {
         );
     }
     if (block.type === "thinking") {
+        if (!look.thinking) return null;
         return (
-            <p className="text-[13px] leading-[1.55]" style={{ color: p.mute }}>
+            <p className="text-[length:calc(var(--chat-size)-0.5px)] leading-[1.55]" style={{ color: p.mute }}>
                 <span style={{ color: p.soft }}>Thought for {block.seconds}s.</span> {block.text}
             </p>
         );
@@ -484,18 +561,21 @@ function Block({ block, id }: { block: ChatBlock; id: string }) {
     return <Approval block={block} />;
 }
 
-function Message({ message, model }: { message: ChatMessage; model: string }) {
+function Message({ message, model, face }: { message: ChatMessage; model: string; face: string }) {
+    const { times } = useLook();
     if (message.role === "user") {
         return (
             <div className="flex flex-col items-end">
-                <div className="max-w-[80%] rounded-[14px] px-3.5 py-2" style={{ background: p.raised }}>
+                <div className="max-w-[80%] rounded-[14px] px-3.5 py-2" style={{ background: p.raised, boxShadow: p.card }}>
                     {message.blocks.map((block, index) =>
-                        block.type === "text" ? <RichText key={index} text={block.text} className="text-[13.5px] leading-[1.55]" codeClassName={`whitespace-nowrap rounded-[5px] bg-white/[0.08] px-[5px] py-[2px] ${mono} text-[0.87em]`} /> : null,
+                        block.type === "text" ? <RichText key={index} text={block.text} className="text-[length:var(--chat-size)] leading-[1.55]" codeClassName={`whitespace-nowrap rounded-[5px] bg-white/[0.08] px-[5px] py-[2px] ${mono} text-[0.87em]`} /> : null,
                     )}
                 </div>
-                <span className="mt-1 pr-1 text-[11.5px] tabular-nums" style={{ color: p.mute }}>
-                    {message.time}
-                </span>
+                {times ? (
+                    <span className="mt-1 pr-1 text-[11.5px] tabular-nums" style={{ color: p.mute }}>
+                        {message.time}
+                    </span>
+                ) : null}
             </div>
         );
     }
@@ -504,10 +584,13 @@ function Message({ message, model }: { message: ChatMessage; model: string }) {
             {message.blocks.map((block, index) => (
                 <Block key={index} block={block} id={`${message.id}-${index}`} />
             ))}
-            <p className="text-[11.5px] tabular-nums" style={{ color: p.mute }}>
-                {model} at {message.time}
-                {message.seconds ? `, worked for ${message.seconds}s` : ""}
-            </p>
+            {times ? (
+                <p className="flex items-center gap-2 text-[11.5px] tabular-nums" style={{ color: p.mute }}>
+                    <AgentFace seed={face} />
+                    {model} at {message.time}
+                    {message.seconds ? `, worked for ${message.seconds < 60 ? `${message.seconds}s` : message.seconds < 3600 ? `${Math.round(message.seconds / 60)}m` : `${Math.floor(message.seconds / 3600)}h ${Math.round((message.seconds % 3600) / 60)}m`}` : ""}
+                </p>
+            ) : null}
         </div>
     );
 }
@@ -534,11 +617,11 @@ function ChatView({ chat }: { chat: Chat }) {
                 ) : null}
                 <div className="space-y-6">
                     {chat.messages.map((message) => (
-                        <Message key={message.id} message={message} model={chat.model} />
+                        <Message key={message.id} message={message} model={chat.model} face={chat.id} />
                     ))}
                     {chat.state === "working" ? (
                         <div className="flex items-center gap-2.5 text-[13px]" style={{ color: p.soft }} role="status">
-                            <Working label="Working" />
+                            <AgentFace seed={chat.id} working />
                             {chat.model} is working
                         </div>
                     ) : null}
@@ -581,15 +664,19 @@ function MenuItem({ selected, onClick, children }: { selected: boolean; onClick:
 /** The message box of one chat. Each chat keeps its own unsent text, so two chats can sit side by side. */
 function Composer({ chat }: { chat: Chat }) {
     const { sendTo, model, setModel, effort, setEffort, workspace } = useIde();
+    const { sendWithCmd } = useLook();
+    const tags = useAgentTags();
     const [draft, setDraft] = useState("");
     const [menu, setMenu] = useState<"model" | "effort" | null>(null);
     const [menuLeft, setMenuLeft] = useState(0);
     const ref = useDismiss<HTMLDivElement>(menu !== null, () => setMenu(null));
-    const ready = draft.trim().length > 0;
+    const ready = draft.trim().length > 0 || tags.length > 0;
     const send = () => {
         if (!ready) return;
-        sendTo(chat.id, draft);
+        // The tags from the Data tab go with the message, as their labels (12.4).
+        sendTo(chat.id, [tags.map((tag) => `\`${tag.label}\``).join(" "), draft.trim()].filter(Boolean).join("\n"));
         setDraft("");
+        clearAgentTags();
     };
     // A menu opens above the box, with its text in line with the text of its button.
     const toggle = (name: "model" | "effort", button: HTMLButtonElement) => {
@@ -601,14 +688,22 @@ function Composer({ chat }: { chat: Chat }) {
         <div className={`${column} shrink-0 pb-4`}>
             <div
                 ref={ref}
-                className="relative rounded-[14px] shadow-[0_0_0_1px_rgba(255,255,255,0.05),0_20px_40px_-28px_rgba(8,8,6,0.9)] transition-shadow duration-150 focus-within:shadow-[0_0_0_1px_rgba(255,255,255,0.16),0_20px_40px_-28px_rgba(8,8,6,0.9)]"
+                className="relative rounded-[14px] transition-shadow duration-150 [box-shadow:0_0_0_1px_rgba(255,255,255,0.05),var(--theme-depth-card,0_0_#0000)] focus-within:[box-shadow:0_0_0_1px_rgba(255,255,255,0.16),var(--theme-depth-card,0_0_#0000)]"
                 style={{ background: p.raised }}
             >
+                {tags.length ? (
+                    <div className="flex flex-wrap gap-1.5 px-3 pt-3">
+                        {tags.map((tag) => (
+                            <AgentTagChip key={tag.label} tag={tag} onRemove={() => removeAgentTag(tag.label)} />
+                        ))}
+                    </div>
+                ) : null}
                 <textarea
                     value={draft}
                     onChange={(event) => setDraft(event.target.value)}
                     onKeyDown={(event) => {
-                        if (event.key === "Enter" && !event.shiftKey) {
+                        // Return sends, or ⌘ Return when the owner chose it (Chat: Send with); the other Return is a new line.
+                        if (event.key === "Enter" && !event.shiftKey && (!sendWithCmd || event.metaKey || event.ctrlKey)) {
                             event.preventDefault();
                             send();
                         }
@@ -712,12 +807,17 @@ function ChatPanel({ params }: IDockviewPanelProps<PanelParams>) {
 // A file ---------------------------------------------------------------------------------------
 
 function FilePanel({ params }: IDockviewPanelProps<PanelParams>) {
-    const { canGoBack, goBack } = useIde();
+    const { canGoBack, goBack, changes } = useIde();
+    const look = useLook();
     const path = params.id ?? "";
     const parts = path.split("/");
+    const binary = changes.find((change) => change.path === path)?.bytes;
+    // An env file opens organized, with "Raw" at the top right (v11-env.tsx).
+    const env = isEnvFile(path) && binary === undefined;
+    const envMode = useEnvMode();
     return (
         <div className="@container flex h-full flex-col">
-            <div className="flex h-8 shrink-0 items-center gap-2 pl-3 pr-5 text-[12.5px]">
+            <div className={`flex h-8 shrink-0 items-center gap-2 pl-3 text-[12.5px] ${env ? "pr-2.5" : "pr-5"}`}>
                 <IconButton label="Go back to the previous place" disabled={!canGoBack} onClick={goBack}>
                     <ArrowLeft size={14} strokeWidth={stroke} />
                 </IconButton>
@@ -733,13 +833,27 @@ function FilePanel({ params }: IDockviewPanelProps<PanelParams>) {
                         </Fragment>
                     ))}
                 </span>
-                <span className="ml-auto hidden shrink-0 pl-4 text-[12px] @[620px]:block" style={{ color: p.mute }}>
-                    Hold {"⌘"} and click a name to open its definition
-                </span>
+                {env ? (
+                    <span className="ml-auto pl-4">
+                        <EnvModeSwitch mode={envMode.mode} onChange={envMode.choose} />
+                    </span>
+                ) : look.hint ? (
+                    <span className="ml-auto hidden shrink-0 pl-4 text-[12px] @[620px]:block" style={{ color: p.mute }}>
+                        Hold {"⌘"} and click a name to open its definition
+                    </span>
+                ) : null}
             </div>
-            <div className="min-h-0 flex-1 overflow-auto">
-                <CodeView path={path} syntax={syntax} chrome={codeChrome} className={`${mono} text-[12.5px] leading-[20px]`} gutterWidth={58} padTop={6} />
-            </div>
+            {binary !== undefined ? (
+                <p className="px-5 pt-3 text-[12.5px]" style={{ color: p.mute }}>
+                    A binary file, {size(binary)}. There are no lines to show.
+                </p>
+            ) : env && envMode.mode === "organized" ? (
+                <EnvView path={path} onRaw={() => envMode.show("raw")} />
+            ) : (
+                <div className="min-h-0 flex-1 overflow-auto">
+                    <CodeView path={path} syntax={look.syntax} chrome={codeChrome} className={`${mono} text-[length:var(--code-size)] leading-[var(--code-leading)]`} gutterWidth={58} padTop={6} />
+                </div>
+            )}
         </div>
     );
 }
@@ -797,6 +911,7 @@ function Tree({ nodes, depth }: { nodes: TreeNode[]; depth: number }) {
 }
 
 function FilesPanel() {
+    const { fileTree } = useIde();
     return (
         <div className="h-full overflow-y-auto px-2 pb-4">
             <Tree nodes={fileTree} depth={0} />
@@ -804,76 +919,162 @@ function FilesPanel() {
     );
 }
 
+/** "57 KB", for a binary file. */
+const size = (bytes: number) => (bytes < 1024 ? `${bytes} bytes` : bytes < 1024 * 1024 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
+
 function ChangesPanel() {
-    const { selectedChange, setSelectedChange, openFile } = useIde();
+    const { changes, selectedChange, setSelectedChange } = useIde();
     const change = changes.find((item) => item.path === selectedChange) ?? changes[0];
-    const fade = "linear-gradient(to right, #000 calc(100% - 40px), transparent)";
+    const listRef = useRef<HTMLDivElement>(null);
+    const [overflows, setOverflows] = useState(false);
+    // A long list scrolls on its own and keeps the diff in view; the file picked elsewhere (a chat link) is scrolled to.
+    useLayoutEffect(() => {
+        const list = listRef.current;
+        if (!list) return;
+        setOverflows(list.scrollHeight > list.clientHeight);
+        list.querySelector('[aria-current="true"]')?.scrollIntoView({ block: "nearest" });
+    }, [change?.path, changes.length]);
+    if (!change) return <Quiet title="No changes yet" detail="The agent has not edited a file on this branch." />;
     return (
         <div className="flex h-full flex-col">
-            <div className="shrink-0 px-2 pb-2.5">
+            <div ref={listRef} className="max-h-[40%] shrink-0 overflow-y-auto px-2 pb-2.5 [scrollbar-width:thin]" style={{ borderBottom: overflows ? `1px solid ${p.line}` : undefined }}>
                 {changes.map((item) => {
                     const selected = item.path === change.path;
+                    const from = item.oldPath ? (dirName(item.oldPath) === dirName(item.path) ? baseName(item.oldPath) : dirName(item.oldPath)) : null;
                     return (
                         <button
                             key={item.path}
                             type="button"
                             onClick={() => setSelectedChange(item.path)}
                             aria-current={selected ? "true" : undefined}
+                            title={item.oldPath ? `${item.oldPath} → ${item.path}` : item.isDeleted ? `${item.path}, deleted` : item.path}
                             className={`flex h-8 w-full items-center gap-2 rounded-lg px-3 text-left text-[13px] transition-colors duration-150 ${selected ? "bg-[var(--press)]" : "hover:bg-[var(--tint)]"}`}
                         >
                             <FileGlyph path={item.path} />
-                            <span className="shrink-0" style={{ color: selected ? p.text : p.soft }}>
+                            <span className={`min-w-0 truncate ${item.isDeleted ? "line-through decoration-1" : ""}`} style={{ color: item.isDeleted ? p.mute : selected ? p.text : p.soft }}>
                                 {baseName(item.path)}
                             </span>
-                            <span className="min-w-0 flex-1 truncate text-[12px]" style={{ color: p.mute }}>
-                                {dirName(item.path)}
+                            <span className="min-w-0 flex-[1_1_0] truncate text-[12px]" style={{ color: p.mute }}>
+                                {from ? `from ${from}` : dirName(item.path)}
                             </span>
-                            <Counts added={item.added} removed={item.removed} colored />
+                            {item.bytes !== undefined || (item.oldPath && !item.diff.length) ? (
+                                <span className="shrink-0 text-[12px]" style={{ color: p.mute }}>
+                                    {item.bytes !== undefined ? "Binary" : "Moved"}
+                                </span>
+                            ) : (
+                                <Counts added={item.added} removed={item.removed} colored />
+                            )}
                         </button>
                     );
                 })}
             </div>
-            <div className={`min-h-0 flex-1 overflow-auto ${mono} text-[12.5px] leading-[20px] [scrollbar-width:none]`} style={{ maskImage: fade, WebkitMaskImage: fade }}>
-                <div className="min-w-max pb-8">
-                    {change.diff.map((line, index) => {
-                        if (line.kind === "hunk") {
-                            // The raw "@@ -6,10 +6,14 @@" says nothing to a reader. The name of the place does.
-                            const place = line.text.replace(/^@@.*?@@\s*/, "");
-                            return (
-                                <div key={index} className={`whitespace-pre pl-5 pr-10 ${index === 0 ? "pb-1.5" : "pb-1.5 pt-4"}`} style={{ color: p.mute }}>
-                                    {place || `From line ${change.diff[index + 1]?.newLine ?? 1}`}
-                                </div>
-                            );
-                        }
-                        const tone = line.kind === "add" ? p.green : line.kind === "del" ? p.red : undefined;
+            <Diff key={change.path} change={change} />
+        </div>
+    );
+}
+
+/** A diff as rows of one height, so only the rows in view are drawn: a hunk opens with a blank row (but the first) and the name of its place. */
+type DiffRow = { kind: "gap" } | { kind: "place"; text: string } | DiffLine;
+
+function Diff({ change }: { change: Change }) {
+    const { openFile } = useIde();
+    const look = useLook();
+    const diffRows = useMemo(
+        () =>
+            change.diff.flatMap((line, index): DiffRow[] => {
+                if (line.kind !== "hunk") return [line];
+                // The raw "@@ -6,10 +6,14 @@" says nothing to a reader. The name of the place does.
+                const place = { kind: "place" as const, text: line.text.replace(/^@@.*?@@\s*/, "") || `From line ${change.diff[index + 1]?.newLine ?? 1}` };
+                return index === 0 ? [place] : [{ kind: "gap" }, place];
+            }),
+        [change],
+    );
+    const width = useMemo(() => widest(change.diff.map((line) => line.text)), [change]);
+    const rows = useRowWindow(diffRows.length);
+    const fade = "linear-gradient(to right, #000 calc(100% - 40px), transparent)";
+    const code = `${mono} text-[length:var(--code-size)] leading-[var(--code-leading)]`;
+    const note = (text: string) => (
+        <p className="px-5 pb-1.5 pt-2 text-[12.5px]" style={{ color: p.mute }}>
+            {text}
+        </p>
+    );
+
+    if (change.bytes !== undefined) return note(`A binary file, ${size(change.bytes)}. There are no lines to show.`);
+    if (!change.diff.length) return note(change.oldPath ? `Moved from ${change.oldPath}, with nothing changed inside.` : "Nothing changed inside.");
+    return (
+        <div className={`min-h-0 flex-1 overflow-auto ${code} [scrollbar-width:none]`} style={{ maskImage: fade, WebkitMaskImage: fade }}>
+            {change.oldPath ? <div className="font-sans">{note(`Moved from ${change.oldPath}`)}</div> : null}
+            {change.isDeleted ? <div className="font-sans">{note("Deleted on this branch")}</div> : null}
+            <div ref={rows.ref} className="min-w-max" style={{ paddingTop: rows.top, paddingBottom: rows.bottom + 32, minWidth: `calc(122px + ${width}ch)` }}>
+                {diffRows.slice(rows.start, rows.end).map((line, offset) => {
+                    const index = rows.start + offset;
+                    if (line.kind === "gap") return <div key={index} data-row aria-hidden className="whitespace-pre"> </div>;
+                    if (line.kind === "place" || line.kind === "hunk") {
                         return (
-                            <button
-                                key={index}
-                                type="button"
-                                onClick={() => openFile(change.path, line.newLine)}
-                                title={line.newLine ? `Open at line ${line.newLine}` : "Open the file"}
-                                className="flex w-full whitespace-pre text-left transition-shadow duration-100 hover:shadow-[inset_0_0_0_999px_rgba(255,255,255,0.04)]"
-                                style={{ background: line.kind === "add" ? "rgba(123,197,143,0.085)" : line.kind === "del" ? "rgba(229,133,123,0.09)" : undefined }}
-                            >
-                                <span className="w-[46px] shrink-0 select-none text-right tabular-nums" style={{ color: tone ?? p.faint, opacity: tone ? 0.6 : 1 }}>
-                                    {line.newLine ?? line.oldLine}
-                                </span>
-                                <span className="w-7 shrink-0 select-none text-center" style={{ color: tone }}>
-                                    {line.kind === "add" ? "+" : line.kind === "del" ? "−" : ""}
-                                </span>
-                                <span className="pr-12">
-                                    <CodeLine text={line.text} path={change.path} syntax={syntax} />
-                                </span>
-                            </button>
+                            <div key={index} data-row className="whitespace-pre pl-5 pr-10" style={{ color: p.mute }}>
+                                {line.text}
+                            </div>
                         );
-                    })}
-                </div>
+                    }
+                    const tone = line.kind === "add" ? p.green : line.kind === "del" ? p.red : undefined;
+                    const body = (
+                        <>
+                            <span className="w-[46px] shrink-0 select-none text-right tabular-nums" style={{ color: tone ?? p.faint, opacity: tone ? 0.6 : 1 }}>
+                                {line.newLine ?? line.oldLine}
+                            </span>
+                            <span className="w-7 shrink-0 select-none text-center" style={{ color: tone }}>
+                                {line.kind === "add" ? "+" : line.kind === "del" ? "−" : ""}
+                            </span>
+                            <span className="pr-12">
+                                <CodeLine text={line.text} path={change.path} syntax={look.syntax} />
+                            </span>
+                        </>
+                    );
+                    const background = line.kind === "add" ? "rgba(123,197,143,0.085)" : line.kind === "del" ? "rgba(229,133,123,0.09)" : undefined;
+                    // A deleted file is in no tree, so its lines open nothing.
+                    if (change.isDeleted) {
+                        return (
+                            <div key={index} data-row className="flex w-full whitespace-pre" style={{ background }}>
+                                {body}
+                            </div>
+                        );
+                    }
+                    return (
+                        <button
+                            key={index}
+                            type="button"
+                            data-row
+                            onClick={() => openFile(change.path, line.newLine)}
+                            title={line.newLine ? `Open at line ${line.newLine}` : "Open the file"}
+                            className="flex w-full whitespace-pre text-left transition-shadow duration-100 hover:shadow-[inset_0_0_0_999px_rgba(255,255,255,0.04)]"
+                            style={{ background }}
+                        >
+                            {body}
+                        </button>
+                    );
+                })}
             </div>
         </div>
     );
 }
 
+/** What a tool says when it has nothing to show. */
+function Quiet({ title, detail }: { title: string; detail: string }) {
+    return (
+        <div className="px-5 pt-3">
+            <p className="text-[13px]" style={{ color: p.soft }}>
+                {title}
+            </p>
+            <p className="mt-1 text-[12.5px] leading-[1.5]" style={{ color: p.mute }}>
+                {detail}
+            </p>
+        </div>
+    );
+}
+
 function ChecksPanel() {
+    const { checks } = useIde();
+    if (!checks.length) return <Quiet title="No checks yet" detail="They run on GitHub once the branch has a pull request." />;
     return (
         <div className="h-full overflow-y-auto px-2">
             {checks.map((check) => (
@@ -897,6 +1098,15 @@ function ChecksPanel() {
 function SearchPanel() {
     const { query, setQuery, results, resultCount, openFile } = useIde();
     const inputRef = useSearchInputFocus();
+    // ponytail: the first 500 matching lines, as a list to read, not to scroll through; window the rows if 500 is ever too few.
+    let room = 500;
+    const shown = results.flatMap((file) => {
+        if (room <= 0) return [];
+        const matches = file.matches.slice(0, room);
+        room -= matches.length;
+        return [{ ...file, matches }];
+    });
+    const hidden = results.reduce((sum, file) => sum + file.matches.length, 0) - shown.reduce((sum, file) => sum + file.matches.length, 0);
     // The search tab is for typing, so it takes the keyboard when it comes forward.
     useEffect(() => inputRef.current?.focus(), [inputRef]);
     return (
@@ -915,11 +1125,11 @@ function SearchPanel() {
                     />
                 </label>
                 <p className="mt-2.5 px-2 text-[12px]" style={{ color: p.mute }}>
-                    {results.length ? `${resultCount} results in ${results.length} files` : query.trim().length < 2 ? "Type two letters or more." : "Nothing found."}
+                    {results.length ? `${resultCount.toLocaleString("en-US")} result${resultCount === 1 ? "" : "s"} in ${results.length.toLocaleString("en-US")} file${results.length === 1 ? "" : "s"}` : query.trim().length < 2 ? "Type two letters or more." : "Nothing found."}
                 </p>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-4">
-                {results.map((file) => (
+                {shown.map((file) => (
                     <div key={file.path} className="mt-2.5 first:mt-0.5">
                         <div className="flex h-7 items-center gap-2 px-3 text-[13px]">
                             <FileGlyph path={file.path} />
@@ -932,7 +1142,7 @@ function SearchPanel() {
                         </div>
                         {file.matches.map((match) => (
                             <button key={match.line} type="button" onClick={() => openFile(file.path, match.line)} className="flex h-[26px] w-full items-center gap-3 rounded-lg pl-3 pr-3 text-left transition-colors duration-150 hover:bg-[var(--tint)]">
-                                <span className={`w-[15px] shrink-0 text-right ${mono} text-[11.5px] tabular-nums`} style={{ color: p.faint }}>
+                                <span className={`min-w-[15px] shrink-0 text-right ${mono} text-[11.5px] tabular-nums`} style={{ color: p.faint, width: `${String(file.matches.at(-1)?.line ?? 1).length}ch` }}>
                                     {match.line}
                                 </span>
                                 <span className={`truncate ${mono} text-[12px]`} style={{ color: p.soft }}>
@@ -942,6 +1152,11 @@ function SearchPanel() {
                         ))}
                     </div>
                 ))}
+                {hidden ? (
+                    <p className="px-3 pt-4 text-[12px]" style={{ color: p.mute }}>
+                        {hidden.toLocaleString("en-US")} more lines match. Type more to narrow the search.
+                    </p>
+                ) : null}
             </div>
         </div>
     );
@@ -952,13 +1167,19 @@ function SearchPanel() {
 const termColor: Record<TermLine["kind"], string> = { prompt: p.text, out: p.soft, ok: p.soft, err: p.red, dim: p.mute, head: p.text };
 
 function TerminalPanel({ params }: IDockviewPanelProps<PanelParams>) {
-    const terminal = terminals.find((item) => item.id === params.id) ?? terminals[0];
+    const { terminals, terminalCwd } = useIde();
+    const terminal = terminals.find((item) => item.id === params.id);
     const ref = useRef<HTMLDivElement>(null);
+    const look = useLook();
     // A terminal shows its last line, where the caret is.
     useEffect(() => {
         const element = ref.current;
         if (element) element.scrollTop = element.scrollHeight;
-    }, [terminal.id]);
+    }, [terminal?.id]);
+    if (!terminal) return null;
+    // The caret follows Terminal: Cursor and Blinking cursor, and scales with the font.
+    const shape = look.cursor === "bar" ? "h-[1.15em] w-[2px] translate-y-[0.22em]" : look.cursor === "underline" ? "h-[2px] w-[0.6em]" : "h-[1.15em] w-[0.6em] translate-y-[0.22em]";
+    const caret = <span className={`${look.blink ? "ide-caret " : ""}inline-block rounded-[1px] ${shape}`} style={{ background: p.soft }} />;
     const prompt = (
         <>
             <span style={{ color: p.mute }}>{terminalCwd}</span>
@@ -966,15 +1187,15 @@ function TerminalPanel({ params }: IDockviewPanelProps<PanelParams>) {
         </>
     );
     return (
-        <div ref={ref} className={`h-full overflow-y-auto px-5 pb-4 ${mono} text-[12.5px] leading-[20px]`} style={{ maskImage: fadeTop, WebkitMaskImage: fadeTop }}>
+        <div ref={ref} className={`h-full overflow-y-auto px-5 pb-4 ${mono} text-[length:var(--term-size)] leading-[var(--term-leading)]`} style={{ maskImage: fadeTop, WebkitMaskImage: fadeTop }}>
             {terminal.lines.map((line, index) =>
                 line.kind === "prompt" ? (
-                    <div key={index} className="mt-2 whitespace-pre-wrap break-words first:mt-0">
+                    <div key={index} className="mt-2 whitespace-pre-wrap break-all first:mt-0">
                         {prompt}
                         <span style={{ color: termColor.prompt }}>{line.text}</span>
                     </div>
                 ) : (
-                    <div key={index} className="min-h-[20px] whitespace-pre-wrap break-words" style={{ color: termColor[line.kind] }}>
+                    <div key={index} className="min-h-[20px] whitespace-pre-wrap break-all" style={{ color: termColor[line.kind] }}>
                         {line.text.split("✔").map((piece, pieceIndex) => (
                             <Fragment key={pieceIndex}>
                                 {pieceIndex > 0 ? <span style={{ color: p.green }}>{"✔"}</span> : null}
@@ -984,9 +1205,10 @@ function TerminalPanel({ params }: IDockviewPanelProps<PanelParams>) {
                     </div>
                 ),
             )}
-            <div className="mt-2">
-                {prompt}
-                <span className="ide-caret inline-block h-[15px] w-[7px] translate-y-[3px] rounded-[1px]" style={{ background: p.soft }} />
+            {/* A command that still runs holds the terminal: no prompt yet, only the caret. */}
+            <div className={terminal.running ? "" : "mt-2"}>
+                {terminal.running ? null : prompt}
+                {caret}
             </div>
         </div>
     );
@@ -996,15 +1218,17 @@ function TerminalPanel({ params }: IDockviewPanelProps<PanelParams>) {
 
 /** One tab: a name, the one small thing worth knowing about it, and a way to close it. A double click gives its panel the whole window, and back. */
 function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelParams>) {
-    const { chats, approval } = useIde();
+    const { chats, changes, checks, terminals } = useIde();
+    const { tabCounts } = useLook();
     const { kind, id } = params;
     const passed = checks.filter((check) => check.state === "passed").length;
     const chat = kind === "chat" ? chats.find((item) => item.id === id) : undefined;
     const terminal = kind === "terminal" ? terminals.find((item) => item.id === id) : undefined;
-    const aside = kind === "changes" ? String(changes.length) : kind === "checks" ? `${passed}/${checks.length}` : terminal ? hosts[terminal.host].name : null;
+    const aside = kind === "changes" && tabCounts ? String(changes.length) : kind === "checks" && tabCounts && checks.length ? `${passed}/${checks.length}` : terminal ? hosts[terminal.host].name : null;
     return (
         <div
             className="flex h-full items-center gap-2 px-2.5 text-[13px]"
+            data-demo={`tab-${api.id}`}
             data-shot={kind === "files" || kind === "checks" ? kind : undefined}
             title={kind === "file" ? id : undefined}
             onDoubleClick={() => (containerApi.hasMaximizedGroup() ? containerApi.exitMaximizedGroup() : api.maximize())}
@@ -1013,13 +1237,15 @@ function DockTab({ api, containerApi, params }: IDockviewPanelHeaderProps<PanelP
             }}
         >
             {kind === "file" && id ? <FileGlyph path={id} size={14} /> : null}
+            {kind === "data" ? <Database size={14} strokeWidth={stroke} className="shrink-0" style={{ color: p.mute }} aria-hidden /> : null}
+            {kind === "dashboard" ? <LayoutDashboard size={14} strokeWidth={stroke} className="shrink-0" style={{ color: p.mute }} aria-hidden /> : null}
             <span className={terminal ? `${mono} text-[12.5px]` : ""}>{chat?.title ?? api.title}</span>
             {aside ? (
                 <span className="-ml-0.5 text-[12px] tabular-nums" style={{ color: p.mute }}>
                     {aside}
                 </span>
             ) : null}
-            {chat ? <StateMark state={settled(chat.state, approval !== "pending")} /> : null}
+            {chat ? <StateMark state={chat.state} /> : null}
             <button type="button" aria-label={`Close ${chat?.title ?? api.title}`} title="Close" onClick={() => api.close()} onDoubleClick={(event) => event.stopPropagation()} className="dock-close -mr-1.5 size-5 items-center justify-center rounded-md text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.08] hover:text-[var(--text)]">
                 <X size={13} strokeWidth={stroke} />
             </button>
@@ -1049,19 +1275,27 @@ function PopItem({ onClick, children }: { onClick: () => void; children: React.R
     );
 }
 
-/** After the tabs of every group: a "+" that starts a new chat here, or opens a tab that was closed. */
+const toolIcon = { workspaces: Layers, changes: FileDiff, files: FolderTree, checks: ListChecks, search: Search } as const;
+
+/** After the tabs of every group: a "+" that starts a new chat here, opens any tool (or brings it forward), or opens a closed chat or terminal again. */
 function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
-    const { chats, newChat } = useIde();
-    const [menu, setMenu] = useState<{ anchor: DOMRect; closed: PanelDef[] } | null>(null);
+    const { chats, terminals, newChat } = useIde();
+    const [menu, setMenu] = useState<{ anchor: DOMRect; tools: PanelDef[]; closed: PanelDef[] } | null>(null);
+    const toggle = (event: React.MouseEvent<HTMLButtonElement>) => {
+        if (menu) return setMenu(null);
+        const defs = allPanels(chats, terminals);
+        // The tools have no id of their own; chats and terminals do.
+        setMenu({ anchor: event.currentTarget.getBoundingClientRect(), tools: defs.filter((def) => !def.params.id), closed: defs.filter((def) => def.params.id && !containerApi.getPanel(def.id)) });
+    };
     return (
         <div className="flex h-full items-center pl-1">
             <button
                 type="button"
                 aria-label="New tab"
-                title="New chat, or open a closed tab"
+                title="New chat, or open a tool or a closed tab"
                 aria-haspopup="menu"
                 aria-expanded={menu !== null}
-                onClick={(event) => setMenu(menu ? null : { anchor: event.currentTarget.getBoundingClientRect(), closed: allPanels(chats).filter((def) => !containerApi.getPanel(def.id)) })}
+                onClick={toggle}
                 className="flex size-7 shrink-0 items-center justify-center rounded-lg text-[var(--mute)] transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--text)] aria-expanded:bg-[var(--tint)] aria-expanded:text-[var(--text)]"
             >
                 <Plus size={15} strokeWidth={stroke} />
@@ -1077,6 +1311,44 @@ function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
                     >
                         New chat
                     </PopItem>
+                    <PopItem
+                        onClick={() => {
+                            openDataTab(containerApi, "home", group.id);
+                            setMenu(null);
+                        }}
+                    >
+                        <Database size={14} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
+                        Data
+                        <span className="ml-auto text-[12px] tabular-nums" style={{ color: p.mute }}>
+                            {connections.length} connections
+                        </span>
+                    </PopItem>
+                    <PopItem
+                        onClick={() => {
+                            openDashboardTab(containerApi, undefined, group.id);
+                            setMenu(null);
+                        }}
+                    >
+                        <LayoutDashboard size={14} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
+                        Dashboard
+                    </PopItem>
+                    {menu.tools.map((def) => {
+                        const Icon = toolIcon[def.params.kind as keyof typeof toolIcon];
+                        return (
+                            <PopItem
+                                key={def.id}
+                                onClick={() => {
+                                    const open = containerApi.getPanel(def.id);
+                                    if (open) open.api.setActive();
+                                    else containerApi.addPanel<PanelParams>({ ...def, position: { referenceGroup: group.id } });
+                                    setMenu(null);
+                                }}
+                            >
+                                <Icon size={14} strokeWidth={stroke} style={{ color: p.soft }} aria-hidden />
+                                {def.title}
+                            </PopItem>
+                        );
+                    })}
                     {menu.closed.length ? (
                         <div className="px-2.5 pb-1 pt-2.5 text-[12px]" style={{ color: p.mute }}>
                             Open again
@@ -1106,41 +1378,77 @@ function GroupActions({ containerApi, group }: IDockviewHeaderActionsProps) {
 
 /** What the window shows when every tab was closed: a way back. */
 function EmptyDock({ containerApi }: IWatermarkPanelProps) {
-    const { chats } = useIde();
+    const { chats, terminals } = useIde();
     return (
         <div className="flex h-full flex-col items-center justify-center gap-4 text-center">
             <p className="text-[14px]" style={{ color: p.soft }}>
                 Every tab is closed.
             </p>
-            <button type="button" onClick={() => buildDefault(containerApi, chats)} className="h-8 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors duration-150 hover:bg-white" style={{ background: p.text, color: p.ink }}>
+            <button type="button" onClick={() => buildDefault(containerApi, chats, terminals)} className="h-8 rounded-[9px] px-3.5 text-[13px] font-medium transition-colors duration-150 hover:bg-white" style={{ background: p.text, color: p.ink }}>
                 Open the usual layout
             </button>
         </div>
     );
 }
 
+/** A Data page in a tab. A link inside it opens the next page as a tab of the same group. */
+function DataPanel({ params, api, containerApi }: IDockviewPanelProps<PanelParams>) {
+    const module = dataPageById.get(params.id ?? "home");
+    if (!module) return null;
+    return (
+        <DataNavProvider value={{ standalone: false, open: (page) => openDataTab(containerApi, page, api.group.id) }}>
+            <DataPageView module={module} />
+        </DataNavProvider>
+    );
+}
+
+/** The Dashboard in a tab: every workspace, agent and Mac. */
+function DashboardPanel() {
+    return <DashboardView />;
+}
+
+/** Every panel carries its id (`data-demo="panel-changes"`, `panel-chat:tie-rule`), so the landing page's tour can point at it. */
+/** The work (chats, files, pages) is lit; the tools around it sit back in the frame (surfacesOf in theme-explorer). */
+const workKinds = new Set<Kind>(["chat", "file", "data", "dashboard"]);
+
+function tagged(Panel: (props: IDockviewPanelProps<PanelParams>) => React.ReactNode) {
+    return function Tagged(props: IDockviewPanelProps<PanelParams>) {
+        return (
+            <div className="h-full" data-demo={`panel-${props.api.id}`} data-surface={workKinds.has(props.params.kind) ? "work" : "frame"}>
+                <Panel {...props} />
+            </div>
+        );
+    };
+}
+
 const components = {
-    workspaces: WorkspacesPanel,
-    chat: ChatPanel,
-    file: FilePanel,
-    changes: ChangesPanel,
-    files: FilesPanel,
-    checks: ChecksPanel,
-    search: SearchPanel,
-    terminal: TerminalPanel,
+    data: tagged(DataPanel),
+    dashboard: tagged(DashboardPanel),
+    workspaces: tagged(WorkspacesPanel),
+    chat: tagged(ChatPanel),
+    file: tagged(FilePanel),
+    changes: tagged(ChangesPanel),
+    files: tagged(FilesPanel),
+    checks: tagged(ChecksPanel),
+    search: tagged(SearchPanel),
+    terminal: tagged(TerminalPanel),
 };
 
 // The window -------------------------------------------------------------------------------------
 
-export default function GraphiteDock() {
-    const { workspace, chats, chat, openFiles, activeFile, openKey, searchFocusKey, selectChat, closeFile } = useIde();
+/** `statusBar`: off in the frame of the landing page, whose tour knows the window without it. */
+export default function GraphiteDock({ statusBar = true }: { statusBar?: boolean }) {
+    const { workspace, chats, chat, terminals, openFiles, activeFile, openKey, searchFocusKey, selectChat, closeFile } = useIde();
     const [dock, setDock] = useState<DockviewApi | null>(null);
+    const { split, gap } = useThemeLook();
+    const theme = useMemo(() => dockTheme(split, gap), [split, gap]);
     // The docking library calls back outside React, so it reads the newest state from here.
     // `known` holds the chats that already had their tab once: a chat whose tab was closed must not come back by itself.
-    const latest = useRef({ chats, openFiles, chatId: chat.id, selectChat, closeFile, mounted: true, rebuilding: false, known: new Set(chats.map((item) => item.id)) });
-    Object.assign(latest.current, { chats, openFiles, chatId: chat.id, selectChat, closeFile });
+    // `workspaceId` is the workspace the tabs show now; it trails the state for a moment when the owner picks another one.
+    const latest = useRef({ workspaceId: workspace.id, chats, terminals, openFiles, chatId: chat.id, selectChat, closeFile, mounted: true, rebuilding: false, known: new Set(chats.map((item) => item.id)) });
+    Object.assign(latest.current, { chats, terminals, openFiles, chatId: chat.id, selectChat, closeFile });
 
-    /** Makes the tabs match the state: a tab for each new chat and each open file, and none for a file that was closed. */
+    /** Makes the tabs match the state: a tab for each new chat and each open file, and none for what is gone. */
     const sync = useCallback((api: DockviewApi) => {
         const state = latest.current;
         const home = () => (api.getPanel(`chat:${state.chatId}`) ?? api.panels.find((panel) => panel.id.startsWith("chat:")) ?? api.panels[0])?.group;
@@ -1158,9 +1466,41 @@ export default function GraphiteDock() {
             api.addPanel<PanelParams>({ id: `file:${path}`, component: "file", title: baseName(path), params: { kind: "file", id: path }, position: group ? { referenceGroup: group.id } : undefined, inactive: true });
         }
         for (const panel of [...api.panels]) {
-            const stale = (panel.id.startsWith("file:") && !state.openFiles.includes(panel.id.slice(5))) || (panel.id.startsWith("chat:") && !state.chats.some((item) => `chat:${item.id}` === panel.id));
+            const [kind, ...rest] = panel.id.split(":");
+            const key = rest.join(":");
+            const stale =
+                (kind === "file" && !state.openFiles.includes(key)) || (kind === "chat" && !state.chats.some((item) => item.id === key)) || (kind === "term" && !state.terminals.some((item) => item.id === key));
             if (stale) panel.api.close();
         }
+    }, []);
+
+    /** A file whose tab was closed in a saved layout stays closed. */
+    const keepClosedFiles = useCallback((api: DockviewApi) => {
+        const state = latest.current;
+        for (const path of state.openFiles) if (!api.getPanel(`file:${path}`)) state.closeFile(path);
+        state.openFiles = state.openFiles.filter((path) => api.getPanel(`file:${path}`));
+    }, []);
+
+    /**
+     * The first visit to a workspace: its chats, files and terminals take the places of the ones before,
+     * so the window keeps its shape: the workspaces, the tools and the terminals stay where the owner put them.
+     */
+    const swapIn = useCallback((api: DockviewApi) => {
+        const state = latest.current;
+        const before = api.panels.filter((panel) => /^(chat|file|term):/.test(panel.id));
+        const active = api.activePanel;
+        let chatGroup = (active && /^(chat|file):/.test(active.id) ? active.group : undefined) ?? before.find((panel) => /^(chat|file):/.test(panel.id))?.group;
+        let termGroup = before.find((panel) => panel.id.startsWith("term:"))?.group;
+        for (const item of state.chats) {
+            state.known.add(item.id);
+            const position = chatGroup ? { referenceGroup: chatGroup.id } : api.getPanel("workspaces") ? { referencePanel: "workspaces", direction: "right" as const } : undefined;
+            chatGroup = api.addPanel<PanelParams>({ id: `chat:${item.id}`, component: "chat", title: item.title, params: { kind: "chat", id: item.id }, position, inactive: item.id !== state.chatId }).group;
+        }
+        for (const [index, item] of state.terminals.entries()) {
+            const position = termGroup ? { referenceGroup: termGroup.id } : api.getPanel("changes") ? { referencePanel: "changes", direction: "below" as const } : undefined;
+            termGroup = api.addPanel<PanelParams>({ id: `term:${item.id}`, component: "terminal", title: item.title, params: { kind: "terminal", id: item.id }, position, inactive: index > 0, initialHeight: 250 }).group;
+        }
+        for (const panel of before) if (!(panel.id.startsWith("file:") && state.openFiles.includes(panel.id.slice(5)))) panel.api.close();
     }, []);
 
     const onReady = (event: DockviewReadyEvent) => {
@@ -1168,27 +1508,27 @@ export default function GraphiteDock() {
         const state = latest.current;
         let restored = false;
         try {
-            const saved = localStorage.getItem(LAYOUT_KEY);
+            const saved = readLayout(state.workspaceId);
             if (saved) {
-                api.fromJSON(JSON.parse(saved));
+                api.fromJSON(saved);
                 restored = true;
-                // A file whose tab was closed before the reload stays closed.
-                for (const path of state.openFiles) if (!api.getPanel(`file:${path}`)) state.closeFile(path);
-                state.openFiles = state.openFiles.filter((path) => api.getPanel(`file:${path}`));
+                keepClosedFiles(api);
             }
         } catch (error) {
             console.warn("The saved layout could not be read, so the first layout is used.", error);
         }
         if (!restored) {
             api.clear();
-            buildDefault(api, state.chats);
+            buildDefault(api, state.chats, state.terminals);
         }
         sync(api);
         api.onDidLayoutChange(() => {
-            if (!state.rebuilding) localStorage.setItem(LAYOUT_KEY, JSON.stringify(api.toJSON()));
+            if (!state.rebuilding) writeLayout(state.workspaceId, api);
         });
         api.onDidActivePanelChange(({ panel }) => {
-            if (panel?.id.startsWith("chat:")) state.selectChat(panel.id.slice(5));
+            // The picker of the window follows the Data tab in front.
+            if (panel) setActiveDataPage(panel.id.startsWith("data:") ? panel.id.slice(5) : null);
+            if (panel?.id.startsWith("chat:") && !state.rebuilding) state.selectChat(panel.id.slice(5));
         });
         api.onDidRemovePanel((panel) => {
             if (!panel.id.startsWith("file:") || state.rebuilding) return;
@@ -1209,6 +1549,36 @@ export default function GraphiteDock() {
         };
     }, []);
 
+    // The owner picked another workspace: the tabs of the one before are kept for later, and this one's come back as it was left.
+    // Before paint, so the window never shows one workspace's tabs with another's content. It runs before the sync below.
+    useLayoutEffect(() => {
+        const state = latest.current;
+        if (!dock || state.workspaceId === workspace.id) return;
+        state.rebuilding = true;
+        writeLayout(state.workspaceId, dock);
+        state.workspaceId = workspace.id;
+        const saved = readLayout(workspace.id);
+        let restored = false;
+        if (saved) {
+            try {
+                dock.fromJSON(saved);
+                restored = true;
+                keepClosedFiles(dock);
+            } catch (error) {
+                console.warn("The saved layout of this workspace could not be read.", error);
+                dock.clear();
+                buildDefault(dock, state.chats, state.terminals);
+            }
+        } else {
+            swapIn(dock);
+        }
+        if (restored) state.chats.forEach((item) => state.known.add(item.id));
+        sync(dock);
+        state.rebuilding = false;
+        dock.getPanel(`chat:${state.chatId}`)?.api.setActive();
+        writeLayout(workspace.id, dock);
+    }, [dock, workspace.id, sync, swapIn, keepClosedFiles]);
+
     useEffect(() => {
         if (dock) sync(dock);
     }, [dock, chats, openFiles, sync]);
@@ -1224,18 +1594,17 @@ export default function GraphiteDock() {
         if (dock && searchFocusKey > 0) dock.getPanel("search")?.api.setActive();
     }, [dock, searchFocusKey]);
 
-    // Cmd-B, Cmd-Alt-B and Cmd-J hide and show the group that holds the workspaces, the changes, and the first terminal.
+    // Cmd-B, Cmd-Alt-B and Cmd-J hide and show the group that holds the workspaces, the changes, and the terminals.
     useEffect(() => {
         if (!dock) return;
-        const toggle = (id: string) => {
-            const group = dock.getPanel(id)?.group;
-            if (group) group.api.setVisible(!group.api.isVisible);
+        const toggle = (panel: { group: { api: { isVisible: boolean; setVisible: (visible: boolean) => void } } } | undefined) => {
+            if (panel) panel.group.api.setVisible(!panel.group.api.isVisible);
         };
         const onKey = (event: KeyboardEvent) => {
             if (!(event.metaKey || event.ctrlKey) || event.shiftKey) return;
-            if (event.code === "KeyB" && event.altKey) toggle("changes");
-            else if (event.code === "KeyB") toggle("workspaces");
-            else if (event.code === "KeyJ") toggle(`term:${terminals[0].id}`);
+            if (event.code === "KeyB" && event.altKey) toggle(dock.getPanel("changes"));
+            else if (event.code === "KeyB") toggle(dock.getPanel("workspaces"));
+            else if (event.code === "KeyJ") toggle(dock.panels.find((panel) => panel.id.startsWith("term:")));
             else return;
             event.preventDefault();
         };
@@ -1248,28 +1617,68 @@ export default function GraphiteDock() {
         const state = latest.current;
         state.rebuilding = true;
         dock.clear();
-        buildDefault(dock, state.chats);
+        buildDefault(dock, state.chats, state.terminals);
         state.chats.forEach((item) => state.known.add(item.id));
         sync(dock);
         state.rebuilding = false;
-        localStorage.setItem(LAYOUT_KEY, JSON.stringify(dock.toJSON()));
+        writeLayout(state.workspaceId, dock);
     };
 
+    // A handle for the landing page, which shows this window in a frame and drives it: see app/landing.
+    useEffect(() => {
+        const host = window as unknown as { __dock?: unknown };
+        host.__dock = dock ? { api: dock, reset, openData: (page: string) => openDataTab(dock, page), openDashboard: (page?: DashboardPageId) => openDashboardTab(dock, page) } : undefined;
+        return () => {
+            host.__dock = undefined;
+        };
+    });
+
     return (
-        <div
+        <LookRoot
             id="v11-root"
             className="flex h-[100dvh] min-w-[1180px] flex-col overflow-hidden font-system text-[13px] [&_button:focus-visible]:outline-2 [&_button:focus-visible]:outline-offset-1 [&_button:focus-visible]:outline-[var(--focus)]"
             style={{ ...cssVars, background: p.window, color: p.text }}
         >
             <style>{dockCss}</style>
-            <header className="flex h-11 shrink-0 items-center gap-3 pl-5 pr-3">
+            <header className="relative flex h-11 shrink-0 items-center gap-3 pl-5 pr-3">
                 <Lights />
-                <h1 className="ml-3 shrink-0 text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
-                <span className="flex min-w-0 items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
-                    <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />
-                    <span className="truncate">{workspace.branch}</span>
-                </span>
+                {/* The title and branch stop before the command center, so a long name never runs under it. */}
+                <div className="ml-3 flex min-w-0 items-center gap-3" style={{ maxWidth: "calc(50% - min(200px, 15vw) - 108px)" }}>
+                    <h1 className="min-w-0 shrink truncate text-[14px] font-semibold tracking-[-0.01em]">{workspace.title}</h1>
+                    <span className="flex min-w-0 shrink-[2] items-center gap-1.5 text-[12.5px]" style={{ color: p.mute }}>
+                        <GitBranch size={13} strokeWidth={stroke} className="shrink-0" />
+                        <span className="truncate">{workspace.branch}</span>
+                    </span>
+                </div>
+                {/* The command center, as in VS Code: the visible door to ⌘P. */}
+                <button
+                    type="button"
+                    onClick={() => openPalette()}
+                    data-demo="command-center"
+                    title="Go to a file, or type > for commands and settings"
+                    className="absolute left-1/2 top-1/2 flex h-7 w-[min(400px,30vw)] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-lg bg-white/[0.045] pl-2.5 pr-1.5 text-[12.5px] text-[var(--mute)] transition-colors duration-150 hover:bg-white/[0.075] hover:text-[var(--soft)]"
+                >
+                    <Search size={13} strokeWidth={stroke} className="shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-left">Search files, commands and settings</span>
+                    <kbd className="flex h-5 items-center rounded-[5px] bg-white/[0.06] px-1.5 font-system text-[11.5px] text-[var(--soft)]">{"⌘"}P</kbd>
+                </button>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    <IconButton label="Dashboard" onClick={() => dock && openDashboardTab(dock)}>
+                        <LayoutDashboard size={15} strokeWidth={stroke} />
+                    </IconButton>
+                    {/* The database button shows only when the engine found something, with the count (12.2). */}
+                    {connections.length ? (
+                        <button
+                            type="button"
+                            onClick={() => dock && openDataTab(dock, "home")}
+                            title={`Data: ${connections.length} connections found in this workspace`}
+                            aria-label={`Data, ${connections.length} connections`}
+                            className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg px-2 text-[12.5px] text-[var(--soft)] transition-colors duration-150 hover:bg-[var(--tint)] hover:text-[var(--text)]"
+                        >
+                            <Database size={14} strokeWidth={stroke} />
+                            <span className="tabular-nums">{connections.length}</span>
+                        </button>
+                    ) : null}
                     <button type="button" className="flex h-7 shrink-0 items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 text-[12.5px] transition-colors duration-150 hover:bg-white/[0.1]" style={{ color: p.text }}>
                         <GitPullRequest size={14} strokeWidth={stroke} style={{ color: p.soft }} />
                         {workspace.pr ? `PR #${workspace.pr}` : "Create PR"}
@@ -1277,13 +1686,20 @@ export default function GraphiteDock() {
                     <IconButton label="Reset the layout" onClick={reset}>
                         <RotateCcw size={14} strokeWidth={stroke} />
                     </IconButton>
+                    <IconButton label="Settings (⌘,)" onClick={() => openSettings()}>
+                        <Settings size={15} strokeWidth={stroke} />
+                    </IconButton>
                 </span>
             </header>
             <div className="relative min-h-0 flex-1">
-                <div className="absolute inset-0 px-2 pb-2">
-                    <DockviewReact theme={dockTheme} components={components} defaultTabComponent={DockTab} leftHeaderActionsComponent={GroupActions} watermarkComponent={EmptyDock} onReady={onReady} disableFloatingGroups />
+                {/* Apart, the panels keep the gap from the window's edges too; flush, they meet the title bar on a line. */}
+                <div className="absolute inset-0" style={split === "line" ? { borderTop: `1px solid ${p.line}` } : { padding: `0 ${gap}px ${gap}px` }}>
+                    <DockviewReact theme={theme} components={components} defaultTabComponent={DockTab} leftHeaderActionsComponent={GroupActions} watermarkComponent={EmptyDock} onReady={onReady} disableFloatingGroups />
                 </div>
             </div>
-        </div>
+            {statusBar ? <StatusBar actions={{ focus: (id) => dock?.getPanel(id)?.api.setActive() }} /> : null}
+            <PaletteLayer actions={{ reset, openData: (page) => dock && openDataTab(dock, page) }} />
+            <Toast />
+        </LookRoot>
     );
 }

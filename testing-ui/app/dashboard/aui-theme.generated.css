@@ -1,0 +1,4008 @@
+/* Written by scripts/aui-sync.mjs from the 35 items of components/ui. Do not edit: fix a color in aui-theme.css. */
+
+/* agent-lanes-clean.tsx */
+.aui-theme.aui-theme .ui-alnc {
+    --ui-alnc-tip-ink: var(--at-text);
+    --ui-alnc-tip-muted: var(--at-soft);
+    background: var(--ui-alnc-card);
+    box-shadow: var(--aui-shadow-card, var(--ui-alnc-shadow));
+    font-family: inherit;
+    color: var(--ui-alnc-ink);
+}
+.aui-theme.aui-theme :where(.ui-alnc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-alnc__mark {
+    fill: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-alnc__title {
+    color: var(--ui-alnc-strong);
+}
+.aui-theme.aui-theme .ui-alnc__count {
+    color: var(--ui-alnc-muted);
+}
+.aui-theme.aui-theme .ui-alnc__count i {
+    background: var(--ui-alnc-blue);
+}
+.aui-theme.aui-theme .ui-alnc__count[data-tone="wait"] {
+    color: var(--ui-alnc-wait-ink);
+}
+.aui-theme.aui-theme .ui-alnc__count[data-tone="wait"] i {
+    background: var(--ui-alnc-wait-ink);
+}
+.aui-theme.aui-theme .ui-alnc__span {
+    background: var(--ui-alnc-wash);
+    color: var(--ui-alnc-ink);
+}
+.aui-theme.aui-theme .ui-alnc__avatar {
+    background: var(--ui-alnc-tile);
+    box-shadow: var(--ui-alnc-shadow);
+    color: var(--ui-alnc-ink);
+}
+.aui-theme.aui-theme .ui-alnc__initials {
+    color: var(--ui-alnc-muted);
+}
+.aui-theme.aui-theme .ui-alnc__name {
+    color: var(--ui-alnc-strong);
+}
+.aui-theme.aui-theme .ui-alnc__model {
+    color: var(--ui-alnc-muted);
+}
+.aui-theme.aui-theme .ui-alnc__tag {
+    background: var(--ui-alnc-wash);
+    color: var(--ui-alnc-text);
+}
+.aui-theme.aui-theme .ui-alnc__tag[data-tone="wait"] {
+    background: var(--ui-alnc-wait-tag);
+    color: var(--ui-alnc-wait-ink);
+}
+.aui-theme.aui-theme .ui-alnc__axis {
+    color: var(--ui-alnc-muted);
+}
+.aui-theme.aui-theme .ui-alnc__now {
+    background: var(--ui-alnc-now-bg);
+    color: var(--ui-alnc-blue);
+}
+.aui-theme.aui-theme .ui-alnc__block {
+    background: var(--ui-alnc-done-bg);
+    color: var(--ui-alnc-done-ink);
+}
+.aui-theme.aui-theme .ui-alnc__block[aria-expanded="true"] {
+    box-shadow: 0 0 0 1.5px var(--ui-alnc-blue-edge);
+}
+.aui-theme.aui-theme .ui-alnc__block[data-status="running"] {
+    background: linear-gradient(90deg, var(--ui-alnc-run-from), var(--ui-alnc-run-to));
+    color: var(--ui-alnc-blue);
+    box-shadow: inset -2px 0 0 var(--ui-alnc-blue-edge);
+}
+.aui-theme.aui-theme .ui-alnc__block[data-status="running"][aria-expanded="true"] {
+    box-shadow: inset -2px 0 0 var(--ui-alnc-blue-edge), 0 0 0 1.5px var(--ui-alnc-blue-edge);
+}
+.aui-theme.aui-theme .ui-alnc__block[data-status="waiting"] {
+    background: var(--ui-alnc-wait-bg);
+    color: var(--ui-alnc-wait-ink);
+}
+.aui-theme.aui-theme .ui-alnc__block[data-status="failed"] {
+    background: var(--ui-alnc-fail-bg);
+    color: var(--ui-alnc-fail-ink);
+}
+.aui-theme.aui-theme .ui-alnc__block[data-status="running"]::after {
+    background: linear-gradient(100deg, transparent 30%, var(--ui-alnc-shine) 50%, transparent 70%) 0 0 / 50% 100% no-repeat;
+}
+.aui-theme.aui-theme .ui-alnc__tool {
+    background: var(--ui-alnc-tile);
+    color: var(--ui-alnc-strong);
+}
+.aui-theme.aui-theme .ui-alnc__flag {
+    color: var(--ui-alnc-wait-ink);
+}
+.aui-theme.aui-theme .ui-alnc__flag svg {
+    fill: var(--ui-alnc-wait-ink);
+}
+.aui-theme.aui-theme .ui-alnc__link {
+    fill: none;
+}
+.aui-theme.aui-theme .ui-alnc__tip {
+    background: var(--ui-alnc-tip);
+    color: var(--ui-alnc-tip-ink);
+}
+.aui-theme.aui-theme .ui-alnc__tip-head {
+    color: var(--ui-alnc-tip-muted);
+}
+.aui-theme.aui-theme .ui-alnc__tip-list li::before {
+    background: var(--ui-alnc-tip-muted);
+}
+.aui-theme.aui-theme .ui-alnc__open {
+    color: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-alnc__open svg {
+    fill: none;
+}
+.aui-theme.aui-theme .ui-alnc__ask {
+    background: var(--ui-alnc-card);
+    box-shadow: var(--ui-alnc-pop);
+}
+.aui-theme.aui-theme .ui-alnc__ask-title {
+    color: var(--ui-alnc-strong);
+}
+.aui-theme.aui-theme .ui-alnc__ask-text {
+    color: var(--ui-alnc-text);
+}
+.aui-theme.aui-theme .ui-alnc__btn {
+    background: var(--ui-alnc-card);
+    box-shadow: var(--ui-alnc-shadow);
+    color: var(--ui-alnc-strong);
+}
+.aui-theme.aui-theme .ui-alnc__btn:hover {
+    box-shadow: var(--ui-alnc-shadow-hover);
+}
+.aui-theme.aui-theme .ui-alnc__btn--primary {
+    background: var(--ui-alnc-solid);
+    box-shadow: none;
+    color: var(--ui-alnc-on-solid);
+}
+.aui-theme.aui-theme .ui-alnc__btn--primary:hover {
+    background: var(--ui-alnc-solid-hover);
+    box-shadow: none;
+}
+@container (max-width: 520px){.aui-theme.aui-theme .ui-alnc__agent[data-wait]::after {
+    background: var(--ui-alnc-wait-dot);
+    box-shadow: 0 0 0 2px var(--ui-alnc-card);
+}}
+.aui-theme.aui-theme .ui-alnc {
+    --ui-alnc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-alnc-strong: var(--at-text);
+    --ui-alnc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-alnc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-alnc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-alnc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-alnc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-alnc-grid: color-mix(in srgb, var(--at-text) 13%, transparent);
+    --ui-alnc-wash: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-alnc-tile: var(--at-raised);
+    --ui-alnc-blue: var(--at-accent);
+    --ui-alnc-blue-edge: var(--at-accent);
+    --ui-alnc-run-from: color-mix(in srgb, var(--at-accent) 30%, transparent);
+    --ui-alnc-run-to: color-mix(in srgb, var(--at-accent) 42%, transparent);
+    --ui-alnc-done-bg: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-alnc-done-ink: color-mix(in srgb, var(--at-text) 71%, transparent);
+    --ui-alnc-wait-bg: color-mix(in srgb, var(--at-amber) 22%, transparent);
+    --ui-alnc-wait-ink: var(--at-amber);
+    --ui-alnc-wait-dot: var(--at-amber);
+    --ui-alnc-wait-tag: color-mix(in srgb, var(--at-amber) 20%, transparent);
+    --ui-alnc-fail-bg: color-mix(in srgb, var(--at-red) 26%, transparent);
+    --ui-alnc-fail-ink: var(--at-red);
+    --ui-alnc-link: color-mix(in srgb, var(--at-accent) 70%, var(--at-sheet));
+    --ui-alnc-now-bg: color-mix(in srgb, var(--at-accent) 20%, transparent);
+    --ui-alnc-tip: color-mix(in srgb, var(--at-soft) 8%, var(--at-raised));
+    --ui-alnc-shine: color-mix(in srgb, var(--at-text) 10%, transparent);
+    --ui-alnc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-alnc-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-alnc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-alnc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-alnc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-alnc-pop: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 12px 32px -8px color-mix(in srgb, var(--at-shade) 60%, transparent);
+    --ui-alnc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-alnc__flag {
+    background: color-mix(in srgb, var(--at-shade) 25%, transparent);
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-alnc__tool {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent);
+}
+.aui-theme.aui-theme .ui-alnc__tip {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 8px 24px -6px color-mix(in srgb, var(--at-shade) 60%, transparent);
+}
+
+/* agent-memory.tsx */
+.aui-theme.aui-theme .ui-amem,
+.aui-theme.aui-theme .ui-amem-pane {
+    --ui-amem-ink: color-mix(in srgb, var(--at-shade) 88%, transparent);
+    --ui-amem-text: color-mix(in srgb, var(--at-shade) 61%, transparent);
+    --ui-amem-muted: color-mix(in srgb, var(--at-shade) 45%, transparent);
+    --ui-amem-faint: color-mix(in srgb, var(--at-shade) 27%, transparent);
+    --ui-amem-line: color-mix(in srgb, var(--at-shade) 6%, transparent);
+    --ui-amem-wash: color-mix(in srgb, var(--at-shade) 4%, transparent);
+    --ui-amem-hover: color-mix(in srgb, var(--at-shade) 3%, transparent);
+    --ui-amem-quote-bg: color-mix(in srgb, var(--at-shade) 3%, transparent);
+    --ui-amem-card: var(--at-text);
+    --ui-amem-amber: var(--at-amber);
+    --ui-amem-amber-bg: color-mix(in srgb, var(--at-amber) 16%, transparent);
+    --ui-amem-danger: var(--at-red);
+    --ui-amem-danger-bg: color-mix(in srgb, var(--at-red) 8%, transparent);
+    --ui-amem-solid: color-mix(in srgb, var(--at-shade) 88%, transparent);
+    --ui-amem-solid-hover: color-mix(in srgb, var(--at-shade) 78%, transparent);
+    --ui-amem-on-solid: var(--at-text);
+    --ui-amem-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 5%, transparent);
+    --ui-amem-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 12%, transparent), 0 1px 3px color-mix(in srgb, var(--at-shade) 7%, transparent);
+    --ui-amem-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 3%, transparent);
+    --ui-amem-toast: color-mix(in srgb, color-mix(in srgb, var(--at-raised) 32%, var(--at-sheet)) 94%, transparent);
+    --ui-amem-on-toast: var(--at-text);
+    --ui-amem-focus: color-mix(in srgb, var(--at-accent) 70%, transparent);
+    font-family: inherit;
+    color: var(--ui-amem-text);
+}
+.aui-theme.aui-theme :is(.ui-amem, .ui-amem-pane) {
+    --ui-amem-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-amem-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-amem-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-amem-faint: color-mix(in srgb, var(--at-text) 30%, transparent);
+    --ui-amem-line: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-amem-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-amem-hover: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-amem-quote-bg: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-amem-card: transparent;
+    --ui-amem-amber: var(--at-amber);
+    --ui-amem-amber-bg: color-mix(in srgb, var(--at-amber) 16%, transparent);
+    --ui-amem-danger: var(--at-red);
+    --ui-amem-danger-bg: color-mix(in srgb, var(--at-red) 14%, transparent);
+    --ui-amem-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-amem-solid-hover: color-mix(in srgb, var(--at-text) 86%, transparent);
+    --ui-amem-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-amem-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-amem-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-amem-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 10%, transparent);
+    --ui-amem-toast: color-mix(in srgb, var(--at-text) 96%, transparent);
+    --ui-amem-on-toast: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-amem-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme :where(.ui-amem, .ui-amem-pane) button {
+    border: 0;
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-amem-faint {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-head {
+    border-bottom: 0.5px solid var(--ui-amem-line);
+}
+.aui-theme.aui-theme .ui-amem-title {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-title__n {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-tab {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-tab:hover {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-tab[aria-selected="true"] {
+    background: var(--ui-amem-wash);
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-badge {
+    background: var(--ui-amem-amber-bg);
+    color: var(--ui-amem-amber);
+}
+.aui-theme.aui-theme .ui-amem-search {
+    background: var(--ui-amem-wash);
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-search input {
+    border: 0;
+    background: none;
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-search input::placeholder {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-search:focus-within {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-search:focus-within {
+    background: color-mix(in srgb, var(--at-text) 4%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--at-text) 15%, transparent);
+}
+.aui-theme.aui-theme :where(.ui-amem, .ui-amem-pane) .ui-amem-btn {
+    box-shadow: var(--ui-amem-shadow);
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme :where(.ui-amem, .ui-amem-pane) .ui-amem-btn {
+    background: color-mix(in srgb, var(--at-text) 4%, transparent);
+}
+.aui-theme.aui-theme .ui-amem-btn .ui-amem-icon {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-btn:hover {
+    box-shadow: var(--ui-amem-shadow-hover);
+}
+.aui-theme.aui-theme :where(.ui-amem, .ui-amem-pane) .ui-amem-btn--dark {
+    background: var(--ui-amem-solid);
+    box-shadow: none;
+    color: var(--ui-amem-on-solid);
+}
+.aui-theme.aui-theme .ui-amem-btn--dark .ui-amem-icon {
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-amem-btn--dark:hover {
+    background: var(--ui-amem-solid-hover);
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-amem-textbtn {
+    color: var(--ui-amem-text);
+}
+.aui-theme.aui-theme .ui-amem-textbtn:hover {
+    background: var(--ui-amem-wash);
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-composer {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-composer {
+    background: color-mix(in srgb, var(--at-text) 4%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--at-text) 11%, transparent);
+}
+.aui-theme.aui-theme .ui-amem-composer input {
+    border: 0;
+    background: none;
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-composer input::placeholder {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-ghead {
+    background: color-mix(in srgb, var(--at-sheet) 95%, var(--at-text));
+}
+.aui-theme.aui-theme .ui-amem-ghead:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ui-amem-focus);
+}
+.aui-theme.aui-theme .ui-amem-ghead__icon {
+    color: var(--ui-amem-tone);
+}
+.aui-theme.aui-theme .ui-amem-ghead__name {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-ghead__n {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-ghead__n {
+    background: color-mix(in srgb, var(--at-text) 6%, transparent);
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-amem-ghead__chev {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-ghead:hover .ui-amem-ghead__chev {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-row:hover {
+    background: var(--ui-amem-hover);
+}
+.aui-theme.aui-theme .ui-amem-row[data-selected] {
+    background: var(--ui-amem-wash);
+}
+.aui-theme.aui-theme .ui-amem-row:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ui-amem-focus);
+}
+.aui-theme.aui-theme .ui-amem-glyph {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-row__text {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-row[data-review] .ui-amem-row__text {
+    color: var(--ui-amem-text);
+}
+.aui-theme.aui-theme .ui-amem-row__source {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-row__uses {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-row__time {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-sheen::before {
+    background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--ui-amem-recall) 7%, transparent) 45%, color-mix(in srgb, var(--ui-amem-recall) 20%, transparent) 92%, color-mix(in srgb, var(--ui-amem-recall) 42%, transparent) 99%, transparent 100%);
+}
+.aui-theme.aui-theme .ui-amem-sheen::after {
+    background: color-mix(in srgb, var(--ui-amem-recall) 6%, transparent);
+}
+.aui-theme.aui-theme .ui-amem-toast {
+    background: var(--ui-amem-toast);
+    box-shadow: 0 8px 24px color-mix(in srgb, var(--at-shade) 18%, transparent), 0 2px 6px color-mix(in srgb, var(--at-shade) 12%, transparent);
+    color: var(--ui-amem-on-toast);
+}
+.aui-theme.aui-theme .ui-amem-toast button:hover {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.aui-theme.aui-theme .ui-amem-ptab > .ui-amem-icon {
+    color: var(--ui-as-muted, color-mix(in srgb, var(--at-shade) 45%, transparent));
+}
+.aui-theme.aui-theme .ui-amem-note {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-ptitle {
+    border: 0;
+    background: transparent;
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-ptitle:hover {
+    background: var(--ui-amem-hover);
+}
+.aui-theme.aui-theme .ui-amem-ptitle:focus {
+    background: transparent;
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-amem-ink) 16%, transparent);
+}
+.aui-theme.aui-theme .ui-amem-props dt {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-props dd {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-props dd > .ui-amem-icon {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-picker {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-picker:hover,
+.aui-theme.aui-theme .ui-amem-picker[aria-expanded="true"] {
+    background: var(--ui-amem-wash);
+}
+.aui-theme.aui-theme .ui-amem-picker > .ui-amem-icon:last-child {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-picker__icon {
+    color: var(--ui-amem-tone);
+}
+.aui-theme.aui-theme .ui-amem-picker__icon[data-everywhere] {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-picker[data-compact] {
+    color: var(--ui-amem-text);
+}
+.aui-theme.aui-theme .ui-amem-menuhead {
+    color: var(--ui-amem-muted, color-mix(in srgb, var(--at-shade) 45%, transparent));
+}
+.aui-theme.aui-theme .ui-amem-label {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-label__n {
+    color: var(--ui-amem-faint);
+}
+.aui-theme.aui-theme .ui-amem-quote {
+    background: var(--ui-amem-quote-bg);
+}
+.aui-theme.aui-theme .ui-amem-quote__q {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-quote blockquote {
+    border-left: 2px solid var(--ui-amem-line);
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-quote blockquote {
+    border-left-color: color-mix(in srgb, var(--at-text) 15%, transparent);
+}
+.aui-theme.aui-theme .ui-amem-quote figcaption {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-link {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-link:hover {
+    background: var(--ui-amem-wash);
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-card {
+    background: var(--ui-amem-card);
+    box-shadow: var(--ui-amem-card-shadow);
+}
+.aui-theme.aui-theme .ui-amem-use {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-use + .ui-amem-use {
+    border-top: 0.5px solid var(--ui-amem-line);
+}
+.aui-theme.aui-theme .ui-amem-use__task {
+    color: var(--ui-amem-ink);
+}
+.aui-theme.aui-theme .ui-amem-use__how {
+    color: var(--ui-amem-muted);
+}
+.aui-theme.aui-theme .ui-amem-forget {
+    color: var(--ui-amem-text);
+}
+.aui-theme.aui-theme .ui-amem-forget:hover {
+    background: var(--ui-amem-danger-bg);
+    color: var(--ui-amem-danger);
+}
+@container amem (max-width: 400px){.aui-theme.aui-theme .ui-amem-search {
+    background: transparent;
+    color: var(--ui-amem-muted);
+}}
+@container amem (max-width: 400px){.aui-theme.aui-theme .ui-amem-search:hover {
+    background: var(--ui-amem-wash);
+}}
+@container amem (max-width: 400px){.aui-theme.aui-theme .ui-amem-search:focus-within,
+.aui-theme.aui-theme .ui-amem-search[data-filled] {
+    background: var(--at-text);
+}}
+
+/* agent-monitor-clean.tsx */
+.aui-theme.aui-theme .ui-amnc {
+    --ui-amnc-blue-ink: var(--at-accent);
+    color: var(--ui-amnc-ink);
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-amnc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-amnc__card {
+    background: var(--ui-amnc-card);
+    box-shadow: var(--aui-shadow-card, var(--ui-amnc-shadow));
+}
+.aui-theme.aui-theme .ui-amnc__head > .ui-amnc__mark {
+    background: var(--ui-amnc-tile);
+    box-shadow: var(--ui-amnc-shadow);
+}
+.aui-theme.aui-theme .ui-amnc__mark {
+    background: var(--ui-amnc-tile);
+    box-shadow: 0 0 0 1px var(--ui-amnc-ring), 0 1px 2px color-mix(in srgb, var(--at-shade) 5%, transparent);
+}
+.aui-theme.aui-theme .ui-amnc__letter {
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__name {
+    color: var(--ui-amnc-strong);
+}
+.aui-theme.aui-theme .ui-amnc__role {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__pill {
+    background: var(--ui-amnc-gray-bg);
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__pill-dot {
+    background: currentColor;
+}
+.aui-theme.aui-theme .ui-amnc__pill[data-state="running"] {
+    background: var(--ui-amnc-blue-bg);
+    color: var(--ui-amnc-blue);
+}
+.aui-theme.aui-theme .ui-amnc__pill[data-state="waiting"] {
+    background: var(--ui-amnc-amber-bg);
+    color: var(--ui-amnc-amber);
+}
+.aui-theme.aui-theme .ui-amnc__pill[data-state="waiting"] .ui-amnc__pill-dot {
+    background: var(--ui-amnc-amber-dot);
+}
+.aui-theme.aui-theme .ui-amnc__pill[data-state="finished"] {
+    background: var(--ui-amnc-green-bg);
+    color: var(--ui-amnc-green);
+}
+.aui-theme.aui-theme .ui-amnc__pill[data-state="failed"] {
+    background: var(--ui-amnc-red-bg);
+    color: var(--ui-amnc-red);
+}
+.aui-theme.aui-theme .ui-amnc__fold {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__fold:hover {
+    background: var(--ui-amnc-hover);
+    color: var(--ui-amnc-ink);
+}
+.aui-theme.aui-theme .ui-amnc__well {
+    background: var(--ui-amnc-well);
+}
+.aui-theme.aui-theme .ui-amnc__well[data-kind="ask"] {
+    background: var(--ui-amnc-amber-well);
+}
+.aui-theme.aui-theme .ui-amnc__well-icon {
+    background: var(--ui-amnc-tile);
+    box-shadow: var(--ui-amnc-shadow);
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__well-label {
+    color: var(--ui-amnc-strong);
+}
+.aui-theme.aui-theme .ui-amnc__well-row:is([data-kind="idle"], [data-kind="cancelled"]) .ui-amnc__well-label {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__well-row[data-kind="paused"] .ui-amnc__well-label {
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__note {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__plus {
+    color: var(--ui-amnc-green);
+}
+.aui-theme.aui-theme .ui-amnc__minus {
+    color: var(--ui-amnc-red);
+}
+.aui-theme.aui-theme .ui-amnc__cmd {
+    background: var(--ui-amnc-tile);
+    box-shadow: var(--ui-amnc-shadow);
+    color: var(--ui-amnc-ink);
+    font-family: var(--ui-amnc-mono);
+}
+.aui-theme.aui-theme .ui-amnc__err-dot {
+    background: var(--ui-amnc-red);
+}
+.aui-theme.aui-theme .ui-amnc__well-time {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme :is(.ui-amnc__well-label, .ui-amnc__cost, .ui-amnc__fold-clock)[data-shine]::after,
+.aui-theme.aui-theme .ui-amnc__cost[data-busy]::after {
+    color: transparent;
+    background: linear-gradient(90deg, transparent 35%, var(--ui-amnc-shine) 50%, transparent 65%) 100% 0 / 300% 100% no-repeat;
+    background-clip: text;
+}
+.aui-theme.aui-theme .ui-amnc__seg {
+    background: var(--ui-amnc-seg);
+}
+.aui-theme.aui-theme .ui-amnc__seg:is([data-hot], [data-open]) {
+    background: var(--ui-amnc-seg-hot);
+}
+.aui-theme.aui-theme .ui-amnc__seg[data-state="running"] {
+    background: linear-gradient(90deg, var(--ui-amnc-run-from), var(--ui-amnc-run-to));
+    box-shadow: 2px 0 6px -1px color-mix(in srgb, var(--ui-amnc-blue) 45%, transparent);
+}
+.aui-theme.aui-theme .ui-amnc__seg[data-state="running"]::after {
+    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--at-text) 70%, transparent), transparent) -100% 0 / 50% 100% no-repeat;
+}
+.aui-theme.aui-theme .ui-amnc[data-state="paused"] .ui-amnc__seg[data-state="running"] {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-amnc__seg[data-state="failed"] {
+    background: repeating-linear-gradient(-45deg, var(--ui-amnc-red) 0 3px, color-mix(in srgb, var(--ui-amnc-red) 35%, transparent) 3px 6px);
+}
+.aui-theme.aui-theme .ui-amnc__seg--ask {
+    background: var(--ui-amnc-amber-seg);
+}
+.aui-theme.aui-theme .ui-amnc__seg--empty {
+    background: var(--ui-amnc-seg);
+}
+.aui-theme.aui-theme .ui-amnc__strip[data-state="finished"] .ui-amnc__seg:not([data-hot], [data-open]) {
+    background: var(--ui-amnc-green-seg);
+}
+.aui-theme.aui-theme :where(.ui-amnc) .ui-amnc__row-btn {
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__row[data-hot] .ui-amnc__row-btn {
+    background: var(--ui-amnc-hover);
+}
+.aui-theme.aui-theme .ui-amnc__row-icon {
+    background: var(--ui-amnc-tile);
+    box-shadow: var(--ui-amnc-shadow);
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__row-time {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__row[data-state="failed"] .ui-amnc__row-time {
+    color: var(--ui-amnc-red);
+}
+.aui-theme.aui-theme .ui-amnc__info {
+    background: var(--ui-amnc-card);
+    box-shadow: var(--ui-amnc-shadow-lift);
+}
+.aui-theme.aui-theme .ui-amnc__info-icon {
+    background: var(--ui-amnc-tile);
+    box-shadow: var(--ui-amnc-shadow);
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__info-name {
+    color: var(--ui-amnc-strong);
+}
+.aui-theme.aui-theme .ui-amnc__info-tool {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme :where(.ui-amnc) .ui-amnc__info-close {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__info-close:hover {
+    background: var(--ui-amnc-hover);
+    color: var(--ui-amnc-ink);
+}
+.aui-theme.aui-theme .ui-amnc__facts > div {
+    background: var(--ui-amnc-well);
+}
+.aui-theme.aui-theme .ui-amnc__facts dt {
+    color: var(--ui-amnc-muted);
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-amnc__facts dd[data-failed] {
+    color: var(--ui-amnc-red);
+}
+.aui-theme.aui-theme .ui-amnc__info-detail {
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__info-out {
+    background: var(--ui-amnc-well);
+    color: var(--ui-amnc-ink);
+    font-family: var(--ui-amnc-mono);
+}
+.aui-theme.aui-theme :where(.ui-amnc) .ui-amnc__btn {
+    background: var(--ui-amnc-chip);
+    color: var(--ui-amnc-strong);
+}
+.aui-theme.aui-theme .ui-amnc__btn .ui-amnc__ico--tiny {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme :where(.ui-amnc) .ui-amnc__btn--primary {
+    background: var(--ui-amnc-solid);
+    color: var(--ui-amnc-on-solid);
+}
+.aui-theme.aui-theme .ui-amnc__btn--primary:hover {
+    background: var(--ui-amnc-solid);
+}
+.aui-theme.aui-theme .ui-amnc__btn--primary .ui-amnc__ico {
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-amnc__kbd {
+    color: var(--ui-amnc-muted);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-amnc__count {
+    color: var(--ui-amnc-faint);
+}
+.aui-theme.aui-theme :where(.ui-amnc) .ui-amnc__log {
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc__log:hover {
+    color: var(--ui-amnc-ink);
+}
+.aui-theme.aui-theme :where(.ui-amnc) .ui-amnc__bar {
+    background: var(--ui-amnc-card);
+    box-shadow: var(--ui-amnc-shadow);
+}
+.aui-theme.aui-theme .ui-amnc__chip-name {
+    color: var(--ui-amnc-strong);
+}
+.aui-theme.aui-theme .ui-amnc__tool {
+    background: var(--ui-amnc-tile);
+    box-shadow: var(--ui-amnc-shadow), 0 0 0 2px var(--ui-amnc-card);
+}
+.aui-theme.aui-theme .ui-amnc__tool .ui-amnc__kind {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__tag {
+    color: var(--ui-amnc-muted);
+}
+.aui-theme.aui-theme .ui-amnc__tag[data-tone="amber"] {
+    background: var(--ui-amnc-amber-bg);
+    color: var(--ui-amnc-amber);
+}
+.aui-theme.aui-theme .ui-amnc__tag[data-tone="green"] {
+    background: var(--ui-amnc-green-bg);
+    color: var(--ui-amnc-green);
+}
+.aui-theme.aui-theme .ui-amnc__tag[data-tone="red"] {
+    background: var(--ui-amnc-red-bg);
+    color: var(--ui-amnc-red);
+}
+.aui-theme.aui-theme .ui-amnc__fold-clock {
+    color: var(--ui-amnc-text);
+}
+.aui-theme.aui-theme .ui-amnc {
+    --ui-amnc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-amnc-tile: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-amnc-well: color-mix(in srgb, var(--at-shade) 22%, transparent);
+    --ui-amnc-strong: var(--at-text);
+    --ui-amnc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-amnc-text: color-mix(in srgb, var(--at-text) 73%, transparent);
+    --ui-amnc-muted: color-mix(in srgb, var(--at-text) 52%, transparent);
+    --ui-amnc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-amnc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-amnc-ring: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-amnc-hover: color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-amnc-chip: color-mix(in srgb, var(--at-shade) 25%, transparent);
+    --ui-amnc-seg: color-mix(in srgb, var(--at-text) 13%, transparent);
+    --ui-amnc-seg-hot: color-mix(in srgb, var(--at-text) 45%, transparent);
+    --ui-amnc-blue: var(--at-accent);
+    --ui-amnc-blue-bg: color-mix(in srgb, var(--at-accent) 20%, transparent);
+    --ui-amnc-run-from: color-mix(in srgb, var(--at-accent) 35%, var(--at-sheet));
+    --ui-amnc-run-to: var(--at-accent);
+    --ui-amnc-amber: var(--at-amber);
+    --ui-amnc-amber-dot: var(--at-amber);
+    --ui-amnc-amber-bg: color-mix(in srgb, var(--at-amber) 18%, transparent);
+    --ui-amnc-amber-well: color-mix(in srgb, var(--at-amber) 10%, transparent);
+    --ui-amnc-amber-seg: var(--at-amber);
+    --ui-amnc-green: var(--at-green);
+    --ui-amnc-green-bg: color-mix(in srgb, var(--at-green) 16%, transparent);
+    --ui-amnc-green-seg: color-mix(in srgb, var(--at-green) 28%, transparent);
+    --ui-amnc-red: var(--at-red);
+    --ui-amnc-red-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-amnc-gray-bg: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-amnc-shine: var(--at-text);
+    --ui-amnc-solid: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-amnc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-amnc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-amnc-shadow-lift: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 14px 32px -8px color-mix(in srgb, var(--at-shade) 70%, transparent);
+    --ui-amnc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-amnc__btn:hover {
+    background: color-mix(in srgb, var(--at-text) 9%, transparent);
+}
+.aui-theme.aui-theme .ui-amnc__btn--primary .ui-amnc__kbd {
+    background: color-mix(in srgb, var(--at-shade) 8%, transparent);
+    color: color-mix(in srgb, var(--at-shade) 55%, transparent);
+}
+.aui-theme.aui-theme .ui-amnc__kbd {
+    background: color-mix(in srgb, var(--at-text) 9%, transparent);
+}
+.aui-theme.aui-theme .ui-amnc__tip {
+    background: var(--at-text);
+    color: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+}
+
+/* agent-plan-clean.tsx */
+.aui-theme.aui-theme .ui-aplc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-aplc__tool {
+    font-family: var(--ui-aplc-mono);
+}
+.aui-theme.aui-theme .ui-aplc {
+    --ui-aplc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-aplc-strong: var(--at-text);
+    --ui-aplc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-aplc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-aplc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-aplc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-aplc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-aplc-ring: color-mix(in srgb, var(--at-text) 17%, transparent);
+    --ui-aplc-hover: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-aplc-chip: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-aplc-chip-ink: color-mix(in srgb, var(--at-text) 84%, transparent);
+    --ui-aplc-rail: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-aplc-accent: var(--at-accent);
+    --ui-aplc-on-accent: var(--at-on-accent);
+    --ui-aplc-red: var(--at-red);
+    --ui-aplc-red-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-aplc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-aplc-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-aplc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-aplc-shine: var(--at-text);
+    --ui-aplc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-aplc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-aplc-lift: 0 12px 28px -6px color-mix(in srgb, var(--at-shade) 60%, transparent), 0 0 0 0.5px color-mix(in srgb, var(--at-text) 15%, transparent);
+    --ui-aplc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* agent-schedules.tsx */
+.aui-theme.aui-theme .ui-asch,
+.aui-theme.aui-theme .ui-asch-pane {
+    --ui-asch-ink: color-mix(in srgb, var(--at-shade) 88%, transparent);
+    --ui-asch-text: color-mix(in srgb, var(--at-shade) 61%, transparent);
+    --ui-asch-muted: color-mix(in srgb, var(--at-shade) 45%, transparent);
+    --ui-asch-faint: color-mix(in srgb, var(--at-shade) 27%, transparent);
+    --ui-asch-line-c: color-mix(in srgb, var(--at-shade) 6%, transparent);
+    --ui-asch-grid: color-mix(in srgb, var(--at-shade) 5%, transparent);
+    --ui-asch-wash: color-mix(in srgb, var(--at-shade) 4%, transparent);
+    --ui-asch-hover: color-mix(in srgb, var(--at-shade) 3%, transparent);
+    --ui-asch-card: var(--at-text);
+    --ui-asch-line: var(--at-accent);
+    --ui-asch-switch: var(--at-accent);
+    --ui-asch-switch-off: color-mix(in srgb, var(--at-shade) 12%, transparent);
+    --ui-asch-chip: color-mix(in srgb, var(--at-shade) 5%, transparent);
+    --ui-asch-needs: var(--at-amber);
+    --ui-asch-needs-bg: color-mix(in srgb, var(--at-amber) 14%, transparent);
+    --ui-asch-failed: var(--at-red);
+    --ui-asch-failed-bg: color-mix(in srgb, var(--at-red) 10%, transparent);
+    --ui-asch-solid: color-mix(in srgb, var(--at-shade) 88%, transparent);
+    --ui-asch-solid-hover: color-mix(in srgb, var(--at-shade) 78%, transparent);
+    --ui-asch-on-solid: var(--at-text);
+    --ui-asch-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 5%, transparent);
+    --ui-asch-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 12%, transparent), 0 1px 3px color-mix(in srgb, var(--at-shade) 7%, transparent);
+    --ui-asch-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 3%, transparent);
+    --ui-asch-focus: color-mix(in srgb, var(--at-accent) 70%, transparent);
+    font-family: inherit;
+    color: var(--ui-asch-text);
+}
+.aui-theme.aui-theme :is(.ui-asch, .ui-asch-pane) {
+    --ui-asch-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-asch-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-asch-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-asch-faint: color-mix(in srgb, var(--at-text) 30%, transparent);
+    --ui-asch-line-c: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-asch-grid: color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-asch-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-asch-hover: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-asch-card: transparent;
+    --ui-asch-line: var(--at-accent);
+    --ui-asch-switch: var(--at-accent);
+    --ui-asch-switch-off: color-mix(in srgb, var(--at-text) 17%, transparent);
+    --ui-asch-chip: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-asch-needs: var(--at-amber);
+    --ui-asch-needs-bg: color-mix(in srgb, var(--at-amber) 16%, transparent);
+    --ui-asch-failed: var(--at-red);
+    --ui-asch-failed-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-asch-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-asch-solid-hover: color-mix(in srgb, var(--at-text) 86%, transparent);
+    --ui-asch-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-asch-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-asch-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-asch-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 10%, transparent);
+    --ui-asch-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme :where(.ui-asch, .ui-asch-pane) button {
+    border: 0;
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-asch-faint {
+    color: var(--ui-asch-faint);
+}
+.aui-theme.aui-theme .ui-asch-head {
+    border-bottom: 0.5px solid var(--ui-asch-line-c);
+}
+.aui-theme.aui-theme .ui-asch-title {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-label {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-card {
+    background: var(--ui-asch-card);
+    box-shadow: var(--ui-asch-card-shadow);
+}
+.aui-theme.aui-theme .ui-asch-line__top {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-line__top b {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-grid {
+    stroke: var(--ui-asch-grid);
+}
+.aui-theme.aui-theme .ui-asch-axis {
+    stroke: var(--ui-asch-line-c);
+}
+.aui-theme.aui-theme .ui-asch-now {
+    stroke: var(--ui-asch-faint);
+}
+.aui-theme.aui-theme .ui-asch-path {
+    stroke: var(--ui-asch-line);
+}
+.aui-theme.aui-theme .ui-asch-head {
+    stroke: color-mix(in srgb, var(--at-raised) 52%, var(--at-sheet));
+}
+.aui-theme.aui-theme .ui-asch-mark:hover,
+.aui-theme.aui-theme .ui-asch-mark[data-selected] {
+    background: var(--ui-asch-wash);
+}
+.aui-theme.aui-theme .ui-asch-mark__dot {
+    background: var(--tone);
+}
+.aui-theme.aui-theme .ui-asch-mark[data-state="coming"] .ui-asch-mark__dot {
+    box-shadow: inset 0 0 0 1.5px var(--tone);
+}
+.aui-theme.aui-theme .ui-asch-mark[data-state="coming"] .ui-asch-mark__dot {
+    background: color-mix(in srgb, var(--at-raised) 52%, var(--at-sheet));
+}
+.aui-theme.aui-theme .ui-asch-chip {
+    background: var(--at-raised);
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 2px 8px color-mix(in srgb, var(--at-shade) 40%, transparent);
+}
+.aui-theme.aui-theme .ui-asch-chip__name {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-say {
+    color: var(--ui-asch-text);
+}
+.aui-theme.aui-theme .ui-asch-say b {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-say__dot {
+    background: var(--ui-asch-line);
+}
+.aui-theme.aui-theme .ui-asch-row:hover {
+    background: var(--ui-asch-hover);
+}
+.aui-theme.aui-theme .ui-asch-row[data-selected] {
+    background: var(--ui-asch-wash);
+}
+.aui-theme.aui-theme .ui-asch-tone {
+    background: var(--tone);
+}
+.aui-theme.aui-theme .ui-asch-tone[data-paused] {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--tone);
+}
+.aui-theme.aui-theme .ui-asch-row__name {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-row[data-paused] .ui-asch-row__name {
+    color: var(--ui-asch-text);
+}
+.aui-theme.aui-theme .ui-asch-row__cadence {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-row__next {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-row__cost {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-badge {
+    background: var(--ui-asch-chip);
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-badge[data-outcome="needs"] {
+    background: var(--ui-asch-needs-bg);
+    color: var(--ui-asch-needs);
+}
+.aui-theme.aui-theme .ui-asch-badge[data-outcome="failed"] {
+    background: var(--ui-asch-failed-bg);
+    color: var(--ui-asch-failed);
+}
+.aui-theme.aui-theme .ui-asch-switch {
+    background: var(--ui-asch-switch-off);
+}
+.aui-theme.aui-theme .ui-asch-switch[aria-checked="true"] {
+    background: var(--ui-asch-switch);
+}
+.aui-theme.aui-theme .ui-asch-switch__knob {
+    background: var(--at-text);
+    box-shadow: 0 1px 2px color-mix(in srgb, var(--at-shade) 20%, transparent);
+}
+.aui-theme.aui-theme .ui-asch-ptab > .ui-asch-icon {
+    color: var(--ui-as-muted, color-mix(in srgb, var(--at-shade) 45%, transparent));
+}
+.aui-theme.aui-theme .ui-asch-pane h2.ui-asch-ptitle {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-psub {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme :where(.ui-asch-pane) .ui-asch-btn {
+    box-shadow: var(--ui-asch-shadow);
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme :where(.ui-asch-pane) .ui-asch-btn {
+    background: color-mix(in srgb, var(--at-text) 4%, transparent);
+}
+.aui-theme.aui-theme .ui-asch-btn .ui-asch-icon {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-btn:hover {
+    box-shadow: var(--ui-asch-shadow-hover);
+}
+.aui-theme.aui-theme :where(.ui-asch-pane) .ui-asch-btn--dark {
+    background: var(--ui-asch-solid);
+    box-shadow: none;
+    color: var(--ui-asch-on-solid);
+}
+.aui-theme.aui-theme .ui-asch-btn--dark .ui-asch-icon {
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-asch-btn--dark:hover {
+    background: var(--ui-asch-solid-hover);
+    box-shadow: none;
+}
+.aui-theme.aui-theme :where(.ui-asch-pane) .ui-asch-btn--dark[data-running] {
+    background: color-mix(in srgb, var(--ui-asch-solid) 62%, transparent);
+}
+.aui-theme.aui-theme .ui-asch-textbtn {
+    color: var(--ui-asch-muted);
+}
+.aui-theme.aui-theme .ui-asch-textbtn:hover {
+    background: var(--ui-asch-wash);
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-brief {
+    border-left: 2px solid var(--ui-asch-line-c);
+    color: var(--ui-asch-text);
+}
+.aui-theme.aui-theme .ui-asch-brief {
+    border-left-color: color-mix(in srgb, var(--at-text) 15%, transparent);
+}
+.aui-theme.aui-theme .ui-asch-run + .ui-asch-run,
+.aui-theme.aui-theme .ui-asch-hist + .ui-asch-hist {
+    border-top: 0.5px solid var(--ui-asch-line-c);
+}
+.aui-theme.aui-theme .ui-asch-run__when {
+    color: var(--ui-asch-ink);
+}
+.aui-theme.aui-theme .ui-asch-run[data-skipped] .ui-asch-run__when {
+    color: var(--ui-asch-faint);
+}
+.aui-theme.aui-theme .ui-asch-hist__sum {
+    color: var(--ui-asch-ink);
+}
+@container asch (max-width: 440px){.aui-theme.aui-theme .ui-asch-row__nextline {
+    color: var(--ui-asch-ink);
+}}
+
+/* agent-trail-clean.tsx */
+.aui-theme.aui-theme .ui-atrc {
+    background: var(--ui-atrc-card);
+    box-shadow: var(--aui-shadow-card, var(--ui-atrc-shadow));
+    color: var(--ui-atrc-ink);
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-atrc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-atrc__task {
+    color: var(--ui-atrc-strong);
+}
+.aui-theme.aui-theme .ui-atrc__agent {
+    background: var(--ui-atrc-chip);
+    color: var(--ui-atrc-text);
+}
+.aui-theme.aui-theme .ui-atrc__count {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__empty {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__main[role="button"]::before {
+    background: var(--ui-atrc-hover);
+}
+.aui-theme.aui-theme .ui-atrc__tool {
+    background: var(--ui-atrc-card);
+    box-shadow: 0 0 0 1px var(--ui-atrc-hair);
+    color: var(--ui-atrc-ink);
+}
+.aui-theme.aui-theme .ui-atrc__title {
+    color: var(--ui-atrc-text);
+}
+.aui-theme.aui-theme .ui-atrc__step:is([data-state="running"], [data-state="waiting"], [data-state="failed"]) .ui-atrc__title {
+    color: var(--ui-atrc-strong);
+}
+.aui-theme.aui-theme .ui-atrc__step[data-state="pending"] .ui-atrc__title {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__step[data-state="declined"] .ui-atrc__title {
+    color: var(--ui-atrc-faint);
+}
+.aui-theme.aui-theme .ui-atrc__time {
+    color: var(--ui-atrc-faint);
+}
+.aui-theme.aui-theme .ui-atrc__step[data-state="running"] .ui-atrc__time {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__failed {
+    color: var(--ui-atrc-red);
+}
+.aui-theme.aui-theme .ui-atrc__status {
+    color: var(--ui-atrc-accent);
+}
+.aui-theme.aui-theme .ui-atrc__status::after {
+    color: transparent;
+    background: linear-gradient(90deg, transparent 35%, var(--ui-atrc-shine) 50%, transparent 65%) 100% 0 / 300% 100% no-repeat;
+    background-clip: text;
+}
+.aui-theme.aui-theme .ui-atrc__badge {
+    background: var(--ui-atrc-orange-bg);
+    color: var(--ui-atrc-orange-ink);
+}
+.aui-theme.aui-theme .ui-atrc__needs {
+    box-shadow: inset 0 0 0 1px transparent;
+}
+.aui-theme.aui-theme .ui-atrc__needs:hover,
+.aui-theme.aui-theme .ui-atrc__needs[aria-expanded="true"] {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-atrc-orange) 45%, transparent);
+}
+.aui-theme.aui-theme .ui-atrc__dot {
+    background: var(--ui-atrc-faint);
+}
+.aui-theme.aui-theme .ui-atrc__sub[data-state="pending"] .ui-atrc__dot {
+    background: var(--ui-atrc-card);
+    box-shadow: inset 0 0 0 1.25px var(--ui-atrc-line);
+}
+.aui-theme.aui-theme .ui-atrc__sub[data-state="running"] .ui-atrc__dot {
+    background: var(--ui-atrc-accent);
+}
+.aui-theme.aui-theme .ui-atrc__sub[data-state="running"] .ui-atrc__dot::after {
+    box-shadow: 0 0 0 1.5px var(--ui-atrc-accent);
+}
+.aui-theme.aui-theme .ui-atrc__dot--more {
+    background: transparent;
+}
+.aui-theme.aui-theme .ui-atrc__sub-title {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__sub[data-state="running"] .ui-atrc__sub-title {
+    color: var(--ui-atrc-ink);
+}
+.aui-theme.aui-theme .ui-atrc__sub[data-state="pending"] .ui-atrc__sub-title {
+    color: var(--ui-atrc-faint);
+}
+.aui-theme.aui-theme .ui-atrc__sub:not([data-state]) .ui-atrc__sub-title {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__detail {
+    color: var(--ui-atrc-faint);
+}
+.aui-theme.aui-theme .ui-atrc__more-btn {
+    color: var(--ui-atrc-muted);
+}
+.aui-theme.aui-theme .ui-atrc__more-btn:hover {
+    background: var(--ui-atrc-hover);
+    color: var(--ui-atrc-ink);
+}
+.aui-theme.aui-theme .ui-atrc__ask-text {
+    color: var(--ui-atrc-text);
+}
+.aui-theme.aui-theme .ui-atrc__btn {
+    background: var(--ui-atrc-card);
+    box-shadow: var(--ui-atrc-shadow);
+    color: var(--ui-atrc-strong);
+}
+.aui-theme.aui-theme .ui-atrc__btn:hover {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 14%, transparent), 0 1px 3px color-mix(in srgb, var(--at-shade) 8%, transparent);
+}
+.aui-theme.aui-theme :where(.ui-atrc) .ui-atrc__btn--primary {
+    background: var(--ui-atrc-solid, color-mix(in srgb, var(--at-shade) 88%, transparent));
+    box-shadow: none;
+    color: var(--ui-atrc-on-solid, var(--at-text));
+}
+.aui-theme.aui-theme .ui-atrc__btn--primary:hover {
+    background: var(--ui-atrc-solid-hover, color-mix(in srgb, var(--at-shade) 80%, transparent));
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-atrc {
+    --ui-atrc-accent: var(--at-accent);
+    --ui-atrc-wash: color-mix(in srgb, var(--ui-atrc-accent) 24%, color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet)));
+    --ui-atrc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-atrc-line: color-mix(in srgb, var(--at-text) 19%, transparent);
+    --ui-atrc-hair: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-atrc-strong: var(--at-text);
+    --ui-atrc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-atrc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-atrc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-atrc-faint: color-mix(in srgb, var(--at-text) 35%, transparent);
+    --ui-atrc-chip: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-atrc-hover: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-atrc-orange: var(--at-amber);
+    --ui-atrc-orange-ink: var(--at-amber);
+    --ui-atrc-orange-bg: color-mix(in srgb, var(--at-amber) 17%, transparent);
+    --ui-atrc-red: var(--at-red);
+    --ui-atrc-red-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-atrc-off-bg: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-atrc-shine: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-atrc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-atrc-solid: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-atrc-solid-hover: var(--at-text);
+    --ui-atrc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-atrc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* agent-tree-clean.tsx */
+.aui-theme.aui-theme .ui-agtc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-agtc__spark {
+    fill: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-agtc__pop {
+    box-shadow: var(--ui-agtc-shadow-pop);
+}
+.aui-theme.aui-theme .ui-agtc__btn {
+    box-shadow: var(--ui-agtc-shadow);
+}
+.aui-theme.aui-theme .ui-agtc__btn:hover {
+    box-shadow: var(--ui-agtc-shadow-hover);
+}
+.aui-theme.aui-theme :where(.ui-agtc) .ui-agtc__btn--primary {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-agtc__btn--primary:hover {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-agtc__link {
+    fill: none;
+}
+.aui-theme.aui-theme .ui-agtc__dot {
+    fill: var(--ui-agtc-card);
+}
+.aui-theme.aui-theme .ui-agtc__card {
+    box-shadow: var(--ui-agtc-shadow);
+}
+@media (hover: hover){.aui-theme.aui-theme .ui-agtc__card[data-clickable]:hover {
+    box-shadow: var(--ui-agtc-shadow-hover);
+}}
+.aui-theme.aui-theme .ui-agtc__avatar {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 10%, transparent), 0 1px 1px color-mix(in srgb, var(--at-shade) 4%, transparent);
+}
+.aui-theme.aui-theme .ui-agtc__tool {
+    box-shadow: var(--ui-agtc-ring);
+}
+.aui-theme.aui-theme .ui-agtc {
+    --ui-agtc-card: color-mix(in srgb, var(--at-raised) 59%, var(--at-sheet));
+    --ui-agtc-strong: var(--at-text);
+    --ui-agtc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-agtc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-agtc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-agtc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-agtc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-agtc-wash: color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-agtc-tile: var(--at-raised);
+    --ui-agtc-link: var(--at-accent);
+    --ui-agtc-link-muted: color-mix(in srgb, var(--at-text) 17%, transparent);
+    --ui-agtc-blue: var(--at-accent);
+    --ui-agtc-blue-bg: color-mix(in srgb, var(--at-accent) 20%, transparent);
+    --ui-agtc-green: var(--at-green);
+    --ui-agtc-green-bg: color-mix(in srgb, var(--at-green) 16%, transparent);
+    --ui-agtc-red: var(--at-red);
+    --ui-agtc-red-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-agtc-amber: var(--at-amber);
+    --ui-agtc-amber-bg: color-mix(in srgb, var(--at-amber) 18%, transparent);
+    --ui-agtc-gray-bg: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-agtc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-agtc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-agtc-shine: color-mix(in srgb, color-mix(in srgb, var(--at-raised) 59%, var(--at-sheet)) 80%, transparent);
+    --ui-agtc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-agtc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 4px 12px -2px color-mix(in srgb, var(--at-shade) 50%, transparent);
+    --ui-agtc-shadow-pop: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 12px 28px -6px color-mix(in srgb, var(--at-shade) 60%, transparent);
+    --ui-agtc-ring: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 0 0 1.5px var(--ui-agtc-card);
+    --ui-agtc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* app-shell.tsx */
+.aui-theme.aui-theme .ui-as,
+.aui-theme.aui-theme .ui-as-solo:not(.ui-as *),
+.aui-theme.aui-theme .ui-as[data-theme="light"] {
+    --ui-as-bg: var(--at-text);
+    --ui-as-surface: var(--at-text);
+    --ui-as-raised: var(--at-text);
+    --ui-as-head: var(--at-text);
+    --ui-as-overlay: var(--at-text);
+    --ui-as-strong: var(--at-shade);
+    --ui-as-ink: color-mix(in srgb, var(--at-shade) 88%, transparent);
+    --ui-as-text: color-mix(in srgb, var(--at-shade) 61%, transparent);
+    --ui-as-muted: color-mix(in srgb, var(--at-shade) 45%, transparent);
+    --ui-as-faint: color-mix(in srgb, var(--at-shade) 27%, transparent);
+    --ui-as-line: color-mix(in srgb, var(--at-shade) 6%, transparent);
+    --ui-as-line-strong: color-mix(in srgb, var(--at-shade) 10%, transparent);
+    --ui-as-hover: color-mix(in srgb, var(--at-shade) 4%, transparent);
+    --ui-as-selected: color-mix(in srgb, var(--at-shade) 6%, transparent);
+    --ui-as-chip: color-mix(in srgb, var(--at-shade) 4%, transparent);
+    --ui-as-skel: color-mix(in srgb, var(--at-shade) 6%, transparent);
+    --ui-as-sheen: color-mix(in srgb, var(--at-text) 76%, transparent);
+    --ui-as-accent: var(--at-accent);
+    --ui-as-accent-wash: color-mix(in srgb, var(--at-accent) 8%, transparent);
+    --ui-as-track: var(--at-text);
+    --ui-as-danger: var(--at-red);
+    --ui-as-danger-wash: color-mix(in srgb, var(--at-red) 8%, transparent);
+    --ui-as-solid: color-mix(in srgb, var(--at-shade) 88%, transparent);
+    --ui-as-on-solid: var(--at-text);
+    --ui-as-scrim: color-mix(in srgb, var(--at-shade) 28%, transparent);
+    --ui-as-shadow-card: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 6%, transparent), 0 1px 1px -1px color-mix(in srgb, var(--at-shade) 10%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 5%, transparent);
+    --ui-as-shadow-field: inset 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 10%, transparent), 0 1px 2px -1px color-mix(in srgb, var(--at-shade) 8%, transparent);
+    --ui-as-shadow-pop: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent), 0 16px 36px -10px color-mix(in srgb, var(--at-shade) 18%, transparent), 0 4px 12px -4px color-mix(in srgb, var(--at-shade) 6%, transparent);
+    --ui-as-shadow-drawer: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent), 0 24px 64px -12px color-mix(in srgb, var(--at-shade) 28%, transparent);
+    --ui-as-focus: color-mix(in srgb, var(--at-accent) 70%, transparent);
+}
+.aui-theme.aui-theme .ui-as,
+.aui-theme.aui-theme .ui-as-solo:not(.ui-as *),
+.aui-theme.aui-theme .ui-as[data-theme="dark"] {
+    --ui-as-bg: color-mix(in srgb, var(--at-sheet) 25%, var(--at-window));
+    --ui-as-surface: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-as-raised: color-mix(in srgb, var(--at-raised) 52%, var(--at-sheet));
+    --ui-as-head: color-mix(in srgb, var(--at-sheet) 80%, var(--at-window));
+    --ui-as-overlay: color-mix(in srgb, var(--at-raised) 59%, var(--at-sheet));
+    --ui-as-strong: var(--at-text);
+    --ui-as-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-as-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-as-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-as-faint: color-mix(in srgb, var(--at-text) 30%, transparent);
+    --ui-as-line: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-as-line-strong: color-mix(in srgb, var(--at-text) 13%, transparent);
+    --ui-as-hover: color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-as-selected: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-as-chip: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-as-skel: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-as-sheen: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-as-accent: var(--at-accent);
+    --ui-as-accent-wash: color-mix(in srgb, var(--at-accent) 14%, transparent);
+    --ui-as-track: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-as-danger: var(--at-red);
+    --ui-as-danger-wash: color-mix(in srgb, var(--at-red) 14%, transparent);
+    --ui-as-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-as-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-as-scrim: color-mix(in srgb, var(--at-shade) 50%, transparent);
+    --ui-as-shadow-card: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 9%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-as-shadow-field: inset 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 30%, transparent);
+    --ui-as-shadow-pop: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 16px 40px -10px color-mix(in srgb, var(--at-shade) 70%, transparent);
+    --ui-as-shadow-drawer: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 9%, transparent), 0 24px 64px -12px color-mix(in srgb, var(--at-shade) 80%, transparent);
+    --ui-as-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-as {
+    background: var(--ui-as-bg);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme :where(.ui-as, .ui-as-solo) :where(button) {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme :where(.ui-as, .ui-as-solo) :where(input, textarea) {
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-as__icon-btn {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__icon-btn:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__icon-btn:active {
+    background: var(--ui-as-selected);
+}
+.aui-theme.aui-theme .ui-as__side {
+    background: var(--ui-as-bg);
+}
+.aui-theme.aui-theme .ui-as[data-rail] .ui-as__collapse {
+    background: var(--ui-as-bg);
+}
+.aui-theme.aui-theme .ui-as[data-rail] .ui-as__side-top[data-slot] .ui-as__collapse {
+    background: none;
+}
+.aui-theme.aui-theme .ui-as-sidetop {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-sidetop:hover {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as-sidetop > svg {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-sidetop:hover > svg {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ws:hover,
+.aui-theme.aui-theme .ui-as__ws[aria-expanded="true"] {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__ws-logo {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-card);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ws-name {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ws-chev {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__search {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-card);
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__search:hover {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__search-icon {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__kbd {
+    box-shadow: inset 0 0 0 0.5px var(--ui-as-line-strong);
+    letter-spacing: 0.02em;
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__group-label {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__group-label[data-drop] {
+    background: var(--ui-as-accent-wash);
+    color: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__rule {
+    background: var(--ui-as-line-strong);
+}
+.aui-theme.aui-theme .ui-as__item {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__item-icon {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__item-count {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__item:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__item:hover .ui-as__item-icon {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__item[aria-current="page"] {
+    background: var(--ui-as-selected);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__item[aria-current="page"] .ui-as__item-icon {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__item[data-drop] {
+    background: var(--ui-as-accent-wash);
+    color: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__folder-chev {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__folder-empty {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__chat:hover,
+.aui-theme.aui-theme .ui-as__chat[data-menu] {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__chat[data-active] {
+    background: var(--ui-as-selected);
+}
+.aui-theme.aui-theme .ui-as__chat[data-drop="before"]::before,
+.aui-theme.aui-theme .ui-as__chat[data-drop="after"]::after {
+    background: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__chat-btn {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__chat:hover .ui-as__chat-btn,
+.aui-theme.aui-theme .ui-as__chat[data-active] .ui-as__chat-btn {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__chat[data-unread] .ui-as__chat-title {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__chat-dot {
+    background: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__chat-act {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__chat-act:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__rename {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field), 0 0 0 2px var(--ui-as-accent-wash);
+}
+.aui-theme.aui-theme .ui-as__card {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-card);
+}
+.aui-theme.aui-theme .ui-as__card-back-x {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__card-kicker {
+    color: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__card-x {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__card-x:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__card-title {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__card-link {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__card-link:hover {
+    color: var(--ui-as-ink);
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__start-btn:hover {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__start-chev {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__start-line {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__accent {
+    color: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__bar-track {
+    background: var(--ui-as-track);
+}
+.aui-theme.aui-theme .ui-as__bar-fill {
+    background: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__start-count {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__start-group[data-open] {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__start-group-btn {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__start-group-btn > svg {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__start-step {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__start-step:hover:not(:disabled) {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__start-step[data-done] {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__start-step:disabled {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__start-check {
+    box-shadow: inset 0 0 0 1px var(--ui-as-faint);
+    color: var(--at-text);
+}
+.aui-theme.aui-theme .ui-as__start-step[data-done] .ui-as__start-check {
+    background: var(--ui-as-accent);
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-as__start-step:disabled .ui-as__start-check {
+    box-shadow: inset 0 0 0 1px var(--ui-as-line-strong);
+}
+.aui-theme.aui-theme .ui-as__account:hover,
+.aui-theme.aui-theme .ui-as__account[aria-expanded="true"] {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__avatar {
+    background: var(--ui-as-accent-wash);
+    color: var(--ui-as-accent);
+    letter-spacing: 0.01em;
+}
+.aui-theme.aui-theme .ui-as__account-name {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__account-chev {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__tip {
+    background: var(--ui-as-solid);
+    color: var(--ui-as-on-solid);
+}
+.aui-theme.aui-theme .ui-as__edge::after {
+    background: var(--ui-as-line-strong);
+}
+.aui-theme.aui-theme .ui-as__edge:focus-visible::after,
+.aui-theme.aui-theme .ui-as[data-resizing] .ui-as__edge:active::after {
+    background: var(--ui-as-focus);
+}
+.aui-theme.aui-theme .ui-as__page {
+    background: var(--ui-as-surface);
+    box-shadow: 0 0 0 1px var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as[data-header]:not([data-look="flat"]) .ui-as__bar {
+    box-shadow: inset 0 -1px 0 var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as-page-title {
+    letter-spacing: -0.01em;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-page-desc {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-section-title {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-card {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field);
+}
+.aui-theme.aui-theme .ui-as__wa {
+    background: var(--ui-as-head);
+    box-shadow: 0 0 0 1px var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as__wa-body {
+    background: var(--ui-as-surface);
+    box-shadow: 0 -0.5px 0 0 var(--ui-as-line-strong), 0 -1px 2px 0 color-mix(in srgb, var(--at-shade) 3%, transparent);
+}
+.aui-theme.aui-theme .ui-as__tab {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__tab + .ui-as__tab::before {
+    background: var(--ui-as-line-strong);
+}
+.aui-theme.aui-theme .ui-as__tab:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__tab[data-selected] {
+    background: var(--ui-as-raised);
+    color: var(--ui-as-ink);
+    box-shadow: var(--ui-as-shadow-card);
+}
+.aui-theme.aui-theme .ui-as__tab-icon {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__tab-count {
+    background: var(--ui-as-chip);
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__tab-x {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__tab-x:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as[data-header] .ui-as__wa {
+    background: transparent;
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-as[data-header]:not([data-look="flat"]) .ui-as__wa-head {
+    box-shadow: inset 0 -1px 0 var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as[data-header]:not([data-look="flat"]) .ui-as__wa-body {
+    box-shadow: 0 0 0 1px var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as[data-look="flat"] .ui-as__main {
+    background: var(--ui-as-surface);
+    box-shadow: -1px 0 0 var(--ui-as-line), 1px 0 0 var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as[data-look="flat"] .ui-as__page {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-as[data-look="flat"] .ui-as__wa {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-as[data-narrow] .ui-as__side {
+    box-shadow: var(--ui-as-shadow-drawer);
+}
+.aui-theme.aui-theme .ui-as[data-narrow] .ui-as__wa {
+    box-shadow: var(--ui-as-shadow-drawer);
+}
+.aui-theme.aui-theme .ui-as[data-narrow][data-header] .ui-as__wa-body {
+    box-shadow: 0 -0.5px 0 0 var(--ui-as-line-strong);
+}
+.aui-theme.aui-theme .ui-as__scrim {
+    background: var(--ui-as-scrim);
+}
+.aui-theme.aui-theme .ui-as__menu {
+    background: var(--ui-as-overlay);
+    box-shadow: var(--ui-as-shadow-pop);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-item {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__menu-item:focus {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-item:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ui-as-focus);
+}
+.aui-theme.aui-theme .ui-as__menu-item[data-open] {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-item[aria-checked="true"] {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-item[data-danger] {
+    color: var(--ui-as-danger);
+}
+.aui-theme.aui-theme .ui-as__menu-item[data-danger]:focus {
+    background: var(--ui-as-danger-wash);
+    color: var(--ui-as-danger);
+}
+.aui-theme.aui-theme .ui-as__menu-item[aria-disabled="true"] {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__menu-icon {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__menu-item:focus .ui-as__menu-icon,
+.aui-theme.aui-theme .ui-as__menu-item[data-open] .ui-as__menu-icon {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-item[data-danger] .ui-as__menu-icon {
+    color: var(--ui-as-danger);
+}
+.aui-theme.aui-theme .ui-as__menu-desc {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__menu-kbd {
+    letter-spacing: 0.04em;
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__menu-more {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__menu-check {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-sep {
+    background: var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as__menu-who-name {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__menu-who-mail {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__palette {
+    background: var(--ui-as-overlay);
+    box-shadow: var(--ui-as-shadow-pop);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__palette::backdrop {
+    background: var(--ui-as-scrim);
+}
+.aui-theme.aui-theme .ui-as__palette-field {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__palette-field input {
+    background: transparent;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__palette-field input::placeholder {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__palette-group {
+    letter-spacing: 0;
+    text-transform: none;
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__palette-item {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__palette-item[aria-selected="true"] {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__palette-item > svg:first-child {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__palette-hint {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__palette-go {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__palette-none {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__palette-foot {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-wp {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-wp__field {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field);
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as-wp__field:focus-within {
+    box-shadow: inset 0 0 0 1px var(--ui-as-line-strong), 0 0 0 3px var(--ui-as-accent-wash);
+}
+.aui-theme.aui-theme .ui-as-wp__field input {
+    background: transparent;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-wp__field input::placeholder {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as-wp__head {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-wp__card {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field);
+}
+.aui-theme.aui-theme .ui-as-wp__row + .ui-as-wp__row::before {
+    background: var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as-wp__row:hover,
+.aui-theme.aui-theme .ui-as-wp__row[data-menu] {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as-wp__tile {
+    background: var(--ui-as-chip);
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as-wp__mark {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-wp__label {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-wp__kbd {
+    background: var(--ui-as-chip);
+    letter-spacing: 0.04em;
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-wp__more {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as-wp__more:hover,
+.aui-theme.aui-theme .ui-as-wp__more[aria-expanded="true"] {
+    background: var(--ui-as-selected);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-wp__sub {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-wp__go {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as-wp__none {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-glyph {
+    --g-fill: var(--at-soft);
+    --g-fold: color-mix(in srgb, var(--at-text) 51%, var(--at-soft));
+    --g-ink: var(--at-text);
+}
+.aui-theme.aui-theme .ui-as-glyph[data-kind="doc"] {
+    --g-fill: var(--at-accent);
+    --g-fold: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-as-glyph[data-kind="sheet"] {
+    --g-fill: var(--at-green);
+    --g-fold: var(--at-green);
+}
+.aui-theme.aui-theme .ui-as-glyph[data-kind="code"] {
+    --g-fill: #7c3aed;
+    --g-fold: #c4a8f7;
+}
+.aui-theme.aui-theme .ui-as-glyph[data-kind="pdf"] {
+    --g-fill: var(--at-red);
+    --g-fold: color-mix(in srgb, var(--at-red) 79%, var(--at-text));
+}
+.aui-theme.aui-theme .ui-as-glyph[data-kind="image"] {
+    --g-fill: var(--at-amber);
+    --g-ink: var(--at-text);
+}
+.aui-theme.aui-theme .ui-as-glyph[data-kind="folder"] {
+    --g-fill: var(--at-accent);
+    --g-ink: color-mix(in srgb, var(--at-accent) 58%, var(--at-text));
+}
+.aui-theme.aui-theme .ui-as-chip {
+    background: var(--ui-as-chip);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-chip:hover {
+    background: var(--ui-as-selected);
+}
+.aui-theme.aui-theme .ui-as__art-tile {
+    background: var(--ui-as-chip);
+}
+.aui-theme.aui-theme .ui-as__art-name {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__art-sub {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__art-foot {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__tool {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__tool:hover:not(:disabled),
+.aui-theme.aui-theme .ui-as__tool[aria-expanded="true"] {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__tool[aria-pressed="true"] {
+    background: var(--ui-as-selected);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__tool:disabled {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__tool > .ui-as__tool-chev {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__linkbar {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field);
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__linkbar input {
+    background: transparent;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__linkbar input::placeholder {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__linkbar-btn {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__linkbar-btn:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__linkbar-btn[data-primary] {
+    background: var(--ui-as-solid);
+    color: var(--ui-as-on-solid);
+}
+.aui-theme.aui-theme .ui-as__doc {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__doc h1 {
+    letter-spacing: -0.01em;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__doc h2 {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__doc h3 {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__doc blockquote {
+    box-shadow: inset 2px 0 0 var(--ui-as-line-strong);
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__doc li::marker {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__doc strong {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__doc a {
+    color: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__doc code {
+    background: var(--ui-as-chip);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__doc li[data-checked]::before {
+    background: var(--ui-as-raised);
+    box-shadow: inset 0 0 0 1px var(--ui-as-line-strong), 0 1px 1px color-mix(in srgb, var(--at-shade) 4%, transparent);
+}
+.aui-theme.aui-theme .ui-as__doc li[data-checked]:hover::before {
+    box-shadow: inset 0 0 0 1px var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__doc li[data-checked="true"] {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__doc li[data-checked="true"]::before {
+    background: var(--ui-as-solid) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2 7 10.6l4.6-5' fill='none' stroke='var(--at-text)' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center / 12px no-repeat;
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-as__doc li[data-checked="true"]::before,
+.aui-theme.aui-theme .ui-as[data-theme="dark"] .ui-as__doc li[data-checked="true"]::before {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M4.5 8.2 7 10.6l4.6-5' fill='none' stroke='%23161618' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.aui-theme.aui-theme .ui-as__fbar {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field);
+}
+.aui-theme.aui-theme .ui-as__fbar-ref {
+    background: transparent;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__fbar-fx {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__fbar-input {
+    background: transparent;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__fbar-ref:focus,
+.aui-theme.aui-theme .ui-as__fbar-input:focus {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__sheet th {
+    background: var(--ui-as-head);
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__sheet tbody th {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__sheet th[data-on] {
+    background: color-mix(in srgb, var(--ui-as-accent) 11%, var(--ui-as-head));
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__col-grip:hover {
+    background: linear-gradient(90deg, transparent 3px, var(--ui-as-accent) 3px, var(--ui-as-accent) 5px, transparent 5px);
+}
+.aui-theme.aui-theme .ui-as__sheet td {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__sheet td[data-error] {
+    color: var(--ui-as-danger);
+}
+.aui-theme.aui-theme .ui-as__sheet td[data-sel] {
+    background: color-mix(in srgb, var(--ui-as-accent) 8%, transparent);
+}
+.aui-theme.aui-theme .ui-as__sel-range {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-as-accent) 70%, transparent);
+}
+.aui-theme.aui-theme .ui-as__sel-active {
+    box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--ui-as-ink) 62%, transparent);
+}
+.aui-theme.aui-theme .ui-as__sheet:focus-visible ~ .ui-as__sel-active {
+    box-shadow: inset 0 0 0 2px var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__sel-active[data-editing] {
+    box-shadow: inset 0 0 0 2px var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__sel-handle {
+    background: color-mix(in srgb, var(--ui-as-ink) 62%, transparent);
+}
+.aui-theme.aui-theme .ui-as__sheet:focus-visible ~ .ui-as__sel-active .ui-as__sel-handle {
+    background: var(--ui-as-accent);
+}
+.aui-theme.aui-theme .ui-as__cell-input {
+    background: var(--ui-as-surface);
+    box-shadow: inset 0 0 0 2px var(--ui-as-accent), 0 4px 12px -4px color-mix(in srgb, var(--at-shade) 18%, transparent);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__crumb {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme button.ui-as__crumb:hover {
+    background: var(--ui-as-hover);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__crumb[aria-current] {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__crumb-sep {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__fsearch {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-field);
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__fsearch input {
+    background: transparent;
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__fhead-btn {
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__fhead-btn:hover,
+.aui-theme.aui-theme .ui-as__fhead-btn[data-on] {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__fitem {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__flist[data-view="list"] .ui-as__fitem:nth-child(even) {
+    background: color-mix(in srgb, var(--ui-as-hover) 55%, transparent);
+}
+.aui-theme.aui-theme .ui-as__fitem-meta {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__fitem:hover {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as__fitem[aria-selected="true"],
+.aui-theme.aui-theme .ui-as__flist[data-view="list"] .ui-as__fitem[aria-selected="true"] {
+    background: color-mix(in srgb, var(--ui-as-accent) 12%, transparent);
+}
+.aui-theme.aui-theme .ui-as__flist[data-view="icons"] .ui-as__fitem[aria-selected="true"] {
+    background: var(--ui-as-selected);
+}
+.aui-theme.aui-theme .ui-as__flist[data-view="icons"] .ui-as__fitem[aria-selected="true"] .ui-as__fitem-name {
+    background: var(--ui-as-accent);
+    color: var(--at-on-accent);
+}
+.aui-theme.aui-theme .ui-as__flist:focus-visible .ui-as__fitem[data-focus] {
+    box-shadow: inset 0 0 0 2px var(--ui-as-focus);
+}
+.aui-theme.aui-theme .ui-as__fitem-rename {
+    background: var(--ui-as-surface);
+    box-shadow: 0 0 0 2px var(--ui-as-accent);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ql-scrim {
+    background: color-mix(in srgb, var(--ui-as-surface) 55%, transparent);
+}
+.aui-theme.aui-theme .ui-as__ql {
+    background: var(--ui-as-overlay);
+    box-shadow: var(--ui-as-shadow-pop);
+}
+.aui-theme.aui-theme .ui-as__ql-name {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ql-meta {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__ql-doc {
+    color: var(--ui-as-text);
+}
+.aui-theme.aui-theme .ui-as__ql-doc strong {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ql-table td {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ql-code {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__ql-file {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as__code {
+    background: var(--ui-as-surface);
+}
+.aui-theme.aui-theme .ui-as__code pre {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as__code-num {
+    background: var(--ui-as-surface);
+    color: var(--ui-as-faint);
+}
+.aui-theme.aui-theme .ui-as__image {
+    background: repeating-conic-gradient(var(--ui-as-chip) 0% 25%, transparent 0% 50%) 50% / 16px 16px;
+}
+.aui-theme.aui-theme .ui-as__img {
+    background: var(--ui-as-surface);
+    box-shadow: var(--ui-as-shadow-card);
+}
+.aui-theme.aui-theme .ui-as__img-bg {
+    fill: var(--ui-as-surface);
+}
+.aui-theme.aui-theme .ui-as__img rect[data-shade="1"] {
+    fill: color-mix(in srgb, color-mix(in srgb, var(--at-soft) 72%, var(--at-raised)) 12%, transparent);
+}
+.aui-theme.aui-theme .ui-as__img rect[data-shade="2"] {
+    fill: color-mix(in srgb, color-mix(in srgb, var(--at-soft) 72%, var(--at-raised)) 24%, transparent);
+}
+.aui-theme.aui-theme .ui-as__img rect[data-shade="3"] {
+    fill: color-mix(in srgb, color-mix(in srgb, var(--at-soft) 72%, var(--at-raised)) 40%, transparent);
+}
+.aui-theme.aui-theme .ui-as-spinner {
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-as-skel {
+    background-color: var(--ui-as-skel);
+    background-image: linear-gradient(90deg, transparent 0%, var(--ui-as-sheen) 50%, transparent 100%);
+    background-size: 50vw 100%;
+    background-repeat: no-repeat;
+    background-attachment: fixed;
+}
+.aui-theme.aui-theme .ui-as-empty {
+    box-shadow: inset 0 0 0 1px var(--ui-as-line);
+}
+.aui-theme.aui-theme .ui-as-empty[data-bare] {
+    box-shadow: none;
+    background: none;
+}
+.aui-theme.aui-theme .ui-as-empty__tile {
+    background: var(--ui-as-chip);
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-empty__title {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-empty__text {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-empty__btn {
+    background: var(--ui-as-raised);
+    box-shadow: var(--ui-as-shadow-card);
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-empty__btn:hover {
+    box-shadow: 0 0 0 0.5px var(--ui-as-line-strong), 0 1px 3px color-mix(in srgb, var(--at-shade) 8%, transparent);
+}
+.aui-theme.aui-theme .ui-as-bartitle {
+    color: var(--ui-as-ink);
+}
+.aui-theme.aui-theme .ui-as-bartitle[data-button]:hover,
+.aui-theme.aui-theme .ui-as-bartitle[aria-expanded="true"] {
+    background: var(--ui-as-hover);
+}
+.aui-theme.aui-theme .ui-as-bartitle__icon {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-bartitle__prefix {
+    color: var(--ui-as-muted);
+}
+.aui-theme.aui-theme .ui-as-bartitle__chev {
+    color: var(--ui-as-faint);
+}
+
+/* approval-card-clean.tsx */
+.aui-theme.aui-theme .ui-apcc {
+    --ui-apcc-hairline: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 10%, transparent);
+    background: var(--ui-apcc-card);
+    box-shadow: var(--aui-shadow-card, var(--ui-apcc-shadow));
+    color: var(--ui-apcc-ink);
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-apcc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-apcc__label {
+    color: var(--ui-apcc-muted);
+}
+.aui-theme.aui-theme .ui-apcc__icon {
+    background: var(--ui-apcc-card);
+    box-shadow: var(--ui-apcc-shadow);
+    color: var(--ui-apcc-strong);
+}
+.aui-theme.aui-theme .ui-apcc__title {
+    color: var(--ui-apcc-strong);
+}
+.aui-theme.aui-theme .ui-apcc__desc {
+    color: var(--ui-apcc-muted);
+}
+.aui-theme.aui-theme .ui-apcc__risk {
+    background: var(--ui-apcc-gray-bg);
+    color: var(--ui-apcc-text);
+}
+.aui-theme.aui-theme .ui-apcc__risk[data-risk="medium"] {
+    background: var(--ui-apcc-amber-bg);
+    color: var(--ui-apcc-amber);
+}
+.aui-theme.aui-theme .ui-apcc__risk[data-risk="high"] {
+    background: var(--ui-apcc-red-bg);
+    color: var(--ui-apcc-red);
+}
+.aui-theme.aui-theme .ui-apcc__detail dt {
+    color: var(--ui-apcc-muted);
+}
+.aui-theme.aui-theme .ui-apcc__detail dd {
+    color: var(--ui-apcc-ink);
+}
+.aui-theme.aui-theme .ui-apcc__check {
+    color: var(--ui-apcc-text);
+}
+.aui-theme.aui-theme .ui-apcc__box {
+    background: var(--ui-apcc-card);
+}
+.aui-theme.aui-theme .ui-apcc__check input:checked + .ui-apcc__box {
+    background: var(--ui-apcc-solid);
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-apcc__clock {
+    color: var(--ui-apcc-muted);
+}
+.aui-theme.aui-theme .ui-apcc__clock[data-soon] {
+    color: var(--ui-apcc-soon);
+}
+.aui-theme.aui-theme .ui-apcc__btn--ghost {
+    color: var(--ui-apcc-strong);
+}
+.aui-theme.aui-theme .ui-apcc__btn--ghost:hover:not([aria-disabled]) {
+    background: var(--ui-apcc-wash);
+}
+.aui-theme.aui-theme .ui-apcc__btn-icon {
+    color: var(--ui-apcc-muted);
+}
+.aui-theme.aui-theme :where(.ui-apcc) .ui-apcc__btn--primary {
+    background: var(--ui-apcc-solid);
+    color: var(--ui-apcc-on-solid);
+}
+.aui-theme.aui-theme .ui-apcc__btn--primary:hover:not([aria-disabled]) {
+    background: var(--ui-apcc-solid-hover);
+}
+.aui-theme.aui-theme .ui-apcc__kbd {
+    background: var(--ui-apcc-kbd);
+    color: var(--ui-apcc-muted);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-apcc__done-icon {
+    background: var(--ui-apcc-ok-bg);
+    color: var(--ui-apcc-ok);
+}
+.aui-theme.aui-theme .ui-apcc[data-status="denied"] .ui-apcc__done-icon {
+    background: var(--ui-apcc-no-bg);
+    color: var(--ui-apcc-no);
+}
+.aui-theme.aui-theme .ui-apcc__done-title {
+    color: var(--ui-apcc-strong);
+}
+.aui-theme.aui-theme .ui-apcc__done-meta {
+    color: var(--ui-apcc-muted);
+}
+@container (max-width: 400px){.aui-theme.aui-theme .ui-apcc__btn--ghost {
+    box-shadow: var(--ui-apcc-shadow);
+}}
+.aui-theme.aui-theme .ui-apcc {
+    --ui-apcc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-apcc-strong: var(--at-text);
+    --ui-apcc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-apcc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-apcc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-apcc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-apcc-line: color-mix(in srgb, var(--at-text) 10%, transparent);
+    --ui-apcc-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-apcc-kbd: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-apcc-amber: var(--at-amber);
+    --ui-apcc-amber-bg: color-mix(in srgb, var(--at-amber) 15%, transparent);
+    --ui-apcc-red: var(--at-red);
+    --ui-apcc-red-bg: color-mix(in srgb, var(--at-red) 15%, transparent);
+    --ui-apcc-gray-bg: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-apcc-ok: var(--at-green);
+    --ui-apcc-ok-bg: color-mix(in srgb, var(--at-green) 16%, transparent);
+    --ui-apcc-no: color-mix(in srgb, var(--at-text) 65%, transparent);
+    --ui-apcc-no-bg: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-apcc-soon: var(--at-amber);
+    --ui-apcc-solid: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-apcc-solid-hover: var(--at-text);
+    --ui-apcc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-apcc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-apcc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-apcc__box {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--at-text) 24%, transparent);
+}
+.aui-theme.aui-theme .ui-apcc__check:hover .ui-apcc__box {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--at-text) 37%, transparent);
+}
+.aui-theme.aui-theme .ui-apcc__btn--primary .ui-apcc__kbd {
+    background: color-mix(in srgb, var(--at-shade) 8%, transparent);
+    color: color-mix(in srgb, var(--at-shade) 50%, transparent);
+}
+
+/* avatar.tsx */
+.aui-theme.aui-theme .ui-avt,
+.aui-theme.aui-theme .ui-avt__group {
+    --ui-avt-ink: color-mix(in srgb, var(--at-raised) 18%, var(--at-sheet));
+    --ui-avt-text: color-mix(in srgb, var(--at-soft) 48%, var(--at-raised));
+    --ui-avt-fill: var(--at-text);
+    --ui-avt-tile: var(--at-text);
+    --ui-avt-edge: color-mix(in srgb, var(--at-shade) 10%, transparent);
+    --ui-avt-tile-low: var(--at-text);
+    --ui-avt-ring: var(--at-text);
+    --ui-avt-mark: color-mix(in srgb, var(--at-accent) 78%, transparent);
+    --ui-avt-online: var(--at-green);
+    --ui-avt-away: var(--at-amber);
+    --ui-avt-busy: var(--at-red);
+}
+.aui-theme.aui-theme .ui-avt {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-avt__more {
+    font-family: inherit;
+}
+.aui-theme.aui-theme :is(.ui-avt, .ui-avt__group) {
+    --ui-avt-ink: var(--at-text);
+    --ui-avt-text: var(--at-soft);
+    --ui-avt-fill: var(--at-raised);
+    --ui-avt-tile: var(--at-raised);
+    --ui-avt-tile-low: color-mix(in srgb, var(--at-raised) 52%, var(--at-sheet));
+    --ui-avt-edge: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-avt-ring: color-mix(in srgb, var(--at-raised) 37%, var(--at-sheet));
+    --ui-avt-mark: color-mix(in srgb, var(--at-accent) 85%, transparent);
+    --ui-avt-online: var(--at-green);
+    --ui-avt-away: var(--at-amber);
+    --ui-avt-busy: var(--at-red);
+}
+
+/* badge-clean.tsx */
+.aui-theme.aui-theme .ui-bdgc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-bdgc {
+    --ui-bdgc-neutral-bg: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-bdgc-neutral-fg: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-bdgc-neutral-dot: color-mix(in srgb, var(--at-text) 37%, transparent);
+    --ui-bdgc-info-bg: color-mix(in srgb, var(--at-accent) 23%, transparent);
+    --ui-bdgc-info-fg: var(--at-accent);
+    --ui-bdgc-success-bg: color-mix(in srgb, var(--at-green) 12%, transparent);
+    --ui-bdgc-success-fg: var(--at-green);
+    --ui-bdgc-warning-bg: color-mix(in srgb, var(--at-amber) 15%, transparent);
+    --ui-bdgc-warning-fg: var(--at-amber);
+    --ui-bdgc-danger-bg: color-mix(in srgb, var(--at-red) 17%, transparent);
+    --ui-bdgc-danger-fg: var(--at-red);
+    --ui-bdgc-purple-bg: color-mix(in srgb, #b98af0 16%, transparent);
+}
+
+/* button-clean.tsx */
+.aui-theme.aui-theme .ui-buttonc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-buttonc[data-variant="primary"] .ui-buttonc__label::after {
+    --ui-btnc-shine: var(--ui-btnc-shine-on-solid);
+}
+.aui-theme.aui-theme .ui-buttonc {
+    --ui-btnc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-btnc-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-btnc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-btnc-shine-on-solid: var(--at-text);
+    --ui-btnc-title: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-btnc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-btnc-muted: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-btnc-icon: color-mix(in srgb, var(--at-text) 54%, transparent);
+    --ui-btnc-surface: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-btnc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-btnc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-btnc-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-btnc-danger: var(--at-red);
+    --ui-btnc-danger-bg: color-mix(in srgb, var(--at-red) 14%, transparent);
+    --ui-btnc-danger-bg-hover: color-mix(in srgb, var(--at-red) 20%, transparent);
+    --ui-btnc-shine: var(--at-text);
+    --ui-btnc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+@supports (color: color-mix(in srgb, red 50%, transparent)){.aui-theme.aui-theme .ui-buttonc {
+    --ui-btnc-solid-hover: color-mix(in srgb, var(--ui-btnc-solid) 91%, transparent);
+}}
+
+/* card-clean.tsx */
+.aui-theme.aui-theme .ui-crdc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-crdc {
+    --ui-crdc-surface: color-mix(in srgb, var(--at-raised) 52%, var(--at-sheet));
+    --ui-crdc-strong: var(--at-text);
+    --ui-crdc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-crdc-muted: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-crdc-shadow: var(--aui-shadow-card, 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent));
+    --ui-crdc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 2px 6px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-crdc-shadow-selected: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 22%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-crdc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* code-block-clean.tsx */
+.aui-theme.aui-theme .ui-codec {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-codec__pre {
+    font-family: var(--ui-codec-mono);
+}
+.aui-theme.aui-theme .ui-codec {
+    --ui-codec-bg: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-codec-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-codec-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-codec-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-codec-faint: color-mix(in srgb, var(--at-text) 30%, transparent);
+    --ui-codec-icon: color-mix(in srgb, var(--at-text) 54%, transparent);
+    --ui-codec-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-codec-mark: color-mix(in srgb, var(--at-accent) 10%, transparent);
+    --ui-codec-mark-edge: color-mix(in srgb, var(--at-accent) 60%, transparent);
+    --ui-codec-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+    --ui-codec-com: color-mix(in srgb, var(--at-text) 41%, transparent);
+    --ui-codec-str: var(--at-accent);
+    --ui-codec-num: var(--at-amber);
+    --ui-codec-lit: var(--at-amber);
+    --ui-codec-fn: var(--at-accent);
+    --ui-codec-key: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-codec-var: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-codec__scroll {
+    scrollbar-color: color-mix(in srgb, var(--at-text) 19%, transparent) transparent;
+}
+
+/* compact-breakdown-clean.tsx */
+.aui-theme.aui-theme .ui-cbdc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-cbdc {
+    --ui-cbdc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-cbdc-strong: var(--at-text);
+    --ui-cbdc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-cbdc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-cbdc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-cbdc-faint: color-mix(in srgb, var(--at-text) 43%, transparent);
+    --ui-cbdc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-cbdc-wash: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-cbdc-fill: color-mix(in srgb, var(--at-text) 10%, transparent);
+    --ui-cbdc-up: var(--at-green);
+    --ui-cbdc-up-bg: color-mix(in srgb, var(--at-green) 15%, transparent);
+    --ui-cbdc-down: var(--at-red);
+    --ui-cbdc-down-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-cbdc-flat-bg: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-cbdc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-cbdc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-cbdc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+    --ui-cbdc-c0: var(--at-accent);
+    --ui-cbdc-c1: color-mix(in srgb, var(--at-accent) 64%, var(--at-sheet));
+    --ui-cbdc-c2: color-mix(in srgb, var(--at-accent) 44%, var(--at-sheet));
+    --ui-cbdc-c3: color-mix(in srgb, var(--at-accent) 27%, var(--at-sheet));
+    --ui-cbdc-c4: color-mix(in srgb, var(--at-soft) 23%, var(--at-raised));
+    --ui-cbdc-c5: color-mix(in srgb, var(--at-soft) 14%, var(--at-raised));
+    --ui-cbdc-c6: color-mix(in srgb, var(--at-soft) 33%, var(--at-raised));
+}
+
+/* cost-waterfall-clean.tsx */
+.aui-theme.aui-theme .ui-cwfc {
+    background: var(--ui-cwfc-card);
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-cwfc) button {
+    background: none;
+}
+.aui-theme.aui-theme .ui-cwfc__sparkle {
+    fill: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-cwfc__switch {
+    background: var(--ui-cwfc-track);
+}
+.aui-theme.aui-theme .ui-cwfc__state[data-state="running"] {
+    background: var(--ui-cwfc-blue-bg);
+}
+.aui-theme.aui-theme .ui-cwfc__state[data-state="done"] {
+    background: var(--ui-cwfc-green-bg);
+}
+.aui-theme.aui-theme .ui-cwfc__state[data-state="failed"] {
+    background: var(--ui-cwfc-red-bg);
+}
+.aui-theme.aui-theme .ui-cwfc__live {
+    background: currentColor;
+}
+.aui-theme.aui-theme .ui-cwfc__stat dt {
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-cwfc__head > .ui-cwfc__c-step,
+.aui-theme.aui-theme .ui-cwfc__head > .ui-cwfc__c-num {
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-cwfc__head .ui-cwfc__c-fall > .ui-cwfc__tick:not(:first-child)::before {
+    background: var(--ui-cwfc-grid);
+}
+.aui-theme.aui-theme .ui-cwfc__row:hover {
+    background: var(--ui-cwfc-hover);
+}
+.aui-theme.aui-theme .ui-cwfc__row[data-open] {
+    background: var(--ui-cwfc-band);
+}
+.aui-theme.aui-theme .ui-cwfc__guide {
+    background: var(--ui-cwfc-line);
+}
+.aui-theme.aui-theme .ui-cwfc__chev svg {
+    fill: none;
+    stroke: currentColor;
+}
+.aui-theme.aui-theme .ui-cwfc__icon {
+    background: var(--ui-cwfc-tile);
+}
+.aui-theme.aui-theme .ui-cwfc__glyph {
+    fill: none;
+    stroke: currentColor;
+}
+.aui-theme.aui-theme .ui-cwfc__more {
+    background: var(--ui-cwfc-agent-bg);
+}
+.aui-theme.aui-theme .ui-cwfc__badge {
+    background: var(--ui-cwfc-amber-bg);
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-cwfc__spinner {
+    fill: none;
+}
+.aui-theme.aui-theme .ui-cwfc__spinner circle {
+    stroke: var(--ui-cwfc-line);
+}
+.aui-theme.aui-theme .ui-cwfc__spinner path {
+    stroke: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-cwfc__warn {
+    fill: none;
+    stroke: var(--ui-cwfc-red-ink);
+}
+.aui-theme.aui-theme .ui-cwfc__grid {
+    background: var(--ui-cwfc-grid);
+}
+.aui-theme.aui-theme .ui-cwfc__fill {
+    background: var(--bg);
+}
+.aui-theme.aui-theme .ui-cwfc[data-mode="tokens"] .ui-cwfc__row[data-kind="llm"] .ui-cwfc__fill {
+    background: linear-gradient(90deg, var(--ui-cwfc-llm-bg) var(--split), var(--ui-cwfc-llm-out) var(--split));
+}
+.aui-theme.aui-theme .ui-cwfc__barline[data-zero] .ui-cwfc__fill {
+    background: var(--ui-cwfc-tool-line);
+}
+.aui-theme.aui-theme .ui-cwfc__row[data-kind="llm"] .ui-cwfc__barline[data-zero] .ui-cwfc__fill {
+    background: var(--ui-cwfc-llm-edge);
+}
+.aui-theme.aui-theme .ui-cwfc__row[data-status="failed"] .ui-cwfc__barline[data-zero] .ui-cwfc__fill {
+    background: var(--ui-cwfc-red);
+}
+.aui-theme.aui-theme .ui-cwfc__row[data-status="running"] .ui-cwfc__fill::before {
+    background: linear-gradient(90deg, transparent 0%, var(--ui-cwfc-shine) 50%, transparent 100%) -100% 0 / 50% 100% no-repeat;
+}
+.aui-theme.aui-theme .ui-cwfc__row[data-status="running"] .ui-cwfc__fill::after {
+    background: linear-gradient(90deg, transparent, var(--glow, var(--ui-cwfc-llm-glow)));
+}
+.aui-theme.aui-theme .ui-cwfc__details {
+    background: var(--ui-cwfc-band);
+}
+.aui-theme.aui-theme .ui-cwfc__box {
+    background: var(--ui-cwfc-card);
+}
+.aui-theme.aui-theme .ui-cwfc__box[data-tone="error"] {
+    background: color-mix(in srgb, var(--ui-cwfc-red) 5%, var(--ui-cwfc-card));
+}
+.aui-theme.aui-theme .ui-cwfc__box-label {
+    letter-spacing: 0;
+    text-transform: none;
+}
+@media (hover: hover){.aui-theme.aui-theme .ui-cwfc__top:hover {
+    background: color-mix(in srgb, var(--at-shade) 4%, transparent);
+}}
+@media (hover: hover){.aui-theme.aui-theme .ui-cwfc__chev:hover {
+    background: color-mix(in srgb, var(--at-shade) 4%, transparent);
+}}
+.aui-theme.aui-theme .ui-cwfc__big[data-live]::after {
+    background: linear-gradient(90deg, transparent 35%, var(--ui-cwfc-shine) 50%, transparent 65%) 100% 0 / 300% 100% no-repeat;
+    background-clip: text;
+}
+.aui-theme.aui-theme .ui-cwfc {
+    --ui-cwfc-tray: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-cwfc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-cwfc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-cwfc-grid: color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-cwfc-ink: var(--at-text);
+    --ui-cwfc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-cwfc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-cwfc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-cwfc-hover: color-mix(in srgb, var(--at-text) 2%, transparent);
+    --ui-cwfc-band: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-cwfc-tile: var(--at-raised);
+    --ui-cwfc-track: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-cwfc-llm-bg: #382a52;
+    --ui-cwfc-agent-bg: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-cwfc-agent-edge: color-mix(in srgb, var(--at-text) 15%, transparent);
+    --ui-cwfc-tool-bg: color-mix(in srgb, var(--at-accent) 12%, var(--at-sheet));
+    --ui-cwfc-tool-edge: color-mix(in srgb, var(--at-accent) 36%, var(--at-sheet));
+    --ui-cwfc-tool-line: var(--at-accent);
+    --ui-cwfc-red: var(--at-red);
+    --ui-cwfc-red-ink: var(--at-red);
+    --ui-cwfc-amber-bg: color-mix(in srgb, var(--at-amber) 20%, transparent);
+    --ui-cwfc-amber: var(--at-amber);
+    --ui-cwfc-blue: var(--at-accent);
+    --ui-cwfc-blue-bg: color-mix(in srgb, var(--at-accent) 18%, transparent);
+    --ui-cwfc-green: var(--at-green);
+    --ui-cwfc-green-bg: color-mix(in srgb, var(--at-green) 16%, transparent);
+    --ui-cwfc-red-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-cwfc-shine: color-mix(in srgb, var(--at-text) 38%, transparent);
+    --ui-cwfc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-cwfc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-cwfc__thumb {
+    background: color-mix(in srgb, var(--at-text) 11%, transparent);
+}
+@media (hover: hover){.aui-theme.aui-theme .ui-cwfc__top:hover,
+.aui-theme.aui-theme .ui-cwfc__chev:hover {
+    background: color-mix(in srgb, var(--at-text) 6%, transparent);
+}}
+
+/* decision-card-clean.tsx */
+.aui-theme.aui-theme .ui-dcdc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-dcdc) button {
+    background: none;
+}
+.aui-theme.aui-theme .ui-dcdc__tray {
+    background: var(--ui-dcdc-card);
+    box-shadow: var(--aui-shadow-card, var(--ui-dcdc-shadow));
+}
+.aui-theme.aui-theme .ui-dcdc__badge {
+    background: var(--ui-dcdc-badge);
+}
+.aui-theme.aui-theme .ui-dcdc__show {
+    background: var(--ui-dcdc-card);
+    box-shadow: var(--ui-dcdc-shadow);
+}
+.aui-theme.aui-theme .ui-dcdc__key {
+    background: var(--ui-dcdc-key);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-dcdc__rec {
+    background: var(--ui-dcdc-key);
+}
+.aui-theme.aui-theme .ui-dcdc__row[aria-selected="true"]:focus-visible,
+.aui-theme.aui-theme .ui-dcdc__row:hover,
+.aui-theme.aui-theme .ui-dcdc__tile[aria-selected="true"]:focus-visible,
+.aui-theme.aui-theme .ui-dcdc__tile:hover {
+    background: var(--ui-dcdc-hover);
+}
+.aui-theme.aui-theme .ui-dcdc__row:hover .ui-dcdc__key,
+.aui-theme.aui-theme .ui-dcdc__row:focus-visible .ui-dcdc__key,
+.aui-theme.aui-theme .ui-dcdc__tile:hover .ui-dcdc__key,
+.aui-theme.aui-theme .ui-dcdc__tile:focus-visible .ui-dcdc__key {
+    background: var(--ui-dcdc-card);
+    box-shadow: var(--ui-dcdc-shadow);
+}
+.aui-theme.aui-theme .ui-dcdc__preview {
+    background: var(--ui-dcdc-wf-bg);
+    box-shadow: inset 0 0 0 0.5px var(--ui-dcdc-line);
+}
+.aui-theme.aui-theme .ui-dcdc__rec--tile {
+    background: var(--ui-dcdc-card);
+    box-shadow: var(--ui-dcdc-shadow);
+}
+.aui-theme.aui-theme .ui-dcdc-wf > * {
+    background: var(--ui-dcdc-wf);
+}
+.aui-theme.aui-theme .ui-dcdc-wf__button {
+    background: var(--ui-dcdc-wf-strong) !important;
+}
+.aui-theme.aui-theme .ui-dcdc-wf__progress {
+    background: linear-gradient(90deg, var(--ui-dcdc-wf-strong) 0 30%, var(--ui-dcdc-wf) 30%) !important;
+}
+.aui-theme.aui-theme .ui-dcdc-wf__check {
+    background: none !important;
+}
+.aui-theme.aui-theme .ui-dcdc-wf__check > span:first-child {
+    background: var(--ui-dcdc-wf);
+}
+.aui-theme.aui-theme .ui-dcdc-wf__check > span:last-child {
+    background: var(--ui-dcdc-wf);
+}
+.aui-theme.aui-theme .ui-dcdc-wf__check[data-done] > span:first-child {
+    background: var(--ui-dcdc-wf-strong);
+}
+.aui-theme.aui-theme .ui-dcdc-wf__pill {
+    background: var(--ui-dcdc-wf-strong) !important;
+}
+.aui-theme.aui-theme .ui-dcdc-wf__chart {
+    background: none !important;
+}
+.aui-theme.aui-theme .ui-dcdc-wf__chart > span {
+    background: var(--ui-dcdc-wf);
+}
+.aui-theme.aui-theme .ui-dcdc__own:hover {
+    background: var(--ui-dcdc-hover);
+}
+.aui-theme.aui-theme .ui-dcdc__own:focus-within {
+    background: var(--ui-dcdc-hover);
+}
+.aui-theme.aui-theme .ui-dcdc__own:focus-within .ui-dcdc__key {
+    background: var(--ui-dcdc-card);
+}
+.aui-theme.aui-theme .ui-dcdc__field {
+    background: none;
+}
+.aui-theme.aui-theme .ui-dcdc__send {
+    background: var(--ui-dcdc-solid);
+}
+@media (hover: hover){.aui-theme.aui-theme .ui-dcdc__page:not([aria-disabled]):hover {
+    background: var(--ui-dcdc-hover);
+}}
+@media (hover: hover){.aui-theme.aui-theme .ui-dcdc__later:hover {
+    background: var(--ui-dcdc-hover);
+}}
+@media (hover: hover){.aui-theme.aui-theme .ui-dcdc__show:hover {
+    box-shadow: var(--ui-dcdc-shadow-hover);
+}}
+.aui-theme.aui-theme .ui-dcdc {
+    --ui-dcdc-tray: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-dcdc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-dcdc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-dcdc-ink: var(--at-text);
+    --ui-dcdc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-dcdc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-dcdc-faint: color-mix(in srgb, var(--at-text) 35%, transparent);
+    --ui-dcdc-hover: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-dcdc-key: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-dcdc-badge: color-mix(in srgb, var(--at-amber) 22%, transparent);
+    --ui-dcdc-badge-ink: var(--at-amber);
+    --ui-dcdc-pulse: var(--at-raised);
+    --ui-dcdc-wf: color-mix(in srgb, var(--at-text) 13%, transparent);
+    --ui-dcdc-wf-strong: color-mix(in srgb, var(--at-text) 54%, transparent);
+    --ui-dcdc-wf-bg: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-dcdc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-dcdc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-dcdc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-dcdc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-dcdc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-dcdc__preview-inner {
+    background: color-mix(in srgb, var(--at-raised) 30%, var(--at-sheet));
+}
+.aui-theme.aui-theme .ui-dcdc__own:focus-within {
+    box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--at-text) 19%, transparent);
+}
+
+/* decision-inbox-clean.tsx */
+.aui-theme.aui-theme .ui-dic {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-dic {
+    --ui-dic-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-dic-strong: var(--at-text);
+    --ui-dic-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-dic-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-dic-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-dic-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-dic-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-dic-wash: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-dic-alert: var(--at-amber);
+    --ui-dic-ok: var(--at-green);
+    --ui-dic-ok-bg: color-mix(in srgb, var(--at-green) 14%, transparent);
+    --ui-dic-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-dic-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-dic-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-dic-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-dic-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-dic-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* dialog-clean.tsx */
+.aui-theme.aui-theme .ui-dlgc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-dlgc {
+    --ui-dlgc-scrim: color-mix(in srgb, var(--at-shade) 50%, transparent);
+    --ui-dlgc-surface: var(--aui-surface, color-mix(in srgb, var(--at-raised) 52%, var(--at-sheet)));
+    --ui-dlgc-strong: var(--at-text);
+    --ui-dlgc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-dlgc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-dlgc-icon: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-dlgc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-dlgc-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-dlgc-shadow: var(--aui-shadow-popover, 0 0 0 0.5px color-mix(in srgb, var(--at-text) 15%, transparent), 0 24px 48px -12px color-mix(in srgb, var(--at-shade) 60%, transparent));
+    --ui-dlgc-btn: var(--at-raised);
+    --ui-dlgc-btn-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-dlgc-btn-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 19%, transparent), 0 1px 3px color-mix(in srgb, var(--at-shade) 45%, transparent);
+    --ui-dlgc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-dlgc-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-dlgc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-dlgc-danger: var(--at-red);
+    --ui-dlgc-danger-bg: color-mix(in srgb, var(--at-red) 14%, transparent);
+    --ui-dlgc-danger-bg-hover: color-mix(in srgb, var(--at-red) 20%, transparent);
+    --ui-dlgc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+@supports (color: color-mix(in srgb, red 50%, transparent)){.aui-theme.aui-theme .ui-dlgc {
+    --ui-dlgc-solid-hover: color-mix(in srgb, var(--ui-dlgc-solid) 91%, transparent);
+}}
+
+/* empty-state-clean.tsx */
+.aui-theme.aui-theme .ui-estc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-estc {
+    --ui-estc-title: var(--at-text);
+    --ui-estc-text: color-mix(in srgb, var(--at-text) 49%, transparent);
+    --ui-estc-icon: color-mix(in srgb, var(--at-text) 49%, transparent);
+    --ui-estc-tile: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-estc-frame: color-mix(in srgb, var(--at-text) 3%, transparent);
+    --ui-estc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+}
+
+/* kbd-clean.tsx */
+.aui-theme.aui-theme .ui-kbdc {
+    font-family: inherit;
+}
+
+/* kpi-chart-clean.tsx */
+.aui-theme.aui-theme .ui-kpic {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-kpic {
+    --ui-kpic-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-kpic-strong: var(--at-text);
+    --ui-kpic-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-kpic-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-kpic-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-kpic-faint: color-mix(in srgb, var(--at-text) 43%, transparent);
+    --ui-kpic-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-kpic-grid: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-kpic-guide: color-mix(in srgb, var(--at-text) 19%, transparent);
+    --ui-kpic-up: var(--at-green);
+    --ui-kpic-up-bg: color-mix(in srgb, var(--at-green) 14%, transparent);
+    --ui-kpic-down: var(--at-red);
+    --ui-kpic-down-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-kpic-flat-bg: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-kpic-tip: var(--at-raised);
+    --ui-kpic-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-kpic-tip-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 12px 28px -8px color-mix(in srgb, var(--at-shade) 70%, transparent);
+    --ui-kpic-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* mission-control-clean.tsx */
+.aui-theme.aui-theme .ui-mscc {
+    font-family: inherit;
+    letter-spacing: -0.01em;
+    color: var(--ui-mscc-ink);
+}
+.aui-theme.aui-theme .ui-mscc :is(h2, h3) {
+    letter-spacing: inherit;
+}
+.aui-theme.aui-theme :where(.ui-mscc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-mscc .ui-mscc__title {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__filter {
+    background: var(--ui-mscc-tray);
+}
+.aui-theme.aui-theme :where(.ui-mscc) .ui-mscc__filter-opt {
+    color: var(--ui-mscc-text);
+}
+.aui-theme.aui-theme .ui-mscc__filter-opt:hover {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__filter-opt[aria-checked="true"] {
+    background: var(--ui-mscc-card);
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__filter-count {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__since-tray {
+    background: var(--ui-mscc-card);
+}
+.aui-theme.aui-theme .ui-mscc .ui-mscc__since-title {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__since-sub {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__pill {
+    background: var(--ui-mscc-wash);
+    color: var(--ui-mscc-text);
+}
+.aui-theme.aui-theme .ui-mscc__summary {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__summary b {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__cursor {
+    background: var(--ui-mscc-line);
+}
+.aui-theme.aui-theme .ui-mscc__dot {
+    background: var(--ui-mscc-dot-done);
+}
+.aui-theme.aui-theme .ui-mscc__dot[data-kind="needs"] {
+    background: var(--ui-mscc-dot-needs);
+}
+.aui-theme.aui-theme .ui-mscc__dot[data-kind="failed"] {
+    background: var(--ui-mscc-dot-failed);
+}
+.aui-theme.aui-theme .ui-mscc__axis {
+    color: var(--ui-mscc-faint);
+}
+.aui-theme.aui-theme .ui-mscc__fleet {
+    background: var(--ui-mscc-card);
+}
+.aui-theme.aui-theme .ui-mscc__fleet-icon {
+    color: var(--ui-mscc-blue);
+}
+.aui-theme.aui-theme .ui-mscc .ui-mscc__fleet-title {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__fleet-stats {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__fleet-cost {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__none {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__card {
+    background: var(--ui-mscc-card);
+}
+.aui-theme.aui-theme .ui-mscc__tile {
+    background: var(--ui-mscc-card);
+}
+.aui-theme.aui-theme .ui-mscc__mark--gpt {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__name {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__model {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__task-text {
+    color: var(--ui-mscc-text);
+}
+.aui-theme.aui-theme .ui-mscc__tool {
+    background: var(--ui-mscc-card);
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__badge {
+    background: var(--ui-mscc-wash);
+    color: var(--ui-mscc-text);
+}
+.aui-theme.aui-theme .ui-mscc__badge[data-status="running"] {
+    background: var(--ui-mscc-blue-bg);
+    color: var(--ui-mscc-blue);
+}
+.aui-theme.aui-theme .ui-mscc__badge[data-status="done"] {
+    background: var(--ui-mscc-green-bg);
+    color: var(--ui-mscc-green);
+}
+.aui-theme.aui-theme .ui-mscc__badge[data-status="waiting"] {
+    background: var(--ui-mscc-amber-bg);
+    color: var(--ui-mscc-amber);
+}
+.aui-theme.aui-theme .ui-mscc__badge[data-status="failed"] {
+    background: var(--ui-mscc-red-bg);
+    color: var(--ui-mscc-red);
+}
+.aui-theme.aui-theme .ui-mscc__foot-note {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__foot-meta {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__money {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme :where(.ui-mscc) .ui-mscc__btn {
+    background: var(--ui-mscc-card);
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme :where(.ui-mscc) .ui-mscc__btn--primary {
+    background: var(--ui-mscc-primary);
+    color: var(--ui-mscc-on-primary);
+}
+.aui-theme.aui-theme .ui-mscc__btn--primary:hover {
+    background: color-mix(in srgb, var(--ui-mscc-primary) 88%, transparent);
+}
+.aui-theme.aui-theme .ui-mscc__inbox {
+    background: var(--ui-mscc-well);
+}
+.aui-theme.aui-theme .ui-mscc__inbox-icon {
+    color: var(--at-accent);
+}
+.aui-theme.aui-theme .ui-mscc .ui-mscc__inbox-title {
+    color: var(--ui-mscc-muted);
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-mscc__count {
+    background: color-mix(in srgb, var(--at-accent) 12%, transparent);
+    color: var(--ui-mscc-ink);
+}
+.aui-theme.aui-theme .ui-mscc__ask {
+    background: var(--ui-mscc-card);
+}
+.aui-theme.aui-theme .ui-mscc__ask-icon {
+    color: var(--ui-mscc-amber-icon);
+}
+.aui-theme.aui-theme .ui-mscc__ask[data-status="failed"] .ui-mscc__ask-icon {
+    color: var(--ui-mscc-red);
+}
+.aui-theme.aui-theme .ui-mscc__ask-title {
+    color: var(--ui-mscc-strong);
+}
+.aui-theme.aui-theme .ui-mscc__ask-text {
+    color: var(--ui-mscc-text);
+}
+.aui-theme.aui-theme .ui-mscc__chip {
+    color: var(--ui-mscc-ink);
+}
+.aui-theme.aui-theme .ui-mscc__chip .ui-mscc__chip-icon {
+    color: var(--ui-mscc-amber-icon);
+}
+.aui-theme.aui-theme .ui-mscc__chip--failed .ui-mscc__chip-icon {
+    color: var(--ui-mscc-red);
+}
+.aui-theme.aui-theme .ui-mscc__ans-row {
+    background: var(--ui-mscc-wash);
+}
+.aui-theme.aui-theme .ui-mscc__ans-who {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc__empty {
+    color: var(--ui-mscc-muted);
+}
+.aui-theme.aui-theme .ui-mscc {
+    --ui-mscc-tray: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-mscc-well: color-mix(in srgb, var(--at-raised) 37%, var(--at-sheet));
+    --ui-mscc-card: color-mix(in srgb, var(--at-raised) 80%, var(--at-sheet));
+    --ui-mscc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-mscc-strong: var(--at-text);
+    --ui-mscc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-mscc-text: color-mix(in srgb, var(--at-text) 73%, transparent);
+    --ui-mscc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-mscc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-mscc-wash: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-mscc-blue: var(--at-accent);
+    --ui-mscc-blue-bg: color-mix(in srgb, var(--at-accent) 16%, transparent);
+    --ui-mscc-link: var(--at-accent);
+    --ui-mscc-green: var(--at-green);
+    --ui-mscc-green-bg: color-mix(in srgb, var(--at-green) 14%, transparent);
+    --ui-mscc-amber: var(--at-amber);
+    --ui-mscc-amber-icon: var(--at-amber);
+    --ui-mscc-amber-bg: color-mix(in srgb, var(--at-amber) 16%, transparent);
+    --ui-mscc-red: var(--at-red);
+    --ui-mscc-red-bg: color-mix(in srgb, var(--at-red) 15%, transparent);
+    --ui-mscc-dot-done: color-mix(in srgb, var(--at-text) 93%, var(--at-soft));
+    --ui-mscc-dot-needs: var(--at-amber);
+    --ui-mscc-dot-failed: var(--at-red);
+    --ui-mscc-curve: var(--at-soft);
+    --ui-mscc-grid: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-mscc-area: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-mscc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-mscc-pop: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 2px 4px 0 color-mix(in srgb, var(--at-shade) 50%, transparent);
+    --ui-mscc-primary: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-mscc-on-primary: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-mscc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-mscc__tip {
+    background: var(--at-text);
+    color: color-mix(in srgb, var(--at-sheet) 75%, var(--at-window));
+}
+
+/* permission-request-clean.tsx */
+.aui-theme.aui-theme .ui-prqc {
+    background: var(--ui-prqc-card);
+    color: var(--ui-prqc-ink);
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-prqc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-prqc__avatar {
+    background: var(--ui-prqc-card);
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__initials {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__title {
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__soft {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__target {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__tool {
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__risk {
+    background: var(--ui-prqc-amber-bg);
+    color: var(--ui-prqc-amber);
+}
+.aui-theme.aui-theme .ui-prqc[data-risk="destructive"] .ui-prqc__risk {
+    background: var(--ui-prqc-red-bg);
+    color: var(--ui-prqc-red);
+}
+.aui-theme.aui-theme .ui-prqc__reason {
+    color: var(--ui-prqc-text);
+}
+.aui-theme.aui-theme .ui-prqc__ptitle {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__count {
+    color: var(--ui-prqc-ink);
+}
+.aui-theme.aui-theme .ui-prqc__ricon {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__rlabel {
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__meta {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__plus {
+    color: var(--ui-prqc-plus);
+}
+.aui-theme.aui-theme .ui-prqc__minus {
+    color: var(--ui-prqc-minus);
+}
+.aui-theme.aui-theme .ui-prqc__more {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__more:hover {
+    color: var(--ui-prqc-ink);
+    background: var(--ui-prqc-wash);
+}
+.aui-theme.aui-theme :where(.ui-prqc) .ui-prqc__scope {
+    background: var(--ui-prqc-wash);
+    color: var(--ui-prqc-text);
+}
+.aui-theme.aui-theme .ui-prqc__scope:hover {
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme :where(.ui-prqc) .ui-prqc__scope[aria-checked="true"] {
+    background: var(--ui-prqc-card);
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__note {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme :where(.ui-prqc) .ui-prqc__deny {
+    background: var(--ui-prqc-card);
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme :where(.ui-prqc) .ui-prqc__allow {
+    background: var(--ui-prqc-solid);
+    color: var(--ui-prqc-on-solid);
+}
+.aui-theme.aui-theme .ui-prqc__allow:hover {
+    background: var(--ui-prqc-solid-hover);
+}
+.aui-theme.aui-theme :where(.ui-prqc[data-risk="destructive"]) .ui-prqc__allow {
+    background: var(--ui-prqc-danger);
+    color: var(--at-on-status);
+}
+.aui-theme.aui-theme .ui-prqc[data-risk="destructive"] .ui-prqc__allow:hover {
+    background: color-mix(in srgb, var(--ui-prqc-danger) 88%, var(--at-shade));
+}
+.aui-theme.aui-theme .ui-prqc__kbd {
+    background: var(--ui-prqc-chip);
+    color: var(--ui-prqc-muted);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-prqc__mark {
+    color: var(--ui-prqc-ok);
+}
+.aui-theme.aui-theme .ui-prqc__line[data-tone="no"] .ui-prqc__mark {
+    color: var(--ui-prqc-red);
+}
+.aui-theme.aui-theme .ui-prqc__line[data-tone="off"] .ui-prqc__mark {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme .ui-prqc__linetitle {
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__linesub {
+    color: var(--ui-prqc-muted);
+}
+.aui-theme.aui-theme :where(.ui-prqc) .ui-prqc__undo {
+    color: var(--ui-prqc-text);
+}
+.aui-theme.aui-theme .ui-prqc__undo:hover {
+    background: var(--ui-prqc-wash);
+    color: var(--ui-prqc-strong);
+}
+.aui-theme.aui-theme .ui-prqc__drain > span {
+    background: var(--ui-prqc-bar);
+}
+.aui-theme.aui-theme .ui-prqc {
+    --ui-prqc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-prqc-strong: var(--at-text);
+    --ui-prqc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-prqc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-prqc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-prqc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-prqc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-prqc-wash: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-prqc-chip: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-prqc-amber: var(--at-amber);
+    --ui-prqc-amber-bg: color-mix(in srgb, var(--at-amber) 18%, transparent);
+    --ui-prqc-red: var(--at-red);
+    --ui-prqc-red-bg: color-mix(in srgb, var(--at-red) 18%, transparent);
+    --ui-prqc-ok: var(--at-green);
+    --ui-prqc-bar: color-mix(in srgb, var(--at-green) 67%, var(--at-sheet));
+    --ui-prqc-plus: var(--at-green);
+    --ui-prqc-minus: var(--at-red);
+    --ui-prqc-solid: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-prqc-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-prqc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-prqc-danger: var(--at-red);
+    --ui-prqc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-prqc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-prqc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-prqc__allow .ui-prqc__kbd {
+    background: color-mix(in srgb, var(--at-shade) 10%, transparent);
+    color: color-mix(in srgb, var(--at-shade) 55%, transparent);
+}
+.aui-theme.aui-theme .ui-prqc[data-risk="destructive"] .ui-prqc__allow .ui-prqc__kbd {
+    background: color-mix(in srgb, var(--at-text) 19%, transparent);
+    color: color-mix(in srgb, var(--at-text) 86%, transparent);
+}
+
+/* running-now-clean.tsx */
+.aui-theme.aui-theme .ui-rnc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme :where(.ui-rnc) button {
+    background: none;
+}
+.aui-theme.aui-theme .ui-rnc__trigger {
+    background: var(--ui-rnc-card);
+}
+.aui-theme.aui-theme .ui-rnc__trigger:hover,
+.aui-theme.aui-theme .ui-rnc[data-open] .ui-rnc__trigger {
+    background: color-mix(in srgb, var(--ui-rnc-card) 96%, var(--at-shade));
+}
+.aui-theme.aui-theme .ui-rnc__count[data-kind="waiting"] .ui-rnc__mark {
+    background: var(--ui-rnc-amber);
+}
+.aui-theme.aui-theme .ui-rnc__pop {
+    background: var(--ui-rnc-card);
+}
+.aui-theme.aui-theme .ui-rnc__head {
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-rnc__row:hover {
+    background: var(--ui-rnc-wash);
+}
+.aui-theme.aui-theme .ui-rnc__badge {
+    background: var(--ui-rnc-badge-bg);
+}
+.aui-theme.aui-theme .ui-rnc__icon:hover {
+    background: var(--ui-rnc-wash);
+}
+.aui-theme.aui-theme .ui-rnc__open {
+    background: var(--ui-rnc-card);
+}
+.aui-theme.aui-theme .ui-rnc__open:hover {
+    background: color-mix(in srgb, var(--ui-rnc-card) 97%, var(--at-shade));
+}
+.aui-theme.aui-theme .ui-rnc__all:hover {
+    background: var(--ui-rnc-wash);
+}
+.aui-theme.aui-theme .ui-rnc {
+    --ui-rnc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-rnc-strong: var(--at-text);
+    --ui-rnc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-rnc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-rnc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-rnc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-rnc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-rnc-wash: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-rnc-orange: var(--at-amber);
+    --ui-rnc-amber: var(--at-amber);
+    --ui-rnc-teal: var(--at-accent);
+    --ui-rnc-blue: var(--at-accent);
+    --ui-rnc-gray: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-rnc-badge-bg: color-mix(in srgb, var(--at-amber) 14%, transparent);
+    --ui-rnc-badge-ink: var(--at-amber);
+    --ui-rnc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-rnc-shadow-pop: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 16px 40px -8px color-mix(in srgb, var(--at-shade) 60%, transparent), 0 4px 12px color-mix(in srgb, var(--at-shade) 30%, transparent);
+    --ui-rnc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-rnc__trigger:hover,
+.aui-theme.aui-theme .ui-rnc[data-open] .ui-rnc__trigger,
+.aui-theme.aui-theme .ui-rnc__open:hover {
+    background: color-mix(in srgb, var(--ui-rnc-card) 94%, var(--at-text));
+}
+
+/* segmented-control-clean.tsx */
+.aui-theme.aui-theme .ui-segc {
+    font-family: inherit;
+    color: var(--ui-segc-text);
+}
+.aui-theme.aui-theme :where(.ui-segc) button {
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-segc__opt[data-active] {
+    color: var(--ui-segc-ink);
+}
+.aui-theme.aui-theme .ui-segc__count {
+    color: var(--ui-segc-text);
+}
+.aui-theme.aui-theme .ui-segc__opt[data-active] .ui-segc__count {
+    color: var(--ui-segc-ink);
+}
+.aui-theme.aui-theme .ui-segc__badge {
+    color: var(--ui-segc-accent);
+}
+@media (hover: hover){.aui-theme.aui-theme .ui-segc[data-variant="underline"] .ui-segc__opt:not([data-active]):not(:disabled):hover {
+    color: var(--ui-segc-hover-text);
+}}
+.aui-theme.aui-theme .ui-segc {
+    --ui-segc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-segc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-segc-hover-text: color-mix(in srgb, var(--at-text) 84%, transparent);
+    --ui-segc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-segc-wash: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-segc-fill: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-segc-track: color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-segc-card: color-mix(in srgb, var(--at-soft) 8%, var(--at-raised));
+    --ui-segc-card-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-segc-accent: var(--at-accent);
+    --ui-segc-accent-soft: color-mix(in srgb, var(--at-accent) 14%, transparent);
+    --ui-segc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-segc__icon {
+    color: color-mix(in srgb, var(--at-text) 50%, transparent);
+}
+.aui-theme.aui-theme .ui-segc__opt[data-active] .ui-segc__icon {
+    color: var(--ui-segc-ink);
+}
+
+/* select-clean.tsx */
+.aui-theme.aui-theme .ui-selc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-selc__trigger {
+    box-shadow: var(--ui-selc-shadow);
+}
+.aui-theme.aui-theme .ui-selc__trigger:hover {
+    box-shadow: var(--ui-selc-shadow-hover);
+}
+.aui-theme.aui-theme .ui-selc[data-open] .ui-selc__trigger {
+    box-shadow: var(--ui-selc-shadow-open);
+}
+.aui-theme.aui-theme .ui-selc[data-invalid] .ui-selc__trigger {
+    box-shadow: 0 0 0 1px var(--ui-selc-danger-edge), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 5%, transparent);
+}
+.aui-theme.aui-theme .ui-selc__trigger:disabled {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 6%, transparent);
+}
+.aui-theme.aui-theme .ui-selc__list {
+    box-shadow: var(--ui-selc-shadow-menu);
+}
+.aui-theme.aui-theme .ui-selc {
+    --ui-selc-title: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-selc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-selc-subtle: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-selc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-selc-icon: color-mix(in srgb, var(--at-text) 54%, transparent);
+    --ui-selc-surface: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-selc-menu: color-mix(in srgb, var(--at-raised) 80%, var(--at-sheet));
+    --ui-selc-glow: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-selc-readonly: color-mix(in srgb, var(--at-text) 3%, transparent);
+    --ui-selc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 15%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-selc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 22%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-selc-shadow-open: 0 0 0 1px color-mix(in srgb, var(--at-text) 32%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-selc-shadow-menu: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 12px 32px -8px color-mix(in srgb, var(--at-shade) 60%, transparent);
+    --ui-selc-danger: var(--at-red);
+    --ui-selc-danger-edge: color-mix(in srgb, var(--at-red) 50%, transparent);
+    --ui-selc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+
+/* stepper-form-clean.tsx */
+.aui-theme.aui-theme .ui-stfc {
+    box-shadow: var(--aui-shadow-card, var(--ui-stfc-shadow));
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-stfc__step-btn {
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-stfc__mark {
+    letter-spacing: 0;
+}
+.aui-theme.aui-theme .ui-stfc .ui-stfc__heading {
+    letter-spacing: -0.01em;
+}
+.aui-theme.aui-theme .ui-stfc__input,
+.aui-theme.aui-theme .ui-stfc__tags {
+    box-shadow: var(--ui-stfc-shadow);
+}
+.aui-theme.aui-theme .ui-stfc__input:hover,
+.aui-theme.aui-theme .ui-stfc__tags:hover {
+    box-shadow: var(--ui-stfc-shadow-hover);
+}
+.aui-theme.aui-theme .ui-stfc__input:focus-within,
+.aui-theme.aui-theme .ui-stfc__tags:focus-within {
+    box-shadow: var(--ui-stfc-shadow-focus);
+}
+.aui-theme.aui-theme .ui-stfc__input[data-invalid],
+.aui-theme.aui-theme .ui-stfc__tags[data-invalid] {
+    box-shadow: 0 0 0 1px var(--ui-stfc-danger-edge), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 5%, transparent);
+}
+.aui-theme.aui-theme .ui-stfc__input[data-invalid]:focus-within,
+.aui-theme.aui-theme .ui-stfc__tags[data-invalid]:focus-within {
+    box-shadow: 0 0 0 1px var(--ui-stfc-danger-edge), 0 0 0 3.5px color-mix(in srgb, var(--ui-stfc-danger) 10%, transparent);
+}
+.aui-theme.aui-theme .ui-stfc__ring {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-stfc-accent) 55%, transparent);
+}
+.aui-theme.aui-theme .ui-stfc__choice {
+    box-shadow: var(--ui-stfc-shadow);
+}
+.aui-theme.aui-theme .ui-stfc__choice:hover {
+    box-shadow: var(--ui-stfc-shadow-hover);
+}
+.aui-theme.aui-theme .ui-stfc__choice[aria-checked="true"] {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-stfc__choice[aria-checked="true"] .ui-stfc__radio {
+    box-shadow: inset 0 0 0 3.5px var(--ui-stfc-surface), 0 0 0 1px var(--ui-stfc-accent);
+}
+.aui-theme.aui-theme .ui-stfc__review {
+    box-shadow: var(--ui-stfc-shadow);
+}
+.aui-theme.aui-theme .ui-stfc__back,
+.aui-theme.aui-theme .ui-stfc__secondary {
+    box-shadow: var(--ui-stfc-shadow);
+}
+.aui-theme.aui-theme .ui-stfc__back:hover,
+.aui-theme.aui-theme .ui-stfc__secondary:hover {
+    box-shadow: var(--ui-stfc-shadow-hover);
+}
+.aui-theme.aui-theme .ui-stfc .ui-stfc__success-title {
+    letter-spacing: -0.01em;
+}
+.aui-theme.aui-theme .ui-stfc {
+    --ui-stfc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-stfc-strong: var(--at-text);
+    --ui-stfc-text: color-mix(in srgb, var(--at-text) 69%, transparent);
+    --ui-stfc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-stfc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-stfc-surface: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-stfc-line: color-mix(in srgb, var(--at-text) 10%, transparent);
+    --ui-stfc-track: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-stfc-chip: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-stfc-chip-strong: color-mix(in srgb, var(--at-text) 16%, transparent);
+    --ui-stfc-hover: color-mix(in srgb, var(--at-text) 6%, transparent);
+    --ui-stfc-accent: var(--at-accent);
+    --ui-stfc-accent-wash: color-mix(in srgb, var(--at-accent) 9%, var(--ui-stfc-surface));
+    --ui-stfc-accent-soft: color-mix(in srgb, var(--at-accent) 18%, var(--ui-stfc-surface));
+    --ui-stfc-ok: var(--at-green);
+    --ui-stfc-ok-wash: color-mix(in srgb, var(--at-green) 16%, var(--ui-stfc-surface));
+    --ui-stfc-danger: var(--at-red);
+    --ui-stfc-danger-edge: color-mix(in srgb, var(--at-red) 55%, transparent);
+    --ui-stfc-solid: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-stfc-solid-hover: color-mix(in srgb, var(--at-text) 89%, transparent);
+    --ui-stfc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-stfc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 15%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-stfc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 22%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-stfc-shadow-focus: 0 0 0 1px color-mix(in srgb, var(--at-text) 32%, transparent), 0 0 0 3.5px color-mix(in srgb, var(--at-text) 5%, transparent);
+    --ui-stfc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-stfc__radio {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 26%, transparent);
+}
+
+/* switch-clean.tsx */
+.aui-theme.aui-theme .ui-swc {
+    --ui-swc-thumb-shadow: 0 1px 2px color-mix(in srgb, var(--at-shade) 18%, transparent), 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 4%, transparent);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-swc__track {
+    background: var(--ui-swc-off);
+}
+.aui-theme.aui-theme .ui-swc__thumb {
+    background: var(--ui-swc-thumb);
+}
+.aui-theme.aui-theme .ui-swc__row:hover .ui-swc__input:not(:disabled):not(:checked) + .ui-swc__track {
+    background: var(--ui-swc-off-hover);
+}
+.aui-theme.aui-theme .ui-swc__input:checked + .ui-swc__track {
+    background: var(--ui-swc-on);
+}
+.aui-theme.aui-theme .ui-swc__row:hover .ui-swc__input:not(:disabled):checked + .ui-swc__track {
+    background: var(--ui-swc-on-hover);
+}
+.aui-theme.aui-theme .ui-swc {
+    --ui-swc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-swc-subtle: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-swc-off: color-mix(in srgb, var(--at-text) 17%, transparent);
+    --ui-swc-off-hover: color-mix(in srgb, var(--at-text) 24%, transparent);
+    --ui-swc-on: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-swc-on-hover: color-mix(in srgb, var(--at-text) 86%, transparent);
+    --ui-swc-thumb: var(--at-text);
+    --ui-swc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-swc__input:checked + .ui-swc__track .ui-swc__thumb {
+    background: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+}
+
+/* text-area-clean.tsx */
+.aui-theme.aui-theme .ui-tac {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-tac__box {
+    box-shadow: var(--ui-tac-shadow);
+}
+.aui-theme.aui-theme .ui-tac__box:hover {
+    box-shadow: var(--ui-tac-shadow-hover);
+}
+.aui-theme.aui-theme .ui-tac__box:focus-within {
+    box-shadow: var(--ui-tac-shadow-focus);
+}
+.aui-theme.aui-theme .ui-tac[data-invalid] .ui-tac__box {
+    box-shadow: 0 0 0 1px var(--ui-tac-danger-edge), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 5%, transparent);
+}
+.aui-theme.aui-theme .ui-tac[data-invalid] .ui-tac__box:focus-within {
+    box-shadow: 0 0 0 1px var(--ui-tac-danger-edge-focus), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 5%, transparent);
+}
+.aui-theme.aui-theme .ui-tac[data-readonly] .ui-tac__box {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 8%, transparent);
+}
+.aui-theme.aui-theme .ui-tac[data-disabled] .ui-tac__box {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-shade) 6%, transparent);
+}
+.aui-theme.aui-theme .ui-tac {
+    --ui-tac-title: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-tac-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-tac-muted: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-tac-subtle: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-tac-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-tac-icon: color-mix(in srgb, var(--at-text) 54%, transparent);
+    --ui-tac-surface: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-tac-wash: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-tac-readonly: color-mix(in srgb, var(--at-text) 3%, transparent);
+    --ui-tac-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 15%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-tac-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 22%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-tac-shadow-focus: 0 0 0 1px color-mix(in srgb, var(--at-text) 32%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-tac-danger: var(--at-red);
+    --ui-tac-danger-edge: color-mix(in srgb, var(--at-red) 50%, transparent);
+    --ui-tac-danger-edge-focus: color-mix(in srgb, var(--at-red) 75%, transparent);
+    --ui-tac-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-tac[data-readonly] .ui-tac__box,
+.aui-theme.aui-theme .ui-tac[data-disabled] .ui-tac__box {
+    box-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent);
+}
+
+/* tool-access-map-clean.tsx */
+.aui-theme.aui-theme .ui-tamc {
+    font-family: inherit;
+    color: var(--ui-tamc-ink);
+}
+.aui-theme.aui-theme :where(.ui-tamc) button {
+    background: none;
+    color: inherit;
+}
+.aui-theme.aui-theme .ui-tamc__mapicon {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__title {
+    color: var(--ui-tamc-strong);
+}
+.aui-theme.aui-theme .ui-tamc__counts {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__running {
+    background: var(--ui-tamc-blue-bg);
+    color: var(--ui-tamc-blue);
+}
+.aui-theme.aui-theme .ui-tamc__tab {
+    background: var(--ui-tamc-chip);
+    color: var(--ui-tamc-text);
+}
+.aui-theme.aui-theme .ui-tamc__tab:hover {
+    color: var(--ui-tamc-ink);
+}
+.aui-theme.aui-theme .ui-tamc__tab[aria-selected="true"] {
+    background: var(--ui-tamc-card);
+    color: var(--ui-tamc-strong);
+    box-shadow: var(--ui-tamc-shadow);
+}
+.aui-theme.aui-theme .ui-tamc__tab-mark {
+    background: var(--ui-tamc-card);
+    box-shadow: 0 0 0 0.5px var(--ui-tamc-line);
+}
+.aui-theme.aui-theme .ui-tamc__tool {
+    background: var(--ui-tamc-card);
+    box-shadow: var(--ui-tamc-shadow);
+}
+.aui-theme.aui-theme .ui-tamc__tool[data-access]:hover {
+    box-shadow: var(--ui-tamc-shadow-hover);
+}
+.aui-theme.aui-theme .ui-tamc__tool:disabled {
+    background: var(--ui-tamc-code);
+    box-shadow: 0 0 0 0.5px var(--ui-tamc-line);
+}
+.aui-theme.aui-theme .ui-tamc__tile {
+    background: var(--ui-tamc-card);
+    box-shadow: 0 0 0 0.5px var(--ui-tamc-line);
+    color: var(--ui-tamc-text);
+}
+.aui-theme.aui-theme .ui-tamc__tool-name {
+    color: var(--ui-tamc-strong);
+}
+.aui-theme.aui-theme .ui-tamc__tool-state {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__times {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="blue"],
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="running"] {
+    background: var(--ui-tamc-blue-bg);
+    color: var(--ui-tamc-blue);
+}
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="red"],
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="failed"] {
+    background: var(--ui-tamc-red-bg);
+    color: var(--ui-tamc-red);
+}
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="waiting"] {
+    background: var(--ui-tamc-amber-bg);
+    color: var(--ui-tamc-amber);
+}
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="done"] {
+    background: var(--ui-tamc-green-bg);
+    color: var(--ui-tamc-green);
+}
+.aui-theme.aui-theme .ui-tamc__badge[data-tone="queued"] {
+    background: var(--ui-tamc-chip);
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__agent {
+    background: var(--ui-tamc-card);
+    box-shadow: var(--ui-tamc-shadow);
+}
+.aui-theme.aui-theme .ui-tamc__agent-name {
+    color: var(--ui-tamc-strong);
+}
+.aui-theme.aui-theme .ui-tamc__agent-model {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__task {
+    color: var(--ui-tamc-text);
+}
+.aui-theme.aui-theme .ui-tamc__view {
+    background: var(--ui-tamc-card);
+    box-shadow: var(--ui-tamc-shadow), 0 6px 18px -6px color-mix(in srgb, var(--at-shade) 8%, transparent);
+}
+.aui-theme.aui-theme .ui-tamc__back {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__back:hover {
+    background: var(--ui-tamc-code);
+    color: var(--ui-tamc-ink);
+}
+.aui-theme.aui-theme .ui-tamc__view-name {
+    color: var(--ui-tamc-strong);
+}
+.aui-theme.aui-theme .ui-tamc__view-desc {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__view-count {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__none {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__call {
+    color: var(--ui-tamc-text);
+}
+.aui-theme.aui-theme .ui-tamc__call:hover {
+    background: var(--ui-tamc-code);
+}
+.aui-theme.aui-theme .ui-tamc__call[aria-selected="true"] {
+    background: var(--ui-tamc-chip);
+    color: var(--ui-tamc-ink);
+}
+.aui-theme.aui-theme .ui-tamc__call-icon {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__call[data-status="failed"] .ui-tamc__call-icon {
+    color: var(--ui-tamc-red);
+}
+.aui-theme.aui-theme .ui-tamc__call[data-status="running"] .ui-tamc__call-icon {
+    color: var(--ui-tamc-blue);
+}
+.aui-theme.aui-theme .ui-tamc__call-input {
+    font-family: var(--ui-tamc-mono);
+}
+.aui-theme.aui-theme .ui-tamc__call-time {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__replayed {
+    color: var(--ui-tamc-muted);
+}
+.aui-theme.aui-theme .ui-tamc__label {
+    color: var(--ui-tamc-muted);
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-tamc__label > span + span {
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-tamc__code {
+    background: var(--ui-tamc-code);
+    box-shadow: inset 0 0 0 0.5px var(--ui-tamc-line);
+    color: var(--ui-tamc-ink);
+    font-family: var(--ui-tamc-mono);
+}
+.aui-theme.aui-theme .ui-tamc__code--error {
+    background: var(--ui-tamc-red-bg);
+    box-shadow: none;
+    color: var(--ui-tamc-red);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-tamc__edit {
+    background: var(--ui-tamc-card);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ui-tamc-line) 50%, var(--ui-tamc-muted));
+}
+.aui-theme.aui-theme .ui-tamc__wait {
+    color: var(--ui-tamc-muted);
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-tamc__wait svg {
+    color: var(--ui-tamc-blue);
+}
+.aui-theme.aui-theme .ui-tamc__problem {
+    color: var(--ui-tamc-red);
+}
+.aui-theme.aui-theme .ui-tamc__btn {
+    background: var(--ui-tamc-card);
+    box-shadow: var(--ui-tamc-shadow);
+    color: var(--ui-tamc-strong);
+}
+.aui-theme.aui-theme .ui-tamc__btn:hover {
+    background: var(--ui-tamc-code);
+}
+.aui-theme.aui-theme .ui-tamc__btn--primary {
+    box-shadow: none;
+}
+.aui-theme.aui-theme .ui-tamc {
+    --ui-tamc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-tamc-strong: var(--at-text);
+    --ui-tamc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-tamc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-tamc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-tamc-faint: color-mix(in srgb, var(--at-text) 32%, transparent);
+    --ui-tamc-line: color-mix(in srgb, var(--at-text) 11%, transparent);
+    --ui-tamc-chip: color-mix(in srgb, var(--at-text) 8%, transparent);
+    --ui-tamc-code: color-mix(in srgb, var(--at-raised) 91%, var(--at-sheet));
+    --ui-tamc-used: var(--at-accent);
+    --ui-tamc-off: color-mix(in srgb, var(--at-soft) 32%, var(--at-raised));
+    --ui-tamc-glint: color-mix(in srgb, var(--at-accent) 76%, var(--at-text));
+    --ui-tamc-blue: var(--at-accent);
+    --ui-tamc-blue-bg: color-mix(in srgb, var(--at-accent) 18%, transparent);
+    --ui-tamc-red: var(--at-red);
+    --ui-tamc-red-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-tamc-amber: var(--at-amber);
+    --ui-tamc-amber-bg: color-mix(in srgb, var(--at-amber) 14%, transparent);
+    --ui-tamc-green: color-mix(in srgb, var(--at-green) 73%, var(--at-sheet));
+    --ui-tamc-green-bg: color-mix(in srgb, var(--at-green) 15%, transparent);
+    --ui-tamc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-tamc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 2px 6px 0 color-mix(in srgb, var(--at-shade) 45%, transparent);
+    --ui-tamc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+}
+.aui-theme.aui-theme .ui-tamc__tab-mark,
+.aui-theme.aui-theme .ui-tamc__tile {
+    background: var(--at-raised);
+}
+.aui-theme.aui-theme .ui-tamc__btn--primary {
+    background: color-mix(in srgb, var(--at-text) 99%, transparent);
+    color: color-mix(in srgb, var(--at-sheet) 75%, var(--at-window));
+}
+.aui-theme.aui-theme .ui-tamc__btn--primary:hover {
+    background: var(--at-text);
+}
+
+/* tooltip-clean.tsx */
+.aui-theme.aui-theme .ui-tipc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-tipc {
+    --ui-tipc-bg: var(--at-text);
+    --ui-tipc-ink: color-mix(in srgb, var(--at-sheet) 67%, var(--at-window));
+    --ui-tipc-muted: color-mix(in srgb, var(--at-shade) 50%, transparent);
+    --ui-tipc-shadow: 0 4px 12px -4px color-mix(in srgb, var(--at-shade) 60%, transparent);
+}
+
+/* usage-meter-clean.tsx */
+.aui-theme.aui-theme .ui-umc {
+    font-family: inherit;
+}
+.aui-theme.aui-theme .ui-umc__big {
+    letter-spacing: -0.02em;
+}
+.aui-theme.aui-theme .ui-umc__caption {
+    letter-spacing: 0;
+    text-transform: none;
+}
+.aui-theme.aui-theme .ui-umc {
+    --ui-umc-card: color-mix(in srgb, var(--at-raised) 57%, var(--at-sheet));
+    --ui-umc-strong: var(--at-text);
+    --ui-umc-ink: color-mix(in srgb, var(--at-text) 97%, transparent);
+    --ui-umc-text: color-mix(in srgb, var(--at-text) 67%, transparent);
+    --ui-umc-muted: color-mix(in srgb, var(--at-text) 50%, transparent);
+    --ui-umc-faint: color-mix(in srgb, var(--at-text) 43%, transparent);
+    --ui-umc-line: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-umc-wash: color-mix(in srgb, var(--at-text) 4%, transparent);
+    --ui-umc-fill-soft: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-umc-track: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-umc-day: color-mix(in srgb, var(--at-text) 17%, transparent);
+    --ui-umc-stub: color-mix(in srgb, var(--at-text) 9%, transparent);
+    --ui-umc-hot: var(--at-accent);
+    --ui-umc-fill: var(--at-accent);
+    --ui-umc-amber: var(--at-amber);
+    --ui-umc-limit: var(--at-red);
+    --ui-umc-limit-ink: var(--at-red);
+    --ui-umc-limit-bg: color-mix(in srgb, var(--at-red) 16%, transparent);
+    --ui-umc-amber-bg: color-mix(in srgb, var(--at-amber) 16%, transparent);
+    --ui-umc-amber-ink: var(--at-amber);
+    --ui-umc-solid: color-mix(in srgb, var(--at-text) 99%, transparent);
+    --ui-umc-solid-hover: color-mix(in srgb, var(--at-text) 91%, transparent);
+    --ui-umc-on-solid: color-mix(in srgb, var(--at-raised) 16%, var(--at-sheet));
+    --ui-umc-tip: var(--at-raised);
+    --ui-umc-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 11%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-umc-shadow-hover: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 17%, transparent), 0 1px 2px 0 color-mix(in srgb, var(--at-shade) 40%, transparent);
+    --ui-umc-tip-shadow: 0 0 0 0.5px color-mix(in srgb, var(--at-text) 13%, transparent), 0 12px 28px -8px color-mix(in srgb, var(--at-shade) 70%, transparent);
+    --ui-umc-focus: color-mix(in srgb, var(--at-accent) 80%, transparent);
+    --ui-umc-c0: var(--at-accent);
+    --ui-umc-c1: color-mix(in srgb, var(--at-accent) 64%, var(--at-sheet));
+    --ui-umc-c2: color-mix(in srgb, var(--at-accent) 44%, var(--at-sheet));
+    --ui-umc-c3: color-mix(in srgb, var(--at-accent) 27%, var(--at-sheet));
+    --ui-umc-c4: color-mix(in srgb, var(--at-soft) 23%, var(--at-raised));
+    --ui-umc-c5: color-mix(in srgb, var(--at-soft) 14%, var(--at-raised));
+    --ui-umc-c6: color-mix(in srgb, var(--at-soft) 33%, var(--at-raised));
+}

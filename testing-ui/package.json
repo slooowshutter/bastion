@@ -2,10 +2,14 @@
     "name": "pitwall-testing-ui",
     "private": true,
     "scripts": {
-        "dev": "next dev --port 4318",
+        "predev": "node scripts/snapshot-branches.mjs",
+        "dev": "next dev --port ${PORT:-4318}",
+        "pretypecheck": "node scripts/snapshot-branches.mjs",
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {
+        "@hugeicons/core-free-icons": "^4.4.0",
+        "@hugeicons/react": "^1.1.10",
         "@vscode/codicons": "^0.0.46-24",
         "dockview": "^8.9.0",
         "dockview-react": "^8.9.0",

@@ -1,41 +1,51 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { codeColors } from "./shared/code-colors";
 import { IdeProvider } from "./shared/ide-state";
 import { VariantSwitcher } from "./shared/variant-switcher";
-import { variants } from "./variants";
+import GraphiteDock from "./variants/v11-graphite-dock";
+import { ThemeExplorer } from "./variants/theme-explorer";
+import { StatusBarPicker } from "./variants/statusbar";
+import { useCodeColors } from "./variants/v11-palette";
+import { dataPageById } from "./data-area/registry";
+import { DataPicker, useActiveDataPage } from "./data-area/shell";
 
-const FEATURE = "pitwall-ui";
+const schemes = [
+    { id: "vitesse-dark", name: "Before", note: "Vitesse Dark as it is now.", swatches: ["#BD976A", "#CB7676"] },
+    // The two dots: the color that goes, then the color that takes its place.
+    ...codeColors.map(({ id, name, note, from, to }) => ({ id, name, note, swatches: [from, to] })),
+];
 
-// The dispatcher: shows one design and the floating picker. /?v=v03 opens a design, &bare hides the picker.
+// Graphite Dock, with a floating picker of versions of its code colors. &bare hides the picker.
 export default function Page() {
     const [mounted, setMounted] = useState(false);
-    const [activeId, setActiveId] = useState(variants[0].id);
     const [bare, setBare] = useState(false);
 
     useEffect(() => {
-        const params = new URLSearchParams(window.location.search);
-        const pick = [params.get("v"), localStorage.getItem(`${FEATURE}.variant`)].find((id) => id && variants.some((variant) => variant.id === id));
-        if (pick) setActiveId(pick);
-        setBare(params.has("bare"));
+        setBare(new URLSearchParams(window.location.search).has("bare"));
         setMounted(true);
     }, []);
 
-    const select = (id: string) => {
-        setActiveId(id);
-        localStorage.setItem(`${FEATURE}.variant`, id);
-        const url = new URL(window.location.href);
-        url.searchParams.set("v", id);
-        window.history.replaceState(null, "", url);
-    };
-
     if (!mounted) return null;
-    const Active = (variants.find((variant) => variant.id === activeId) ?? variants[0]).Component;
-
     return (
         <IdeProvider>
-            <Active key={activeId} />
-            {bare ? null : <VariantSwitcher feature={FEATURE} items={variants} activeId={activeId} onSelect={select} />}
+            <GraphiteDock />
+            <ThemeExplorer hidden={bare} />
+            {bare ? null : <SchemePicker />}
+            {bare ? null : <StatusBarPicker />}
         </IdeProvider>
     );
+}
+
+// One picker for the window: the variants of the Data tab in front, else the code colors.
+function SchemePicker() {
+    const dataPage = useActiveDataPage();
+    const module = dataPage ? dataPageById.get(dataPage) : undefined;
+    return module ? <DataPicker key={module.meta.id} meta={module.meta} /> : <CodeColorPicker />;
+}
+
+function CodeColorPicker() {
+    const [syntax, setSyntax] = useCodeColors();
+    return <VariantSwitcher feature="pitwall-ui" items={schemes} activeId={syntax} onSelect={setSyntax} />;
 }

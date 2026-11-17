@@ -24,6 +24,33 @@ node shot.mjs      # screenshots in shots/ (needs the dev server)
 
 Graphite, the chosen look, where every panel is a tab that can be dragged anywhere, as in VS Code. The docking is the library Dockview (`dockview-react`); `app/variants/v11-graphite-dock.tsx` gives it the Graphite look and feeds it the panels. The layout is kept in localStorage under `testing-ui.v11.layout`.
 
+## The status bar (v11)
+
+A bar along the whole bottom of the window, as in VS Code and Cursor. `app/variants/statusbar/`: `catalog.ts` lists its 22 items (each from a section of `docs/TODO.md` on main: the Mac, the branch, the checks, what runs in the workspace, who needs you, the model, the 5-hour window, an update…), the presets and the 20 looks; `items.tsx` makes the items from the shared state, so they follow the workspace (allow the dev server in the chat and the bar warns that web runs twice); `v01-classic.tsx` to `v20-well.tsx` are the looks; `index.tsx` holds the bar, its menus and its picker (the third floating picker, "Bar"). Settings (⌘,) → Status bar shows or hides it, picks its look, and turns each item on or off, with five sets in one click (Calm, Agents, Code, Usage, Everything) and the bar live on top. A right-click on the bar does the same, as in VS Code. The bar is off in the frame of the landing page.
+
+## Themes and the Theme page of Settings
+
+`app/variants/theme-explorer.tsx` holds the themes, the picker beside the versions, and what the owner changed of each theme (localStorage `pitwall-themes.custom`). A theme brings its own tab style and how its panels meet: apart by a gap, or flush with one line between them (Flush and Underline themes). Every theme has depth, made from its own colors (`surfacesOf`): the tab bars and side panels step back, chats and files are lit, cards lift. Settings (⌘,) → Theme changes any of it for the theme in front: gap or line, the depth (Flat is one color), the gap, the corners, the line color, the tab style, the six colors, and the colors of code by kind (variables, keywords, strings…, `customSyntax` in `app/shared/highlight.ts`). Every change shows at once in the preview at the top of the page and in the app. "Reset to defaults" at the top of the page gives the theme back as it was made, with the code colors. `node tests/theme/customize.mjs` proves it.
+
 ## The idea being tried
 
 Ten designs of the same app with the same content, each with its own art direction, to find a look that is pretty and calm instead of "techy".
+
+## Env files (to-do 34)
+
+Any `.env`, `.env.*` or `*.env` file opens organized: each variable in the group of its service (with or without `#` headings), secrets hidden until a click, the keys `.env.example` has and the file lacks. A "+" on a group, at the top or on a missing key adds a variable or a heading, written into the file where it belongs (kept until a reload). "Organized | Raw" at the top right of the file; the last pick is kept (localStorage `testing-ui.env.view`). `app/variants/v11-env.tsx` is the view, `app/shared/env-file.ts` the parser and the groups, `app/shared/env-detect.ts` a copy of the connection finder's regex (fitfight, `.context/env-detect`). The sample files are in `app/shared/env-samples.ts`: FitFight's `web/.env.local`, `.env.example` and `.env.production`, the voice agent's `.env` and Blend's `.env`. `node tests/env/env-view.mjs` proves it.
+
+## The landing page (`/landing`)
+
+One tour of the live app: the real v11 window runs in a frame that stays on screen from the top of the page to its end. The page moves in steps: one scroll (a wheel, a swipe, an arrow key) goes to the next beat and no further, and the camera travels there in its own time. A pointer goes and clicks, and four headlines hold a real piece of the app as a word (the Allow button, the agent's face, the Changes tab, the ⌘P key). Five looks of the same page, and it wears the theme the app wears.
+
+- `/landing` shows one look, with two pickers at the bottom right: looks, and themes. `/landing?v=cinema` opens one look, `&bare` hides the pickers.
+- `app/landing/content.ts`: every word of the page and the script of the tour (chapters, beats). All five looks show exactly this.
+- `app/landing/tour.tsx`: the engine (scroll, camera, pointer, the word holes). `bridge.tsx` and `app/` are the app's side: `/landing/app` is the window in the frame, with its own saved layouts so a tour never rearranges the real testing UI.
+- `app/landing/variants/`: the five looks. `BRIEF.md` is the brief each was made from.
+- `node scripts/landing-shot.mjs <look> --at approve:0.03,review:0.4 [--theme clay] [--size 390x844]`: screenshots of chosen moments, in `shots/landing/`.
+- `node tests/landing/tour.mjs <look>`: proves the tour (one scroll is one step, the whole page in steps, the pointer's click, a visitor's click, the controls, a theme change).
+
+## The Dashboard (`/dashboard`, and a tab of the dock)
+
+Every workspace, agent and Mac on one page, built from affectUI's blocks (`components/ui/`, copied unchanged by `scripts/aui-sync.mjs`) wearing the app's theme (`app/dashboard/aui-theme.tsx`). `app/dashboard/CONVENTIONS.md` says how a page is built. The theme "Affect" in the theme picker is affectUI's own dark palette, corners and face.
