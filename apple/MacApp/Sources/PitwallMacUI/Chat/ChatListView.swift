@@ -427,6 +427,16 @@ public final class ChatListView: NSView {
 
     // MARK: - The public moves
 
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme. A row keeps the colors it was made with, so every row is made
+    /// again: their heights and the place of the scroll stay.
+    func applyColors() {
+        scroll.backgroundColor = Theme.Color.bg
+        emptyLabel.textColor = Theme.Color.mute
+        guard didReload else { return }
+        table.reloadData()
+    }
+
     /// The new rows of the chat. They are kept until the next display
     /// frame, or the next `applyPending`: nothing is drawn here.
     ///

@@ -1,4 +1,5 @@
 import AppKit
+import PitwallKit
 
 /// The look of design 15, "Focus", as numbers. The source is
 /// `design/explorer/app/test/ide/variants/v15-focus-peek.tsx`, and
@@ -6,31 +7,74 @@ import AppKit
 /// source for each. A view never writes a color, a size or a font of its
 /// own: it takes it from here.
 public enum Theme {
+    /// Card A907. The theme of the dock window, set by the window from its
+    /// `StyleModel`: while it is set, `Color` gives the colors of these
+    /// tokens (`Palette.init(_:)`). `nil`, the default: `Color` gives design
+    /// 15's colors, as before.
+    @MainActor public static var style: StyleTokens? {
+        didSet {
+            guard style != oldValue else { return }
+            palette = style.map(Palette.init) ?? .design15
+        }
+    }
+
+    /// The colors that `Color` gives, made once for each style: a read
+    /// makes no color. Written only on the main actor, by `style`.
+    nonisolated(unsafe) private static var palette = Palette.design15
+
+    /// Every color of `Color`, for one style.
+    struct Palette: Sendable {
+        let bg, surface, raised, hover, line, lineStrong, hoverWash: NSColor
+        let text, body, soft, mute, faint: NSColor
+        let add, del, amber, orange, blue: NSColor
+
+        /// Design 15's colors: `Color` with no style.
+        static let design15 = Palette(
+            bg: NSColor(srgbHex: 0x000000),
+            surface: NSColor(srgbHex: 0x0b0b0c),
+            raised: NSColor(srgbHex: 0x131314),
+            hover: NSColor(srgbHex: 0x19191b),
+            line: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08),
+            lineStrong: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14),
+            hoverWash: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.06),
+            text: NSColor(srgbHex: 0xf4f4f5),
+            body: NSColor(srgbHex: 0xd0d0d4),
+            soft: NSColor(srgbHex: 0xa0a0a6),
+            mute: NSColor(srgbHex: 0x6c6c73),
+            faint: NSColor(srgbHex: 0x3f3f45),
+            add: NSColor(srgbHex: 0x74d39a),
+            del: NSColor(srgbHex: 0xf0766b),
+            amber: NSColor(srgbHex: 0xf0b545),
+            orange: NSColor(srgbHex: 0xf5894d),
+            blue: NSColor(srgbHex: 0x6ea8ff))
+    }
+
+    /// The colors of the chat and the shell. With no `style`, design 15's.
     public enum Color {
-        /// The window. Pure black.
-        public static let bg = NSColor(srgbHex: 0x000000)
+        /// The window: pure black in design 15, the work color in a theme.
+        public static var bg: NSColor { palette.bg }
         /// Drawers, cards, the peek window.
-        public static let surface = NSColor(srgbHex: 0x0b0b0c)
+        public static var surface: NSColor { palette.surface }
         /// Menus, the selected pill, small buttons.
-        public static let raised = NSColor(srgbHex: 0x131314)
+        public static var raised: NSColor { palette.raised }
         /// A selected or pressed row.
-        public static let hover = NSColor(srgbHex: 0x19191b)
+        public static var hover: NSColor { palette.hover }
         /// Thin lines: white at 8 percent.
-        public static let line = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08)
+        public static var line: NSColor { palette.line }
         /// Borders of floating panels: white at 14 percent.
-        public static let lineStrong = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14)
+        public static var lineStrong: NSColor { palette.lineStrong }
         /// The pointer is over a row or a button: white at 6 percent.
-        public static let hoverWash = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.06)
-        public static let text = NSColor(srgbHex: 0xf4f4f5)
-        public static let body = NSColor(srgbHex: 0xd0d0d4)
-        public static let soft = NSColor(srgbHex: 0xa0a0a6)
-        public static let mute = NSColor(srgbHex: 0x6c6c73)
-        public static let faint = NSColor(srgbHex: 0x3f3f45)
-        public static let add = NSColor(srgbHex: 0x74d39a)
-        public static let del = NSColor(srgbHex: 0xf0766b)
-        public static let amber = NSColor(srgbHex: 0xf0b545)
-        public static let orange = NSColor(srgbHex: 0xf5894d)
-        public static let blue = NSColor(srgbHex: 0x6ea8ff)
+        public static var hoverWash: NSColor { palette.hoverWash }
+        public static var text: NSColor { palette.text }
+        public static var body: NSColor { palette.body }
+        public static var soft: NSColor { palette.soft }
+        public static var mute: NSColor { palette.mute }
+        public static var faint: NSColor { palette.faint }
+        public static var add: NSColor { palette.add }
+        public static var del: NSColor { palette.del }
+        public static var amber: NSColor { palette.amber }
+        public static var orange: NSColor { palette.orange }
+        public static var blue: NSColor { palette.blue }
     }
 
     /// Lengths in points.
@@ -922,5 +966,32 @@ extension NSColor {
             return nil
         }
         self.init(srgbHex: value)
+    }
+}
+
+extension Theme.Palette {
+    /// Card A907, the one table of the chat's colors in a theme. The chat
+    /// sits on the work color. The colors of the diff and of the states
+    /// (`add`, `del`, `amber`, `orange`) stay design 15's.
+    init(_ tokens: StyleTokens) {
+        let design15 = Theme.Palette.design15
+        self.init(
+            bg: tokens.work.color(),
+            surface: tokens.frame.color(),
+            raised: tokens.raised.color(),
+            hover: tokens.text.color(tokens.pressAlpha),
+            line: tokens.lineColor,
+            lineStrong: tokens.text.color(0.14),
+            hoverWash: tokens.text.color(tokens.tintAlpha),
+            text: tokens.text.color(),
+            body: RGB.mix(tokens.text, tokens.soft, 0.6).color(),
+            soft: tokens.soft.color(),
+            mute: tokens.faint.color(),
+            faint: RGB.mix(tokens.soft, tokens.window, 0.3).color(),
+            add: design15.add,
+            del: design15.del,
+            amber: design15.amber,
+            orange: design15.orange,
+            blue: tokens.accent.color())
     }
 }

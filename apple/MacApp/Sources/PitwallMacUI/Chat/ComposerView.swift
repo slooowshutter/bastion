@@ -659,6 +659,22 @@ public final class ComposerView: NSView {
 
     // MARK: - Render
 
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme: the box, the text (what is typed stays, with its selection),
+    /// and the chips, the controls and the queue, made again.
+    func applyColors() {
+        box.layer?.backgroundColor = Theme.Color.surface.cgColor
+        // The border of a box being typed into stays the focus border.
+        if box.layer?.borderColor != Look.composerFocusBorder.cgColor {
+            box.layer?.borderColor = Theme.Color.lineStrong.cgColor
+        }
+        textView.typingAttributes = textAttributes()
+        if let storage = textView.textStorage {
+            storage.addAttribute(.foregroundColor, value: Theme.Color.text, range: NSRange(location: 0, length: storage.length))
+        }
+        render()
+    }
+
     private func render() {
         textView.isEditable = storedModel.isEnabled
         updatePlaceholder()

@@ -89,8 +89,7 @@ final class ChatPaneView: FlippedView {
                 let known = parent.title != nil
                 let title = parent.title.map { $0.isEmpty ? "New chat" : $0 } ?? "another chat"
                 let text = "Started by \(title)"
-                parentButton.attributedTitle = NSAttributedString(
-                    string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.approvalDetailSize), .foregroundColor: Theme.Color.soft])
+                parentButton.attributedTitle = parentTitle(text)
                 parentButton.image =
                     known
                     ? NSImage(systemSymbolName: "arrow.up.left", accessibilityDescription: nil)?
@@ -103,6 +102,10 @@ final class ChatPaneView: FlippedView {
             }
             needsLayout = true
         }
+    }
+
+    private func parentTitle(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [.font: Theme.Font.ui(Theme.Chat.approvalDetailSize), .foregroundColor: Theme.Color.soft])
     }
 
     /// A click on the head of a nested chat: the parent chat to open.
@@ -174,6 +177,20 @@ final class ChatPaneView: FlippedView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("ChatPaneView is made in code")
+    }
+
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme: the pane, its lines, the list with its rows, and the composer.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.bg.cgColor
+        noticeField.textColor = Theme.Color.del
+        noticeClose.configure(symbol: "xmark", size: Theme.Chat.queueCancelIcon, color: Theme.Color.mute)
+        parentButton.contentTintColor = Theme.Color.soft
+        parentButton.attributedTitle = parentTitle(parentButton.attributedTitle.string)
+        limitView?.applyColors()
+        composer.applyColors()
+        list.applyColors()
+        applyOffScreen()
     }
 
     /// A new, empty list for another chat. The owner sets its actions.

@@ -33,6 +33,12 @@ public final class DockView: NSView {
     public private(set) var tokens: StyleTokens
     /// Called after each change that the person made, so it can be saved.
     public var onChange: ((DockLayout) -> Void)?
+    /// Card A907. Called with a panel whose tab the person used: a click on
+    /// it, a drop of it, or "+" that opened it, after the change.
+    var onUse: ((String) -> Void)?
+    /// Card A907. Called after the groups were placed again: the owner of a
+    /// view that moves from panel to panel (the chat's pane) puts it back.
+    var onPlace: (() -> Void)?
     public private(set) var placement = DockPlacement()
     /// Every panel, in the order given: the "+" lists the closed ones so.
     public let panels: [DockPanel]
@@ -107,6 +113,13 @@ public final class DockView: NSView {
         onChange?(model)
     }
 
+    /// Applies a change by which the person used the tab of `panel`, then
+    /// tells `onUse`.
+    func change(using panel: String, _ body: (inout DockLayout) -> Void) {
+        change(body)
+        onUse?(panel)
+    }
+
     /// Shows `layout` in place of the one shown, without reporting it: a
     /// saved layout read at the start. Its tabs of unknown panels are closed,
     /// and a layout with no tab left changes nothing.
@@ -168,6 +181,7 @@ public final class DockView: NSView {
         overlay.needsDisplay = true
         needsDisplay = true
         window?.invalidateCursorRects(for: self)
+        onPlace?()
     }
 
     /// The tabs of the group `id`, in this view.
@@ -271,10 +285,10 @@ public final class DockView: NSView {
         guard let done = drag else { return }
         cancelDrag()
         switch done.target {
-        case .tabs(let group, let index): change { $0.move(done.panel, to: group, at: index) }
-        case .center(let group): change { $0.move(done.panel, to: group, at: Int.max) }
-        case .edge(let group, let edge): change { $0.move(done.panel, to: group, edge: edge) }
-        case .dockEdge(let edge): change { $0.move(done.panel, toDockEdge: edge) }
+        case .tabs(let group, let index): change(using: done.panel) { $0.move(done.panel, to: group, at: index) }
+        case .center(let group): change(using: done.panel) { $0.move(done.panel, to: group, at: Int.max) }
+        case .edge(let group, let edge): change(using: done.panel) { $0.move(done.panel, to: group, edge: edge) }
+        case .dockEdge(let edge): change(using: done.panel) { $0.move(done.panel, toDockEdge: edge) }
         case nil: return
         }
     }

@@ -75,16 +75,22 @@ final class DockRootView: NSView {
 /// The window of Graphite Dock (v11): the title bar and the dock, in the
 /// theme in front. Its content fills the whole window under a clear title
 /// bar, with the window's buttons in the middle of the dock's title bar.
+/// While it lives, `Theme.style` is its theme: the chat's views take their
+/// colors from it (card A907).
 @MainActor
 public final class DockWindowController: NSWindowController {
     public let dock: DockView
     let root: DockRootView
     private let style: StyleModel
     private let workspaceID: String
+    /// The chat whose pane sits in the chat tabs (card A907). The window
+    /// keeps it, and gives it the colors of each new theme.
+    public internal(set) var chat: ChatController?
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
     public init(title: String, branch: String, workspaceID: String, panels: [DockPanel], layout: DockLayout, style: StyleModel) {
+        Theme.style = style.tokens
         self.style = style
         self.workspaceID = workspaceID
         dock = DockView(panels: panels, layout: layout, style: style)
@@ -111,8 +117,15 @@ public final class DockWindowController: NSWindowController {
     @available(*, unavailable)
     public required init?(coder: NSCoder) { nil }
 
+    isolated deinit {
+        // Design 15's window, and what is made after this one, has its own colors again.
+        Theme.style = nil
+    }
+
     @objc private func styleChanged(_ note: Notification) {
+        Theme.style = style.tokens
         window?.backgroundColor = style.tokens.window.color()
+        chat?.pane.applyColors()
     }
 
     /// Goes back to the default layout (the Dev menu's "Reset the layout").

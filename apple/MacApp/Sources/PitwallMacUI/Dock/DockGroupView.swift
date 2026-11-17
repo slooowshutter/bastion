@@ -234,7 +234,7 @@ final class DockGroupView: NSView {
         case .close(let panel) where spot(at: point) == .close(group.tabs.firstIndex(of: panel) ?? -1):
             dock.change { $0.close(panel) }
         case .tab(let panel, _, _):
-            dock.change { $0.activate(panel) }
+            dock.change(using: panel) { $0.activate(panel) }
         case .plus where plusRect.contains(point):
             showMenu()
         default:
@@ -261,7 +261,7 @@ final class DockGroupView: NSView {
         menu.addItem(header)
         let id = group.id
         for panel in closed {
-            menu.addItem(DockMenuAction.item(panel.title) { [weak dock] in dock?.change { $0.add(panel.id, to: id) } })
+            menu.addItem(DockMenuAction.item(panel.title) { [weak dock] in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } })
         }
         menu.addItem(.separator())
         menu.addItem(DockMenuAction.item("Reset the layout") { [weak dock] in dock?.reset() })

@@ -16,7 +16,8 @@ public struct ShownChat: Equatable, Sendable {
 
 @MainActor
 public final class ChatController {
-    let shell: FocusShellView
+    /// The window of the chat (card A907): design 15's shell, or the dock.
+    let shell: any ChatHost
     /// Where the selected chat, the seen position and the draft of each chat
     /// are kept. `nil`: only in memory (the fixture mode).
     let defaults: UserDefaults?
@@ -131,7 +132,7 @@ public final class ChatController {
     private var keyMonitor: Any?
     private var keyObserver: (any NSObjectProtocol)?
 
-    public init(shell: FocusShellView, defaults: UserDefaults?) {
+    public init(shell: any ChatHost, defaults: UserDefaults?) {
         self.shell = shell
         self.defaults = defaults
         windowIsKey = { [weak shell] in shell?.window?.isKeyWindow ?? false }
@@ -393,7 +394,7 @@ public final class ChatController {
     public func render() {
         installHooks()
         guard let selection = selection() else {
-            shell.setHeaderCenter(nil)
+            shell.setHeaderCenter(nil, width: 0)
             shell.setChat(nil)
             renderSheet()
             return
@@ -401,7 +402,7 @@ public final class ChatController {
         let chats = chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID)
         // A workspace that is not ready has no agent yet: no "+".
         if chats.isEmpty && selection.workspace.state != .ready {
-            shell.setHeaderCenter(nil)
+            shell.setHeaderCenter(nil, width: 0)
         } else {
             // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
             let tabs = NestedRuns.ordered(chats).map { ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat), depth: $0.depth, orphan: $0.orphan) }

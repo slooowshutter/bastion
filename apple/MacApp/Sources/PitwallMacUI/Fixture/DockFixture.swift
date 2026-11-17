@@ -4,7 +4,7 @@ import PitwallKit
 // Card A905. The sample window of Graphite Dock (v11): the workspace
 // "Standings tie-break" of the fixture, each panel an empty tab with its
 // title and a few lines of the fixture, until the real panels move in
-// (docs/SWIFT-PORT.md step 4).
+// (docs/SWIFT-PORT.md step 4). Card A907: the chats are the real chat.
 
 extension Fixture {
     /// The two terminals of the Terminal drawer of design 15 (`chatWindow`):
@@ -15,24 +15,28 @@ extension Fixture {
     /// workspaces, the chats of the workspace "Standings tie-break", Changes,
     /// Files, Checks and Search, and the two terminals with their host's name
     /// from `fixture.json`, in the default layout of `DockLayout.standard`.
-    /// It reads and saves no layout until `keepLayout(in:)`.
+    /// The chats are the real chat of design 15's sample (card A907), with
+    /// "Tie-break rule" and its approval card in front. It reads and saves
+    /// no layout until `keepLayout(in:)`.
     @MainActor
     public static func dockWindow(style: StyleModel) throws -> DockWindowController {
-        let hosts = Dictionary(try shellModel().hosts.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let chips = try shellModel().hosts
+        let hosts = Dictionary(chips.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         let work = chatWorkState()
         let states = chatStates()
         let review = reviewSample()
         let workspace = work.workspaces.first { $0.workspaceID == chatWorkspaceID }
-        func panel(_ id: String, _ title: String, aside: String? = nil, monospaced: Bool = false, isWork: Bool = false, lines: [String]) -> DockPanel {
+        func panel(_ id: String, _ title: String, aside: String? = nil, monospaced: Bool = false, lines: [String]) -> DockPanel {
             DockPanel(
-                id: id, title: title, aside: aside, monospaced: monospaced, isWork: isWork,
+                id: id, title: title, aside: aside, monospaced: monospaced,
                 view: DockPlaceholderView(title: title, lines: lines, monospaced: monospaced, style: style))
         }
 
         let workspaces = panel(
             "workspaces", "Workspaces", lines: work.workspaces.filter { $0.state != .archived }.map(\.name))
-        let chats = work.chats.filter { $0.workspaceID == chatWorkspaceID }.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
-            .map { chat in panel("chat:\(chat.chatID)", chat.title, isWork: true, lines: states[chat.chatID].map(messages) ?? []) }
+        let records = work.chats.filter { $0.workspaceID == chatWorkspaceID }.sorted { ($0.createdMs, $0.chatID) < ($1.createdMs, $1.chatID) }
+        let chatHost = DockChatHost(chats: records.map { ($0.chatID, $0.title) }, style: style)
+        let chats = chatHost.panels
         let changes = panel(
             "changes", "Changes", aside: "\(review.diff.files.count)",
             lines: review.diff.files.map { file in
@@ -53,27 +57,40 @@ extension Fixture {
 
         let tools = [changes, files, checks, search]
         let layout = DockLayout.standard(left: [workspaces.id], middle: chats.map(\.id), right: tools.map(\.id), bottom: terminals.map(\.id))
-        return DockWindowController(
+        let window = DockWindowController(
             title: workspace?.name ?? chatWorkspaceID, branch: workspace?.branch ?? "", workspaceID: chatWorkspaceID,
             panels: [workspaces] + chats + tools + terminals, layout: layout, style: style)
+        // Made after the window, whose theme is then in front: the chat's
+        // views take its colors from the start.
+        let chat = dockChat(on: chatHost, hosts: chips, work: work, states: states)
+        window.chat = chat
+        chatHost.join(window.dock, chat: chat)
+        return window
     }
 
-    /// The text of the messages and answers of a chat, a paragraph a line,
-    /// without the marks of Markdown: a placeholder shows no Markdown.
-    private static func messages(_ state: ChatState) -> [String] {
-        state.entries.flatMap { entry -> [String] in
-            guard case .item(let item) = entry.body else { return [] }
-            let text: String
-            switch item.kind {
-            case .userMessage: text = item.blocks.map(\.text).joined(separator: " ")
-            case .assistantText: text = item.text
-            default: return []
-            }
-            return text.components(separatedBy: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.map { line in
-                let plain = line.replacingOccurrences(of: "`", with: "")
-                return plain.hasPrefix("- ") ? "•  " + plain.dropFirst(2) : plain
-            }
+    /// The controller of the sample chats, joined as `chatWindow` joins it,
+    /// with no host to send its commands to, and the dock as its window.
+    @MainActor
+    private static func dockChat(on host: DockChatHost, hosts chips: [HostChip], work: WorkState, states: [String: ChatState]) -> ChatController {
+        let hosts = chips.map { WorkHost(chip: $0, work: $0.id == workHostID ? work : WorkState()) }
+        let selection = work.workspaces.first { $0.workspaceID == chatWorkspaceID }.map { workspace in
+            WorkSelection(hostID: workHostID, workspace: workspace, project: work.projects.first { $0.projectID == workspace.projectID })
         }
+        let chat = ChatController(shell: host, defaults: nil)
+        chat.selection = { selection }
+        chat.hosts = { hosts }
+        chat.sampleState = { states[$0] }
+        chat.notice = { text in NSLog("Pitwall: %@", text) }
+        chat.changed = { [weak chat] in
+            chat?.follow()
+            chat?.render()
+        }
+        // The times of the reference picture, on every Mac (as `chatWindow`).
+        chat.now = { Date(timeIntervalSince1970: 1_794_493_380) }
+        chat.timeZone = TimeZone(identifier: "UTC") ?? .gmt
+        chat.locale = Locale(identifier: "en_US_POSIX")
+        chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
+        return chat
     }
 }
 

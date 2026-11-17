@@ -807,6 +807,9 @@ public final class FocusShellView: NSView {
     }
 }
 
+/// Card A907: design 15's shell is a window of the chat as it is.
+extension FocusShellView: ChatHost {}
+
 /// The window of the app: the shell fills it, also under the title bar.
 @MainActor
 public final class FocusWindowController: NSWindowController {

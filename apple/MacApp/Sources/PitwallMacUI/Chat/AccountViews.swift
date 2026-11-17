@@ -375,6 +375,15 @@ public final class LimitWaitView: NSView {
         }
     }
 
+    /// Card A907. The colors of `Theme.Color` again, after a change of the
+    /// theme: the box and its text, and the buttons, made again.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.surface.cgColor
+        text.textColor = Theme.Color.body
+        rebuild()
+        needsLayout = true
+    }
+
     // MARK: - The pieces
 
     private let border: CGFloat = 1
