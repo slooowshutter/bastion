@@ -125,33 +125,18 @@ public enum Theme {
         /// The size of the reference screenshots.
         public static let referenceSize = NSSize(width: 1512, height: 945)
 
+        // Card A920: what only design 15's shell used (its rail's rows and
+        // button, its icon bar's buttons, its terminal tab bar) went with it.
+        // The values below are still read by views and tests of today.
         public static let headerHeight: CGFloat = 48
         public static let headerPadding: CGFloat = 16
-        /// The left edge of the title: after the three window buttons.
-        public static let headerTitleLeft: CGFloat = 84
         public static let headerTitleSize: CGFloat = 13
         public static let headerMetaSize: CGFloat = 12
 
         public static let railWidth: CGFloat = 44
-        public static let railRowHeight: CGFloat = 28
-        public static let railTopPadding: CGFloat = 8
-        public static let railBottomPadding: CGFloat = 12
-        /// Space above and below the line between two groups of the rail.
-        public static let railGroupGap: CGFloat = 8
         public static let railDot: CGFloat = 8
-        /// The white mark at the left of the selected row.
-        public static let railMarkWidth: CGFloat = 2
-        public static let railMarkHeight: CGFloat = 16
-        public static let railButton: CGFloat = 28
-        public static let railButtonRadius: CGFloat = 8
 
         public static let iconBarWidth: CGFloat = 44
-        public static let toolButton: CGFloat = 32
-        public static let toolButtonRadius: CGFloat = 8
-        public static let toolIcon: CGFloat = 17
-        public static let toolGap: CGFloat = 4
-        public static let iconBarTopPadding: CGFloat = 8
-        public static let toolDividerWidth: CGFloat = 20
 
         public static let drawerWidth: CGFloat = 440
         public static let drawerRadius: CGFloat = 12
@@ -162,18 +147,8 @@ public enum Theme {
         public static let drawerTitleLeft: CGFloat = 20
         public static let drawerMetaSize: CGFloat = 12
 
-        /// The row of terminal tabs at the top of the middle pane.
-        public static let tabBarHeight: CGFloat = 40
-        public static let tabBarPadding: CGFloat = 10
-        public static let tabHeight: CGFloat = 28
-        public static let tabPaddingX: CGFloat = 10
-        public static let tabRadius: CGFloat = 8
-        public static let tabGap: CGFloat = 4
         public static let tabDot: CGFloat = 6
-        public static let tabInnerGap: CGFloat = 8
         public static let tabTitleSize: CGFloat = 12.5
-        public static let tabHostSize: CGFloat = 11.5
-        public static let tabAddIcon: CGFloat = 16
 
         /// The terminal: text size, and the space around the text.
         public static let terminalFontSize: CGFloat = 12
@@ -845,9 +820,10 @@ public enum Theme {
     }
 
     /// The review views of part 6: the bodies of the Files, Changes and
-    /// Checks drawers, the peek, and the parts of the header. Lengths are
-    /// in points. The number after each value is its line in
-    /// `v15-focus-peek.tsx`. "Ours" marks a part that design 15 does not draw.
+    /// Checks drawers, the head and foot of a file, and the parts of the
+    /// header. Lengths are in points. The number after each value is its
+    /// line in `v15-focus-peek.tsx`. "Ours" marks a part that design 15
+    /// does not draw.
     public enum Review {
         // MARK: The body of a drawer
 
@@ -896,51 +872,28 @@ public enum Theme {
         /// The folder of a row of the filter, after its name, in `mute`. 668.
         public static let treeDirSize: CGFloat = 11.5
 
-        // MARK: The peek
+        // MARK: The head and the foot of a file
 
-        /// The share of the middle pane that the peek covers. 547.
-        public static let peekWidthShare: CGFloat = 0.80
-        public static let peekHeightShare: CGFloat = 0.76
-        /// The peek: `surface`, a border of 1 in `lineStrong`. 547.
-        public static let peekRadius: CGFloat = 16
-        /// Behind the peek, over the chat: black at 62 percent. 545.
-        public static let peekScrim = NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.62)
+        // Card A920: the peek window went with design 15's shell; the
+        // editor keeps the head and the foot that it took from it.
+
         /// The head: its height, its left and right padding, and the space
         /// between its parts. A line of 1 in `line` under it. 551.
         public static let peekHeadHeight: CGFloat = 44
         public static let peekHeadPaddingLeft: CGFloat = 12
         public static let peekHeadPaddingRight: CGFloat = 8
         public static let peekHeadGap: CGFloat = 8
-        /// The back button: an icon of 16 in `soft`, 6 around it, 30 percent when it is off. 552, 553.
+        /// An icon of the head: 16 in `soft`, 6 around it. 552, 553.
         public static let peekIcon: CGFloat = 16
         public static let peekIconPadding: CGFloat = 6
-        public static let peekOffOpacity: CGFloat = 0.3
         /// The path: monospaced, the folder in `mute`, the name in `text`. 556.
         public static let peekPathSize: CGFloat = 12.5
-        /// "Open full" and the close button: 12.5 in `soft`, an icon of 14,
-        /// 6 between icon and text, 10 at each side, 28 high. 561.
+        /// A button of the head: 12.5 in `soft`, 10 at each side, 28 high. 561.
         public static let peekButtonSize: CGFloat = 12.5
-        public static let peekButtonIcon: CGFloat = 14
-        public static let peekButtonGap: CGFloat = 6
         public static let peekButtonPaddingX: CGFloat = 10
         public static let peekButtonHeight: CGFloat = 28
-        /// Between "Open full" and the close button. 560.
+        /// Between two buttons of the head. 560.
         public static let peekButtonsGap: CGFloat = 4
-        /// The row of the open files: its height, its side padding. A line
-        /// of 1 in `line` under it. 571.
-        public static let peekTabsHeight: CGFloat = 36
-        public static let peekTabsPaddingX: CGFloat = 8
-        /// A tab of that row: monospaced 12, corners of 6, 10 at the left,
-        /// 4 at the right, 4 before its "x" of 12, 2 between two tabs.
-        /// Selected: `hover` behind, `text`. Else `mute`. 574, 576, 577, 581.
-        public static let peekTabSize: CGFloat = 12
-        public static let peekTabHeight: CGFloat = 26
-        public static let peekTabRadius: CGFloat = 6
-        public static let peekTabPaddingLeft: CGFloat = 10
-        public static let peekTabPaddingRight: CGFloat = 4
-        public static let peekTabInnerGap: CGFloat = 4
-        public static let peekTabClose: CGFloat = 12
-        public static let peekTabGap: CGFloat = 2
         /// The foot: its height, its side padding, the space between its
         /// parts, its text in `mute`. A line of 1 in `line` above it. 594.
         public static let peekFootHeight: CGFloat = 28
