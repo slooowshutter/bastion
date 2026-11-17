@@ -144,22 +144,23 @@ private func until(_ what: String, _ done: @MainActor () async -> Bool) async th
     }
 }
 
-/// The fixture window of design 15 in a window that is never shown, joined
-/// to a scripted host.
+/// The fixture window of design 15's sample on the dock (card A920:
+/// `FixtureDock`) in a window that is never shown, joined to a scripted host.
 @MainActor
 private final class Bench {
-    let window: FixtureWindow
+    let window: FixtureDock
     let host = ScriptedHost()
     let connection: Connection
     private var reader: Task<Void, Never>?
     private let nsWindow: NSWindow
 
-    var shell: FocusShellView { window.shell }
+    /// The dock window's title bar and dock, where its views are.
+    var root: NSView { window.root }
     var chat: ChatController { window.chat }
 
     init(drawer: DrawerKind? = nil, defaults: UserDefaults? = nil) async throws {
-        window = try Fixture.chatWindow(drawer: drawer, defaults: defaults)
-        nsWindow = PitwallMacUITests.host(window.shell, size: Theme.Metric.referenceSize)
+        window = try FixtureDock.chat(drawer: drawer, defaults: defaults)
+        nsWindow = try #require(window.dock.window)
         connection = Connection(
             dialer: ScriptedDialer(host: host), credentials: Credentials(deviceID: "device", token: "token", build: "test"),
             timing: ConnectionTiming(pingInterval: 30, handshakeTimeout: 5, probeTimeout: 0.2, reconnectDelays: [0]))
@@ -173,7 +174,15 @@ private final class Bench {
         await connection.start()
         try await until("the connection is ready") { ready }
         window.connect(connection)
-        shell.layoutSubtreeIfNeeded()
+        root.layoutSubtreeIfNeeded()
+    }
+
+    /// What a click on the tab of a chat sends (the dock's tab, and design
+    /// 15's chat tab before it). True when that chat shows then.
+    func select(_ chatID: String) -> Bool {
+        chat.send(ChatTabsAction.select(chatID))
+        root.layoutSubtreeIfNeeded()
+        return chat.shown?.chatID == chatID
     }
 
     func stop() async {
@@ -186,14 +195,14 @@ private final class Bench {
         await host.commands.compactMap { $0.body.flatMap(pick) }
     }
 
-    var composerText: NSTextView? { find(shell, ComposerID.text) as? NSTextView }
+    var composerText: NSTextView? { find(root, ComposerID.text) as? NSTextView }
 
     /// Types into the composer, as the owner does.
     func write(_ text: String) throws {
         let view = try #require(composerText)
         view.string = text
         view.didChangeText()
-        shell.layoutSubtreeIfNeeded()
+        root.layoutSubtreeIfNeeded()
     }
 
     func key(_ code: UInt16, _ characters: String) throws -> NSEvent {
@@ -216,6 +225,13 @@ private func withBench(drawer: DrawerKind? = nil, defaults: UserDefaults? = nil,
     await bench.stop()
 }
 
+/// The terminal under `view`.
+@MainActor
+private func terminalSurface(in view: NSView?) -> SwiftTermSurface? {
+    guard let view else { return nil }
+    return (view as? SwiftTermSurface) ?? view.subviews.lazy.compactMap(terminalSurface(in:)).first
+}
+
 private func hex(_ color: NSColor) -> String {
     guard let srgb = color.usingColorSpace(.sRGB) else { return "" }
     return String(
@@ -226,53 +242,45 @@ private func hex(_ color: NSColor) -> String {
 // MARK: - The window of the fixture
 
 @MainActor @Test func a23_theFixtureWindowHasTheChatTheComposerAndThreeTabs() throws {
-    let window = try Fixture.chatWindow()
-    let shell = window.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
-    let png = try Snapshotter.png(of: shell, size: Theme.Metric.referenceSize)
+    // Card A920: the sample on the dock; the chat fills its tab.
+    let window = try FixtureDock.chat()
+    let root = window.root
+    let png = try Snapshotter.png(of: root, size: Theme.Metric.referenceSize)
     try png.write(to: shotsDir.appendingPathComponent("a23-chat.png"))
 
-    // The chat fills the middle: the list from the top, the composer at the bottom.
-    let middle = topFrame(try #require(find(shell, ShellID.middle)), in: shell)
-    let pane = try #require(find(shell, ChatShellID.pane))
-    #expect(topFrame(pane, in: shell) == middle)
+    // The chat fills its tab: the list from the top, the composer at the bottom.
+    let tab = DockChatHost.panelID(Fixture.chatIDs[0])
+    let holder = topFrame(try #require(window.dock.panelView(tab)), in: root)
+    let pane = try #require(find(root, ChatShellID.pane))
+    #expect(topFrame(pane, in: root) == holder)
     let table = try #require(find(pane, ChatListID.table) as? NSTableView)
     #expect(table.numberOfRows == chatRows(ChatSamples.reference()).count, "one table row for each row of the reference chat")
-    let box = topFrame(try #require(find(pane, ComposerID.box)), in: shell)
-    #expect(abs(box.midX - middle.midX) <= 1 && box.width == Theme.Chat.composerMaxWidth)
-    #expect(abs(box.maxY - (middle.maxY - Theme.Chat.composerBottomPadding)) <= 1, "the composer is at the bottom")
-    let list = topFrame(try #require(table.enclosingScrollView), in: shell)
-    #expect(list.minY == middle.minY && list.maxY <= box.minY, "the list ends above the composer")
-    #expect(isShown(shell, ChatBlockID.allow("req-1")), "the end of the chat is on the screen: the approval card")
+    let box = topFrame(try #require(find(pane, ComposerID.box)), in: root)
+    #expect(abs(box.midX - holder.midX) <= 1 && box.width <= Theme.Chat.composerMaxWidth)
+    #expect(abs(box.maxY - (holder.maxY - Theme.Chat.composerBottomPadding)) <= 1, "the composer is at the bottom")
+    let list = topFrame(try #require(table.enclosingScrollView), in: root)
+    #expect(list.minY == holder.minY && list.maxY <= box.minY, "the list ends above the composer")
+    #expect(isShown(root, ChatBlockID.allow("req-1")), "the end of the chat is on the screen: the approval card")
 
     // The composer of the design.
-    let words = shownText(find(shell, ChatShellID.pane))
+    let words = shownText(find(root, ChatShellID.pane))
     for word in ["Opus 5.5", "Extra high", "Runs on Home Mac", "Ask for a change, @ for files, / for skills"] {
         #expect(words.contains(word), "the composer shows \(word)")
     }
 
-    // Three tabs in the center of the header, in the order of their making.
-    let tabs = Fixture.chatIDs.compactMap { find(shell, ChatTabsID.tab($0)) }
-    #expect(tabs.count == 3)
-    #expect(Fixture.chatIDs.map { text(shell, ChatTabsID.title($0)) } == ["Tie-break rule", "Review before merge", "Tie badge copy"])
-    let frames = tabs.map { topFrame($0, in: shell) }
-    #expect(frames[0].maxX < frames[1].minX && frames[1].maxX < frames[2].minX)
-    let header = topFrame(try #require(find(shell, ChatShellID.header)), in: shell)
-    #expect(abs(header.midX - Theme.Metric.referenceSize.width / 2) <= 1 && header.maxY <= Theme.Metric.headerHeight)
-    #expect(find(shell, ChatTabsID.dot(Fixture.chatIDs[0])) != nil && find(shell, ChatTabsID.dot(Fixture.chatIDs[1])) != nil)
-    #expect(find(shell, ChatTabsID.dot(Fixture.chatIDs[2])) == nil, "an idle chat has no dot")
-    #expect(window.chat.shown?.chatID == Fixture.chatIDs[0])
+    // Three tabs, in the order of their making, in one group.
+    let group = try #require(window.view.model.group(holding: tab))
+    #expect(group.tabs.filter { $0.hasPrefix("chat:") } == Fixture.chatIDs.map(DockChatHost.panelID))
+    #expect(Fixture.chatIDs.map { window.view.panel(DockChatHost.panelID($0))?.title } == ["Tie-break rule", "Review before merge", "Tie badge copy"])
+    #expect(group.active == tab && window.chat.shown?.chatID == Fixture.chatIDs[0])
 
-    // The header: the name of the workspace, and its branch with the mark.
-    #expect(shell.model.title == "Standings tie-break" && shell.model.subtitle == "bern/standings-tie-break")
-    #expect(find(shell, ShellID.subtitleSymbol) != nil)
-    let subtitle = topFrame(try #require(find(shell, ShellID.subtitle)), in: shell)
-    #expect(subtitle.maxX < header.minX, "the branch ends before the tabs")
-    #expect(cutLabels(try #require(find(shell, ShellID.header))).isEmpty)
+    // The header: the name of the workspace, and its branch.
+    #expect(window.shown.title == "Standings tie-break" && window.shown.subtitle == "bern/standings-tie-break")
+    #expect(window.root.title == "Standings tie-break" && window.root.branch == "bern/standings-tie-break")
 
     // The rail: the dots of the reference picture, in three groups.
     let C = Theme.Color.self
-    let rail = shell.model.rail
+    let rail = window.shown.rail
     #expect(
         rail.map { $0.items.map(\.colorHex) } == [
             [C.orange, C.amber, C.blue, C.amber, C.faint, C.del].map(hex), [C.faint, C.blue].map(hex), [C.faint, C.faint, C.faint].map(hex),
@@ -280,79 +288,55 @@ private func hex(_ color: NSColor) -> String {
     #expect(rail.flatMap(\.items).filter(\.pulses).map(\.id) == ["ws-ide-rebuild", "ws-strava"], "a working agent pulses")
     #expect(rail[0].items[0].selected && rail[0].items[0].label == "Standings tie-break, needs you")
 
-    // The terminals are not in the middle any more.
-    #expect(find(shell, ShellID.tabBar) == nil && find(shell, ShellID.terminalSlot) == nil)
+    // The terminals are not with the chats.
+    #expect(window.view.model.group(holding: "term:t-tests")?.id != group.id)
     #expect(strays(pane).isEmpty, "\(strays(pane))")
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.02)
 }
 
 @MainActor @Test func a23_theTerminalsAreInTheTerminalDrawer() throws {
-    let window = try Fixture.chatWindow()
-    let shell = window.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
+    // Card A920: each terminal is a dock tab, beside the chat.
+    let window = try FixtureDock.chat()
+    let root = window.root
 
-    // The icon of the bar opens the drawer over the chat.
-    #expect(press(shell, ShellID.tool(.terminal)))
-    shell.layoutSubtreeIfNeeded()
-    let drawer = try #require(find(shell, ShellID.drawer))
-    let tabBar = try #require(find(drawer, ShellID.tabBar), "the tab row is in the drawer")
-    let slot = try #require(find(drawer, ShellID.terminalSlot), "the terminal is in the drawer")
-    #expect(find(shell, ChatShellID.pane) != nil, "the chat stays under the drawer")
-    #expect(text(shell, ShellID.drawerTitle) == "Terminal" && text(shell, ShellID.drawerMeta) == "Standings tie-break")
-    #expect(find(drawer, ShellID.drawerEmptyText) == nil)
+    // Asked for (design 15's icon bar), the terminals come forward; the chat stays.
+    window.show(.terminal)
+    #expect(window.view.model.group(holding: "term:t-tests")?.active == "term:t-tests")
+    #expect(find(root, ChatShellID.pane) != nil, "the chat stays")
+    #expect(window.view.panel("term:t-tests")?.aside == "Home Mac" && window.view.panel("term:t-zsh")?.aside == "This Mac")
 
-    // The head, then the tab row, then the terminal down to the bottom.
-    let M = Theme.Metric.self
-    let drawerFrame = topFrame(drawer, in: shell)
-    let tabs = topFrame(tabBar, in: shell)
-    let terminal = topFrame(slot, in: shell)
-    #expect(tabs.minY == drawerFrame.minY + M.drawerHeaderHeight && tabs.minX == drawerFrame.minX && tabs.width == M.drawerWidth)
-    #expect(terminal.minY > tabs.maxY - 1 && terminal.maxY == drawerFrame.maxY && terminal.width == M.drawerWidth)
-    let first = topFrame(try #require(find(drawer, ShellID.tab("t-tests"))), in: shell)
-    let second = topFrame(try #require(find(drawer, ShellID.tab("t-zsh"))), in: shell)
-    let add = topFrame(try #require(find(drawer, ShellID.addTab)), in: shell)
-    #expect(first.minX == drawerFrame.minX + M.tabBarPadding && first.height == M.tabHeight)
-    #expect(second.minX == first.maxX + M.tabGap && add.minX == second.maxX + M.tabGap && add.maxX < drawerFrame.maxX)
-
-    // The terminal of the selected tab shows its text, inside its paddings.
-    let surface = try #require(slot.subviews.first as? SwiftTermSurface)
-    #expect(surface.frame.minX == M.terminalPaddingX && surface.frame.minY == M.terminalPaddingTop)
-    #expect(surface.frame.width == M.drawerWidth - 2 * M.terminalPaddingX)
-    #expect(surface.screenLines().contains { $0.contains("competitionRank") })
-    let png = try Snapshotter.png(of: shell, size: M.referenceSize)
+    // The terminal of the selected tab shows its text.
+    let surface = try #require(terminalSurface(in: window.dock.panelView("term:t-tests")))
+    #expect(surface.window === window.dock.window)
+    // The end of its text (design 15's tall drawer showed more of it).
+    let sample = trimmed((Fixture.terminalLines["t-tests"] ?? "").replacing(/\u{1B}\[[0-9;]*m/, with: "").components(separatedBy: "\r\n"))
+    #expect(!sample.isEmpty && trimmed(surface.screenLines()).last == sample.last, "the terminal shows its text")
+    let png = try Snapshotter.png(of: root, size: Theme.Metric.referenceSize)
     try png.write(to: shotsDir.appendingPathComponent("a23-drawer-terminal.png"))
     let ink = try #require(inkBounds(of: try Snapshotter.png(of: surface, size: surface.frame.size)))
     #expect(ink.width > 200 && ink.height > 100, "the terminal draws its text")
-    #expect(close(Snapshotter.color(in: png, at: NSPoint(x: terminal.midX, y: terminal.maxY - 30)), Theme.Color.bg), "the terminal is on the color of the window")
 
-    // A click on the other tab shows the other terminal.
-    #expect(press(shell, ShellID.tab("t-zsh")))
-    shell.layoutSubtreeIfNeeded()
-    let other = try #require((find(shell, ShellID.terminalSlot)?.subviews.first) as? SwiftTermSurface)
-    #expect(other !== surface && other.screenLines().contains { $0.contains("M web/lib/scoring/score-fight.ts") })
-
-    // The "x" closes the drawer, and the terminals leave the window.
-    #expect(press(shell, ShellID.drawerClose))
-    #expect(find(shell, ShellID.drawer) == nil && find(shell, ShellID.tabBar) == nil)
+    // The other tab shows the other terminal.
+    window.dock.bringTabForward("term:t-zsh")
+    let other = try #require(terminalSurface(in: window.dock.panelView("term:t-zsh")))
+    #expect(other !== surface && other.window === window.dock.window && surface.window == nil)
+    #expect(other.screenLines().contains { $0.contains("M web/lib/scoring/score-fight.ts") })
 }
 
 @MainActor @Test func a23_aWorkspaceWithNoChatKeepsItsTerminalsInTheMiddle() throws {
     // The window of part 2: its workspaces have no chat.
-    let window = try Fixture.window(drawer: .terminal)
-    let shell = window.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
-    let middle = try #require(find(shell, ShellID.middle))
-    #expect(find(middle, ShellID.tabBar) != nil && find(middle, ShellID.terminalSlot) != nil)
-    #expect(find(shell, ChatShellID.pane) == nil && !window.chat.showsChat)
-    #expect(text(shell, ShellID.drawerEmptyText) == "The terminals are in the middle while no chat is open.")
-    #expect(shell.model.subtitle == "fitfight · marc/caracas · port 41010" && shell.model.subtitleSymbol == nil)
-    // A ready workspace may get its first chat: "+" is in the header.
-    #expect(find(shell, ChatTabsID.add) != nil && findAll(shell, prefix: "chatTabs.tab.").isEmpty)
-    // One that is not ready has no agent yet.
-    #expect(press(shell, ShellID.railItem("w-lisbon")))
-    #expect(find(shell, ChatTabsID.add) == nil)
+    let window = try FixtureDock.work(drawer: .terminal)
+    let terminals = window.shown.tabs.map { "term:\($0.id)" }
+    #expect(!terminals.isEmpty)
+    // The terminals are in the middle: the group between the list and the tools.
+    let groups = window.view.model.groups
+    let middle = try #require(groups.firstIndex { group in terminals.contains { group.tabs.contains($0) } })
+    #expect(groups[middle].tabs.allSatisfy(terminals.contains))
+    #expect(middle > (groups.firstIndex { $0.tabs.contains(DockWorkShell.panelID) } ?? .max) && middle < (groups.firstIndex { $0.tabs.contains("changes") } ?? -1))
+    #expect(find(window.root, ChatShellID.pane) == nil && !window.chat.showsChat)
+    #expect(window.shown.subtitle == "fitfight · marc/caracas · port 41010" && window.shown.subtitleSymbol == nil)
     // Without a chat the dot of a workspace is the one of its status.
-    #expect(shell.model.rail.flatMap(\.items).first { $0.id == "w-caracas" }?.colorHex == RailBuilder.colorHex(.ready))
+    #expect(window.shown.rail.flatMap(\.items).first { $0.id == "w-caracas" }?.colorHex == RailBuilder.colorHex(.ready))
 }
 
 // MARK: - The tabs
@@ -362,27 +346,27 @@ private func hex(_ color: NSColor) -> String {
         let ids = Fixture.chatIDs
         try await until("the chat on the screen is watched") { await bench.host.subscribed == ["session:\(ids[0])"] }
 
-        #expect(press(bench.shell, ChatTabsID.tab(ids[1])))
+        #expect(bench.select(ids[1]))
         try await until("the second chat is watched") { await bench.host.subscribed == ["session:\(ids[0])", "session:\(ids[1])"] }
         try await until("the first chat is let go") { await bench.host.unsubscribed == ["session:\(ids[0])"] }
         #expect(bench.chat.shown?.chatID == ids[1] && bench.chat.model?.chatID == ids[1])
-        bench.shell.layoutSubtreeIfNeeded()
-        #expect(shownText(find(bench.shell, ChatShellID.pane)).contains("Review the tie-break change before I merge it."))
-        #expect(!isShown(bench.shell, ChatBlockID.allow("req-1")), "the approval of the first chat is gone")
+        bench.root.layoutSubtreeIfNeeded()
+        #expect(shownText(find(bench.root, ChatShellID.pane)).contains("Review the tie-break change before I merge it."))
+        #expect(!isShown(bench.root, ChatBlockID.allow("req-1")), "the approval of the first chat is gone")
 
         // The third chat is empty: the list says so.
-        #expect(press(bench.shell, ChatTabsID.tab(ids[2])))
+        #expect(bench.select(ids[2]))
         try await until("the second chat is let go") { await bench.host.unsubscribed == ["session:\(ids[0])", "session:\(ids[1])"] }
-        bench.shell.layoutSubtreeIfNeeded()
-        #expect(isShown(bench.shell, ChatListID.empty))
-        #expect(text(bench.shell, ChatListID.empty) == "New chat in Standings tie-break. Ask for a change.")
+        bench.root.layoutSubtreeIfNeeded()
+        #expect(isShown(bench.root, ChatListID.empty))
+        #expect(text(bench.root, ChatListID.empty) == "New chat in Standings tie-break. Ask for a change.")
 
         // Another workspace: its one chat shows, and the third is let go.
-        #expect(press(bench.shell, ShellID.railItem("ws-ide-rebuild")))
+        bench.window.work.railClick("ws-ide-rebuild")
         try await until("the chat of the other workspace is watched") { await bench.host.subscribed.last == "session:chat-ws-ide-rebuild" }
         try await until("the third chat is let go") { await bench.host.unsubscribed.last == "session:\(ids[2])" }
         // Back: the chat that was selected there last.
-        #expect(press(bench.shell, ShellID.railItem(Fixture.chatWorkspaceID)))
+        bench.window.work.railClick(Fixture.chatWorkspaceID)
         #expect(bench.chat.shown?.chatID == ids[2])
     }
 }
@@ -406,7 +390,8 @@ private func hex(_ color: NSColor) -> String {
                 return nil
             }
         }
-        #expect(press(bench.shell, ChatTabsID.add))
+        // What "+" sends (design 15's "+" of its chat tabs; cmd-N).
+        bench.chat.send(ChatTabsAction.new)
         try await until("the new chat has a tab and is selected") { bench.chat.shown?.chatID == "chat-new" }
         let created = await bench.commands { body -> PWCreateChat? in
             if case .createChat(let create) = body { return create }
@@ -414,42 +399,10 @@ private func hex(_ color: NSColor) -> String {
         }
         #expect(created.count == 1 && created[0].workspaceID == Fixture.chatWorkspaceID)
         #expect(created[0].account.isEmpty && created[0].model.isEmpty && created[0].effort.isEmpty, "the defaults of the host")
-        bench.shell.layoutSubtreeIfNeeded()
-        #expect(findAll(bench.shell, prefix: "chatTabs.tab.").count == 4)
-        #expect(text(bench.shell, ChatTabsID.title("chat-new")) == "New chat")
+        bench.root.layoutSubtreeIfNeeded()
+        #expect(bench.window.view.panels.filter { $0.id.hasPrefix("chat:") }.count == 4)
+        #expect(bench.window.view.panel(DockChatHost.panelID("chat-new"))?.title == "New chat")
         try await until("the new chat is watched") { await bench.host.subscribed.last == "session:chat-new" }
-
-        // A double click on a tab: a field over it, with its title.
-        bench.chat.send(ChatTabsAction.rename(Fixture.chatIDs[1]))
-        bench.shell.layoutSubtreeIfNeeded()
-        let field = try #require(find(bench.shell, ChatShellID.rename) as? NSTextField)
-        #expect(field.stringValue == "Review before merge")
-        let tab = topFrame(try #require(find(bench.shell, ChatTabsID.tab(Fixture.chatIDs[1]))), in: bench.shell)
-        let over = topFrame(try #require(field.superview), in: bench.shell)
-        #expect(over.minX == tab.minX && over.minY == tab.minY && over.height == tab.height, "the field is over its tab")
-        // Return sends the new title.
-        #expect(type(bench.shell, ChatShellID.rename, "Review, second pass"))
-        #expect(find(bench.shell, ChatShellID.rename) == nil)
-        try await until("the host got the new title") {
-            await bench.commands { body -> PWUpdateChat? in
-                if case .updateChat(let update) = body { return update }
-                return nil
-            }.map { [$0.chatID, $0.title] } == [[Fixture.chatIDs[1], "Review, second pass"]]
-        }
-
-        // Escape sends nothing.
-        bench.chat.send(ChatTabsAction.rename(Fixture.chatIDs[0]))
-        let again = try #require(find(bench.shell, ChatShellID.rename) as? NSTextField)
-        again.stringValue = "Not this"
-        let header = try #require(find(bench.shell, ChatShellID.header) as? ChatHeaderView)
-        #expect(header.control(again, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
-        #expect(find(bench.shell, ChatShellID.rename) == nil)
-        try await Task.sleep(for: .milliseconds(100))
-        let updates = await bench.commands { body -> PWUpdateChat? in
-            if case .updateChat(let update) = body { return update }
-            return nil
-        }
-        #expect(updates.count == 1)
     }
 }
 
@@ -484,15 +437,15 @@ private func hex(_ color: NSColor) -> String {
         #expect(bench.chat.handleKey(try bench.key(53, "\u{1B}")))
         try await until("the host got the second answer") { await answers().last == [Fixture.chatIDs[0], "req-1", "deny", ""] }
         // The buttons of the card send the same.
-        #expect(press(bench.shell, ChatBlockID.allow("req-1")))
+        #expect(press(bench.root, ChatBlockID.allow("req-1")))
         try await until("the host got the click") { await answers().count == 3 }
         #expect(await answers().last == [Fixture.chatIDs[0], "req-1", "allowOnce", ""])
 
         // A chat with no approval: the keys are not used.
-        #expect(press(bench.shell, ChatTabsID.tab(Fixture.chatIDs[1])))
+        #expect(bench.select(Fixture.chatIDs[1]))
         #expect(!bench.chat.handleKey(try bench.key(36, "\r")))
         // Under the question of a restore, Return is not an answer either.
-        #expect(press(bench.shell, ChatTabsID.tab(Fixture.chatIDs[0])))
+        #expect(bench.select(Fixture.chatIDs[0]))
         bench.chat.send(ChatListAction.restore(n: 3))
         #expect(!bench.chat.handleKey(try bench.key(36, "\r")))
         #expect(await answers().count == 3)
@@ -517,36 +470,36 @@ private func hex(_ color: NSColor) -> String {
         let rows = chatRows(ChatSamples.reference())
         let second = try #require(rows.compactMap { row -> UserRow? in if case .user(let user) = row { return user } else { return nil } }.last)
         let point = try #require(second.restorePoint)
-        #expect(press(bench.shell, ChatListID.restore(second.id)))
-        bench.shell.layoutSubtreeIfNeeded()
+        #expect(press(bench.root, ChatListID.restore(second.id)))
+        bench.root.layoutSubtreeIfNeeded()
 
         // The question is a sheet of the app, in the middle of the window.
         #expect(bench.chat.hasSheet)
-        let sheet = try #require(find(bench.shell, WorkShellID.sheet))
-        #expect(bench.shell.subviews.last === sheet)
+        let sheet = try #require(find(bench.root, WorkShellID.sheet))
+        #expect(bench.root.subviews.last === sheet)
         #expect(
-            text(bench.shell, ChatShellID.restoreText)
+            text(bench.root, ChatShellID.restoreText)
                 == "Put the files back as they were before this message? What is there now is kept as a checkpoint, so this can be undone.")
-        let card = topFrame(try #require(sheet.subviews.first), in: bench.shell)
+        let card = topFrame(try #require(sheet.subviews.first), in: bench.root)
         #expect(abs(card.midX - Theme.Metric.referenceSize.width / 2) <= 1 && abs(card.midY - Theme.Metric.referenceSize.height / 2) <= 1)
-        #expect(text(bench.shell, ChatShellID.restoreConfirm) == "Restore" && text(bench.shell, ChatShellID.restoreCancel) == "Cancel")
+        #expect(text(bench.root, ChatShellID.restoreConfirm) == "Restore" && text(bench.root, ChatShellID.restoreCancel) == "Cancel")
         #expect(strays(sheet).isEmpty && cutLabels(sheet).isEmpty)
-        try Snapshotter.png(of: bench.shell, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-restore.png"))
+        try Snapshotter.png(of: bench.root, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-restore.png"))
 
         // "Cancel" sends nothing.
-        #expect(press(bench.shell, ChatShellID.restoreCancel))
-        #expect(find(bench.shell, WorkShellID.sheet) == nil && !bench.chat.hasSheet)
+        #expect(press(bench.root, ChatShellID.restoreCancel))
+        #expect(find(bench.root, WorkShellID.sheet) == nil && !bench.chat.hasSheet)
         try await Task.sleep(for: .milliseconds(50))
         #expect(await restores().isEmpty)
 
         // "Restore" sends the checkpoint of that message, for this chat.
-        #expect(press(bench.shell, ChatListID.restore(second.id)))
-        #expect(press(bench.shell, ChatShellID.restoreConfirm))
-        #expect(find(bench.shell, WorkShellID.sheet) == nil)
+        #expect(press(bench.root, ChatListID.restore(second.id)))
+        #expect(press(bench.root, ChatShellID.restoreConfirm))
+        #expect(find(bench.root, WorkShellID.sheet) == nil)
         try await until("the host got the restore") { await restores().count == 1 }
         let sent = await restores()[0]
         #expect(sent.workspaceID == Fixture.chatWorkspaceID && sent.n == point && sent.chatID == Fixture.chatIDs[0])
-        #expect(find(bench.shell, ChatShellID.notice)?.isHidden == true)
+        #expect(find(bench.root, ChatShellID.notice)?.isHidden == true)
 
         // An error of the host shows as a line of the window, with its text.
         await bench.host.set { _ in
@@ -555,19 +508,19 @@ private func hex(_ color: NSColor) -> String {
             error.message = "a turn runs in this workspace"
             return .error(error)
         }
-        #expect(press(bench.shell, ChatListID.restore(second.id)))
-        #expect(press(bench.shell, ChatShellID.restoreConfirm))
+        #expect(press(bench.root, ChatListID.restore(second.id)))
+        #expect(press(bench.root, ChatShellID.restoreConfirm))
         try await until("the error shows") { bench.chat.lastError != nil }
-        bench.shell.layoutSubtreeIfNeeded()
-        #expect(isShown(bench.shell, ChatShellID.notice))
-        #expect(text(bench.shell, ChatShellID.notice) == "The files were not restored: a turn runs in this workspace")
-        let notice = topFrame(try #require(find(bench.shell, ChatShellID.notice)), in: bench.shell)
-        let box = topFrame(try #require(find(bench.shell, ComposerID.box)), in: bench.shell)
+        bench.root.layoutSubtreeIfNeeded()
+        #expect(isShown(bench.root, ChatShellID.notice))
+        #expect(text(bench.root, ChatShellID.notice) == "The files were not restored: a turn runs in this workspace")
+        let notice = topFrame(try #require(find(bench.root, ChatShellID.notice)), in: bench.root)
+        let box = topFrame(try #require(find(bench.root, ComposerID.box)), in: bench.root)
         #expect(notice.maxY <= box.minY && notice.minX >= box.minX && notice.maxX <= box.maxX, "the line is just above the composer")
-        try Snapshotter.png(of: bench.shell, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-notice.png"))
+        try Snapshotter.png(of: bench.root, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-notice.png"))
         // Its "x" takes it away.
-        #expect(press(bench.shell, ChatShellID.noticeClose))
-        #expect(find(bench.shell, ChatShellID.notice)?.isHidden == true)
+        #expect(press(bench.root, ChatShellID.noticeClose))
+        #expect(find(bench.root, ChatShellID.notice)?.isHidden == true)
     }
 }
 
@@ -580,18 +533,18 @@ private func hex(_ color: NSColor) -> String {
     let ids = Fixture.chatIDs
     try await withBench(defaults: defaults) { bench in
         try bench.write("Use the member id for the order")
-        #expect(press(bench.shell, ChatTabsID.tab(ids[1])))
-        bench.shell.layoutSubtreeIfNeeded()
+        #expect(bench.select(ids[1]))
+        bench.root.layoutSubtreeIfNeeded()
         #expect(bench.composerText?.string == "", "another chat, another draft")
         // The switch wrote the draft and the selected chat.
         #expect(defaults.string(forKey: "pitwall.chat.draft.\(ids[0])") == "Use the member id for the order")
         #expect(defaults.string(forKey: "pitwall.chat.selected.\(Fixture.chatWorkspaceID)") == ids[1])
 
         try bench.write("and the second one")
-        #expect(press(bench.shell, ChatTabsID.tab(ids[0])))
-        bench.shell.layoutSubtreeIfNeeded()
+        #expect(bench.select(ids[0]))
+        bench.root.layoutSubtreeIfNeeded()
         #expect(bench.composerText?.string == "Use the member id for the order")
-        #expect(press(bench.shell, ChatTabsID.tab(ids[1])))
+        #expect(bench.select(ids[1]))
         #expect(bench.composerText?.string == "and the second one")
 
         // While the owner types, the draft is written within a second or so.
@@ -600,10 +553,9 @@ private func hex(_ color: NSColor) -> String {
         try await until("the draft is written") { defaults.string(forKey: "pitwall.chat.draft.\(ids[1])") == "and the second one, later" }
     }
     // A new window finds the selected chat and its draft again.
-    let again = try Fixture.chatWindow(defaults: defaults)
-    _ = host(again.shell, size: Theme.Metric.referenceSize)
+    let again = try FixtureDock.chat(defaults: defaults)
     #expect(again.chat.shown?.chatID == ids[1])
-    #expect((find(again.shell, ComposerID.text) as? NSTextView)?.string == "and the second one, later")
+    #expect((find(again.root, ComposerID.text) as? NSTextView)?.string == "and the second one, later")
 }
 
 @MainActor @Test func a23_aPasteOfAPNGMakesAnUploadingChipAndThePromptCarriesIt() async throws {
@@ -641,18 +593,18 @@ private func hex(_ color: NSColor) -> String {
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         let board = testPasteboard("a23-paste")
         board.setData(png, forType: .png)
-        let composer = try #require(find(bench.shell, ChatShellID.pane)?.subviews.compactMap { $0 as? ComposerView }.first)
+        let composer = try #require(find(bench.root, ChatShellID.pane)?.subviews.compactMap { $0 as? ComposerView }.first)
         composer.pasteboard = board
         try #require(bench.composerText).paste(nil)
-        bench.shell.layoutSubtreeIfNeeded()
+        bench.root.layoutSubtreeIfNeeded()
 
         // The chip is there at once, on its way.
-        let chips = findAll(bench.shell, prefix: "composer.attachment.")
+        let chips = findAll(bench.root, prefix: "composer.attachment.")
         #expect(chips.count == 1)
         #expect(composer.model.attachments.map(\.name) == ["Pasted image.png"] && composer.model.attachments[0].isImage)
         #expect(composer.model.attachments[0].state == .uploading(0) && composer.model.attachments[0].bytes == UInt64(png.count))
         #expect(shownText(chips.first).contains("0%"))
-        #expect((find(bench.shell, ComposerID.send) as? NSControl)?.isEnabled == false, "nothing is sent while a file is on its way")
+        #expect((find(bench.root, ComposerID.send) as? NSControl)?.isEnabled == false, "nothing is sent while a file is on its way")
         try await until("the host got the file") { await uploads().count == 1 }
         let part = await uploads()[0]
         #expect(part.workspaceID == Fixture.chatWorkspaceID && part.name == "Pasted image.png" && part.mediaType == "image/png")
@@ -683,15 +635,15 @@ private func hex(_ color: NSColor) -> String {
         }
         #expect(await uploads().map(\.name) == ["Pasted image.png", "notes.txt"], "the large file was not sent")
         #expect(await uploads().last?.mediaType == "text/plain")
-        bench.shell.layoutSubtreeIfNeeded()
-        try Snapshotter.png(of: bench.shell, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-attachments.png"))
-        #expect((find(bench.shell, ComposerID.send) as? NSControl)?.isEnabled == false, "a failed file keeps Send off")
+        bench.root.layoutSubtreeIfNeeded()
+        try Snapshotter.png(of: bench.root, size: Theme.Metric.referenceSize).write(to: shotsDir.appendingPathComponent("a23-attachments.png"))
+        #expect((find(bench.root, ComposerID.send) as? NSControl)?.isEnabled == false, "a failed file keeps Send off")
 
         // Without the failed one, the prompt goes: the text, then the files in their order.
         let failed = composer.model.attachments[1].id
-        #expect(press(bench.shell, ComposerID.removeAttachment(failed)))
+        #expect(press(bench.root, ComposerID.removeAttachment(failed)))
         try bench.write("Look at these")
-        #expect(press(bench.shell, ComposerID.send))
+        #expect(press(bench.root, ComposerID.send))
         try await until("the host got the prompt") {
             await bench.commands { body -> PWSendPrompt? in
                 if case .sendPrompt(let send) = body { return send }
@@ -708,7 +660,7 @@ private func hex(_ color: NSColor) -> String {
         #expect(prompt.blocks[2].attachment.path.hasSuffix("/notes.txt") && prompt.blocks[2].attachment.mediaType == "text/plain")
         // The draft and the chips are cleared.
         #expect(bench.composerText?.string == "" && composer.model.attachments.isEmpty)
-        #expect(findAll(bench.shell, prefix: "composer.attachment.").isEmpty)
+        #expect(findAll(bench.root, prefix: "composer.attachment.").isEmpty)
     }
 }
 
@@ -744,7 +696,7 @@ private func hex(_ color: NSColor) -> String {
             asked += 1
             done([])
         }
-        #expect(press(bench.shell, ComposerID.attach))
+        #expect(press(bench.root, ComposerID.attach))
         #expect(asked == 1)
 
         // A link opens only when it is of the web or a mail address.
@@ -757,29 +709,28 @@ private func hex(_ color: NSColor) -> String {
 
         // A click on a tool group opens it, and the next one closes it.
         let group = try #require(chatRows(ChatSamples.reference()).compactMap { row -> ToolsRow? in if case .tools(let tools) = row { return tools } else { return nil } }.first)
-        #expect(find(bench.shell, ChatBlockID.toolLine(group.lines[0].id)) == nil)
+        #expect(find(bench.root, ChatBlockID.toolLine(group.lines[0].id)) == nil)
         bench.chat.send(ChatListAction.toggle(group.id))
-        bench.shell.layoutSubtreeIfNeeded()
-        #expect(find(bench.shell, ChatBlockID.toolLine(group.lines[0].id)) != nil, "the group is open")
+        bench.root.layoutSubtreeIfNeeded()
+        #expect(find(bench.root, ChatBlockID.toolLine(group.lines[0].id)) != nil, "the group is open")
         bench.chat.send(ChatListAction.toggle(group.id))
-        bench.shell.layoutSubtreeIfNeeded()
-        #expect(find(bench.shell, ChatBlockID.toolLine(group.lines[0].id)) == nil)
+        bench.root.layoutSubtreeIfNeeded()
+        #expect(find(bench.root, ChatBlockID.toolLine(group.lines[0].id)) == nil)
     }
 }
 
 @MainActor @Test func a23_aCommandWithNoHostSaysSoAboveTheComposer() async throws {
     // The fixture alone has no host.
-    let window = try Fixture.chatWindow()
-    let shell = window.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
-    #expect(press(shell, ChatBlockID.allow("req-1")))
-    shell.layoutSubtreeIfNeeded()
-    #expect(text(shell, ChatShellID.notice) == "The answer was not sent: no connection to this host")
+    let window = try FixtureDock.chat()
+    let root = window.root
+    #expect(press(root, ChatBlockID.allow("req-1")))
+    root.layoutSubtreeIfNeeded()
+    #expect(text(root, ChatShellID.notice) == "The answer was not sent: no connection to this host")
     // A prompt that could not go comes back into the box.
-    let view = try #require(find(shell, ComposerID.text) as? NSTextView)
+    let view = try #require(find(root, ComposerID.text) as? NSTextView)
     view.string = "Keep this text"
     view.didChangeText()
-    #expect(press(shell, ComposerID.send))
+    #expect(press(root, ComposerID.send))
     let deadline = ContinuousClock.now + .seconds(10)
     while window.chat.lastError?.hasPrefix("The prompt was not sent") != true, ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))

@@ -119,10 +119,10 @@ private struct A42Transport: Transport {
 /// The fixture window with the Codex chat and the OpenCode chat, in a
 /// window that is never shown, joined to a scripted host. What the chat
 /// opens beside itself (a menu, a terminal, the editor, the Files drawer)
-/// is written down here.
+/// is written down here. Card A920: the window is the dock (`FixtureDock`).
 @MainActor
 private final class A42Bench {
-    let window: FixtureWindow
+    let window: FixtureDock
     let host = A35Host()
     let script = Shared(A42Script())
     let connection: Connection
@@ -139,12 +139,13 @@ private final class A42Bench {
     var confirmations = 0
     var confirms = true
 
-    var shell: FocusShellView { window.shell }
+    /// The dock window's title bar and dock, where its views are.
+    var root: NSView { window.root }
     var chat: ChatController { window.chat }
 
     init(_ name: String) async throws {
-        window = try Fixture.chatWindow(agents: true)
-        nsWindow = PitwallMacUITests.host(window.shell, size: Theme.Metric.referenceSize)
+        window = try FixtureDock.chat(agents: true)
+        nsWindow = try #require(window.dock.window)
         pasteboard = testPasteboard("a42.\(name)")
         samples = window.chat.sampleState
         let script = script
@@ -180,7 +181,7 @@ private final class A42Bench {
         reader?.cancel()
     }
 
-    func layout() { shell.layoutSubtreeIfNeeded() }
+    func layout() { root.layoutSubtreeIfNeeded() }
 
     /// The names of the commands that the host got, in order.
     func sent() async -> [String] {
@@ -224,7 +225,7 @@ private final class A42Bench {
 
     /// The titles of the buttons under `notice-1`.
     func noticeButtons() -> [String] {
-        (0..<8).compactMap { index in find(shell, ChatListID.noticeButton("notice-1", index)).map { shownText($0) } }
+        (0..<8).compactMap { index in find(root, ChatListID.noticeButton("notice-1", index)).map { shownText($0) } }
     }
 
     func key(_ code: UInt16, _ characters: String) throws -> NSEvent {
@@ -259,45 +260,43 @@ private func notice(_ text: String, action: String, subject: String = "", level:
 // MARK: - The fixture mode
 
 @MainActor @Test func a42_theFixtureHoldsACodexChatAndAnOpenCodeChat() throws {
-    let window = try Fixture.chatWindow(agents: true)
-    let shell = window.shell
+    // Card A920: the sample on the dock; each chat is a dock tab.
+    let window = try FixtureDock.chat(agents: true)
+    let root = window.root
     let size = Theme.Metric.referenceSize
-    _ = host(shell, size: size)
 
     // The Codex chat was active last: it shows, with the card of its approval.
     #expect(window.chat.shown?.chatID == codexID)
     for id in [Fixture.chatIDs[0], codexID, openCodeID] {
-        #expect(find(shell, ChatTabsID.tab(id)) != nil, "the tab of \(id)")
+        #expect(window.view.panel(DockChatHost.panelID(id)) != nil, "the tab of \(id)")
     }
-    #expect(find(shell, ChatTabsID.agentMenu) != nil, "a host with a registry has the agent menu")
-    #expect(text(shell, ComposerID.agentName) == "Codex")
-    #expect(shownText(find(shell, ComposerID.model)).contains("GPT-5.6-Sol"), "the name from the list of the engine")
-    #expect(shownText(find(shell, ComposerID.effort)).contains("High"))
-    #expect(isShown(shell, ChatBlockID.choice("0:2", "denyAndStop")) && text(shell, ChatBlockID.choice("0:2", "denyAndStop")) == "Deny and stop")
-    #expect(isShown(shell, ChatBlockID.choice("0:2", "allowOnce")))
-    let codex = try shoot(shell, size: size, as: "a42-codex.png")
+    #expect(text(root, ComposerID.agentName) == "Codex")
+    #expect(shownText(find(root, ComposerID.model)).contains("GPT-5.6-Sol"), "the name from the list of the engine")
+    #expect(shownText(find(root, ComposerID.effort)).contains("High"))
+    #expect(isShown(root, ChatBlockID.choice("0:2", "denyAndStop")) && text(root, ChatBlockID.choice("0:2", "denyAndStop")) == "Deny and stop")
+    #expect(isShown(root, ChatBlockID.choice("0:2", "allowOnce")))
+    let codex = try shoot(root, size: size, as: "a42-codex.png")
     #expect(inkShare(of: codex, background: Theme.Color.bg) > 0.02)
 
     // The OpenCode chat: the choices of the agent, and the line under them.
     window.chat.send(ChatTabsAction.select(openCodeID))
-    shell.layoutSubtreeIfNeeded()
+    root.layoutSubtreeIfNeeded()
     #expect(window.chat.shown?.chatID == openCodeID)
-    #expect(text(shell, ComposerID.agentName) == "OpenCode")
+    #expect(text(root, ComposerID.agentName) == "OpenCode")
     for choice in ["once", "always", "reject"] {
-        #expect(isShown(shell, ChatBlockID.choice("0:0", choice)), "the choice \(choice)")
+        #expect(isShown(root, ChatBlockID.choice("0:0", choice)), "the choice \(choice)")
     }
-    #expect(text(shell, ChatBlockID.denyNote("0:0")) == "This agent ends its turn after a deny.")
-    #expect(shownText(find(shell, ComposerID.account)).contains("Own login"), "no account capability: a label")
-    let openCode = try shoot(shell, size: size, as: "a42-opencode.png")
+    #expect(text(root, ChatBlockID.denyNote("0:0")) == "This agent ends its turn after a deny.")
+    #expect(shownText(find(root, ComposerID.account)).contains("Own login"), "no account capability: a label")
+    let openCode = try shoot(root, size: size, as: "a42-opencode.png")
     #expect(inkShare(of: openCode, background: Theme.Color.bg) > 0.02)
 
-    // The window of design 15 is as before, with the chip of its agent.
-    let plain = try Fixture.chatWindow()
-    _ = host(plain.shell, size: size)
+    // The plain sample is as before, with the chip of its agent.
+    let plain = try FixtureDock.chat()
     #expect(plain.chat.shown?.chatID == Fixture.chatIDs[0])
-    #expect(find(plain.shell, ChatTabsID.tab(codexID)) == nil && find(plain.shell, ChatTabsID.tab(openCodeID)) == nil)
-    #expect(text(plain.shell, ComposerID.agentName) == "Claude Code")
-    try shoot(plain.shell, size: size, as: "a42-fixture.png")
+    #expect(plain.view.panel(DockChatHost.panelID(codexID)) == nil && plain.view.panel(DockChatHost.panelID(openCodeID)) == nil)
+    #expect(text(plain.root, ComposerID.agentName) == "Claude Code")
+    try shoot(plain.root, size: size, as: "a42-fixture.png")
 }
 
 // MARK: - The agent of a new chat (18.1)
@@ -305,7 +304,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
 @MainActor @Test func a42_theAgentMenuChecksEachAgentAndMakesAChatOfTheChosenOne() async throws {
     try await withA42("menu") { bench in
         // The host says that Codex is logged in now.
-        #expect(press(bench.shell, ChatTabsID.agentMenu))
+        bench.chat.send(ChatTabsAction.agentMenu)
         let opened = try #require(bench.menus.last)
         #expect(opened.anchor.identifier?.rawValue == ChatTabsID.agentMenu, "the menu opens under the arrow")
         let menu = opened.menu
@@ -329,7 +328,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         #expect(pickItem(menu, AgentMenuID.line("opencode")))
         try await bench.waitFor("create_chat")
         try await a35Until("the new chat shows") { bench.chat.shown?.chatID == "chat-new-opencode" }
-        #expect(press(bench.shell, ChatTabsID.add))
+        bench.chat.send(ChatTabsAction.new)
         try await bench.waitFor("create_chat", count: 2)
         let created = await bench.commands { if case .createChat(let create) = $0 { create } else { nil } }
         #expect(created.map(\.agent) == ["opencode", "opencode"] && created.allSatisfy { $0.workspaceID == Fixture.chatWorkspaceID })
@@ -337,7 +336,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // "Manage agents…" opens the agents sheet.
         #expect(pickItem(menu, AgentMenuID.manage))
         bench.layout()
-        #expect(text(bench.shell, AgentsSheetID.heading) == "Agents" && bench.chat.hasSheet)
+        #expect(text(bench.root, AgentsSheetID.heading) == "Agents" && bench.chat.hasSheet)
     }
 }
 
@@ -347,7 +346,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         var loggedOut = AgentSamples.statuses["codex"] ?? PWAgentStatus()
         loggedOut.login = .loggedOut
         bench.script.change { $0.statuses = ["codex": loggedOut, "gemini": AgentSamples.statuses["gemini"] ?? PWAgentStatus()] }
-        #expect(press(bench.shell, ChatTabsID.agentMenu))
+        bench.chat.send(ChatTabsAction.agentMenu)
         let menu = try #require(bench.menus.last?.menu)
         #expect(choiceItems(menu).first { $0.id == AgentMenuID.line("codex") }?.item.isEnabled == false)
         let gemini = choiceItems(menu).filter { $0.id.hasPrefix("agentMenu.button.gemini") }.map(\.item.title)
@@ -383,7 +382,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
 
 @MainActor @Test func a42_theModelPickerAsksListModelsWhenItOpens() async throws {
     try await withA42("models") { bench in
-        let menu = try #require(menuOf(bench.shell, ComposerID.model))
+        let menu = try #require(menuOf(bench.root, ComposerID.model))
         menu.delegate?.menuWillOpen?(menu)
         try await bench.waitFor("list_models")
         let asked = await bench.commands { if case .listModels(let list) = $0 { list } else { nil } }
@@ -395,7 +394,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         try await bench.waitFor("update_chat")
         let updates = await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }
         #expect(updates.map(\.model) == ["gpt-6-astra"] && updates[0].chatID == codexID)
-        #expect(pickItem(menuOf(bench.shell, ComposerID.effort), "xhigh"))
+        #expect(pickItem(menuOf(bench.root, ComposerID.effort), "xhigh"))
         try await bench.waitFor("update_chat", count: 2)
         #expect(await bench.commands { if case .updateChat(let update) = $0 { update.effort } else { nil } }.last == "xhigh")
         #expect(await !bench.sent().contains("retry_chat"))
@@ -422,7 +421,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
             }
         }
         // Codex: "Deny and stop" is a decision of its own.
-        #expect(press(bench.shell, ChatBlockID.choice("0:2", "denyAndStop")))
+        #expect(press(bench.root, ChatBlockID.choice("0:2", "denyAndStop")))
         try await a35Until("the answer") { await answers() == [[codexID, "0:2", "denyAndStop", ""]] }
         // Return takes the first button that allows, Escape the first that denies.
         #expect(bench.chat.handleKey(try bench.key(36, "\r")))
@@ -432,7 +431,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
 
         // OpenCode: a choice goes with its ID and its kind.
         bench.select(openCodeID)
-        #expect(press(bench.shell, ChatBlockID.choice("0:0", "always")))
+        #expect(press(bench.root, ChatBlockID.choice("0:0", "always")))
         try await a35Until("the choice") { await answers().count == 4 }
         #expect(await answers().last == [openCodeID, "0:0", "allowSession", "always"])
         #expect(bench.chat.handleKey(try bench.key(36, "\r")))
@@ -458,7 +457,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         #expect(bench.chat.handleKey(try bench.key(53, "\u{1B}")))
         try await a35Until("the deny") { await answers().count == 7 }
         #expect(await answers().last == [openCodeID, "0:5", "deny", ""])
-        #expect(press(bench.shell, ChatBlockID.choice("0:5", "deny")))
+        #expect(press(bench.root, ChatBlockID.choice("0:5", "deny")))
         try await a35Until("the click") { await answers().count == 8 }
     }
 }
@@ -470,17 +469,17 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // `install`: copy, a terminal with nothing typed, check again.
         bench.showBlocked(notice("Codex is not installed on this host.", action: "install"))
         #expect(bench.noticeButtons() == ["Copy the install command", "Open a terminal on Home Mac", "Check again"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         #expect(bench.pasteboard.string(forType: .string) == "npm install -g @openai/codex")
         #expect(await bench.sent().isEmpty, "the app copies; it runs nothing")
 
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 2)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 2)))
         try await bench.waitFor("retry_chat")
         #expect(await bench.sent() == ["check_agent", "retry_chat"], "found: the chat goes on")
         let check = await bench.commands { if case .checkAgent(let check) = $0 { check } else { nil } }
         #expect(check.first?.agentID == "codex" && check.first?.account == "a", "the account of the chat")
 
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 1)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 1)))
         try await a35Until("the terminal shows") { bench.terminals == ["term-codex"] }
         #expect(bench.chat.loginLine(ofTerminal: "term-codex") == nil)
         // The tab closes before the program is there: no retry.
@@ -495,7 +494,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         bench.script.change { $0.statuses = [:] }
         bench.showBlocked(notice("Codex is not logged in on account a.", action: "login"))
         #expect(bench.noticeButtons() == ["Log in…"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         try await a35Until("the login terminal shows") { bench.terminals.count == 2 }
         #expect(bench.chat.loginLine(ofTerminal: "term-codex") == "Follow the login of Codex below, then close this tab.")
         bench.chat.terminalsListed(["term-codex"], onHost: Fixture.workHostID)
@@ -513,12 +512,12 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // `new_session`: the confirmation, then `update_chat` with `new_session`, then `retry_chat`.
         bench.showBlocked(notice("Codex could not find the session of this chat.", action: "new_session"))
         bench.confirms = false
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         #expect(bench.confirmations == 1)
         try await Task.sleep(for: .milliseconds(100))
         #expect(await bench.sent().isEmpty, "the owner said no")
         bench.confirms = true
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         try await bench.waitFor("retry_chat")
         #expect(await bench.sent() == ["update_chat", "retry_chat"])
         #expect(await bench.commands { if case .updateChat(let update) = $0 { update } else { nil } }.first?.newSession == true)
@@ -526,7 +525,7 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // `choose_model`: the model picker opens; a choice is `update_chat`, then `retry_chat`.
         bench.showBlocked(notice("gpt-9 is not a model of Codex on this account.", action: "choose_model"))
         #expect(bench.noticeButtons() == ["Choose a model"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         let picker = try #require(bench.menus.last)
         #expect(picker.anchor.identifier?.rawValue == ComposerID.model, "the picker of the composer opens")
         picker.menu.delegate?.menuWillOpen?(picker.menu)
@@ -540,23 +539,23 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // `retry`, and the hub that did not start in a process that lives.
         bench.showBlocked(notice("Codex does not answer.", action: "retry"))
         #expect(bench.noticeButtons() == ["Retry"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         try await bench.waitFor("retry_chat", count: 3)
         bench.showBlocked(notice("The tools of Pitwall did not start in this chat.", action: "retry"), lives: true)
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         try await bench.waitFor("retry_chat", count: 4)
         #expect(await Array(bench.sent().suffix(2)) == ["stop_chat", "retry_chat"])
 
         // `manage_agents`: the agents sheet; the version of ACP also checks again.
         bench.showBlocked(notice("This agent speaks version 2 of ACP. Pitwall speaks version 1.", action: "manage_agents"))
         #expect(bench.noticeButtons() == ["Manage agents…", "Check again"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 1)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 1)))
         try await bench.waitFor("retry_chat", count: 5)
         #expect(await Array(bench.sent().suffix(2)) == ["check_agent", "retry_chat"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         bench.layout()
-        #expect(text(bench.shell, AgentsSheetID.heading) == "Agents")
-        #expect(press(bench.shell, AgentsSheetID.done))
+        #expect(text(bench.root, AgentsSheetID.heading) == "Agents")
+        #expect(press(bench.root, AgentsSheetID.done))
         #expect(!bench.chat.hasSheet)
     }
 }
@@ -566,18 +565,18 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // A file: "Open the file", and "Start anyway".
         bench.showBlocked(AgentSamples.projectConfigNotice)
         #expect(bench.noticeButtons() == ["Open the file", "Start anyway"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         #expect(bench.files == [".codex/config.toml"])
 
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 1)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 1)))
         try await bench.waitFor("read_project_config")
         let read = await bench.commands { if case .readProjectConfig(let read) = $0 { read } else { nil } }
         #expect(read.first?.workspaceID == Fixture.chatWorkspaceID && read.first?.kind == .codex)
-        try await a35Until("the files show") { find(bench.shell, ProjectConfigID.file(".codex/hooks.json")) != nil }
+        try await a35Until("the files show") { find(bench.root, ProjectConfigID.file(".codex/hooks.json")) != nil }
         bench.layout()
-        #expect(text(bench.shell, ProjectConfigID.heading) == "Start Codex anyway?")
-        #expect(shownText(find(bench.shell, ProjectConfigID.sentence)) == NoticeActions.projectConfigSentence(agentName: "Codex"))
-        try shoot(bench.shell, size: Theme.Metric.referenceSize, as: "a42-start-anyway.png")
+        #expect(text(bench.root, ProjectConfigID.heading) == "Start Codex anyway?")
+        #expect(shownText(find(bench.root, ProjectConfigID.sentence)) == NoticeActions.projectConfigSentence(agentName: "Codex"))
+        try shoot(bench.root, size: Theme.Metric.referenceSize, as: "a42-start-anyway.png")
         #expect(await bench.sent() == ["read_project_config"], "nothing is allowed before the owner says so")
 
         // The files changed meanwhile: the host refuses, and the files are read again.
@@ -587,13 +586,13 @@ private func notice(_ text: String, action: String, subject: String = "", level:
                 return a35Error(.failedPrecondition, "The files changed. Read them again.")
             }
         }
-        #expect(press(bench.shell, ProjectConfigID.allow))
+        #expect(press(bench.root, ProjectConfigID.allow))
         try await bench.waitFor("read_project_config", count: 2)
-        try await a35Until("the files show again") { find(bench.shell, ProjectConfigID.allow).map { ($0 as? NSControl)?.isEnabled == true } == true }
-        #expect(text(bench.shell, ProjectConfigID.problem) == "The files changed. Read them again.")
+        try await a35Until("the files show again") { find(bench.root, ProjectConfigID.allow).map { ($0 as? NSControl)?.isEnabled == true } == true }
+        #expect(text(bench.root, ProjectConfigID.problem) == "The files changed. Read them again.")
 
         bench.script.change { $0.first = nil }
-        #expect(press(bench.shell, ProjectConfigID.allow))
+        #expect(press(bench.root, ProjectConfigID.allow))
         try await bench.waitFor("retry_chat")
         #expect(await Array(bench.sent().suffix(2)) == ["allow_project_config", "retry_chat"])
         let allowed = await bench.commands { if case .allowProjectConfig(let allow) = $0 { allow } else { nil } }
@@ -603,25 +602,25 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         // A folder: "Show the folder". An empty subject: "Open a terminal there".
         bench.showBlocked(AgentSamples.notices[7])
         #expect(bench.noticeButtons() == ["Show the folder", "Start anyway"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         #expect(bench.folders == [".opencode/"])
         bench.showBlocked(notice("This workspace has config of Codex that can start programs outside the sandbox: .codex/link.", action: "project_config"))
         #expect(bench.noticeButtons() == ["Open a terminal there", "Start anyway"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         #expect(bench.workspaceTerminals == [Fixture.chatWorkspaceID])
         // "Cancel" of the confirmation allows nothing.
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 1)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 1)))
         try await bench.waitFor("read_project_config", count: 3)
-        #expect(press(bench.shell, ProjectConfigID.cancel))
+        #expect(press(bench.root, ProjectConfigID.cancel))
         #expect(!bench.chat.hasSheet)
         #expect(await bench.sent().filter { $0 == "allow_project_config" }.count == 2)
 
         // `fix_on_host`: a terminal in the workspace, and "Retry".
         bench.showBlocked(AgentSamples.notices[8])
         #expect(bench.noticeButtons() == ["Open a terminal there", "Retry"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         #expect(bench.workspaceTerminals.count == 2)
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 1)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 1)))
         try await bench.waitFor("retry_chat", count: 2)
     }
 }
@@ -630,12 +629,12 @@ private func notice(_ text: String, action: String, subject: String = "", level:
     try await withA42("nested") { bench in
         bench.showBlocked(AgentSamples.notices[9], lives: true)
         #expect(bench.noticeButtons() == ["Remove it", "Keep it"])
-        #expect(press(bench.shell, ChatListID.noticeButton("notice-1", 0)))
+        #expect(press(bench.root, ChatListID.noticeButton("notice-1", 0)))
         try await bench.waitFor("remove_nested_repo")
         let removed = await bench.commands { if case .removeNestedRepo(let remove) = $0 { remove } else { nil } }
         #expect(removed.first?.workspaceID == Fixture.chatWorkspaceID && removed.first?.path == "vendor/scorer")
         try await a35Until("the buttons go") { bench.layout(); return bench.noticeButtons().isEmpty }
-        #expect(find(bench.shell, ChatListID.noticeText("notice-1")) != nil, "the notice stays")
+        #expect(find(bench.root, ChatListID.noticeText("notice-1")) != nil, "the notice stays")
 
         // "Keep it" in another chat: nothing goes to the host, and it holds after a look away.
         var state = AgentSamples.openCodeState()
@@ -648,12 +647,12 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         let samples = bench.chat.sampleState
         bench.chat.sampleState = { $0 == openCodeID ? state : samples($0) }
         bench.select(openCodeID)
-        #expect(press(bench.shell, ChatListID.noticeButton(rowID, 1)))
+        #expect(press(bench.root, ChatListID.noticeButton(rowID, 1)))
         bench.layout()
-        #expect(find(bench.shell, ChatListID.noticeButton(rowID, 0)) == nil)
+        #expect(find(bench.root, ChatListID.noticeButton(rowID, 0)) == nil)
         bench.select(codexID)
         bench.select(openCodeID)
-        #expect(find(bench.shell, ChatListID.noticeButton(rowID, 0)) == nil)
+        #expect(find(bench.root, ChatListID.noticeButton(rowID, 0)) == nil)
         #expect(await bench.sent() == ["remove_nested_repo"])
     }
 }
@@ -668,41 +667,41 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         bench.script.change { $0.statuses = statuses }
         bench.chat.openAgentsSheet(onHost: Fixture.workHostID)
         bench.layout()
-        #expect(text(bench.shell, AgentsSheetID.heading) == "Agents")
+        #expect(text(bench.root, AgentsSheetID.heading) == "Agents")
         for agent in AgentSamples.agents {
-            #expect(find(bench.shell, AgentsSheetID.row(agent.agentID)) != nil, "the row of \(agent.agentID)")
+            #expect(find(bench.root, AgentsSheetID.row(agent.agentID)) != nil, "the row of \(agent.agentID)")
         }
         try await bench.waitFor("check_agent", count: AgentSamples.agents.count)
-        try await a35Until("the answers show") { text(bench.shell, AgentsSheetID.status("claude")) == "Version 2.1.330" }
-        #expect(text(bench.shell, AgentsSheetID.status("gemini")) == "Not installed")
-        #expect(text(bench.shell, AgentsSheetID.button("codex", 0)) == "Log in…", "a blocked status has the buttons of 18.1")
-        try shoot(bench.shell, size: Theme.Metric.referenceSize, as: "a42-agents.png")
+        try await a35Until("the answers show") { text(bench.root, AgentsSheetID.status("claude")) == "Version 2.1.330" }
+        #expect(text(bench.root, AgentsSheetID.status("gemini")) == "Not installed")
+        #expect(text(bench.root, AgentsSheetID.button("codex", 0)) == "Log in…", "a blocked status has the buttons of 18.1")
+        try shoot(bench.root, size: Theme.Metric.referenceSize, as: "a42-agents.png")
 
         // Add: the form, then `upsert_agent`, then the list again.
-        #expect(press(bench.shell, AgentsSheetID.add))
+        #expect(press(bench.root, AgentsSheetID.add))
         bench.layout()
-        #expect(text(bench.shell, AgentEditID.heading) == "Add an agent")
-        #expect(type(bench.shell, AgentEditID.name, "Amp"))
-        #expect(type(bench.shell, AgentEditID.command, "amp --acp"))
+        #expect(text(bench.root, AgentEditID.heading) == "Add an agent")
+        #expect(type(bench.root, AgentEditID.name, "Amp"))
+        #expect(type(bench.root, AgentEditID.command, "amp --acp"))
         bench.layout()
-        #expect(press(bench.shell, AgentEditID.save))
+        #expect(press(bench.root, AgentEditID.save))
         try await bench.waitFor("upsert_agent")
         let added = try #require(await bench.commands { if case .upsertAgent(let upsert) = $0 { upsert.agent } else { nil } }.first)
         #expect(added.agentID == "amp" && added.kind == .acp && added.name == "Amp" && added.command == ["amp", "--acp"])
-        try await a35Until("the list shows again") { bench.layout(); return text(bench.shell, AgentsSheetID.heading) == "Agents" }
+        try await a35Until("the list shows again") { bench.layout(); return text(bench.root, AgentsSheetID.heading) == "Agents" }
 
         // Edit: the entry as it is, then its new name.
-        #expect(press(bench.shell, AgentsSheetID.edit("gemini")))
+        #expect(press(bench.root, AgentsSheetID.edit("gemini")))
         bench.layout()
-        #expect(text(bench.shell, AgentEditID.heading) == "Edit Gemini CLI")
-        #expect(text(bench.shell, AgentEditID.command) == "gemini --experimental-acp")
-        #expect(type(bench.shell, AgentEditID.name, "Gemini"))
+        #expect(text(bench.root, AgentEditID.heading) == "Edit Gemini CLI")
+        #expect(text(bench.root, AgentEditID.command) == "gemini --experimental-acp")
+        #expect(type(bench.root, AgentEditID.name, "Gemini"))
         bench.layout()
-        #expect(press(bench.shell, AgentEditID.save))
+        #expect(press(bench.root, AgentEditID.save))
         try await bench.waitFor("upsert_agent", count: 2)
         let edited = try #require(await bench.commands { if case .upsertAgent(let upsert) = $0 { upsert.agent } else { nil } }.last)
         #expect(edited.agentID == "gemini" && edited.name == "Gemini" && edited.env.map(\.name) == ["GEMINI_MODEL"])
-        try await a35Until("the list shows again") { bench.layout(); return text(bench.shell, AgentsSheetID.heading) == "Agents" }
+        try await a35Until("the list shows again") { bench.layout(); return text(bench.root, AgentsSheetID.heading) == "Agents" }
 
         // Remove: `remove_agent`; a refusal of the host shows in the sheet.
         bench.script.change { script in
@@ -711,20 +710,20 @@ private func notice(_ text: String, action: String, subject: String = "", level:
                 return a35Error(.failedPrecondition, "A chat names this agent.")
             }
         }
-        #expect(press(bench.shell, AgentsSheetID.remove("gemini")))
+        #expect(press(bench.root, AgentsSheetID.remove("gemini")))
         try await bench.waitFor("remove_agent")
-        try await a35Until("the reason shows") { bench.layout(); return text(bench.shell, AgentsSheetID.problem) == "A chat names this agent." }
+        try await a35Until("the reason shows") { bench.layout(); return text(bench.root, AgentsSheetID.problem) == "A chat names this agent." }
         bench.script.change { $0.first = nil }
-        #expect(press(bench.shell, AgentsSheetID.remove("gemini")))
+        #expect(press(bench.root, AgentsSheetID.remove("gemini")))
         try await bench.waitFor("remove_agent", count: 2)
         let removed = await bench.commands { if case .removeAgent(let remove) = $0 { remove.agentID } else { nil } }
         #expect(removed == ["gemini", "gemini"])
-        try await a35Until("the reason goes") { bench.layout(); return find(bench.shell, AgentsSheetID.problem).map { $0.isHidden || text(bench.shell, AgentsSheetID.problem) == "" } ?? true }
+        try await a35Until("the reason goes") { bench.layout(); return find(bench.root, AgentsSheetID.problem).map { $0.isHidden || text(bench.root, AgentsSheetID.problem) == "" } ?? true }
 
         // "Log in…" of an entry with a model provider: the line of 17.3, and the sheet goes.
-        #expect(press(bench.shell, AgentsSheetID.edit("codex-local")))
+        #expect(press(bench.root, AgentsSheetID.edit("codex-local")))
         bench.layout()
-        #expect(press(bench.shell, AgentEditID.logIn))
+        #expect(press(bench.root, AgentEditID.logIn))
         try await a35Until("the terminal shows") { bench.terminals == ["term-codex-local"] }
         #expect(
             bench.chat.loginLine(ofTerminal: "term-codex-local")
@@ -756,28 +755,28 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         bench.script.change { $0.restores[PWCheckpointCheck.unspecified.rawValue] = .checkNeeded(AgentSamples.checkNeeded) }
         bench.chat.send(ChatListAction.restore(n: 4))
         bench.layout()
-        #expect(press(bench.shell, ChatShellID.restoreConfirm))
-        try await a35Until("the question shows") { bench.layout(); return find(bench.shell, CheckpointCheckID.checkThenRestore) != nil }
+        #expect(press(bench.root, ChatShellID.restoreConfirm))
+        try await a35Until("the question shows") { bench.layout(); return find(bench.root, CheckpointCheckID.checkThenRestore) != nil }
         let first = await restores()
         #expect(first.map(\.check) == [.unspecified] && first.first?.n == 4 && first.first?.chatID == codexID)
-        #expect(text(bench.shell, CheckpointCheckID.text) == "Checking checkpoint 4 takes about 2 minutes.")
-        try shoot(bench.shell, size: Theme.Metric.referenceSize, as: "a42-check-needed.png")
+        #expect(text(bench.root, CheckpointCheckID.text) == "Checking checkpoint 4 takes about 2 minutes.")
+        try shoot(bench.root, size: Theme.Metric.referenceSize, as: "a42-check-needed.png")
 
         // "Check, then restore": `check` FULL, and the sheet goes.
-        #expect(press(bench.shell, CheckpointCheckID.checkThenRestore))
+        #expect(press(bench.root, CheckpointCheckID.checkThenRestore))
         try await a35Until("the second restore") { await restores().count == 2 }
         #expect(await restores().last?.check == .full)
         try await a35Until("the sheet goes") { !bench.chat.hasSheet }
 
         // "Restore without the check": its confirmation, then `check` NONE.
         bench.chat.send(ChatListAction.restore(n: 4))
-        #expect(press(bench.shell, ChatShellID.restoreConfirm))
-        try await a35Until("the question shows again") { bench.layout(); return find(bench.shell, CheckpointCheckID.noCheck) != nil }
-        #expect(press(bench.shell, CheckpointCheckID.noCheck))
+        #expect(press(bench.root, ChatShellID.restoreConfirm))
+        try await a35Until("the question shows again") { bench.layout(); return find(bench.root, CheckpointCheckID.noCheck) != nil }
+        #expect(press(bench.root, CheckpointCheckID.noCheck))
         bench.layout()
-        #expect(text(bench.shell, CheckpointCheckID.heading) == "Restore without the check?")
+        #expect(text(bench.root, CheckpointCheckID.heading) == "Restore without the check?")
         #expect(await restores().count == 3, "the first press only asks")
-        #expect(press(bench.shell, CheckpointCheckID.noCheck))
+        #expect(press(bench.root, CheckpointCheckID.noCheck))
         try await a35Until("the restore with no check") { await restores().count == 4 }
         #expect(await restores().last?.check == PWCheckpointCheck.none)
         try await a35Until("the sheet goes") { !bench.chat.hasSheet }
@@ -791,20 +790,20 @@ private func notice(_ text: String, action: String, subject: String = "", level:
         }
         let last = try #require(points.max { $0.n < $1.n })
         let before = try #require(points.filter { $0.n < last.n }.max { $0.n < $1.n })
-        @MainActor func onScreen(_ id: String) -> Bool { find(bench.shell, ChatListID.row(id)).map { !$0.visibleRect.isEmpty } ?? false }
+        @MainActor func onScreen(_ id: String) -> Bool { find(bench.root, ChatListID.row(id)).map { !$0.visibleRect.isEmpty } ?? false }
         #expect(!onScreen(before.id), "the list shows the end of the chat")
         bench.script.change {
             $0.restores[PWCheckpointCheck.unspecified.rawValue] = a35Error(
                 .failedPrecondition, "Checkpoint \(last.n) is gone from the repository. Choose another checkpoint.")
         }
         bench.chat.send(ChatListAction.restore(n: last.n))
-        #expect(press(bench.shell, ChatShellID.restoreConfirm))
-        try await a35Until("the gone question") { bench.layout(); return text(bench.shell, CheckpointCheckID.heading) == "Checkpoint \(last.n) is gone" }
-        #expect(press(bench.shell, CheckpointCheckID.chooseAnother))
+        #expect(press(bench.root, ChatShellID.restoreConfirm))
+        try await a35Until("the gone question") { bench.layout(); return text(bench.root, CheckpointCheckID.heading) == "Checkpoint \(last.n) is gone" }
+        #expect(press(bench.root, CheckpointCheckID.chooseAnother))
         #expect(!bench.chat.hasSheet)
         bench.layout()
-        #expect(onScreen(before.id) && isShown(bench.shell, ChatListID.restore(before.id)), "the message of checkpoint \(before.n) is on the screen")
-        try shoot(bench.shell, size: Theme.Metric.referenceSize, as: "a42-choose-another.png")
+        #expect(onScreen(before.id) && isShown(bench.root, ChatListID.restore(before.id)), "the message of checkpoint \(before.n) is on the screen")
+        try shoot(bench.root, size: Theme.Metric.referenceSize, as: "a42-choose-another.png")
         #expect(await restores().count == 5)
     }
 }
@@ -853,12 +852,15 @@ private func isWhole(_ root: NSView?) -> Bool {
         (NSSize(width: Theme.Metric.windowMinWidth, height: Theme.Metric.windowMinHeight), "a42-opencode-min.png"),
     ]
     for (size, shot) in sizes {
-        let window = try Fixture.chatWindow(agents: true)
+        let window = try FixtureDock.chat(agents: true)
         window.chat.send(ChatTabsAction.select(openCodeID))
-        let shell = window.shell
-        _ = host(shell, size: size)
-        shell.layoutSubtreeIfNeeded()
-        let composer = try #require(find(shell, ComposerID.box)?.superview)
+        let root = window.root
+        window.dock.window?.setContentSize(size)
+        // The chats' group fills the dock (a double click on its tab), as design 15's chat filled its window.
+        let chats = try #require(window.view.model.group(holding: DockChatHost.panelID(openCodeID))?.id)
+        window.view.change { $0.maximize(chats) }
+        root.layoutSubtreeIfNeeded()
+        let composer = try #require(find(root, ComposerID.box)?.superview)
         #expect(overlaps(composer).isEmpty, "\(size.width): \(overlaps(composer))")
         // The model pill is at most its width, its name cut and whole in its tooltip.
         let model = try #require(find(composer, ComposerID.model))
@@ -868,7 +870,7 @@ private func isWhole(_ root: NSView?) -> Bool {
         #expect(isShown(composer, ComposerID.host) && !isCut(composer, ComposerID.host), "the row of the window has room for it")
         let box = topFrame(try #require(find(composer, ComposerID.box)), in: composer)
         #expect(rowControls(composer).allSatisfy { box.contains($0.frame) }, "every control is inside the box")
-        try shoot(shell, size: size, as: shot)
+        try shoot(root, size: size, as: shot)
     }
 
     // A narrower composer: "Runs on <host>" goes first and its dot stays,
@@ -950,7 +952,7 @@ private func isWhole(_ root: NSView?) -> Bool {
         #expect(Set(loaded.points.map(\.window)) == shown, "a line of an account whose chats have no `limits` is not drawn")
 
         // The sheet of the window asks with the chats of its host.
-        let usage = UsageController(shell: bench.shell)
+        let usage = UsageController(shell: bench.window.dock)
         usage.host = { (Fixture.workHostID, bench.connection) }
         usage.chatsAndAgents = { _ in (chats, AgentSamples.agents) }
         usage.open()
@@ -1121,8 +1123,9 @@ private struct A42AppTransport: Transport {
         endpoint: .webSocket(url: try #require(URL(string: "ws://127.0.0.1:9/v1/socket"))), deviceID: "device-1")
     let tokens = A42Tokens()
     try tokens.setToken("token-1", forHost: record.id)
-    let app = AppModel(config: config, tokens: tokens, defaults: defaults)
-    _ = host(app.shell, size: Theme.Metric.referenceSize)
+    // Card A920: the window is the dock; its views are in its title bar and dock.
+    let dock = dockHost()
+    let app = AppModel(config: config, tokens: tokens, defaults: defaults, dock: dock)
     app.chat.windowIsKey = { false }
     app.appIsActive = { false }
     let poster = A42Poster()
@@ -1145,20 +1148,23 @@ private struct A42AppTransport: Transport {
         terminal.state = .running
         terminal.createdMs = 1
         await server.sendHost(.terminalUpserted(terminal))
-        try await a35Until("the tab shows and is selected") { app.shell.model.selectedTabID == "term-codex" }
-        #expect(app.shell.model.tabs.first { $0.id == "term-codex" }?.title == "Codex login")
-        #expect(app.shell.model.drawer == .terminal, "behind the chat, the tab is in the Terminal drawer")
-        app.shell.layoutSubtreeIfNeeded()
-        #expect(text(app.shell, LoginTerminalBarID.text) == "Follow the login of Codex below, then close this tab.")
-        let bar = topFrame(try #require(find(app.shell, LoginTerminalBarID.text)?.superview), in: app.shell)
+        try await a35Until("the tab shows and is selected") { app.host.model.selectedTabID == "term-codex" }
+        #expect(app.host.model.tabs.first { $0.id == "term-codex" }?.title == "Codex login")
+        // The chat stays in front; the terminal's tab is in front among the terminals (design 15: its Terminal drawer).
+        let tab = "term:term-codex"
+        #expect(dock.dockView.model.group(holding: tab)?.active == tab)
+        let root = dock.rootView
+        root.layoutSubtreeIfNeeded()
+        #expect(text(root, LoginTerminalBarID.text) == "Follow the login of Codex below, then close this tab.")
+        let bar = topFrame(try #require(find(root, LoginTerminalBarID.text)?.superview), in: root)
         let surface = try #require(app.surface(of: "term-codex"))
-        #expect(bar.maxY <= topFrame(surface, in: app.shell).minY + 0.5, "the line is above the terminal")
-        try shoot(app.shell, size: Theme.Metric.referenceSize, as: "a42-login-tab.png")
+        #expect(bar.maxY <= topFrame(surface, in: root).minY + 0.5, "the line is above the terminal")
+        try shoot(root, size: Theme.Metric.referenceSize, as: "a42-login-tab.png")
 
         // Another workspace: the tab of the login is there too.
         app.work.show(workspaceID: "w2", onHost: record.id)
         try await a35Until("the other workspace shows") { app.work.selected?.workspace.workspaceID == "w2" }
-        #expect(app.shell.model.tabs.map(\.id).contains("term-codex"))
+        #expect(app.host.model.tabs.map(\.id).contains("term-codex"))
         #expect(await !sent().contains("check_agent"), "the tab is open: nothing is checked yet")
 
         // The tab closes: `check_agent`, then `retry_chat` of the blocked chat.
@@ -1170,7 +1176,7 @@ private struct A42AppTransport: Transport {
         #expect(checks.map(\.agentID) == ["codex"] && checks.map(\.account) == ["a"])
         let retries = await server.commands.compactMap { if case .retryChat(let retry)? = $0.body { retry.chatID } else { nil } }
         #expect(retries == [codexID])
-        #expect(!app.shell.model.tabs.map(\.id).contains("term-codex") && !app.chat.isAgentTerminal("term-codex"))
+        #expect(!app.host.model.tabs.map(\.id).contains("term-codex") && !app.chat.isAgentTerminal("term-codex"))
     } catch {
         await app.stop()
         throw error

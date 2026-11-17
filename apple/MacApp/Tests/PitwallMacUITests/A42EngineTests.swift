@@ -73,16 +73,17 @@ private func a42Eventually(_ what: String, _ condition: @MainActor () -> Bool) a
     let suite = "pitwall.test.a42.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     let config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
-    let app = AppModel(config: config, tokens: A42MemoryTokens(), defaults: defaults)
-    let shell = app.shell
-    _ = host(shell, size: Theme.Metric.referenceSize)
+    // Card A920: the window is the dock; its views are in its title bar and dock.
+    let dock = dockHost()
+    let app = AppModel(config: config, tokens: A42MemoryTokens(), defaults: defaults, dock: dock)
+    let content = dock.rootView
     app.chat.windowIsKey = { true }
     app.appIsActive = { true }
 
     do {
         try await app.start()
         try await a42Eventually("the host sent its organizations") { !app.work.sections.isEmpty }
-        let hostID = try #require(shell.model.hosts.first?.id)
+        let hostID = try #require(app.host.model.hosts.first?.id)
         _ = try await app.work.openProject(atPath: folder.path, onHost: hostID)
         // A project of a plain folder has one workspace: the folder itself.
         try await a42Eventually("the workspace of the folder is ready") {
@@ -90,7 +91,7 @@ private func a42Eventually(_ what: String, _ condition: @MainActor () -> Bool) a
         }
         let workspaceID = try #require(app.work.sections.flatMap(\.projects).flatMap(\.rows).first?.id)
         app.work.send(WorkspaceListAction.select(workspaceID: workspaceID))
-        shell.layoutSubtreeIfNeeded()
+        content.layoutSubtreeIfNeeded()
 
         // A chat of the agent `codex`, from the menu of "+".
         let chatID = try #require(await app.chat.newChat(inWorkspace: workspaceID, onHost: hostID, agent: "codex"))
@@ -105,9 +106,9 @@ private func a42Eventually(_ what: String, _ condition: @MainActor () -> Bool) a
             }
             return ended && state.sessionState == .idle && state.queue.isEmpty
         }
-        shell.layoutSubtreeIfNeeded()
-        (find(shell, ChatListID.table)?.enclosingScrollView?.superview as? ChatListView)?.applyPending()
-        let words = shownText(find(shell, ChatShellID.pane))
+        content.layoutSubtreeIfNeeded()
+        (find(content, ChatListID.table)?.enclosingScrollView?.superview as? ChatListView)?.applyPending()
+        let words = shownText(find(content, ChatShellID.pane))
         #expect(words.contains("Reply with the single word pong"), "the list shows the prompt")
         #expect(words.contains("pong\n") || words.hasSuffix("pong") || words.contains("\npong"), "the list shows the answer of the recording: \(words)")
         // The capabilities of a Codex chat after its handshake (CONTRACTS-5.md 3.6).

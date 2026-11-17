@@ -5,8 +5,9 @@ import Testing
 @testable import PitwallMacUI
 
 // Tests of card A915: in the dock window, Changes, Files and Checks wear the
-// web's look (`Theme.Review.Web`, `v11-graphite-dock.tsx`), and design 15's
-// drawers draw byte for byte as before. The window is the fixture's
+// web's look (`Theme.Review.Web`, `v11-graphite-dock.tsx`); design 15's
+// drawers, which drew byte for byte as before, went with its window (card
+// A920). The window is the fixture's
 // (`A905Scene`), never on the screen. A table there never runs its own loop
 // of a click, so a click on a row is what its action does with it: the row
 // under the point (`row(at:)`, its `clickedRow`), then `activateDiffRow` or
@@ -63,32 +64,6 @@ private func textColor(_ view: NSView?) -> NSColor? {
     guard let field = view as? NSTextField else { return nil }
     let text = field.attributedStringValue
     return text.length > 0 ? text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor : field.textColor
-}
-
-/// FNV-1a, 64 bits: the print of a picture, to compare it with one taken before.
-private func a915Print(_ data: Data) -> UInt64 {
-    data.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
-}
-
-/// The prints of `PitwallApp --fixture --screenshot <file> --drawer <kind>`,
-/// taken before this card changed the drawers (`/tmp/a915-shots/before/`).
-private let design15Prints: [DrawerKind: UInt64] = [
-    .files: 0x7e09_3769_20d9_0b67,
-    .changes: 0x3c8d_7bbe_ee74_ed89,
-    .checks: 0x36d1_5ec5_7f39_e84b,
-]
-
-@MainActor @Test(arguments: [DrawerKind.files, .changes, .checks])
-func a915_withNoStyleEachDrawerOfDesign15DrawsAsBefore(_ kind: DrawerKind) throws {
-    #expect(Theme.style == nil && !Theme.Review.Web.isOn, "no dock window is alive: design 15's look")
-    let fixture = try Fixture.chatWindow(drawer: kind)
-    let size = Theme.Metric.referenceSize
-    // As `PitwallApp --screenshot` draws it: in a window that never shows.
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-    window.contentView = fixture.shell
-    let png = try Snapshotter.png(of: fixture.shell, size: size)
-    try png.write(to: shotsDir.appendingPathComponent("a915-design15-\(kind.rawValue).png"))
-    #expect(a915Print(png) == design15Prints[kind], "design 15 with the \(kind.rawValue) drawer is not the picture of before")
 }
 
 @MainActor @Test func a915_aChangedFileShowsItsNameFolderAndCountsAndTheSelectedOneIsOnPress() throws {

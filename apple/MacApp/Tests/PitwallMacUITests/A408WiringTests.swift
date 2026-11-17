@@ -105,21 +105,18 @@ private func followRedirect(of page: URL, code: String, state: String) {
 }
 
 @MainActor @Test func a408_toolsDrawerOpensFromIconBar() throws {
+    // Card A920: Tools is a tab of the dock, closed until it is asked for
+    // (design 15's icon bar); asked, it comes forward with the chat's tools.
     let tools = try Fixture.chatTools()
-    let window = try Fixture.chatWindow()
-    let shell = window.shell
-    #expect(press(shell, ShellID.tool(.tools)))
-    shell.layoutSubtreeIfNeeded()
-    #expect(shell.model.drawer == .tools)
-    #expect(text(shell, ShellID.drawerTitle) == "Tools")
-    #expect(text(shell, ShellID.drawerMeta) == "Claude Code")
-    let body = try #require(find(shell, ShellID.drawerBody))
+    let window = try FixtureDock.chat()
+    #expect(window.view.model.group(holding: "tools") == nil && window.view.panel("tools") != nil)
+    window.show(.tools)
+    #expect(window.view.model.group(holding: "tools")?.active == "tools")
+    #expect(window.view.panel("tools")?.title == "Tools")
+    let body = try #require(window.dock.panelView("tools").flatMap { find($0, ReviewID.drawerBody) })
     for entry in tools.tools where !entry.key.hasPrefix("server:") {
         #expect(find(body, ToolsDrawerID.row(entry.key)) != nil, "\(entry.key)")
     }
-    // A second click closes it.
-    #expect(press(shell, ShellID.tool(.tools)))
-    #expect(shell.model.drawer == nil)
 }
 
 @MainActor @Test func a408_loginFlowSendsFinish() async throws {
@@ -193,15 +190,13 @@ private func followRedirect(of page: URL, code: String, state: String) {
     let tools = try Fixture.chatTools()
     #expect(try Fixture.mcpServers().count == 5 && !(try Fixture.subAgents().isEmpty))
     #expect(try Fixture.deviceRequest().command.contains("\u{202E}"))
-    let window = try Fixture.chatWindow(drawer: .tools)
-    let shell = window.shell
+    let window = try FixtureDock.chat(drawer: .tools)
+    let root = window.root
     let size = Theme.Metric.referenceSize
-    shell.frame = NSRect(origin: .zero, size: size)
-    shell.layoutSubtreeIfNeeded()
-    #expect(text(shell, ShellID.drawerTitle) == "Tools")
-    let body = try #require(find(shell, ShellID.drawerBody))
+    #expect(window.view.panel("tools")?.title == "Tools")
+    let body = try #require(window.dock.panelView("tools").flatMap { find($0, ReviewID.drawerBody) })
     #expect(find(body, ToolsDrawerID.group("notion")) != nil && find(body, ToolsDrawerID.row(tools.tools[0].key)) != nil)
-    let png = try Snapshotter.png(of: shell, size: size)
+    let png = try Snapshotter.png(of: root, size: size)
     try png.write(to: shotsDir.appendingPathComponent("a408-tools-drawer.png"))
     #expect(inkShare(of: png, background: Theme.Color.bg) > 0.01)
 }

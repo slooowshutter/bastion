@@ -76,11 +76,11 @@ private func hostSize(_ config: AppConfig) -> String {
     let config = try appConfig()
     defer { try? FileManager.default.removeItem(at: config.localRoot) }
     let engine = "pitwalld --role local --with-parent --root \(config.localRoot.path)"
-    let app = AppModel(config: config, tokens: MemoryTokens())
+    let app = AppModel(config: config, tokens: MemoryTokens(), dock: dockHost())
     try await app.start()
-    let hostID = try #require(app.shell.model.hosts.first?.id)
+    let hostID = try #require(app.host.model.hosts.first?.id)
     let id = try await app.newTerminal(onHost: hostID, folder: "/tmp")
-    _ = await eventually("the tab of the new terminal is live") { app.shell.model.tabs.first?.status == .live }
+    _ = await eventually("the tab of the new terminal is live") { app.host.model.tabs.first?.status == .live }
     let surface = try #require(app.surface(of: id))
     surface.setFrameSize(NSSize(width: 900, height: 500))
     let before = "\(surface.cols)x\(surface.rows)"
@@ -90,7 +90,7 @@ private func hostSize(_ config: AppConfig) -> String {
     // The probe finds the dead socket, and the tab is paused.
     #expect(try run("/usr/bin/pkill", ["-STOP", "-f", engine]).status == 0, "the engine of this test was found and frozen")
     app.probeConnections()
-    let paused = await eventually("the tab is paused while the engine is frozen") { app.shell.model.tabs.first?.status == .paused }
+    let paused = await eventually("the tab is paused while the engine is frozen") { app.host.model.tabs.first?.status == .paused }
 
     // The person makes the window smaller in that time.
     surface.setFrameSize(NSSize(width: 600, height: 300))
@@ -99,7 +99,7 @@ private func hostSize(_ config: AppConfig) -> String {
 
     #expect(try run("/usr/bin/pkill", ["-CONT", "-f", engine]).status == 0, "the engine of this test goes on")
     if paused {
-        _ = await eventually("the tab is live again") { app.shell.model.tabs.first?.status == .live }
+        _ = await eventually("the tab is live again") { app.host.model.tabs.first?.status == .live }
         #expect("\(surface.cols)x\(surface.rows)" == view, "the view kept its size over the reconnect")
         _ = await eventually("the host has the size of the view, \(view): it has \(hostSize(config))", seconds: 10) { hostSize(config) == view }
     }

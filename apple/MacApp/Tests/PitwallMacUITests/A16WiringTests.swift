@@ -7,8 +7,10 @@ import Testing
 
 // Tests of card A16 (lead): the views of part 2 joined to a real Local
 // engine. They need the two engine programs: `cargo build` in `engine/`.
-// Every test does what a person does: it clicks the views of the shell, or
-// sends the action that the view sends.
+// Every test does what a person does: it clicks the views of the window, or
+// sends the action that the view sends. Card A920: the window is the dock
+// (design 15's shell is gone), whose list of workspaces is always open in
+// its tab.
 
 /// A token store in memory, so that a test never touches the Keychain.
 private final class MemoryTokens: TokenStore, @unchecked Sendable {
@@ -43,6 +45,7 @@ private func run(_ program: String, _ arguments: [String], in folder: URL) throw
 @MainActor
 private final class Rig {
     let app: AppModel
+    let dock: DockAppHost
     let config: AppConfig
     /// The folder of this test, with its real path: `/tmp` is a link.
     let scratch: URL
@@ -76,8 +79,8 @@ private final class Rig {
         // of the person with all its settings.
         setenv("SHELL", "/bin/sh", 1)
         config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
-        app = AppModel(config: config, tokens: MemoryTokens())
-        _ = host(app.shell, size: Theme.Metric.referenceSize)
+        dock = dockHost()
+        app = AppModel(config: config, tokens: MemoryTokens(), dock: dock)
         app.onChange = { [weak self] in
             guard let self else { return }
             for row in self.rows {
@@ -87,7 +90,10 @@ private final class Rig {
     }
 
     var work: WorkController { app.work }
-    var shell: FocusShellView { app.shell }
+    /// The dock window's title bar and dock, where its views are.
+    var root: NSView { dock.rootView }
+    /// What the window shows.
+    var model: ShellModel { app.host.model }
 
     var projects: [ProjectSection] { work.sections.flatMap(\.projects) }
     var rows: [WorkspaceRow] { projects.flatMap(\.rows) }
@@ -108,17 +114,14 @@ private final class Rig {
         return nil
     }
 
-    /// Opens the list with the button of the rail and the sheet with "Add a
-    /// project", then walks the folder picker as a person clicks: from the
+    /// The list is open in its tab; opens the sheet with "Add a project",
+    /// then walks the folder picker as a person clicks: from the
     /// home folder up to the top of the disk, and down by the names of the
     /// path to `folder`. At the end the picker lists the parent of `folder`.
     func walkPicker(to folder: URL) async throws {
-        if !work.isListOpen {
-            #expect(press(shell, ShellID.railButton))
-        }
-        #expect(find(shell, WorkShellID.panel) != nil, "the list is open")
-        #expect(press(shell, WorkID.addProject))
-        #expect(find(shell, WorkShellID.sheet) != nil, "the sheet is over the window")
+        #expect(work.isListOpen && find(root, WorkShellID.panel) != nil, "the list is open")
+        #expect(press(root, WorkID.addProject))
+        #expect(find(root, WorkShellID.sheet) != nil, "the sheet is over the window")
         try await eventually("the home folder is listed") { self.adding?.picker.folderToken.isEmpty == false }
         // Up, until the list is the top of the disk.
         while let picker = adding?.picker, !picker.crumbs.isEmpty {
@@ -136,8 +139,8 @@ private final class Rig {
             work.send(AddProjectAction.listFolder(token: entry.folderToken))
             try await eventually("\(name) is listed") { self.adding?.picker.crumbs == now }
         }
-        shell.layoutSubtreeIfNeeded()
-        #expect(text(shell, AddProjectID.path) == folder.deletingLastPathComponent().path)
+        root.layoutSubtreeIfNeeded()
+        #expect(text(root, AddProjectID.path) == folder.deletingLastPathComponent().path)
     }
 
     /// Adds the repository of this rig as a project, through the sheet.
@@ -147,11 +150,11 @@ private final class Rig {
         try await walkPicker(to: repo)
         let entry = try #require(adding?.picker.entries.first { $0.name == "repo" })
         #expect(entry.isGit && !entry.isProject)
-        #expect(press(shell, AddProjectID.folder(entry.folderToken)), "a click selects the folder")
+        #expect(press(root, AddProjectID.folder(entry.folderToken)), "a click selects the folder")
         #expect(adding?.picker.selectedToken == entry.folderToken)
-        #expect(press(shell, AddProjectID.confirm))
+        #expect(press(root, AddProjectID.confirm))
         try await eventually("the sheet closed and the project is in the list") { self.work.sheet == nil && self.projects.count == 1 }
-        #expect(find(shell, WorkShellID.sheet) == nil)
+        #expect(find(root, WorkShellID.sheet) == nil)
         return try #require(projects.first)
     }
 
@@ -159,10 +162,8 @@ private final class Rig {
     /// until it is ready or failed. Returns its row.
     func newWorkspace(in project: ProjectSection, ends status: WorkspaceStatus = .ready) async throws -> WorkspaceRow {
         let before = Set(rows.map(\.id))
-        if !work.isListOpen {
-            #expect(press(shell, ShellID.railButton))
-        }
-        #expect(press(shell, WorkID.newWorkspace(project.id)))
+        #expect(work.isListOpen)
+        #expect(press(root, WorkID.newWorkspace(project.id)))
         try await eventually("the new workspace is \(status)") {
             self.rows.contains { !before.contains($0.id) && $0.status == status }
         }
@@ -171,20 +172,18 @@ private final class Rig {
 
     /// Opens the settings of a project with its button in the list.
     func openSettings(of project: ProjectSection) throws {
-        if !work.isListOpen {
-            #expect(press(shell, ShellID.railButton))
-        }
-        #expect(press(shell, WorkID.projectSettings(project.id)))
+        #expect(work.isListOpen)
+        #expect(press(root, WorkID.projectSettings(project.id)))
         guard case .projectSettings = work.sheet else {
             Issue.record("the settings sheet is not open: \(String(describing: work.sheet))")
             throw CancellationError()
         }
-        shell.layoutSubtreeIfNeeded()
+        root.layoutSubtreeIfNeeded()
     }
 
     /// Types into a text view of the open sheet.
     func typeLines(_ id: String, _ value: String) throws {
-        let view = try #require(find(shell, id) as? NSTextView)
+        let view = try #require(find(root, id) as? NSTextView)
         view.string = value
         view.didChangeText()
     }
@@ -213,9 +212,9 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await rig.start()
 
     // No workspace yet: the rail shows the machine, as in part 1.
-    let hostID = try #require(rig.shell.model.hosts.first?.id)
-    #expect(rig.shell.model.rail.flatMap(\.items).map(\.id) == [hostID])
-    #expect(rig.shell.model.title == "Pitwall")
+    let hostID = try #require(rig.model.hosts.first?.id)
+    #expect(rig.model.rail.flatMap(\.items).map(\.id) == [hostID])
+    #expect(rig.model.title == "Pitwall")
 
     // Add the project by its folder.
     let project = try await rig.addProject()
@@ -227,31 +226,32 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(!row.name.isEmpty && row.name != "New workspace" && row.branch == row.name && row.portBase > 0)
     #expect(rig.work.selectedWorkspaceID == row.id, "a new workspace is the selected one")
 
-    // The rail shows it. A click on its dot lets go of it, a click in the
-    // list selects it again and closes the list.
-    #expect(rig.shell.model.rail.flatMap(\.items).map(\.id) == [row.id])
-    #expect(press(rig.shell, ShellID.railItem(row.id)))
-    #expect(rig.work.selectedWorkspaceID == nil && rig.shell.model.title == "Pitwall")
-    #expect(rig.work.isListOpen && press(rig.shell, WorkID.row(row.id)))
-    #expect(rig.work.selectedWorkspaceID == row.id && !rig.work.isListOpen)
-    #expect(find(rig.shell, WorkShellID.panel) == nil)
-    let item = try #require(rig.shell.model.rail.flatMap(\.items).first)
+    // The model's rail has it. Its dot (design 15's rail, gone with card
+    // A920: what its click called) lets go of it, a click in the list
+    // selects it again; the dock's list stays open in its tab.
+    #expect(rig.model.rail.flatMap(\.items).map(\.id) == [row.id])
+    rig.work.railClick(row.id)
+    #expect(rig.work.selectedWorkspaceID == nil && rig.model.title == "Pitwall")
+    #expect(rig.work.isListOpen && press(rig.root, WorkID.row(row.id)))
+    #expect(rig.work.selectedWorkspaceID == row.id && rig.work.isListOpen)
+    #expect(find(rig.root, WorkShellID.panel) != nil)
+    let item = try #require(rig.model.rail.flatMap(\.items).first)
     #expect(item.selected && item.label == row.name && item.colorHex == RailBuilder.colorHex(.ready))
 
     // The header names the workspace, its project, its branch and its port.
-    #expect(rig.shell.model.title == row.name)
-    #expect(rig.shell.model.subtitle == "repo · \(row.branch) · port \(row.portBase)")
-    #expect(rig.shell.model.headerHostID == hostID)
-    #expect(find(rig.shell, WorkspaceBarID.text) == nil, "a ready workspace has no bar")
+    #expect(rig.model.title == row.name)
+    #expect(rig.model.subtitle == "repo · \(row.branch) · port \(row.portBase)")
+    #expect(rig.model.headerHostID == hostID)
+    #expect(find(rig.root, WorkspaceBarID.text) == nil, "a ready workspace has no bar")
 
-    // "+" opens a terminal in the workspace: no menu, and the environment
-    // of the workspace.
-    #expect(rig.shell.model.tabs.isEmpty)
-    #expect(press(rig.shell, ShellID.addTab))
+    // New Terminal (design 15's "+", cmd-T) opens a terminal in the
+    // workspace: no menu, and the environment of the workspace.
+    #expect(rig.model.tabs.isEmpty)
+    rig.app.addTab()
     try await eventually("the tab of the terminal in the workspace is live") {
-        rig.shell.model.tabs.count == 1 && rig.shell.model.tabs[0].status == .live
+        rig.model.tabs.count == 1 && rig.model.tabs[0].status == .live
     }
-    let terminalID = try #require(rig.shell.model.selectedTabID)
+    let terminalID = try #require(rig.model.selectedTabID)
     let surface = try #require(rig.app.surface(of: terminalID))
     surface.onInput?(Data("echo port-$PITWALL_PORT-name-$PITWALL_WORKSPACE-end\r".utf8))
     try await eventually("the shell printed the port and the name of the workspace") {
@@ -260,12 +260,12 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // With no workspace selected, the tab of the workspace is not shown, and
     // a terminal of no workspace is not shown inside the workspace.
-    #expect(press(rig.shell, ShellID.railItem(row.id)))
-    #expect(rig.shell.model.tabs.isEmpty)
+    rig.work.railClick(row.id)
+    #expect(rig.model.tabs.isEmpty)
     let plain = try await rig.app.newTerminal(onHost: hostID, folder: "/tmp")
-    try await eventually("the tab of the plain terminal") { rig.shell.model.tabs.map(\.id) == [plain] }
-    #expect(press(rig.shell, ShellID.railItem(row.id)))
-    #expect(rig.shell.model.tabs.map(\.id) == [terminalID] && rig.shell.model.selectedTabID == terminalID)
+    try await eventually("the tab of the plain terminal") { rig.model.tabs.map(\.id) == [plain] }
+    rig.work.railClick(row.id)
+    #expect(rig.model.tabs.map(\.id) == [terminalID] && rig.model.selectedTabID == terminalID)
 
     await rig.stop()
 }
@@ -279,17 +279,17 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // A new name alone: the host does not write the file.
     try rig.openSettings(of: project)
-    #expect(text(rig.shell, ProjectSettingsID.source) == "No pitwall.json yet. Saving makes it.")
-    #expect(find(rig.shell, ProjectSettingsID.approveSetup)?.isHidden == true, "no setup command, no tick")
-    #expect(type(rig.shell, ProjectSettingsID.name, "renamed"))
-    #expect(press(rig.shell, ProjectSettingsID.save))
+    #expect(text(rig.root, ProjectSettingsID.source) == "No pitwall.json yet. Saving makes it.")
+    #expect(find(rig.root, ProjectSettingsID.approveSetup)?.isHidden == true, "no setup command, no tick")
+    #expect(type(rig.root, ProjectSettingsID.name, "renamed"))
+    #expect(press(rig.root, ProjectSettingsID.save))
     try await eventually("the sheet closed and the list has the new name") { rig.work.sheet == nil && rig.projects.first?.name == "renamed" }
     #expect(!FileManager.default.fileExists(atPath: file.path), "a rename alone writes no pitwall.json")
 
     // A new copy list: the file holds it.
     try rig.openSettings(of: try #require(rig.projects.first))
     try rig.typeLines(ProjectSettingsID.copyList, ".env*\nconfig/local.json\n")
-    #expect(press(rig.shell, ProjectSettingsID.save))
+    #expect(press(rig.root, ProjectSettingsID.save))
     try await eventually("the sheet closed") { rig.work.sheet == nil }
     let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
     #expect(json["copyList"] as? [String] == [".env*", "config/local.json"])
@@ -297,16 +297,16 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // A value that the host refuses: its error shows in the sheet, which stays open.
     try rig.openSettings(of: try #require(rig.projects.first))
-    #expect(type(rig.shell, ProjectSettingsID.baseBranch, "a..b"))
-    #expect(press(rig.shell, ProjectSettingsID.save))
+    #expect(type(rig.root, ProjectSettingsID.baseBranch, "a..b"))
+    #expect(press(rig.root, ProjectSettingsID.save))
     try await eventually("the error of the host is in the sheet") {
         if case .projectSettings(_, let error?) = rig.work.sheet { return !error.isEmpty }
         return false
     }
-    rig.shell.layoutSubtreeIfNeeded()
-    #expect(text(rig.shell, ProjectSettingsID.problem)?.isEmpty == false)
-    #expect(press(rig.shell, ProjectSettingsID.cancel))
-    #expect(rig.work.sheet == nil && find(rig.shell, WorkShellID.sheet) == nil)
+    rig.root.layoutSubtreeIfNeeded()
+    #expect(text(rig.root, ProjectSettingsID.problem)?.isEmpty == false)
+    #expect(press(rig.root, ProjectSettingsID.cancel))
+    #expect(rig.work.sheet == nil && find(rig.root, WorkShellID.sheet) == nil)
 
     await rig.stop()
 }
@@ -326,20 +326,20 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // The command came with the repository. The first workspace shows it in
     // its Setup tab and does not run it.
     let first = try await rig.newWorkspace(in: project)
-    try await eventually("the Setup tab of the first workspace") { rig.shell.model.tabs.map(\.title) == ["Setup"] }
-    let setupTab = try #require(rig.shell.model.tabs.first?.id)
+    try await eventually("the Setup tab of the first workspace") { rig.model.tabs.map(\.title) == ["Setup"] }
+    let setupTab = try #require(rig.model.tabs.first?.id)
     try await eventually("the command is typed into the Setup tab") { rig.screen(setupTab).contains("ran-$PITWALL_WORKSPACE") }
     try await Task.sleep(for: .milliseconds(500))
     #expect(try FileManager.default.contentsOfDirectory(atPath: marks.path).isEmpty, "the command waits for the Return of the owner")
 
     // The owner ticks "Run this command by itself in new workspaces" and saves.
     try rig.openSettings(of: project)
-    #expect(text(rig.shell, ProjectSettingsID.setupCommand) == command)
-    let tick = try #require(find(rig.shell, ProjectSettingsID.approveSetup) as? NSButton)
+    #expect(text(rig.root, ProjectSettingsID.setupCommand) == command)
+    let tick = try #require(find(rig.root, ProjectSettingsID.approveSetup) as? NSButton)
     #expect(!tick.isHidden && tick.state == .off, "a command that nobody approved has no tick")
-    #expect(press(rig.shell, ProjectSettingsID.approveSetup))
+    #expect(press(rig.root, ProjectSettingsID.approveSetup))
     #expect(tick.state == .on)
-    #expect(press(rig.shell, ProjectSettingsID.save))
+    #expect(press(rig.root, ProjectSettingsID.save))
     try await eventually("the sheet closed") { rig.work.sheet == nil }
 
     // The next workspace runs it.
@@ -351,8 +351,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
 
     // The settings show the tick now.
     try rig.openSettings(of: project)
-    #expect((find(rig.shell, ProjectSettingsID.approveSetup) as? NSButton)?.state == .on)
-    #expect(press(rig.shell, ProjectSettingsID.cancel))
+    #expect((find(rig.root, ProjectSettingsID.approveSetup) as? NSButton)?.state == .on)
+    #expect(press(rig.root, ProjectSettingsID.cancel))
 
     await rig.stop()
 }
@@ -368,25 +368,25 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await rig.walkPicker(to: rig.repo)
     let entry = try #require(rig.adding?.picker.entries.first { $0.name == "repo" })
     #expect(entry.isProject)
-    #expect(press(rig.shell, AddProjectID.folder(entry.folderToken)))
-    #expect(!press(rig.shell, AddProjectID.confirm), "a folder that is a project cannot be opened again")
+    #expect(press(rig.root, AddProjectID.folder(entry.folderToken)))
+    #expect(!press(rig.root, AddProjectID.confirm), "a folder that is a project cannot be opened again")
 
     // Inside the folder the sheet cannot know, and the host refuses.
     rig.work.send(AddProjectAction.listFolder(token: entry.folderToken))
     try await eventually("the folder itself is listed") { rig.adding?.picker.crumbs.last == "repo" }
-    #expect(press(rig.shell, AddProjectID.confirm))
+    #expect(press(rig.root, AddProjectID.confirm))
     try await eventually("the error of the host is in the sheet") { rig.adding?.error != nil && rig.adding?.busy == false }
-    rig.shell.layoutSubtreeIfNeeded()
-    let message = try #require(text(rig.shell, AddProjectID.error))
+    rig.root.layoutSubtreeIfNeeded()
+    let message = try #require(text(rig.root, AddProjectID.error))
     #expect(!message.isEmpty && message == rig.adding?.error)
-    #expect(find(rig.shell, WorkShellID.sheet) != nil, "the sheet stays open")
+    #expect(find(rig.root, WorkShellID.sheet) != nil, "the sheet stays open")
     #expect(rig.projects.count == 1)
 
     // "New project" and back keeps the sheet, and Cancel closes it.
-    #expect(press(rig.shell, AddProjectID.mode(.create)))
+    #expect(press(rig.root, AddProjectID.mode(.create)))
     #expect(rig.adding?.mode == .create)
-    #expect(press(rig.shell, AddProjectID.cancel))
-    #expect(rig.work.sheet == nil && find(rig.shell, WorkShellID.sheet) == nil)
+    #expect(press(rig.root, AddProjectID.cancel))
+    #expect(rig.work.sheet == nil && find(rig.root, WorkShellID.sheet) == nil)
 
     await rig.stop()
 }
@@ -400,42 +400,39 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     // A shared folder that git tracks: the step SHARED fails.
     try rig.openSettings(of: project)
     try rig.typeLines(ProjectSettingsID.sharedFolders, "README.md")
-    #expect(press(rig.shell, ProjectSettingsID.save))
+    #expect(press(rig.root, ProjectSettingsID.save))
     try await eventually("the sheet closed") { rig.work.sheet == nil }
     let row = try await rig.newWorkspace(in: project, ends: .failed)
     #expect(row.detail.hasPrefix("Linking shared folders"), "the row says \(row.detail)")
-    #expect(rig.shell.model.rail.flatMap(\.items).first?.colorHex == RailBuilder.colorHex(.failed))
+    #expect(rig.model.rail.flatMap(\.items).first?.colorHex == RailBuilder.colorHex(.failed))
 
-    // The workspace is selected: the bar under the header says what failed.
-    rig.shell.layoutSubtreeIfNeeded()
-    let barText = try #require(text(rig.shell, WorkspaceBarID.text))
+    // The workspace is selected: the bar says what failed (under the list
+    // in the dock, card A910).
+    rig.root.layoutSubtreeIfNeeded()
+    let barText = try #require(text(rig.root, WorkspaceBarID.text))
     #expect(barText.hasPrefix("Failed at linking shared folders"), "the bar says \(barText)")
-    let bar = try #require(find(rig.shell, WorkspaceBarID.text)?.superview)
-    let tabBar = try #require(find(rig.shell, ShellID.tabBar))
-    #expect(topFrame(bar, in: rig.shell).minY == Theme.Metric.headerHeight)
-    #expect(topFrame(tabBar, in: rig.shell).minY == Theme.Metric.headerHeight + WorkspaceBarView.height, "the tabs are under the bar")
 
     // "Try again" runs the steps again. The folder is still tracked.
     rig.seen[row.id] = []
-    #expect(press(rig.shell, WorkspaceBarID.retry))
+    #expect(press(rig.root, WorkspaceBarID.retry))
     try await eventually("the workspace was set up again and failed again") { rig.seen[row.id] == [.settingUp, .failed] }
 
     // "Discard" asks first, inside the window. "Cancel" removes nothing.
-    #expect(press(rig.shell, WorkspaceBarID.discard))
+    #expect(press(rig.root, WorkspaceBarID.discard))
     #expect(rig.work.sheet == .discard(workspaceID: row.id))
-    rig.shell.layoutSubtreeIfNeeded()
-    #expect(text(rig.shell, WorkShellID.discardText) == "Discard this workspace? Files that were made in it are removed.")
-    #expect(press(rig.shell, WorkShellID.discardCancel))
+    rig.root.layoutSubtreeIfNeeded()
+    #expect(text(rig.root, WorkShellID.discardText) == "Discard this workspace? Files that were made in it are removed.")
+    #expect(press(rig.root, WorkShellID.discardCancel))
     #expect(rig.work.sheet == nil && rig.rows.map(\.id) == [row.id])
 
     // The same from the row of the list, and this time "Discard".
-    #expect(press(rig.shell, WorkID.discard(row.id)))
-    #expect(press(rig.shell, WorkShellID.discardConfirm))
+    #expect(press(rig.root, WorkID.discard(row.id)))
+    #expect(press(rig.root, WorkShellID.discardConfirm))
     #expect(rig.work.sheet == nil)
     try await eventually("the workspace is gone") { rig.rows.isEmpty }
-    #expect(find(rig.shell, WorkspaceBarID.text) == nil, "no workspace, no bar")
-    #expect(rig.shell.model.title == "Pitwall")
-    #expect(rig.shell.model.rail.flatMap(\.items).map(\.label) == ["This Mac"], "the rail shows the machine again")
+    #expect(find(rig.root, WorkspaceBarID.text) == nil, "no workspace, no bar")
+    #expect(rig.model.title == "Pitwall")
+    #expect(rig.model.rail.flatMap(\.items).map(\.label) == ["This Mac"], "the rail shows the machine again")
 
     // A command with no sheet tells its error as a notice: this workspace
     // does not exist any more.
@@ -451,8 +448,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await rig.start()
     let organization = try #require(rig.work.sections.first)
 
-    #expect(press(rig.shell, ShellID.railButton))
-    #expect(press(rig.shell, WorkID.organizationSettings(organization.id)))
+    #expect(rig.work.isListOpen)
+    #expect(press(rig.root, WorkID.organizationSettings(organization.id)))
     guard case .organizationSettings(let form, nil) = rig.work.sheet else {
         Issue.record("the organization sheet is not open")
         return
@@ -460,30 +457,33 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     #expect(form.organization.name == organization.name)
 
     // A new name: saved by the host, and the list shows it.
-    #expect(type(rig.shell, OrganizationSettingsID.name, "Studio"))
-    #expect(press(rig.shell, OrganizationSettingsID.save))
+    #expect(type(rig.root, OrganizationSettingsID.name, "Studio"))
+    #expect(press(rig.root, OrganizationSettingsID.save))
     try await eventually("the organization has its new name") { rig.work.sheet == nil && rig.work.sections.first?.name == "Studio" }
 
     // "New login": the host opens the terminal "GitHub login". Its tab is
-    // selected, and nothing is over the terminal.
-    #expect(press(rig.shell, WorkID.organizationSettings(organization.id)))
+    // selected and in front, and nothing is over the terminal (the dock's
+    // list stays in its own tab).
+    #expect(press(rig.root, WorkID.organizationSettings(organization.id)))
     rig.work.send(OrganizationSettingsAction.newLogin(name: "work"))
     try await eventually("the tab of the login is selected") {
-        rig.work.sheet == nil && rig.shell.model.tabs.map(\.title) == ["GitHub login"] && rig.shell.model.selectedTabID == rig.shell.model.tabs[0].id
+        rig.work.sheet == nil && rig.model.tabs.map(\.title) == ["GitHub login"] && rig.model.selectedTabID == rig.model.tabs[0].id
     }
-    #expect(!rig.work.isListOpen && find(rig.shell, WorkShellID.sheet) == nil && find(rig.shell, WorkShellID.panel) == nil)
+    let login = "term:\(rig.model.tabs[0].id)"
+    #expect(rig.dock.dockView.model.group(holding: login)?.active == login)
+    #expect(find(rig.root, WorkShellID.sheet) == nil)
 
     // The same name again: the error of the host shows in the sheet.
-    #expect(press(rig.shell, ShellID.railButton))
-    #expect(press(rig.shell, WorkID.organizationSettings(organization.id)))
+    #expect(rig.work.isListOpen)
+    #expect(press(rig.root, WorkID.organizationSettings(organization.id)))
     rig.work.send(OrganizationSettingsAction.newLogin(name: "work"))
     try await eventually("the error of the host is in the sheet") {
         if case .organizationSettings(_, let error?) = rig.work.sheet { return !error.isEmpty }
         return false
     }
-    rig.shell.layoutSubtreeIfNeeded()
-    #expect(text(rig.shell, WorkShellID.sheetError)?.isEmpty == false)
-    #expect(press(rig.shell, OrganizationSettingsID.cancel))
+    rig.root.layoutSubtreeIfNeeded()
+    #expect(text(rig.root, WorkShellID.sheetError)?.isEmpty == false)
+    #expect(press(rig.root, OrganizationSettingsID.cancel))
     #expect(rig.work.sheet == nil)
 
     await rig.stop()
@@ -498,8 +498,8 @@ private func eventually(_ what: String, _ condition: @MainActor () -> Bool) asyn
     try await rig.app.openProject(atPath: "/tmp/\(rig.scratch.lastPathComponent)/repo", newWorkspace: true)
     let row = try #require(rig.rows.first)
     #expect(rig.projects.map(\.name) == ["repo"] && row.status == .ready)
-    #expect(rig.shell.model.title == row.name && rig.work.selectedWorkspaceID == row.id)
-    try await eventually("the terminal of the workspace has its tab") { rig.shell.model.tabs.count == 1 }
+    #expect(rig.model.title == row.name && rig.work.selectedWorkspaceID == row.id)
+    try await eventually("the terminal of the workspace has its tab") { rig.model.tabs.count == 1 }
 
     // A folder that does not exist: the error names it.
     await #expect(throws: AppError.self) {

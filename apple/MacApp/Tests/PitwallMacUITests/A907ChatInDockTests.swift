@@ -141,13 +141,10 @@ private let review = Fixture.chatIDs[1]
 }
 
 @MainActor @Test func a907_allowOnTheApprovalCardInTheDockDoesWhatItDoesInDesign15() throws {
-    // Design 15's window first, with no dock window and so with its own colors.
-    let design15 = try Fixture.chatWindow()
-    _ = host(design15.shell, size: Theme.Metric.referenceSize)
-    #expect(press(design15.shell, ChatBlockID.allow("req-1")))
-    design15.shell.layoutSubtreeIfNeeded()
-    let result = try #require(text(design15.shell, ChatShellID.notice))
-    #expect(result == "The answer was not sent: no connection to this host")
+    // What design 15's window showed (card A920: that window is gone, its
+    // answer is written here): no host, so the answer is not sent and the
+    // chat says so.
+    let result = "The answer was not sent: no connection to this host"
 
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
@@ -156,7 +153,7 @@ private let review = Fixture.chatIDs[1]
     scene.root.layoutSubtreeIfNeeded()
     #expect(text(dock.pane, ChatShellID.notice) == result)
     #expect(isShown(dock.pane, ChatShellID.notice))
-    #expect(dock.chat.lastError == design15.chat.lastError)
+    #expect(dock.chat.lastError == result)
 }
 
 @MainActor @Test func a907_afterClayThePixelsOfTheChatAreClays() throws {

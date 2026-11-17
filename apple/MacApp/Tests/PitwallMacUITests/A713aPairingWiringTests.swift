@@ -244,13 +244,13 @@ private final class A713aSide {
     }
 }
 
-/// The controller over a shell in a window that is never shown, joined to
+/// The controller over the dock window (card A920), never shown, joined to
 /// scripted hosts as `AppModel` joins them: each event folds into the
 /// `HostState` first, then goes to the controller.
 @MainActor
 private final class A713aBench {
     let sides: [A713aSide]
-    let shell: FocusShellView
+    let dock: DockAppHost
     let window: NSWindow
     var now = a713aStart
     var up: TimeInterval = 1000
@@ -267,13 +267,11 @@ private final class A713aBench {
         var sides = [A713aSide(1, name: "home-mac", version: version, local: local, snapshotOffer: snapshotOffer, ahead: ahead)]
         if secondHost { sides.append(A713aSide(2, name: "work-mac", version: 2, local: false, snapshotOffer: secondOffer, ahead: 0)) }
         self.sides = sides
-        shell = FocusShellView(
-            model: ShellModel(
-                title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [], selectedTabID: nil,
-                drawer: nil))
-        window = PitwallMacUITests.host(shell, size: Theme.Metric.referenceSize)
+        let dock = dockHost()
+        self.dock = dock
+        window = try #require(dock.window)
         controller = PairingController(
-            shell: shell, clock: { [weak self] in self?.now ?? a713aStart }, uptime: { [weak self] in self?.up ?? 0 },
+            shell: dock, clock: { [weak self] in self?.now ?? a713aStart }, uptime: { [weak self] in self?.up ?? 0 },
             notice: { [weak self] text in self?.notices.append(text) }
         ) {
             [weak self] hostID in
@@ -408,7 +406,7 @@ private func a713aSettle() async throws {
         let sheet = try #require(bench.sheet)
         #expect(bench.row == .waiting)
         #expect(sheet.model.title == "Getting a code from home-mac…")
-        #expect(bench.controller.overlayView?.superview === bench.shell)
+        #expect(bench.controller.overlayView?.superview === bench.dock.rootView)
         try await a35Until("begin_pairing is sent") { await bench.begins() == 1 }
         // A second "Add a phone…" brings this sheet to the front, and sends nothing.
         bench.controller.addPhone(onHost: bench.record.id)
@@ -522,7 +520,7 @@ private func a713aSettle() async throws {
         try bench.click(PairSheetID.cancel)
         #expect(bench.sheet == nil)
         #expect(bench.controller.overlayView == nil)
-        #expect(bench.shell.subviews.contains { $0.identifier?.rawValue == PairingControllerID.sheet } == false)
+        #expect(bench.dock.rootView.subviews.contains { $0.identifier?.rawValue == PairingControllerID.sheet } == false)
         try await a35Until("end_pairing is sent") { await bench.ends() == ["offer-1"] }
         // Escape closes the sheet too, and ends its offer.
         try await bench.openWithCode()
@@ -536,7 +534,7 @@ private func a713aSettle() async throws {
         try await a35Until("end_pairing of the second offer") { await bench.ends() == ["offer-1", "offer-2"] }
         // Another sheet of the window takes its place: it is closed, and its offer ends.
         try await bench.openWithCode()
-        bench.shell.setSheet(NSView())
+        bench.dock.setSheet(NSView())
         #expect(bench.sheet == nil)
         try await a35Until("end_pairing of the third offer") { await bench.ends() == ["offer-1", "offer-2", "offer-3"] }
     }
@@ -877,7 +875,7 @@ private func a713aSettle() async throws {
         try await a35Until("the new snapshot") { bench.snapshots == 2 }
         try await a713aSettle()
         #expect(bench.sheet == nil)
-        #expect(bench.shell.subviews.contains { $0.identifier?.rawValue == PairingControllerID.sheet } == false)
+        #expect(bench.dock.rootView.subviews.contains { $0.identifier?.rawValue == PairingControllerID.sheet } == false)
         // The other sheet closes, and the window renders.
         bench.otherSheet = false
         bench.controller.render()
@@ -948,7 +946,7 @@ private func a713aSettle() async throws {
         bench.sides[0].gone = true
         bench.controller.render()
         #expect(bench.sheet == nil)
-        #expect(bench.shell.subviews.contains { $0.identifier?.rawValue == PairingControllerID.sheet } == false)
+        #expect(bench.dock.rootView.subviews.contains { $0.identifier?.rawValue == PairingControllerID.sheet } == false)
         try await a35Until("nothing holds the sheet") { view == nil }
     }
 }
@@ -1083,8 +1081,9 @@ private final class A713aTokens: TokenStore, @unchecked Sendable {
     let suite = "pitwall.test.a713a.\(UUID().uuidString)"
     let defaults = try #require(UserDefaults(suiteName: suite))
     defer { defaults.removePersistentDomain(forName: suite) }
-    let app = AppModel(config: config, tokens: tokens, defaults: defaults)
-    let window = host(app.shell, size: Theme.Metric.referenceSize)
+    let dock = dockHost()
+    let app = AppModel(config: config, tokens: tokens, defaults: defaults, dock: dock)
+    let window = try #require(dock.window)
     do {
         try await app.start()
         let localID = try #require(try HostRecordFile(url: config.hostsFile).load().first { $0.isLocal }?.id)
@@ -1104,7 +1103,7 @@ private final class A713aTokens: TokenStore, @unchecked Sendable {
         #expect(app.pairing.sheetHostID == localID)
         #expect(app.pairing.sheetView?.model.row == .localEngine)
         let overlay = try #require(app.pairing.overlayView)
-        #expect(overlay.superview === app.shell)
+        #expect(overlay.superview === dock.rootView)
         // The other parts count it as a sheet: no key of theirs acts under it.
         #expect(app.chat.otherSheetIsOpen())
         #expect(app.review.otherSheetIsOpen())
@@ -1114,7 +1113,7 @@ private final class A713aTokens: TokenStore, @unchecked Sendable {
         app.toggleWorkspaceList()
         app.toggleWorkspaceList()
         #expect(app.pairing.hasSheet)
-        #expect(overlay.superview === app.shell)
+        #expect(overlay.superview === dock.rootView)
         try #require(app.pairing.sheetView.flatMap { find($0, PairSheetID.close) as? NSButton }).performClick(nil)
         #expect(app.pairing.hasSheet == false)
         #expect(app.chat.otherSheetIsOpen() == false)

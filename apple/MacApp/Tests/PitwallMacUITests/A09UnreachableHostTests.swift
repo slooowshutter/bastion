@@ -21,7 +21,7 @@ final class A09UnreachableHostTests: XCTestCase {
         let url = try XCTUnwrap(URL(string: "ws://127.0.0.1:9/v1/socket"))
         try Pairing.addHost(name: "14", url: url, pair: "device \(PitwallID.make())\ntoken abc", hostsFile: config.hostsFile, tokens: tokens)
 
-        let app = AppModel(config: config, tokens: tokens)
+        let app = AppModel(config: config, tokens: tokens, dock: dockHost())
         app.unreachableNoticeAfter = 0.5
         try await app.start()
         let deadline = ContinuousClock.now + .seconds(10)

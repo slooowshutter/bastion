@@ -58,27 +58,28 @@ private func screen(_ surface: SwiftTermSurface) -> String {
 @Test func a09_theAppShowsALiveShellAndSurvivesARestartOfTheEngine() async throws {
     let config = try appConfig()
     defer { try? FileManager.default.removeItem(at: config.localRoot) }
-    let app = AppModel(config: config, tokens: MemoryTokens())
+    let app = AppModel(config: config, tokens: MemoryTokens(), dock: dockHost())
     var statuses: [TerminalTab.Status] = []
-    app.onChange = { statuses.append(contentsOf: app.shell.model.tabs.map(\.status)) }
+    app.onChange = { statuses.append(contentsOf: app.host.model.tabs.map(\.status)) }
     try await app.start()
 
-    // One machine, in the header and in the rail, and no tab yet.
-    let model = app.shell.model
+    // One machine, in the title bar, and no tab yet.
+    let model = app.host.model
     #expect(model.hosts.map(\.name) == ["This Mac"])
     #expect(model.tabs.isEmpty)
     let hostID = try #require(model.hosts.first?.id)
     #expect(model.headerHostID == hostID)
 
-    // A new terminal: its tab is selected, live, and its view is in the shell.
+    // A new terminal: its tab is selected, live, and its view is in the window.
     let id = try await app.newTerminal(onHost: hostID, folder: "/tmp")
     try await eventually("the tab of the new terminal is live") {
-        app.shell.model.tabs.map(\.id) == [id] && app.shell.model.tabs[0].status == .live
+        app.host.model.tabs.map(\.id) == [id] && app.host.model.tabs[0].status == .live
     }
-    #expect(app.shell.model.selectedTabID == id)
-    #expect(app.shell.model.subtitle == "/tmp")
+    #expect(app.host.model.selectedTabID == id)
+    #expect(app.host.model.subtitle == "/tmp")
     let surface = try #require(app.surface(of: id))
-    #expect(surface.superview != nil, "the view of the selected tab is in the terminal slot")
+    // Card A920: the window is the dock. The selected tab is in front, its view on the screen.
+    #expect(surface.window != nil, "the view of the selected tab is in its tab, in front")
 
     // Keys go to the shell, and its output comes back to the view.
     surface.onInput?(Data("echo app-$((40+2))\r".utf8))
@@ -103,7 +104,7 @@ private func screen(_ surface: SwiftTermSurface) -> String {
     statuses = []
     try await app.restartLocalEngine()
     try await eventually("the terminal is live again after the restart") {
-        screen(surface).contains("[host restarted]") && app.shell.model.tabs.first?.status == .live
+        screen(surface).contains("[host restarted]") && app.host.model.tabs.first?.status == .live
     }
     #expect(statuses.contains(.paused), "the tab was paused while the engine was away: \(statuses)")
     #expect(screen(surface).contains("app-42"), "the history is still there:\n\(screen(surface))")
@@ -120,7 +121,7 @@ private func screen(_ surface: SwiftTermSurface) -> String {
     #expect(kill.terminationStatus == 0, "the engine of this test was found and killed")
     surface.onInput?(Data("echo typed-while-away\r".utf8))
     try await eventually("the app started the engine again after its crash") {
-        screen(surface).components(separatedBy: "[host restarted]").count == 3 && app.shell.model.tabs.first?.status == .live
+        screen(surface).components(separatedBy: "[host restarted]").count == 3 && app.host.model.tabs.first?.status == .live
     }
     surface.onInput?(Data("echo third-$((2+1))\r".utf8))
     try await eventually("the shell after the crash works") { screen(surface).contains("third-3") }
@@ -128,16 +129,16 @@ private func screen(_ surface: SwiftTermSurface) -> String {
 
     // A second terminal and a switch between the two.
     let second = try await app.newTerminal(onHost: hostID, folder: "/tmp")
-    try await eventually("two tabs") { app.shell.model.tabs.count == 2 && app.shell.model.selectedTabID == second }
+    try await eventually("two tabs") { app.host.model.tabs.count == 2 && app.host.model.selectedTabID == second }
     app.selectNeighbor(1)
-    #expect(app.shell.model.selectedTabID == id)
-    #expect(surface.superview != nil && app.surface(of: second)?.superview == nil)
+    #expect(app.host.model.selectedTabID == id)
+    #expect(surface.window != nil && app.surface(of: second)?.window == nil)
 
     // Closing removes the tab and its view.
     await app.closeTerminal(id)
-    try await eventually("one tab is left") { app.shell.model.tabs.map(\.id) == [second] }
+    try await eventually("one tab is left") { app.host.model.tabs.map(\.id) == [second] }
     #expect(app.surface(of: id) == nil)
-    #expect(app.shell.model.selectedTabID == second)
+    #expect(app.host.model.selectedTabID == second)
 
     await app.stop()
     #expect(!FileManager.default.fileExists(atPath: config.localRoot.appendingPathComponent("state/pitwalld.sock").path), "the engine removed its socket")
@@ -148,9 +149,9 @@ private func screen(_ surface: SwiftTermSurface) -> String {
     let config = try appConfig()
     defer { try? FileManager.default.removeItem(at: config.localRoot) }
     let tokens = MemoryTokens()
-    let first = AppModel(config: config, tokens: tokens)
+    let first = AppModel(config: config, tokens: tokens, dock: dockHost())
     try await first.start()
-    let hostID = try #require(first.shell.model.hosts.first?.id)
+    let hostID = try #require(first.host.model.hosts.first?.id)
     try await first.newTerminal(onHost: hostID, folder: "/tmp")
     await first.stop()
     let oldToken = try #require(try tokens.token(forHost: hostID))
@@ -158,10 +159,10 @@ private func screen(_ surface: SwiftTermSurface) -> String {
     // The folder of the engine lost its devices. The app still has its token.
     try FileManager.default.removeItem(at: config.localRoot.appendingPathComponent("state/devices.json"))
 
-    let second = AppModel(config: config, tokens: tokens)
+    let second = AppModel(config: config, tokens: tokens, dock: dockHost())
     try await second.start()
-    #expect(second.shell.model.hosts.map(\.id) == [hostID], "the same machine, from the host file")
-    try await eventually("the app made a new token and connected") { second.shell.model.tabs.first?.status == .live }
+    #expect(second.host.model.hosts.map(\.id) == [hostID], "the same machine, from the host file")
+    try await eventually("the app made a new token and connected") { second.host.model.tabs.first?.status == .live }
     #expect(try tokens.token(forHost: hostID) != oldToken)
     await second.stop()
 }

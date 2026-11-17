@@ -6,64 +6,12 @@ import Testing
 
 // Tests of card A916: in the dock window, a file's tab, the terminals and
 // the right side of the title bar wear the web's look (`Theme.Code.Web`,
-// `Theme.Review.Web`, `v11-graphite-dock.tsx`), and design 15's window draws
-// byte for byte as before. The window is the fixture's (`A905Scene`), never
-// on the screen; a click on a button is its `performClick`.
+// `Theme.Review.Web`, `v11-graphite-dock.tsx`); design 15's window, which
+// drew byte for byte as before, went with card A920. The window is the
+// fixture's (`A905Scene`), never on the screen; a click on a button is its
+// `performClick`.
 
 private let scoreFight = Fixture.reviewFile
-
-/// FNV-1a, 64 bits: the print of a picture, to compare it with one taken before.
-private func a916Print(_ data: Data) -> UInt64 {
-    data.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
-}
-
-/// What design 15's window shows in a picture of it.
-enum A916Design15: String, CaseIterable, Sendable {
-    /// `PitwallApp --fixture --screenshot`.
-    case chat
-    /// `PitwallApp --fixture --screenshot --drawer terminal`.
-    case terminal
-    /// The peek of score-fight.ts over the chat, and its editor ("Open full").
-    case peek, editor
-}
-
-/// The prints of these pictures, taken before this card changed the
-/// editor, the code view and the terminal (`/tmp/a916-shots/before/`).
-private let design15Prints: [A916Design15: UInt64] = [
-    .chat: 0x0203_f167_47cc_3087,
-    .terminal: 0xcaee_a8eb_9030_53fe,
-    .peek: 0x890a_2fc1_7707_e941,
-    .editor: 0x5a1e_e300_d622_62b9,
-]
-
-/// The peek under `view`.
-@MainActor
-private func firstPeek(in view: NSView) -> PeekView? {
-    (view as? PeekView) ?? view.subviews.lazy.compactMap(firstPeek(in:)).first
-}
-
-@MainActor @Test(arguments: A916Design15.allCases)
-func a916_withNoStyleDesign15DrawsAsBefore(_ shot: A916Design15) throws {
-    #expect(Theme.style == nil && !Theme.Code.Web.isOn, "no dock window is alive: design 15's look")
-    let fixture = try Fixture.chatWindow(drawer: shot == .terminal ? .terminal : nil)
-    let size = Theme.Metric.referenceSize
-    // As `PitwallApp --screenshot` draws it: in a window that never shows.
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-    window.contentView = fixture.shell
-    if shot == .peek || shot == .editor {
-        fixture.review.openPeek(scoreFight, line: nil)
-        fixture.shell.layoutSubtreeIfNeeded()
-    }
-    if shot == .editor {
-        let peek = try #require(firstPeek(in: fixture.shell))
-        peek.onAction?(.openFull)
-        fixture.shell.layoutSubtreeIfNeeded()
-        #expect(find(fixture.shell, EditorID.code) != nil)
-    }
-    let png = try Snapshotter.png(of: fixture.shell, size: size)
-    try png.write(to: shotsDir.appendingPathComponent("a916-design15-\(shot.rawValue).png"))
-    #expect(a916Print(png) == design15Prints[shot], "design 15 (\(shot.rawValue)) is not the picture of before")
-}
 
 /// The tab of score-fight.ts in a scene, opened as a person opens it: a
 /// click on its row in Changes.
@@ -260,7 +208,7 @@ private func ink(_ png: Data, rows: Range<CGFloat>, width: CGFloat) throws -> Do
     let look = Theme.Review.Web.self
     let graphite = StyleTokens.of("graphite")
     let review = try #require(scene.controller.review)
-    let parts = try #require(find(scene.root, ShellID.headerRight))
+    let parts = try #require(find(scene.root, ReviewID.header))
     let bar = try #require(find(parts, ReviewID.part("pr")) as? PullRequestBarView)
     var seen: [PullRequestBarAction] = []
     // Recorded only: the real action would open a browser or a sheet.

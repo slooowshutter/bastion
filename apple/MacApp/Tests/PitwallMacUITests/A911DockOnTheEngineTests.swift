@@ -351,31 +351,3 @@ private final class DockRig {
     }
     await rig.stop()
 }
-
-@MainActor
-@Test func a911_theOldInitializerKeepsDesign15sShellAsTheWindow() throws {
-    let scratch = URL(fileURLWithPath: "/private/tmp/pw-a911-\(UUID().uuidString.prefix(8).lowercased())")
-    let suite = "pitwall.test.a911.\(UUID().uuidString)"
-    defer {
-        UserDefaults.standard.removePersistentDomain(forName: suite)
-        try? FileManager.default.removeItem(at: scratch)
-    }
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    let config = AppConfig(
-        enginePath: scratch.appendingPathComponent("pitwalld"), toolPath: scratch.appendingPathComponent("pitwall"),
-        hostsFile: scratch.appendingPathComponent("hosts.json"), localRoot: scratch)
-    let app = AppModel(config: config, tokens: A911Tokens(), defaults: defaults)
-    _ = host(app.shell, size: Theme.Metric.referenceSize)
-
-    // The window of the app is design 15's shell, and its controllers draw there.
-    // Compared outside `#expect`: the macro crashes the compiler on this existential.
-    let shellIsTheWindow = (app.host as? FocusShellView) === app.shell
-    #expect(shellIsTheWindow)
-    #expect(app.shell.model.title == "Pitwall")
-    #expect(find(app.shell, WorkShellID.panel) == nil)
-    app.toggleWorkspaceList()
-    app.shell.layoutSubtreeIfNeeded()
-    #expect(app.work.isListOpen && find(app.shell, WorkShellID.panel) != nil, "the list opens as design 15's panel")
-    #expect(press(app.shell, ShellID.railButton))
-    #expect(!app.work.isListOpen && find(app.shell, WorkShellID.panel) == nil)
-}

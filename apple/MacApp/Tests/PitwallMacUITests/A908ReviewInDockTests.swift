@@ -118,7 +118,7 @@ private func shoot(_ scene: A905Scene, _ name: String) throws {
     #expect(panel.glyph == .file)
     #expect(panel.isWork)
     let editor = try #require(panel.view as? EditorView)
-    #expect(editor.identifier?.rawValue == ShellID.cover)
+    #expect(editor.identifier?.rawValue == ReviewID.editor)
     #expect(editor.window === scene.window)
     #expect(shownText(editor).contains("export function competitionRank(value: number, values: number[]): number {"))
     // Changes stays in front of its group, with the file selected.
@@ -143,7 +143,7 @@ private func shoot(_ scene: A905Scene, _ name: String) throws {
     #expect(!scene.dock.model.panels.contains(file))
     #expect(scene.dock.panel(file) == nil, "a closed file is not listed by \"+\"")
     #expect(editor.window == nil)
-    #expect(find(scene.root, ShellID.cover) == nil)
+    #expect(find(scene.root, ReviewID.editor) == nil)
     #expect(scene.dock.model.group(chats)?.active == tieRule)
     #expect(try #require(scene.controller.chat).pane.window === scene.window)
     // The editor is gone: the next open makes a new one.
@@ -309,7 +309,7 @@ private func shoot(_ scene: A905Scene, _ name: String) throws {
     // No count with no workspace, and no state of it in the title bar.
     #expect(scene.dock.panel("changes")?.aside == nil)
     #expect(scene.dock.panel("checks")?.aside == nil)
-    #expect(find(scene.root, ShellID.headerRight) == nil)
+    #expect(find(scene.root, ReviewID.header) == nil)
     // The button brings the workspaces back.
     scene.dock.change { $0.close("workspaces") }
     #expect(press(inChanges, ReviewID.hintButton))
@@ -319,37 +319,11 @@ private func shoot(_ scene: A905Scene, _ name: String) throws {
 @MainActor @Test func a908_thePullRequestOfTheWorkspaceSitsAtTheRightOfTheTitleBar() throws {
     let scene = try A905Scene(theme: "graphite")
     defer { scene.finish() }
-    let parts = try #require(find(scene.root, ShellID.headerRight))
+    let parts = try #require(find(scene.root, ReviewID.header))
     #expect(parts.superview === scene.root)
     #expect(parts.frame.minY >= 0 && parts.frame.maxY <= DockMetrics.titleBar)
     #expect(abs(parts.frame.maxX - (scene.root.bounds.width - DockMetrics.titleTrail)) < 1)
     #expect(isShown(parts, ReviewID.part("pr")))
     #expect(shownText(find(parts, ReviewID.part("pr"))).contains("#412"))
     #expect(isShown(parts, ReviewID.part("counts")))
-}
-
-/// FNV-1a, 64 bits: the print of a picture, to compare it with one taken before.
-private func print64(_ data: Data) -> UInt64 {
-    data.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
-}
-
-/// The prints of `PitwallApp --fixture --screenshot <file> --drawer <kind>`,
-/// taken before this card changed the review: design 15 draws them still.
-private let design15Prints: [DrawerKind: UInt64] = [
-    .files: 0x7e09_3769_20d9_0b67,
-    .changes: 0x3c8d_7bbe_ee74_ed89,
-    .checks: 0x36d1_5ec5_7f39_e84b,
-]
-
-@MainActor @Test(arguments: [DrawerKind.files, .changes, .checks])
-func a908_design15DrawsEachDrawerAsBefore(_ kind: DrawerKind) throws {
-    #expect(Theme.style == nil, "no dock window is alive: design 15's own colors")
-    let fixture = try Fixture.chatWindow(drawer: kind)
-    let size = Theme.Metric.referenceSize
-    // As `PitwallApp --screenshot` draws it: in a window that never shows.
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-    window.contentView = fixture.shell
-    let png = try Snapshotter.png(of: fixture.shell, size: size)
-    try png.write(to: shotsDir.appendingPathComponent("a908-design15-\(kind.rawValue).png"))
-    #expect(print64(png) == design15Prints[kind], "design 15 with the \(kind.rawValue) drawer is not the picture of before")
 }

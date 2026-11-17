@@ -6,8 +6,8 @@ import Testing
 
 // Tests of card A912: in the dock window the chat wears the look of the
 // web's Graphite Dock chat (testing-ui/app/variants/v11-graphite-dock.tsx);
-// with no style, design 15's chat is as it was, value for value and pixel
-// for pixel. Pictures go to `shotsDir`, for the lead.
+// with no style, design 15's values are as they were (its window, and so
+// its picture, went with card A920). Pictures go to `shotsDir`, for the lead.
 
 /// The text view whose text starts with `prefix`, under `root`.
 @MainActor
@@ -17,17 +17,6 @@ private func textView(_ root: NSView, startingWith prefix: String) -> NSTextView
         if let hit = textView(child, startingWith: prefix) { return hit }
     }
     return nil
-}
-
-/// The FNV-1a hash of the pixels of a PNG, with its size.
-private func pixelDigest(_ png: Data) throws -> String {
-    let bitmap = try #require(NSBitmapImageRep(data: png))
-    let data = try #require(bitmap.bitmapData)
-    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
-    for index in 0..<(bitmap.bytesPerRow * bitmap.pixelsHigh) {
-        hash = (hash ^ UInt64(data[index])) &* 0x0000_0100_0000_01b3
-    }
-    return "\(bitmap.pixelsWide)x\(bitmap.pixelsHigh) \(String(hash, radix: 16))"
 }
 
 /// A composer as the dock shows the fixture's chat: the agent, a model, an
@@ -441,17 +430,4 @@ private func dockComposer() -> ComposerView {
     #expect(ChatListView.turnEndSentence(row("", "", "48s")) == ("Worked for 48s", nil))
     #expect(ChatListView.turnEndSentence(row("Opus 5.5", "2:21 PM", "3s", "Stopped")) == ("Opus 5.5 at 2:21 PM, worked for 3s", ". Stopped"))
     #expect(ChatListView.turnEndSentence(row("", "", "", "Failed")) == ("", "Failed"))
-}
-
-@MainActor @Test func a912_design15sWindowDrawsAsBeforeThisCard() throws {
-    Theme.style = nil
-    let fixture = try Fixture.chatWindow()
-    let size = Theme.Metric.referenceSize
-    // As `PitwallApp --fixture --screenshot` draws it.
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-    window.contentView = fixture.shell
-    let png = try shoot(fixture.shell, size: size, as: "a912-design15.png")
-    // The pixels of this picture, taken with the sources before this card.
-    #expect(try pixelDigest(png) == "3024x1890 d6434c0b8700df0c")
-    withExtendedLifetime((fixture, window)) {}
 }

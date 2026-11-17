@@ -5,8 +5,8 @@ import Testing
 
 @testable import PitwallMacUI
 
-// Tests of card A919: the dock window is the app's default (design 15 stays
-// behind `--focus`), a chat is renamed from its tab, the archived workspaces
+// Tests of card A919: the dock window is the app's window (card A920: the
+// only one, design 15's is gone), a chat is renamed from its tab, the archived workspaces
 // are the last group of the Workspaces tab, and the title bar names the
 // project and the port. The fixture's window (`A905Scene`) is never on the
 // screen; the tests on a real engine start one in a temp folder, as `a917_`
@@ -62,21 +62,6 @@ private func brightest(in png: Data, _ rect: CGRect) -> NSColor? {
     }
     guard var parts = best?.parts else { return nil }
     return NSColor(colorSpace: bitmap.colorSpace, components: &parts, count: parts.count).usingColorSpace(.sRGB)
-}
-
-// MARK: - The window of the program
-
-@Test func a919_theProgramOpensTheDockWindowAndDesign15sOnlyWithFocus() {
-    #expect(AppWindow(arguments: ["PitwallApp"]) == .dock)
-    #expect(AppWindow(arguments: ["PitwallApp", "--fixture"]) == .dock)
-    #expect(AppWindow(arguments: ["PitwallApp", "--fixture", "--screenshot", "out.png"]) == .dock)
-    #expect(AppWindow(arguments: ["PitwallApp", "--root", "/tmp/try", "--window-dump", "--background"]) == .dock)
-    // The flag of card A911 is still accepted, and changes nothing.
-    #expect(AppWindow(arguments: ["PitwallApp", "--dock"]) == .dock)
-    #expect(AppWindow(arguments: ["PitwallApp", "--fixture", "--dock"]) == .dock)
-    #expect(AppWindow(arguments: ["PitwallApp", "--focus"]) == .focus)
-    #expect(AppWindow(arguments: ["PitwallApp", "--fixture", "--focus", "--drawer", "terminal"]) == .focus)
-    #expect(AppWindow(arguments: ["PitwallApp", "--dock", "--focus"]) == .focus)
 }
 
 // MARK: - Renaming a chat from its tab (fixture)
@@ -328,15 +313,9 @@ private func views<T: NSView>(_ root: NSView, of type: T.Type) -> [T] {
 }
 
 @MainActor @Test func a919_restoreAndDeleteInTheArchivedGroupDoWhatDesign15sDo() throws {
-    // Design 15's sample: its group under the list, with no host.
-    let design15 = try Fixture.chatWindow(panel: .list)
-    _ = host(design15.shell, size: Theme.Metric.referenceSize)
-    #expect(press(design15.shell, ArchivedListID.restore("ws-onboarding")))
-    let restored = design15.archive.rows(ofHost: Fixture.workHostID)
-    #expect(restored.first?.state == .failed("No connection to this host"))
-    #expect(press(design15.shell, ArchivedListID.delete("ws-push-tokens")))
-    let asked = try #require(design15.archive.deleteSheet)
-
+    // Card A920: design 15's group under its list went with its window; what
+    // it did with no host is written here: "Restore" fails with "No
+    // connection to this host", "Delete" asks for the name of the workspace.
     let tab = try ArchivedTab()
     defer { tab.scene.finish() }
     let list = tab.list
@@ -345,7 +324,8 @@ private func views<T: NSView>(_ root: NSView, of type: T.Type) -> [T] {
     // "Restore": the same call, the same row after it; the failure is a line under the name, in `del`.
     #expect(press(list, ArchivedListID.restore("ws-onboarding")))
     tab.layout()
-    #expect(tab.archive.rows(ofHost: Fixture.workHostID) == restored)
+    let restored = tab.archive.rows(ofHost: Fixture.workHostID)
+    #expect(restored.first { $0.id == "ws-onboarding" }?.state == .failed("No connection to this host"))
     let failure = try #require(find(list, ArchivedListID.meta("ws-onboarding")) as? NSTextField)
     #expect(failure.stringValue == "No connection to this host" && failure.textColor == Theme.Color.del && failure.toolTip == "No connection to this host")
     let row = topFrame(try #require(find(list, ArchivedListID.row("ws-onboarding"))), in: list)
@@ -356,6 +336,8 @@ private func views<T: NSView>(_ root: NSView, of type: T.Type) -> [T] {
     // "Delete": the sheet that asks for the name, over the whole dock window.
     #expect(press(list, ArchivedListID.delete("ws-push-tokens")))
     tab.layout()
+    var asked = DeleteWorkspaceModel()
+    asked.workspaceName = "Push token cleanup"
     #expect(tab.archive.deleteSheet == asked)
     #expect(text(tab.scene.root, DeleteWorkspaceID.heading) == "Delete Push token cleanup?")
     let overlay = try #require(tab.scene.root.subviews.last)
@@ -438,8 +420,8 @@ private func a919Run(_ program: String, _ arguments: [String], in folder: URL) t
     try #require(process.terminationStatus == 0, "\(program) \(arguments.joined(separator: " ")): \(text)")
 }
 
-/// An app on its own Local engine in /tmp, in the window that `arguments`
-/// ask for, made by `AppWindow` as `main.swift` makes it; the agent `codex`
+/// An app on its own Local engine in /tmp, in its dock window, made by
+/// `AppWindow` as `main.swift` makes it; the agent `codex`
 /// is the replay agent of `tests/codex-stream/` (as in `a913_`).
 @MainActor
 private final class A919Rig {
@@ -450,7 +432,7 @@ private final class A919Rig {
     let style: StyleModel
     var repo: URL { scratch.appendingPathComponent("repo") }
 
-    init(arguments: [String]) throws {
+    init() throws {
         let bin = repoRoot.appendingPathComponent("engine/target/debug")
         let engine = bin.appendingPathComponent("pitwalld")
         let tool = bin.appendingPathComponent("pitwall")
@@ -489,7 +471,7 @@ private final class A919Rig {
         style = StyleModel(defaults: try #require(UserDefaults(suiteName: suite + ".style")))
         let config = AppConfig(enginePath: engine, toolPath: tool, hostsFile: root.appendingPathComponent("hosts.json"), localRoot: root)
         // As `main.swift`: the layouts in dock/ beside the host file.
-        (app, controller) = AppWindow(arguments: arguments).open(style: style, layouts: root.appendingPathComponent("dock")) { dock in
+        (app, controller) = AppWindow.open(style: style, layouts: root.appendingPathComponent("dock")) { dock in
             AppModel(config: config, tokens: A919Tokens(), defaults: defaults, dock: dock)
         }
         Theme.style = nil
@@ -543,14 +525,13 @@ private final class A919Rig {
     }
 }
 
-@MainActor @Test func a919_onARealEngineTheAppsDefaultWindowIsTheDockAndFocusGivesDesign15s() async throws {
-    // No flag: the dock window, with the app's work in it.
-    let rig = try A919Rig(arguments: ["PitwallApp"])
+@MainActor @Test func a919_onARealEngineTheAppsWindowIsTheDock() async throws {
+    // The dock window, with the app's work in it (card A920: the only one).
+    let rig = try A919Rig()
     try await rig.run {
         let dock = try #require(rig.dock)
         let host = try #require(rig.app.host as? DockAppHost)
         #expect(host.controller === dock && dock.window?.contentView === dock.root)
-        #expect(rig.app.shell.window == nil, "design 15's shell is in no window")
         let workspace = try await rig.newWorkspace()
         rig.layout()
         #expect(dock.root.title == workspace.name && dock.root.branch == workspace.branch)
@@ -559,20 +540,10 @@ private final class A919Rig {
         let panel = try #require(dock.workShell?.view.list as? WorkPanelView)
         #expect(find(panel.list, WorkID.row(workspace.workspaceID)) != nil, "the Workspaces tab lists it")
     }
-
-    // `--focus`: design 15's window, as before this card.
-    let focus = try A919Rig(arguments: ["PitwallApp", "--focus"])
-    try await focus.run {
-        let window = try #require(focus.controller as? FocusWindowController)
-        #expect(window.window?.contentView === focus.app.shell)
-        #expect((focus.app.host as? FocusShellView) === focus.app.shell)
-        let workspace = try await focus.newWorkspace()
-        #expect(focus.app.shell.model.title == workspace.name)
-    }
 }
 
 @MainActor @Test func a919_onARealEngineRenameInAChatTabRenamesTheChatInTheTabAndOnTheHost() async throws {
-    let rig = try A919Rig(arguments: ["PitwallApp"])
+    let rig = try A919Rig()
     try await rig.run {
         let dock = try #require(rig.dock)
         let workspace = try await rig.newWorkspace()
@@ -608,7 +579,7 @@ private final class A919Rig {
 }
 
 @MainActor @Test func a919_onARealEngineAnArchivedWorkspaceIsInTheArchivedGroupOfTheListAndRestoreBringsItBack() async throws {
-    let rig = try A919Rig(arguments: ["PitwallApp"])
+    let rig = try A919Rig()
     try await rig.run {
         let dock = try #require(rig.dock)
         let workspace = try await rig.newWorkspace()

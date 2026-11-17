@@ -8,33 +8,7 @@ import Testing
 // (`testing-ui/app/variants/v11-graphite-dock.tsx`, `WorkspacesPanel`). The
 // window is the fixture's (`A905Scene`), never on the screen; a click on a
 // button is its `performClick`, the pointer over a view its `mouseEntered`.
-// Design 15's list draws as before.
-
-/// FNV-1a, 64 bits: the print of a picture, to compare it with one taken before.
-private func print64(_ data: Data) -> UInt64 {
-    data.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
-}
-
-/// The prints of design 15's window with its list open, taken before this
-/// card: the chats' sample (`Fixture.chatWindow`, the picture of `PitwallApp
-/// --fixture --screenshot --panel list`) and part 2's sample
-/// (`Fixture.window`), whose list has a failed row, a row that sets up and
-/// a plain folder.
-private let design15Prints: [String: UInt64] = ["chats": 0xd4da_cab7_ec44_2d90, "part2": 0xb2be_4188_b277_af4c]
-
-@MainActor @Test(arguments: ["chats", "part2"])
-func a914_withNoStyleDesign15sListDrawsAsBefore(_ sample: String) throws {
-    #expect(Theme.style == nil, "no dock window is alive: design 15's own look")
-    let fixture = sample == "chats" ? try Fixture.chatWindow(panel: .list) : try Fixture.window(panel: .list)
-    let size = Theme.Metric.referenceSize
-    // As `PitwallApp --screenshot` draws it: in a window that never shows.
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-    window.contentView = fixture.shell
-    let png = try Snapshotter.png(of: fixture.shell, size: size)
-    try png.write(to: shotsDir.appendingPathComponent("a914-design15-\(sample).png"))
-    #expect(print64(png) == design15Prints[sample], "design 15's list of the \(sample) sample is not the picture of before")
-    #expect(find(fixture.shell, WorkID.footer)?.isHiddenOrHasHiddenAncestor != false, "design 15 has no footer")
-}
+// (Card A920: the picture of design 15's list went with its window.)
 
 /// The tab Workspaces of the fixture's dock window.
 @MainActor

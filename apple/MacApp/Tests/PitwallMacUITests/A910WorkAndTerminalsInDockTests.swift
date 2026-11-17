@@ -318,26 +318,3 @@ private func shownRows(_ panel: WorkPanelView) -> [String] {
     let row = try #require(find(panel.list, WorkID.row(Fixture.chatWorkspaceID)))
     #expect(close(try dock.color(in: png, of: row, at: CGPoint(x: 8, y: row.bounds.midY)), RGB.mix(clay.text, clay.frame, clay.pressAlpha).color()))
 }
-
-/// FNV-1a, 64 bits: the print of a picture, to compare it with one taken before.
-private func print64(_ data: Data) -> UInt64 {
-    data.reduce(0xcbf2_9ce4_8422_2325) { ($0 ^ UInt64($1)) &* 0x100_0000_01b3 }
-}
-
-/// The prints of `PitwallApp --fixture --screenshot <file>` with `--panel
-/// list` and with `--drawer terminal`, taken before this card: design 15
-/// draws them still.
-private let design15Prints = (list: UInt64(0xd4da_cab7_ec44_2d90), terminal: UInt64(0xcaee_a8eb_9030_53fe))
-
-@MainActor @Test(arguments: ["list", "terminal"])
-func a910_design15DrawsTheListAndTheTerminalDrawerAsBefore(_ what: String) throws {
-    #expect(Theme.style == nil, "no dock window is alive: design 15's own colors")
-    let fixture = what == "list" ? try Fixture.chatWindow(panel: .list) : try Fixture.chatWindow(drawer: .terminal)
-    let size = Theme.Metric.referenceSize
-    // As `PitwallApp --screenshot` draws it: in a window that never shows.
-    let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-    window.contentView = fixture.shell
-    let png = try Snapshotter.png(of: fixture.shell, size: size)
-    try png.write(to: shotsDir.appendingPathComponent("a910-design15-\(what).png"))
-    #expect(print64(png) == (what == "list" ? design15Prints.list : design15Prints.terminal), "design 15 with the \(what) is not the picture of before")
-}
