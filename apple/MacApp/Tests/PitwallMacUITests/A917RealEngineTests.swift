@@ -772,6 +772,7 @@ struct A917RealEngineTests {
                 }
                 return false
             }
+            try rig.picture("a917-terminal-narrow.png")
         }
     }
 
@@ -799,6 +800,8 @@ struct A917RealEngineTests {
             let sash = try #require(rig.view.placement.sashes.first { $0.axis == .row && abs($0.rect.minX - left.maxX) < 24 })
             let grab = CGPoint(x: sash.rect.midX, y: sash.rect.midY)
             try A905Pointer(window: try #require(rig.window)).drag(from: grab, to: CGPoint(x: grab.x + 80, y: grab.y), in: rig.view)
+            rig.layout()
+            #expect(rig.view.placement.rect(of: workspaces)?.width == left.width + 80, "the group of Workspaces is wider")
             // In front: the chat in its group, Checks among the tools.
             rig.bringForward("chat:\(chatID)")
             rig.bringForward("checks")
