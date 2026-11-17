@@ -29,6 +29,8 @@ import PitwallMacUI
 //                                              layout is saved in ~/Library/Application Support/Pitwall/dock/ (none with --screenshot)
 //   PitwallApp --fixture --dock --screenshot out.png  draws the dock window into a PNG and ends
 //   PitwallApp --fixture --theme <id>          that theme in front for this run only, in defaults of their own that the run clears
+//   PitwallApp --fixture --settings            the Settings window alone (card A906). ⌘, opens it in the app and in every fixture
+//   PitwallApp --fixture --settings --screenshot out.png  draws the Settings window into a PNG and ends (with --size: at that size)
 
 let arguments = CommandLine.arguments
 
@@ -162,6 +164,7 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
             menu(
                 "Pitwall",
                 [
+                    SettingsWindowController.menuItem(style: styleModel),
                     item("Agents…", #selector(showAgents(_:)), ""),
                     .separator(),
                     item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h", target: false),
@@ -350,7 +353,15 @@ MainActor.assumeIsolated {
 
         let controller: NSWindowController
         let kept: AnyObject
-        if arguments.contains("--dock") {
+        if arguments.contains("--settings") {
+            // The Settings window alone, card A906.
+            if let path = value(after: "--screenshot") {
+                try SettingsWindowController.picture(style: style, size: value(after: "--size") == nil ? nil : size).write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
+            controller = SettingsWindowController.shared(style: style)
+            kept = controller
+        } else if arguments.contains("--dock") {
             // The window of Graphite Dock (v11), card A905.
             let dock = try Fixture.dockWindow(style: style)
             if let path = value(after: "--screenshot") {
@@ -390,19 +401,21 @@ MainActor.assumeIsolated {
 
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
+        let menu = NSMenu()
+        let appItem = NSMenuItem(title: "Pitwall", action: nil, keyEquivalent: "")
+        appItem.submenu = NSMenu(title: "Pitwall")
+        appItem.submenu?.addItem(SettingsWindowController.menuItem(style: style))
+        appItem.submenu?.addItem(.separator())
+        appItem.submenu?.addItem(
+            NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
+        menu.addItem(appItem)
+        let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
+        windowItem.submenu = NSMenu(title: "Window")
+        menu.addItem(windowItem)
         #if DEBUG
-            let menu = NSMenu()
-            let appItem = NSMenuItem(title: "Pitwall", action: nil, keyEquivalent: "")
-            appItem.submenu = NSMenu(title: "Pitwall")
-            appItem.submenu?.addItem(
-                NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
-            menu.addItem(appItem)
-            let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
-            windowItem.submenu = NSMenu(title: "Window")
-            menu.addItem(windowItem)
             menu.addItem(DevMenu.make(style: style))
-            app.mainMenu = menu
         #endif
+        app.mainMenu = menu
         if arguments.contains("--background") {
             // For a look by a script: the window opens behind the other
             // apps and does not take the keyboard from the person.
