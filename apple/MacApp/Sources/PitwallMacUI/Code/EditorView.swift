@@ -97,6 +97,15 @@ public enum EditorID {
 
 /// The editor. The view covers the whole middle pane, on `surface`.
 ///
+/// Card A916. An editor made while the dock's window lives is the web's
+/// `FilePanel` (`Theme.Code.Web`): on `bg`, with no lines; the head is the
+/// path alone (the folders in the web's `mute`, each "/" in its `faint`, the
+/// name in `text`, in the interface's face), then "Save" only while there
+/// is something to save and the close button as the web's `IconButton`; the
+/// code at the web's size; the foot as the web's quiet status bar. Nothing
+/// that a click, a key or a save does changes. It takes the colors of a new
+/// theme with `applyColors()`.
+///
 /// The view is "dumb" except for its text: the text that the owner types
 /// is the one state that it keeps (in its code view). Every click sends an
 /// action through `onAction` and changes nothing else. Every button is an
@@ -208,7 +217,6 @@ public final class EditorView: NSView {
     public init(model: EditorModel) {
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.backgroundColor = Theme.Color.surface.cgColor
         build()
         apply(model)
     }
@@ -237,6 +245,8 @@ public final class EditorView: NSView {
 
     // MARK: - The parts
 
+    /// Card A916. True for an editor made while the dock's window lives.
+    private let web = Theme.Code.Web.isOn
     private var storedModel = EditorModel()
     private var shownDocument: EditorDocument?
     private var hasAppliedDocument = false
@@ -245,7 +255,8 @@ public final class EditorView: NSView {
     private let headRule = NSView()
     private let fileIcon = NSImageView()
     private let pathLabel = NSTextField(labelWithString: "")
-    private let closeButton = NSButton()
+    /// Card A916: the web's icon button in the dock, design 15's plain one else.
+    private lazy var closeButton: NSButton = web ? EditorCloseButton() : NSButton()
     private let saveButton = NSButton()
 
     private let noticeView = NSView()
@@ -328,9 +339,7 @@ public final class EditorView: NSView {
 
     private func build() {
         headRule.wantsLayer = true
-        headRule.layer?.backgroundColor = Theme.Color.line.cgColor
 
-        fileIcon.contentTintColor = Theme.Color.soft
         fileIcon.imageScaling = .scaleProportionallyDown
 
         pathLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.path)
@@ -343,11 +352,9 @@ public final class EditorView: NSView {
         configureChipButton(saveButton, id: EditorID.save, action: #selector(savePressed))
 
         noticeView.wantsLayer = true
-        noticeView.layer?.backgroundColor = Theme.Color.raised.cgColor
         noticeLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.notice)
         noticeLabel.font = Theme.Font.ui(Theme.Code.noticeSize)
         noticeRule.wantsLayer = true
-        noticeRule.layer?.backgroundColor = Theme.Color.line.cgColor
         configureChipButton(reloadButton, id: EditorID.reload, action: #selector(reloadPressed))
         configureChipButton(saveAsNewButton, id: EditorID.saveAsNew, action: #selector(saveAsNewPressed))
         configureChipButton(noticeCloseButton, id: EditorID.noticeClose, action: #selector(closePressed))
@@ -357,37 +364,21 @@ public final class EditorView: NSView {
 
         conflictView.identifier = NSUserInterfaceItemIdentifier(EditorID.conflict)
         conflictBar.wantsLayer = true
-        conflictBar.layer?.backgroundColor = Theme.Color.raised.cgColor
         conflictRule.wantsLayer = true
-        conflictRule.layer?.backgroundColor = Theme.Color.line.cgColor
         conflictLabel.font = Theme.Font.ui(Theme.Code.noticeSize)
-        conflictLabel.textColor = Theme.Color.amber
         configureChipButton(keepMineButton, id: EditorID.keepMine, action: #selector(keepMinePressed))
         configureChipButton(takeTheirsButton, id: EditorID.takeTheirs, action: #selector(takeTheirsPressed))
-        let chipFont = Theme.Font.ui(Theme.Review.chipSize, .medium)
-        setTitle(keepMineButton, "Keep mine", font: chipFont, color: Theme.Color.bg)
-        keepMineButton.layer?.backgroundColor = Theme.Color.text.cgColor
-        setTitle(takeTheirsButton, "Take theirs", font: chipFont, color: Theme.Color.text)
-        setTitle(reloadButton, "Reload", font: chipFont, color: Theme.Color.text)
-        setTitle(saveAsNewButton, "Save as new file", font: chipFont, color: Theme.Color.bg)
-        saveAsNewButton.layer?.backgroundColor = Theme.Color.text.cgColor
-        setTitle(noticeCloseButton, "Close", font: chipFont, color: Theme.Color.text)
         divider.wantsLayer = true
-        divider.layer?.backgroundColor = Theme.Color.line.cgColor
         mineTitle.font = Theme.Font.ui(Theme.Review.peekFootSize)
-        mineTitle.textColor = Theme.Color.mute
         theirsTitle.font = Theme.Font.ui(Theme.Review.peekFootSize)
-        theirsTitle.textColor = Theme.Color.mute
         mineCode.identifier = NSUserInterfaceItemIdentifier(EditorID.mine)
         mineCode.isEditable = false
         theirsCode.identifier = NSUserInterfaceItemIdentifier(EditorID.theirs)
         theirsCode.isEditable = false
 
         footRule.wantsLayer = true
-        footRule.layer?.backgroundColor = Theme.Color.line.cgColor
         for label in [languageLabel, lineEndsLabel, utf8Label, stateLabel] {
-            label.font = Theme.Font.ui(Theme.Review.peekFootSize)
-            label.textColor = Theme.Color.mute
+            label.font = Theme.Font.ui(web ? Theme.Code.Web.footSize : Theme.Review.peekFootSize)
         }
         languageLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.language)
         lineEndsLabel.identifier = NSUserInterfaceItemIdentifier(EditorID.lineEnds)
@@ -417,6 +408,55 @@ public final class EditorView: NSView {
         }
         conflictView.isHidden = true
         noticeView.isHidden = true
+        if web {
+            // The web's path line has no glyph and no line under it; its foot no line above.
+            for view in [headRule, fileIcon, footRule] { view.isHidden = true }
+            saveButton.layer?.cornerRadius = Theme.Code.Web.saveRadius
+        }
+        paint()
+    }
+
+    /// The colors of the parts that `updateViews` does not draw again.
+    private func paint() {
+        layer?.backgroundColor = (web ? Theme.Color.bg : Theme.Color.surface).cgColor
+        for rule in [headRule, noticeRule, conflictRule, divider, footRule] {
+            rule.layer?.backgroundColor = Theme.Color.line.cgColor
+        }
+        fileIcon.contentTintColor = Theme.Color.soft
+        closeButton.contentTintColor = Theme.Color.soft
+        noticeView.layer?.backgroundColor = Theme.Color.raised.cgColor
+        conflictBar.layer?.backgroundColor = Theme.Color.raised.cgColor
+        conflictLabel.textColor = Theme.Color.amber
+        // In the web's look a chip on the notice's `raised` stands out on `hover`.
+        for button in [reloadButton, noticeCloseButton, takeTheirsButton] {
+            button.layer?.backgroundColor = (web ? Theme.Color.hover : Theme.Color.raised).cgColor
+        }
+        let chipFont = Theme.Font.ui(Theme.Review.chipSize, .medium)
+        setTitle(keepMineButton, "Keep mine", font: chipFont, color: Theme.Color.bg)
+        keepMineButton.layer?.backgroundColor = Theme.Color.text.cgColor
+        setTitle(takeTheirsButton, "Take theirs", font: chipFont, color: Theme.Color.text)
+        setTitle(reloadButton, "Reload", font: chipFont, color: Theme.Color.text)
+        setTitle(saveAsNewButton, "Save as new file", font: chipFont, color: Theme.Color.bg)
+        saveAsNewButton.layer?.backgroundColor = Theme.Color.text.cgColor
+        setTitle(noticeCloseButton, "Close", font: chipFont, color: Theme.Color.text)
+        mineTitle.textColor = Theme.Color.mute
+        theirsTitle.textColor = Theme.Color.mute
+        for label in [languageLabel, lineEndsLabel, utf8Label, stateLabel] {
+            label.textColor = web ? Theme.List.mute : Theme.Color.mute
+        }
+    }
+
+    /// Card A916. The colors of a new theme, which `Theme.style` holds
+    /// already, for every part of the editor and its code views. The text
+    /// of the owner, his cursor and his undo stack stay. Design 15 never
+    /// calls it.
+    func applyColors() {
+        paint()
+        for code in [codeView, mineCode, theirsCode] { code.applyColors() }
+        updateViews()
+        needsLayout = true
+        needsDisplay = true
+        closeButton.needsDisplay = true
     }
 
     private func configureIconButton(_ button: NSButton, id: String, symbol: String, action: Selector) {
@@ -462,6 +502,10 @@ public final class EditorView: NSView {
 
     private func updateHead() {
         let path = storedModel.document?.path ?? ""
+        if web {
+            pathLabel.attributedStringValue = Self.webPath(path)
+            return
+        }
         let lower = path.lowercased()
         let symbol = lower.hasSuffix(".md") ? "doc.text" : (lower.hasSuffix(".json") ? "curlybraces" : "doc")
         fileIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?
@@ -475,8 +519,39 @@ public final class EditorView: NSView {
         pathLabel.attributedStringValue = attributed
     }
 
+    /// Card A916. The web's path (819 to 834): each folder in `mute`, a
+    /// "/" `slashSpace` from both its neighbors in `faint`, the name in
+    /// `text`. Its characters are the path's own.
+    static func webPath(_ path: String) -> NSAttributedString {
+        let look = Theme.Code.Web.self
+        let font = Theme.Font.ui(look.pathSize)
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false)
+        let text = NSMutableAttributedString()
+        for (index, part) in parts.enumerated() {
+            if index > 0 {
+                text.append(NSAttributedString(string: "/", attributes: [.font: font, .foregroundColor: Theme.List.faint, .kern: look.slashSpace]))
+            }
+            let last = index == parts.count - 1
+            let piece = NSMutableAttributedString(string: String(part), attributes: [.font: font, .foregroundColor: last ? Theme.Color.text : Theme.List.mute])
+            if !last, piece.length > 0 {
+                piece.addAttribute(.kern, value: look.slashSpace, range: NSRange(location: piece.length - 1, length: 1))
+            }
+            text.append(piece)
+        }
+        return text
+    }
+
     private func updateSaveButton() {
         let title = storedModel.isSaving ? "Saving…" : "Save"
+        if web {
+            // Only while there is something to save; "Saving…" quiet until the host answers.
+            let font = Theme.Font.ui(Theme.Code.Web.pathSize, .medium)
+            setTitle(saveButton, title, font: font, color: canSave ? Theme.Color.bg : Theme.Color.mute)
+            saveButton.layer?.backgroundColor = (canSave ? Theme.Color.text : Theme.Color.raised).cgColor
+            saveButton.isHidden = !canSave && !storedModel.isSaving
+            saveButton.isEnabled = canSave
+            return
+        }
         let font = Theme.Font.ui(Theme.Review.peekButtonSize, .medium)
         if canSave {
             setTitle(saveButton, title, font: font, color: Theme.Color.bg)
@@ -591,6 +666,10 @@ public final class EditorView: NSView {
 
     public override func layout() {
         super.layout()
+        if web {
+            layoutTheWebsWay()
+            return
+        }
         let width = bounds.width
         let height = bounds.height
         let headHeight = Theme.Review.peekHeadHeight
@@ -627,12 +706,58 @@ public final class EditorView: NSView {
         layoutFoot(width: width, height: height, footHeight: footHeight)
     }
 
+    /// Card A916. The web's `FilePanel`: the path line, the code, the quiet foot.
+    private func layoutTheWebsWay() {
+        let look = Theme.Code.Web.self
+        let width = bounds.width
+        let height = bounds.height
+        let headHeight = look.headHeight
+        let footHeight = look.footHeight
+
+        let side = look.button
+        let closeX = width - look.buttonRight - side
+        closeButton.frame = NSRect(x: closeX, y: height - (headHeight - side) / 2 - side, width: side, height: side)
+        var pathMaxX = closeX - look.saveGap
+        if !saveButton.isHidden {
+            let font = Theme.Font.ui(look.pathSize, .medium)
+            let saveWidth = chipWidth(saveButton.attributedTitle.string, font: font, padding: look.savePaddingX)
+            saveButton.frame = NSRect(
+                x: closeX - look.saveGap - saveWidth, y: height - (headHeight - look.saveHeight) / 2 - look.saveHeight, width: saveWidth,
+                height: look.saveHeight)
+            pathMaxX = saveButton.frame.minX - look.saveGap
+        }
+        let pathSize = pathLabel.fittingSize
+        pathLabel.frame = NSRect(
+            x: look.headPaddingX, y: (height - (headHeight - pathSize.height) / 2 - pathSize.height).rounded(),
+            width: max(0, pathMaxX - look.headPaddingX), height: pathSize.height)
+
+        layoutNotice(width: width, height: height, headHeight: headHeight)
+        let codeTop = noticeView.isHidden ? headHeight : headHeight + Theme.Code.noticeHeight
+        codeView.frame = NSRect(x: 0, y: footHeight, width: width, height: max(0, height - footHeight - codeTop))
+        layoutConflict(width: width, height: height, headHeight: headHeight, footHeight: footHeight)
+
+        var x = look.headPaddingX
+        for label in [languageLabel, lineEndsLabel, utf8Label] where !label.isHidden {
+            let size = label.fittingSize
+            label.frame = NSRect(x: x, y: ((footHeight - size.height) / 2).rounded(), width: ceil(size.width), height: size.height)
+            x += ceil(size.width) + look.footGap
+        }
+        let stateSize = stateLabel.fittingSize
+        let stateX = width - look.headPaddingX - ceil(stateSize.width)
+        stateLabel.frame = NSRect(x: stateX, y: ((footHeight - stateSize.height) / 2).rounded(), width: ceil(stateSize.width), height: stateSize.height)
+        let dot = Theme.Review.peekFootDot
+        hostDot.frame = NSRect(x: stateX - Theme.Review.peekFootDotGap - dot, y: (footHeight - dot) / 2, width: dot, height: dot)
+    }
+
+    /// From the edge to the text of a notice: the web's look lines it up with the path.
+    private var noticePaddingX: CGFloat { web ? Theme.Code.Web.headPaddingX : Theme.Code.noticePaddingX }
+
     private func layoutNotice(width: CGFloat, height: CGFloat, headHeight: CGFloat) {
         let h = Theme.Code.noticeHeight
         noticeView.frame = NSRect(x: 0, y: height - headHeight - h, width: width, height: h)
         let labelSize = noticeLabel.fittingSize
         noticeLabel.frame = NSRect(
-            x: Theme.Code.noticePaddingX, y: (h - labelSize.height) / 2, width: ceil(labelSize.width), height: labelSize.height)
+            x: noticePaddingX, y: (h - labelSize.height) / 2, width: ceil(labelSize.width), height: labelSize.height)
         noticeRule.frame = NSRect(x: 0, y: 0, width: width, height: 1)
         let chipH = Theme.Review.chipHeight
         let font = Theme.Font.ui(Theme.Review.chipSize, .medium)
@@ -653,14 +778,14 @@ public final class EditorView: NSView {
 
         let labelSize = conflictLabel.fittingSize
         conflictLabel.frame = NSRect(
-            x: Theme.Code.noticePaddingX, y: total - (barH - labelSize.height) / 2 - labelSize.height, width: ceil(labelSize.width),
+            x: noticePaddingX, y: total - (barH - labelSize.height) / 2 - labelSize.height, width: ceil(labelSize.width),
             height: labelSize.height)
 
         let chipH = Theme.Review.chipHeight
         let font = Theme.Font.ui(Theme.Review.chipSize, .medium)
         let keepWidth = chipWidth("Keep mine", font: font, padding: Theme.Review.chipPaddingX)
         let takeWidth = chipWidth("Take theirs", font: font, padding: Theme.Review.chipPaddingX)
-        let keepX = width - Theme.Code.noticePaddingX - keepWidth
+        let keepX = width - noticePaddingX - keepWidth
         let takeX = keepX - Theme.Sheet.buttonGap - takeWidth
         keepMineButton.frame = NSRect(x: keepX, y: total - (barH - chipH) / 2 - chipH, width: keepWidth, height: chipH)
         takeTheirsButton.frame = NSRect(x: takeX, y: total - (barH - chipH) / 2 - chipH, width: takeWidth, height: chipH)
@@ -716,5 +841,38 @@ public final class EditorView: NSView {
 
     @objc private func takeTheirsPressed() {
         onAction?(.takeTheirs)
+    }
+}
+
+/// Card A916. The close button of the editor in the web's look: the web's
+/// `IconButton`, the dock's X (`DockGlyph.close`) of
+/// `Theme.Code.Web.buttonIcon` in the web's `mute`, on `tint` under the
+/// pointer.
+private final class EditorCloseButton: NSButton {
+    private var hovered = false {
+        didSet { needsDisplay = true }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let look = Theme.Code.Web.self
+        if hovered {
+            Theme.Color.hoverWash.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: look.buttonRadius, yRadius: look.buttonRadius).fill()
+        }
+        DockGlyph.close.draw(in: bounds, size: look.buttonIcon, color: Theme.List.mute)
     }
 }

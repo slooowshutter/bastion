@@ -177,8 +177,12 @@ public enum Theme {
 
         /// The terminal: text size, and the space around the text.
         public static let terminalFontSize: CGFloat = 12
+        /// Card A916. With a style, the sides stay 16 and not the web's
+        /// `px-5`: a test of card A910 holds a narrower terminal of the dock
+        /// at 42 columns, which 20 at each side would cut to 41.
         public static let terminalPaddingX: CGFloat = 16
-        public static let terminalPaddingTop: CGFloat = 8
+        /// Card A916: with a style, the web's (`Theme.Code.Web.terminalPaddingTop`).
+        public static var terminalPaddingTop: CGFloat { chat.isWeb ? Code.Web.terminalPaddingTop : 8 }
         public static let terminalPaddingBottom: CGFloat = 16
     }
 
@@ -757,6 +761,87 @@ public enum Theme {
         public static let noticeSize: CGFloat = 12.5
         public static let noticePaddingX: CGFloat = 16
         public static let noticeGap: CGFloat = 12
+
+        /// Card A916. A file's tab and the terminals of the dock, as the web
+        /// draws them (`testing-ui/app/variants/v11-graphite-dock.tsx`:
+        /// `codeChrome` 95, `FilePanel` 809 to 862, `TerminalPanel` 1169 to
+        /// 1219; `CodeView` of `shared/parts.tsx` 156). The editor, its code
+        /// and the dock's terminals read these only while `isOn`: design
+        /// 15's keep the values above. The code is at the web's "Font size",
+        /// 12.5, on a line 1.6 times it, rounded (`v11-settings.ts` 342,
+        /// `v11-palette.tsx` 181); the terminal at its size, 12.5 (360).
+        /// Tailwind's units: `h-8` is 32, `px-5` 20. The web's `faint` is
+        /// `Theme.List.faint`; white is the theme's `text`.
+        public enum Web {
+            /// True while a style is set (the dock's window lives).
+            public static var isOn: Bool { chat.isWeb }
+
+            // MARK: The code (854, parts.tsx 224 to 247)
+
+            public static let size: CGFloat = 12.5
+            public static let lineHeight: CGFloat = 20
+            /// `gutterWidth={58}`; a number stands `pr-6` from the code.
+            public static let gutterWidth: CGFloat = 58
+            public static let gutterPaddingRight: CGFloat = 24
+            /// `padTop={6}`.
+            public static let paddingTop: CGFloat = 6
+            /// The numbers in `faint`, the cursor's in `soft`; the cursor's
+            /// line on white at 3.5 percent; a jump's flash at 16 percent
+            /// (95); a selection at 20 percent (`--selection`, 83).
+            public static var gutter: NSColor { palette.listFaint }
+            public static var gutterActive: NSColor { palette.soft }
+            public static var activeLine: NSColor { palette.text.withAlphaComponent(0.035) }
+            public static var flash: NSColor { palette.text.withAlphaComponent(0.16) }
+            public static var selection: NSColor { palette.text.withAlphaComponent(0.2) }
+
+            // MARK: The path line (819 to 845)
+
+            /// `h-8 text-[12.5px]`: the folders in `mute`, each "/" `mx-1.5`
+            /// in `faint`, the name in `text`. The web's back button has no
+            /// action here (the editor keeps no places to go back to), so
+            /// the path starts `px-5` from the edge, over the numbers.
+            public static let headHeight: CGFloat = 32
+            public static let headPaddingX: CGFloat = 20
+            public static let pathSize: CGFloat = 12.5
+            public static let slashSpace: CGFloat = 6
+            /// The close button as the web's `IconButton` (262): `size-7
+            /// rounded-lg`, an X of 14 in `mute`, `tint` under the pointer;
+            /// 12 from the edge, so its X ends where the path's room ends.
+            public static let button: CGFloat = 28
+            public static let buttonRadius: CGFloat = 8
+            public static let buttonIcon: CGFloat = 14
+            public static let buttonRight: CGFloat = 12
+            /// "Save", only while there is something to save, as the web's
+            /// main button (Allow, 526: `text` behind, the word medium in
+            /// the window's ink) at the size of the line: 24 high, corners
+            /// of 7, 10 at each side, 12.5; 4 before the close button.
+            public static let saveHeight: CGFloat = 24
+            public static let saveRadius: CGFloat = 7
+            public static let savePaddingX: CGFloat = 10
+            public static let saveGap: CGFloat = 4
+
+            // MARK: The foot
+
+            /// As the web's quiet status bar (`statusbar/v02-quiet.tsx`): 28
+            /// high, no line above, the words 12 in `mute`, `px-5`, its
+            /// parts 16 apart, the machine's dot 6 before the state.
+            public static let footHeight: CGFloat = 28
+            public static let footSize: CGFloat = 12
+            public static let footGap: CGFloat = 16
+
+            // MARK: A terminal (1190)
+
+            /// `text-[length:var(--term-size)]`: 12.5. Its line is 17, not the
+            /// web's 20 (`leading-[var(--term-leading)]`): a test of card A910
+            /// holds the whole sample of zsh, 11 rows, in the terminals' group
+            /// of the first layout, 190 points high, so a row is at most 17.
+            public static let terminalSize: CGFloat = 12.5
+            public static let terminalLineHeight: CGFloat = 17
+            /// `pb-4` and nothing above the text: its top 16 dissolve into
+            /// the ground (`fadeTop`, 91). The sides: `Metric.terminalPaddingX`.
+            public static let terminalPaddingTop: CGFloat = 0
+            public static let terminalFade: CGFloat = 16
+        }
     }
 
     /// The review views of part 6: the bodies of the Files, Changes and
@@ -1101,6 +1186,27 @@ public enum Theme {
             public static let buttonPaddingX: CGFloat = 12
             public static let buttonSize: CGFloat = 13
             public static let buttonTop: CGFloat = 12
+
+            // MARK: Card A916: the title bar's right side (1667 to 1686)
+
+            /// "Create PR" (1682): `h-7 gap-1.5 rounded-lg px-2.5
+            /// text-[12.5px]` on `raised`, Lucide's `git-pull-request` of 14
+            /// in `soft` before the words in `text`; under the pointer a
+            /// step lighter (`hover:bg-white/[0.1]`). "Push" is drawn alike.
+            public static let barHeight: CGFloat = 28
+            public static let barRadius: CGFloat = 8
+            public static let barPaddingX: CGFloat = 10
+            public static let barGap: CGFloat = 6
+            public static let barGlyph: CGFloat = 14
+            public static let barSize: CGFloat = 12.5
+            public static var barHover: NSColor { Theme.mix(palette.text, palette.raised, 0.05) }
+            /// A pull request that exists is a quiet chip, as the web's
+            /// button of the data beside it (1668): `px-2`, nothing behind,
+            /// `tint` under the pointer, the glyph in the color of the
+            /// state and "PR #412" in `soft`.
+            public static let quietPaddingX: CGFloat = 8
+            /// Between two buttons of the bar (`gap-1.5`, 1665).
+            public static let barSpacing: CGFloat = 6
         }
     }
 

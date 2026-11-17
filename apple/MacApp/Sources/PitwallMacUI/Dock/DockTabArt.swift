@@ -123,6 +123,9 @@ enum DockGlyph {
     case close, plus, branch
     /// Card A908. Lucide's `file-code`, before the title of a file's tab.
     case file
+    /// Card A916. Lucide's `git-pull-request`, before "Create PR" and the
+    /// number of a pull request in the title bar.
+    case pullRequest
 
     @MainActor
     func draw(in box: CGRect, size: CGFloat, color: NSColor) {
@@ -176,6 +179,20 @@ enum DockGlyph {
             path.move(to: at(14, 12.5))
             path.line(to: at(16, 15))
             path.line(to: at(14, 17.5))
+        case .pullRequest:
+            // Two rings of radius 3 at (18, 18) and (6, 6), `M13 6h3a2 2 0 0
+            // 1 2 2v7` from the top ring down to the bottom one, and the
+            // line `M6 9v12` under the other.
+            let ring = CGSize(width: 6 * scale, height: 6 * scale)
+            path.appendOval(in: CGRect(origin: at(15, 15), size: ring))
+            path.appendOval(in: CGRect(origin: at(3, 3), size: ring))
+            let round: CGFloat = 2 * 0.5523
+            path.move(to: at(13, 6))
+            path.line(to: at(16, 6))
+            path.curve(to: at(18, 8), controlPoint1: at(16 + round, 6), controlPoint2: at(18, 8 - round))
+            path.line(to: at(18, 15))
+            path.move(to: at(6, 9))
+            path.line(to: at(6, 21))
         }
         path.lineWidth = (self == .file ? DockMetrics.fileGlyphStroke : DockMetrics.iconStroke) * scale
         path.lineCapStyle = .round

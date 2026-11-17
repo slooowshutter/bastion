@@ -37,6 +37,12 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private var showsHostGrid = false
     /// What one cell and the scroller measure, found once by `measure`.
     private var metrics: CellMetrics?
+    /// Card A916. The look of a terminal of the dock (`setLook`). `nil`:
+    /// design 15's, the rows fill the surface and nothing fades.
+    private var look: (lineHeight: CGFloat, fade: CGFloat)?
+    /// The top of the rows dissolving into the ground, while lines are
+    /// above the screen. Only with a `look`.
+    private var fadeView: TerminalFadeView?
 
     /// An empty terminal with the colors and the font of `Theme`, and a
     /// scrollback of `Limits.clientScrollbackLines` lines. Its size in cells
@@ -99,9 +105,64 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         terminalView.backgroundOpacity = opacity
         terminalView.nativeForegroundColor = text
         terminalView.caretColor = cursor
+        fadeView?.color = background
         refreshTerminalSnapshot()
         needsDisplay = true
         terminalView.needsDisplay = true
+    }
+
+    /// Card A916. The text of a terminal of the dock, as the web's
+    /// `TerminalPanel`: in `font`, each row `lineHeight` high with its
+    /// glyphs in the middle, the whole rows at the bottom of the surface
+    /// (what is left over stays above them, on the ground of `setColors`),
+    /// and the top `fade` points of the first row dissolving into that
+    /// ground while lines are above the screen. A new font gives a new
+    /// grid, told through `onResize` as any change of the frame. Design 15
+    /// never calls it: its terminals keep the font of `init` and fill their
+    /// surface.
+    public func setLook(font: NSFont, lineHeight: CGFloat, fade: CGFloat) {
+        let natural = font.ascender - font.descender + font.leading
+        guard natural > 0, lineHeight > 0 else { return }
+        look = (lineHeight, fade)
+        metrics = nil
+        terminalView.autoresizingMask = []
+        terminalView.font = font
+        // SwiftTerm rounds a row's height up: a hair under it gives exactly `lineHeight`.
+        terminalView.lineSpacing = (lineHeight - 0.01) / natural
+        if fadeView == nil {
+            let view = TerminalFadeView()
+            view.color = terminalView.nativeBackgroundColor
+            addSubview(view, positioned: .below, relativeTo: banner)
+            fadeView = view
+        }
+        placeRows()
+        layoutBanner()
+        refreshTerminalSnapshot()
+        updateFade()
+        needsDisplay = true
+    }
+
+    /// The room of the rows: the bounds, or with a `look` as many whole
+    /// rows as fit, at the bottom.
+    private var rowsFrame: NSRect {
+        guard let look else { return bounds }
+        let rows = floor(bounds.height / look.lineHeight)
+        return NSRect(x: 0, y: 0, width: bounds.width, height: rows > 0 ? rows * look.lineHeight : bounds.height)
+    }
+
+    /// With a `look`, the terminal view takes `rowsFrame`, unless it shows
+    /// the size of another device.
+    private func placeRows() {
+        guard look != nil, !showsHostGrid else { return }
+        let frame = rowsFrame
+        if terminalView.frame != frame { terminalView.frame = frame }
+    }
+
+    /// The fade shows while lines are above the screen (the web's always
+    /// shows, over its first line too; that line here is the first one).
+    private func updateFade() {
+        guard let fadeView else { return }
+        fadeView.isHidden = terminalView.scrollPosition <= 0
     }
 
     // The terminal fills its own default background (see `init`), but a
@@ -109,8 +170,9 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     // first and the terminal's text sits on top of it.
     public override func draw(_ dirtyRect: NSRect) {
         // Showing the size of another device: the grid is a black sheet with
-        // an edge, on a back one step lighter, so its size can be seen.
-        (showsHostGrid ? Theme.Color.surface : Theme.Color.bg).setFill()
+        // an edge, on a back one step lighter, so its size can be seen. With
+        // a look, the room above the rows is the terminal's own ground.
+        (showsHostGrid ? Theme.Color.surface : look == nil ? Theme.Color.bg : terminalView.nativeBackgroundColor).setFill()
         bounds.fill()
         if showsHostGrid {
             let sheet = terminalView.frame
@@ -141,6 +203,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         // RIS rebuilds the buffer from `options.scrollback`.
         terminalView.changeScrollback(Limits.clientScrollbackLines)
         refreshTerminalSnapshot()
+        updateFade()
     }
 
     public func fit() {
@@ -151,6 +214,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
             terminalView.setFrameSize(terminalView.frame.size)
         }
         gridFitsFrame = true
+        updateFade()
     }
 
     /// Called when the owner uses this terminal: a click into the view or on
@@ -222,8 +286,8 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     private func fillFrame() {
         guard showsHostGrid else { return }
         showsHostGrid = false
-        terminalView.autoresizingMask = [.width, .height]
-        terminalView.frame = bounds
+        terminalView.autoresizingMask = look == nil ? [.width, .height] : []
+        terminalView.frame = rowsFrame
     }
 
     /// Ends a change of the grid that the app made: the grid it has now is
@@ -246,7 +310,8 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         if let metrics { return metrics }
         let probe = SurfaceTerminalView(
             frame: NSRect(origin: .zero, size: bounds.size),
-            font: Theme.Font.mono(Theme.Metric.terminalFontSize))
+            font: look == nil ? Theme.Font.mono(Theme.Metric.terminalFontSize) : terminalView.font)
+        if look != nil { probe.lineSpacing = terminalView.lineSpacing }
         probe.resize(cols: 10, rows: 10)
         let small = probe.getOptimalFrameSize()
         probe.resize(cols: 20, rows: 20)
@@ -262,8 +327,10 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         // AppKit sets the same size again in many passes of layout.
         let changed = newSize != frame.size
         super.setFrameSize(newSize)
+        placeRows()
         layoutBanner()
         guard changed else { return }
+        updateFade()
         // The owner changed the frame: the view fills it again and the grid
         // is the one the frame fits. That is a real change of the frame, so
         // it is reported, also when the grid is the one that it shows.
@@ -275,6 +342,11 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
     }
 
     private func layoutBanner() {
+        if let look, let fadeView {
+            // Over the top of the first row: the room above the rows is the ground already.
+            let top = showsHostGrid ? bounds.height : rowsFrame.maxY
+            fadeView.frame = NSRect(x: 0, y: top - look.fade, width: bounds.width, height: look.fade)
+        }
         let size = TerminalYieldBanner.fittingSize
         let width = min(size.width, max(0, bounds.width - 16))
         banner.frame = NSRect(
@@ -301,6 +373,7 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         refreshTerminalSnapshot()
         // The cursor may have moved off the rows in view.
         placeHostGrid()
+        updateFade()
         terminalView.needsDisplay = true
     }
 
@@ -448,9 +521,26 @@ extension SwiftTermSurface: TerminalViewDelegate {
 
     public func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
 
-    public func scrolled(source: TerminalView, position: Double) {}
+    public func scrolled(source: TerminalView, position: Double) {
+        updateFade()
+    }
 
     public func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+
+/// Card A916. The top of a terminal of the dock dissolving into its ground,
+/// as the web's `fadeTop` (`v11-graphite-dock.tsx` 91): `color` at the top,
+/// nothing at the bottom. A click goes through it to the terminal.
+private final class TerminalFadeView: NSView {
+    var color: NSColor = .clear {
+        didSet { needsDisplay = true }
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSGradient(starting: color.withAlphaComponent(0), ending: color.withAlphaComponent(1))?.draw(in: bounds, angle: 90)
+    }
 }
 
 /// The SwiftTerm view under a `SwiftTermSurface`. It exists to keep an

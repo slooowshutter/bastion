@@ -36,8 +36,15 @@ enum DockMetrics {
     static let titleTrail: CGFloat = 12
     /// Card A911. The dot of the host chip in the title bar (design 15's
     /// `tabDot`), and the space between the chip and the review's state.
+    /// Card A916: both are buttons of the web's header, `gap-1.5` apart.
     static let hostDot: CGFloat = 6
-    static let hostGap: CGFloat = 12
+    static let hostGap: CGFloat = 6
+    /// Card A916. A button of the web's header (`h-7 rounded-lg`, 1667): the
+    /// review's state stands in a row this high; the host chip is a quiet
+    /// one (`px-2`, `tint` under the pointer).
+    static let headerButton: CGFloat = 28
+    static let headerButtonRadius: CGFloat = 8
+    static let hostPaddingX: CGFloat = 8
 
     // Tabs.
 

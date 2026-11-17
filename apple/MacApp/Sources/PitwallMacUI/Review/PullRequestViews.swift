@@ -142,10 +142,20 @@ public enum PullRequestBarID {
 ///    enabled. A click sends `.push`.
 ///
 /// With nothing to show the view is empty and its width is 0.
+///
+/// Card A916. A bar made while the dock's window lives has the web's look of
+/// the title bar (`Theme.Review.Web.bar…`): every chip `barHeight` high,
+/// `barSpacing` apart. The pull request is a quiet chip: Lucide's
+/// `git-pull-request` in the color of its state, then "PR #<number>" in
+/// `soft`, nothing behind until the pointer is over it (`hoverWash`). "Open
+/// PR" is the web's "Create PR": the glyph in `soft` and the words in `text`
+/// on `raised`; "Push" is on `raised` too. What a click sends stays.
 @MainActor
 public final class PullRequestBarView: NSView {
     /// The width of the warning mark: the SF Symbol of 12.
     private static let warningWidth: CGFloat = 12
+    /// Card A916. True for a bar made while the dock's window lives.
+    private let web = Theme.Review.Web.isOn
 
     private var storedModel: PullRequestBarModel
     private let errorView = NSImageView()
@@ -203,18 +213,21 @@ public final class PullRequestBarView: NSView {
         var width: CGFloat = 0
         var first = true
         for part in parts() {
-            if !first { width += Theme.Review.chipGap }
+            if !first { width += gap }
             width += part.size.width
             first = false
         }
-        return NSSize(width: width, height: Theme.Review.chipHeight)
+        return NSSize(width: width, height: web ? Theme.Review.Web.barHeight : Theme.Review.chipHeight)
     }
+
+    /// Between two chips.
+    private var gap: CGFloat { web ? Theme.Review.Web.barSpacing : Theme.Review.chipGap }
 
     public override func layout() {
         super.layout()
         var x: CGFloat = 0
         for (index, part) in parts().enumerated() {
-            if index > 0 { x += Theme.Review.chipGap }
+            if index > 0 { x += gap }
             part.view.frame = NSRect(
                 x: x, y: (bounds.height - part.size.height) / 2, width: part.size.width, height: part.size.height)
             x += part.size.width
@@ -231,9 +244,19 @@ public final class PullRequestBarView: NSView {
         }
     }
 
+    /// Card A916. The colors of a new theme, which `Theme.style` holds already.
+    func applyColors() {
+        applyModel()
+        needsLayout = true
+    }
+
     /// Writes the model into the chips, their titles, colors, tooltips and
     /// enabled state. Sends no action.
     private func applyModel() {
+        if web {
+            applyModelTheWebsWay()
+            return
+        }
         let showsWarning = !storedModel.error.isEmpty
         errorView.isHidden = !showsWarning
         errorView.toolTip = showsWarning ? storedModel.error : nil
@@ -272,8 +295,55 @@ public final class PullRequestBarView: NSView {
         }
     }
 
+    /// Card A916. `applyModel` in the web's look: the same chips, rules,
+    /// tooltips and enabled states, with the web's words and colors.
+    private func applyModelTheWebsWay() {
+        let look = Theme.Review.Web.self
+        let font = Theme.Font.ui(look.barSize)
+        let showsWarning = !storedModel.error.isEmpty
+        errorView.isHidden = !showsWarning
+        errorView.toolTip = showsWarning ? storedModel.error : nil
+        errorView.image = warningImage()
+        errorView.contentTintColor = Theme.Color.amber
+
+        if let pullRequest = storedModel.pullRequest {
+            chipButton.isHidden = false
+            chipButton.toolTip = "Pull request #\(pullRequest.number), \(pullRequest.state.rawValue)"
+            chipButton.setChipTitle("PR #\(pullRequest.number)", font: font, color: Theme.Color.soft)
+            chipButton.useTheWebsLook(glyph: Self.color(for: pullRequest.state), fill: .clear, hover: Theme.Color.hoverWash, paddingX: look.quietPaddingX)
+            chipButton.isEnabled = isOpenableURL(pullRequest.url)
+        } else {
+            chipButton.isHidden = true
+            chipButton.isEnabled = false
+        }
+
+        let leavesRoom = storedModel.pullRequest == nil || storedModel.pullRequest?.state == .merged || storedModel.pullRequest?.state == .closed
+        let showsCreate = storedModel.canCreate && leavesRoom
+        createButton.isHidden = !showsCreate
+        createButton.isEnabled = showsCreate
+        createButton.setChipTitle("Create PR", font: font, color: Theme.Color.text)
+        createButton.useTheWebsLook(glyph: Theme.Color.soft, fill: Theme.Color.raised, hover: look.barHover, paddingX: look.barPaddingX)
+
+        let showsPush = storedModel.unpushed > 0
+        pushButton.isHidden = !showsPush
+        pushButton.useTheWebsLook(glyph: nil, fill: Theme.Color.raised, hover: look.barHover, paddingX: look.barPaddingX)
+        if showsPush {
+            pushButton.setChipTitle(storedModel.isPushing ? "Pushing…" : "Push", font: font, color: storedModel.isPushing ? Theme.Color.mute : Theme.Color.text)
+            pushButton.isEnabled = !storedModel.isPushing
+            pushButton.toolTip = storedModel.unpushed == 1 ? "1 commit is not on origin" : "\(storedModel.unpushed) commits are not on origin"
+        } else {
+            pushButton.isEnabled = false
+            pushButton.toolTip = nil
+        }
+    }
+
     /// The shown parts from the left with the size each takes.
     private func parts() -> [(view: NSView, size: NSSize)] {
+        if web {
+            return [errorView, chipButton, createButton, pushButton].filter { !$0.isHidden }.map { view in
+                (view, view === errorView ? NSSize(width: Self.warningWidth, height: Self.warningWidth) : (view as? BarChipButton)?.webSize ?? .zero)
+            }
+        }
         var out: [(NSView, NSSize)] = []
         if !errorView.isHidden {
             out.append((errorView, NSSize(width: Self.warningWidth, height: Self.warningWidth)))
@@ -325,6 +395,28 @@ private final class BarChipButton: ShellButton {
         attributedTitle = NSAttributedString(string: title, attributes: [.font: font, .foregroundColor: color])
     }
 
+    /// Card A916. The web's look of the title bar: `fill` behind, `hover`
+    /// under the pointer, corners of `barRadius`, `paddingX` at each side;
+    /// with a `glyph` color, Lucide's `git-pull-request` in it before the
+    /// title, `barGap` apart. `nil` until set: design 15's chip.
+    private(set) var web: (glyph: NSColor?, fill: NSColor, hover: NSColor, paddingX: CGFloat)?
+    private var hovered = false
+
+    func useTheWebsLook(glyph: NSColor?, fill: NSColor, hover: NSColor, paddingX: CGFloat) {
+        web = (glyph, fill, hover, paddingX)
+        layer?.cornerRadius = Theme.Review.Web.barRadius
+        layer?.backgroundColor = (hovered ? hover : fill).cgColor
+        needsDisplay = true
+    }
+
+    /// The size of the chip in the web's look: its glyph, its title, its paddings.
+    var webSize: NSSize {
+        guard let web else { return .zero }
+        let look = Theme.Review.Web.self
+        let glyph = web.glyph == nil ? 0 : look.barGlyph + look.barGap
+        return NSSize(width: 2 * web.paddingX + glyph + ceil(attributedTitle.size().width), height: look.barHeight)
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
@@ -333,11 +425,13 @@ private final class BarChipButton: ShellButton {
     }
 
     override func mouseEntered(with event: NSEvent) {
-        layer?.backgroundColor = Theme.Color.hover.cgColor
+        hovered = true
+        layer?.backgroundColor = (web?.hover ?? Theme.Color.hover).cgColor
     }
 
     override func mouseExited(with event: NSEvent) {
-        layer?.backgroundColor = Theme.Color.raised.cgColor
+        hovered = false
+        layer?.backgroundColor = (web?.fill ?? Theme.Color.raised).cgColor
     }
 }
 
@@ -345,6 +439,19 @@ private final class BarChipButton: ShellButton {
 /// nothing else: the background of a chip is its layer.
 private final class BarChipCell: NSButtonCell {
     override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        if let web = (controlView as? BarChipButton)?.web {
+            // Card A916: the glyph, then the title, from the left padding.
+            let look = Theme.Review.Web.self
+            var x = cellFrame.minX + web.paddingX
+            if let glyph = web.glyph {
+                let box = NSRect(x: x, y: cellFrame.midY - look.barGlyph / 2, width: look.barGlyph, height: look.barGlyph)
+                DockGlyph.pullRequest.draw(in: box, size: look.barGlyph, color: glyph)
+                x = box.maxX + look.barGap
+            }
+            let size = attributedTitle.size()
+            attributedTitle.draw(in: NSRect(x: x, y: cellFrame.midY - size.height / 2, width: size.width, height: size.height))
+            return
+        }
         _ = drawTitle(attributedTitle, withFrame: cellFrame, in: controlView)
     }
 

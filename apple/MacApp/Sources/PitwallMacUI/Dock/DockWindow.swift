@@ -92,7 +92,7 @@ final class DockRootView: NSView {
         if let headerRight {
             // In the right half: the title and the branch keep the left one.
             let width = min(headerRightWidth, max(0, bounds.width / 2 - DockMetrics.titleTrail))
-            let height = min(max(headerRight.fittingSize.height, Theme.Review.chipHeight), DockMetrics.titleBar)
+            let height = min(max(headerRight.fittingSize.height, DockMetrics.headerButton), DockMetrics.titleBar)
             headerRight.frame = CGRect(
                 x: bounds.width - DockMetrics.titleTrail - width, y: ((DockMetrics.titleBar - height) / 2).rounded(), width: width, height: height)
             if width > 0 { right = headerRight.frame.minX - DockMetrics.hostGap }
@@ -103,6 +103,17 @@ final class DockRootView: NSView {
                 x: right - size.width, y: ((DockMetrics.titleBar - size.height) / 2).rounded(), width: size.width, height: size.height)
         }
         onLayout?()
+    }
+
+    /// Card A916. The colors of a new theme, which `Theme.style` holds
+    /// already, for the review's pull request in the title bar.
+    func applyColors() {
+        func bars(in view: NSView) -> [PullRequestBarView] {
+            (view as? PullRequestBarView).map { [$0] } ?? view.subviews.flatMap(bars(in:))
+        }
+        if let headerRight {
+            for bar in bars(in: headerRight) { bar.applyColors() }
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -142,7 +153,8 @@ final class DockRootView: NSView {
 
 /// Card A911. The chip of a machine in the title bar: a dot in its color
 /// and its name, as design 15's host chip. A click opens its menu
-/// (`onClick`, under the chip).
+/// (`onClick`, under the chip). Card A916: a quiet button of the web's
+/// header, `hostPaddingX` at each side, `tint` under the pointer.
 @MainActor
 final class DockHostChipView: NSView {
     static let id = "dock.hostChip"
@@ -183,15 +195,41 @@ final class DockHostChipView: NSView {
 
     override var intrinsicContentSize: NSSize {
         let text = name.size()
-        return NSSize(width: DockMetrics.hostDot + DockMetrics.branchSpacing + ceil(text.width), height: max(DockMetrics.hostDot, ceil(text.height)))
+        return NSSize(
+            width: 2 * DockMetrics.hostPaddingX + DockMetrics.hostDot + DockMetrics.branchSpacing + ceil(text.width),
+            height: max(DockMetrics.headerButton, ceil(text.height)))
+    }
+
+    private var hovered = false {
+        didSet { needsDisplay = true }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect], owner: self, userInfo: nil))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let host else { return }
-        (NSColor(hexString: host.colorHex) ?? style.tokens.soft.color()).setFill()
-        NSBezierPath(ovalIn: CGRect(x: 0, y: (bounds.height - DockMetrics.hostDot) / 2, width: DockMetrics.hostDot, height: DockMetrics.hostDot)).fill()
+        let tokens = style.tokens
+        if hovered {
+            tokens.text.color(tokens.tintAlpha).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: DockMetrics.headerButtonRadius, yRadius: DockMetrics.headerButtonRadius).fill()
+        }
+        (NSColor(hexString: host.colorHex) ?? tokens.soft.color()).setFill()
+        let x = DockMetrics.hostPaddingX
+        NSBezierPath(ovalIn: CGRect(x: x, y: (bounds.height - DockMetrics.hostDot) / 2, width: DockMetrics.hostDot, height: DockMetrics.hostDot)).fill()
         let text = name
-        text.draw(at: CGPoint(x: DockMetrics.hostDot + DockMetrics.branchSpacing, y: ((bounds.height - text.size().height) / 2).rounded()))
+        text.draw(at: CGPoint(x: x + DockMetrics.hostDot + DockMetrics.branchSpacing, y: ((bounds.height - text.size().height) / 2).rounded()))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -269,6 +307,7 @@ public final class DockWindowController: NSWindowController {
         chat?.pane.applyColors()
         reviewHost?.applyColors()
         workShell?.applyColors()
+        root.applyColors()
     }
 
     /// Goes back to the default layout (the Dev menu's "Reset the layout").

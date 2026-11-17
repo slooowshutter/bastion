@@ -120,11 +120,20 @@ public enum CodeViewID {
 ///
 /// The view lays out with no window on the screen, and a test reads and
 /// drives it with no key window.
+///
+/// Card A916. A view made while the dock's window lives has the web's
+/// lengths and the web's colors of these parts instead (`Theme.Code.Web`),
+/// and takes the colors of a new theme with `applyColors()`.
 @MainActor
 public final class CodeView: NSView {
     private let scrollView = NSScrollView()
     private let gutter = GutterView()
-    private let textView = CodeTextView.make()
+    private let textView: CodeTextView
+    /// Card A916. True for a view made while the dock's window lives
+    /// (`Theme.Code.Web.isOn`): it has the web's lengths and colors.
+    private let web: Bool
+    /// The lengths of the code in the look of this view.
+    let metrics: CodeMetrics
     private let findBar = CodeBarView()
     private let lineBar = CodeBarView()
     private let findField = CodeBarView.makeField(placeholder: "Find", id: CodeViewID.findField)
@@ -184,6 +193,9 @@ public final class CodeView: NSView {
 
     /// An empty view that can be edited, with no language.
     public init() {
+        web = Theme.Code.Web.isOn
+        metrics = web ? .web : .design15
+        textView = CodeTextView.make(metrics, selection: web ? Theme.Code.Web.selection : Theme.Code.selection)
         super.init(frame: .zero)
         wantsLayer = true
         layer?.backgroundColor = Theme.Color.bg.cgColor
@@ -208,6 +220,31 @@ public final class CodeView: NSView {
         case .string: Theme.Code.string
         case .number: Theme.Code.number
         }
+    }
+
+    /// Card A916. The colors of the parts of the view in its look: design
+    /// 15's (`Theme.Code`), or the web's (`Theme.Code.Web`), which follow
+    /// the theme.
+    var gutterColor: NSColor { web ? Theme.Code.Web.gutter : Theme.Code.gutter }
+    var gutterActiveColor: NSColor { web ? Theme.Code.Web.gutterActive : Theme.Code.gutterActive }
+    var activeLineColor: NSColor { web ? Theme.Code.Web.activeLine : Theme.Code.activeLine }
+    var flashColor: NSColor { web ? Theme.Code.Web.flash : Theme.Code.flash }
+    private var selectionColor: NSColor { web ? Theme.Code.Web.selection : Theme.Code.selection }
+
+    /// Card A916. The colors of a new theme, which `Theme.style` holds
+    /// already: the ground, the cursor, the selection, the numbers, the
+    /// line of the cursor and the bars. The colors of the code stay.
+    /// Design 15 never calls it.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.bg.cgColor
+        textView.insertionPointColor = Theme.Color.text
+        textView.selectedTextAttributes = [.backgroundColor: findBar.isHidden ? selectionColor : Theme.Code.findCurrent]
+        findCount.textColor = Theme.Color.mute
+        for field in [findField, lineField] { field.textColor = Theme.Color.text }
+        for button in [findPrevious, findNext, findClose] { button.contentTintColor = Theme.Color.soft }
+        for bar in [findBar, lineBar] { bar.applyColors() }
+        textView.needsDisplay = true
+        gutter.needsDisplay = true
     }
 
     /// The count of lines: 1 for an empty text, and one more for each "\n".
@@ -430,9 +467,9 @@ public final class CodeView: NSView {
 
     public override func layout() {
         super.layout()
-        gutter.frame = NSRect(x: 0, y: 0, width: Theme.Code.gutterWidth, height: bounds.height)
+        gutter.frame = NSRect(x: 0, y: 0, width: metrics.gutterWidth, height: bounds.height)
         scrollView.frame = NSRect(
-            x: Theme.Code.gutterWidth, y: 0, width: max(0, bounds.width - Theme.Code.gutterWidth), height: bounds.height)
+            x: metrics.gutterWidth, y: 0, width: max(0, bounds.width - metrics.gutterWidth), height: bounds.height)
         let barY = bounds.height - Theme.Code.barInset - Theme.Code.barHeight
         for bar in [findBar, lineBar] {
             bar.frame = NSRect(
@@ -448,7 +485,7 @@ public final class CodeView: NSView {
         guard let container = textView.textContainer, let manager = textView.layoutManager else { return }
         let clip = scrollView.contentSize
         let content = contentSize()
-        let documentHeight = content.height + Theme.Code.paddingTop + Theme.Code.paddingBottom
+        let documentHeight = content.height + metrics.paddingTop + Theme.Code.paddingBottom
         container.containerSize = NSSize(width: max(1, content.width + Theme.Code.paddingRight + 1), height: max(1, documentHeight))
         // Lay out only what is on the screen, as drawing would: a file of
         // the largest size must open fast, and its whole text is never laid
@@ -465,8 +502,8 @@ public final class CodeView: NSView {
     private func visibleEndOffset(clipHeight: CGFloat) -> Int {
         let offset = scrollView.contentView.bounds.origin.y
         let total = lineCount
-        let first = max(1, Int(floor((offset - Theme.Code.paddingTop) / Theme.Code.lineHeight)) + 1)
-        let last = min(total, first + Int(ceil(clipHeight / Theme.Code.lineHeight)) + 1)
+        let first = max(1, Int(floor((offset - metrics.paddingTop) / metrics.lineHeight)) + 1)
+        let last = min(total, first + Int(ceil(clipHeight / metrics.lineHeight)) + 1)
         let range = characterRange(ofLine: last)
         return min((textView.string as NSString).length, range.location + range.length + 1)
     }
@@ -476,7 +513,7 @@ public final class CodeView: NSView {
     /// monospaced, so a line's width is its columns: a tab is
     /// `Theme.Code.tabColumns` columns.
     private func contentSize() -> NSSize {
-        let font = Theme.Font.mono(Theme.Code.size)
+        let font = metrics.font
         let column = ("0" as NSString).size(withAttributes: [.font: font]).width
         let lines = textView.string.split(separator: "\n", omittingEmptySubsequences: false)
         var columns = 0
@@ -485,7 +522,7 @@ public final class CodeView: NSView {
             for character in line { count += character == "\t" ? Theme.Code.tabColumns : 1 }
             if count > columns { columns = count }
         }
-        return NSSize(width: CGFloat(columns) * column, height: CGFloat(max(1, lines.count)) * Theme.Code.lineHeight)
+        return NSSize(width: CGFloat(columns) * column, height: CGFloat(max(1, lines.count)) * metrics.lineHeight)
     }
 
     // MARK: - The colors
@@ -512,10 +549,10 @@ public final class CodeView: NSView {
     }
 
     private func baseAttributes() -> [NSAttributedString.Key: Any] {
-        let font = Theme.Font.mono(Theme.Code.size)
+        let font = metrics.font
         let style = NSMutableParagraphStyle()
-        style.minimumLineHeight = Theme.Code.lineHeight
-        style.maximumLineHeight = Theme.Code.lineHeight
+        style.minimumLineHeight = metrics.lineHeight
+        style.maximumLineHeight = metrics.lineHeight
         let column = (" " as NSString).size(withAttributes: [.font: font]).width
         style.defaultTabInterval = column * CGFloat(Theme.Code.tabColumns)
         style.tabStops = [NSTextTab(textAlignment: .left, location: column * CGFloat(Theme.Code.tabColumns))]
@@ -523,7 +560,7 @@ public final class CodeView: NSView {
             .font: font,
             .foregroundColor: Theme.Code.fg,
             .paragraphStyle: style,
-            .baselineOffset: (Theme.Code.lineHeight - (font.ascender - font.descender)) / 2,
+            .baselineOffset: (metrics.lineHeight - (font.ascender - font.descender)) / 2,
         ]
     }
 
@@ -548,9 +585,9 @@ public final class CodeView: NSView {
 
     private func scrollLineToCenter(_ number: Int) {
         let clip = scrollView.contentView
-        let lineTop = Theme.Code.paddingTop + CGFloat(number - 1) * Theme.Code.lineHeight
+        let lineTop = metrics.paddingTop + CGFloat(number - 1) * metrics.lineHeight
         let viewHeight = clip.bounds.height
-        var target = lineTop - (viewHeight - Theme.Code.lineHeight) / 2
+        var target = lineTop - (viewHeight - metrics.lineHeight) / 2
         let maxY = max(0, textView.frame.height - viewHeight)
         target = min(max(0, target), maxY)
         clip.scroll(to: NSPoint(x: 0, y: target))
@@ -580,7 +617,7 @@ public final class CodeView: NSView {
         guard let manager = textView.layoutManager else { return }
         let range = characterRange(ofLine: number)
         if range.length > 0 {
-            manager.addTemporaryAttribute(.backgroundColor, value: Theme.Code.flash, forCharacterRange: range)
+            manager.addTemporaryAttribute(.backgroundColor, value: flashColor, forCharacterRange: range)
         }
         textView.flashLine = number
         textView.needsDisplay = true
@@ -620,7 +657,7 @@ public final class CodeView: NSView {
             scrollView.contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
         }
         // While find is open the selection is the current match.
-        textView.selectedTextAttributes = [.backgroundColor: findBar.isHidden ? Theme.Code.selection : Theme.Code.findCurrent]
+        textView.selectedTextAttributes = [.backgroundColor: findBar.isHidden ? selectionColor : Theme.Code.findCurrent]
         gutter.needsDisplay = true
     }
 
@@ -744,8 +781,8 @@ public final class CodeView: NSView {
         let offset = scrollView.contentView.bounds.origin.y
         let clipHeight = scrollView.contentView.bounds.height
         let total = lineCount
-        let first = max(1, Int(floor((offset - Theme.Code.paddingTop) / Theme.Code.lineHeight)) + 1)
-        let last = min(total, Int(ceil((offset + clipHeight - Theme.Code.paddingTop) / Theme.Code.lineHeight)) + 1)
+        let first = max(1, Int(floor((offset - metrics.paddingTop) / metrics.lineHeight)) + 1)
+        let last = min(total, Int(ceil((offset + clipHeight - metrics.paddingTop) / metrics.lineHeight)) + 1)
         return first...max(first, last)
     }
 
@@ -754,7 +791,7 @@ public final class CodeView: NSView {
     /// inset is not added again.
     func gutterLineTop(_ number: Int) -> CGFloat {
         let offset = scrollView.contentView.bounds.origin.y
-        return Theme.Code.paddingTop + CGFloat(number - 1) * Theme.Code.lineHeight - offset
+        return metrics.paddingTop + CGFloat(number - 1) * metrics.lineHeight - offset
     }
 }
 
@@ -768,8 +805,10 @@ private final class CodeTextView: NSTextView {
     var activeLine = 1
     var showsActiveLine = true
     var flashLine: Int?
+    /// The height of one line of the code (card A916: of the view's look).
+    var lineHeight = Theme.Code.lineHeight
 
-    static func make() -> CodeTextView {
+    static func make(_ metrics: CodeMetrics, selection: NSColor) -> CodeTextView {
         let storage = NSTextStorage()
         let manager = NSLayoutManager()
         storage.addLayoutManager(manager)
@@ -798,11 +837,12 @@ private final class CodeTextView: NSTextView {
         view.isAutomaticLinkDetectionEnabled = false
         view.isAutomaticDataDetectionEnabled = false
         view.isContinuousSpellCheckingEnabled = false
-        view.textContainerInset = NSSize(width: 0, height: Theme.Code.paddingTop)
+        view.textContainerInset = NSSize(width: 0, height: metrics.paddingTop)
         view.insertionPointColor = Theme.Color.text
-        view.selectedTextAttributes = [.backgroundColor: Theme.Code.selection]
-        view.font = Theme.Font.mono(Theme.Code.size)
+        view.selectedTextAttributes = [.backgroundColor: selection]
+        view.font = metrics.font
         view.textColor = Theme.Code.fg
+        view.lineHeight = metrics.lineHeight
         return view
     }
 
@@ -828,17 +868,16 @@ private final class CodeTextView: NSTextView {
 
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        let lineHeight = Theme.Code.lineHeight
         let inset = textContainerInset.height
         let width = bounds.width
         if showsActiveLine {
             let y = inset + CGFloat(activeLine - 1) * lineHeight
-            Theme.Code.activeLine.setFill()
+            (code?.activeLineColor ?? Theme.Code.activeLine).setFill()
             NSRect(x: 0, y: y, width: width, height: lineHeight).fill()
         }
         if let flashLine {
             let y = inset + CGFloat(flashLine - 1) * lineHeight
-            Theme.Code.flash.setFill()
+            (code?.flashColor ?? Theme.Code.flash).setFill()
             NSRect(x: 0, y: y, width: width, height: lineHeight).fill()
         }
     }
@@ -856,17 +895,20 @@ private final class GutterView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let code else { return }
-        let font = Theme.Font.mono(Theme.Code.size)
+        let metrics = code.metrics
+        let font = metrics.font
         let active = code.cursorLine
         let lines = code.visibleLines
+        let gutterColor = code.gutterColor
+        let activeColor = code.gutterActiveColor
         for number in lines {
             let top = code.gutterLineTop(number)
             let text = "\(number)" as NSString
-            let color = number == active ? Theme.Code.gutterActive : Theme.Code.gutter
+            let color = number == active ? activeColor : gutterColor
             let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
             let size = text.size(withAttributes: attributes)
-            let x = Theme.Code.gutterWidth - Theme.Code.gutterPaddingRight - size.width
-            let y = top + (Theme.Code.lineHeight - size.height) / 2
+            let x = metrics.gutterWidth - metrics.gutterPaddingRight - size.width
+            let y = top + (metrics.lineHeight - size.height) / 2
             text.draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
         }
     }
@@ -894,6 +936,12 @@ private final class CodeBarView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("CodeBarView is made in code")
+    }
+
+    /// Card A916. The colors of a new theme.
+    func applyColors() {
+        layer?.backgroundColor = Theme.Color.raised.cgColor
+        layer?.borderColor = Theme.Color.lineStrong.cgColor
     }
 
     func addParts(_ views: [NSView]) {
@@ -994,4 +1042,24 @@ extension CodeView: NSTextFieldDelegate {
         }
         return false
     }
+}
+
+/// Card A916. The lengths of a code view: design 15's (`Theme.Code`), or
+/// the web's (`Theme.Code.Web`) for a view made in the dock.
+struct CodeMetrics: Sendable {
+    var size: CGFloat
+    var lineHeight: CGFloat
+    var gutterWidth: CGFloat
+    var gutterPaddingRight: CGFloat
+    var paddingTop: CGFloat
+
+    static let design15 = CodeMetrics(
+        size: Theme.Code.size, lineHeight: Theme.Code.lineHeight, gutterWidth: Theme.Code.gutterWidth,
+        gutterPaddingRight: Theme.Code.gutterPaddingRight, paddingTop: Theme.Code.paddingTop)
+    static let web = CodeMetrics(
+        size: Theme.Code.Web.size, lineHeight: Theme.Code.Web.lineHeight, gutterWidth: Theme.Code.Web.gutterWidth,
+        gutterPaddingRight: Theme.Code.Web.gutterPaddingRight, paddingTop: Theme.Code.Web.paddingTop)
+
+    /// The face of the code: the system's monospaced one.
+    var font: NSFont { Theme.Font.mono(size) }
 }

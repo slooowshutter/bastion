@@ -2,14 +2,25 @@ import AppKit
 import PitwallKit
 
 // Card A910. A terminal as a tab of the dock: a real `SwiftTermSurface`, in
-// the colors of the theme in front.
+// the colors of the theme in front. Card A916: in the web's look
+// (`SwiftTermSurface.setLook`, `Theme.Code.Web`), with no room above the
+// text, whose top dissolves into the ground.
 
-/// The view of a terminal's tab: its `SwiftTermSurface`, with design 15's
-/// room around the text, on the theme's `frame`. The surface is made once,
-/// with the view, and lives as long: a tab behind or in another group keeps
-/// it and its screen. It takes its bytes once, when it first has its size,
-/// so the text wraps at the width of the tab; each new size of the tab
-/// (its group made narrower, a drop into another group) fits it again.
+extension SwiftTermSurface {
+    /// Card A916. The web's text of a terminal (`TerminalPanel`, 1190).
+    func useTheWebsLook() {
+        let look = Theme.Code.Web.self
+        setLook(font: Theme.Font.mono(look.terminalSize), lineHeight: look.terminalLineHeight, fade: look.terminalFade)
+    }
+}
+
+/// The view of a terminal's tab: its `SwiftTermSurface` in the web's look,
+/// with the room of `Theme.Metric` around the text, on the theme's `frame`.
+/// The surface is made once, with the view, and lives as long: a tab behind
+/// or in another group keeps it and its screen. It takes its bytes once,
+/// when it first has its size, so the text wraps at the width of the tab;
+/// each new size of the tab (its group made narrower, a drop into another
+/// group) fits it again.
 @MainActor
 final class DockTerminalView: NSView {
     let surface = SwiftTermSurface(frame: NSRect(origin: .zero, size: Theme.Metric.referenceSize))
@@ -22,6 +33,7 @@ final class DockTerminalView: NSView {
         waiting = bytes
         super.init(frame: .zero)
         addSubview(surface)
+        surface.useTheWebsLook()
         applyColors()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -58,8 +70,9 @@ final class DockTerminalView: NSView {
         place()
     }
 
-    /// The surface in the tab, inside design 15's paddings of a terminal.
-    /// The first time it has room, it fits it and takes its bytes.
+    /// The surface in the tab, inside the paddings of a terminal (the web's
+    /// while the dock's window lives). The first time it has room, it fits
+    /// it and takes its bytes.
     private func place() {
         let room = CGRect(
             x: Theme.Metric.terminalPaddingX, y: Theme.Metric.terminalPaddingTop,
@@ -75,11 +88,11 @@ final class DockTerminalView: NSView {
 
 /// Card A911. The view of the tab of one of the app's terminals: the view
 /// that the app gives for it (its `SwiftTermSurface`, or the surface under
-/// the line of an agent's login), with design 15's room around the text, on
-/// the theme's `frame`. The app makes the surface and feeds it; the tab
-/// only holds it, so it keeps its screen when the tab goes behind or moves.
-/// Each new size of the tab gives the surface a new frame, and the surface
-/// tells the app its new grid.
+/// the line of an agent's login), in the web's look, with the room of
+/// `Theme.Metric` around the text, on the theme's `frame`. The app makes
+/// the surface and feeds it; the tab only holds it, so it keeps its screen
+/// when the tab goes behind or moves. Each new size of the tab gives the
+/// surface a new frame, and the surface tells the app its new grid.
 @MainActor
 final class DockSurfaceView: NSView {
     let terminalID: String
@@ -111,6 +124,7 @@ final class DockSurfaceView: NSView {
         content = view
         guard let view else { return }
         addSubview(view)
+        surface?.useTheWebsLook()
         applyColors()
         place()
     }
@@ -142,7 +156,7 @@ final class DockSurfaceView: NSView {
         place()
     }
 
-    /// The view in the tab, inside design 15's paddings of a terminal.
+    /// The view in the tab, inside the paddings of a terminal.
     private func place() {
         let room = CGRect(
             x: Theme.Metric.terminalPaddingX, y: Theme.Metric.terminalPaddingTop,

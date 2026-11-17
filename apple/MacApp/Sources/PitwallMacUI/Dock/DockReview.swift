@@ -94,9 +94,10 @@ final class DockReviewHost: ReviewHost {
     }
 
     /// The colors of a new theme, which `Theme.style` holds already, for
-    /// every body of a drawer. The editor and the parts of the title bar
-    /// keep theirs until they are made again.
+    /// every body of a drawer and for the editor of the file's tab (card
+    /// A916).
     func applyColors() {
+        (cover?.view as? EditorView)?.applyColors()
         for view in views.values { view.needsLayout = true }
         for body in bodies.allObjects {
             switch body {
@@ -213,6 +214,8 @@ final class DockReviewHost: ReviewHost {
         let group = old.flatMap { dock.model.group(holding: Self.filePanelID($0.path))?.id }
         if let old { dock.remove(Self.filePanelID(old.path)) }
         guard let view, let path else { return }
+        // An editor that waited with another workspace may have the colors of a theme before.
+        (view as? EditorView)?.applyColors()
         cover = (view, path)
         var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: view)
         panel.glyph = .file
