@@ -660,7 +660,7 @@ public enum ChatBlockViews {
 
     private static func approvalHeight(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>) -> CGFloat {
         _ = expanded
-        let summary = approval.summary
+        let summary = shownSummary(approval.summary)
         let inner = min(width, Theme.Chat.approvalMaxWidth) - 2 * (1 + Theme.Chat.approvalPadding)
         let boxTextWidth = inner - 2 * Theme.Chat.approvalBoxPaddingX
         var height = 2 * (1 + Theme.Chat.approvalPadding) + Theme.Chat.approvalTitleHeight
@@ -682,7 +682,7 @@ public enum ChatBlockViews {
 
     private static func makeApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
         if Theme.Chat.webLook { return makeWebApproval(approval, width: width, expanded: expanded, host: host, onAction: onAction) }
-        let summary = approval.summary
+        let summary = shownSummary(approval.summary)
         let card = BlockFlipView(frame: NSRect(x: 0, y: 0, width: width, height: approvalHeight(approval, width: width, expanded: expanded)))
         card.wantsLayer = true
         card.layer?.backgroundColor = Theme.Color.surface.cgColor
@@ -816,7 +816,7 @@ public enum ChatBlockViews {
     /// stands where it was. The parts and their heights are design 15's,
     /// so `approvalHeight` measures both.
     private static func makeWebApproval(_ approval: ApprovalRow, width: CGFloat, expanded: Set<String>, host: HostChip?, onAction: @escaping @MainActor (ChatListAction) -> Void) -> NSView {
-        let summary = approval.summary
+        let summary = shownSummary(approval.summary)
         let height = approvalHeight(approval, width: width, expanded: expanded)
         let cardWidth = min(width, Theme.Chat.approvalMaxWidth)
         // The row is as wide as the column; the card sits at its left.
@@ -1144,6 +1144,67 @@ public enum ChatBlockViews {
         if summary.hasHiddenSpace { count += 1 }
         if summary.inputCut { count += 1 }
         return count
+    }
+
+    /// What the card shows for a command of Codex. The engine sends it as the
+    /// JSON `{"command":…,"cwd":…}` (CONTRACTS-5.md 9.2); the card shows the
+    /// command as the web does: "$ <command>", with the script of
+    /// `<shell> -lc <script>` and with no folder. Any other box is as it is.
+    static func shownSummary(_ summary: ApprovalSummary) -> ApprovalSummary {
+        guard !summary.boxIsCommand, let data = summary.box.data(using: .utf8),
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let command = object["command"] as? String
+        else { return summary }
+        var shown = summary
+        shown.box = shellScript(of: command) ?? command
+        shown.boxIsCommand = true
+        return shown
+    }
+
+    /// The script of `<shell> -c <script>` (or `-lc`, `-ic`), or nil when the
+    /// text is no such command.
+    static func shellScript(of command: String) -> String? {
+        var words: [String] = []
+        var word = ""
+        var started = false
+        var quote: Character?
+        var escaped = false
+        for char in command {
+            if escaped {
+                word.append(char)
+                escaped = false
+            } else if let open = quote {
+                if char == open {
+                    quote = nil
+                } else if char == "\\", open == "\"" {
+                    escaped = true
+                } else {
+                    word.append(char)
+                }
+            } else if char == "'" || char == "\"" {
+                quote = char
+                started = true
+            } else if char == "\\" {
+                escaped = true
+                started = true
+            } else if char == " " || char == "\t" {
+                if started {
+                    words.append(word)
+                    word = ""
+                    started = false
+                }
+            } else {
+                word.append(char)
+                started = true
+            }
+        }
+        if started { words.append(word) }
+        let shells = ["sh", "bash", "zsh", "dash", "ksh"]
+        guard words.count == 3, quote == nil,
+            shells.contains(words[0].split(separator: "/").last.map(String.init) ?? ""),
+            words[1].hasPrefix("-"), words[1].hasSuffix("c"), words[1].dropFirst().allSatisfy(\.isLetter)
+        else { return nil }
+        return words[2]
     }
 
     private static func approvalBoxAttributed(_ summary: ApprovalSummary) -> NSAttributedString {

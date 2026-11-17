@@ -331,7 +331,8 @@ public final class AppModel {
             agents: { [weak self] in self?.plusAgents() },
             newChat: { [weak self] agent in self?.plusNewChat(agent) },
             machines: { [weak self] in self?.plusMachines() },
-            newTerminal: { [weak self] hostID in self?.plusNewTerminal(onHost: hostID) })
+            newTerminal: { [weak self] hostID in self?.plusNewTerminal(onHost: hostID) },
+            newTerminalSized: { [weak self] hostID, room in self?.plusNewTerminal(onHost: hostID, room: room) })
         // Card A911: each terminal of the dock is a tab with its own view,
         // and closing that tab closes the terminal.
         dock?.join(
@@ -935,20 +936,44 @@ public final class AppModel {
         return machines.isEmpty ? nil : machines
     }
 
-    private func plusNewTerminal(onHost hostID: String) {
+    /// `room` is the place of the tab that the terminal lands in, when the
+    /// "+" knows it (the dock's group).
+    private func plusNewTerminal(onHost hostID: String, room: CGSize? = nil) {
         let workspaceID = work.selected?.hostID == hostID ? work.selected?.workspace.workspaceID ?? "" : ""
-        Task { try? await self.newTerminal(onHost: hostID, workspaceID: workspaceID) }
+        let size = room.flatMap { SwiftTermSurface.grid(fitting: $0, webLook: true) }
+        Task { try? await self.newTerminal(onHost: hostID, workspaceID: workspaceID, size: size) }
+    }
+
+    /// The size that a new terminal will have when nothing says it: the
+    /// grid of the terminal in front, which the new one replaces in the same
+    /// place (design 15's slot). `nil` with no such view: the host's default.
+    private func shownTerminalSize() -> TerminalSizeRule.Size? {
+        guard let id = shownTerminalID, let surface = surface(of: id), surface.window != nil else { return nil }
+        let size = surface.fittedSize
+        return size.cols >= Limits.minTerminalSize && size.rows >= Limits.minTerminalSize ? size : nil
     }
 
     /// Opens a terminal on a host and selects its tab. Returns its ID. With
     /// `workspaceID`, the terminal starts in the folder of that workspace,
-    /// with its environment (CONTRACTS-2.md section 3.4).
+    /// with its environment (CONTRACTS-2.md section 3.4). It opens at `size`,
+    /// the size of the tab it lands in, so its first prompt is drawn once;
+    /// with no `size`, at the size of the terminal in front, else the host's
+    /// default.
     @discardableResult
-    public func newTerminal(onHost hostID: String, folder: String = "", workspaceID: String = "") async throws -> String {
+    public func newTerminal(
+        onHost hostID: String, folder: String = "", workspaceID: String = "", size: TerminalSizeRule.Size? = nil
+    ) async throws -> String {
         guard let host = hosts[hostID] else { throw AppError.noSuchHost(hostID) }
         var open = PWOpenTerminal()
         open.folder = folder
         open.workspaceID = workspaceID
+        if let size = size ?? shownTerminalSize(),
+            (Limits.minTerminalSize...Limits.maxTerminalSize).contains(size.cols),
+            (Limits.minTerminalSize...Limits.maxTerminalSize).contains(size.rows)
+        {
+            open.cols = UInt32(size.cols)
+            open.rows = UInt32(size.rows)
+        }
         let result = try await host.connection.run(.openTerminal(open))
         switch result.result {
         case .terminal(let info):

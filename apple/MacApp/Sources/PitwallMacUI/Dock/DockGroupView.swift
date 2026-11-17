@@ -51,6 +51,15 @@ final class DockGroupView: NSView {
         CGRect(x: 0, y: tokens.tabBar, width: bounds.width, height: max(0, bounds.height - tokens.tabBar))
     }
 
+    /// Card A918. The room that a terminal in this group has: the content
+    /// under the paddings of a terminal (`DockSurfaceView.place`).
+    var terminalRoom: CGSize? {
+        let room = CGSize(
+            width: contentRect.width - 2 * Theme.Metric.terminalPaddingX,
+            height: contentRect.height - Theme.Metric.terminalPaddingTop - Theme.Metric.terminalPaddingBottom)
+        return room.width > 0 && room.height > 0 ? room : nil
+    }
+
     /// Takes the group and the tokens as they are now, and shows `front`,
     /// the view of the tab in front.
     func update(_ group: DockGroup, tokens: StyleTokens, front: NSView?) {
@@ -263,9 +272,13 @@ final class DockGroupView: NSView {
                 dock?.expectTab(in: id)
                 source?.newChat(agent)
             },
-            newTerminal: { [weak dock] machine in
+            newTerminal: { [weak dock, weak self] machine in
                 dock?.expectTab(in: id)
-                source?.newTerminal(machine)
+                if let sized = source?.newTerminalSized, let room = self?.terminalRoom {
+                    sized(machine, room)
+                } else {
+                    source?.newTerminal(machine)
+                }
             },
             reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
             reset: { [weak dock] in dock?.reset() })

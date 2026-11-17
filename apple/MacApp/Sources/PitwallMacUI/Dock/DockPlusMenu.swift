@@ -35,6 +35,10 @@ struct DockPlusSource {
     var machines: @MainActor () -> [Machine]?
     /// Opens a terminal on the machine with this ID.
     var newTerminal: @MainActor (String) -> Void
+    /// Card A918. Opens a terminal on the machine, with the room of the tab
+    /// that it lands in (the group's content under its paddings), so that it
+    /// opens at that size. When it is nil, `newTerminal` is used.
+    var newTerminalSized: (@MainActor (String, CGSize) -> Void)?
 }
 
 /// The `identifier` of the items of the menu, for tests. (The `representedObject`

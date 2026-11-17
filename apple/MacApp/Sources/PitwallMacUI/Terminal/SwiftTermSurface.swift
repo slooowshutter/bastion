@@ -206,6 +206,18 @@ public final class SwiftTermSurface: NSView, TerminalSurface {
         updateFade()
     }
 
+    /// The grid that a surface of `frame` fits, found with a surface that is
+    /// never shown, by the same measurement as `fit()`. With `webLook`, in the
+    /// font and the rows of a terminal of the dock. `nil` when the frame
+    /// holds no cell.
+    static func grid(fitting frame: NSSize, webLook: Bool) -> TerminalSizeRule.Size? {
+        let probe = SwiftTermSurface(frame: NSRect(origin: .zero, size: frame))
+        if webLook { probe.useTheWebsLook() }
+        probe.fit()
+        guard probe.cols > 0, probe.rows > 0 else { return nil }
+        return TerminalSizeRule.Size(cols: probe.cols, rows: probe.rows)
+    }
+
     public func fit() {
         // Re-run the same measurement SwiftTerm does when the frame changes.
         if showsHostGrid {
