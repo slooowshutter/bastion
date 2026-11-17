@@ -650,6 +650,8 @@ The session file of CONTRACTS-5.md 13.2 step 2 (`<CODEX_HOME>/sessions/<yyyy>/<m
 
 OpenCode keeps its sessions in one SQLite database of the user, `~/.local/share/opencode/opencode.db`, shared with his terminal use (`tests/fixtures/opencode-acp/README.md`, "Load and resume"). A session is not a file: it does not travel. For such a chat, and for a Claude or Codex chat whose file was not found, the target clears `native_session_id` and writes the note `notice` (level `info`) with the text of CONTRACTS-5.md 5.5: "A new session of the agent starts here. The agent does not remember the turns above." The history stays in the journal; the next prompt starts a new session. No new note kind: `DECODER_VERSION` does not change.
 
+**Which chats carry session files** (lead, 17 Nov, check of E807a): a chat of the agent entry `claude` carries its Claude transcript, a chat of the entry `codex` its Codex session file. A chat of any other entry (OpenCode, `codex-local`, an entry the owner added, even of kind `claude` or `codex`) carries its journal only and starts a new session on the target, as above: nothing is lost. On the target, the rule of a session ID (`session_id_ok`) applies only to chats of `claude` and `codex`; for every other chat the target clears `native_session_id` whatever it holds, and never refuses `rows.json` for it.
+
 ### 8.6 Queued prompts
 
 A move with a queued prompt is refused (7.3). Why: the engine has no store of drafts (a draft lives in the composer of the app), a queue that moved would wait anyway (it never goes on by itself after a start, CONTRACTS-3.md 7.4), and the sheet names the chats so the owner sends or cancels their prompts first, in one look.
