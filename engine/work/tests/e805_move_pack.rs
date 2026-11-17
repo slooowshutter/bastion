@@ -225,12 +225,13 @@ fn source_tree(top: &Path) -> PathBuf {
 fn e805_round_trip() {
     let (_dir, top) = temp();
     let src = source_tree(&top);
-    let pack = top.join("worktree.pack");
+    // Links travel only in shared.pack (CONTRACTS-8.md 7.5).
+    let pack = top.join("shared.pack");
     let entries = [PackEntry {
         path: "tree".into(),
         from: src.clone(),
     }];
-    let written = write_pack(PackKind::Worktree, &entries, &pack).expect("the writer");
+    let written = write_pack(PackKind::Shared, &entries, &pack).expect("the writer");
     assert_eq!(
         written.bytes,
         std::fs::metadata(&pack).expect("the pack").len(),
@@ -247,7 +248,7 @@ fn e805_round_trip() {
         }
     }
     let into = top.join("unpacked");
-    let read = read_pack(PackKind::Worktree, &pack, &into, &[]).expect("the reader");
+    let read = read_pack(PackKind::Shared, &pack, &into, &[]).expect("the reader");
     assert_eq!(read.entries, written.entries);
     let mut want = picture(&src);
     want = want.into_iter().map(|(path, what)| (format!("tree/{path}"), what)).collect();
@@ -480,7 +481,7 @@ fn e805_path_at_limit() {
     );
     let target_past = format!("a/{}", "t".repeat(MOVE_PACK_PATH_MAX_BYTES - 1));
     assert_damaged(
-        &read_entries(PackKind::Worktree, &[link("l", &target_past)], &[]),
+        &read_entries(PackKind::Shared, &[link("l", &target_past)], &[]),
         "a link target past the limit",
     );
 
@@ -514,10 +515,12 @@ fn e805_link_in_chats_refused() {
         link("journal/c/000002.seg", "000001.seg"),
     ];
     assert_damaged(&read_entries(PackKind::Chats, &entries, &[]), "a link in chats.pack");
-    // The same pack is fine as a worktree pack: the link stays inside.
-    read_entries(PackKind::Worktree, &entries, &[])
+    // worktree.pack holds no link either (CONTRACTS-8.md 7.5).
+    assert_damaged(&read_entries(PackKind::Worktree, &entries, &[]), "a link in worktree.pack");
+    // The same pack is fine as a shared pack: the link stays inside.
+    read_entries(PackKind::Shared, &entries, &[])
         .result
-        .expect("a link inside a worktree pack");
+        .expect("a link inside a shared pack");
 
     let (_dir, top) = temp();
     let src = top.join("chat");
@@ -538,13 +541,13 @@ fn e805_link_in_chats_refused() {
     assert!(raw.iter().any(|entry| entry.path == b"journal/c/000001.seg"), "the rest is written");
 }
 
-/// 7.5: in `worktree.pack` and `shared.pack`, a link whose target is
+/// 7.5: in `shared.pack` (the one pack that holds links), a link whose target is
 /// absolute, or that leaves the root of the pack once joined to the folder
 /// of the link, refuses the pack; a link that stays inside is made as a
 /// link.
 #[test]
 fn e805_escaping_link_refused() {
-    for kind in [PackKind::Worktree, PackKind::Shared] {
+    for kind in [PackKind::Shared] {
         for (entries, what) in [
             (vec![link("l", "/etc/passwd")], "an absolute target"),
             (vec![link("l", "../outside/keep.txt")], "a target above the root"),
