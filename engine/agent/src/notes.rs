@@ -213,6 +213,9 @@ pub fn kind_name(kind: pb::CheckpointKind) -> &'static str {
         pb::CheckpointKind::TurnEnd => "turn_end",
         pb::CheckpointKind::BeforeRestore => "before_restore",
         pb::CheckpointKind::BeforeArchive => "before_archive",
+        // Part 8 (CONTRACTS-8.md 7.3, 7.11).
+        pb::CheckpointKind::BeforeMove => "before_move",
+        pb::CheckpointKind::BeforeMoveIn => "before_move_in",
     }
 }
 
@@ -223,6 +226,8 @@ pub fn kind_of(name: &str) -> pb::CheckpointKind {
         "turn_end" => pb::CheckpointKind::TurnEnd,
         "before_restore" => pb::CheckpointKind::BeforeRestore,
         "before_archive" => pb::CheckpointKind::BeforeArchive,
+        "before_move" => pb::CheckpointKind::BeforeMove,
+        "before_move_in" => pb::CheckpointKind::BeforeMoveIn,
         _ => pb::CheckpointKind::Unspecified,
     }
 }

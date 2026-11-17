@@ -262,7 +262,8 @@ impl Drop for Scratch {
 ///
 /// When the tree and `HEAD` equal those of the highest checkpoint, none is
 /// made, and the answer is that one with `made` false. For `BEFORE_ARCHIVE`
-/// also the owner's index must equal the one kept beside it, if one is
+/// (and the two kinds of a move, CONTRACTS-8.md 7.3 step 3) also the
+/// owner's index must equal the one kept beside it, if one is
 /// (`keep_index`).
 ///
 /// A folder that is a git repository of its own with no commit yet cannot
@@ -737,7 +738,17 @@ async fn take_all(
         tree,
         skipped,
         left_out,
-    } = tree_now(tools, worktree, env, kind == pb::CheckpointKind::BeforeArchive).await?;
+    } = tree_now(
+        tools,
+        worktree,
+        env,
+        // A move carries the work as an archive keeps it (CONTRACTS-8.md 7.3 step 3).
+        matches!(
+            kind,
+            pb::CheckpointKind::BeforeArchive | pb::CheckpointKind::BeforeMove | pb::CheckpointKind::BeforeMoveIn
+        ),
+    )
+    .await?;
     let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], worktree, env, TOOL_TIMEOUT)
         .await?
         .stdout
@@ -763,7 +774,10 @@ async fn take_all(
         // An archive keeps the owner's index beside its checkpoint, and a
         // kept index is never replaced: another staged version needs a
         // number of its own, or no ref would hold it (review finding 1).
-        let archive = kind == pb::CheckpointKind::BeforeArchive;
+        let archive = matches!(
+            kind,
+            pb::CheckpointKind::BeforeArchive | pb::CheckpointKind::BeforeMove | pb::CheckpointKind::BeforeMoveIn
+        );
         if same_tree && same_head && (!archive || index_fits(tools, worktree, env, workspace_id, before).await?) {
             let found = Taken {
                 n: before,
@@ -1632,5 +1646,56 @@ mod tests {
             .await
             .expect("the marks are cleared");
         assert_eq!(listed(), b"H caf\xe9.txt\0H plain.txt\0");
+    }
+
+    // Shared change S8 (CONTRACTS-8.md 7.3 step 3): the two checkpoint kinds
+    // of a move read the files that the owner marked `--skip-worktree` or
+    // `--assume-unchanged`, as `BEFORE_ARCHIVE` does, and the marks of the
+    // owner's index stay. A kind of a turn does not read them.
+    #[tokio::test]
+    async fn s8_move_kinds_keep_flags() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let folder = &std::fs::canonicalize(dir.path()).expect("resolve");
+        let git = |args: &[&str]| {
+            let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
+            String::from_utf8(git_bytes(folder, &args)).expect("utf-8")
+        };
+        let names = ["skipped.txt", "assumed.txt"];
+        git(&["init", "-q", "-b", "main"]);
+        for name in names {
+            std::fs::write(folder.join(name), "before\n").expect("write");
+        }
+        git(&["add", "."]);
+        let identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+        git(&[&identity[..], &["commit", "-q", "-m", "files"]].concat());
+        git(&["update-index", "--skip-worktree", "skipped.txt"]);
+        git(&["update-index", "--assume-unchanged", "assumed.txt"]);
+        for name in names {
+            std::fs::write(folder.join(name), "after!\n").expect("write");
+        }
+        let marks = git(&["ls-files", "-v"]);
+        assert_eq!(marks, "h assumed.txt\nS skipped.txt\n");
+
+        let tools = Tools {
+            git: git_program(),
+            gh: PathBuf::from("/no/such/gh"),
+        };
+        let kinds = [
+            (pb::CheckpointKind::BeforeMove, "after!\n"),
+            (pb::CheckpointKind::BeforeMoveIn, "after!\n"),
+            (pb::CheckpointKind::TurnEnd, "before\n"),
+        ];
+        for (n, (kind, bytes)) in kinds.into_iter().enumerate() {
+            // A workspace of its own for each, so no checkpoint stands for another.
+            let workspace_id = format!("22222222-2222-4222-8222-22222222222{n}");
+            let taken = take(&tools, folder, &env(), &workspace_id, kind, "", 0)
+                .await
+                .expect("the checkpoint");
+            assert!(taken.made, "{kind:?}");
+            for name in names {
+                assert_eq!(git(&["show", &format!("{}:{name}", taken.commit_id)]), bytes, "{kind:?} {name}");
+            }
+            assert_eq!(git(&["ls-files", "-v"]), marks, "{kind:?}: the marks of the owner stay");
+        }
     }
 }

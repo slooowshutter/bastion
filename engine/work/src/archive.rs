@@ -153,7 +153,7 @@ impl Engine {
     /// test set to `name`, the task that comes here never goes on, as if
     /// the engine was killed at this line. Outside the tests it is nothing.
     #[cfg(test)]
-    async fn crash_point(&self, name: &str) {
+    pub(crate) async fn crash_point(&self, name: &str) {
         let here = self.inner.crash.at.lock().is_ok_and(|at| at.as_deref() == Some(name));
         if here {
             self.inner.crash.reached.notify_one();
@@ -162,7 +162,7 @@ impl Engine {
     }
 
     #[cfg(not(test))]
-    async fn crash_point(&self, _name: &str) {}
+    pub(crate) async fn crash_point(&self, _name: &str) {}
 
     /// Sets the crash point of this engine.
     #[cfg(test)]
@@ -180,12 +180,15 @@ impl Engine {
 
     /// `FAILED_PRECONDITION` for a workspace in `ARCHIVING`, `ARCHIVED` or
     /// `RESTORING`: the commands of older parts that need its folder
-    /// (CONTRACTS-6.md section 2).
+    /// (CONTRACTS-6.md section 2). Also in `MOVING` and `MOVED`, which
+    /// refuse what `ARCHIVING` and `ARCHIVED` refuse (CONTRACTS-8.md 7.12).
     pub(crate) fn not_archived(&self, workspace: &pb::Workspace) -> Result<(), EngineError> {
         let text = match WorkspaceState::try_from(workspace.state) {
             Ok(WorkspaceState::Archiving) => "this workspace is being archived",
             Ok(WorkspaceState::Archived) => "this workspace is archived: restore it first",
             Ok(WorkspaceState::Restoring) => "this workspace is being restored",
+            Ok(WorkspaceState::Moving) => "this workspace is moving",
+            Ok(WorkspaceState::Moved) => "this workspace moved to another host",
             _ => return Ok(()),
         };
         Err(failed(ErrorCode::FailedPrecondition, text))
@@ -224,7 +227,7 @@ impl Engine {
     }
 
     /// `<root>/w/<id>`, by the same rule.
-    fn worktree_folder(&self, workspace_id: &str) -> Result<PathBuf, EngineError> {
+    pub(crate) fn worktree_folder(&self, workspace_id: &str) -> Result<PathBuf, EngineError> {
         if !is_valid_id(workspace_id) {
             return Err(EngineError::internal("the folder of a workspace", "its ID is not a UUID"));
         }
@@ -234,7 +237,7 @@ impl Engine {
     // ------------------------------------------------- what is refused
 
     /// The workspace and its project, when an archive is possible (7.2).
-    async fn archivable(&self, workspace_id: &str) -> Result<(pb::Workspace, ProjectRow), EngineError> {
+    pub(crate) async fn archivable(&self, workspace_id: &str) -> Result<(pb::Workspace, ProjectRow), EngineError> {
         let workspace = self.workspace(workspace_id)?;
         let project = self.project(&workspace.project_id)?;
         if project.kind != pb::ProjectKind::Git {
@@ -280,7 +283,7 @@ impl Engine {
     // ------------------------------------------------------ the lost list
 
     /// The lost list of a workspace, as it is now (7.3).
-    async fn lost_of(&self, workspace: &pb::Workspace, project: &ProjectRow) -> Result<LostList, EngineError> {
+    pub(crate) async fn lost_of(&self, workspace: &pb::Workspace, project: &ProjectRow) -> Result<LostList, EngineError> {
         let folder = self.worktree_folder(&workspace.workspace_id)?;
         let (tools, env) = (self.tools()?, self.project_env(project)?);
         // Under the line of the workspace, as every worktree tree.
@@ -712,7 +715,7 @@ impl Engine {
     /// a conflict in it, a ref that cannot be written) stops the archive
     /// before anything is removed: the bytes that only the index holds are
     /// in no checkpoint (review finding 2).
-    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) -> Result<(), EngineError> {
+    pub(crate) async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) -> Result<(), EngineError> {
         let id = &workspace.workspace_id;
         let folder = self.worktree_folder(id)?;
         let (tools, env) = (self.tools()?, self.project_env(project)?);
@@ -811,7 +814,7 @@ impl Engine {
     /// The folder of a worktree inside the repository of its project
     /// (`<common git folder>/worktrees/<name>`). `None`: the worktree is
     /// not there, or git does not know it.
-    async fn own_git_folder(&self, main: &Path, folder: &Path, env: &git::Env) -> Result<Option<PathBuf>, EngineError> {
+    pub(crate) async fn own_git_folder(&self, main: &Path, folder: &Path, env: &git::Env) -> Result<Option<PathBuf>, EngineError> {
         if std::fs::symlink_metadata(folder.join(".git")).is_err() {
             return Ok(None);
         }
@@ -830,7 +833,7 @@ impl Engine {
     /// Removes the worktree of a workspace from git and from the disk. The
     /// caller holds the line of the project, and knows that nothing of the
     /// owner is in the folder that is not kept elsewhere.
-    async fn drop_worktree(&self, id: &str, main: &Path, folder: &Path, env: &git::Env) -> Result<(), EngineError> {
+    pub(crate) async fn drop_worktree(&self, id: &str, main: &Path, folder: &Path, env: &git::Env) -> Result<(), EngineError> {
         let tools = self.tools()?;
         if std::fs::symlink_metadata(folder).is_ok() {
             let folder_text = folder.to_string_lossy();

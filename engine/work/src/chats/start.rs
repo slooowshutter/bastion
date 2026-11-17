@@ -565,14 +565,27 @@ impl Engine {
     /// Reads every chat of the store at the start of the engine. A chat
     /// whose journal does not open stays out, and the log says why: its
     /// commands then answer with an error.
+    ///
+    /// The chats of a workspace with an open `move_in` intent at step 6 or
+    /// later stay out (CONTRACTS-8.md 7.11 step 1): their rows and journals
+    /// may be those of an old copy that is being replaced, and step 12 of
+    /// that move loads them (`load_one_chat`). So a crash in between never
+    /// cuts a journal that moved away.
     pub(crate) async fn load_chats(&self) -> Result<(), EngineError> {
         let mut parents = self.store(|s| s.parent_chat_ids())?;
+        let moving_in: BTreeSet<String> = self
+            .store(|s| s.open_intents())?
+            .into_iter()
+            .filter(|intent| intent.kind == crate::engine::MOVE_IN && intent.step >= 6)
+            .map(|intent| intent.subject_id)
+            .collect();
         for row in self.store(|s| s.chats())? {
-            let (store, paths, chat_id) = (self.inner.options.store.clone(), self.paths().clone(), row.chat_id.clone());
-            let loaded = tokio::task::spawn_blocking(move || load(&store, &paths, row))
-                .await
-                .map_err(|error| EngineError::internal("reading a chat", error))?;
-            match loaded {
+            if moving_in.contains(&row.workspace_id) {
+                tracing::info!(chat = %row.chat_id, "a chat of a workspace that moves in is read by its move");
+                continue;
+            }
+            let chat_id = row.chat_id.clone();
+            match self.load_row(row).await? {
                 Ok(mut state) => {
                     state.parent_chat_id = parents.remove(&chat_id).unwrap_or_default();
                     self.add_chat(state)?;
@@ -582,6 +595,30 @@ impl Engine {
         }
         self.sweep_uploads().await;
         Ok(())
+    }
+
+    /// Makes one chat of the store a chat of the running engine, as
+    /// `load_chats` does at a start: the open of CONTRACTS-3.md 6.5 (with no
+    /// `chat_turn` row it reads the journal from its start and makes the
+    /// rows of `chat_turn` and `chat_prompt`), its `parent_chat_id`, then the
+    /// chat joins the others. For a chat that a move brought (CONTRACTS-8.md
+    /// 7.8 step 12, 8.1). A journal that does not open is the error.
+    // Not used until card E807b is merged: it calls this at step 12.
+    #[allow(dead_code)]
+    pub(crate) async fn load_one_chat(&self, row: ChatRow) -> Result<(), EngineError> {
+        let parent = self.store(|s| s.parent_chat_id(&row.chat_id))?;
+        let mut state = self.load_row(row).await??;
+        state.parent_chat_id = parent;
+        self.add_chat(state)?;
+        Ok(())
+    }
+
+    /// `load` on a blocking thread. The outer error: the thread did not end.
+    async fn load_row(&self, row: ChatRow) -> Result<Result<State, EngineError>, EngineError> {
+        let (store, paths) = (self.inner.options.store.clone(), self.paths().clone());
+        tokio::task::spawn_blocking(move || load(&store, &paths, row))
+            .await
+            .map_err(|error| EngineError::internal("reading a chat", error))
     }
 
     /// Uploads that did not end go after `UPLOAD_PART_MAX_AGE`

@@ -29,7 +29,8 @@ pub struct IntentRow {
 /// The columns of `workspace` that hold a `pb::Workspace`, in the order of
 /// `workspace_of`.
 const WORKSPACE_COLUMNS: &str = "workspace_id, project_id, name, branch, start_ref, state, step, \
-     error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms";
+     error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
+     moved_to_host_id, moved_ms, came_from_host_id, move_id";
 
 fn u64_of(value: i64, column: &str) -> Result<u64> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt(format!("{column} does not fit a u64: {value}")))
@@ -55,6 +56,7 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
     let error_code: i64 = row.get("error_code")?;
     let port_base: i64 = row.get("port_base")?;
     let created_ms: i64 = row.get("created_ms")?;
+    let moved_ms: i64 = row.get("moved_ms")?;
     // NULL: the workspace is not archived.
     let archived_ms: Option<i64> = row.get("archived_ms")?;
     let code = i32_of(error_code, "error_code")?;
@@ -74,6 +76,11 @@ fn workspace_of(row: &rusqlite::Row<'_>) -> Result<pb::Workspace> {
         setup_terminal_id: row.get("setup_terminal_id")?,
         created_ms: u64_of(created_ms, "created_ms")?,
         archived_ms: u64_of(archived_ms.unwrap_or(0), "archived_ms")?,
+        // Part 8 (CONTRACTS-8.md 10.1): the columns of 0006_part8.sql.
+        moved_to_host_id: row.get("moved_to_host_id")?,
+        moved_ms: u64_of(moved_ms, "moved_ms")?,
+        came_from_host_id: row.get("came_from_host_id")?,
+        move_id: row.get("move_id")?,
     })
 }
 
@@ -172,8 +179,9 @@ impl Store {
         let (error_code, error_message) = error_columns(workspace);
         let written = self.conn().execute(
             "INSERT INTO workspace (workspace_id, project_id, name, branch, start_ref, state, step, \
-             error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             error_code, error_message, port_base, setup_terminal_id, created_ms, archived_ms, \
+             moved_to_host_id, moved_ms, came_from_host_id, move_id) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 workspace.workspace_id,
                 workspace.project_id,
@@ -188,6 +196,10 @@ impl Store {
                 workspace.setup_terminal_id,
                 i64_of(workspace.created_ms, "created_ms")?,
                 archived_column(workspace)?,
+                workspace.moved_to_host_id,
+                i64_of(workspace.moved_ms, "moved_ms")?,
+                workspace.came_from_host_id,
+                workspace.move_id,
             ],
         );
         match written {
@@ -211,7 +223,8 @@ impl Store {
         let (error_code, error_message) = error_columns(workspace);
         let changed = self.conn().execute(
             "UPDATE workspace SET name = ?1, branch = ?2, start_ref = ?3, state = ?4, step = ?5, \
-             error_code = ?6, error_message = ?7, port_base = ?8, setup_terminal_id = ?9, archived_ms = ?11 \
+             error_code = ?6, error_message = ?7, port_base = ?8, setup_terminal_id = ?9, archived_ms = ?11, \
+             moved_to_host_id = ?12, moved_ms = ?13, came_from_host_id = ?14, move_id = ?15 \
              WHERE workspace_id = ?10",
             params![
                 workspace.name,
@@ -225,6 +238,10 @@ impl Store {
                 workspace.setup_terminal_id,
                 workspace.workspace_id,
                 archived_column(workspace)?,
+                workspace.moved_to_host_id,
+                i64_of(workspace.moved_ms, "moved_ms")?,
+                workspace.came_from_host_id,
+                workspace.move_id,
             ],
         )?;
         if changed == 0 {

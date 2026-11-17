@@ -43,7 +43,7 @@ pub use workspaces::IntentRow;
 
 /// The migration files, in their order. The number of a file is its place
 /// here, from 1. A file that ran once is never changed.
-const MIGRATIONS: [&str; 6] = [
+const MIGRATIONS: [&str; 7] = [
     include_str!("../../migrations/0001_part2.sql"),
     include_str!("../../migrations/0002_part3.sql"),
     include_str!("../../migrations/0003_part6.sql"),
@@ -52,6 +52,9 @@ const MIGRATIONS: [&str; 6] = [
     include_str!("../../migrations/0005_part4.sql"),
     // Part 7 (CONTRACTS-7.md 12.2): the push rows.
     include_str!("../../migrations/0007_part7.sql"),
+    // Part 8 (CONTRACTS-8.md 10.1): the moves. After 0007: its place, not
+    // its number, is its version.
+    include_str!("../../migrations/0006_part8.sql"),
 ];
 
 /// The number of the file that gives a chat its capabilities (CONTRACTS-5.md
@@ -263,8 +266,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("pitwall.db");
         let store = Store::open(&path, 1_000).expect("open");
-        assert_eq!(store.version().expect("version"), 6);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(store.version().expect("version"), 7);
+        assert_eq!(SCHEMA_VERSION, 7);
         let mode: String = store.conn().query_row("PRAGMA journal_mode", [], |row| row.get(0)).expect("mode");
         assert_eq!(mode, "wal");
         let (name, created): (String, i64) = store
@@ -297,7 +300,7 @@ mod tests {
         let conn = Connection::open(&path).expect("raw");
         conn.pragma_update(None, "user_version", 99).expect("set");
         drop(conn);
-        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 6 })));
+        assert!(matches!(Store::open(&path, 2), Err(StoreError::Newer { found: 99, known: 7 })));
         let conn = Connection::open(&path).expect("raw");
         let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).expect("version");
         assert_eq!(version, 99);
@@ -368,7 +371,7 @@ mod tests {
 
         let store = Store::open(&path, 9_000).expect("open");
         assert_eq!(store.version().expect("version"), SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(SCHEMA_VERSION, 7);
         // The old rows read with the defaults of the new columns.
         let organization = store.organization("o").expect("read").expect("the organization");
         assert_eq!(
@@ -456,8 +459,8 @@ mod tests {
         drop(old);
 
         let store = Store::open(&path, 9_000).expect("open");
-        assert_eq!(store.version().expect("version"), 6);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert_eq!(store.version().expect("version"), 7);
+        assert_eq!(SCHEMA_VERSION, 7);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
         assert_eq!(store.chats().expect("all").len(), 1);
         // The new table is there, empty, with the check of 12.2.
@@ -498,8 +501,69 @@ mod tests {
 
         // A second open runs nothing again.
         let store = Store::open(&path, 9_001).expect("open again");
-        assert_eq!(store.version().expect("version"), 6);
+        assert_eq!(store.version().expect("version"), 7);
         assert_eq!(store.chat("c").expect("read").expect("the chat"), chat);
+    }
+
+    /// CONTRACTS-8.md 10.1: a store of part 7 (the six files) moves to the
+    /// version of `0006_part8.sql`. Its workspace reads with the defaults of
+    /// the four columns, which then read back what is written.
+    #[test]
+    fn s8_a_store_of_version_6_moves_to_7_with_the_columns_of_a_move() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("pitwall.db");
+        let conn = Connection::open(&path).expect("raw");
+        for sql in &MIGRATIONS[..6] {
+            conn.execute_batch(sql).expect("a file of before");
+        }
+        conn.pragma_update(None, "user_version", 6).expect("set");
+        conn.execute_batch(
+            "INSERT INTO organization (organization_id, name, created_ms) VALUES ('o', 'Old', 5);
+             INSERT INTO project (project_id, name, organization_id, kind, main_path, base_branch, copy_list,
+                 shared_folders, rebuildable, created_ms) VALUES ('p', 'app', 'o', 'git', '/x', 'main', '[]', '[]', '[]', 6);
+             INSERT INTO workspace (workspace_id, project_id, name, state, created_ms) VALUES ('w', 'p', 'caracas', 2, 7);",
+        )
+        .expect("rows of before");
+        drop(conn);
+
+        let store = Store::open(&path, 9_000).expect("open");
+        assert_eq!(store.version().expect("version"), 7);
+        let mut workspace = store.workspace("w").expect("read").expect("the workspace");
+        assert_eq!(
+            (
+                workspace.moved_to_host_id.as_str(),
+                workspace.moved_ms,
+                workspace.came_from_host_id.as_str(),
+                workspace.move_id.as_str()
+            ),
+            ("", 0, "", "")
+        );
+        workspace.state = pitwall_protocol::pb::WorkspaceState::Moved as i32;
+        workspace.moved_to_host_id = "host-b".into();
+        workspace.moved_ms = 8_000;
+        workspace.came_from_host_id = "host-c".into();
+        workspace.move_id = "move-1".into();
+        store.update_workspace(&workspace).expect("update");
+        assert_eq!(store.workspace("w").expect("read").expect("it"), workspace);
+        let mut other = workspace.clone();
+        other.workspace_id = "w2".into();
+        other.name = "lima".into();
+        store.insert_workspace(&other).expect("insert");
+        assert_eq!(store.workspace("w2").expect("read").expect("it"), other);
+
+        // The table `move`: one open move of a workspace on each side.
+        let insert = "INSERT INTO move (move_id, workspace_id, side, state, created_ms) VALUES (?1, 'w', ?2, ?3, 1)";
+        store.conn().execute(insert, ["m1", "out", "open"]).expect("an open move out");
+        store.conn().execute(insert, ["m2", "in", "open"]).expect("an open move in");
+        assert!(store.conn().execute(insert, ["m3", "out", "open"]).is_err(), "one open move out");
+        store.conn().execute(insert, ["m4", "out", "cancelled"]).expect("a move that ended");
+        assert!(store.conn().execute(insert, ["m5", "up", "open"]).is_err(), "out or in only");
+        drop(store);
+
+        // A second open runs nothing again.
+        let store = Store::open(&path, 9_001).expect("open again");
+        assert_eq!(store.version().expect("version"), 7);
+        assert_eq!(store.workspace("w").expect("read").expect("it"), workspace);
     }
 
     #[test]

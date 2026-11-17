@@ -202,7 +202,10 @@ def test_breaking_current_is_additive():
 
 def test_breaking_patch_is_additive():
     with tempfile.TemporaryDirectory() as tmp:
-        shutil.copytree(os.path.join(ROOT, "proto"), os.path.join(tmp, "proto"))
+        # The patch of C7 is made on the frozen schema of version 1, so a
+        # later part that adds to proto/ cannot break this test.
+        os.makedirs(os.path.join(tmp, "proto", "pitwall", "v1"))
+        shutil.copyfile(FROZEN, os.path.join(tmp, "proto", "pitwall", "v1", "pitwall.proto"))
         with open(PATCH, encoding="utf-8") as handle:
             patched = subprocess.run(
                 ["patch", "-p1", "-d", tmp], stdin=handle,
