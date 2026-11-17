@@ -7,9 +7,9 @@ import os
 public struct SavedDock: Codable, Equatable, Sendable {
     public static let currentVersion = 1
     public var version: Int
-    public var layout: Layout
+    public var layout: DockLayout
 
-    public init(version: Int = SavedDock.currentVersion, layout: Layout) {
+    public init(version: Int = SavedDock.currentVersion, layout: DockLayout) {
         self.version = version
         self.layout = layout
     }
@@ -40,7 +40,7 @@ public struct DockStore: Sendable {
     /// The layout saved for this workspace, or nil: no file (nothing is logged),
     /// a file that does not decode, another version, or a layout that is not
     /// `isSound` (each logged with its cause, and the file is kept).
-    public func load(workspace: String) -> Layout? {
+    public func load(workspace: String) -> DockLayout? {
         let url = file(workspace: workspace)
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let name = url.lastPathComponent
@@ -71,7 +71,7 @@ public struct DockStore: Sendable {
     }
 
     /// Writes atomically, creating the directory if needed.
-    public func save(_ layout: Layout, workspace: String) throws {
+    public func save(_ layout: DockLayout, workspace: String) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

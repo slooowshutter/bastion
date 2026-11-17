@@ -12,21 +12,21 @@ import Testing
 private let gap = 8.0
 private let room = CGRect(x: 0, y: 0, width: 1512, height: 901)
 
-private func standard() -> Layout {
-    Layout.standard(
+private func standard() -> DockLayout {
+    DockLayout.standard(
         left: ["workspaces"],
         middle: ["chat:tie-break", "chat:review", "chat:badge", "file:score-fight.ts"],
         right: ["changes", "files", "checks", "search"],
         bottom: ["term:tests", "term:zsh"])
 }
 
-private func rect(_ layout: Layout, _ panel: String, in area: CGRect = room) throws -> CGRect {
+private func rect(_ layout: DockLayout, _ panel: String, in area: CGRect = room) throws -> CGRect {
     let id = try #require(layout.group(holding: panel)?.id)
     return try #require(layout.placement(in: area, gap: gap).rect(of: id))
 }
 
 /// The tree as text, to compare shapes: groups as their tabs, splits as their axis.
-private func shape(_ node: Node?) -> String {
+private func shape(_ node: DockNode?) -> String {
     switch node {
     case .group(let group): group.tabs.joined(separator: ",")
     case .split(let split): "\(split.axis)[" + split.children.map(shape).joined(separator: " | ") + "]"
@@ -34,11 +34,11 @@ private func shape(_ node: Node?) -> String {
     }
 }
 
-private func extents(_ node: Node?) -> [Extent]? {
+private func extents(_ node: DockNode?) -> [DockExtent]? {
     if case .split(let split) = node { split.extents } else { nil }
 }
 
-private func sameExtents(_ first: [Extent]?, _ second: [Extent]) -> Bool {
+private func sameExtents(_ first: [DockExtent]?, _ second: [DockExtent]) -> Bool {
     guard let first, first.count == second.count else { return false }
     return zip(first, second).allSatisfy { pair in
         switch pair {
@@ -49,8 +49,8 @@ private func sameExtents(_ first: [Extent]?, _ second: [Extent]) -> Bool {
 }
 
 /// A layout from the text of a file, for shapes that the operations do not make at once.
-private func decoded(_ json: String) throws -> Layout {
-    try JSONDecoder().decode(Layout.self, from: Data(json.utf8))
+private func decoded(_ json: String) throws -> DockLayout {
+    try JSONDecoder().decode(DockLayout.self, from: Data(json.utf8))
 }
 
 private func leaf(_ id: String, _ tabs: [String]) -> String {
@@ -89,7 +89,7 @@ private func file(_ root: String) -> String {
     layout.add("chat:badge")
     #expect(layout.group(holding: "chat:badge")?.active == "chat:badge")
     #expect(layout.panels.filter { $0 == "chat:badge" }.count == 1)
-    var empty = Layout()
+    var empty = DockLayout()
     empty.add("files")
     #expect(shape(empty.root) == "files")
 }
@@ -218,7 +218,7 @@ private func file(_ root: String) -> String {
     var layout = standard()
     let chats = try #require(layout.group(holding: "chat:tie-break")?.id)
     layout.maximize(chats)
-    #expect(layout.placement(in: room, gap: gap) == Placement(groups: [Placed(id: chats, rect: room)], sashes: []))
+    #expect(layout.placement(in: room, gap: gap) == DockPlacement(groups: [DockPlaced(id: chats, rect: room)], sashes: []))
     layout.restore()
     #expect(layout.placement(in: room, gap: gap).groups.count == 4)
     layout.maximize("nothing")
@@ -251,13 +251,13 @@ private func file(_ root: String) -> String {
     layout.move("term:tests", to: chats, edge: .bottom)
     layout.maximize(chats)
     let data = try JSONEncoder().encode(layout)
-    #expect(try JSONDecoder().decode(Layout.self, from: data) == layout)
+    #expect(try JSONDecoder().decode(DockLayout.self, from: data) == layout)
     // The file reads like the tree: a split has an axis, a group its tabs.
     let text = String(decoding: data, as: UTF8.self)
     #expect(text.contains("\"axis\":\"row\""))
     #expect(text.contains("\"tabs\":[\"files\"]"))
     // New groups never reuse an id after a round trip.
-    var again = try JSONDecoder().decode(Layout.self, from: data)
+    var again = try JSONDecoder().decode(DockLayout.self, from: data)
     again.move("search", to: chats, edge: .top)
     #expect(Set(again.groups.map(\.id)).count == again.groups.count)
 }
@@ -281,7 +281,7 @@ func a903_theSidesKeepTheirPointsInAnyWindow(width: Double, height: Double) thro
     let left = try rect(layout, "workspaces", in: area).width
     let right = try rect(layout, "changes", in: area).width
     let chats = try rect(layout, "chat:tie-break", in: area).width
-    #expect(abs(chats - Layout.minimumGroup) <= 1)
+    #expect(abs(chats - DockLayout.minimumGroup) <= 1)
     #expect(left < 272 && right < 470)
     #expect(abs(left / right - 272.0 / 470.0) < 0.01)
     #expect(abs(left + right + chats + 2 * gap - 700) <= 1)
@@ -442,11 +442,11 @@ func a903_theSidesKeepTheirPointsInAnyWindow(width: Double, height: Double) thro
 
 @Test func a903_aDecodedGroupWithAWrongRecentIsRepaired() throws {
     let wrong = #"{"id":"g1","tabs":["a","b","c"],"active":"b","recent":["c","z","c"]}"#
-    #expect(try JSONDecoder().decode(Group.self, from: Data(wrong.utf8)).recent == ["c", "a", "b"])
+    #expect(try JSONDecoder().decode(DockGroup.self, from: Data(wrong.utf8)).recent == ["c", "a", "b"])
     let missing = #"{"id":"g1","tabs":["a","b","c"],"active":"b"}"#
-    #expect(try JSONDecoder().decode(Group.self, from: Data(missing.utf8)).recent == ["b", "a", "c"])
+    #expect(try JSONDecoder().decode(DockGroup.self, from: Data(missing.utf8)).recent == ["b", "a", "c"])
     let good = #"{"id":"g1","tabs":["a","b","c"],"active":"b","recent":["c","b","a"]}"#
-    #expect(try JSONDecoder().decode(Group.self, from: Data(good.utf8)).recent == ["c", "b", "a"])
+    #expect(try JSONDecoder().decode(DockGroup.self, from: Data(good.utf8)).recent == ["c", "b", "a"])
     let inLayout = try decoded(file(leaf("g1", ["a", "b"]).replacingOccurrences(of: "\"active\"", with: "\"recent\":[\"x\"],\"active\"")))
     #expect(inLayout.group("g1")?.recent == ["a", "b"])
     #expect(inLayout.isSound)
@@ -539,10 +539,10 @@ func a903_theSidesKeepTheirPointsInAnyWindow(width: Double, height: Double) thro
 }
 
 @Test func a903_theOnlyTabOfTheOnlyGroupStaysWhereItIs() {
-    var layout = Layout()
+    var layout = DockLayout()
     layout.add("only")
     let before = layout
-    for edge in Edge.allCases { layout.move("only", toDockEdge: edge) }
+    for edge in DockEdge.allCases { layout.move("only", toDockEdge: edge) }
     #expect(layout == before)
     layout.move("nothing", toDockEdge: .left)
     #expect(layout == before)
@@ -570,11 +570,11 @@ func a903_theSidesKeepTheirPointsInAnyWindow(width: Double, height: Double) thro
 @Test func a903_anExtentReadsAsOneKeyAndRefusesNone() throws {
     let encoder = JSONEncoder()
     encoder.outputFormatting = .sortedKeys
-    #expect(String(decoding: try encoder.encode(Extent.points(272)), as: UTF8.self) == #"{"points":272}"#)
-    #expect(String(decoding: try encoder.encode(Extent.share(1)), as: UTF8.self) == #"{"share":1}"#)
-    #expect(try JSONDecoder().decode(Extent.self, from: Data(#"{"points":272}"#.utf8)) == .points(272))
-    #expect(try JSONDecoder().decode(Extent.self, from: Data(#"{"share":0.5}"#.utf8)) == .share(0.5))
-    #expect(throws: DecodingError.self) { try JSONDecoder().decode(Extent.self, from: Data("{}".utf8)) }
+    #expect(String(decoding: try encoder.encode(DockExtent.points(272)), as: UTF8.self) == #"{"points":272}"#)
+    #expect(String(decoding: try encoder.encode(DockExtent.share(1)), as: UTF8.self) == #"{"share":1}"#)
+    #expect(try JSONDecoder().decode(DockExtent.self, from: Data(#"{"points":272}"#.utf8)) == .points(272))
+    #expect(try JSONDecoder().decode(DockExtent.self, from: Data(#"{"share":0.5}"#.utf8)) == .share(0.5))
+    #expect(throws: DecodingError.self) { try JSONDecoder().decode(DockExtent.self, from: Data("{}".utf8)) }
 }
 
 @Test func a903_aLayoutWithTheWrongCountsOrSizesIsNotSound() throws {

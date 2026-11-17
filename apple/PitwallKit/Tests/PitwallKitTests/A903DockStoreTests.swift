@@ -9,8 +9,8 @@ private func folder() -> URL {
     FileManager.default.temporaryDirectory.appending(path: "a903-\(UUID().uuidString)")
 }
 
-private func sample() -> Layout {
-    var layout = Layout.standard(left: ["workspaces"], middle: ["chat:one", "chat:two"], right: ["changes"], bottom: ["term:zsh"])
+private func sample() -> DockLayout {
+    var layout = DockLayout.standard(left: ["workspaces"], middle: ["chat:one", "chat:two"], right: ["changes"], bottom: ["term:zsh"])
     layout.activate("chat:two")
     layout.move("changes", toDockEdge: .right)
     return layout

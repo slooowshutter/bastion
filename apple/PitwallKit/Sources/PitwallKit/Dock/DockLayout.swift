@@ -5,24 +5,24 @@ import Foundation
 // groups of tabs. It comes from the spike of card A902 (`apple/DockSpike`),
 // with sides that keep their size in points, the tab used before on a close,
 // drops on the edges of the whole dock, and a saved file (see `DockStore`).
-// Every change is a method of `Layout`; the view only draws what it holds.
+// Every change is a method of `DockLayout`; the view only draws what it holds.
 
 /// How the children of a split sit: side by side, or one above the other.
-public enum Axis: String, Codable, Sendable {
+public enum DockAxis: String, Codable, Sendable {
     case row, column
 }
 
 /// A side of a group. A tab dropped there opens a new group on that side.
-public enum Edge: String, Codable, Sendable, CaseIterable {
+public enum DockEdge: String, Codable, Sendable, CaseIterable {
     case left, right, top, bottom
 
-    public var axis: Axis { self == .left || self == .right ? .row : .column }
+    public var axis: DockAxis { self == .left || self == .right ? .row : .column }
     /// The new group comes before the one it was dropped on.
     public var isLeading: Bool { self == .left || self == .top }
 }
 
 /// The size of one child of a split, along the split's axis.
-public enum Extent: Codable, Equatable, Sendable {
+public enum DockExtent: Codable, Equatable, Sendable {
     /// Keeps this length when the dock grows or shrinks.
     case points(Double)
     /// Takes a part of what the points leave, in proportion to the other shares.
@@ -59,7 +59,7 @@ public enum Extent: Codable, Equatable, Sendable {
         if case .share = self { true } else { false }
     }
 
-    var halved: Extent {
+    var halved: DockExtent {
         switch self {
         case .points(let value): .points(value / 2)
         case .share(let value): .share(value / 2)
@@ -69,7 +69,7 @@ public enum Extent: Codable, Equatable, Sendable {
 
 /// A leaf of the tree: its tabs in order, the one in front, and the tabs by
 /// how lately they were used.
-public struct Group: Codable, Equatable, Sendable {
+public struct DockGroup: Codable, Equatable, Sendable {
     public var id: String
     public var tabs: [String]
     public var active: String
@@ -83,7 +83,7 @@ public struct Group: Codable, Equatable, Sendable {
         self.id = id
         self.tabs = tabs
         self.active = active
-        self.recent = Group.repaired(recent ?? [active] + tabs.filter { $0 != active }, for: tabs)
+        self.recent = DockGroup.repaired(recent ?? [active] + tabs.filter { $0 != active }, for: tabs)
     }
 
     private enum Key: String, CodingKey { case id, tabs, active, recent }
@@ -129,48 +129,48 @@ public struct Group: Codable, Equatable, Sendable {
 }
 
 /// Children side by side or stacked, each with its size.
-public struct Split: Codable, Equatable, Sendable {
-    public var axis: Axis
-    public var children: [Node]
+public struct DockSplit: Codable, Equatable, Sendable {
+    public var axis: DockAxis
+    public var children: [DockNode]
     /// The size of each child, in order. As many as the children.
-    public var extents: [Extent]
+    public var extents: [DockExtent]
 
-    public init(axis: Axis, children: [Node], extents: [Extent]) {
+    public init(axis: DockAxis, children: [DockNode], extents: [DockExtent]) {
         self.axis = axis
         self.children = children
         self.extents = extents
     }
 }
 
-public indirect enum Node: Equatable, Sendable {
-    case group(Group)
-    case split(Split)
+public indirect enum DockNode: Equatable, Sendable {
+    case group(DockGroup)
+    case split(DockSplit)
 }
 
 /// The room of one group on the screen.
-public struct Placed: Equatable, Sendable {
+public struct DockPlaced: Equatable, Sendable {
     public let id: String
     public let rect: CGRect
 }
 
 /// The space between two children of a split, where a drag resizes them.
-public struct Sash: Equatable, Sendable {
+public struct DockSash: Equatable, Sendable {
     /// The child indices from the root down to the split.
     public let path: [Int]
     /// The sash sits between child `index` and child `index + 1`.
     public let index: Int
-    public let axis: Axis
+    public let axis: DockAxis
     public let rect: CGRect
     /// The room of the split's children, without its gaps, in points.
     public let length: Double
 }
 
 /// Where everything of a layout goes in a rectangle.
-public struct Placement: Equatable, Sendable {
-    public var groups: [Placed]
-    public var sashes: [Sash]
+public struct DockPlacement: Equatable, Sendable {
+    public var groups: [DockPlaced]
+    public var sashes: [DockSash]
 
-    public init(groups: [Placed] = [], sashes: [Sash] = []) {
+    public init(groups: [DockPlaced] = [], sashes: [DockSash] = []) {
         self.groups = groups
         self.sashes = sashes
     }
@@ -181,8 +181,8 @@ public struct Placement: Equatable, Sendable {
 }
 
 /// The whole dock: what is open, where, and which group fills the dock.
-public struct Layout: Codable, Equatable, Sendable {
-    public private(set) var root: Node?
+public struct DockLayout: Codable, Equatable, Sendable {
+    public private(set) var root: DockNode?
     /// The group that fills the whole dock, if one is maximized.
     public private(set) var maximized: String?
     /// The number of the next new group, so an id is never used twice.
@@ -206,18 +206,18 @@ public struct Layout: Codable, Equatable, Sendable {
     /// web's `buildDefault`): `left` 272 points wide, `middle` in the rest,
     /// `right` 470 points wide, with `bottom` 250 points high under its tools.
     /// The first tab of each group is in front. An empty list makes no group.
-    public static func standard(left: [String], middle: [String], right: [String], bottom: [String]) -> Layout {
-        var layout = Layout()
-        func group(_ tabs: [String]) -> Node {
-            guard let first = tabs.first else { return .group(Group(id: "", tabs: [], active: "")) }
+    public static func standard(left: [String], middle: [String], right: [String], bottom: [String]) -> DockLayout {
+        var layout = DockLayout()
+        func group(_ tabs: [String]) -> DockNode {
+            guard let first = tabs.first else { return .group(DockGroup(id: "", tabs: [], active: "")) }
             return .group(layout.newGroup(tabs, active: first))
         }
         let nodes = [left, middle, right, bottom].map(group)
-        let tools = Node.split(Split(axis: .column, children: [nodes[2], nodes[3]], extents: [.share(1), .points(bottomHeight)]))
-        let row = Split(
+        let tools = DockNode.split(DockSplit(axis: .column, children: [nodes[2], nodes[3]], extents: [.share(1), .points(bottomHeight)]))
+        let row = DockSplit(
             axis: .row, children: [nodes[0], nodes[1], tools],
             extents: [.points(leftWidth), .share(1), .points(rightWidth)])
-        layout.root = Node.split(row).cleaned()
+        layout.root = DockNode.split(row).cleaned()
         return layout
     }
 
@@ -225,7 +225,7 @@ public struct Layout: Codable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let keys = try decoder.container(keyedBy: Key.self)
-        root = try keys.decodeIfPresent(Node.self, forKey: .root)
+        root = try keys.decodeIfPresent(DockNode.self, forKey: .root)
         maximized = try keys.decodeIfPresent(String.self, forKey: .maximized)
         let saved = try keys.decodeIfPresent(Int.self, forKey: .nextGroup) ?? 1
         // A file written by hand may name groups past its counter.
@@ -243,16 +243,16 @@ public struct Layout: Codable, Equatable, Sendable {
     // MARK: Reading
 
     /// Every group, in the order of the tree.
-    public var groups: [Group] { root?.groups ?? [] }
+    public var groups: [DockGroup] { root?.groups ?? [] }
 
     /// Every open panel.
     public var panels: [String] { groups.flatMap(\.tabs) }
 
-    public func group(_ id: String) -> Group? {
+    public func group(_ id: String) -> DockGroup? {
         groups.first { $0.id == id }
     }
 
-    public func group(holding panel: String) -> Group? {
+    public func group(holding panel: String) -> DockGroup? {
         groups.first { $0.tabs.contains(panel) }
     }
 
@@ -261,7 +261,7 @@ public struct Layout: Codable, Equatable, Sendable {
     /// one of them and `recent` holds exactly them, and no panel or group id
     /// is there twice. A saved file is checked with it before it is used.
     public var isSound: Bool {
-        func sound(_ node: Node) -> Bool {
+        func sound(_ node: DockNode) -> Bool {
             switch node {
             case .group(let group):
                 return group.tabs.contains(group.active) && Set(group.recent) == Set(group.tabs)
@@ -278,11 +278,11 @@ public struct Layout: Codable, Equatable, Sendable {
 
     /// Where each group and sash goes in `rect`, with `gap` points between
     /// groups. Edges fall on whole points. A maximized group takes all of it.
-    public func placement(in rect: CGRect, gap: Double) -> Placement {
-        var out = Placement()
+    public func placement(in rect: CGRect, gap: Double) -> DockPlacement {
+        var out = DockPlacement()
         guard let root else { return out }
         if let maximized, group(maximized) != nil {
-            out.groups = [Placed(id: maximized, rect: rect)]
+            out.groups = [DockPlaced(id: maximized, rect: rect)]
             return out
         }
         root.place(in: rect, path: [], gap: gap, into: &out)
@@ -339,11 +339,11 @@ public struct Layout: Codable, Equatable, Sendable {
     /// extents of the kind of the target's when it sits in a split of that
     /// axis, else a new split takes its extent and holds two `share(1)`. A
     /// group's only tab dropped on its own edge changes nothing.
-    public mutating func move(_ panel: String, to target: String, edge: Edge) {
+    public mutating func move(_ panel: String, to target: String, edge: DockEdge) {
         guard let source = group(holding: panel), group(target) != nil else { return }
         if source.id == target, source.tabs.count == 1 { return }
         take(panel)
-        let fresh = Node.group(newGroup([panel], active: panel))
+        let fresh = DockNode.group(newGroup([panel], active: panel))
         root = root?.addingBeside(target, fresh, edge: edge)
         finish()
     }
@@ -354,13 +354,13 @@ public struct Layout: Codable, Equatable, Sendable {
     /// root. The group is `dockEdgeWidth` points on the left or right and
     /// `dockEdgeHeight` on top or at the bottom. The only tab of the only
     /// group changes nothing.
-    public mutating func move(_ panel: String, toDockEdge edge: Edge) {
+    public mutating func move(_ panel: String, toDockEdge edge: DockEdge) {
         guard let source = group(holding: panel) else { return }
         if groups.count == 1, source.tabs.count == 1 { return }
         take(panel)
         root = root?.cleaned()
-        let fresh = Node.group(newGroup([panel], active: panel))
-        let length = Extent.points(edge.axis == .row ? Layout.dockEdgeWidth : Layout.dockEdgeHeight)
+        let fresh = DockNode.group(newGroup([panel], active: panel))
+        let length = DockExtent.points(edge.axis == .row ? DockLayout.dockEdgeWidth : DockLayout.dockEdgeHeight)
         switch root {
         case .split(var split)? where split.axis == edge.axis && split.extents.count == split.children.count:
             if edge.isLeading {
@@ -374,8 +374,8 @@ public struct Layout: Codable, Equatable, Sendable {
             }
             root = .split(split)
         case let old?:
-            let rest = Extent.share(1)
-            root = .split(Split(
+            let rest = DockExtent.share(1)
+            root = .split(DockSplit(
                 axis: edge.axis, children: edge.isLeading ? [fresh, old] : [old, fresh],
                 extents: edge.isLeading ? [length, rest] : [rest, length]))
         case nil:
@@ -389,7 +389,7 @@ public struct Layout: Codable, Equatable, Sendable {
     /// the `points` child changes; between two `points` children one grows
     /// and the other shrinks; between two `share` children the shares move by
     /// the same amount of room. Neither side goes under `minimum` points.
-    /// `room` is the room of the split's children (`Sash.length`): two shares
+    /// `room` is the room of the split's children (`DockSash.length`): two shares
     /// cannot be turned into points without it, so they stay as they are when
     /// it is nil, and with it a `points` child also leaves each `share` child
     /// `minimum`. A path or a sash that is not there changes nothing.
@@ -412,9 +412,9 @@ public struct Layout: Codable, Equatable, Sendable {
 
     // MARK: Inside
 
-    private mutating func newGroup(_ tabs: [String], active: String) -> Group {
+    private mutating func newGroup(_ tabs: [String], active: String) -> DockGroup {
         defer { nextGroup += 1 }
-        return Group(id: "g\(nextGroup)", tabs: tabs, active: active)
+        return DockGroup(id: "g\(nextGroup)", tabs: tabs, active: active)
     }
 
     /// Takes `panel` out of its group. The tab used before comes to the front
@@ -431,10 +431,10 @@ public struct Layout: Codable, Equatable, Sendable {
     }
 }
 
-extension Split {
+extension DockSplit {
     /// The extents as placement reads them: when no child is a `share`, the
     /// last one takes the rest. Always as many as the children.
-    var effective: [Extent] {
+    var effective: [DockExtent] {
         guard extents.count == children.count else { return children.map { _ in .share(1) } }
         if extents.contains(where: \.isShare) { return extents }
         return extents.dropLast() + [.share(1)]
@@ -443,7 +443,7 @@ extension Split {
     /// The length of each child in `room` points (the gaps already taken out).
     func lengths(room: Double) -> [Double] {
         let count = children.count
-        let minimum = Layout.minimumGroup
+        let minimum = DockLayout.minimumGroup
         let equal = [Double](repeating: max(room, 0) / Double(max(count, 1)), count: count)
         guard room >= Double(count) * minimum, extents.count == count else { return equal }
         let kinds = effective
@@ -515,8 +515,8 @@ extension Split {
     }
 }
 
-extension Node {
-    var groups: [Group] {
+extension DockNode {
+    var groups: [DockGroup] {
         switch self {
         case .group(let group): [group]
         case .split(let split): split.children.flatMap(\.groups)
@@ -524,7 +524,7 @@ extension Node {
     }
 
     /// This tree with the group `id` replaced by what `change` makes of it.
-    func replacing(_ id: String, _ change: (Node) -> Node) -> Node {
+    func replacing(_ id: String, _ change: (DockNode) -> DockNode) -> DockNode {
         switch self {
         case .group(let group):
             return group.id == id ? change(self) : self
@@ -534,7 +534,7 @@ extension Node {
         }
     }
 
-    func updating(_ id: String, _ change: (inout Group) -> Void) -> Node {
+    func updating(_ id: String, _ change: (inout DockGroup) -> Void) -> DockNode {
         replacing(id) { node in
             guard case .group(var group) = node else { return node }
             change(&group)
@@ -542,7 +542,7 @@ extension Node {
         }
     }
 
-    func updatingSplit(at path: ArraySlice<Int>, _ change: (inout Split) -> Void) -> Node {
+    func updatingSplit(at path: ArraySlice<Int>, _ change: (inout DockSplit) -> Void) -> DockNode {
         guard case .split(var split) = self else { return self }
         if let first = path.first {
             guard split.children.indices.contains(first) else { return self }
@@ -558,11 +558,11 @@ extension Node {
     }
 
     /// This tree with `fresh` beside the group `id` on `edge`, as `move(_:to:edge:)` says.
-    func addingBeside(_ id: String, _ fresh: Node, edge: Edge) -> Node {
+    func addingBeside(_ id: String, _ fresh: DockNode, edge: DockEdge) -> DockNode {
         switch self {
         case .group(let group):
             guard group.id == id else { return self }
-            return .split(Split(
+            return .split(DockSplit(
                 axis: edge.axis, children: edge.isLeading ? [fresh, self] : [self, fresh],
                 extents: [.share(1), .share(1)]))
         case .split(var split):
@@ -585,12 +585,12 @@ extension Node {
     /// before it, else to the one after, when both are shares; a points child
     /// that goes leaves nothing, the shares take the room. Nil when nothing
     /// is left.
-    func cleaned() -> Node? {
+    func cleaned() -> DockNode? {
         switch self {
         case .group(let group):
             return group.tabs.isEmpty ? nil : self
         case .split(let split):
-            var kept: [(node: Node, extent: Extent)] = []
+            var kept: [(node: DockNode, extent: DockExtent)] = []
             var carried = 0.0
             for (child, extent) in zip(split.children, split.extents) {
                 guard let child = child.cleaned() else {
@@ -613,14 +613,14 @@ extension Node {
                 }
             }
             if kept.count < 2 { return kept.first?.node }
-            return .split(Split(axis: split.axis, children: kept.map(\.node), extents: kept.map(\.extent)))
+            return .split(DockSplit(axis: split.axis, children: kept.map(\.node), extents: kept.map(\.extent)))
         }
     }
 
-    func place(in rect: CGRect, path: [Int], gap: Double, into out: inout Placement) {
+    func place(in rect: CGRect, path: [Int], gap: Double, into out: inout DockPlacement) {
         switch self {
         case .group(let group):
-            out.groups.append(Placed(id: group.id, rect: rect))
+            out.groups.append(DockPlaced(id: group.id, rect: rect))
         case .split(let split):
             let row = split.axis == .row
             let room = max(Double(row ? rect.width : rect.height) - gap * Double(split.children.count - 1), 0)
@@ -639,18 +639,18 @@ extension Node {
                 let between = row
                     ? CGRect(x: end, y: rect.minY, width: next - end, height: rect.height)
                     : CGRect(x: rect.minX, y: end, width: rect.width, height: next - end)
-                out.sashes.append(Sash(path: path, index: index, axis: split.axis, rect: between, length: room))
+                out.sashes.append(DockSash(path: path, index: index, axis: split.axis, rect: between, length: room))
             }
         }
     }
 }
 
-extension Split {
+extension DockSplit {
     /// The extents of these children when the split moves into a split of
     /// its axis, in the place of a child of extent `outer`. Under a share
     /// they keep their proportions inside it; under points the shares become
     /// points so that the whole stays as long as it was.
-    func joined(into outer: Extent) -> [Extent] {
+    func joined(into outer: DockExtent) -> [DockExtent] {
         let kinds = effective
         let shares = kinds.filter(\.isShare).reduce(0) { $0 + $1.value }
         switch outer {
@@ -660,7 +660,7 @@ extension Split {
             }
         case .points(let whole):
             let fixed = kinds.reduce(0.0) { sum, kind in if case .points(let value) = kind { sum + value } else { sum } }
-            let rest = max(whole - fixed, Double(kinds.filter(\.isShare).count) * Layout.minimumGroup)
+            let rest = max(whole - fixed, Double(kinds.filter(\.isShare).count) * DockLayout.minimumGroup)
             return kinds.map { kind in
                 if case .share(let value) = kind { .points(rest * value / shares) } else { kind }
             }
@@ -668,14 +668,14 @@ extension Split {
     }
 }
 
-extension Node: Codable {
+extension DockNode: Codable {
     private enum Key: String, CodingKey { case axis }
 
     // A group is written as its own fields and a split as its own, so a saved
     // layout reads like the tree. Only a split has an axis.
     public init(from decoder: any Decoder) throws {
         let keys = try decoder.container(keyedBy: Key.self)
-        self = keys.contains(.axis) ? .split(try Split(from: decoder)) : .group(try Group(from: decoder))
+        self = keys.contains(.axis) ? .split(try DockSplit(from: decoder)) : .group(try DockGroup(from: decoder))
     }
 
     public func encode(to encoder: any Encoder) throws {
