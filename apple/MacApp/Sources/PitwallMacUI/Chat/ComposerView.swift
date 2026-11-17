@@ -664,10 +664,10 @@ public final class ComposerView: NSView {
     /// and the chips, the controls and the queue, made again.
     func applyColors() {
         box.layer?.backgroundColor = Theme.Color.surface.cgColor
-        // The border of a box being typed into stays the focus border.
-        if box.layer?.borderColor != Look.composerFocusBorder.cgColor {
-            box.layer?.borderColor = Theme.Color.lineStrong.cgColor
-        }
+        // The border of a box being typed into is the focus border.
+        let typing = textView.window?.firstResponder === textView
+        box.layer?.borderColor = (typing ? Look.composerFocusBorder : Theme.Color.lineStrong).cgColor
+        placeholderLabel.textColor = Look.composerPlaceholder
         textView.typingAttributes = textAttributes()
         if let storage = textView.textStorage {
             storage.addAttribute(.foregroundColor, value: Theme.Color.text, range: NSRange(location: 0, length: storage.length))

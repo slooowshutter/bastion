@@ -605,6 +605,9 @@ public final class ChatListView: NSView {
         applyPending()
     }
 
+    /// Set by a change of width, until the next scroll to the end.
+    private var viewsAtOldWidth = false
+
     private func widthChanged(_ width: CGFloat) {
         currentWidth = width
         column.width = width
@@ -621,6 +624,21 @@ public final class ChatListView: NSView {
         layoutSubtreeIfNeeded()
         _ = measureVisibleRows()
         if wasAtBottom { scrollToBottomStable() } else { _ = measureVisibleRows() }
+        reloadVisibleRows(stickToEnd: wasAtBottom)
+        // A scroll to the end that comes next (the pane sets the frame, then
+        // scrolls) shows rows that were made at the old width.
+        viewsAtOldWidth = true
+    }
+
+    /// Card A909. Makes the rows on the screen again at the current width.
+    /// After the scroll to the end, the rows that came into view were made
+    /// at the old width: they are made again, and measured.
+    private func reloadVisibleRows(stickToEnd: Bool) {
+        let visible = table.rows(in: table.visibleRect)
+        guard visible.location != NSNotFound, visible.length > 0 else { return }
+        table.reloadData(forRowIndexes: IndexSet(integersIn: visible.location..<(visible.location + visible.length)), columnIndexes: IndexSet(integer: 0))
+        layoutSubtreeIfNeeded()
+        if measureVisibleRows(), stickToEnd { scrollToBottomStable() }
     }
 
     /// The width of the content of the column: the column at most
@@ -680,6 +698,10 @@ public final class ChatListView: NSView {
         }
         scrollToBottomRaw()
         layoutSubtreeIfNeeded()
+        if viewsAtOldWidth {
+            viewsAtOldWidth = false
+            reloadVisibleRows(stickToEnd: false)
+        }
     }
 
     private func currentAnchor() -> (id: String, offset: CGFloat)? {

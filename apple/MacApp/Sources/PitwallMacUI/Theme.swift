@@ -27,6 +27,9 @@ public enum Theme {
         let bg, surface, raised, hover, line, lineStrong, hoverWash: NSColor
         let text, body, soft, mute, faint: NSColor
         let add, del, amber, orange, blue: NSColor
+        /// Card A909. The six colors of `Theme.Chat` that follow the theme.
+        let codeBackground, linkUnderline, toolHeadHover, keyCapBackground: NSColor
+        let composerFocusBorder, composerPlaceholder: NSColor
 
         /// Design 15's colors: `Color` with no style.
         static let design15 = Palette(
@@ -46,7 +49,13 @@ public enum Theme {
             del: NSColor(srgbHex: 0xf0766b),
             amber: NSColor(srgbHex: 0xf0b545),
             orange: NSColor(srgbHex: 0xf5894d),
-            blue: NSColor(srgbHex: 0x6ea8ff))
+            blue: NSColor(srgbHex: 0x6ea8ff),
+            codeBackground: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.09),
+            linkUnderline: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.35),
+            toolHeadHover: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.05),
+            keyCapBackground: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.04),
+            composerFocusBorder: NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.25),
+            composerPlaceholder: NSColor(srgbHex: 0x55555b))
     }
 
     /// The colors of the chat and the shell. With no `style`, design 15's.
@@ -206,13 +215,13 @@ public enum Theme {
         /// Inline code: monospaced, in `text`. 307.
         public static let codeSize: CGFloat = 13.5
         /// Behind inline code: white at 9 percent. 307.
-        public static let codeBackground = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.09)
+        public static var codeBackground: NSColor { palette.codeBackground }
         /// Behind inline code: the radius, and the space around the text. 307.
         public static let codeRadius: CGFloat = 6
         public static let codePaddingX: CGFloat = 6
         public static let codePaddingY: CGFloat = 2
         /// A link is `text` with a line under it: white at 35 percent. 308.
-        public static let linkUnderline = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.35)
+        public static var linkUnderline: NSColor { palette.linkUnderline }
         /// Headings of level 1, 2, and 3 or more: semibold, in `text`. Ours, on the scale of 306.
         public static let heading1Size: CGFloat = 20
         public static let heading2Size: CGFloat = 17
@@ -286,7 +295,7 @@ public enum Theme {
         public static let toolHeadHeight: CGFloat = 34
         public static let toolHeadRadius: CGFloat = 8
         /// Behind the head while the pointer is over it: white at 5 percent. 331.
-        public static let toolHeadHover = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.05)
+        public static var toolHeadHover: NSColor { palette.toolHeadHover }
         /// The chevron of a group. 332.
         public static let toolChevron: CGFloat = 16
         /// Between the chevron and the title, and between the parts of a line. 273, 331.
@@ -395,7 +404,7 @@ public enum Theme {
         public static let keyCapPaddingX: CGFloat = 6
         public static let keyCapPaddingY: CGFloat = 1
         /// Behind a key cap: white at 4 percent. 125.
-        public static let keyCapBackground = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.04)
+        public static var keyCapBackground: NSColor { palette.keyCapBackground }
 
         // MARK: The composer
 
@@ -408,7 +417,7 @@ public enum Theme {
         /// The box: `surface`, a border of 1 in `lineStrong`. 443.
         public static let composerRadius: CGFloat = 20
         /// The border while the text has the keyboard: white at 25 percent. 443.
-        public static let composerFocusBorder = NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.25)
+        public static var composerFocusBorder: NSColor { palette.composerFocusBorder }
         /// The text, in `text`. 455.
         public static let composerTextSize: CGFloat = 16
         /// 16 times 1.5. 455.
@@ -421,7 +430,7 @@ public enum Theme {
         /// The text grows to this many lines, then it scrolls. Ours.
         public static let composerMaxLines = 10
         /// The placeholder. 455.
-        public static let composerPlaceholder = NSColor(srgbHex: 0x55555b)
+        public static var composerPlaceholder: NSColor { palette.composerPlaceholder }
         /// The row of controls under the text: its height (the send button),
         /// the space above it, under it and at its sides, and between two controls. 458.
         public static let controlRowHeight: CGFloat = 32
@@ -992,6 +1001,12 @@ extension Theme.Palette {
             del: design15.del,
             amber: design15.amber,
             orange: design15.orange,
-            blue: tokens.accent.color())
+            blue: tokens.accent.color(),
+            codeBackground: tokens.text.color(0.09),
+            linkUnderline: tokens.text.color(0.35),
+            toolHeadHover: tokens.text.color(tokens.tintAlpha),
+            keyCapBackground: tokens.text.color(0.04),
+            composerFocusBorder: tokens.text.color(0.25),
+            composerPlaceholder: tokens.faint.color())
     }
 }
