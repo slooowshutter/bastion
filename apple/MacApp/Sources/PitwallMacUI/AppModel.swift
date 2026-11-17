@@ -327,6 +327,11 @@ public final class AppModel {
         }
         host.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
+        dock?.plusSource = DockPlusSource(
+            agents: { [weak self] in self?.plusAgents() },
+            newChat: { [weak self] agent in self?.plusNewChat(agent) },
+            machines: { [weak self] in self?.plusMachines() },
+            newTerminal: { [weak self] hostID in self?.plusNewTerminal(onHost: hostID) })
         // Card A911: each terminal of the dock is a tab with its own view,
         // and closing that tab closes the terminal.
         dock?.join(
@@ -893,6 +898,46 @@ public final class AppModel {
         guard let view = host as? NSView ?? host.window?.contentView else { return }
         let place = view.window.map { view.convert($0.mouseLocationOutsideOfEventStream, from: nil) } ?? .zero
         menu.popUp(positioning: nil, at: place, in: view)
+    }
+
+    // MARK: The "+" of the dock (card A913)
+
+    /// The agents of a new chat in the selected workspace, the one that "+"
+    /// takes first. `nil` with no workspace, or one that is not ready.
+    private func plusAgents() -> [DockPlusSource.Agent]? {
+        guard let selected = work.selected, selected.workspace.state == .ready else { return nil }
+        let hostID = selected.hostID
+        let lines = AgentChoices.lines(
+            agents: chat.agents(onHost: hostID), statuses: chat.part5.statuses[hostID] ?? [:], hostName: hosts[hostID]?.record.name ?? "")
+        let first = chat.agentForNewChat(inWorkspace: selected.workspace.workspaceID, onHost: hostID, chosen: nil)
+        let agents = lines.map { DockPlusSource.Agent(id: $0.id, name: $0.name, isBlocked: $0.isBlocked) }
+        return agents.filter { $0.id == first } + agents.filter { $0.id != first }
+    }
+
+    private func plusNewChat(_ agent: String?) {
+        guard let selected = work.selected else { return }
+        Task { await self.chat.newChat(inWorkspace: selected.workspace.workspaceID, onHost: selected.hostID, agent: agent) }
+    }
+
+    /// The machines of a new terminal, as ⌘T: with a workspace, its own
+    /// machine (and it must be ready); else every machine. `nil`: none.
+    private func plusMachines() -> [DockPlusSource.Machine]? {
+        let inputs = tabInputs()
+        let machines = inputs.map {
+            DockPlusSource.Machine(
+                id: $0.chip.id, name: $0.chip.name, colorHex: $0.chip.colorHex, isConnected: $0.connection == .ready,
+                reason: TerminalTabs.reason(for: $0))
+        }
+        if let selected = work.selected {
+            guard selected.workspace.state == .ready else { return nil }
+            return machines.filter { $0.id == selected.hostID }
+        }
+        return machines.isEmpty ? nil : machines
+    }
+
+    private func plusNewTerminal(onHost hostID: String) {
+        let workspaceID = work.selected?.hostID == hostID ? work.selected?.workspace.workspaceID ?? "" : ""
+        Task { try? await self.newTerminal(onHost: hostID, workspaceID: workspaceID) }
     }
 
     /// Opens a terminal on a host and selects its tab. Returns its ID. With

@@ -67,8 +67,21 @@ extension Fixture {
         let selection = workspace.map { workspace in
             WorkSelection(hostID: workHostID, workspace: workspace, project: sample.projects.first { $0.projectID == workspace.projectID })
         }
-        let chat = dockChat(on: chatHost, hosts: workHosts, selection: selection, states: states)
+        let made = DockFixtureMade()
+        let chat = dockChat(
+            on: chatHost,
+            hosts: {
+                workHosts.map { host in
+                    guard host.chip.id == workHostID else { return host }
+                    var work = host.work
+                    work.chats += made.chats
+                    return WorkHost(chip: host.chip, work: work)
+                }
+            },
+            selection: selection, states: { states[$0] ?? made.states[$0] })
         window.chat = chat
+        window.dock.plusSource = plusSource(
+            style: style, chips: chips, hostNames: hosts, made: made, dock: window.dock, chat: chat, chatHost: chatHost)
         chatHost.join(window.dock, chat: chat)
         let review = dockReview(on: reviewHost, hosts: workHosts, selection: selection, chat: chat, work: work)
         review.showWorkspaces = { [weak dock = window.dock] in dock?.change { $0.add(DockWorkShell.panelID) } }
@@ -82,11 +95,14 @@ extension Fixture {
     /// The controller of the sample chats, joined as `chatWindow` joins it,
     /// with no host to send its commands to, and the dock as its window.
     @MainActor
-    private static func dockChat(on host: DockChatHost, hosts: [WorkHost], selection: WorkSelection?, states: [String: ChatState]) -> ChatController {
+    private static func dockChat(
+        on host: DockChatHost, hosts: @escaping @MainActor () -> [WorkHost], selection: WorkSelection?,
+        states: @escaping @MainActor (String) -> ChatState?
+    ) -> ChatController {
         let chat = ChatController(shell: host, defaults: nil)
         chat.selection = { selection }
-        chat.hosts = { hosts }
-        chat.sampleState = { states[$0] }
+        chat.hosts = hosts
+        chat.sampleState = states
         chat.notice = { text in NSLog("Pitwall: %@", text) }
         chat.changed = { [weak chat] in
             chat?.follow()
@@ -98,6 +114,42 @@ extension Fixture {
         chat.locale = Locale(identifier: "en_US_POSIX")
         chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
         return chat
+    }
+
+    /// Card A913. The "+" of the sample window: a new chat is a sample chat
+    /// with its empty state, a new terminal a placeholder that shows a
+    /// prompt, and each opens in the group of the "+" (the dock's
+    /// `takeExpectedGroup`), in front.
+    @MainActor
+    private static func plusSource(
+        style: StyleModel, chips: [HostChip], hostNames: [String: String], made: DockFixtureMade, dock: DockView, chat: ChatController,
+        chatHost: DockChatHost
+    ) -> DockPlusSource {
+        DockPlusSource(
+            agents: { [weak chat] in
+                chat?.agents(onHost: workHostID).map { DockPlusSource.Agent(id: $0.agentID, name: $0.name) }
+            },
+            newChat: { [weak dock, weak chat, weak chatHost] _ in
+                guard let dock, let chat, let chatHost else { return }
+                let record = made.newChat()
+                let all = chat.chats(ofWorkspace: chatWorkspaceID, onHost: workHostID)
+                let update = chatHost.update(chats: all.map { (id: $0.chatID, title: $0.title) })
+                let group = dock.takeExpectedGroup()
+                for panel in update.added { dock.open(panel, in: group) }
+                chat.send(ChatTabsAction.select(record.chatID))
+            },
+            machines: {
+                chips.map { DockPlusSource.Machine(id: $0.id, name: $0.name, colorHex: $0.colorHex) }
+            },
+            newTerminal: { [weak dock] hostID in
+                guard let dock else { return }
+                let id = made.newTerminalID()
+                let prompt = "\u{1B}[38;2;160;160;166m~/fitfight\u{1B}[0m \u{1B}[38;2;244;244;245m$\u{1B}[0m "
+                let panel = DockPanel(
+                    id: "term:\(id)", title: "zsh", aside: hostNames[hostID], monospaced: true,
+                    view: DockTerminalView(feed: Data(prompt.utf8), style: style))
+                dock.open(panel, in: dock.takeExpectedGroup())
+            })
     }
 
     /// The review of design 15's sample (card A908), joined to the chat and
@@ -189,5 +241,40 @@ final class DockPlaceholderView: NSView {
             y += DockMetrics.contentLeading
         }
         NSGraphicsContext.restoreGraphicsState()
+    }
+}
+
+/// Card A913. The chats and terminals that the "+" of the sample window made.
+@MainActor
+final class DockFixtureMade {
+    private(set) var chats: [PWChat] = []
+    private(set) var states: [String: ChatState] = [:]
+    private var terminals = 0
+
+    /// A chat of the sample workspace with nothing said yet: its state has
+    /// no entry, so the chat shows its empty state.
+    func newChat() -> PWChat {
+        var record = PWChat()
+        record.chatID = "chat-new-\(chats.count + 1)"
+        record.workspaceID = Fixture.chatWorkspaceID
+        record.agent = "claude"
+        record.account = "a"
+        record.title = "New chat"
+        record.model = "opus"
+        record.effort = "xhigh"
+        // After the sample chats, in the order of their making.
+        record.createdMs = 1000 + UInt64(chats.count)
+        record.activeMs = record.createdMs
+        record.state = .idle
+        var state = ChatState()
+        state.chat = record
+        chats.append(record)
+        states[record.chatID] = state
+        return record
+    }
+
+    func newTerminalID() -> String {
+        terminals += 1
+        return "t-new-\(terminals)"
     }
 }

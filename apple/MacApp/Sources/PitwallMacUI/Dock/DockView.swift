@@ -49,6 +49,14 @@ public final class DockView: NSView {
     /// What "Reset the layout" goes back to: the layout given at the start.
     /// Card A911: the app gives the one of each workspace it shows.
     var standard: DockLayout
+    /// Card A913. What the "+" of a tab bar offers besides the closed tabs:
+    /// a new chat and a new terminal. `nil` shows both off.
+    var plusSource: DockPlusSource?
+    /// Card A913. How long a group chosen by "+" waits for its tab.
+    static let expectedTabWait: TimeInterval = 5
+    /// The clock of that wait, for tests.
+    var now: () -> Date = Date.init
+    private var expected: (group: String, at: Date)?
     private let style: StyleModel
     private var groupViews: [String: DockGroupView] = [:]
     private let overlay = DockDropOverlay()
@@ -115,6 +123,25 @@ public final class DockView: NSView {
         model = next
         place()
         onChange?(model)
+    }
+
+    /// Card A913. The next new tab (a chat or a terminal that "+" asked for)
+    /// opens in the group `group`, in front: the web's `newChatGroup`. It is
+    /// used once, and forgotten after `expectedTabWait` if no tab came.
+    /// That makes it safe to keep in one place: it can only be taken by a
+    /// tab that comes right after the press, and a tab that comes from
+    /// elsewhere in those seconds lands in a group that the person just
+    /// pointed at, which is no harm.
+    func expectTab(in group: String) {
+        expected = (group, now())
+    }
+
+    /// Card A913. The group that `expectTab` kept, if it is still fresh and
+    /// still there; forgotten by this call.
+    func takeExpectedGroup() -> String? {
+        defer { expected = nil }
+        guard let expected, now().timeIntervalSince(expected.at) <= Self.expectedTabWait, model.group(expected.group) != nil else { return nil }
+        return expected.group
     }
 
     /// Applies a change by which the person used the tab of `panel`, then

@@ -102,6 +102,12 @@ public final class DockAppHost: AppHost {
         dock.onPlace.append { [weak self] in self?.placed() }
     }
 
+    /// Card A913. What the "+" of each group offers besides the closed tabs.
+    var plusSource: DockPlusSource? {
+        get { dock.plusSource }
+        set { dock.plusSource = newValue }
+    }
+
     /// Joins the controllers of the app. `terminalView` gives the view of
     /// a terminal, `closeTerminal` stops one whose tab the person closed.
     func join(
@@ -238,7 +244,10 @@ public final class DockAppHost: AppHost {
     /// behind the tab in front there (the chat and the terminal that the
     /// app shows come forward by themselves).
     private func change(added: [DockPanel], removed: [String]) {
-        if isStandard {
+        // Card A913. A chat or a terminal that the "+" of a group asked for
+        // opens in that group, in front, and the layout stays the person's.
+        let target = added.contains { $0.id.hasPrefix("chat:") || $0.id.hasPrefix("term:") } ? dock.takeExpectedGroup() : nil
+        if isStandard, target == nil {
             for id in removed { dock.forget(id) }
             for panel in added { dock.register(panel) }
             let layout = fronted(standardLayout())
@@ -248,7 +257,11 @@ public final class DockAppHost: AppHost {
         for id in removed { dock.remove(id) }
         for panel in added {
             dock.register(panel)
-            if panel.id.hasPrefix("chat:") { addBehind(panel.id, to: workHome) }
+            if let target, panel.id.hasPrefix("chat:") || panel.id.hasPrefix("term:") {
+                dock.change { $0.add(panel.id, to: target) }
+            } else if panel.id.hasPrefix("chat:") {
+                addBehind(panel.id, to: workHome)
+            }
         }
     }
 

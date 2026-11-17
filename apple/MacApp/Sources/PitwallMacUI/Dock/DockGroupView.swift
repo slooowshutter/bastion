@@ -251,21 +251,28 @@ final class DockGroupView: NSView {
         }
     }
 
-    /// The "+" lists every panel that is closed, to open it here, and the reset.
-    private func showMenu() {
-        guard let dock else { return }
-        let menu = NSMenu()
-        let closed = dock.closedPanels
-        let header = NSMenuItem(title: closed.isEmpty ? "Every panel is open" : "Open again", action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
+    /// The menu of the "+" (card A913): a new chat, a new terminal, the closed
+    /// tabs, and the reset. A new tab opens in this group, in front.
+    func plusMenu() -> NSMenu {
+        guard let dock else { return NSMenu() }
         let id = group.id
-        for panel in closed {
-            menu.addItem(DockMenuAction.item(panel.title) { [weak dock] in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } })
-        }
-        menu.addItem(.separator())
-        menu.addItem(DockMenuAction.item("Reset the layout") { [weak dock] in dock?.reset() })
-        menu.popUp(positioning: nil, at: CGPoint(x: plusRect.minX, y: plusRect.maxY + DockMetrics.plusLead), in: self)
+        let source = dock.plusSource
+        return DockPlusMenu.make(
+            tokens: tokens, closed: dock.closedPanels, agents: source?.agents(), machines: source?.machines(),
+            newChat: { [weak dock] agent in
+                dock?.expectTab(in: id)
+                source?.newChat(agent)
+            },
+            newTerminal: { [weak dock] machine in
+                dock?.expectTab(in: id)
+                source?.newTerminal(machine)
+            },
+            reopen: { [weak dock] panel in dock?.change(using: panel.id) { $0.add(panel.id, to: id) } },
+            reset: { [weak dock] in dock?.reset() })
+    }
+
+    private func showMenu() {
+        plusMenu().popUp(positioning: nil, at: CGPoint(x: plusRect.minX, y: plusRect.maxY + DockMetrics.plusLead), in: self)
     }
 }
 
