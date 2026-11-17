@@ -866,10 +866,12 @@ fn welcome(host: &Host, version: u32) -> pb::Welcome {
         os: pitwall_core::OS.to_string(),
         arch: pitwall_core::ARCH.to_string(),
         // "keeper": the terminals of this engine live through its restart
-        // (CONTRACTS-2.md section 8.1).
+        // (CONTRACTS-2.md section 8.1). "move": it takes the commands of a
+        // move, which exist from protocol 2 on (CONTRACTS-8.md 3.3, 3.4).
         features: ["terminals"]
             .into_iter()
             .chain(host.registry.has_keeper_now().then_some("keeper"))
+            .chain((version >= 2).then_some("move"))
             .map(str::to_string)
             .collect(),
         limits: Some(pb::Limits {
@@ -1153,6 +1155,11 @@ mod s8_tests {
 
     impl Raw {
         async fn connect(host: &TestHost, version: u32) -> Raw {
+            Raw::open(host, version).await.0
+        }
+
+        /// The connection and its `welcome`.
+        async fn open(host: &TestHost, version: u32) -> (Raw, pb::Welcome) {
             let (rx, tx) = local::connect(&host.socket).await.expect("connect");
             let mut raw = Raw { rx, tx };
             raw.send(FromClient::Hello(pb::Hello {
@@ -1166,10 +1173,12 @@ mod s8_tests {
             }))
             .await;
             match raw.message().await {
-                FromHost::Welcome(welcome) => assert_eq!(welcome.protocol, version),
+                FromHost::Welcome(welcome) => {
+                    assert_eq!(welcome.protocol, version);
+                    (raw, welcome)
+                }
                 other => panic!("not a welcome: {other:?}"),
             }
-            raw
         }
 
         async fn send(&mut self, body: FromClient) {
@@ -1311,6 +1320,17 @@ mod s8_tests {
 
     fn states(workspaces: &[pb::Workspace]) -> Vec<(i32, i32)> {
         workspaces.iter().map(|w| (w.state, w.step)).collect()
+    }
+
+    /// `Welcome.features` has `move` on a connection of version 2, after
+    /// the features of before, and not on version 1 (3.3, 3.4).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_welcome_has_move() {
+        let host = TestHost::start().await;
+        let (_new, welcome) = Raw::open(&host, 2).await;
+        assert_eq!(welcome.features, ["terminals", "move"]);
+        let (_old, welcome) = Raw::open(&host, 1).await;
+        assert_eq!(welcome.features, ["terminals"]);
     }
 
     /// Version 1 gets no command, no field and no value of a move, and

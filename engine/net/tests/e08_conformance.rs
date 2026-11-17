@@ -394,7 +394,7 @@ mod cases {
         );
         assert!(welcome.os == "macos" || welcome.os == "linux");
         assert!(welcome.arch == "arm64" || welcome.arch == "x86_64");
-        assert_eq!(welcome.features, ["terminals"]);
+        assert_eq!(welcome.features, ["terminals", "move"]);
         assert!(welcome.host_time_ms > 1_700_000_000_000);
         let l = welcome.limits.expect("limits");
         assert_eq!(
