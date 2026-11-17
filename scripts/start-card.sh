@@ -15,7 +15,8 @@
 # on the branch card/<ID>. The builder runs through scripts/sandboxed.sh of
 # THIS repository. Its log is ~/pitwall-build/logs/<ID>.log, and the commit
 # it started from is in ~/pitwall-build/logs/<ID>.base. A builder cannot
-# write in the logs folder. The script returns at once.
+# write in the logs folder. The script returns at once. A new card also
+# starts scripts/sweep-caches.sh in the background (its log: logs/sweep.log).
 set -euo pipefail
 model="openrouter/deepseek/deepseek-v4.1-flash:nitro"
 args=()
@@ -52,7 +53,7 @@ make_folder() {
     git -C "$tree" remote remove origin
     git -C "$root" rev-parse HEAD > "$build/logs/$id.base"
     # Build caches inside the folder of the card, cloned in an instant on APFS.
-    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build tests/chatlist/.build; do
+    for cache in engine/target apple/PitwallKit/.build apple/MacApp/.build apple/PhoneApp/.build tests/chatlist/.build; do
         [ -d "$root/$cache" ] && cp -cR "$root/$cache" "$tree/$cache" 2>/dev/null || true
     done
     # The module caches of Swift hold paths of the repository of the lead,
@@ -109,4 +110,7 @@ echo "--- start $(date -u +%FT%TZ) card $id at $(git -C "$root" rev-parse --shor
 date +%s > "$build/logs/$id.started"
 echo "$model" > "$build/logs/$id.model"
 run_builder "$(cat "$card")"
+# Old build output of the other card folders goes, in the background: about
+# 20 GB a folder (scripts/sweep-caches.sh says which folders).
+nohup "$root/scripts/sweep-caches.sh" >> "$build/logs/sweep.log" 2>&1 < /dev/null &
 echo "$id: builder started in $tree (sandboxed), log $log"

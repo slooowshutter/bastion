@@ -240,11 +240,12 @@ pub struct RawRecord {
 pub fn raw_records(paths: &Paths, chat_id: &str) -> Result<Vec<RawRecord>, EngineError> {
     let dir = paths.chat(chat_id);
     // The decoder of the kind of the chat's agent: the store of the root says it.
-    let chat = Store::open_read_only(&paths.store())?
+    let store = Store::open_read_only(&paths.store())?;
+    let chat = store
         .chat(chat_id)?
         .ok_or_else(|| EngineError::not_found(format!("no chat {chat_id}")))?;
     let mut found = Vec::new();
-    read_stored(&dir, Origin::start(read_kind(&chat.agent)), u64::MAX, |event| {
+    read_stored(&dir, Origin::start(read_kind(&store, &chat.agent)?), u64::MAX, |event| {
         if let (Some(EventBody::Raw(raw)), Some(at)) = (&event.body, &event.raw_ref) {
             found.push((event.seq, raw.native_type.clone(), RecordRef::from(*at)));
         }
@@ -278,7 +279,7 @@ pub fn rebuild_usage(store: &Store, paths: &Paths, chat_id: &str) -> Result<u64,
     let project = store
         .project(&workspace.project_id)?
         .ok_or_else(|| EngineError::not_found("the project of the chat is gone"))?;
-    let kind = read_kind(&chat.agent);
+    let kind = read_kind(store, &chat.agent)?;
     let mut context = FoldContext {
         chat_id: chat.chat_id.clone(),
         organization_id: project.organization_id,

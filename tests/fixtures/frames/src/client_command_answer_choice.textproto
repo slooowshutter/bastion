@@ -1,0 +1,1 @@
+command { command_id: "c9d0e1f2-a3b4-4c5d-8e6f-7a8b9cadbec5" answer_approval { chat_id: "chat-opencode" request_id: "0:0" decision: APPROVAL_OPTION_ALLOW_SESSION choice_id: "always" } }

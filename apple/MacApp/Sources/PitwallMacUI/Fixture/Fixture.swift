@@ -99,8 +99,16 @@ extension Fixture {
     /// chat in the middle, and the two terminals of the design in the
     /// Terminal drawer. Card A23. `defaults`: where the window keeps the
     /// selected chat, the seen positions and the drafts. `nil`: in memory.
+    /// `nested` (card F2A, the flag `--nested` of the program): the chat
+    /// on the screen also has an engine question and the row of a nested
+    /// run, and its nested chat has a tab (`addNestedSample`). `agents`
+    /// (card A42): the workspace also holds the Codex chat and the OpenCode
+    /// chat of part 5 (`addAgentSamples`), and the window shows the Codex
+    /// chat, the one that was active last.
     @MainActor
-    public static func chatWindow(drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil) throws -> FixtureWindow {
+    public static func chatWindow(
+        drawer: DrawerKind? = nil, panel: Panel? = nil, defaults: UserDefaults? = nil, nested: Bool = false, agents: Bool = false
+    ) throws -> FixtureWindow {
         var model = try shellModel()
         model.tabs = [
             TerminalTab(id: "t-tests", title: "tests", hostID: "home", status: .live),
@@ -108,7 +116,15 @@ extension Fixture {
         ]
         model.selectedTabID = "t-tests"
         model.drawer = drawer
-        let window = FixtureWindow(model: model, state: chatWorkState(), chats: chatStates(), defaults: defaults)
+        var work = chatWorkState()
+        var chats = chatStates()
+        if nested { addNestedSample(&work, &chats) }
+        if agents { addAgentSamples(&work, &chats) }
+        let window = FixtureWindow(model: model, state: work, chats: chats, defaults: defaults)
+        // Part 5 (card A42): what the host would answer to `check_agent`, and
+        // the models of the Codex chat. There is no host to ask.
+        window.chat.setAgentStatuses(AgentSamples.statuses, ofHost: workHostID)
+        if agents { window.chat.setModelList(AgentSamples.models, ofChat: AgentSamples.codexChat.chatID, model: AgentSamples.codexChat.model) }
         window.work.railClick(chatWorkspaceID)
         if let panel {
             window.open(panel)
@@ -305,6 +321,14 @@ public final class FixtureWindow {
             self?.refresh()
         }
         review.otherSheetIsOpen = { [weak self] in self?.work.sheet != nil || self?.chat.hasSheet == true }
+        // Card A42: the buttons of part 5 that open the editor, the Files
+        // drawer or a terminal. The fixture has no terminal to open.
+        chat.openFile = { [weak self] path in self?.review.openEditor(path) }
+        chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
+        chat.openTerminalThere = { _, workspaceID in NSLog("Pitwall: no terminal in the fixture mode (%@)", workspaceID) }
+        // Card A408: the Tools drawer of the sample chat, from the files of part 4.
+        review.tools = { [weak self] in self?.chat.showsChat == true ? self?.toolsModel : nil }
+        review.toolsAction = { [weak self] action in self?.changeTool(action) }
         // Only the window of design 15 has the sample of its review.
         if chats[Fixture.chatIDs[0]] != nil { review.sample = Fixture.reviewSample() }
         // The times of the reference picture, on every Mac.
@@ -345,6 +369,28 @@ public final class FixtureWindow {
 
     private var gitReader: Task<Void, Never>?
     private var chatReader: Task<Void, Never>?
+
+    /// The Tools drawer of the sample chat. `nil` when a file of part 4 is
+    /// not read (the log says why).
+    private lazy var toolsModel: ToolsDrawerModel? = {
+        do {
+            return ToolsDrawerModel(tools: try Fixture.chatTools(), agentName: "Claude Code", servers: try Fixture.mcpServers())
+        } catch {
+            NSLog("Pitwall: the sample tools were not read: %@", "\(error)")
+            return nil
+        }
+    }()
+
+    /// A change in the sample Tools drawer: no host, so the row changes here.
+    private func changeTool(_ action: ToolsDrawerAction) {
+        guard case .set(let key, let state) = action, var model = toolsModel,
+            let index = model.tools.tools.firstIndex(where: { $0.key == key })
+        else { return }
+        model.tools.tools[index].state = state == .inherit ? .on : state
+        model.changedKeys.insert(key)
+        toolsModel = model
+        refresh()
+    }
 
     /// Opens the list, or the list with one sheet over it: a sheet is
     /// always opened from the list.
@@ -475,6 +521,9 @@ extension Fixture {
             archived.archivedMs = 1_794_493_380_000 - days * 86_400_000
             state.workspaces.append(archived)
         }
+        // Part 5: the registry of agents of the host (card A42): the agent
+        // chip of each chat, and the menu of the arrow after "+".
+        state.agents = AgentSamples.agents
         let reference = ChatSamples.reference()
         var first = reference.chat
         first.lastSeq = reference.lastSeq
@@ -503,6 +552,76 @@ extension Fixture {
         failed.entries = [ChatEntry(id: "turn-t1", turnID: "t1", tsMs: 1, body: .turn(turn))]
         states["chat-ws-scaleway"] = failed
         return states
+    }
+
+    /// The nested chat of `addNestedSample`.
+    public static let nestedChatID = "chat-nested"
+    /// The engine question of `addNestedSample`.
+    public static let engineRequestID = "hub-notion-1"
+
+    /// Card F2A (CONTRACTS-4.md 11.5, 11.6): in turn `t2` of "Tie-break
+    /// rule", the agent called `run_agent`, which made the nested chat
+    /// "Check the tie-break tests" (its `nested_run` event), and then waits
+    /// on an engine question for the tool `search` of the server `notion`.
+    /// Both come after the last row of the chat, so the window shows them
+    /// with the end of the chat. The nested chat is a chat of the
+    /// workspace: its tab sits right after its parent.
+    static func addNestedSample(_ work: inout WorkState, _ chats: inout [String: ChatState]) {
+        guard var parent = chats[chatIDs[0]], let index = work.chats.firstIndex(where: { $0.chatID == chatIDs[0] }) else { return }
+        let last = parent.entries.map(\.tsMs).max() ?? parent.chat.activeMs
+        var seq = parent.lastSeq
+        func stored(_ body: PWAgentEvent.OneOf_Body, after ms: UInt64) {
+            seq += 1
+            var event = PWAgentEvent()
+            event.seq = seq
+            event.tsMs = last + ms
+            event.turnID = "t2"
+            event.body = body
+            ChatStore.apply(&parent, event)
+        }
+
+        var child = chat(nestedChatID, workspace: chatWorkspaceID, title: "Check the tie-break tests", created: last + 2_000, agent: .idle)
+        child.parentChatID = chatIDs[0]
+        child.model = "sonnet"
+        work.chats.append(child)
+        var childState = ChatState()
+        childState.chat = child
+        chats[nestedChatID] = childState
+
+        var run = PWNestedRun()
+        run.chatID = child.chatID
+        run.agent = child.agent
+        run.model = child.model
+        run.title = child.title
+        stored(.nestedRun(run), after: 2_000)
+
+        var question = PWApprovalRequested()
+        question.requestID = engineRequestID
+        question.toolName = "mcp__pitwall__notion__search"
+        question.title = "notion: search"
+        question.description_p = "Search the pages and databases of the workspace."
+        question.inputJson = #"{"query":"tie-break rule"}"#
+        question.options = [.allowOnce, .allowAlways, .deny]
+        question.server = "notion"
+        stored(.approvalRequested(question), after: 4_000)
+        chats[chatIDs[0]] = parent
+
+        // The question is the newest event of the parent: it stays the
+        // chat that the window shows first.
+        work.chats[index].activeMs = last + 4_000
+        work.chats[index].lastSeq = parent.lastSeq
+        work.chats[index].pendingApprovals = UInt32(parent.approvals.count)
+    }
+
+    /// Card A42 (CONTRACTS-5.md 18): the Codex chat and the OpenCode chat of
+    /// `AgentSamples`, each waiting for an approval, join the workspace of
+    /// the reference chat. Their records and states are the samples
+    /// themselves, with no second copy.
+    static func addAgentSamples(_ work: inout WorkState, _ chats: inout [String: ChatState]) {
+        work.chats.append(AgentSamples.codexChat)
+        work.chats.append(AgentSamples.openCodeChat)
+        chats[AgentSamples.codexChat.chatID] = AgentSamples.codexState()
+        chats[AgentSamples.openCodeChat.chatID] = AgentSamples.openCodeState()
     }
 
     /// "Review before merge": the agent reads the change of the branch.
@@ -782,21 +901,21 @@ extension Fixture {
     /// The tools of the sample chat: a Claude chat with every kind of row
     /// of CONTRACTS-4.md 10.4.
     public static func chatTools() throws -> PWChatTools {
-        notBuilt("A408")
+        try PWChatTools(jsonUTF8Data: Data(contentsOf: resource("chat-tools", "json")))
     }
 
     /// The outside servers of the host "home": one in each state.
     public static func mcpServers() throws -> [PWMcpServer] {
-        notBuilt("A408")
+        try PWHostSnapshot(jsonUTF8Data: Data(contentsOf: resource("mcp-servers", "json"))).mcpServers
     }
 
     /// The sub-agents of the sample organizations.
     public static func subAgents() throws -> [PWSubAgent] {
-        notBuilt("A408")
+        try PWHostSnapshot(jsonUTF8Data: Data(contentsOf: resource("subagents", "json"))).subagents
     }
 
     /// A device request whose command holds a U+202E and a line end.
     public static func deviceRequest() throws -> PWDeviceRunRequest {
-        notBuilt("A408")
+        try PWDeviceRunRequest(jsonUTF8Data: Data(contentsOf: resource("device-request", "json")))
     }
 }

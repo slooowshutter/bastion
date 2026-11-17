@@ -41,6 +41,9 @@ prost-build = "0.14.5"
 prost-reflect = { version = "0.16.5", features = ["serde"] }
 pty-process = { version = "0.5.4", features = ["async"] }
 rand = "0.10"
+# Part 7: the host key, the signatures and the HMACs of a pairing
+# (CONTRACTS-7.md 3.1). The version that `rustls` already pulls into the lock.
+ring = "0.17.14"
 # The store of part 2 (CONTRACTS-2.md section 2). `bundled` compiles the SQLite
 # of the crate into the engine: the SQLite of macOS 26 has a WAL bug
 # (ARCHITECTURE.md section 4.5).
@@ -71,6 +74,18 @@ unsafe_code = "deny"
 todo = "deny"
 unimplemented = "deny"
 dbg_macro = "deny"
+
+# Smaller builds (15-16 Nov 2026: the disk filled up with card folders). The
+# Rust build of the gate, from empty: 9.1 GB with the defaults, 7.9 GB with no
+# debug info for the dependencies, 4.2 GB with no incremental cache too, 3.4 GB
+# with only line tables for the crates of this workspace. Panics and
+# backtraces keep their file and line; a debugger shows no variables.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false
+
+[profile.dev.package."*"]
+debug = false
 
 [profile.release]
 strip = true

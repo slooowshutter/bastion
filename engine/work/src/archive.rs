@@ -14,7 +14,9 @@
 //! `lost.rs` has the lost list and the choices, `moves.rs` the moves.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::future::Future;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -31,7 +33,7 @@ use tokio::sync::Mutex as AsyncMutex;
 use crate::engine::{Engine, copy_step, failed, now_ms};
 use crate::lost::{self, Choices, LostList};
 use crate::moves::{self, Conflict, MoveError};
-use crate::tools::{run, run_to_file};
+use crate::tools::{Tools, run, run_to_file};
 use crate::{checkpoint, git, project_file, shared};
 
 /// The kinds of the intents of this file (CONTRACTS-6.md 7.1).
@@ -262,7 +264,14 @@ impl Engine {
             .and_then(|done| done.ok("git rev-parse --absolute-git-dir"))
             .map_err(&look)?;
         let git_dir = PathBuf::from(git_dir.stdout.trim());
-        if OPERATIONS.iter().any(|name| std::fs::symlink_metadata(git_dir.join(name)).is_ok()) {
+        // A conflict left in the index (a `stash pop` leaves no mark in the
+        // git folder) is an operation too: such an index has no tree, so the
+        // archive could not keep it (review finding 2).
+        let conflicts = run(&tools.git, &["ls-files", "--unmerged"], &folder, &env, TOOL_TIMEOUT)
+            .await
+            .and_then(|done| done.ok("git ls-files --unmerged"))
+            .map_err(&look)?;
+        if OPERATIONS.iter().any(|name| std::fs::symlink_metadata(git_dir.join(name)).is_ok()) || !conflicts.stdout.trim().is_empty() {
             return Err(failed(ErrorCode::FailedPrecondition, "finish or abort the git operation first"));
         }
         Ok((workspace, project))
@@ -326,6 +335,7 @@ impl Engine {
             }
         }
         let (tree, status, eol) = printed?;
+        let changed = changed_by_filters(tools, &folder, &env, &tree).await?;
         // What a checkout writes into a text file: status 1 is "not set".
         let mut crlf_out = false;
         for (key, wanted) in [("core.autocrlf", "true"), ("core.eol", "crlf")] {
@@ -335,7 +345,7 @@ impl Engine {
         let (main, settings) = (PathBuf::from(&project.main_path), project.settings.clone());
         // The sizes of the folders are read from the disk.
         tokio::task::spawn_blocking(move || {
-            lost::entries(
+            let mut list = lost::entries(
                 &folder,
                 &main,
                 &settings,
@@ -346,7 +356,9 @@ impl Engine {
                     crlf_out,
                     left_out: &left_out,
                 },
-            )
+            );
+            lost::add_changed(&mut list, &folder, &changed);
+            list
         })
         .await
         .map_err(|error| EngineError::internal("the lost list", error))
@@ -524,14 +536,19 @@ impl Engine {
         if from <= 3 {
             step(3).map_err(Stop::Back)?;
             self.crash_point("archive:3").await;
-            let taken = self
-                .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
-                .await
-                .map_err(|error| {
-                    tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
-                    Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
-                })?;
-            self.keep_index(workspace, project, taken.n).await;
+            // The owner's index is part of what the checkpoint keeps.
+            let taken = async {
+                let taken = self
+                    .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
+                    .await?;
+                self.keep_index(workspace, project, taken.n).await?;
+                Ok::<_, EngineError>(taken)
+            }
+            .await
+            .map_err(|error| {
+                tracing::error!(%error, workspace = %id, "the checkpoint of an archive failed");
+                Stop::Back(failed(ErrorCode::ToolFailed, "the checkpoint failed: nothing was archived"))
+            })?;
             // The number and step 4 in one write: an archive that goes on
             // from step 4 always knows a checkpoint.
             self.store(|s| s.set_archive_checkpoint(&id, taken.n, intent, 4))
@@ -680,23 +697,29 @@ impl Engine {
         Ok(())
     }
 
+    /// The commit of checkpoint `n` of a workspace, from its row: the
+    /// engine never learns it from a ref (CONTRACTS-5.md section 16 rule
+    /// 5). `None`: no such row (0 is no checkpoint).
+    fn checkpoint_commit(&self, workspace_id: &str, n: u32) -> Result<Option<String>, EngineError> {
+        if n == 0 {
+            return Ok(None);
+        }
+        Ok(self.store(|s| s.checkpoint(workspace_id, n))?.map(|row| row.commit_id))
+    }
+
     /// The index of the owner, kept beside checkpoint `n`
     /// (`checkpoint::keep_index`). One that cannot be kept (an index with
-    /// a conflict in it) does not stop an archive: the files of the folder
-    /// are in the checkpoint.
-    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) {
+    /// a conflict in it, a ref that cannot be written) stops the archive
+    /// before anything is removed: the bytes that only the index holds are
+    /// in no checkpoint (review finding 2).
+    async fn keep_index(&self, workspace: &pb::Workspace, project: &ProjectRow, n: u32) -> Result<(), EngineError> {
         let id = &workspace.workspace_id;
-        let kept = async {
-            let folder = self.worktree_folder(id)?;
-            let (tools, env) = (self.tools()?, self.project_env(project)?);
-            // Under the line of the workspace: a checkpoint sweeps the scratch files.
-            let line = self.checkpoint_line(id);
-            let _one_at_a_time = line.lock().await;
-            checkpoint::keep_index(tools, &folder, &env, id, n).await
-        };
-        if let Err(error) = kept.await {
-            tracing::warn!(%error, workspace = %id, "the index of the owner could not be kept beside the checkpoint of an archive");
-        }
+        let folder = self.worktree_folder(id)?;
+        let (tools, env) = (self.tools()?, self.project_env(project)?);
+        // Under the line of the workspace: a checkpoint sweeps the scratch files.
+        let line = self.checkpoint_line(id);
+        let _one_at_a_time = line.lock().await;
+        checkpoint::keep_index(tools, &folder, &env, id, n).await
     }
 
     /// Step 7 of an archive. First a last look, on every way that leads
@@ -730,18 +753,33 @@ impl Engine {
                 let taken = self
                     .take_checkpoint(workspace, project, pb::CheckpointKind::BeforeArchive, "")
                     .await?;
-                self.keep_index(workspace, project, taken.n).await;
+                self.keep_index(workspace, project, taken.n).await?;
                 self.store(|s| s.set_archive_checkpoint(id, taken.n, intent, 7))?;
             }
             self.crash_point("archive:7:checkpoint").await;
             // The checkpoint of the row must be there before anything goes:
             // it is what keeps the work that git tracks.
+            // Its commit is the one of its row, never of its ref, and its
+            // objects are hashed again within the tool limit (CONTRACTS-5.md
+            // section 16 rule 5).
             let n = self.store(|s| s.archive_of(id))?.0;
-            if n == 0 || checkpoint::head_of(tools, main, &env, id, n).await?.is_none() {
+            let commit = self.checkpoint_commit(id, n)?;
+            let there = match &commit {
+                Some(commit) => checkpoint::head_of(tools, main, &env, n, commit).await?.is_some(),
+                None => false,
+            };
+            if !there {
                 return Err(EngineError::internal(
                     "the removal of a worktree",
                     "the checkpoint of the archive is not there: nothing was removed",
                 ));
+            }
+            if let Some(commit) = &commit {
+                checkpoint::check_objects_within(tools, main, &env, n, commit, TOOL_TIMEOUT)
+                    .await
+                    .map_err(|error| {
+                        EngineError::internal("the removal of a worktree", format!("{}: nothing was removed", error.message))
+                    })?;
             }
             let marked = (|| {
                 std::fs::create_dir_all(&kept)?;
@@ -866,16 +904,30 @@ impl Engine {
         let (tools, env) = (self.tools()?, self.project_env(&project)?);
         let main = Path::new(&project.main_path);
         let n = self.store(|s| s.archive_of(workspace_id))?.0;
-        let head = match n {
-            0 => None,
-            n => checkpoint::head_of(tools, main, &env, workspace_id, n).await.map_err(&look)?,
+        // The commit of the row, never of the ref (CONTRACTS-5.md section 16 rule 5).
+        let head = match self.checkpoint_commit(workspace_id, n)? {
+            Some(commit) => checkpoint::head_of(tools, main, &env, n, &commit)
+                .await
+                .map_err(&look)?
+                .map(|head| (head, commit)),
+            None => None,
         };
-        let Some(head) = head else {
+        let Some((head, commit)) = head else {
             return Err(failed(
                 ErrorCode::FailedPrecondition,
                 "the checkpoint of this archive is not in the repository any more",
             ));
         };
+        match checkpoint::check_objects_within(tools, main, &env, n, &commit, TOOL_TIMEOUT).await {
+            Ok(_) => {}
+            Err(error) if error.code == ErrorCode::FailedPrecondition => {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "the checkpoint of this archive is damaged in the repository",
+                ));
+            }
+            Err(error) => return Err(look(error)),
+        }
         let branch_ref = format!("refs/heads/{}", workspace.branch);
         if git::commit_of(tools, main, &branch_ref, &env).await.map_err(&look)?.is_some() {
             let known = run(
@@ -1009,7 +1061,10 @@ impl Engine {
             }
             let branch_ref = format!("refs/heads/{}", workspace.branch);
             if git::commit_of(tools, &main, &branch_ref, &env).await?.is_none() {
-                let head = checkpoint::head_of(tools, &main, &env, &id, n)
+                let commit = self
+                    .checkpoint_commit(&id, n)?
+                    .ok_or_else(|| EngineError::internal("the restore", "the checkpoint of the archive has no row"))?;
+                let head = checkpoint::head_of(tools, &main, &env, n, &commit)
                     .await?
                     .ok_or_else(|| EngineError::internal("the restore", "the checkpoint of the archive is gone"))?;
                 run(
@@ -1042,7 +1097,10 @@ impl Engine {
         if from <= 3 {
             step(3)?;
             self.crash_point("restore:3").await;
-            checkpoint::checkout(tools, &folder, &env, &id, n).await?;
+            let commit = self
+                .checkpoint_commit(&id, n)?
+                .ok_or_else(|| EngineError::internal("the restore", "the checkpoint of the archive has no row"))?;
+            checkpoint::checkout(tools, &folder, &env, n, &commit).await?;
         }
         if from <= 4 {
             step(4)?;
@@ -1180,7 +1238,13 @@ impl Engine {
         self.crash_point("delete:kept").await;
         remove_tree(self.kept_folder(id)?).await?;
         self.crash_point("delete:rows").await;
-        self.store(|s| s.delete_workspace_rows(id, intent, now_ms()))?;
+        // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
+        let memory = self.tool_memory().await?;
+        self.store(|s| {
+            s.delete_workspace_rows(id, intent, now_ms())?;
+            memory.remove_workspace(id);
+            Ok(())
+        })?;
         self.registry().publish(|snapshot| {
             snapshot.chats.retain(|chat| chat.workspace_id != *id);
             None
@@ -1296,6 +1360,57 @@ impl Engine {
             Err(error) => tracing::error!(%error, workspace = %id, kind = %intent.kind, "did not go on after the start of the engine"),
         }
     }
+}
+
+/// The files of a worktree tree (`git ls-tree -r -l -z` printed `tree`)
+/// that a filter attribute applies to (`lost::FILTER_ATTRIBUTES`), and
+/// whose bytes on the disk are not their blob: a restore would write other
+/// bytes. A file of another size is one; one of the same size is compared
+/// by the hash of its bytes as they are (`git hash-object --no-filters`).
+/// Decision 37 saw a changed size only, and a filter can change letters
+/// and keep the size (review finding 3).
+async fn changed_by_filters(tools: &Tools, folder: &Path, env: &git::Env, tree: &[u8]) -> Result<Vec<Vec<u8>>, EngineError> {
+    let files = lost::tree_files(tree);
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let paths: Vec<u8> = files.iter().flat_map(|(path, ..)| path.iter().copied().chain([0])).collect();
+    let mut args = vec!["check-attr", "-z", "--stdin"];
+    args.extend(lost::FILTER_ATTRIBUTES);
+    let printed = checkpoint::git_fed(tools, folder, env, &args, &paths).await?;
+    let filtered = lost::attributed(&printed);
+    let (mut changed, mut same_size) = (Vec::new(), Vec::new());
+    for (path, blob, size) in files {
+        if !filtered.contains(path) {
+            continue;
+        }
+        let Ok(meta) = tokio::fs::symlink_metadata(folder.join(OsStr::from_bytes(path))).await else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        // `--stdin-paths` reads lines: a name that one line cannot carry
+        // is not hashed, and its file is kept.
+        let one_line = !path.contains(&b'\n') && !path.contains(&b'\r') && path.first() != Some(&b'"');
+        if meta.len() != size || !one_line {
+            changed.push(path.to_vec());
+        } else {
+            same_size.push((path, blob));
+        }
+    }
+    if !same_size.is_empty() {
+        let lines: Vec<u8> = same_size.iter().flat_map(|(path, _)| path.iter().copied().chain(*b"\n")).collect();
+        let hashed = checkpoint::git_fed(tools, folder, env, &["hash-object", "--no-filters", "--stdin-paths"], &lines).await?;
+        let hashed = String::from_utf8_lossy(&hashed);
+        let mut hashes = hashed.lines();
+        for (path, blob) in same_size {
+            if hashes.next() != Some(blob.as_str()) {
+                changed.push(path.to_vec());
+            }
+        }
+    }
+    Ok(changed)
 }
 
 /// Removes a folder of the engine's own state with everything in it.

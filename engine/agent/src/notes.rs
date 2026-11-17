@@ -6,7 +6,8 @@
 //! the same keys, so the exact form is written in one place only.
 //!
 //! The words of the schema are lower case in a note: an outcome is
-//! `allow_once`, `allow_session`, `deny`, `expired` or `cancelled`; who
+//! `allow_once`, `allow_session`, `deny`, `expired`, `cancelled`,
+//! `deny_and_stop` (CONTRACTS-5.md 9.1 rule 5) or `allow_always`; who
 //! answered is `user`, `agent` or `process_end`; a checkpoint kind is
 //! `before_prompt`, `turn_end`, `before_restore` or `before_archive`; the
 //! level of a notice is `info`, `warning` or `error`. A block of a prompt is
@@ -80,6 +81,20 @@ pub fn notice(level: pb::NoticeLevel, text: &str) -> Vec<u8> {
     bytes(json!({ "pitwall": "notice", "level": level_name(level), "text": text }))
 }
 
+/// A notice with the button that the app shows under it, and what the
+/// button is about (CONTRACTS-5.md 18.6 and section 22: the note `notice`
+/// gets `action` and `subject`). `action` is a word of 18.6; `subject` is a
+/// path relative to the folder of the workspace, or empty.
+pub fn notice_action(level: pb::NoticeLevel, text: &str, action: &str, subject: &str) -> Vec<u8> {
+    bytes(json!({
+        "pitwall": "notice",
+        "level": level_name(level),
+        "text": text,
+        "action": action,
+        "subject": subject,
+    }))
+}
+
 /// The chat goes on under another account, before the next start of a
 /// process (CONTRACTS-6.md 9.1). `by` is `user` or `limit`.
 pub fn account(from: &str, to: &str, by: &str) -> Vec<u8> {
@@ -101,16 +116,22 @@ pub fn limit_wait(resets_at_ms: u64) -> Vec<u8> {
 /// `approval_requested` from it with the options `ALLOW_ONCE`, `ALLOW_ALWAYS`
 /// and `DENY`.
 pub fn hub_approval(request_id: &str, tool_name: &str, title: &str, description: &str, input: &Value, server: &str) -> Vec<u8> {
-    let _ = (request_id, tool_name, title, description, input, server);
-    pitwall_core::not_built("E411")
+    bytes(json!({
+        "pitwall": "hub_approval",
+        "request_id": request_id,
+        "tool_name": tool_name,
+        "title": title,
+        "description": description,
+        "input": input,
+        "server": server,
+    }))
 }
 
 /// A `run_agent` call of this chat made a nested chat (CONTRACTS-4.md 13.2
 /// rule 6): `{"pitwall":"nested_run","chat_id":…,"agent":…,"model":…,"title":…}`.
 /// The decoder makes the event `nested_run` from it.
 pub fn nested_run(chat_id: &str, agent: &str, model: &str, title: &str) -> Vec<u8> {
-    let _ = (chat_id, agent, model, title);
-    pitwall_core::not_built("E411")
+    bytes(json!({ "pitwall": "nested_run", "chat_id": chat_id, "agent": agent, "model": model, "title": title }))
 }
 
 /// Empty for `Unspecified`.
@@ -143,7 +164,7 @@ pub fn outcome_name(outcome: pb::ApprovalOutcome) -> &'static str {
         pb::ApprovalOutcome::Deny => "deny",
         pb::ApprovalOutcome::Expired => "expired",
         pb::ApprovalOutcome::Cancelled => "cancelled",
-        pb::ApprovalOutcome::DenyAndStop => "",
+        pb::ApprovalOutcome::DenyAndStop => "deny_and_stop",
         pb::ApprovalOutcome::AllowAlways => "allow_always",
     }
 }
@@ -156,6 +177,7 @@ pub fn outcome_of(name: &str) -> pb::ApprovalOutcome {
         "deny" => pb::ApprovalOutcome::Deny,
         "expired" => pb::ApprovalOutcome::Expired,
         "cancelled" => pb::ApprovalOutcome::Cancelled,
+        "deny_and_stop" => pb::ApprovalOutcome::DenyAndStop,
         "allow_always" => pb::ApprovalOutcome::AllowAlways,
         _ => pb::ApprovalOutcome::Unspecified,
     }

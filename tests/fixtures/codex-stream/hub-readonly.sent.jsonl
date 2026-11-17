@@ -1,0 +1,4 @@
+{"t":0.341,"step":2,"p":1,"line":"{\"id\":1,\"method\":\"initialize\",\"params\":{\"clientInfo\":{\"name\":\"pitwall-recorder\",\"title\":\"Pitwall recorder\",\"version\":\"0.1\"}}}"}
+{"t":0.501,"step":4,"p":1,"line":"{\"method\":\"initialized\"}"}
+{"t":0.501,"step":5,"p":1,"line":"{\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"/Users/owner/pitwall-rec-5820/work-hub-readonly/wt\",\"model\":\"gpt-5.6-luna\",\"approvalPolicy\":\"on-request\",\"developerInstructions\":\"You work in a git worktree of the project \\\"demo\\\", on the branch work, made from origin/main. The code word of this workspace is quince-41.\"}}"}
+{"t":0.714,"step":8,"p":1,"line":"{\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a1e4fd-caa5-78c3-a728-c8de7fb04232\",\"input\":[{\"type\":\"text\",\"text\":\"Call the tool workspace_info of the MCP server pitwall, one time. Reply in one line with the branch that it named. Use no shell command.\"}],\"effort\":\"low\"}}"}

@@ -365,7 +365,14 @@ impl Engine {
                 .await
                 .map_err(|error| EngineError::internal("the folder of the workspace", error))?;
         }
-        self.store(|s| s.remove_workspace(workspace_id))?;
+        // Before the store closure: the first load of the memory takes the store lock (4.2 rule 8).
+        let memory = self.tool_memory().await?;
+        self.store(|s| {
+            s.remove_workspace(workspace_id)?;
+            // Its tool profile went with the row (4.2 rule 3).
+            memory.remove_workspace(workspace_id);
+            Ok(())
+        })?;
         self.registry().publish(|snapshot| {
             snapshot.workspaces.retain(|old| old.workspace_id != workspace_id);
             Some(Event::WorkspaceRemoved(pb::Removed {

@@ -819,3 +819,159 @@ async fn e407_delete_at_stop() {
     assert_eq!(deletes[0].target, "/mcp");
     assert_eq!(deletes[0].header("mcp-session-id"), Some("session-to-end"));
 }
+
+/// F1E (finding 4): an SSE event with no line end above the limit fails the
+/// call at once. The old reader held every byte and waited for the line end.
+#[tokio::test]
+async fn e407_sse_without_line_end_above_max_fails() {
+    let server = TestServer::start(|r| {
+        let mut body = b"data: ".to_vec();
+        body.extend(std::iter::repeat_n(b'x', MCP_MESSAGE_MAX_BYTES + 1));
+        match r.rpc_method().as_deref() {
+            Some("tools/list") => Reply::sse().piece(Duration::ZERO, body).hang_after(Duration::from_secs(60)),
+            _ => plain_mcp(r),
+        }
+    })
+    .await;
+    let mut t = transport(&server.url("/mcp"), LoginHeader::None);
+    let error = failure(&mut t, &tools_list(json!(1)), Duration::from_secs(3)).await;
+    assert!(matches!(error, McpClientError::TooLarge), "{error:?}");
+}
+
+/// F1E (finding 4): many `data:` lines with no empty line count as one event.
+#[tokio::test]
+async fn e407_sse_data_lines_without_an_end_above_max_fail() {
+    let server = TestServer::start(|r| {
+        let line = format!("data: {}\n", "x".repeat(1_000_000));
+        let mut reply = Reply::sse();
+        for _ in 0..5 {
+            reply = reply.piece(Duration::ZERO, line.clone());
+        }
+        match r.rpc_method().as_deref() {
+            Some("tools/list") => reply.hang_after(Duration::from_secs(60)),
+            _ => plain_mcp(r),
+        }
+    })
+    .await;
+    let mut t = transport(&server.url("/mcp"), LoginHeader::None);
+    let error = failure(&mut t, &tools_list(json!(1)), Duration::from_secs(3)).await;
+    assert!(matches!(error, McpClientError::TooLarge), "{error:?}");
+}
+
+/// F1E (finding 10): the answer wait holds for the whole stream. The old code
+/// timed each frame, so a comment every 100 ms kept the call open.
+#[tokio::test]
+async fn e407_sse_stream_has_one_time_limit() {
+    let server = TestServer::start(|r| match r.rpc_method().as_deref() {
+        Some("tools/list") => {
+            let mut reply = Reply::sse();
+            for _ in 0..40 {
+                reply = reply.piece(Duration::from_millis(100), ": keep-alive\n");
+            }
+            reply.hang_after(Duration::from_secs(60))
+        }
+        _ => plain_mcp(r),
+    })
+    .await;
+    let waits = HttpWaits {
+        connect: Duration::from_secs(5),
+        answer: Duration::from_millis(500),
+    };
+    let mut t = HttpTransport::new(&server.url("/mcp"), LoginHeader::None, VERSION, waits).expect("a valid URL");
+    let error = failure(&mut t, &tools_list(json!(1)), Duration::from_secs(2)).await;
+    assert!(matches!(error, McpClientError::Timeout), "{error:?}");
+}
+
+/// F1E (finding 11): `tools/list` is posted only after `initialized` was
+/// answered. The old `send` posted both at once.
+#[tokio::test]
+async fn e407_notification_is_answered_before_the_next_post() {
+    let slow = Duration::from_millis(300);
+    let server = TestServer::start(move |r| match r.rpc_method().as_deref() {
+        Some("notifications/initialized") => Reply::status(202).delay(slow),
+        _ => plain_mcp(r),
+    })
+    .await;
+    let mut t = transport(&server.url("/mcp"), LoginHeader::None);
+    send(&mut t, &initialize(1)).await;
+    recv_answer(&mut t, &json!(1)).await;
+    send(&mut t, &initialized()).await;
+    send(&mut t, &tools_list(json!(2))).await;
+    recv_answer(&mut t, &json!(2)).await;
+    let first = posts_of(&server, "notifications/initialized");
+    let then = posts_of(&server, "tools/list");
+    assert_eq!((first.len(), then.len()), (1, 1));
+    let gap = then[0].received.saturating_duration_since(first[0].received);
+    assert!(gap >= slow - Duration::from_millis(50), "tools/list came {gap:?} after initialized");
+}
+
+/// Every log line of the thread, as text.
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<String>>);
+
+struct LogLine(String);
+
+impl tracing::field::Visit for LogLine {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push_str(&format!(" {}={:?}", field.name(), value));
+    }
+}
+
+impl tracing::Subscriber for Capture {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut line = LogLine(String::new());
+        event.record(&mut line);
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).push_str(&(line.0 + "\n"));
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Code check 3, finding 12: the line of an answer to the DELETE at the stop
+/// that takes too long names no URL, also at the debug level (section 15: a
+/// service can keep its key in the path). The old line held the origin and
+/// the path.
+#[tokio::test]
+async fn e407_slow_delete_at_stop_logs_no_url() {
+    let log = Capture::default();
+    // The test runs on one thread, and so does the task of the DELETE.
+    let _guard = tracing::subscriber::set_default(log.clone());
+    let server = TestServer::start(|r| {
+        if r.method == "DELETE" {
+            return Reply::status(200).piece(Duration::ZERO, "x").hang_after(Duration::from_secs(30));
+        }
+        let reply = plain_mcp(r);
+        if r.rpc_method().as_deref() == Some("initialize") {
+            reply.header("Mcp-Session-Id", "session-to-end")
+        } else {
+            reply
+        }
+    })
+    .await;
+    let waits = HttpWaits {
+        connect: Duration::from_millis(300),
+        answer: Duration::from_secs(5),
+    };
+    let mut t = HttpTransport::new(&server.url("/mcp/key-in-the-path"), LoginHeader::None, VERSION, waits).expect("a valid URL");
+    send(&mut t, &initialize(1)).await;
+    recv_answer(&mut t, &json!(1)).await;
+    drop(t);
+    let end = tokio::time::Instant::now() + PATIENCE;
+    let line = loop {
+        let text = log.0.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(line) = text.lines().find(|line| line.contains("the DELETE at the stop took too long")) {
+            break line.to_string();
+        }
+        assert!(tokio::time::Instant::now() < end, "no line for the slow DELETE: {text}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert!(!line.contains("127.0.0.1") && !line.contains("key-in-the-path"), "{line}");
+}

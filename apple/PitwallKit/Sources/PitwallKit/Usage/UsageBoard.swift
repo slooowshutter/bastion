@@ -51,6 +51,11 @@ public struct UsageRowValue: Equatable, Sendable {
 /// One limit sample (`LimitSample` of the schema).
 public struct LimitPoint: Equatable, Sendable {
     public var tsMs: UInt64
+    /// Card A42. The kind of the agent of the account (`LimitSample.agent`:
+    /// "claude", "codex", CONTRACTS-5.md 12.1). Account "a" of Claude and
+    /// account "a" of Codex are two accounts (13.1). Empty: a row of a host
+    /// of an older part, known by its account alone.
+    public var kind: String
     public var account: String
     /// `standard_window`: "session", "weekly_all", "weekly_<x>", or the native name.
     public var window: String
@@ -63,8 +68,12 @@ public struct LimitPoint: Equatable, Sendable {
     public var chatID: String
     public var turnID: String
 
-    public init(tsMs: UInt64, account: String, window: String, usedPercent: Double?, resetsAtMs: UInt64 = 0, trigger: String = "event", chatID: String = "", turnID: String = "") {
+    public init(
+        tsMs: UInt64, account: String, window: String, usedPercent: Double?, resetsAtMs: UInt64 = 0, trigger: String = "event", chatID: String = "",
+        turnID: String = "", kind: String = ""
+    ) {
         self.tsMs = tsMs
+        self.kind = kind
         self.account = account
         self.window = window
         self.usedPercent = usedPercent
@@ -137,7 +146,7 @@ public struct UsageBar: Equatable, Sendable {
     }
 }
 
-/// One line of the view "Limits": one window of one account.
+/// One line of the view "Limits": one window of one account of one kind.
 public struct LimitLine: Equatable, Sendable, Identifiable {
     public struct Dot: Equatable, Sendable {
         public var tsMs: UInt64
@@ -149,6 +158,9 @@ public struct LimitLine: Equatable, Sendable, Identifiable {
         }
     }
 
+    /// Card A42. The kind of the account (`LimitPoint.kind`). Empty: a host
+    /// of an older part.
+    public var kind: String
     public var account: String
     public var window: String
     /// Oldest first.
@@ -156,10 +168,13 @@ public struct LimitLine: Equatable, Sendable, Identifiable {
     /// The times of the reset marks, oldest first.
     public var resets: [UInt64]
 
-    /// "<account>/<window>".
-    public var id: String { "\(account)/\(window)" }
+    /// "<account>/<window>"; with a kind, "<kind>" and U+001F before it
+    /// (a kind is a word, and no name holds that character).
+    /// `UsageBoard.limitKey(ofID:)` reads it back.
+    public var id: String { kind.isEmpty ? "\(account)/\(window)" : "\(kind)\u{1F}\(account)/\(window)" }
 
-    public init(account: String, window: String, dots: [Dot], resets: [UInt64]) {
+    public init(account: String, window: String, dots: [Dot], resets: [UInt64], kind: String = "") {
+        self.kind = kind
         self.account = account
         self.window = window
         self.dots = dots
@@ -241,10 +256,23 @@ public enum UsageBoard {
     /// `UsageRowValue.buckets`.
     public static let bucketNames = ["Input", "Cache read", "Cache write", "Output", "Reasoning"]
 
-    /// One account and one window, the identity of a line of the limits.
+    /// One kind, one account and one window: the identity of a line of
+    /// the limits (card A42: two kinds never share a line).
     private struct PairKey: Hashable {
+        var kind: String
         var account: String
         var window: String
+
+        init(_ point: LimitPoint) {
+            kind = point.kind
+            account = point.account
+            window = point.window
+        }
+
+        /// By the account, then the kind, then the window.
+        static func ordered(_ lhs: PairKey, _ rhs: PairKey) -> Bool {
+            (lhs.account, lhs.kind, lhs.window) < (rhs.account, rhs.kind, rhs.window)
+        }
     }
 
     /// Division that rounds towards minus infinity, so a shifted time
@@ -361,9 +389,10 @@ public enum UsageBoard {
         return window
     }
 
-    /// The lines of the view "Limits": one for each pair of account and
-    /// window that has a sample, sorted by the account and then by the
-    /// window (as `String` compares).
+    /// The lines of the view "Limits": one for each kind, account and
+    /// window that has a sample, sorted by the account, then the kind, then
+    /// the window (as `String` compares). With no kind on any sample (a
+    /// host of an older part), one for each account and window, as before.
     /// - `dots`: the samples of the pair with a known percent, oldest
     ///   first (by `tsMs`; samples of the same time keep their order).
     /// - `resets`: each `resetsAtMs` of the pair that is above 0 and
@@ -372,11 +401,9 @@ public enum UsageBoard {
     public static func limitLines(points: [LimitPoint], fromMs: UInt64, toMs: UInt64) -> [LimitLine] {
         var grouped: [PairKey: [LimitPoint]] = [:]
         for point in points {
-            grouped[PairKey(account: point.account, window: point.window), default: []].append(point)
+            grouped[PairKey(point), default: []].append(point)
         }
-        return grouped.keys.sorted { lhs, rhs in
-            lhs.account != rhs.account ? lhs.account < rhs.account : lhs.window < rhs.window
-        }.map { key in
+        return grouped.keys.sorted(by: PairKey.ordered).map { key in
             let samples = grouped[key] ?? []
             var withPercent: [(Int, LimitPoint)] = []
             for (index, sample) in samples.enumerated() where sample.usedPercent != nil {
@@ -390,7 +417,7 @@ public enum UsageBoard {
             for sample in samples where sample.resetsAtMs > 0 && sample.resetsAtMs >= fromMs && sample.resetsAtMs < toMs {
                 resetSet.insert(sample.resetsAtMs)
             }
-            return LimitLine(account: key.account, window: key.window, dots: dots, resets: resetSet.sorted())
+            return LimitLine(account: key.account, window: key.window, dots: dots, resets: resetSet.sorted(), kind: key.kind)
         }
     }
 
@@ -417,10 +444,16 @@ public enum UsageBoard {
     /// hour of a sample are those of `tsMs` shifted by
     /// `utcOffsetMinutes`, in the Gregorian calendar.
     public static func riseGrid(points: [LimitPoint], account: String, window: String, utcOffsetMinutes: Int) -> UsageGrid {
+        riseGrid(points: points, kind: nil, account: account, window: window, utcOffsetMinutes: utcOffsetMinutes)
+    }
+
+    /// Card A42. `riseGrid` of the samples of one kind only (`nil`: of
+    /// every kind, as above).
+    public static func riseGrid(points: [LimitPoint], kind: String?, account: String, window: String, utcOffsetMinutes: Int) -> UsageGrid {
         var cells = Array(repeating: Array(repeating: Double(0), count: 24), count: 7)
         var ordered: [(Int, LimitPoint)] = []
         for (index, point) in points.enumerated()
-            where point.account == account && point.window == window && point.usedPercent != nil {
+            where point.account == account && point.window == window && point.usedPercent != nil && (kind.map { $0 == point.kind } ?? true) {
             ordered.append((index, point))
         }
         ordered.sort { lhs, rhs in
@@ -447,7 +480,7 @@ public enum UsageBoard {
     /// query of `.turns`.
     /// - `id` is the key of the row, `tokens`, `cost` and `duration` the
     ///   texts of this type, `shared` is true when `sharedTurns` is above 0.
-    /// - `changes`: for each pair of account and window, sorted as in
+    /// - `changes`: for each kind, account and window, sorted as in
     ///   `limitLines`, that has among `points` a sample with the trigger
     ///   "turn_start" and one with "turn_end" for the chat and the turn of
     ///   the row, both with a known percent: "<windowTitle> <change>%",
@@ -466,16 +499,14 @@ public enum UsageBoard {
             var ends: [PairKey: [LimitPoint]] = [:]
             for point in points
                 where point.chatID == row.chatID && point.turnID == row.turnID && point.usedPercent != nil {
-                let key = PairKey(account: point.account, window: point.window)
+                let key = PairKey(point)
                 if point.trigger == "turn_start" {
                     starts[key, default: []].append(point)
                 } else if point.trigger == "turn_end" {
                     ends[key, default: []].append(point)
                 }
             }
-            let keys = starts.keys.filter { ends[$0] != nil }.sorted { lhs, rhs in
-                lhs.account != rhs.account ? lhs.account < rhs.account : lhs.window < rhs.window
-            }
+            let keys = starts.keys.filter { ends[$0] != nil }.sorted(by: PairKey.ordered)
             var changes: [String] = []
             for key in keys {
                 guard let start = earliest(starts[key] ?? []),
@@ -508,6 +539,45 @@ public enum UsageBoard {
                     output: ByteCountFormatter.string(fromByteCount: Int64(row.outputBytes), countStyle: .file)))
         }
         return result
+    }
+
+    /// Card A42. The kind, the account and the window of the `id` of a
+    /// limit line (`LimitLine.id`). The account ends at the first "/" after
+    /// the kind. `nil` for an `id` with no "/".
+    public static func limitKey(ofID id: String) -> (kind: String, account: String, window: String)? {
+        var rest = Substring(id)
+        var kind = ""
+        if let mark = rest.firstIndex(of: "\u{1F}") {
+            kind = String(rest[rest.startIndex..<mark])
+            rest = rest[rest.index(after: mark)...]
+        }
+        guard let slash = rest.firstIndex(of: "/") else { return nil }
+        return (kind, String(rest[rest.startIndex..<slash]), String(rest[rest.index(after: slash)...]))
+    }
+
+    /// Card A42. The name of the agent of each kind, for a line whose
+    /// account name another kind shares: the `name` of the built-in entry
+    /// of that kind ("Claude Code", "Codex", "OpenCode"), else of the first
+    /// entry of that kind. The keys are the words of `LimitPoint.kind`.
+    public static func kindNames(agents: [PWAgent]) -> [String: String] {
+        var names: [String: String] = [:]
+        for (kind, word) in [(PWAgentKind.claude, "claude"), (.codex, "codex"), (.acp, "acp")] {
+            let entries = agents.filter { $0.kind == kind && !$0.name.isEmpty }
+            if let entry = entries.first(where: \.builtIn) ?? entries.first { names[word] = entry.name }
+        }
+        return names
+    }
+
+    /// Card A42. The name of a limit line in the legend and the menus:
+    /// "<account> · <windowTitle>"; and when another of `lines` has the
+    /// same account and another kind, "<agent name> · <account> ·
+    /// <windowTitle>", with the name of `kindNames` for its kind (the kind
+    /// itself when it has none; nothing for no kind).
+    public static func limitName(of line: LimitLine, among lines: [LimitLine], kindNames: [String: String]) -> String {
+        let base = "\(line.account) · \(windowTitle(line.window))"
+        let shared = lines.contains { $0.account == line.account && $0.kind != line.kind }
+        guard shared, !line.kind.isEmpty else { return base }
+        return "\(kindNames[line.kind] ?? line.kind) · \(base)"
     }
 
     /// A count of tokens: `DiffCount.compact` ("812", "4.1k", "1.3M"), and

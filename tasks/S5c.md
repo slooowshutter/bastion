@@ -1,5 +1,5 @@
 # S5c The engine builder cards of part 5: E50 to E58 and E64, their signature files, their failing tests, their card texts
-Status: building
+Status: merged
 Part: 5   Wave: 0   Writer: lead (OpenCode, Claude Opus 5.5)   Needs: S5p, S5e
 
 Goal: ten engine builder cards (E50, E51, E52, E53, E54, E55, E56, E57, E58, E64) are ready to start: each has its card text, its signature file with final signatures, doc comments and stub bodies, and its acceptance tests that fail now. A builder (a fast model that follows exact text and fills gaps badly) then writes each body: every rule must be in a doc comment, a test or the card.
@@ -38,3 +38,5 @@ Traps:
 - Two cards must never change the same file. If a shared file needs a line for two cards, write that line yourself now.
 - A gate step can fail under load on an old timing test that has nothing to do with this card. Run that one test alone; if it passes alone, say so and go on.
 - In your report, list every file you made, with its card.
+
+Review: merged in round 3. Builder time of the first round: 19486 seconds. Writer Opus 5.5 via OpenCode, three rounds. Review (Opus 5.5): 1 blocker (an e58 test that depended on codex being on this Mac's PATH), 2 major (the login terminal's environment; no test of the Codex limit_turn), 10 minor; all handled. Lead decisions written into CONTRACTS-5 3.1 (env names that move a config, XDG_), 3.5 (the typed login line: the found program, quoted; env -u of what a chat of that kind drops), 5.10 rule 2 (a tab). Each card's tests stop at its own not_built (164 tests); 1026 other tests pass.

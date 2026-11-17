@@ -378,15 +378,19 @@ async fn e415b_answer_of_another_device_changes_nothing() {
     let caller = mcp();
     let (reply, ()) = tokio::join!(run(w, &caller, chat_id, json!({ "device": "studio", "command": "date" })), async {
         let id = request(stream).await.request_id;
-        // Another device, a local caller and the device `cli` name the request.
-        for caller in [
-            other.clone(),
-            Caller {
-                local: false,
-                ..support::cli()
-            },
-        ] {
-            answer(w, &caller, &id, DeviceDecision::RunOnce, Some(exited(0, "forged\n"))).await;
+        // Another device names the request: `done`, and nothing changes.
+        answer(w, &other, &id, DeviceDecision::RunOnce, Some(exited(0, "forged\n"))).await;
+        // The device `cli`, even over the tailnet, is refused (CONTRACTS-4.md section 2).
+        let cli = Caller {
+            local: false,
+            ..support::cli()
+        };
+        match w
+            .exec(&cli, answer_body(&id, DeviceDecision::RunOnce, Some(exited(0, "forged\n"))))
+            .await
+        {
+            Err(error) => assert_eq!(error.code, ErrorCode::FailedPrecondition as i32),
+            other => panic!("answer_device_run of the device cli: {other:?}"),
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
         // The request still waits for its own device.
@@ -562,5 +566,64 @@ async fn e415b_log_has_no_command() {
     assert!(!log.is_empty(), "the log was captured");
     assert!(!log.contains(&marker), "the command is in the log");
     assert!(!log.contains("output-of-it"), "the output is in the log");
+    w.stop().await;
+}
+
+/// Code check 2, finding 13: a request that does not fit the queue of a
+/// slow subscription ends that subscription, so the device subscribes again
+/// and finds it in its reset. The old code dropped the request and kept the
+/// stream, so the device never saw it.
+#[tokio::test(flavor = "multi_thread")]
+async fn e415b_a_full_queue_ends_the_subscription() {
+    let mut r = Rig::new().await;
+    let Rig { w, chat_id, mac, stream } = &mut r;
+    let (w, chat_id, mac) = (&*w, chat_id.as_str(), &*mac);
+    // A second subscription that reads at once; `stream` reads nothing.
+    let mut reader = watch(
+        w,
+        &Caller {
+            connection: support::connection(),
+            ..mac.clone()
+        },
+    )
+    .await;
+    let mut queued = 0;
+    while queued < DEVICE_PENDING_MAX * 2 {
+        let callers: Vec<Caller> = (0..DEVICE_PENDING_MAX).map(|_| mcp()).collect();
+        let calls: Vec<_> = callers.iter().map(|caller| spawn_run(w, caller, chat_id)).collect();
+        for _ in 0..DEVICE_PENDING_MAX {
+            let id = request(&mut reader).await.request_id;
+            answer(w, mac, &id, DeviceDecision::Deny, None).await;
+        }
+        for call in calls {
+            tokio::time::timeout(PATIENCE, call).await.expect("in time").expect("the task");
+        }
+        queued += DEVICE_PENDING_MAX;
+    }
+    let caller = mcp();
+    let last = spawn_run(w, &caller, chat_id);
+    let id = request(&mut reader).await.request_id;
+    for _ in 0..queued {
+        assert!(matches!(next_event(stream).await, DeviceEvent::Request(_)));
+    }
+    match tokio::time::timeout(PATIENCE, stream.events.recv()).await {
+        Ok(None) => {}
+        other => panic!("the full subscription goes on: {other:?}"),
+    }
+    let fresh = watch(
+        w,
+        &Caller {
+            connection: support::connection(),
+            ..mac.clone()
+        },
+    )
+    .await;
+    assert_eq!(
+        fresh.reset.pending.iter().map(|r| r.request_id.as_str()).collect::<Vec<_>>(),
+        [id.as_str()]
+    );
+    answer(w, mac, &id, DeviceDecision::Deny, None).await;
+    let reply = tokio::time::timeout(PATIENCE, last).await.expect("in time").expect("the task");
+    assert!(reply_text(reply).1);
     w.stop().await;
 }

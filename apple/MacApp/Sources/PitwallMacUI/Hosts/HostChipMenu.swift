@@ -12,6 +12,8 @@ public enum HostChipMenuID {
     public static let deviceTool = "hostchip.deviceTool"
     public static let allowAlways = "hostchip.allowAlways"
     public static let mcpServers = "hostchip.mcpServers"
+    /// Part 7 (card A706): "Add a phone…".
+    public static let addPhone = "hostchip.addPhone"
 }
 
 // Card A408. The items of the device tool in the menu of a host
@@ -33,7 +35,79 @@ extension HostChipMenu {
     public static func addDeviceItems(
         to menu: NSMenu?, hostName: String, switches: DeviceToolSwitches, change: @escaping @MainActor (DeviceToolSwitches) -> Void
     ) -> NSMenu {
-        notBuilt("A408")
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        let device = MenuAction { change(DeviceToolSwitches(enabled: !switches.enabled, allowAlways: switches.allowAlways)) }
+        menu.addItem(
+            item(
+                "Let agents on \(hostName) run commands on this Mac", id: HostChipMenuID.deviceTool, on: switches.enabled, enabled: true,
+                action: device))
+        let always = MenuAction { change(DeviceToolSwitches(enabled: switches.enabled, allowAlways: !switches.allowAlways)) }
+        menu.addItem(
+            item("Allow 'Always' for \(hostName)", id: HostChipMenuID.allowAlways, on: switches.allowAlways, enabled: switches.enabled, action: always))
+        return menu
+    }
+
+    /// The item "MCP servers…" that opens the servers sheet of the host.
+    static func addServersItem(to menu: NSMenu?, open: @escaping @MainActor () -> Void) -> NSMenu {
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(item("MCP servers…", id: HostChipMenuID.mcpServers, on: false, enabled: true, action: MenuAction(open)))
+        return menu
+    }
+
+    /// Card A706 (CONTRACTS-7.md 5.1). The item "Add a phone…"
+    /// (`HostChipMenuID.addPhone`), after a separator when `menu` has items.
+    /// It is on for a host that is connected as an approver (`isApprover`:
+    /// a token device on a connection of version 2), and for the Local
+    /// engine, whose sheet only explains. When it is off, its tooltip is
+    /// "Connect to <host> to add a phone.". A pick calls `open` with `host`,
+    /// one time; the wiring (card A713) sends `begin_pairing` or opens the
+    /// text of the Local engine.
+    public static func addPhoneItem(
+        to menu: NSMenu?, host: HostRecord, isApprover: Bool, open: @escaping @MainActor (HostRecord) -> Void
+    ) -> NSMenu {
+        _ = NSApplication.shared
+        let menu = menu ?? NSMenu()
+        menu.autoenablesItems = false
+        if !menu.items.isEmpty { menu.addItem(.separator()) }
+        var isLocal = false
+        if case .local = host.endpoint { isLocal = true }
+        let enabled = isLocal || isApprover
+        let added = item("Add a phone…", id: HostChipMenuID.addPhone, on: false, enabled: enabled, action: MenuAction { open(host) })
+        // One text for both causes of an off item: no connection, or no approver (5.1).
+        if !enabled { added.toolTip = "Connect to \(PairSheetModel.shown(host.name)) to add a phone." }
+        menu.addItem(added)
+        return menu
+    }
+
+    private static func item(_ title: String, id: String, on: Bool, enabled: Bool, action: MenuAction) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(MenuAction.pick(_:)), keyEquivalent: "")
+        item.identifier = NSUserInterfaceItemIdentifier(id)
+        item.state = on ? .on : .off
+        item.isEnabled = enabled
+        item.target = action
+        // The target of an item is weak: the item keeps it alive.
+        item.representedObject = action
+        return item
+    }
+}
+
+/// The receiver of one menu item of part 4.
+@MainActor
+private final class MenuAction: NSObject {
+    private let run: @MainActor () -> Void
+
+    init(_ run: @escaping @MainActor () -> Void) {
+        self.run = run
+    }
+
+    @objc func pick(_ sender: NSMenuItem) {
+        run()
     }
 }
 

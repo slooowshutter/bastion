@@ -26,6 +26,11 @@ public struct HostRecord: Codable, Equatable, Sendable, Identifiable {
     /// this host. `nil`: both off. The app (card A408) writes them from the
     /// host menu.
     public var deviceTool: DeviceToolSwitches?
+    /// Part 7 (CONTRACTS-7.md 9.2): the host key that a keyed device pinned
+    /// at pairing, as 130 lower-case hex characters (65 bytes, SEC1
+    /// uncompressed). `nil` for a token device, as every record of the Mac.
+    /// Optional, so that a records file written before part 7 still decodes.
+    public var hostKey: String?
 
     public enum Endpoint: Codable, Equatable, Sendable {
         /// The Local engine: the path of its socket.

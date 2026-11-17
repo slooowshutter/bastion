@@ -35,6 +35,10 @@ public enum ChatBlockID {
     public static func approvalCutNote(_ requestID: String) -> String { "chat.approvalCutNote.\(requestID)" }
     /// The hint of the keys on the first approval card.
     public static let hint = "chat.approvalHint"
+    /// Card A38. A button of a card of part 5 (`ApprovalButton.id`).
+    public static func choice(_ requestID: String, _ buttonID: String) -> String { "chat.choice.\(requestID).\(buttonID)" }
+    /// Card A38. The deny note of a card of part 5: a label.
+    public static func denyNote(_ requestID: String) -> String { "chat.denyNote.\(requestID)" }
 }
 
 /// The views of the `.tools`, `.reasoning` and `.approval` rows.
@@ -184,7 +188,17 @@ public enum ChatBlockID {
 ///    `.answer(requestID: requestID, allow: true)`, "Deny" sends it with
 ///    false. With `summary.inputCut`, "Allow" is not enabled and has the
 ///    opacity `approvalOffOpacity`: only "Deny" works. There is no third
-///    button (CONTRACTS-3.md section 14, decision 17).
+///    button (CONTRACTS-3.md section 14, decision 17). A request of part 5
+///    has other buttons: see "The buttons of part 5".
+///
+///    An engine question (`engineQuestion` is set, CONTRACTS-4.md 11.5) has
+///    an `EngineQuestionButtons` in place of these two, as wide as the
+///    card inside its padding and as high as its `fittingSize`: the server
+///    of the request (the title is the top line of the card), then "Allow once", "Always" and
+///    "Deny", only those of its options. A click sends
+///    `.decide(requestID: requestID, option: option)`. With
+///    `summary.inputCut`, "Allow once" and "Always" are not enabled and
+///    have the opacity `approvalOffOpacity`.
 /// 6. On the card with `isFirst`, at the right end of the line of the
 ///    buttons: the hint, a view with the identifier `hint` that holds the
 ///    key cap "↵", the word "allow", the key cap "esc" and the word "deny",
@@ -197,13 +211,49 @@ public enum ChatBlockID {
 ///    allows a row with `inputCut` by a key). A card that is not the first
 ///    has no such view.
 ///
+/// **The buttons of part 5 (card A38).** A row with `buttons` (a request
+/// of part 5, CONTRACTS-5.md 18.3) has, in the place of step 5 and step 6:
+/// - `approvalButtonsTop`, then one button for each entry of `buttons`, in
+///   order, from the left, `approvalButtonGap` apart, `approvalButtonHeight`
+///   high, round at both ends. A button has the identifier
+///   `choice(requestID, button.id)` and its `title`. The style `.allow` is
+///   the look of "Allow" (`Theme.Color.text` behind, the title in
+///   `approvalAllowWeight` in `bg`, `approvalAllowPaddingX` at each side);
+///   `.deny` is the look of "Deny" (nothing behind, `approvalDenyWeight` in
+///   `soft`, `approvalDenyPaddingX`). A title is never cut. A click sends
+///   `.choose(requestID: requestID, answer: button.answer)`.
+/// - With `summary.inputCut`, every button of the style `.allow` is not
+///   enabled and has the opacity `approvalOffOpacity`; the buttons of the
+///   style `.deny` work.
+/// - When a button would reach past the inner right edge of the card, it
+///   starts a new row at the left, `approvalButtonGap` under the row
+///   before. A button that is wider than the inner width alone is on a
+///   row of its own, as wide as it is.
+/// - With a `denyNote`: `approvalDenyNoteTop` under the last row of
+///   buttons, a label of one line with the identifier
+///   `denyNote(requestID)`, `approvalNoteHeight` high, in
+///   `Theme.Font.ui(approvalNoteSize)`, `mute`, starting at the left edge
+///   of the first button of the style `.deny` (at the inner left edge when
+///   none has it).
+/// - No hint, also on the first card: the hint of the keys is for the two
+///   buttons of part 3.
+/// - The `description` of the request (the reason of the agent) is the
+///   `detail` line of step 2, as for every tool: `ApprovalSummary` already
+///   puts it there.
+///
+/// So such a card is as high as a card of part 3, with the height of the
+/// line of buttons replaced by `approvalButtonsTop` + the rows times
+/// `approvalButtonHeight` + (rows - 1) times `approvalButtonGap`, + with a
+/// note `approvalDenyNoteTop` + `approvalNoteHeight`.
+///
 /// So the height of a card is 2 times (1 + `approvalPadding`) +
 /// `approvalTitleHeight` + with a detail `approvalDetailTop` +
 /// `approvalDetailHeight` + `approvalBoxTop` + 2 times `approvalBoxPaddingY`
 /// + `approvalBoxLineHeight` times the lines that the box shows (from 1 to
 /// `approvalBoxMaxLines`) + for the notes, when there is one,
 /// `approvalNoteTop` + `approvalNoteHeight` times their count +
-/// `approvalButtonsTop` + `approvalButtonHeight`.
+/// `approvalButtonsTop` + `approvalButtonHeight` (for an engine question:
+/// the height of its `EngineQuestionButtons`).
 @MainActor
 public enum ChatBlockViews {
     /// The view of a `.tools`, `.reasoning` or `.approval` row, with the
@@ -576,7 +626,15 @@ public enum ChatBlockViews {
         height += Theme.Chat.approvalBoxTop + 2 * Theme.Chat.approvalBoxPaddingY + approvalBoxHeight(summary, boxTextWidth: boxTextWidth)
         let notes = approvalNoteCount(summary, boxTextWidth: boxTextWidth)
         if notes > 0 { height += Theme.Chat.approvalNoteTop + CGFloat(notes) * Theme.Chat.approvalNoteHeight }
-        height += Theme.Chat.approvalButtonsTop + Theme.Chat.approvalButtonHeight
+        if !approval.buttons.isEmpty {
+            return height + partFiveButtonsHeight(approval, inner: inner)
+        }
+        height += Theme.Chat.approvalButtonsTop
+        if let question = approval.engineQuestion {
+            height += ceil(EngineQuestionButtons(request: question).fittingSize.height)
+        } else {
+            height += Theme.Chat.approvalButtonHeight
+        }
         return height
     }
 
@@ -677,7 +735,16 @@ public enum ChatBlockViews {
             }
         }
 
+        if !approval.buttons.isEmpty {
+            addPartFiveButtons(approval, to: card, at: y, inner: inner, onAction: onAction)
+            return card
+        }
+
         y += Theme.Chat.approvalButtonsTop
+        if let question = approval.engineQuestion {
+            addEngineButtons(question, to: card, x: inset, y: y, width: inner, inputCut: summary.inputCut, isFirst: approval.isFirst, onAction: onAction)
+            return card
+        }
         let allow = approvalButton("Allow", id: ChatBlockID.allow(approval.requestID), font: Theme.Font.ui(Theme.Chat.approvalButtonSize, Theme.Chat.approvalAllowWeight), color: Theme.Color.bg, fill: Theme.Color.text, paddingX: Theme.Chat.approvalAllowPaddingX) { onAction(.answer(requestID: approval.requestID, allow: true)) }
         if summary.inputCut {
             allow.isEnabled = false
@@ -695,6 +762,106 @@ public enum ChatBlockViews {
             card.addSubview(hint)
         }
         return card
+    }
+
+    /// Card A38. The height of the buttons of a card of part 5, from the end
+    /// of the notes (or of the box) to the inner edge of the border: see
+    /// "The buttons of part 5" in the doc comment of `ChatBlockViews`.
+    private static func partFiveButtonsHeight(_ approval: ApprovalRow, inner: CGFloat) -> CGFloat {
+        let places = partFiveButtonPlaces(approval.buttons, inner: inner)
+        let rows = CGFloat((places.last?.row ?? 0) + 1)
+        var height = Theme.Chat.approvalButtonsTop + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap
+        if approval.denyNote != nil { height += Theme.Chat.approvalDenyNoteTop + Theme.Chat.approvalNoteHeight }
+        return height
+    }
+
+    /// Card A38. Adds the buttons of a card of part 5 and its deny note,
+    /// starting at `y` (the end of the notes, or of the box), and no hint.
+    private static func addPartFiveButtons(_ approval: ApprovalRow, to card: NSView, at y: CGFloat, inner: CGFloat, onAction: @escaping @MainActor (ChatListAction) -> Void) {
+        let inset = 1 + Theme.Chat.approvalPadding
+        let top = y + Theme.Chat.approvalButtonsTop
+        let places = partFiveButtonPlaces(approval.buttons, inner: inner)
+        let requestID = approval.requestID
+        for (button, place) in zip(approval.buttons, places) {
+            let isAllow = button.style == .allow
+            let view = approvalButton(
+                button.title, id: ChatBlockID.choice(requestID, button.id),
+                font: Theme.Font.ui(Theme.Chat.approvalButtonSize, isAllow ? Theme.Chat.approvalAllowWeight : Theme.Chat.approvalDenyWeight),
+                color: isAllow ? Theme.Color.bg : Theme.Color.soft, fill: isAllow ? Theme.Color.text : nil,
+                paddingX: isAllow ? Theme.Chat.approvalAllowPaddingX : Theme.Chat.approvalDenyPaddingX
+            ) { onAction(.choose(requestID: requestID, answer: button.answer)) }
+            if isAllow, approval.summary.inputCut {
+                view.isEnabled = false
+                view.alphaValue = Theme.Chat.approvalOffOpacity
+            }
+            view.frame.origin = NSPoint(x: inset + place.x, y: top + CGFloat(place.row) * (Theme.Chat.approvalButtonHeight + Theme.Chat.approvalButtonGap))
+            card.addSubview(view)
+        }
+        guard let text = approval.denyNote else { return }
+        let firstDeny = zip(approval.buttons, places).first { $0.0.style == .deny }
+        let rows = CGFloat((places.last?.row ?? 0) + 1)
+        let note = oneLineLabel(text, font: Theme.Font.ui(Theme.Chat.approvalNoteSize), color: Theme.Color.mute)
+        let noteY = top + rows * Theme.Chat.approvalButtonHeight + (rows - 1) * Theme.Chat.approvalButtonGap + Theme.Chat.approvalDenyNoteTop
+        note.frame = NSRect(x: inset + (firstDeny?.1.x ?? 0), y: noteY, width: note.fittingSize.width, height: Theme.Chat.approvalNoteHeight)
+        note.identifier = NSUserInterfaceItemIdentifier(ChatBlockID.denyNote(requestID))
+        card.addSubview(note)
+    }
+
+    /// The row and the left edge (from the inner left edge) of each button.
+    private static func partFiveButtonPlaces(_ buttons: [ApprovalButton], inner: CGFloat) -> [(row: Int, x: CGFloat)] {
+        var places: [(row: Int, x: CGFloat)] = []
+        var row = 0
+        var x: CGFloat = 0
+        for button in buttons {
+            let isAllow = button.style == .allow
+            let font = Theme.Font.ui(Theme.Chat.approvalButtonSize, isAllow ? Theme.Chat.approvalAllowWeight : Theme.Chat.approvalDenyWeight)
+            let padding = isAllow ? Theme.Chat.approvalAllowPaddingX : Theme.Chat.approvalDenyPaddingX
+            let width = ceil((button.title as NSString).size(withAttributes: [.font: font]).width) + 2 * padding
+            if x > 0, x + width > inner {
+                row += 1
+                x = 0
+            }
+            places.append((row, x))
+            x += width + Theme.Chat.approvalButtonGap
+        }
+        return places
+    }
+
+    /// The buttons of an engine question (CONTRACTS-4.md 11.5): the server
+    /// and the options of the request, in place of "Allow" and
+    /// "Deny". A button sends `.decide` with its option. With `inputCut`
+    /// only "Deny" works, as on the card of the agent.
+    private static func addEngineButtons(
+        _ question: PWApprovalRequested, to card: NSView, x: CGFloat, y: CGFloat, width: CGFloat, inputCut: Bool, isFirst: Bool,
+        onAction: @escaping @MainActor (ChatListAction) -> Void
+    ) {
+        let buttons = EngineQuestionButtons(request: question)
+        let requestID = question.requestID
+        buttons.onAnswer = { option in onAction(.decide(requestID: requestID, option: option)) }
+        let height = ceil(buttons.fittingSize.height)
+        buttons.frame = NSRect(x: x, y: y, width: width, height: height)
+        card.addSubview(buttons)
+        buttons.layoutSubtreeIfNeeded()
+        if inputCut {
+            for id in [NestedRunID.allowOnce(requestID), NestedRunID.always(requestID)] {
+                guard let control = control(in: buttons, id: id) else { continue }
+                control.isEnabled = false
+                control.alphaValue = Theme.Chat.approvalOffOpacity
+            }
+        }
+        if isFirst, let hint = makeHint(inputCut: inputCut) {
+            let rowTop = y + height - Theme.Chat.approvalButtonHeight
+            hint.frame.origin = NSPoint(x: x + width - hint.frame.width, y: rowTop + (Theme.Chat.approvalButtonHeight - hint.frame.height) / 2)
+            card.addSubview(hint)
+        }
+    }
+
+    private static func control(in root: NSView, id: String) -> NSControl? {
+        if let control = root as? NSControl, control.identifier?.rawValue == id { return control }
+        for child in root.subviews {
+            if let hit = control(in: child, id: id) { return hit }
+        }
+        return nil
     }
 
     private static func addNote(_ card: NSView, at y: CGFloat, text: String, color: NSColor, id: String) -> CGFloat {

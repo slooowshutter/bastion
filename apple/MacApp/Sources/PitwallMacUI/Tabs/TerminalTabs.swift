@@ -32,7 +32,13 @@ public enum TerminalTabs {
     public static func reason(for host: HostTabsInput) -> String {
         switch host.connection {
         case .ready: return ""
+        // The text of CONTRACTS-7.md 2.2, which the app found in the reject.
+        case .rejected(.updateRequired): return host.failure ?? "Update Pitwall on \(host.chip.name)."
         case .rejected(let code): return "Refused by \(host.chip.name): \(code)"
+        // Part 7: only a keyed connection reaches these, and the Mac is a
+        // token device (CONTRACTS-7.md 15.2).
+        case .unverified: return "Can't verify \(host.chip.name)"
+        case .keyMissing: return "Refused by \(host.chip.name): this Mac lost what it needs to connect"
         case .connecting, .handshaking, .disconnected:
             guard let failure = host.failure else { return "Connecting…" }
             return "Not connected: \(failure)"

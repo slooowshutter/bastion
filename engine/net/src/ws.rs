@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tower::ServiceExt;
 
 use crate::carrier::{CarrierError, CarrierRx, CarrierTx};
-use crate::conn::{self, Host, Via};
+use crate::conn::{self, Host, PeerInfo, Via};
 use crate::fwd;
 
 /// The path of the WebSocket on a host.
@@ -39,6 +39,15 @@ pub trait PeerIdentity: Send + Sync + 'static {
     /// True when the device at `peer` belongs to the same Tailscale user as
     /// this host.
     fn is_owner(&self, peer: SocketAddr) -> impl Future<Output = bool> + Send;
+
+    /// The Tailscale name of the machine at `peer`: the first label of
+    /// `Node.Name` of `tailscale whois` (CONTRACTS-7.md 4.3 step 9). Empty
+    /// when not known. Asked after `is_owner` for each WebSocket connection,
+    /// so it must answer from what `is_owner` learned, with no new process
+    /// (card E715 does that for `TailscaleIdentity`).
+    fn machine_name(&self, _peer: SocketAddr) -> impl Future<Output = String> + Send {
+        async { String::new() }
+    }
 }
 
 pub(crate) struct Shared<I> {
@@ -110,6 +119,15 @@ pub async fn bind(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, EngineEr
 /// The second half of `listen`: serves the listeners of `bind`. It returns
 /// the error of the first listener that fails.
 pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<String>, identity: I, host: Host) -> EngineError {
+    // The addresses of a pairing and of a keyed handshake (CONTRACTS-7.md 3.1).
+    let mut bound = Vec::new();
+    for listener in &listeners {
+        match listener.local_addr() {
+            Ok(address) => bound.push(address),
+            Err(error) => return EngineError::internal("the address of a WebSocket listener", error),
+        }
+    }
+    host.devices.pair_book().set_addresses(bound);
     let shared = Arc::new(Shared {
         identity,
         host,
@@ -132,8 +150,18 @@ pub async fn serve<I: PeerIdentity>(listeners: Vec<TcpListener>, names: Vec<Stri
 /// it (CONTRACTS.md section 11.1).
 #[doc(hidden)]
 pub async fn listen_on_loopback_for_tests<I: PeerIdentity>(identity: I, host: Host) -> std::io::Result<SocketAddr> {
-    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    listen_on_loopback_port_for_tests(identity, host, 0).await
+}
+
+/// For tests only: `listen_on_loopback_for_tests` on the port `port` of
+/// `127.0.0.1` (0: the system picks), for the host of card E711
+/// (CONTRACTS-7.md 16.1). Its address is the listen address of the pairing
+/// book of `host` (CONTRACTS-7.md 3.1).
+#[doc(hidden)]
+pub async fn listen_on_loopback_port_for_tests<I: PeerIdentity>(identity: I, host: Host, port: u16) -> std::io::Result<SocketAddr> {
+    let listener = TcpListener::bind(("127.0.0.1", port)).await?;
     let address = listener.local_addr()?;
+    host.devices.pair_book().set_addresses(vec![address]);
     let shared = Arc::new(Shared {
         identity,
         host,
@@ -203,12 +231,17 @@ async fn upgrade<I: PeerIdentity>(
         Err(rejection) => return rejection.into_response(),
     };
     let host = shared.host.clone();
+    let peer_info = PeerInfo {
+        name: peer.to_string(),
+        address: Some(peer.ip()),
+        machine: shared.identity.machine_name(peer).await,
+    };
     upgrade
         .max_message_size(MAX_MESSAGE_FRAME)
         .max_frame_size(MAX_MESSAGE_FRAME)
         .on_upgrade(move |socket: WebSocket| async move {
             let (sink, stream) = socket.split();
-            conn::serve(WsRx { stream }, WsTx { sink, closed: false }, peer.to_string(), Via::Tailnet, host).await;
+            conn::serve_from(WsRx { stream }, WsTx { sink, closed: false }, peer_info, Via::Tailnet, host).await;
         })
 }
 
@@ -271,7 +304,15 @@ pub struct TailscaleIdentity {
     /// The Tailscale user of this host.
     user_id: i64,
     /// What `whois` said about a peer address, and when.
-    answers: std::sync::Mutex<HashMap<IpAddr, (Instant, bool)>>,
+    answers: std::sync::Mutex<HashMap<IpAddr, Whois>>,
+}
+
+/// One answer of `tailscale whois` for a peer address.
+struct Whois {
+    at: Instant,
+    owner: bool,
+    /// The first label of `Node.Name`; empty when not known.
+    machine: String,
 }
 
 /// What `tailscale status` says about this host.
@@ -284,6 +325,18 @@ pub struct TailnetSelf {
 }
 
 impl TailscaleIdentity {
+    /// An identity that runs `program` as its `tailscale` and takes
+    /// `user_id` as the Tailscale user of this host, with an empty cache: for
+    /// tests with a fake `tailscale` script (card E715, CONTRACTS-7.md 15.1).
+    #[doc(hidden)]
+    pub fn with_program(program: String, user_id: i64) -> TailscaleIdentity {
+        TailscaleIdentity {
+            program,
+            user_id,
+            answers: Default::default(),
+        }
+    }
+
     /// Asks Tailscale who this host is. An error when Tailscale does not run.
     pub async fn load() -> Result<TailnetSelf, EngineError> {
         let mut last = EngineError::not_found("the tailscale program was not found");
@@ -340,31 +393,63 @@ impl PeerIdentity for TailscaleIdentity {
         let known = self
             .lock()
             .get(&peer.ip())
-            .filter(|(at, _)| at.elapsed() < WHOIS_KEPT)
-            .map(|(_, owner)| *owner);
+            .filter(|whois| whois.at.elapsed() < WHOIS_KEPT)
+            .map(|whois| whois.owner);
         if let Some(owner) = known {
             return owner;
         }
-        let owner = match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
+        let (owner, machine) = match json_of(&self.program, &["whois", "--json", &peer.to_string()]).await {
             // A device with a tag belongs to no user, so it is never the owner.
             Ok(whois) => {
-                whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
-                    && whois["Node"]["Tags"].as_array().is_none_or(|tags| tags.is_empty())
+                let owner = whois["UserProfile"]["ID"].as_i64() == Some(self.user_id)
+                    && whois["Node"]["Tags"].as_array().is_none_or(|tags| tags.is_empty());
+                let machine = whois["Node"]["Name"]
+                    .as_str()
+                    .and_then(|name| name.split('.').next())
+                    .unwrap_or_default();
+                (owner, machine.to_string())
             }
             Err(error) => {
                 tracing::warn!(%peer, %error, "tailscale whois failed, the peer is refused");
-                false
+                (false, String::new())
             }
         };
         let mut answers = self.lock();
-        answers.retain(|_, (at, _)| at.elapsed() < WHOIS_KEPT);
-        answers.insert(peer.ip(), (Instant::now(), owner));
+        answers.retain(|_, whois| whois.at.elapsed() < WHOIS_KEPT);
+        answers.insert(
+            peer.ip(),
+            Whois {
+                at: Instant::now(),
+                owner,
+                machine,
+            },
+        );
         owner
+    }
+
+    /// From the cache of `is_owner` only: no new run of `tailscale`. The
+    /// owner sees it, so it follows the name rule (section 1): the scalars
+    /// that the rule forbids are taken out, and it is cut to
+    /// `DEVICE_NAME_MAX` characters.
+    async fn machine_name(&self, peer: SocketAddr) -> String {
+        let machine = self
+            .lock()
+            .get(&peer.ip())
+            .filter(|whois| whois.at.elapsed() < WHOIS_KEPT)
+            .map(|whois| whois.machine.clone())
+            .unwrap_or_default();
+        // One scalar alone is never empty nor too long, so the check of the
+        // rule refuses it only when it is forbidden.
+        machine
+            .chars()
+            .filter(|&c| crate::pairing::check_device_name(c.encode_utf8(&mut [0u8; 4])).is_ok())
+            .take(limits::DEVICE_NAME_MAX)
+            .collect()
     }
 }
 
 impl TailscaleIdentity {
-    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, (Instant, bool)>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<IpAddr, Whois>> {
         self.answers.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
@@ -465,5 +550,49 @@ mod tests {
         ] {
             assert!(!is_tailnet_address(outside.parse().expect("an address")), "{outside}");
         }
+    }
+}
+
+/// Card E715: `machine_name` reads only a fresh entry of the cache, and
+/// gives it by the name rule.
+#[cfg(test)]
+mod e715_tests {
+    use super::*;
+
+    fn with_entry(at: Instant, machine: &str) -> (TailscaleIdentity, SocketAddr) {
+        let identity = TailscaleIdentity::with_program("/nonexistent/tailscale".into(), 42);
+        let peer: SocketAddr = "100.64.0.9:51000".parse().expect("an address");
+        identity.lock().insert(
+            peer.ip(),
+            Whois {
+                at,
+                owner: true,
+                machine: machine.into(),
+            },
+        );
+        (identity, peer)
+    }
+
+    #[tokio::test]
+    async fn e715_machine_name_of_an_old_entry_is_empty() {
+        let fresh = Instant::now().checked_sub(WHOIS_KEPT - Duration::from_secs(1)).expect("an instant");
+        let (identity, peer) = with_entry(fresh, "marcs-iphone");
+        assert_eq!(identity.machine_name(peer).await, "marcs-iphone");
+        let old = Instant::now().checked_sub(WHOIS_KEPT + Duration::from_secs(1)).expect("an instant");
+        let (identity, peer) = with_entry(old, "marcs-iphone");
+        assert_eq!(identity.machine_name(peer).await, "");
+    }
+
+    #[tokio::test]
+    async fn e715_machine_name_follows_the_name_rule() {
+        let limit = pitwall_core::limits::DEVICE_NAME_MAX;
+        let (identity, peer) = with_entry(Instant::now(), "a\u{202E}b\u{0}c\u{200D}d");
+        assert_eq!(identity.machine_name(peer).await, "abc\u{200D}d");
+        let (identity, peer) = with_entry(Instant::now(), &"\u{1F600}".repeat(limit + 1));
+        assert_eq!(identity.machine_name(peer).await, "\u{1F600}".repeat(limit));
+        let (identity, peer) = with_entry(Instant::now(), &"x".repeat(limit));
+        assert_eq!(identity.machine_name(peer).await, "x".repeat(limit));
+        let (identity, peer) = with_entry(Instant::now(), "\u{2066}\u{FEFF}");
+        assert_eq!(identity.machine_name(peer).await, "", "nothing left is empty, not `host`");
     }
 }

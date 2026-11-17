@@ -165,3 +165,25 @@ fn e411_note_nested_run_gives_event() {
     assert_eq!(run.agent, "claude");
     assert_eq!(run.title, "Second");
 }
+
+#[test]
+fn e411_note_hub_approval_with_no_turn_does_not_wait() {
+    // The process started, and no turn is open: the engine asks nothing then,
+    // and a note that comes anyway leaves the chat idle.
+    let mut live = Live::in_a_turn();
+    live.note(notes::exit(Some(0), None, "idle"));
+    let note = notes::hub_approval(
+        REQUEST_ID,
+        "mcp__pitwall__notion__search",
+        "notion: search",
+        "",
+        &json!({}),
+        "notion",
+    );
+    let events = live.note(note);
+    assert!(
+        events.iter().any(|event| matches!(event.body, Some(Body::ApprovalRequested(_)))),
+        "{events:?}"
+    );
+    assert_eq!(states(&events), Vec::<pb::SessionState>::new(), "{events:?}");
+}

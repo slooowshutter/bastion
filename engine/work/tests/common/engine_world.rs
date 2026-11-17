@@ -27,12 +27,21 @@ pub struct EngineWorld {
     pub engine: Engine,
     pub registry: Registry,
     gh_script: String,
+    /// The engine's git is the stand-in of `super::stand_in_git`.
+    stand_in_git: bool,
 }
 
 impl EngineWorld {
     /// An engine on a new root. `gh_script` is the body of the script that
     /// stands for `gh`.
     pub async fn new(gh_script: &str) -> EngineWorld {
+        EngineWorld::new_with(gh_script, false).await
+    }
+
+    /// `new`; with `stand_in_git`, the engine's git is the stand-in of
+    /// `super::stand_in_git` (card E66c: a listing that waits), in the
+    /// folder `git-bin` of `top`.
+    pub async fn new_with(gh_script: &str, stand_in_git: bool) -> EngineWorld {
         let dir = tempfile::Builder::new().prefix("pw").tempdir_in("/tmp").expect("temp dir");
         let top = std::fs::canonicalize(dir.path())
             .expect("resolve")
@@ -43,7 +52,7 @@ impl EngineWorld {
         let store: SharedStore = Arc::new(Mutex::new(
             Store::open(&Paths::new(top.join("root")).store(), 1_000).expect("store"),
         ));
-        let (engine, registry) = EngineWorld::start(&top, &store, gh_script).await;
+        let (engine, registry) = EngineWorld::start(&top, &store, gh_script, stand_in_git).await;
         EngineWorld {
             _dir: dir,
             top,
@@ -51,11 +60,12 @@ impl EngineWorld {
             engine,
             registry,
             gh_script: gh_script.to_string(),
+            stand_in_git,
         }
     }
 
     /// An engine on the root. A second call is a restart.
-    async fn start(top: &Path, store: &SharedStore, gh_script: &str) -> (Engine, Registry) {
+    async fn start(top: &Path, store: &SharedStore, gh_script: &str, stand_in_git: bool) -> (Engine, Registry) {
         let paths = Paths::new(top.join("root"));
         let home = top.join("home");
         let mut options = RegistryOptions::new(paths.clone());
@@ -68,7 +78,13 @@ impl EngineWorld {
             paths,
             store: store.clone(),
             registry: registry.clone(),
-            tools: Ok(super::tools(top, gh_script)),
+            tools: Ok({
+                let mut tools = super::tools(top, gh_script);
+                if stand_in_git {
+                    tools.git = super::stand_in_git(&top.join("git-bin"), &tools.git);
+                }
+                tools
+            }),
             home,
             documents_synced: false,
             desktop_synced: false,
@@ -86,7 +102,7 @@ impl EngineWorld {
             self.engine.stop_agents().await;
         }
         self.registry.shutdown().await;
-        let (engine, registry) = EngineWorld::start(&self.top, &self.store, &self.gh_script).await;
+        let (engine, registry) = EngineWorld::start(&self.top, &self.store, &self.gh_script, self.stand_in_git).await;
         self.engine = engine;
         self.registry = registry;
     }

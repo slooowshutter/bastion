@@ -16,10 +16,10 @@ public struct ShownChat: Equatable, Sendable {
 
 @MainActor
 public final class ChatController {
-    private let shell: FocusShellView
+    let shell: FocusShellView
     /// Where the selected chat, the seen position and the draft of each chat
     /// are kept. `nil`: only in memory (the fixture mode).
-    private let defaults: UserDefaults?
+    let defaults: UserDefaults?
 
     // MARK: What the owner gives
 
@@ -50,6 +50,30 @@ public final class ChatController {
     public var openLink: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Asks the owner for files to attach, and calls back with them.
     public var chooseFiles: @MainActor (@escaping @MainActor ([URL]) -> Void) -> Void = { _ in }
+
+    // MARK: Part 5 (card A42)
+
+    /// What the controller keeps for part 5 (`ChatAgents.swift`).
+    var part5 = AgentWiring()
+    /// Where "Copy the install command" puts its text. A test gives its own.
+    public var pasteboard: NSPasteboard = .general
+    /// Opens a menu under a view: the agent menu, and the model picker of
+    /// "Choose a model". A test sets its own: an open menu waits for a click.
+    public var popUpMenu: @MainActor (NSMenu, NSView) -> Void = { menu, view in
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.isFlipped ? view.bounds.maxY : view.bounds.minY), in: view)
+    }
+    /// The confirmation of "Start a new session" (18.6). True: confirmed.
+    /// A test sets its own.
+    public var confirmNewSession: @MainActor (@escaping @MainActor (Bool) -> Void) -> Void = { _ in }
+    /// Shows a terminal that the host opened for the owner: its tab is
+    /// selected, in the Terminal drawer when a chat fills the middle.
+    var showTerminal: @MainActor (_ hostID: String, _ terminalID: String) -> Void = { _, _ in }
+    /// "Open a terminal there": `open_terminal` in the folder of the workspace.
+    var openTerminalThere: @MainActor (_ hostID: String, _ workspaceID: String) -> Void = { _, _ in }
+    /// "Open the file": the editor of part 6, at a path of the workspace.
+    var openFile: @MainActor (String) -> Void = { _ in }
+    /// "Show the folder": the Files drawer at a path of the workspace.
+    var showFolder: @MainActor (String) -> Void = { _ in }
 
     // MARK: State
 
@@ -94,14 +118,16 @@ public final class ChatController {
     public private(set) var lastError: String?
     /// The rows of the list are older than the state.
     private var rowsAreStale = true
+    /// The nested runs from the records that the rows of the list were made with.
+    private var shownNested: [PWAgentEvent] = []
     /// `watchChat` and `unwatchChat` go to the connection in their order.
     private var watching: Task<Void, Never>?
     /// The chat on the screen is a new one: its composer gets the keyboard.
     private var wantsKeyboard = false
 
-    private let header = ChatHeaderView()
-    private let pane = ChatPaneView()
-    private var overlay: SheetOverlay?
+    let header = ChatHeaderView()
+    let pane = ChatPaneView()
+    var overlay: SheetOverlay?
     private var keyMonitor: Any?
     private var keyObserver: (any NSObjectProtocol)?
 
@@ -124,6 +150,19 @@ public final class ChatController {
                 panel.begin(completionHandler: finish)
             }
         }
+        confirmNewSession = { [weak shell] done in
+            let alert = NSAlert()
+            alert.messageText = NoticeActions.newSessionConfirmation
+            alert.addButton(withTitle: "Start a new session")
+            alert.addButton(withTitle: "Cancel")
+            guard let window = shell?.window else {
+                done(alert.runModal() == .alertFirstButtonReturn)
+                return
+            }
+            alert.beginSheetModal(for: window) { response in
+                Task { @MainActor in done(response == .alertFirstButtonReturn) }
+            }
+        }
         header.tabs.onAction = { [weak self] action in self?.send(action) }
         header.onRename = { [weak self] chatID, title in self?.rename(chatID, to: title) }
         header.onRenameEnded = { [weak self] in self?.focusComposer() }
@@ -135,6 +174,7 @@ public final class ChatController {
         }
         pane.list.onAction = { [weak self] action in self?.send(action) }
         pane.onLimitAction = { [weak self] action in self?.send(action) }
+        pane.onOpenParent = { [weak self] chatID in self?.open(chatID) }
     }
 
     // MARK: - Which chat shows
@@ -239,7 +279,7 @@ public final class ChatController {
         defaults?.set(Int(clamping: newest), forKey: Self.seenKey(shown.chatID))
     }
 
-    private func record(of chat: ShownChat) -> PWChat? {
+    func record(of chat: ShownChat) -> PWChat? {
         chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID).first { $0.chatID == chat.chatID }
     }
 
@@ -363,9 +403,13 @@ public final class ChatController {
         if chats.isEmpty && selection.workspace.state != .ready {
             shell.setHeaderCenter(nil)
         } else {
-            let tabs = chats.map { ChatTab(id: $0.chatID, title: $0.title, dot: dot(of: $0)) }
+            // A nested chat sits right after its parent (CONTRACTS-4.md 11.6).
+            let tabs = NestedRuns.ordered(chats).map { ChatTab(id: $0.chat.chatID, title: $0.chat.title, dot: dot(of: $0.chat), depth: $0.depth, orphan: $0.orphan) }
             if header.tabs.tabs != tabs { header.tabs.tabs = tabs }
             if header.tabs.selectedID != shown?.chatID { header.tabs.selectedID = shown?.chatID }
+            // Card A42: the arrow of the agent menu, for a host with a registry.
+            let showsAgentMenu = !agents(onHost: selection.hostID).isEmpty
+            if header.tabs.showsAgentMenu != showsAgentMenu { header.tabs.showsAgentMenu = showsAgentMenu }
             shell.setHeaderCenter(header, width: header.fittingSize.width)
             header.needsLayout = true
         }
@@ -387,7 +431,7 @@ public final class ChatController {
     public var showsChat: Bool { shown != nil }
 
     /// The list and the composer of the chat on the screen.
-    private func renderPane() {
+    func renderPane() {
         guard let shown else { return }
         let state = state
         let record = record(of: shown) ?? state.chat
@@ -400,10 +444,18 @@ public final class ChatController {
         if list.emptyText != empty { list.emptyText = empty }
         let open = expanded[shown.chatID] ?? []
         if list.expanded != open { list.expanded = open }
-        if rowsAreStale {
+        // Card A42: the buttons under a notice, and the ones that the owner hid.
+        let context = noticeContext(of: shown, record: record, state: state)
+        if list.noticeContext != context { list.noticeContext = context }
+        let kept = keptNotices(of: shown.chatID)
+        if list.keptNotices != kept { list.keptNotices = kept }
+        let nested = nestedRuns(of: shown, state: state)
+        if rowsAreStale || nested != shownNested {
             rowsAreStale = false
-            list.setRows(ChatRows.make(state, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && model != nil)
+            shownNested = nested
+            list.setRows(ChatRows.make(state, nestedRuns: nested, timeZone: timeZone, locale: locale), hasOlder: state.hasOlder && model != nil)
         }
+        pane.parent = parentLink(of: record, in: shown)
         // The list draws at the next display frame. With no window on the
         // screen (a screenshot, a test) there is no frame.
         pane.applyOffScreen()
@@ -418,6 +470,17 @@ public final class ChatController {
         composer.account = record.account
         // A chat on the default account "a" can move to a named one too.
         composer.accounts = names.isEmpty || names.contains(record.account) ? names : [record.account] + names
+        // Card A42: the agent chip, and the pickers by capability (18.1,
+        // 18.2). A host with no registry is of an older part: no chip.
+        if !agents(onHost: shown.hostID).isEmpty {
+            composer.agentName = AgentChoices.name(of: record.agent, in: agents(onHost: shown.hostID))
+        }
+        if !record.capabilities.isEmpty {
+            composer.capabilities = record.capabilities
+            if ChatCapabilities(record.capabilities).hasModelList {
+                composer.modelList = modelList(of: shown, model: record.model)
+            }
+        }
         composer.attachments = attachments[shown.chatID] ?? []
         composer.queue = ChatRows.queue(state)
         composer.hostName = host?.name ?? ""
@@ -436,14 +499,63 @@ public final class ChatController {
         pane.limit = limitModel(of: shown, record: record, state: state, names: names)
     }
 
+    /// The nested runs of a chat that its state does not hold: for each
+    /// chat of the workspace whose parent it is and that no `nested_run`
+    /// event of `state` named (an event older than the rows read so far), a
+    /// run made from the record of that chat at its `created_ms`.
+    private func nestedRuns(of chat: ShownChat, state: ChatState) -> [PWAgentEvent] {
+        var events: [PWAgentEvent] = []
+        var named = Set(state.nestedRuns.compactMap { event -> String? in
+            if case .nestedRun(let run)? = event.body { return run.chatID }
+            return nil
+        })
+        for child in chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID)
+        where child.parentChatID == chat.chatID && named.insert(child.chatID).inserted {
+            var run = PWNestedRun()
+            run.chatID = child.chatID
+            run.agent = child.agent
+            run.model = child.model
+            run.title = child.title
+            var event = PWAgentEvent()
+            event.tsMs = child.createdMs
+            event.body = .nestedRun(run)
+            events.append(event)
+        }
+        return events
+    }
+
+    /// The head of a nested chat: its parent, with the title when the
+    /// parent is a chat of the workspace. `nil` for a chat of the owner.
+    private func parentLink(of record: PWChat, in chat: ShownChat) -> ParentLink? {
+        let parentID = record.parentChatID
+        guard !parentID.isEmpty, parentID != record.chatID else { return nil }
+        let parent = chats(ofWorkspace: chat.workspaceID, onHost: chat.hostID).first { $0.chatID == parentID }
+        return ParentLink(title: parent?.title, chatID: parentID)
+    }
+
     /// The names of the accounts that a chat can run under. Empty for an
     /// agent that has one account only.
     private func accountNames(of chat: ShownChat, agent: String) -> [String] {
-        guard agent == "claude", let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
+        // Card A42: a Codex chat changes its account too, among the Codex
+        // accounts of its organization, unless its entry names a model
+        // provider (CONTRACTS-5.md 3.6, 18.2).
+        let entry = agentEntry(agent, onHost: chat.hostID)
+        let kind: String
+        switch entry.kind {
+        case .claude: kind = "claude"
+        case .codex where entry.modelProvider.provider.isEmpty: kind = "codex"
+        default: return []
+        }
+        guard let selection = selection(), selection.workspace.workspaceID == chat.workspaceID,
             let work = hosts().first(where: { $0.chip.id == chat.hostID })?.work,
             let organization = work.organizations.first(where: { $0.organizationID == selection.project?.organizationID })
         else { return [] }
-        return ChatAccounts.names(of: organization.accounts)
+        if kind == "claude" { return ChatAccounts.names(of: organization.accounts) }
+        var names: [String] = []
+        for account in organization.accounts where account.agent == kind && !names.contains(account.name) {
+            names.append(account.name)
+        }
+        return names.isEmpty ? ["a"] : names
     }
 
     /// The line of a chat that waits at a limit, or `nil`: the chat does
@@ -472,7 +584,7 @@ public final class ChatController {
         return model
     }
 
-    private func renderSheet() {
+    func renderSheet() {
         if let accountChange {
             if let sheet = overlay?.content as? AccountChangeSheet {
                 if sheet.model != accountChange.model { sheet.model = accountChange.model }
@@ -487,6 +599,9 @@ public final class ChatController {
             shell.window?.makeFirstResponder(view)
             return
         }
+        // Card A42: the agents sheet, its form, "Start anyway" and a
+        // restore that needs the owner.
+        if renderAgentSheet() { return }
         guard restoring != nil else {
             if overlay != nil {
                 overlay = nil
@@ -507,7 +622,7 @@ public final class ChatController {
     }
 
     /// True while the question of this controller is over the window.
-    public var hasSheet: Bool { restoring != nil || accountChange != nil }
+    public var hasSheet: Bool { restoring != nil || accountChange != nil || part5.sheet != nil }
 
     /// Gives the keyboard to the text of the composer.
     public func focusComposer() {
@@ -546,9 +661,15 @@ public final class ChatController {
     /// An event of `chatEvents` of a host.
     public func receive(_ event: ChatEvent, from hostID: String) {
         guard let shown, shown.hostID == hostID, let model else { return }
-        if case .streamFailed(let chatID, _, let message) = event {
+        switch event {
+        case .streamFailed(let chatID, _, let message):
             if chatID == shown.chatID { fail("The stream of this chat stopped", message) }
             return
+        case .catchingUp:
+            // The Mac shows no "catching up" mark for a chat.
+            return
+        case .reset, .event:
+            break
         }
         let before = shellKey()
         model.receive(event)
@@ -613,6 +734,8 @@ public final class ChatController {
         case .rename(let chatID):
             let title = chats(ofWorkspace: workspaceID, onHost: selection.hostID).first { $0.chatID == chatID }?.title ?? ""
             header.beginRename(chatID, title: title)
+        case .agentMenu:
+            openAgentMenu()
         }
     }
 
@@ -622,15 +745,20 @@ public final class ChatController {
     }
 
     /// "+": a new chat with the defaults of the host, selected. Returns its
-    /// ID, or `nil` when the host refused: the notice says why.
+    /// ID, or `nil` when the host refused: the notice says why. `agent`
+    /// (card A42): the agent chosen in the menu of "+"; `nil`, the agent
+    /// that the workspace used last (CONTRACTS-5.md 18.1).
     @discardableResult
-    public func newChat(inWorkspace workspaceID: String, onHost hostID: String) async -> String? {
+    public func newChat(inWorkspace workspaceID: String, onHost hostID: String, agent: String? = nil) async -> String? {
         guard let connection = connection(hostID) else {
             fail("No chat was made", "no connection to this host")
             return nil
         }
+        let agentID = agentForNewChat(inWorkspace: workspaceID, onHost: hostID, chosen: agent)
         do {
-            let chat = try await connection.createChat(workspaceID: workspaceID)
+            let chat = try await connection.createChat(workspaceID: workspaceID, agent: agentID)
+            // The agent of the menu is the one that "+" takes from now on.
+            if agent != nil, !agentID.isEmpty { rememberAgent(agentID, inWorkspace: workspaceID) }
             made.append(chat)
             select(chat.chatID, inWorkspace: workspaceID)
             changed()
@@ -678,15 +806,38 @@ public final class ChatController {
             renderSheet()
         case .answer(let requestID, let allow):
             answer(requestID, allow: allow)
+        case .choose(let requestID, let answer):
+            self.answer(requestID, with: answer)
+        case .notice(let rowID, let action):
+            run(action, rowID: rowID)
+        case .decide(let requestID, let option):
+            answer(requestID, decision: option)
+        case .openChat(let chatID):
+            open(chatID)
         }
     }
 
     /// "Allow" or "Deny" of an approval of the chat on the screen.
     public func answer(_ requestID: String, allow: Bool) {
+        answer(requestID, decision: allow ? .allowOnce : .deny)
+    }
+
+    /// An option of an approval of the chat on the screen: "Allow once",
+    /// "Always" or "Deny" of an engine question (CONTRACTS-4.md 9 rule 3).
+    public func answer(_ requestID: String, decision: PWApprovalOption) {
         guard let shown else { return }
         command("The answer was not sent", onHost: shown.hostID) {
-            try await $0.answerApproval(requestID, in: shown.chatID, decision: allow ? .allowOnce : .deny)
+            try await $0.answerApproval(requestID, in: shown.chatID, decision: decision)
         }
+    }
+
+    /// Shows another chat of the workspace on the screen: the nested chat
+    /// of a `nested_run` row, or the parent of a nested chat.
+    func open(_ chatID: String) {
+        guard let shown else { return }
+        select(chatID, inWorkspace: shown.workspaceID)
+        changed()
+        focusComposer()
     }
 
     /// A key of the window. While the first approval waits and the composer
@@ -704,6 +855,15 @@ public final class ChatController {
         guard (attachments[shown?.chatID ?? ""] ?? []).isEmpty else { return false }
         let responder = pane.window?.firstResponder
         guard responder == nil || responder === pane.window || hasKeyboard else { return false }
+        // Card A42: a card of part 5 answers with its own buttons. Return
+        // takes the first that allows, Escape the first that denies; a card
+        // with no usable choice has no answer for Return.
+        if !ApprovalChoices.isPartThree(approval.request) {
+            let style: ApprovalButtonStyle = isReturn ? .allow : .deny
+            guard let button = ApprovalChoices.make(approval.request).first(where: { $0.style == style }) else { return false }
+            answer(approval.id, with: button.answer)
+            return true
+        }
         answer(approval.id, allow: isReturn)
         return true
     }
@@ -715,9 +875,8 @@ public final class ChatController {
         guard let (chat, n) = restoring else { return }
         restoring = nil
         renderSheet()
-        command("The files were not restored", onHost: chat.hostID) {
-            _ = try await $0.restoreCheckpoint(workspaceID: chat.workspaceID, n: n, chatID: chat.chatID)
-        }
+        // Card A42: the call of part 5, whose result can be `check_needed`.
+        restore(chat, n: n, check: .unspecified)
     }
 
     /// "Cancel" of the question: nothing changes.
@@ -737,8 +896,9 @@ public final class ChatController {
     }
 
     /// Writes the drafts that changed. While the owner types, at most one
-    /// time each second.
-    private func saveDrafts() {
+    /// time each second. The app calls it when it stops: the last words
+    /// typed must not wait for a timer that never fires (review finding 19).
+    func saveDrafts() {
         draftSaver?.cancel()
         draftSaver = nil
         for chatID in unsavedDrafts {
@@ -779,9 +939,13 @@ public final class ChatController {
         case .stop:
             command("The turn was not stopped", onHost: shown.hostID) { try await $0.interruptChat(chatID, cancelQueued: false) }
         case .pickModel(let id):
-            command("The model was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, model: id) }
+            pick(model: id, in: shown)
         case .pickEffort(let id):
-            command("The effort was not changed", onHost: shown.hostID) { _ = try await $0.updateChat(chatID, effort: id) }
+            pick(effort: id, in: shown)
+        case .modelMenuOpened, .retryModels:
+            // Card A42: the list of the engine, asked at each open (11.3).
+            askModels(shown, model: record(of: shown)?.model ?? state.chat.model)
+            renderPane()
         case .pickAccount(let name):
             // The owner confirms first: the sheet lists the costs (card A36a).
             var change = AccountChangeModel()
@@ -940,8 +1104,17 @@ public final class ChatController {
 
     /// The prompt of the composer: its text, then one block for each
     /// attachment that is ready. The draft and the chips are cleared. When
-    /// the host refuses, they come back.
+    /// the host refuses, they come back: the text into the box, above what
+    /// the owner wrote since, with a blank line between them. A text above
+    /// `PROMPT_TEXT_MAX_BYTES` (CONTRACTS-3.md 7.2) is not sent, and the
+    /// draft stays as it is.
     private func sendPrompt(_ text: String, to chat: ShownChat) {
+        // Before the draft is cleared: the composer keeps a text this large
+        // in its box (review finding 6).
+        guard text.utf8.count <= Limits.promptTextMaxBytes else {
+            fail("The prompt was not sent", "its text is larger than \(Limits.promptTextMaxBytes / 1024) KB")
+            return
+        }
         let files = attachments[chat.chatID] ?? []
         var blocks: [PWPromptBlock] = []
         if !text.isEmpty {
@@ -959,16 +1132,23 @@ public final class ChatController {
         attachments[chat.chatID] = []
         setDraft("", of: chat.chatID)
         lastError = nil
-        let giveBack: @MainActor () -> Void = { [weak self] in
+        // The owner may have begun the next prompt while this one was on
+        // its way. Both texts stay, apart, and the notice says so: neither
+        // is lost, and they are not sent as one by surprise (review finding 12).
+        let giveBack: @MainActor (_ reason: String) -> Void = { [weak self] reason in
             guard let self else { return }
-            if (self.drafts[chat.chatID] ?? "").isEmpty { self.setDraft(text, of: chat.chatID) }
+            let since = self.draft(of: chat.chatID)
+            let both = !text.isEmpty && !since.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            if both {
+                self.setDraft(text + "\n\n" + since, of: chat.chatID)
+            } else if !text.isEmpty {
+                self.setDraft(text, of: chat.chatID)
+            }
             self.attachments[chat.chatID] = files + (self.attachments[chat.chatID] ?? [])
+            self.fail("The prompt was not sent", both ? "\(reason). It is back in the box, above your new text" : reason)
         }
         guard let model, model.chatID == chat.chatID else {
-            Task {
-                giveBack()
-                self.fail("The prompt was not sent", "no connection to this host")
-            }
+            Task { giveBack("no connection to this host") }
             return
         }
         Task {
@@ -981,8 +1161,7 @@ public final class ChatController {
                 try await model.send(blocks)
                 for file in files { self.uploaded[file.id] = nil }
             } catch {
-                giveBack()
-                self.fail("The prompt was not sent", error)
+                giveBack(Self.text(of: error))
             }
             await showSending.value
             if self.model === model { self.stateChanged(from: self.shellKey()) }
@@ -1085,7 +1264,7 @@ public final class ChatController {
 
     // MARK: - Commands and their errors
 
-    private static func text(of error: any Error) -> String {
+    static func text(of error: any Error) -> String {
         switch error {
         case let error as CommandError: error.message
         case let error as AttachmentUploadError:
@@ -1100,7 +1279,7 @@ public final class ChatController {
 
     /// Sends a command of the chat on the screen. An error of the host
     /// shows above the composer, with its text.
-    private func command(_ what: String, onHost hostID: String, _ run: @escaping @Sendable (Connection) async throws -> Void) {
+    func command(_ what: String, onHost hostID: String, _ run: @escaping @Sendable (Connection) async throws -> Void) {
         guard let connection = connection(hostID) else {
             fail(what, "no connection to this host")
             return
@@ -1121,11 +1300,11 @@ public final class ChatController {
         if shown != nil { renderPane() }
     }
 
-    private func fail(_ what: String, _ error: any Error) {
+    func fail(_ what: String, _ error: any Error) {
         fail(what, Self.text(of: error))
     }
 
-    private func fail(_ what: String, _ message: String) {
+    func fail(_ what: String, _ message: String) {
         let text = "\(what): \(message)"
         lastError = text
         notice(text)

@@ -14,11 +14,19 @@ public struct ChatTab: Equatable, Sendable, Identifiable {
     public var title: String
     /// From `AgentDot.of(chat:seenSeq:lastTurnFailed:)`.
     public var dot: AgentDot
+    /// How deep a nested chat sits under its parent, from
+    /// `NestedRuns.ordered` (CONTRACTS-4.md 11.6). 0: a chat of the owner.
+    public var depth: Int
+    /// A nested chat whose parent is not in the list: its tooltip says
+    /// "Started by another chat".
+    public var orphan: Bool
 
-    public init(id: String, title: String, dot: AgentDot) {
+    public init(id: String, title: String, dot: AgentDot, depth: Int = 0, orphan: Bool = false) {
         self.id = id
         self.title = title
         self.dot = dot
+        self.depth = depth
+        self.orphan = orphan
     }
 }
 
@@ -30,6 +38,9 @@ public enum ChatTabsAction: Equatable, Sendable {
     case new
     /// A double click on a tab: its owner shows a field for the new title.
     case rename(String)
+    /// Card A37. A click on the arrow of "+": its owner asks `check_agent`
+    /// and opens `AgentMenu` under `agentMenuAnchor`.
+    case agentMenu
 }
 
 /// The identifiers of the views of the tabs: `view.identifier?.rawValue`.
@@ -40,8 +51,12 @@ public enum ChatTabsID {
     public static func title(_ id: String) -> String { "chatTabs.title.\(id)" }
     /// The state dot of a tab.
     public static func dot(_ id: String) -> String { "chatTabs.dot.\(id)" }
+    /// The mark of a nested chat before its title.
+    public static func nested(_ id: String) -> String { "chatTabs.nested.\(id)" }
     /// "+": an `NSControl`.
     public static let add = "chatTabs.new"
+    /// Card A37. The arrow of "+" that opens the agent menu: an `NSControl`.
+    public static let agentMenu = "chatTabs.agentMenu"
 }
 
 /// The color of a state dot, or nil for `.idle` (no dot view).
@@ -65,6 +80,8 @@ private final class ChatTabButton: ShellButton {
 
     private let titleField = NSTextField(labelWithString: "")
     private let dotView = NSView()
+    private let nestedMark = NSImageView()
+    private var depth = 0
     private var tracking: NSTrackingArea?
     private var isSelected = false
     private var pointerInside = false
@@ -80,6 +97,10 @@ private final class ChatTabButton: ShellButton {
         titleField.lineBreakMode = .byTruncatingTail
         titleField.identifier = NSUserInterfaceItemIdentifier(ChatTabsID.title(chatID))
         addSubview(titleField)
+        nestedMark.identifier = NSUserInterfaceItemIdentifier(ChatTabsID.nested(chatID))
+        nestedMark.image = NSImage(systemSymbolName: "arrow.turn.down.right", accessibilityDescription: "Nested chat")?
+            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Theme.Chat.tabTitleSize, weight: .regular))
+        nestedMark.contentTintColor = Theme.Color.mute
     }
 
     @available(*, unavailable)
@@ -87,8 +108,15 @@ private final class ChatTabButton: ShellButton {
         fatalError("ChatTabButton is made in code")
     }
 
-    func configure(title: String, dot: AgentDot, selected: Bool) {
+    func configure(title: String, dot: AgentDot, selected: Bool, depth: Int, orphan: Bool) {
         titleField.stringValue = title.isEmpty ? "New chat" : title
+        self.depth = depth
+        if depth > 0 {
+            if nestedMark.superview == nil { addSubview(nestedMark) }
+        } else {
+            nestedMark.removeFromSuperview()
+        }
+        toolTip = orphan ? "Started by another chat" : nil
         isSelected = selected
         applyTitleColor()
         layer?.backgroundColor = selected ? Theme.Color.raised.cgColor : nil
@@ -113,9 +141,20 @@ private final class ChatTabButton: ShellButton {
 
     /// The width of the tab: the sum of its padding and its parts.
     func measuredWidth() -> CGFloat {
-        var width = Theme.Chat.tabPaddingX + titleWidth() + Theme.Chat.tabPaddingX
+        var width = Theme.Chat.tabPaddingX + indent() + titleWidth() + Theme.Chat.tabPaddingX
         if dotView.superview != nil { width += Theme.Chat.tabInnerGap + Theme.Chat.tabDot }
         return width
+    }
+
+    /// The space before the title of a nested chat: one `tabInnerGap` for
+    /// each level above the first, then the mark and a `tabInnerGap`.
+    private func indent() -> CGFloat {
+        guard depth > 0 else { return 0 }
+        return CGFloat(depth - 1) * Theme.Chat.tabInnerGap + markWidth() + Theme.Chat.tabInnerGap
+    }
+
+    private func markWidth() -> CGFloat {
+        ceil(nestedMark.image?.size.width ?? Theme.Chat.tabTitleSize)
     }
 
     private func titleWidth() -> CGFloat {
@@ -168,9 +207,15 @@ private final class ChatTabButton: ShellButton {
         super.layout()
         let height = bounds.height
         let titleSize = fittedSize(titleField)
-        titleField.frame = NSRect(x: Theme.Chat.tabPaddingX, y: (height - titleSize.height) / 2, width: titleWidth(), height: titleSize.height)
+        let titleX = Theme.Chat.tabPaddingX + indent()
+        if depth > 0 {
+            let markSize = nestedMark.image?.size ?? NSSize(width: Theme.Chat.tabTitleSize, height: Theme.Chat.tabTitleSize)
+            nestedMark.frame = NSRect(
+                x: titleX - Theme.Chat.tabInnerGap - markWidth(), y: (height - markSize.height) / 2, width: markWidth(), height: markSize.height)
+        }
+        titleField.frame = NSRect(x: titleX, y: (height - titleSize.height) / 2, width: titleWidth(), height: titleSize.height)
         guard dotView.superview != nil else { return }
-        let dotX = Theme.Chat.tabPaddingX + titleWidth() + Theme.Chat.tabInnerGap
+        let dotX = titleX + titleWidth() + Theme.Chat.tabInnerGap
         dotView.frame = NSRect(x: dotX, y: (height - Theme.Chat.tabDot) / 2, width: Theme.Chat.tabDot, height: Theme.Chat.tabDot)
     }
 }
@@ -191,6 +236,42 @@ private final class ChatAddButton: ShellButton {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("ChatAddButton is made in code")
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        layer?.backgroundColor = Theme.Color.hoverWash.cgColor
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        layer?.backgroundColor = nil
+    }
+}
+
+/// The arrow after "+" that opens the agent menu (card A37): a round-cornered
+/// control with the `chevron.down` symbol, washed under the pointer.
+@MainActor
+private final class ChatAgentArrowButton: ShellButton {
+    private var tracking: NSTrackingArea?
+
+    init() {
+        super.init(frame: .zero)
+        identifier = NSUserInterfaceItemIdentifier(ChatTabsID.agentMenu)
+        toolTip = "New chat with another agent"
+        setSymbol("chevron.down", size: Theme.Chat.tabAgentArrowIcon, color: Theme.Color.mute)
+        layer?.cornerRadius = Theme.Chat.tabAgentArrowRadius
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("ChatAgentArrowButton is made in code")
     }
 
     override func updateTrackingAreas() {
@@ -244,6 +325,13 @@ private final class ChatAddButton: ShellButton {
 /// under the key "pulse". The tooltip of the dot is `dot.label`. An `.idle`
 /// tab has no dot view.
 ///
+/// **A nested chat** (`depth` above 0, CONTRACTS-4.md 11.6) comes right
+/// after its parent (its owner orders the tabs with `NestedRuns.ordered`).
+/// Before its title: `tabInnerGap` for each level above the first, the SF
+/// Symbol `arrow.turn.down.right` of `tabTitleSize` in `mute` with the
+/// identifier `ChatTabsID.nested(id)`, and `tabInnerGap`. An `orphan` tab
+/// has the tooltip "Started by another chat".
+///
 /// The selected tab has `raised` behind it and its title in `text`. Every
 /// other tab has nothing behind it and its title in `mute`, and in `text`
 /// while the pointer is over it.
@@ -258,6 +346,20 @@ private final class ChatAddButton: ShellButton {
 /// `tabAddButton` wide, with the SF Symbol `plus` of `tabAddIcon` in
 /// `mute`, and `Theme.Color.hoverWash` behind it while the pointer is over
 /// it. Its tooltip is "New chat". A click sends `.new`.
+///
+/// **The agent menu (card A37).** While `showsAgentMenu` is true, an arrow
+/// stands right after "+", with no gap: a control with the identifier
+/// `ChatTabsID.agentMenu`, `tabAgentArrowWidth` wide and `tabAddButton`
+/// high, centered in the height of the view like "+", with the SF Symbol
+/// `chevron.down` of `tabAgentArrowIcon` in `mute`, centered in it, and
+/// `Theme.Color.hoverWash` behind it while the pointer is over it (corners
+/// of `tabAgentArrowRadius`). Its tooltip is "New chat with another
+/// agent". A click sends `.agentMenu`. `fittingWidth` then counts
+/// `tabAgentArrowWidth` more, and when the view is narrower, "+" and the
+/// arrow stay together at the right edge (the arrow at the edge, "+" just
+/// before it) and the tabs scroll in the space at their left, `tabGap`
+/// before "+". While `showsAgentMenu` is false the view is exactly as
+/// above: no arrow, and every place and width as before.
 @MainActor
 public final class ChatTabsView: NSView {
     private var storedTabs: [ChatTab]
@@ -266,6 +368,7 @@ public final class ChatTabsView: NSView {
     private let scrollView = NSScrollView()
     private let documentView = FlippedView()
     private let addButton = ChatAddButton()
+    private let agentArrow = ChatAgentArrowButton()
     private var tabButtons: [ChatTabButton] = []
 
     /// The chats of the workspace, in their order.
@@ -292,6 +395,28 @@ public final class ChatTabsView: NSView {
 
     public var onAction: (@MainActor (ChatTabsAction) -> Void)?
 
+    /// Card A37. Shows the arrow of the agent menu after "+". False when
+    /// the view is made. A new value lays the view out again.
+    public var showsAgentMenu: Bool {
+        get { agentArrow.superview != nil }
+        set {
+            guard newValue != showsAgentMenu else { return }
+            if newValue {
+                addSubview(agentArrow)
+            } else {
+                agentArrow.removeFromSuperview()
+            }
+            needsLayout = true
+            invalidateIntrinsicContentSize()
+        }
+    }
+
+    /// Card A37. The arrow, for the owner to open `AgentMenu` under it.
+    /// `nil` while `showsAgentMenu` is false.
+    public var agentMenuAnchor: NSView? {
+        showsAgentMenu ? agentArrow : nil
+    }
+
     public init(tabs: [ChatTab], selectedID: String?) {
         storedTabs = tabs
         storedSelectedID = selectedID
@@ -307,6 +432,7 @@ public final class ChatTabsView: NSView {
         addSubview(scrollView)
         addButton.onClick = { [weak self] in self?.onAction?(.new) }
         addSubview(addButton)
+        agentArrow.onClick = { [weak self] in self?.onAction?(.agentMenu) }
         rebuild()
     }
 
@@ -337,7 +463,7 @@ public final class ChatTabsView: NSView {
     private func applySelection() {
         for (index, button) in tabButtons.enumerated() {
             let tab = storedTabs[index]
-            button.configure(title: tab.title, dot: tab.dot, selected: tab.id == storedSelectedID)
+            button.configure(title: tab.title, dot: tab.dot, selected: tab.id == storedSelectedID, depth: tab.depth, orphan: tab.orphan)
         }
     }
 
@@ -352,24 +478,38 @@ public final class ChatTabsView: NSView {
         return width
     }
 
+    /// The width of "+" and, with the agent menu, its arrow.
+    private var addWidth: CGFloat {
+        Theme.Chat.tabAddButton + (showsAgentMenu ? Theme.Chat.tabAgentArrowWidth : 0)
+    }
+
     /// The width that shows every tab and "+" with nothing scrolled.
     public var fittingWidth: CGFloat {
-        tabsExtent() + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + Theme.Chat.tabAddButton
+        tabsExtent() + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + addWidth
     }
 
     public override func layout() {
         super.layout()
         let height = bounds.height
         let content = tabsExtent()
-        let needed = content + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + Theme.Chat.tabAddButton
+        let arrowWidth = showsAgentMenu ? Theme.Chat.tabAgentArrowWidth : 0
+        let needed = content + (tabButtons.isEmpty ? 0 : Theme.Chat.tabGap) + addWidth
         let avail: CGFloat
         let addX: CGFloat
         if bounds.width >= needed {
             avail = content
             addX = tabButtons.isEmpty ? 0 : content + Theme.Chat.tabGap
         } else {
-            avail = max(0, bounds.width - Theme.Chat.tabGap - Theme.Chat.tabAddButton)
-            addX = max(0, bounds.width - Theme.Chat.tabAddButton)
+            avail = max(0, bounds.width - Theme.Chat.tabGap - addWidth)
+            addX = max(0, bounds.width - addWidth)
+        }
+        if showsAgentMenu {
+            agentArrow.frame = NSRect(
+                x: addX + Theme.Chat.tabAddButton,
+                y: (height - Theme.Chat.tabAddButton) / 2,
+                width: arrowWidth,
+                height: Theme.Chat.tabAddButton
+            )
         }
 
         scrollView.frame = NSRect(x: 0, y: 0, width: avail, height: height)

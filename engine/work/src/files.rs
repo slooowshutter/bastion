@@ -434,6 +434,15 @@ struct Item {
 ///    The state of a `1` record is `git_state(XY)`. A path with a `?`
 ///    record and another record (a file taken out of the index with
 ///    `git rm --cached` and kept on the disk) is `UNTRACKED`.
+///
+///    The git helper adds `--ignore-submodules=all` (CONTRACTS-5.md section
+///    16 rule 6): git never walks into a nested repository for this list.
+///    So a gitlink whose inner `HEAD` moved, or whose inner work tree has
+///    changes, shows `CLEAN`: nothing inside it is read. That also hides
+///    the staged state of a gitlink, so a gitlink gets that one from a
+///    fourth run that reads no work tree (`staged_gitlinks`): a gitlink
+///    whose index entry differs from `HEAD`'s gets `ADDED`, `DELETED` or
+///    `MODIFIED`, as `git_state` gives it.
 /// 3. **The paths** are those of both sources together: a file deleted
 ///    with `git rm` is in the second source only, and is an entry of the
 ///    kind `FILE`. Each path is listed once (git lists a path in conflict
@@ -536,7 +545,7 @@ async fn list_folder(workspace: &Path, project: &ProjectRow, after: &str) -> Res
     .map_err(|error| EngineError::internal("the file list", error))?
 }
 
-/// A page of a project of kind `GIT`: three git runs, then the parse and
+/// A page of a project of kind `GIT`: four git runs, then the parse and
 /// the walks off the runtime. The output files go away in every case.
 async fn list_git(
     tools: &Tools,
@@ -547,6 +556,7 @@ async fn list_git(
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     let files = [
+        tmp.join(format!("pitwall-files-{}", new_id())),
         tmp.join(format!("pitwall-files-{}", new_id())),
         tmp.join(format!("pitwall-files-{}", new_id())),
         tmp.join(format!("pitwall-files-{}", new_id())),
@@ -562,13 +572,13 @@ async fn list_git(
     result
 }
 
-/// The three git lists, their output read, then `build_git_list`.
+/// The four git lists, their output read, then `build_git_list`.
 async fn gather_git(
     tools: &Tools,
     workspace: &Path,
     project: &ProjectRow,
     env: &Env,
-    files: &[PathBuf; 3],
+    files: &[PathBuf; 4],
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     run_list(
@@ -602,15 +612,121 @@ async fn gather_git(
         &files[2],
     )
     .await?;
+    let staged_links = staged_gitlinks(tools, workspace, env, &files[3]).await?;
     let first = read_output(&files[0]).await?;
     let second = read_output(&files[1]).await?;
     let copies = read_output(&files[2]).await?;
     let workspace = workspace.to_path_buf();
     let project = project.clone();
     let after = after.to_string();
-    tokio::task::spawn_blocking(move || build_git_list(&workspace, &project, &first, &second, &copies, &after))
+    tokio::task::spawn_blocking(move || build_git_list(&workspace, &project, &first, &second, &copies, staged_links.as_deref(), &after))
         .await
         .map_err(|error| EngineError::internal("the file list", error))?
+}
+
+/// The tree of `HEAD`, for the staged state of the gitlinks (CONTRACTS-5.md
+/// section 16 rule 6). `git status` runs with `--ignore-submodules=all`, so
+/// that it never walks into a nested repository, and that also hides a
+/// gitlink that is staged. So the gitlinks of the index (the first list)
+/// are compared with those of `git ls-tree -r -z --full-tree HEAD`, which
+/// reads no work tree. `None`: the worktree has no commit yet, so each
+/// gitlink of the index is added.
+async fn staged_gitlinks(tools: &Tools, workspace: &Path, env: &Env, out: &Path) -> Result<Option<Vec<u8>>, EngineError> {
+    let args = ["ls-tree", "-r", "-z", "--full-tree", "HEAD"];
+    let outcome = run_to_file(&tools.git, &args, workspace, env, TOOL_TIMEOUT, out)
+        .await
+        .map_err(list_failed)?;
+    if outcome.success() {
+        return read_output(out).await.map(Some);
+    }
+    match crate::git::commit_of(tools, workspace, "HEAD", env).await {
+        Ok(None) => Ok(None),
+        Ok(Some(_)) => Err(list_failed(format!(
+            "git ls-tree ended with {:?}: {}",
+            outcome.status,
+            outcome.stderr.trim()
+        ))),
+        Err(error) => Err(list_failed(error)),
+    }
+}
+
+/// The mode, the object ID and the path of each record of `git ls-files -s
+/// -z` (`<mode> <id> <stage>\t<path>`, stage 0 only: a conflict has its
+/// state from `git status`) or of `git ls-tree -r -z` (`<mode> <type>
+/// <id>\t<path>`). The bare paths of untracked files are left out.
+fn entries_of(listed: &[u8], tree: bool) -> BTreeMap<&[u8], (&[u8], &[u8])> {
+    let mut out = BTreeMap::new();
+    for record in listed.split(|&byte| byte == 0) {
+        let Some(tab) = record.iter().position(|&byte| byte == b'\t') else {
+            continue;
+        };
+        let fields: Vec<&[u8]> = record[..tab].split(|&byte| byte == b' ').collect();
+        if fields.len() != 3 {
+            continue;
+        }
+        let (mode, id) = if tree {
+            (fields[0], fields[2])
+        } else {
+            if !is_tracked_record(&fields) || fields[2] != b"0" {
+                continue;
+            }
+            (fields[0], fields[1])
+        };
+        out.insert(&record[tab + 1..], (mode, id));
+    }
+    out
+}
+
+/// The paths of `git ls-files -s -z` records of a stage other than 0.
+fn conflicted_paths(listed: &[u8]) -> std::collections::BTreeSet<&[u8]> {
+    listed
+        .split(|&byte| byte == 0)
+        .filter_map(|record| {
+            let tab = record.iter().position(|&byte| byte == b'\t')?;
+            let fields: Vec<&[u8]> = record[..tab].split(|&byte| byte == b' ').collect();
+            (fields.len() == 3 && fields[2] != b"0").then(|| &record[tab + 1..])
+        })
+        .collect()
+}
+
+/// The states of the gitlinks: the index (`first`, the `git ls-files -s`
+/// list) against the tree of `HEAD` (`head`, see `staged_gitlinks`). A path
+/// that is a gitlink on one side only, or on both with another commit, is
+/// added, deleted, or modified. `None`: no commit yet, and every gitlink of
+/// the index is added.
+fn parse_staged_gitlinks(first: &[u8], head: Option<&[u8]>, map: &mut BTreeMap<Vec<u8>, Item>) {
+    const LINK: &[u8] = b"160000";
+    let index = entries_of(first, false);
+    let Some(head) = head else {
+        for (path, _) in index.iter().filter(|(_, (mode, _))| *mode == LINK) {
+            set_state(map, path, git_state("A."), false);
+        }
+        return;
+    };
+    let head = entries_of(head, true);
+    for (path, (_, id)) in index.iter().filter(|(_, (mode, _))| *mode == LINK) {
+        let state = match head.get(path) {
+            None => "A.",
+            Some((then, then_id)) if *then == LINK && then_id == id => continue,
+            Some((then, _)) if *then == LINK => "M.",
+            Some(_) => "T.",
+        };
+        set_state(map, path, git_state(state), false);
+    }
+    // A path in conflict has only stages 1 to 3: it keeps the state that
+    // `git status` gave it, never `DELETED`.
+    let in_conflict = conflicted_paths(first);
+    for (path, _) in head
+        .iter()
+        .filter(|(path, (mode, _))| *mode == LINK && !in_conflict.contains(*path))
+    {
+        let state = match index.get(path) {
+            None => "D.",
+            Some((now, _)) if *now == LINK => continue,
+            Some(_) => "T.",
+        };
+        set_state(map, path, git_state(state), false);
+    }
 }
 
 /// One git list, to a file. A command that does not start, does not end in
@@ -642,6 +758,7 @@ fn build_git_list(
     first: &[u8],
     second: &[u8],
     copies: &[u8],
+    staged_links: Option<&[u8]>,
     after: &str,
 ) -> Result<pb::FileList, EngineError> {
     let mut map: BTreeMap<Vec<u8>, Item> = BTreeMap::new();
@@ -652,6 +769,7 @@ fn build_git_list(
     for record in second.split(|&byte| byte == 0) {
         parse_status(record, false, &mut map);
     }
+    parse_staged_gitlinks(first, staged_links, &mut map);
     for record in second.split(|&byte| byte == 0) {
         parse_status(record, true, &mut map);
     }
@@ -1216,8 +1334,9 @@ fn read_bounded(file: &mut std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
 ///      part.
 ///    - `symlink_metadata` of the target finds anything, also a folder,
 ///      also a link, also a link to nothing: `ALREADY_EXISTS`. A file
-///      that appears there after this look is replaced by the rename of
-///      step 5: that is the window of rule 5 of 3.4.
+///      that appears there after this look is never replaced: the rename
+///      of step 5 does not replace for a new file (`create_atomic`), and
+///      the answer is `ALREADY_EXISTS` too.
 ///    - The folders of the parent that are missing are made, each with
 ///      the mode `NEW_FOLDER_MODE` (set it after the folder is made: the
 ///      umask of the engine must not change it). A part of the parent that
@@ -1233,7 +1352,8 @@ fn read_bounded(file: &mut std::fs::File) -> std::io::Result<(Vec<u8>, bool)> {
 ///    bits, from the open file of step 2), or `NEW_FILE_MODE` for a new
 ///    one. It gets `write.data`, then `sync_all` (the `fsync`), then
 ///    `std::fs::rename` of that temporary name over the target, both in
-///    that one real folder. A rename never follows a link at the target:
+///    that one real folder; for a new file a rename that never replaces
+///    (`publish_new`). A rename never follows a link at the target:
 ///    a link that took its place is replaced, not written through. On any
 ///    failure the temporary file is removed, and the error is `TOOL_FAILED`
 ///    with `WRITE_FAILED`, the cause in the log. The rename replaces the
@@ -1267,7 +1387,7 @@ fn write_blocking(workspace: &Path, project: &ProjectRow, write: &pb::WriteFile)
     if write.create {
         let (folder, target) = create_place(workspace, project, &write.path)?;
         remove_leftovers(&folder);
-        write_atomic(&folder, &target, NEW_FILE_MODE, &write.data)?;
+        create_atomic(&folder, &target, &write.data)?;
         return Ok(write_answer(write, NEW_FILE_MODE));
     }
     if write.base_revision.is_empty() {
@@ -1433,23 +1553,67 @@ fn remove_leftovers(folder: &Path) {
 /// `target`, both in `folder`. On any failure the temporary file is
 /// removed.
 fn write_atomic(folder: &Path, target: &Path, mode: u32, data: &[u8]) -> Result<(), EngineError> {
+    let temp = write_temp(folder, mode, data)?;
+    if let Err(error) = std::fs::rename(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(write_failed(error));
+    }
+    Ok(())
+}
+
+/// As `write_atomic` for a new file (3.4 rule 2): the temporary file
+/// takes the name `target` only while nothing is there, in one step, so a
+/// file that another writer made after the look of `create_place` is never
+/// replaced: `ALREADY_EXISTS` (review finding 10).
+fn create_atomic(folder: &Path, target: &Path, data: &[u8]) -> Result<(), EngineError> {
+    let temp = write_temp(folder, NEW_FILE_MODE, data)?;
+    if let Err(error) = publish_new(&temp, target) {
+        let _ = std::fs::remove_file(&temp);
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(EngineError::new(ErrorCode::AlreadyExists, "something is already at the path"));
+        }
+        return Err(write_failed(error));
+    }
+    Ok(())
+}
+
+/// Gives the file `temp` the name `target` when nothing is at `target`:
+/// a rename that never replaces (`renameat2` with `RENAME_NOREPLACE`,
+/// `renameatx_np` with `RENAME_EXCL` on a Mac). A disk with no such rename
+/// gets a hard link, which never replaces either, and then the temporary
+/// name goes. Anything at `target`, also a link: `AlreadyExists`.
+fn publish_new(temp: &Path, target: &Path) -> std::io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+    match renameat_with(CWD, temp, CWD, target, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::NOTSUP) => {
+            std::fs::hard_link(temp, target)?;
+            // A leftover is ignored by git, and a later write removes it.
+            if let Err(error) = std::fs::remove_file(temp) {
+                warn!(%error, "the temporary name of a new file could not be removed");
+            }
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// A new temporary file in `folder` with `data`, synced to the disk. On a
+/// failure it is removed.
+fn write_temp(folder: &Path, mode: u32, data: &[u8]) -> Result<PathBuf, EngineError> {
     let temp = folder.join(format!("{WRITE_PREFIX}{}", new_id()));
     let mut file = create_exclusive(&temp, mode)?;
     let written = (|| -> std::io::Result<()> {
         file.write_all(data)?;
         file.sync_all()
     })();
-    if let Err(error) = written {
-        drop(file);
-        let _ = std::fs::remove_file(&temp);
-        return Err(write_failed(error));
-    }
     drop(file);
-    if let Err(error) = std::fs::rename(&temp, target) {
+    if let Err(error) = written {
         let _ = std::fs::remove_file(&temp);
         return Err(write_failed(error));
     }
-    Ok(())
+    Ok(temp)
 }
 
 /// The answer of a write that was made: the revision of `write.data`.
@@ -1489,6 +1653,28 @@ fn list_failed(cause: impl std::fmt::Display) -> EngineError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn e62_a_gitlink_in_conflict_keeps_the_state_of_git_status() {
+        let id = "1111111111111111111111111111111111111111";
+        let first: Vec<u8> = [1, 2, 3]
+            .iter()
+            .flat_map(|stage| format!("160000 {id} {stage}\tsub\0").into_bytes())
+            .collect();
+        let head = format!("160000 commit {id}\tsub\0").into_bytes();
+        let mut map = BTreeMap::new();
+        map.insert(
+            b"sub".to_vec(),
+            Item {
+                path: b"sub".to_vec(),
+                kind: Some(pb::FileKind::File),
+                git: pb::FileGitState::Conflict,
+                bytes: None,
+            },
+        );
+        parse_staged_gitlinks(&first, Some(&head), &mut map);
+        assert_eq!(map[b"sub".as_slice()].git, pb::FileGitState::Conflict);
+    }
 
     fn temp() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")
@@ -1601,6 +1787,38 @@ mod tests {
         std::fs::create_dir_all(&target).expect("target folder");
         let error = write_atomic(&folder, &target, 0o644, b"data").expect_err("the rename fails");
         assert_eq!(error.code, ErrorCode::ToolFailed);
+        let left: Vec<String> = std::fs::read_dir(&folder)
+            .expect("read")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(WRITE_PREFIX))
+            .collect();
+        assert!(left.is_empty(), "a temporary file stayed: {left:?}");
+    }
+
+    // Review finding 10.
+    #[test]
+    fn lead_create_never_replaces_a_file_that_appeared_after_the_look() {
+        let dir = temp();
+        let folder = dir.path().join("work");
+        std::fs::create_dir_all(&folder).expect("folder");
+        // Another writer made the file after `create_place` found nothing there.
+        let target = folder.join("new.txt");
+        write(&target, b"theirs");
+        let error = create_atomic(&folder, &target, b"mine").expect_err("the file is there");
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read(&target).expect("read"), b"theirs");
+        // A link to nothing is something too, and nothing goes through it.
+        let link = folder.join("link.txt");
+        std::os::unix::fs::symlink(folder.join("nowhere"), &link).expect("link");
+        let error = create_atomic(&folder, &link, b"mine").expect_err("a link is there");
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert!(!folder.join("nowhere").exists());
+        // With nothing there the file is made, with the mode of a new file.
+        let fresh = folder.join("fresh.txt");
+        create_atomic(&folder, &fresh, b"mine").expect("made");
+        assert_eq!(std::fs::read(&fresh).expect("read"), b"mine");
+        let mode = std::fs::metadata(&fresh).expect("meta").permissions().mode() & 0o7777;
+        assert_eq!(mode, NEW_FILE_MODE);
         let left: Vec<String> = std::fs::read_dir(&folder)
             .expect("read")
             .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())

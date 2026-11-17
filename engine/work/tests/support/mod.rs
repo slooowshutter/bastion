@@ -165,7 +165,7 @@ impl P4World {
             waits,
             role,
         };
-        world.replay("text", "");
+        world.replay("text", "--loop");
         world
     }
 
@@ -205,8 +205,14 @@ impl P4World {
 
     /// The planned stop, and a second engine on the same root and store.
     pub async fn restart(&mut self) {
+        self.restart_with(|_| {}).await;
+    }
+
+    /// As `restart`; `before_start` gets the new registry before the engine
+    /// starts on it (as in `build`).
+    pub async fn restart_with(&mut self, before_start: impl FnOnce(&Registry)) {
         self.stop().await;
-        let (engine, registry) = P4World::start(&self.top, &self.store, &self.waits, self.role, |_| {}).await;
+        let (engine, registry) = P4World::start(&self.top, &self.store, &self.waits, self.role, before_start).await;
         self.engine = engine;
         self.registry = registry;
     }

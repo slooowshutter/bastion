@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use pitwall_agent::hub::{self, CallOutcome, HubContext, HubStep};
-use pitwall_agent::tools::{self, Family, HubToolKind};
+use pitwall_agent::tools::{self, HubToolKind};
 use pitwall_core::EngineError;
 use pitwall_core::limits::{HUB_MESSAGE_MAX_BYTES, PORT_BLOCK};
 use pitwall_protocol::pb;
@@ -36,19 +36,14 @@ impl Engine {
         attachments::upload(&folder, &part).await
     }
 
-    /// Section 16.2 of CONTRACTS-3.md. Until card E420, the part 3 path;
-    /// E420 replaces this body with `self.hub_call_steps(call, caller).await`
-    /// (CONTRACTS-4.md 21.2: the steps need E403, E404 and E420).
+    /// Section 16.2 of CONTRACTS-3.md. Card E420 switched this body to the
+    /// steps of part 4 (`hub_call_steps`, CONTRACTS-4.md 5.3): the list of
+    /// the chat comes from `ToolMemory`, and `hub::step` reads it.
     pub(crate) async fn hub_call(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
-        let _ = caller;
-        let (_, context) = self.hub_context(&call)?;
-        Ok(pb::HubReply {
-            reply: hub::handle(&call.message, &context).unwrap_or_default(),
-        })
+        self.hub_call_steps(call, caller).await
     }
 
     /// CONTRACTS-4.md 5.3. Real code of P4.0, in this order.
-    #[allow(dead_code)] // `hub_call` calls it from card E420.
     pub(crate) async fn hub_call_steps(&self, call: pb::HubCall, caller: &Caller) -> Result<pb::HubReply, EngineError> {
         let empty = || pb::HubReply { reply: String::new() };
         // (1) The size check and the context of part 3.
@@ -79,6 +74,8 @@ impl Engine {
         // (6) The engine question (section 9).
         if tool.asks {
             match hub_approval::ask(self, &chat.chat_id, &tool, &arguments, &guard).await {
+                // An end that came while the answer was handed over wins: the tool does not run.
+                Asked::Run if guard.is_ended() => return Ok(empty()),
                 Asked::Run => {}
                 Asked::Reply(outcome) => {
                     return Ok(pb::HubReply {
@@ -138,18 +135,9 @@ impl Engine {
         Ok((chat, context))
     }
 
-    /// What `ToolMemory::input_for` needs to know of a chat (21.2). Before
-    /// part 5 every chat is of the agent `claude`.
+    /// What `ToolMemory::input_for` needs to know of a chat (21.2), with its
+    /// family from the entry of its agent (`Engine::tool_facts`).
     fn chat_facts(&self, chat: &pb::Chat) -> Result<ChatFacts, EngineError> {
-        let workspace = self.workspace(&chat.workspace_id)?;
-        let project = self.project(&workspace.project_id)?;
-        let parent = self.store(|s| s.parent_chat_id(&chat.chat_id))?;
-        Ok(ChatFacts {
-            chat_id: chat.chat_id.clone(),
-            organization_id: project.organization_id.clone(),
-            workspace_id: chat.workspace_id.clone(),
-            family: Family::of(&chat.agent, ""),
-            nested: !parent.is_empty(),
-        })
+        self.tool_facts(&chat.chat_id, &chat.workspace_id, &chat.agent)
     }
 }

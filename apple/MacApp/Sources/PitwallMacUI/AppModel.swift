@@ -1,5 +1,6 @@
 import AppKit
 import PitwallKit
+import UserNotifications
 
 // Card A9 (lead). The real mode of the app: the hosts and their connections,
 // the stores, the tabs, and the terminal bytes from the socket to the view
@@ -115,6 +116,10 @@ public final class AppModel {
         var watched: Set<String> = []
         /// True after one new token was made for a host that refused the old one.
         var tokenRenewed = false
+        /// The outside servers, sub-agents and devices of the host (part 4).
+        let tools: ToolsStore
+        /// Reads the `device` stream of this connection (card A408).
+        var deviceListener: Task<Void, Never>?
     }
 
     public let shell: FocusShellView
@@ -187,7 +192,7 @@ public final class AppModel {
         work.focusTerminal = { [weak self] in self?.focusContent() }
         work.chatSheetIsOpen = { [weak self] in
             (self?.chat.hasSheet ?? false) || (self?.review.hasSheet ?? false) || (self?.usage.hasSheet ?? false)
-                || (self?.archive.hasSheet ?? false)
+                || (self?.archive.hasSheet ?? false) || self?.serversSheet != nil || (self?.pairing.hasSheet ?? false)
         }
         work.archivedRows = { [weak self] hostID in self?.archive.rows(ofHost: hostID) ?? [] }
         work.archivedAction = { [weak self] action, hostID in self?.archive.send(action, onHost: hostID) }
@@ -202,6 +207,7 @@ public final class AppModel {
         }
         archive.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.review.hasSheet == true || self?.usage.hasSheet == true
+                || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         archive.terminalTitle = { [weak self] hostID, terminalID in
             guard let terminal = self?.hosts[hostID]?.state.terminals.first(where: { $0.id == terminalID }) else { return "" }
@@ -217,9 +223,26 @@ public final class AppModel {
         // The peek takes Return and Escape too: no approval is answered under it.
         chat.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.review.hasSheet == true || self?.review.hasPeek == true || self?.usage.hasSheet == true
-                || self?.archive.hasSheet == true
+                || self?.archive.hasSheet == true || self?.serversSheet != nil || self?.pairing.hasSheet == true
         }
         chat.turnEdited = { [weak self] hostID, workspaceID in self?.review.turnEdited(hostID: hostID, workspaceID: workspaceID) }
+        // Card A42: the terminals, the editor and the Files drawer that the
+        // buttons of part 5 open.
+        chat.showTerminal = { [weak self] _, terminalID in
+            self?.openedTabID = terminalID
+            self?.render()
+        }
+        chat.openTerminalThere = { [weak self] hostID, workspaceID in
+            Task { [weak self] in
+                do {
+                    try await self?.newTerminal(onHost: hostID, workspaceID: workspaceID)
+                } catch {
+                    self?.notice("No terminal was opened in the workspace: \(error)")
+                }
+            }
+        }
+        chat.openFile = { [weak self] path in self?.review.openEditor(path) }
+        chat.showFolder = { [weak self] path in self?.review.showFolder(path) }
         review.selection = { [weak self] in self?.work.selected }
         review.hosts = { [weak self] in self?.workHosts() ?? [] }
         review.connection = { [weak self] hostID in self?.hosts[hostID]?.connection }
@@ -255,6 +278,13 @@ public final class AppModel {
         }
         review.otherSheetIsOpen = { [weak self] in
             self?.work.sheet != nil || self?.chat.hasSheet == true || self?.usage.hasSheet == true || self?.archive.hasSheet == true
+                || self?.serversSheet != nil || self?.pairing.hasSheet == true
+        }
+        review.tools = { [weak self] in self?.toolsDrawerModel() }
+        review.toolsAction = { [weak self] action in self?.changeTool(action) }
+        review.toolsOpened = { [weak self] in
+            self?.toolsChanged = ChangedToolKeys()
+            self?.readChatTools()
         }
         // The usage of the host whose work the window shows.
         usage.host = { [weak self] in
@@ -274,6 +304,11 @@ public final class AppModel {
             self.showChat(chatID, inWorkspace: chat.workspaceID)
         }
         usage.changed = { [weak self] in self?.render() }
+        // Card A42: the limit lines follow the capability `limits` (CONTRACTS-5.md 18.2).
+        usage.chatsAndAgents = { [weak self] hostID in
+            let work = self?.hosts[hostID]?.work
+            return (work?.chats ?? [], work?.agents ?? [])
+        }
         shell.onHostChip = { [weak self] chip in self?.showHostChipMenu(at: chip) }
         wireNotifier()
     }
@@ -340,7 +375,7 @@ public final class AppModel {
     }
 
     private func showHostChipMenu(at chip: NSView) {
-        guard let menu = hostChipMenu() else { return }
+        guard let menu = fullHostChipMenu() else { return }
         chipMenu = menu
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: chip.bounds.maxY + 6), in: chip)
     }
@@ -379,6 +414,7 @@ public final class AppModel {
     public func start() async throws {
         let file = HostRecordFile(url: config.hostsFile)
         var records = try file.load()
+        startDeviceRequests()
         let local = try await startLocalEngine(records.first { $0.isLocal })
         if let index = records.firstIndex(where: { $0.id == local.id }) {
             records[index] = local
@@ -387,6 +423,7 @@ public final class AppModel {
             try file.save(records)
         }
         order = records.map(\.id)
+        presence.start()
         for record in records {
             try await connect(record)
         }
@@ -394,20 +431,101 @@ public final class AppModel {
     }
 
     /// Ends every connection, then the Local engine. The terminals of the
-    /// other hosts live on.
+    /// other hosts live on. The drafts of the chats are written first: the
+    /// app may end before their timer fires (review finding 19).
     public func stop() async {
+        chat.saveDrafts()
         stopping = true
+        presence.stop()
         for id in order {
             guard let host = hosts[id] else { continue }
             await host.connection.stop()
             host.listener.cancel()
             host.chatListener.cancel()
             host.gitListener.cancel()
+            host.deviceListener?.cancel()
         }
         hosts = [:]
         // Every forward ends when the app quits (CONTRACTS-6.md 11.2 rule 5).
         await review.stop()
         await engine.stop()
+    }
+
+    // MARK: - Quit (review finding 5)
+
+    /// What the owner chose for the text of the editors that is not saved,
+    /// when the app quits.
+    public enum QuitChoice: Sendable {
+        case keepEditing
+        case save
+        case discard
+    }
+
+    /// Asks the owner about the files whose text is not saved, when the app
+    /// quits: each with the name of its workspace. A test sets its own.
+    public var confirmQuit: @MainActor (_ files: [(path: String, workspace: String)]) -> QuitChoice = { files in
+        let names = files.map { ($0.path as NSString).lastPathComponent }
+        let alert = NSAlert()
+        if files.count == 1 {
+            alert.messageText = "Quit without saving \(names[0])?"
+            alert.informativeText = "Your changes to this file in \(files[0].workspace) are not saved."
+        } else {
+            alert.messageText = "Quit without saving \(files.count) files?"
+            alert.informativeText =
+                "Your changes to these files are not saved:\n" + zip(names, files).map { "\($0) in \($1.workspace)" }.joined(separator: "\n")
+        }
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Save and quit")
+        alert.addButton(withTitle: "Quit without saving")
+        switch alert.runModal() {
+        case .alertSecondButtonReturn: return .save
+        case .alertThirdButtonReturn: return .discard
+        default: return .keepEditing
+        }
+    }
+
+    /// The saves of "Save and quit", until their answers came.
+    private var quitSaves: Task<Void, Never>?
+
+    /// The app is asked to quit: cmd-Q, or its window was closed. True:
+    /// nothing is lost, and the app may `stop` and end.
+    ///
+    /// Text of an editor that is not saved, in any workspace, also one that
+    /// is not on the screen, is asked about first. "Keep editing": false,
+    /// and nothing changes. "Quit without saving": true. "Save and quit":
+    /// false for now. Every such editor saves as its "Save" does, and once
+    /// every one was written, `quitAgain` runs: the app quits then, with
+    /// the connections still up until the last answer. A save that is not
+    /// written keeps the app and the text: the workspace of that editor
+    /// shows, with the reason in the editor.
+    public func mayQuit(then quitAgain: @escaping @MainActor () -> Void) -> Bool {
+        let unsaved = review.unsavedEditors
+        guard !unsaved.isEmpty else { return true }
+        let workspaces = work.hosts().flatMap { host in host.work.workspaces.map { (host.chip.id, $0) } }
+        let files = unsaved.map { item in
+            let workspace = workspaces.first { $0.0 == item.key.hostID && $0.1.workspaceID == item.key.workspaceID }?.1
+            return (path: item.path, workspace: workspace.map(WorkspaceHeader.title) ?? "another workspace")
+        }
+        switch confirmQuit(files) {
+        case .keepEditing:
+            return false
+        case .discard:
+            return true
+        case .save:
+            // The saves of an earlier question quit the app when they are done.
+            guard quitSaves == nil else { return false }
+            quitSaves = Task {
+                let failed = await review.saveUnsavedEditors()
+                quitSaves = nil
+                guard let failed else {
+                    quitAgain()
+                    return
+                }
+                notice("Pitwall did not quit: \((failed.path as NSString).lastPathComponent) was not saved")
+                work.show(workspaceID: failed.key.workspaceID, onHost: failed.key.hostID)
+            }
+            return false
+        }
     }
 
     /// Stops the Local engine and starts it again. Its terminals get a new
@@ -427,21 +545,37 @@ public final class AppModel {
         return record
     }
 
-    private func connect(_ record: HostRecord) async throws {
+    /// How the app reaches a host. A test gives a host in memory.
+    var dialer: @MainActor (HostRecord) -> any TransportDialer = { record in
+        switch record.endpoint {
+        case .local(let socketPath): LocalSocketDialer(path: socketPath)
+        case .webSocket(let url): WebSocketDialer(url: url)
+        }
+    }
+
+    /// Tests only (card A713): the connection of a host, in place of one to its endpoint.
+    var makeConnection: (@MainActor (HostRecord) -> Connection)?
+
+    /// Connects one more host, after those of the start. For a test with a
+    /// host in memory (`dialer`): the Local engine is not started.
+    func addHost(_ record: HostRecord) async throws {
+        try await connect(record)
+        render()
+    }
+
+    /// Connects to a host. A test calls it with `makeConnection` set: a host in memory, no engine.
+    func connect(_ record: HostRecord) async throws {
+        if !order.contains(record.id) { order.append(record.id) }
         guard let token = try tokens.token(forHost: record.id) else {
             notice("\(record.name) has no token on this Mac. Pair it again.")
             return
         }
-        let dialer: any TransportDialer
-        switch record.endpoint {
-        case .local(let socketPath): dialer = LocalSocketDialer(path: socketPath)
-        case .webSocket(let url): dialer = WebSocketDialer(url: url)
-        }
+        let dialer = dialer(record)
         // A host takes only a client of its own build. The Local engine is
         // the one of this app. A remote host gets the same programs from the
         // same deploy, so its build is the build of this engine too.
         let build = await engine.build ?? ""
-        let connection = Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
+        let connection = makeConnection?(record) ?? Connection(dialer: dialer, credentials: Credentials(deviceID: record.deviceID, token: token, build: build))
         let id = record.id
         let listener = Task { [weak self] in
             for await event in connection.events {
@@ -451,6 +585,10 @@ public final class AppModel {
         let chatListener = Task { [weak self] in
             for await event in connection.chatEvents {
                 self?.chat.receive(event, from: id)
+                // A new session of the chat on the screen can have other tools (11.3).
+                if case .event(let chatID, let agentEvent) = event, case .sessionStarted? = agentEvent.body {
+                    self?.sessionStarted(chatID)
+                }
             }
         }
         let gitListener = Task { [weak self] in
@@ -458,7 +596,21 @@ public final class AppModel {
                 self?.review.receive(event, from: id)
             }
         }
-        hosts[id] = Host(record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener)
+        var host = Host(
+            record: record, connection: connection, listener: listener, chatListener: chatListener, gitListener: gitListener, tools: ToolsStore())
+        // The device tool is for the hosts on the tailnet: the Local engine
+        // refuses it on its local socket (CONTRACTS-4.md 14.2 rule 3).
+        if !record.isLocal {
+            let switches = deviceSwitches(of: record)
+            await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: record.firstHostID ?? "")
+            if let devices { perform(devices.setSwitches(switches, hostRecord: id), host: id) }
+            host.deviceListener = Task { [weak self] in
+                for await event in connection.deviceEvents {
+                    self?.handle(event, from: id)
+                }
+            }
+        }
+        hosts[id] = host
         await connection.start()
         if !record.isLocal {
             warnWhenUnreachable(id)
@@ -476,10 +628,13 @@ public final class AppModel {
             hosts[hostID] = host
             if state == .ready { review.reconnected(hostID) }
             if state != .ready {
+                presence.hostGone(hostID)
                 // The reason of the last failure, for the "+" menu.
-                let connection = host.connection
+                let (connection, name) = (host.connection, host.record.name)
                 Task { [weak self] in
-                    let failure = await connection.lastFailure
+                    var failure = await connection.lastFailure
+                    // The "+" menu says which side to update (CONTRACTS-7.md 2.2).
+                    if state == .rejected(.updateRequired) { failure = Self.updateText(await connection.lastReject, hostName: name) }
                     guard let self, var current = self.hosts[hostID], current.failure != failure else { return }
                     current.failure = failure
                     self.hosts[hostID] = current
@@ -492,10 +647,14 @@ public final class AppModel {
             if state == .disconnected, host.record.isLocal {
                 reviveLocalEngine(host.record)
             }
-        case .welcome:
-            break
+        case .welcome(let welcome):
+            host.record = firstWelcome(welcome, of: host)
+            hosts[hostID] = host
+            connections[hostID, default: 0] += 1
+            presence.hostReady(hostID, version: welcome.protocol)
         case .host(let message):
-            if HostStore.reduce(&host.state, message) == .subscribeAgain {
+            let (effect, change) = HostStore.reduce(&host.state, message, tools: host.tools)
+            if effect == .subscribeAgain {
                 // The connection follows the `host` stream by itself: a gap
                 // there ends with a new snapshot at the next connection.
                 notice("\(host.record.name): an event of the terminal list is missing")
@@ -508,8 +667,18 @@ public final class AppModel {
             if case .resumeReset? = message.body { notifier.reset() }
             chat.receive(message, from: hostID)
             followTerminals(of: hostID)
+            if case .resumeReset(let reset)? = message.body { hostStream(of: hostID, epoch: reset.epoch) }
+            for terminal in hosts[hostID]?.state.terminals ?? [] {
+                if case .exited = terminal.state {
+                    forgetSize(terminal.id)
+                } else {
+                    hostSize(terminal.id, TerminalSizeRule.Size(cols: terminal.cols, rows: terminal.rows))
+                }
+            }
+            if let change { toolsChanged(change, onHost: hostID) }
         case .terminalReset(let terminalID, let cols, let rows):
             views.surface(for: terminalID).reset(cols: cols, rows: rows)
+            hostSize(terminalID, TerminalSizeRule.Size(cols: cols, rows: rows))
         case .terminalOutput(let terminalID, let bytes):
             views.surface(for: terminalID).feed(bytes)
             return
@@ -519,27 +688,37 @@ public final class AppModel {
                 hosts[hostID] = host
             } else {
                 // The snapshot was drawn at the size of the host. Now the
-                // view takes the size of its frame. It does that while the
-                // terminal still counts as behind, so its own report is not
-                // sent: the size goes out one time, below.
+                // view takes the size of its frame, and the size goes out
+                // one time, below. A view that keeps the size of another
+                // device keeps it (CONTRACTS-7.md 11.4).
+                becameCurrent(terminalID, onHost: hostID)
                 let surface = views.surface(for: terminalID)
-                surface.fit()
+                if let sized = sizing[terminalID], sized.rule.yielded {
+                    surface.takeHostSize(cols: sized.host.cols, rows: sized.host.rows)
+                } else {
+                    surface.fit()
+                }
                 host.catchingUp.remove(terminalID)
                 hosts[hostID] = host
-                // Always, not only when the view saw a change: the view may
-                // have changed its size while the connection was down
-                // (CONTRACTS.md section 12).
-                resize(terminalID, cols: surface.cols, rows: surface.rows)
+                // Not only when the view saw a change: the view may have
+                // changed its size while the connection was down
+                // (CONTRACTS.md section 12). The rule sends the view's size
+                // unless the host has it already, or will have it.
+                if sizing[terminalID]?.rule.yielded != true {
+                    frameChanged(terminalID, cols: surface.cols, rows: surface.rows)
+                }
             }
         case .terminalClosed(let terminalID):
             host.watched.remove(terminalID)
             host.catchingUp.remove(terminalID)
+            forgetSize(terminalID)
             hosts[hostID] = host
         case .terminalStreamFailed(let terminalID, _, let message):
             notice("\(host.record.name): the stream of terminal \(terminalID.prefix(8)) stopped: \(message)")
         case .notice(_, let text):
             notice(text)
         }
+        pairing.receive(event, fromHost: hostID)
         render()
     }
 
@@ -551,17 +730,21 @@ public final class AppModel {
         for terminalID in now.subtracting(host.watched) {
             let surface = views.surface(for: terminalID)
             surface.onInput = { [weak self] bytes in self?.input(bytes, to: terminalID) }
-            surface.onResize = { [weak self] cols, rows in self?.resize(terminalID, cols: cols, rows: rows) }
+            surface.onResize = { [weak self] cols, rows in self?.frameChanged(terminalID, cols: cols, rows: rows) }
+            surface.onOwnerUsed = { [weak self] in self?.ownerUsed(terminalID) }
             host.catchingUp.insert(terminalID)
             Task { await connection.watchTerminal(terminalID) }
         }
         for terminalID in host.watched.subtracting(now) {
             host.catchingUp.remove(terminalID)
+            forgetSize(terminalID)
             Task { await connection.unwatchTerminal(terminalID) }
         }
         host.watched = now
         hosts[hostID] = host
         views.keep(only: Set(hosts.values.flatMap(\.watched)))
+        // A login tab that closed: the agent is checked again (card A42).
+        chat.terminalsListed(now, onHost: hostID)
     }
 
     /// The connection to the Local engine is down. When its process is gone
@@ -590,7 +773,13 @@ public final class AppModel {
     private func rejected(_ hostID: String, _ code: PWRejectCode) {
         guard var host = hosts[hostID] else { return }
         guard host.record.isLocal, code == .unknownDevice, !host.tokenRenewed else {
-            notice("\(host.record.name) refused this Mac: \(code)")
+            guard code == .updateRequired else {
+                notice("\(host.record.name) refused this Mac: \(code)")
+                return
+            }
+            // Which side is too old: the range of the reject (CONTRACTS-7.md 2.2).
+            let (connection, name) = (host.connection, host.record.name)
+            Task { [weak self] in self?.notice(Self.updateText(await connection.lastReject, hostName: name)) }
             return
         }
         host.tokenRenewed = true
@@ -603,6 +792,7 @@ public final class AppModel {
                 host.listener.cancel()
                 host.chatListener.cancel()
                 host.gitListener.cancel()
+                host.deviceListener?.cancel()
                 try self.tokens.setToken(nil, forHost: record.id)
                 await self.engine.stop()
                 let fresh = try await self.startLocalEngine(record)
@@ -867,6 +1057,139 @@ public final class AppModel {
         Task { _ = try? await host.connection.run(.resizeTerminal(resize)) }
     }
 
+    // MARK: - The size of a terminal with two viewers (card A713, CONTRACTS-7.md 11.4)
+
+    /// The size rule of a watched terminal, and the last size that its host told.
+    private struct TerminalSizing {
+        var rule: TerminalSizeRule
+        var host: TerminalSizeRule.Size
+        /// The number of the connection at which the stream last became current.
+        var connection = -1
+        /// The grid that the frame gave while the connection was down.
+        var frameWhileDown: TerminalSizeRule.Size?
+    }
+
+    private var sizing: [String: TerminalSizing] = [:]
+    /// The `resize_terminal` commands of each terminal that wait for their answer.
+    private var resizesWaiting: [String: Int] = [:]
+    /// The welcomes of each host: the number of its connection.
+    private var connections: [String: Int] = [:]
+    /// The epoch of each host's `host` stream: the start count of its engine.
+    private var engineStarts: [String: UInt32] = [:]
+
+    /// A snapshot of the `host` stream. Another epoch: the engine started
+    /// again, and may have come back at older sizes. The next size of each
+    /// terminal counts as known, as at a first watch, so the Mac sends its
+    /// own size as it always did.
+    private func hostStream(of hostID: String, epoch: UInt32) {
+        if let known = engineStarts[hostID], known != epoch {
+            for terminal in hosts[hostID]?.state.terminals ?? [] { forgetSize(terminal.id) }
+        }
+        engineStarts[hostID] = epoch
+    }
+
+    /// The rule of a terminal starts again, and its banner goes.
+    private func forgetSize(_ terminalID: String) {
+        sizing[terminalID] = nil
+        if views.terminalIDs.contains(terminalID) { views.surface(for: terminalID).isYielded = false }
+    }
+
+    /// The stream of a terminal became current. On a new connection the
+    /// sizes on their way are gone, unless their commands still wait (the
+    /// connection sends those again); a stream reset on the same connection
+    /// keeps them. A frame changed while the connection was down counts now.
+    private func becameCurrent(_ terminalID: String, onHost hostID: String) {
+        guard var sized = sizing[terminalID] else { return }
+        let wasYielded = sized.rule.yielded
+        var size: TerminalSizeRule.Size?
+        let connection = connections[hostID, default: 0]
+        if sized.connection != connection {
+            sized.connection = connection
+            if resizesWaiting[terminalID, default: 0] == 0 { size = sized.rule.becameCurrent() }
+        }
+        if let frame = sized.frameWhileDown {
+            sized.frameWhileDown = nil
+            size = sized.rule.frameChanged(fitted: frame) ?? size
+        }
+        sizing[terminalID] = sized
+        if let size { sendSize(terminalID, size) }
+        obey(terminalID, wasYielded: wasYielded, take: nil)
+    }
+
+    /// Sends a size that the rule gave, also while the stream catches up.
+    private func sendSize(_ terminalID: String, _ size: TerminalSizeRule.Size) {
+        guard let connection = hosts.values.first(where: { $0.watched.contains(terminalID) })?.connection else { return }
+        var resize = PWResizeTerminal()
+        resize.terminalID = terminalID
+        resize.cols = UInt32(size.cols)
+        resize.rows = UInt32(size.rows)
+        resizesWaiting[terminalID, default: 0] += 1
+        Task { [weak self] in
+            _ = try? await connection.run(.resizeTerminal(resize))
+            self?.resizesWaiting[terminalID, default: 1] -= 1
+        }
+    }
+
+    /// A size of a terminal from its host: its record on the `host` stream,
+    /// or the size of a reset. Only a change is news for the rule. The first
+    /// size is not: the Mac then sends its own size, as it always did (11.1).
+    private func hostSize(_ terminalID: String, _ size: TerminalSizeRule.Size) {
+        guard var sized = sizing[terminalID] else {
+            var rule = TerminalSizeRule(fitted: size)
+            _ = rule.hostSize(size)
+            sizing[terminalID] = TerminalSizing(rule: rule, host: size)
+            return
+        }
+        guard sized.host != size else { return }
+        sized.host = size
+        let wasYielded = sized.rule.yielded
+        let take = sized.rule.hostSize(size)
+        sizing[terminalID] = sized
+        obey(terminalID, wasYielded: wasYielded, take: take ? size : nil)
+    }
+
+    /// The frame of a view gave it a new grid.
+    private func frameChanged(_ terminalID: String, cols: Int, rows: Int) {
+        guard var sized = sizing[terminalID] else { return resize(terminalID, cols: cols, rows: rows) }
+        let grid = TerminalSizeRule.Size(cols: cols, rows: rows)
+        // A drag while the connection is down would queue a burst of sizes:
+        // the last one counts when the stream is current again.
+        guard hosts.values.first(where: { $0.watched.contains(terminalID) })?.connectionState == .ready else {
+            sized.frameWhileDown = grid
+            sizing[terminalID] = sized
+            return
+        }
+        let wasYielded = sized.rule.yielded
+        let size = sized.rule.frameChanged(fitted: grid)
+        sizing[terminalID] = sized
+        if let size { sendSize(terminalID, size) }
+        obey(terminalID, wasYielded: wasYielded, take: nil)
+    }
+
+    /// The owner clicked or typed into a view, or clicked its banner.
+    private func ownerUsed(_ terminalID: String) {
+        guard var sized = sizing[terminalID] else { return }
+        let wasYielded = sized.rule.yielded
+        let size = sized.rule.ownerUsed()
+        sizing[terminalID] = sized
+        if let size { sendSize(terminalID, size) }
+        obey(terminalID, wasYielded: wasYielded, take: nil)
+    }
+
+    /// The view does what the rule answered: it takes the host's size, or,
+    /// when it stops yielding, the grid of its own frame again (11.4, the
+    /// fourth change). The banner shows while it yields.
+    private func obey(_ terminalID: String, wasYielded: Bool, take: TerminalSizeRule.Size?) {
+        guard let yielded = sizing[terminalID]?.rule.yielded else { return }
+        let surface = views.surface(for: terminalID)
+        surface.isYielded = yielded
+        if let take {
+            surface.takeHostSize(cols: take.cols, rows: take.rows)
+        } else if wasYielded, !yielded {
+            surface.fit()
+        }
+    }
+
     // MARK: - The model of the shell
 
     private func workHosts() -> [WorkHost] {
@@ -878,7 +1201,7 @@ public final class AppModel {
         }
     }
 
-    private func tabInputs() -> [HostTabsInput] {
+    func tabInputs() -> [HostTabsInput] {
         order.compactMap { id in
             guard let host = hosts[id] else { return nil }
             let record = host.record
@@ -901,9 +1224,11 @@ public final class AppModel {
         // terminals are in the Terminal drawer then.
         chat.follow()
         review.follow()
+        // A terminal of `open_agent_login` belongs to no workspace: it shows
+        // in every one while it is open (card A42).
         let shown = inputs.map { input in
             var input = input
-            input.state.terminals.removeAll { $0.workspaceID != workspaceID }
+            input.state.terminals.removeAll { $0.workspaceID != workspaceID && !chat.isAgentTerminal($0.id) }
             return input
         }
         // A terminal that the host named ("Setup", "GitHub login") shows that name.
@@ -968,23 +1293,31 @@ public final class AppModel {
         }
         work.render()
         chat.render()
+        if drawer == .tools, let shown = chat.shown, toolsAsked != shown.chatID {
+            readChatTools()
+        }
         review.render()
         usage.render()
         archive.render()
+        renderOrganizationTabs()
+        renderServersSheet()
+        pairing.render()
         // The count of the rail and the notifications, from the dots of now.
         let dots = chat.railDots()
         shell.unreadCount = NextUnread.count(rail: dots)
         notifier.update(current: dots, onScreenChatID: chat.shown?.chatID, appActive: appIsActive(), now: Date())
+        presence.chatInFront(chat.shown)
         if hadKeyboard, let shownView, shownView.window != nil {
             shell.window?.makeFirstResponder(shownView)
         }
         let view = selected.flatMap { surface(of: $0.id) }
+        loginViews = loginViews.filter { chat.isAgentTerminal($0.key) }
         if shownTerminalID != selected?.id {
             shownTerminalID = selected?.id
-            shell.setTerminalView(view)
+            shell.setTerminalView(terminalView(selected?.id, view))
             // Under an open sheet the keyboard stays with the sheet. A
             // terminal in a closed drawer is not on the screen.
-            if let view, view.window != nil, work.sheet == nil, !chat.hasSheet {
+            if let view, view.window != nil, work.sheet == nil, !chat.hasSheet, !pairing.hasSheet {
                 shell.window?.makeFirstResponder(view)
             }
         }
@@ -993,6 +1326,30 @@ public final class AppModel {
 
     /// The "Setup" terminals that showed by themselves already.
     private var setupsShown: Set<String> = []
+    /// Card A42: the terminals of `open_agent_login` with their line.
+    private var loginViews: [String: LoginTerminalView] = [:]
+
+    /// The view of a terminal in the slot: a terminal of `open_agent_login`
+    /// has its line above it (CONTRACTS-5.md 18.5).
+    private func terminalView(_ terminalID: String?, _ surface: NSView?) -> NSView? {
+        guard let terminalID, let surface, let line = chat.loginLine(ofTerminal: terminalID) else { return surface }
+        if let known = loginViews[terminalID], known.terminal === surface { return known }
+        let view = LoginTerminalView(terminal: surface, line: line)
+        loginViews[terminalID] = view
+        return view
+    }
+
+    /// Card A42. The agents sheet of the host whose work the window shows:
+    /// the menu of the app (CONTRACTS-5.md 18.4). Not while another sheet
+    /// is over the window.
+    public func openAgentsSheet() {
+        let otherSheet = work.sheet != nil || review.hasSheet || usage.hasSheet || archive.hasSheet || serversSheet != nil
+        guard !otherSheet, let hostID = work.currentHostID ?? order.first else {
+            NSSound.beep()
+            return
+        }
+        chat.openAgentsSheet(onHost: hostID)
+    }
     private var shownTerminalID: String?
     /// The tab that was selected last in each workspace. The key "" is for
     /// the terminals of no workspace.
@@ -1000,6 +1357,83 @@ public final class AppModel {
 
     /// Called after each change of the model. For tests.
     public var onChange: (@MainActor () -> Void)?
+
+    // MARK: Part 4 (card A408)
+
+    /// Opens the login page of an outside server (8.5). A test sets its own.
+    public var openLoginPage: @MainActor (URL) -> Void = { NSWorkspace.shared.open($0) }
+    /// Posts a notification of the device tool (14.4 rules 6 and 7). A test sets its own.
+    public var postDeviceNotice: @MainActor (String) -> Void = { AppModel.postSystemNotice($0) }
+    /// The list of the chat on the screen, as its host gave it last.
+    private var chatTools: (chatID: String, tools: PWChatTools)?
+    /// The chat whose list was asked last for the Tools drawer.
+    private var toolsAsked: String?
+    /// The chats whose list is being read, and those to read once more.
+    private var toolsReading: Set<String> = []
+    private var toolsReadAgain: Set<String> = []
+    /// The rows that the owner changed since the Tools drawer opened, and
+    /// the chat they were changed in: another chat never shows them.
+    private var toolsChanged = ChangedToolKeys()
+    /// The organizations ("<host>/<organization>") whose "Tools" tab asked
+    /// for the list of one of their chats since the settings opened.
+    private var organizationToolsAsked: Set<String> = []
+    /// The last list read for each organization ("<host>/<organization>"),
+    /// for the "Tools" tab of its settings (11.2).
+    private var organizationTools: [String: (chatID: String, tools: PWChatTools)] = [:]
+    /// The MCP servers sheet: its host, its model and its view.
+    private var serversSheet: (hostID: String, model: McpServersModel, view: McpServersSheet)?
+    /// The commands of the servers sheet, one after the other: a secret
+    /// goes after the server that it is for.
+    private var serversQueue: Task<Void, Never>?
+    private var loginRunning = false
+    /// The last "Save" of the servers sheet failed: its secrets are not sent.
+    private var lastSaveFailed = false
+    /// The sub-agents tab of the organization settings that are open.
+    private var subAgents: SubAgentsModel?
+    /// The device requests of every host. `nil` when the allow list was not read.
+    private var devices: DeviceRequests?
+    /// The card of each request that shows. `DeviceRequests` refuses a
+    /// request ID that shows or runs for another host, so the ID is a key.
+    private var devicePanels: [String: DeviceCardPanel] = [:]
+    /// "Add a phone" (card A713a): the sheet, fed with each host's connection and `HostState`.
+    lazy var pairing: PairingController = {
+        let pairing = PairingController(shell: shell, notice: { [weak self] text in self?.notice(text) }) { [weak self] hostID in
+            self?.hosts[hostID].map { PairingHost(record: $0.record, connection: $0.connection, state: $0.state, isReady: $0.connectionState == .ready) }
+        }
+        pairing.otherSheetIsOpen = { [weak self] in
+            guard let self else { return false }
+            return self.work.sheet != nil || self.chat.hasSheet || self.review.hasSheet || self.usage.hasSheet || self.archive.hasSheet
+                || self.serversSheet != nil
+        }
+        return pairing
+    }()
+
+    /// The presence of this Mac on each host of protocol 2 (card A713, CONTRACTS-7.md 7.4).
+    lazy var presence = MacPresence { [weak self] hostID, presence in self?.sendPresence(presence, toHost: hostID) }
+    /// The last `set_presence` of each host: the next one waits for it, so they arrive in order.
+    private var presenceSends: [String: Task<Void, Never>] = [:]
+
+    private func sendPresence(_ presence: MacPresence.Presence, toHost hostID: String) {
+        guard let host = hosts[hostID] else { return }
+        let (connection, name, before) = (host.connection, host.record.name, presenceSends[hostID])
+        presenceSends[hostID] = Task {
+            await before?.value
+            do {
+                try await connection.setPresence(active: presence.active, chatID: presence.chatID)
+            } catch {
+                NSLog("Pitwall: %@ did not take the presence of this Mac: %@", name, "\(error)")
+            }
+        }
+    }
+
+    /// The text of 2.2 for a `reject` `UPDATE_REQUIRED`. The Mac sends
+    /// `protocol_min` `Limits.protocolVersionMin`: a host whose highest
+    /// version is below it is too old, and so is a host of protocol 1, which
+    /// sends no range (`protocol_max` 0). Else this Mac is too old.
+    static func updateText(_ reject: PWReject?, hostName: String) -> String {
+        guard let highest = reject?.protocolMax, highest >= Limits.protocolVersionMin else { return "Update Pitwall on \(hostName)." }
+        return "Update Pitwall on this Mac."
+    }
 
     private func notice(_ text: String) {
         lastNotice = text
@@ -1043,6 +1477,727 @@ public enum McpLoginFlow {
     public static func run(
         serverID: String, serverURL: URL, on connection: Connection, wait: TimeInterval, open: @escaping @MainActor (URL) -> Void
     ) async throws -> PWMcpServer {
-        notBuilt("A408")
+        let catcher = OAuthCatcher(wait: wait)
+        defer { catcher.stop() }
+        let port = try await catcher.start()
+        let login = try await connection.beginMcpLogin(serverID: serverID, redirectPort: port)
+        guard let page = URL(string: normalized(login.authorizeURL)), OAuthCatcher.mayOpen(page, serverURL: serverURL) else {
+            throw RefusedPage()
+        }
+        let state = URLComponents(url: page, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value ?? ""
+        open(page)
+        let redirect = try await catcher.redirect(forState: state)
+        return try await connection.finishMcpLogin(
+            serverID: serverID, flowID: login.flowID, code: redirect.code, state: redirect.state, error: redirect.error)
+    }
+
+    /// The URL with each percent-encoded unreserved character (`A-Z`,
+    /// `a-z`, `0-9`, `-`, `.`, `_`, `~`) written as itself: the normal form
+    /// of RFC 3986 6.2.2.2, the same address for every server. Every other
+    /// escape stays as it is.
+    static func normalized(_ url: String) -> String {
+        var bytes = Array(url.utf8)
+        var index = 0
+        while index + 2 < bytes.count {
+            if bytes[index] == UInt8(ascii: "%"), let value = UInt8(String(decoding: bytes[index + 1...index + 2], as: UTF8.self), radix: 16),
+                isUnreserved(value)
+            {
+                bytes.replaceSubrange(index...index + 2, with: [value])
+            }
+            index += 1
+        }
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func isUnreserved(_ byte: UInt8) -> Bool {
+        switch byte {
+        case UInt8(ascii: "A")...UInt8(ascii: "Z"), UInt8(ascii: "a")...UInt8(ascii: "z"), UInt8(ascii: "0")...UInt8(ascii: "9"): true
+        case UInt8(ascii: "-"), UInt8(ascii: "."), UInt8(ascii: "_"), UInt8(ascii: "~"): true
+        default: false
+        }
+    }
+
+    /// The host gave a login page that the app does not open (8.5 rule 2).
+    public struct RefusedPage: Error, CustomStringConvertible {
+        public var description: String { "The server gave a login page that Pitwall does not open." }
+    }
+}
+
+// Card A408. The wiring of part 4 in the window: the Tools drawer of the
+// chat, the MCP servers sheet and its login, the "Tools" and "Sub-agents"
+// tabs of the organization settings, and the device tool (CONTRACTS-4.md
+// 6.1, 8.5, 11, 14.2, 14.4).
+extension AppModel {
+    // MARK: The Tools drawer
+
+    /// The name of the agent of a chat, for the head of the Tools drawer.
+    /// An agent that is not one of the three shows its ID.
+    static func agentName(_ agent: String) -> String {
+        switch agent {
+        case "claude": "Claude Code"
+        case "codex": "Codex"
+        case "opencode": "OpenCode"
+        default: agent
+        }
+    }
+
+    /// A text for the owner. The error of a host is its message.
+    static func text(of error: any Error) -> String {
+        (error as? CommandError)?.message ?? "\(error)"
+    }
+
+    private func organizationID(ofWorkspace workspaceID: String, onHost hostID: String) -> String? {
+        guard let work = hosts[hostID]?.work, let workspace = work.workspaces.first(where: { $0.workspaceID == workspaceID }) else { return nil }
+        return work.projects.first { $0.projectID == workspace.projectID }?.organizationID
+    }
+
+    private func toolsDrawerModel() -> ToolsDrawerModel? {
+        guard let shown = chat.shown, let listed = chatTools, listed.chatID == shown.chatID, let host = hosts[shown.hostID] else { return nil }
+        let agent = host.work.chats.first { $0.chatID == shown.chatID }?.agent ?? ""
+        var model = ToolsDrawerModel(tools: listed.tools, agentName: Self.agentName(agent), servers: host.tools.servers)
+        model.changedKeys = toolsChanged.keys(of: shown.chatID)
+        return model
+    }
+
+    /// Reads the list of the chat on the screen (11.3).
+    private func readChatTools() {
+        guard let shown = chat.shown else { return }
+        toolsAsked = shown.chatID
+        readTools(of: shown.chatID, workspaceID: shown.workspaceID, onHost: shown.hostID)
+    }
+
+    /// `list_chat_tools` of one chat. The list is kept for the drawer when
+    /// the chat is on the screen, and for the "Tools" tab of its organization.
+    private func readTools(of chatID: String, workspaceID: String, onHost hostID: String) {
+        guard let connection = hosts[hostID]?.connection else { return }
+        guard !toolsReading.contains(chatID) else {
+            toolsReadAgain.insert(chatID)
+            return
+        }
+        toolsReading.insert(chatID)
+        Task { [weak self] in
+            let result: Result<PWChatTools, any Error>
+            do {
+                result = .success(try await connection.listChatTools(chatID))
+            } catch {
+                result = .failure(error)
+            }
+            guard let self else { return }
+            self.toolsReading.remove(chatID)
+            switch result {
+            case .success(let tools):
+                if self.chat.shown?.chatID == chatID { self.chatTools = (chatID, tools) }
+                if let organizationID = self.organizationID(ofWorkspace: workspaceID, onHost: hostID) {
+                    self.organizationTools["\(hostID)/\(organizationID)"] = (chatID, tools)
+                }
+            case .failure(let error):
+                self.notice("The tools of the chat were not read: \(Self.text(of: error))")
+            }
+            if self.toolsReadAgain.remove(chatID) != nil {
+                self.readTools(of: chatID, workspaceID: workspaceID, onHost: hostID)
+            }
+            self.render()
+        }
+    }
+
+    /// A switch or a menu of the Tools drawer: for the workspace of the chat (11.2).
+    private func changeTool(_ action: ToolsDrawerAction) {
+        guard case .set(let key, let state) = action, let shown = chat.shown,
+            let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: shown.hostID)
+        else { return }
+        let chatID = shown.chatID
+        toolsChanged.changed(key, in: chatID)
+        setToolState(organizationID: organizationID, workspaceID: shown.workspaceID, key: key, state: state, onHost: shown.hostID) { [weak self] in
+            self?.toolsChanged.failed(key, in: chatID)
+            self?.render()
+        }
+        render()
+    }
+
+    private func setToolState(
+        organizationID: String, workspaceID: String, key: String, state: PWToolState, onHost hostID: String, failed: (@MainActor () -> Void)? = nil
+    ) {
+        guard let connection = hosts[hostID]?.connection else {
+            notice("The tool \(key) was not changed: the host is not connected.")
+            failed?()
+            return
+        }
+        Task { [weak self] in
+            do {
+                try await connection.setToolState(organizationID: organizationID, workspaceID: workspaceID, key: key, state: state)
+            } catch {
+                self?.notice("The tool \(key) was not changed: \(AppModel.text(of: error))")
+                failed?()
+            }
+        }
+    }
+
+    /// `session_started` of a chat.
+    private func sessionStarted(_ chatID: String) {
+        guard drawer == .tools, chat.shown?.chatID == chatID else { return }
+        readChatTools()
+    }
+
+    /// An event of the `host` stream changed the tools of a host (11.3).
+    private func toolsChanged(_ change: ToolsChange, onHost hostID: String) {
+        if drawer == .tools, let shown = chat.shown, shown.hostID == hostID,
+            let organizationID = organizationID(ofWorkspace: shown.workspaceID, onHost: hostID),
+            change.asksForChat(organizationID: organizationID, workspaceID: shown.workspaceID)
+        {
+            readChatTools()
+        }
+        // The "Tools" tab of the organization settings that are open shows
+        // the list of the last chat of that organization: it is read again.
+        if let sheet = organizationSheet() {
+            let organizationID = sheet.form.organization.organizationID
+            let key = "\(hostID)/\(organizationID)"
+            if let last = organizationTools[key], change.asksForChat(organizationID: organizationID, workspaceID: ""),
+                let chat = hosts[hostID]?.work.chats.first(where: { $0.chatID == last.chatID })
+            {
+                readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
+            }
+        }
+    }
+
+    // MARK: The menu of the host chip
+
+    /// The menu of the host chip: "Screen Sharing" for a host on the
+    /// tailnet, "MCP servers…", and the two switches of the device tool for
+    /// a host on the tailnet (14.2 rule 1).
+    private func fullHostChipMenu() -> NSMenu? {
+        guard let hostID = shell.model.headerHostID, let record = hosts[hostID]?.record else { return nil }
+        var menu = HostChipMenu.make(endpoint: record.endpoint) { [weak self] url in self?.openScreenSharing(url) }
+        menu = HostChipMenu.addServersItem(to: menu) { [weak self] in self?.openServersSheet(onHost: hostID) }
+        if !record.isLocal {
+            menu = HostChipMenu.addDeviceItems(to: menu, hostName: record.name, switches: record.deviceTool ?? DeviceToolSwitches()) {
+                [weak self] switches in self?.setDeviceSwitches(switches, ofHost: hostID)
+            }
+        }
+        menu = pairing.addItem(to: menu, hostID: hostID)
+        return menu
+    }
+
+    // MARK: The MCP servers sheet (11.4)
+
+    /// Opens the servers sheet of a host over the window.
+    public func openServersSheet(onHost hostID: String) {
+        guard hosts[hostID] != nil, serversSheet == nil else { return }
+        let view = McpServersSheet(model: McpServersModel())
+        view.onAction = { [weak self] action in self?.serversAction(action) }
+        let overlay = SheetOverlay(content: view, size: McpServersSheet.size)
+        overlay.onCancel = { [weak self] in self?.closeServersSheet() }
+        serversSheet = (hostID, McpServersModel(), view)
+        shell.setSheet(overlay)
+        shell.window?.makeFirstResponder(overlay)
+        renderServersSheet()
+    }
+
+    private func closeServersSheet() {
+        guard serversSheet != nil else { return }
+        serversSheet = nil
+        shell.setSheet(nil)
+        render()
+    }
+
+    /// The servers and organizations of the host into the sheet. The view
+    /// gets a new model only when it changed: a new model builds the list again.
+    private func renderServersSheet() {
+        guard let sheet = serversSheet else { return }
+        // Another sheet took the place of this one.
+        guard sheet.view.superview?.superview === shell, let host = hosts[sheet.hostID] else {
+            serversSheet = nil
+            return
+        }
+        var model = sheet.model
+        model.servers = host.tools.servers
+        model.organizations = host.work.organizations
+        // The form of a server takes its new `secrets_set`: "Set" after a save.
+        if var form = model.form, !form.isNew, let server = model.servers.first(where: { $0.serverID == form.serverID }) {
+            form.secretsSet = server.secretsSet
+            model.form = form
+        }
+        guard model != sheet.model else { return }
+        setServersModel { $0 = model }
+    }
+
+    private func setServersModel(_ change: (inout McpServersModel) -> Void) {
+        guard var sheet = serversSheet else { return }
+        change(&sheet.model)
+        serversSheet = sheet
+        sheet.view.model = sheet.model
+    }
+
+    private func serversAction(_ action: McpServersAction) {
+        guard let sheet = serversSheet, let host = hosts[sheet.hostID] else { return }
+        switch action {
+        case .add:
+            // "On in": by default the organization of the open chat (6.1).
+            let organizations = host.work.organizations.map(\.organizationID)
+            let ofChat = chat.shown.flatMap { organizationID(ofWorkspace: $0.workspaceID, onHost: $0.hostID) }
+            let onIn = ofChat.flatMap { organizations.contains($0) ? $0 : nil } ?? organizations.first ?? ""
+            setServersModel {
+                $0.form = McpServerForm(onIn: onIn)
+                $0.error = ""
+            }
+        case .edit(let serverID):
+            guard let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
+            setServersModel {
+                $0.form = McpServerForm(server: server)
+                $0.error = ""
+            }
+        case .cancel:
+            guard sheet.model.form != nil else {
+                closeServersSheet()
+                return
+            }
+            setServersModel {
+                $0.form = nil
+                $0.error = ""
+            }
+        case .upsert(let server):
+            serversCommand("The server was not saved", save: true) { _ = try await $0.upsertMcpServer(server) }
+        case .setSecret(let serverID, let slot, let value):
+            // The value lives in this closure only, until the command is sent (11.4).
+            serversCommand("The secret \(slot) was not saved", afterSave: true) { try await $0.setMcpSecret(serverID: serverID, slot: slot, value: value) }
+        case .setToolState(let organizationID, let key, let state):
+            serversCommand("The server was not turned off in another organization", afterSave: true) {
+                try await $0.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state)
+            }
+        case .remove(let serverID):
+            serversCommand("The server was not removed") { try await $0.removeMcpServer(serverID) }
+        case .reconnect(let serverID):
+            serversCommand("The server was not connected again") { _ = try await $0.reconnectMcpServer(serverID) }
+        case .logIn(let serverID):
+            logIn(serverID, onHost: sheet.hostID)
+        }
+    }
+
+    /// One command of the servers sheet, after the ones before it.
+    /// `save`: the upsert of "Save", which closes the form when it worked.
+    /// `afterSave`: a secret or a setting that follows it, sent only when
+    /// that upsert worked.
+    private func serversCommand(
+        _ what: String, save: Bool = false, afterSave: Bool = false, _ run: @escaping @MainActor (Connection) async throws -> Void
+    ) {
+        guard let hostID = serversSheet?.hostID, let connection = hosts[hostID]?.connection else { return }
+        let previous = serversQueue
+        serversQueue = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if afterSave, self.lastSaveFailed { return }
+            do {
+                try await run(connection)
+                if save {
+                    self.lastSaveFailed = false
+                    self.setServersModel {
+                        $0.form = nil
+                        $0.error = ""
+                    }
+                }
+            } catch {
+                if save { self.lastSaveFailed = true }
+                let text = "\(what): \(Self.text(of: error))"
+                self.setServersModel { $0.error = text }
+                self.notice(text)
+            }
+        }
+    }
+
+    /// "Log in" of a server (8.5). One login at a time.
+    private func logIn(_ serverID: String, onHost hostID: String) {
+        guard let host = hosts[hostID], let server = host.tools.servers.first(where: { $0.serverID == serverID }) else { return }
+        guard !loginRunning else {
+            NSSound.beep()
+            return
+        }
+        guard let serverURL = URL(string: server.url) else {
+            setServersModel { $0.error = "The URL of \(server.name) is not a URL." }
+            return
+        }
+        loginRunning = true
+        let connection = host.connection
+        let open = openLoginPage
+        Task { [weak self] in
+            do {
+                _ = try await McpLoginFlow.run(serverID: serverID, serverURL: serverURL, on: connection, wait: Limits.oauthLoginWait, open: open)
+                self?.setServersModel { $0.error = "" }
+            } catch {
+                let text = AppModel.text(of: error)
+                self?.setServersModel { $0.error = text }
+                self?.notice("The login of \(server.name) did not finish: \(text)")
+            }
+            self?.loginRunning = false
+        }
+    }
+
+    // MARK: The tabs of the organization settings (11.2, 11.7)
+
+    /// The organization settings over the window, when they show.
+    private func organizationSheet() -> OrganizationSettingsSheet? {
+        shell.subviews.lazy.compactMap { ($0 as? SheetOverlay)?.content as? OrganizationSettingsSheet }.first
+    }
+
+    /// Gives the organization settings that show their "Tools" and
+    /// "Sub-agents" tabs.
+    private func renderOrganizationTabs() {
+        guard let sheet = organizationSheet() else {
+            subAgents = nil
+            organizationToolsAsked = []
+            return
+        }
+        let organizationID = sheet.form.organization.organizationID
+        guard let match = hosts.first(where: { $0.value.work.organizations.contains { $0.organizationID == organizationID } }) else { return }
+        let hostID = match.key
+        var model = subAgents.flatMap { $0.organizationID == organizationID ? $0 : nil } ?? SubAgentsModel(organizationID: organizationID)
+        model.subagents = match.value.tools.subagents
+        subAgents = model
+        if sheet.subAgentsModel != model { sheet.subAgentsModel = model }
+        let key = "\(hostID)/\(organizationID)"
+        let listed = organizationTools[key]?.tools
+        if listed == nil, organizationToolsAsked.insert(key).inserted,
+            let chat = match.value.work.chats.first(where: { self.organizationID(ofWorkspace: $0.workspaceID, onHost: hostID) == organizationID })
+        {
+            readTools(of: chat.chatID, workspaceID: chat.workspaceID, onHost: hostID)
+        }
+        let tools = Self.organizationToolsModel(listed: listed, servers: match.value.tools.servers)
+        if sheet.toolsModel != tools { sheet.toolsModel = tools }
+        sheet.onToolsAction = { [weak self] action in
+            guard case .set(let key, let state) = action else { return }
+            self?.setToolState(organizationID: organizationID, workspaceID: "", key: key, state: state, onHost: hostID)
+        }
+        sheet.onSubAgentsAction = { [weak self] action in self?.subAgentsAction(action, onHost: hostID) }
+    }
+
+    /// The "Tools" tab of an organization (11.2): the keys of the last chat
+    /// read for it, at the scope of the organization. A row whose state
+    /// came from the workspace of that chat does not show that state, and
+    /// does not guess the one of the organization either, which the app
+    /// does not know: its key is in `unknownKeys`, so it shows no state and
+    /// says why, and its items (on, off, and "Always" for a tool that asks)
+    /// still set the organization. Its entry is left as the default (`ON`,
+    /// scope `DEFAULT`, `asks` as in 10.4), with no "Use the setting of the
+    /// organization". Every known server has its `server:<name>` row, also
+    /// when no chat was read, so a new organization can turn a server off (6.1).
+    static func organizationToolsModel(listed: PWChatTools?, servers: [PWMcpServer]) -> ToolsDrawerModel {
+        var tools = listed ?? PWChatTools()
+        tools.chatID = ""
+        var unknown: Set<String> = []
+        for index in tools.tools.indices where tools.tools[index].scope == .workspace {
+            let entry = tools.tools[index]
+            unknown.insert(entry.key)
+            tools.tools[index].state = .on
+            tools.tools[index].scope = .default
+            // In state ON, a hub tool of a server and `run_agent` ask (10.4).
+            tools.tools[index].asks = (entry.origin == .outside && entry.key.hasPrefix("hub:")) || entry.key == "hub:run_agent"
+        }
+        for server in servers where !tools.tools.contains(where: { $0.key == "server:\(server.name)" }) {
+            var entry = PWToolEntry()
+            entry.key = "server:\(server.name)"
+            entry.name = server.name
+            entry.origin = .outside
+            entry.server = server.name
+            entry.state = .on
+            entry.scope = .default
+            entry.offered = true
+            tools.tools.append(entry)
+        }
+        if listed == nil { tools.builtinKnown = true }
+        var model = ToolsDrawerModel(tools: tools, agentName: "", servers: servers)
+        model.unknownKeys = unknown
+        return model
+    }
+
+    private func setSubAgents(_ change: (inout SubAgentsModel) -> Void) {
+        guard var model = subAgents else { return }
+        change(&model)
+        subAgents = model
+        render()
+    }
+
+    private func subAgentsAction(_ action: SubAgentsAction, onHost hostID: String) {
+        guard let connection = hosts[hostID]?.connection else { return }
+        switch action {
+        case .add:
+            setSubAgents {
+                $0.form = SubAgentForm(organizationID: $0.organizationID)
+                $0.error = ""
+            }
+        case .cancel:
+            setSubAgents {
+                $0.form = nil
+                $0.error = ""
+            }
+        case .read(let subagentID):
+            subAgentsCommand("The sub-agent was not read", on: connection) { connection in
+                let subagent = try await connection.readSubAgent(subagentID)
+                return { $0.form = SubAgentForm(subagent: subagent) }
+            }
+        case .upsert(let subagent):
+            subAgentsCommand("The sub-agent was not saved", on: connection) { connection in
+                _ = try await connection.upsertSubAgent(subagent)
+                return { $0.form = nil }
+            }
+        case .remove(let subagentID):
+            subAgentsCommand("The sub-agent was not removed", on: connection) { connection in
+                try await connection.removeSubAgent(subagentID)
+                return { $0.form = nil }
+            }
+        }
+    }
+
+    /// Runs a command of the sub-agents tab, then changes its model with
+    /// what the command gave, or shows the error.
+    private func subAgentsCommand(
+        _ what: String, on connection: Connection,
+        _ run: @escaping @MainActor (Connection) async throws -> @MainActor (inout SubAgentsModel) -> Void
+    ) {
+        Task { [weak self] in
+            do {
+                let change = try await run(connection)
+                self?.setSubAgents {
+                    change(&$0)
+                    $0.error = ""
+                }
+            } catch {
+                let text = "\(what): \(AppModel.text(of: error))"
+                self?.setSubAgents { $0.error = text }
+                self?.notice(text)
+            }
+        }
+    }
+
+    // MARK: The device tool (14.2, 14.4)
+
+    /// The name of this Mac for `register_device`: its computer name, with
+    /// no control character, at most `Limits.deviceNameMax` characters.
+    static let deviceName: String = {
+        let scalars = (Foundation.Host.current().localizedName ?? "").unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }
+        let name = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespaces)
+        return String((name.isEmpty ? "Mac" : name).prefix(Limits.deviceNameMax))
+    }()
+
+    /// The requests of the device tool, with the allow list of this Mac
+    /// beside the host file. With no allow list the device tool stays off.
+    private func startDeviceRequests() {
+        guard devices == nil else { return }
+        let file = config.hostsFile.deletingLastPathComponent().appendingPathComponent("device-allow.json")
+        do {
+            let requests = DeviceRequests(wait: Limits.deviceApprovalWait, allowList: try DeviceAllowList(file: file), clock: { Date() })
+            requests.onTimeout = { [weak self] actions in self?.performTimeout(actions) }
+            devices = requests
+        } catch {
+            notice("The allow list of the device tool was not read (\(file.path)): \(error). The device tool is off.")
+        }
+    }
+
+    /// The switches that a connection uses: off while there is no allow list.
+    private func deviceSwitches(of record: HostRecord) -> DeviceToolSwitches {
+        devices == nil ? DeviceToolSwitches() : record.deviceTool ?? DeviceToolSwitches()
+    }
+
+    /// The first `welcome` of a record gives its first host ID, which the
+    /// records file keeps; every next connection is checked against it (14.2 rule 6).
+    private func firstWelcome(_ welcome: PWWelcome, of host: Host) -> HostRecord {
+        var record = host.record
+        guard !record.isLocal, record.firstHostID == nil, !welcome.hostID.isEmpty else { return record }
+        record.firstHostID = welcome.hostID
+        saveRecord(record)
+        let connection = host.connection
+        let switches = deviceSwitches(of: record)
+        Task { await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: welcome.hostID) }
+        return record
+    }
+
+    /// Writes the part 4 fields of a record into the host file. The other
+    /// records and fields stay as the file has them.
+    private func saveRecord(_ record: HostRecord) {
+        let file = HostRecordFile(url: config.hostsFile)
+        do {
+            var records = try file.load()
+            guard let index = records.firstIndex(where: { $0.id == record.id }) else {
+                notice("\(record.name) is not in the host file: its device tool settings were not saved.")
+                return
+            }
+            records[index].firstHostID = record.firstHostID
+            records[index].deviceTool = record.deviceTool
+            try file.save(records)
+        } catch {
+            notice("The host file was not saved: \(error)")
+        }
+    }
+
+    /// A switch of the device tool in the menu of a host.
+    private func setDeviceSwitches(_ switches: DeviceToolSwitches, ofHost hostID: String) {
+        guard var host = hosts[hostID] else { return }
+        host.record.deviceTool = switches
+        hosts[hostID] = host
+        saveRecord(host.record)
+        guard let devices else {
+            notice("The device tool is off: its allow list was not read.")
+            return
+        }
+        let connection = host.connection
+        let expected = host.record.firstHostID ?? ""
+        Task { await connection.setDeviceTool(switches, name: Self.deviceName, expectedHostID: expected) }
+        perform(devices.setSwitches(switches, hostRecord: hostID), host: hostID)
+    }
+
+    /// What the `device` stream of a host told.
+    private func handle(_ event: DeviceStreamEvent, from hostID: String) {
+        guard let devices, let record = hosts[hostID]?.record else { return }
+        switch event {
+        case .reset(let pending, let hostOffset):
+            perform(devices.reset(hostRecord: record, pending: pending, hostOffset: hostOffset), host: hostID)
+        case .event(let event):
+            perform(devices.receive(hostRecord: record, event: event), host: hostID)
+        case .disconnected:
+            devices.disconnected(hostRecord: hostID)
+        case .otherHost(let other):
+            notice("\(record.name): This host says it is another host. The device tool is off for it. (It says \(other).)")
+            chat.showNotice("This host says it is another host. The device tool is off for it.")
+        case .ended(let code, let message):
+            notice("\(record.name): the device tool stopped (\(code)): \(message)")
+        }
+    }
+
+    /// The actions of a wait that passed: they are of the host of the card.
+    private func performTimeout(_ actions: [DeviceAction]) {
+        for action in actions {
+            guard case .remove(let requestID) = action else { continue }
+            guard let hostID = devicePanels[requestID]?.card.hostRecord else {
+                notice("A device card that timed out has no panel: request \(requestID)")
+                return
+            }
+            perform(actions, host: hostID)
+            return
+        }
+    }
+
+    /// Does the actions of one host: every action of one call of
+    /// `DeviceRequests` is of the host that the call was about, and the
+    /// answers go to that host only (14.4 rule 11, section 15).
+    private func perform(_ actions: [DeviceAction], host hostID: String) {
+        for action in actions {
+            switch action {
+            case .show(let card):
+                showCard(card)
+            case .remove(let requestID):
+                devicePanels.removeValue(forKey: requestID)?.close()
+            case .run(let request, let decision):
+                runOnThisMac(request, decision, host: hostID)
+            case .answer(let requestID, let decision, let result):
+                answerDevice(requestID, decision, result, host: hostID)
+            case .notify(let text):
+                postDeviceNotice(text)
+            }
+        }
+    }
+
+    /// The card: a panel above the other windows, also when the app is not
+    /// in front, and a notification (14.4 rule 7). A card that shows again
+    /// (its "Always" changed) is made again.
+    private func showCard(_ card: DeviceCard) {
+        let requestID = card.request.requestID
+        let isNew = devicePanels[requestID] == nil
+        devicePanels.removeValue(forKey: requestID)?.close()
+        let panel = DeviceCardPanel(card: card)
+        let hostID = card.hostRecord
+        panel.onDecision = { [weak self] decision in
+            guard let self, let devices = self.devices else { return }
+            self.perform(devices.answer(requestID: requestID, decision: decision), host: hostID)
+        }
+        if let screen = NSScreen.main ?? NSScreen.screens.first {
+            let frame = screen.visibleFrame
+            // Each card a little lower than the one before, so all show.
+            let step = CGFloat(devicePanels.count) * Theme.Sheet.padding
+            panel.setFrameTopLeftPoint(NSPoint(x: frame.maxX - panel.frame.width - Theme.Sheet.padding - step, y: frame.maxY - Theme.Sheet.padding - step))
+        }
+        panel.orderFrontRegardless()
+        devicePanels[requestID] = panel
+        if isNew { postDeviceNotice("\(card.hostShortName) asks to run a command on this Mac.") }
+    }
+
+    /// `run_device_command` on the Local engine of this Mac (14.4 rule 11).
+    private func runOnThisMac(_ request: PWDeviceRunRequest, _ decision: PWDeviceDecision, host hostID: String) {
+        let local = hosts.values.first { $0.record.isLocal }?.connection
+        Task { [weak self] in
+            var result: PWDeviceRunResult?
+            if let local {
+                do {
+                    result = try await local.runDeviceCommand(request.command, cwd: request.cwd, timeoutS: request.timeoutS)
+                } catch {
+                    // The log never holds the command (14.4, 15).
+                    NSLog("Pitwall: the Local engine did not run a device command: %@", AppModel.text(of: error))
+                }
+            } else {
+                NSLog("Pitwall: no Local engine to run a device command")
+            }
+            guard let self, let devices = self.devices else { return }
+            self.perform(devices.ran(requestID: request.requestID, decision: decision, result: result), host: hostID)
+        }
+    }
+
+    /// `answer_device_run` to the host that sent the request.
+    private func answerDevice(_ requestID: String, _ decision: PWDeviceDecision, _ result: PWDeviceRunResult?, host hostID: String) {
+        guard let host = hosts[hostID] else {
+            notice("An answer of the device tool has no host: request \(requestID)")
+            return
+        }
+        let connection = host.connection
+        let name = host.record.name
+        Task { [weak self] in
+            do {
+                try await connection.answerDeviceRun(requestID: requestID, decision: decision, result: result)
+            } catch {
+                self?.notice("The answer of the device tool was not sent to \(name): \(AppModel.text(of: error))")
+            }
+        }
+    }
+
+    /// A notification of macOS. A program with no bundle identifier
+    /// (`swift run`) only logs it: the notification center stops such a
+    /// program. The delegate of the center stays the one of `Notifier`.
+    static func postSystemNotice(_ text: String) {
+        NSLog("Pitwall: %@", text)
+        guard let bundle = Bundle.main.bundleIdentifier, !bundle.isEmpty else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            if let error {
+                NSLog("Pitwall notifications: permission error %@", "\(error)")
+                return
+            }
+            guard granted else { return }
+            let content = UNMutableNotificationContent()
+            content.title = text
+            content.sound = .default
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)) { error in
+                if let error { NSLog("Pitwall notifications: post error %@", "\(error)") }
+            }
+        }
+    }
+}
+
+/// The rows that the owner changed in the Tools drawer since it opened, for
+/// one chat: "Counts from the next prompt." (11.1) shows only in the chat
+/// where the change was made, and only for a change that the host took.
+struct ChangedToolKeys: Equatable {
+    private var chatID = ""
+    private var keys: Set<String> = []
+
+    /// A change of `key` was sent in `chatID`. A change in another chat
+    /// starts the set again.
+    mutating func changed(_ key: String, in chatID: String) {
+        if self.chatID != chatID { self = ChangedToolKeys(chatID: chatID, keys: []) }
+        keys.insert(key)
+    }
+
+    /// The change of `key` in `chatID` failed.
+    mutating func failed(_ key: String, in chatID: String) {
+        guard self.chatID == chatID else { return }
+        keys.remove(key)
+    }
+
+    /// The changed keys to show in the drawer of `chatID`.
+    func keys(of chatID: String) -> Set<String> {
+        self.chatID == chatID ? keys : []
     }
 }

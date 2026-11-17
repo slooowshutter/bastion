@@ -10,3 +10,4 @@ node_modules/
 .cargo-home/
 .swiftpm-home/
 testing-ui/app/shared/snapshots/
+__pycache__/

@@ -190,6 +190,7 @@ fn e02_a_message_over_the_limit_is_refused() {
             code: 1,
             message: "m".repeat(MAX_MESSAGE_FRAME),
             host_build: String::new(),
+            ..Default::default()
         })),
     };
     assert!(matches!(encode_host(&big), Err(FrameError::TooLarge { .. })));

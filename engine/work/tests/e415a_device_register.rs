@@ -346,3 +346,17 @@ async fn e415a_snapshot_and_memory_have_the_devices() {
     }
     w.stop().await;
 }
+
+/// Code check 2, finding 12: the store's NOCASE folds A-Z only, and
+/// `device_run` folds every letter. So `émile` is refused next to `Émile`;
+/// the old code took both, and a call could reach the device it did not name.
+#[tokio::test(flavor = "multi_thread")]
+async fn e415a_name_clash_folds_every_letter() {
+    let w = P4World::new().await;
+    let (one, two) = (device(&new_id()), device(&new_id()));
+    registered(&w, &one, "Émile").await;
+    let error = register(&w, &two, "émile").await.expect_err("the name is taken");
+    assert_eq!(error.code, ErrorCode::AlreadyExists as i32);
+    assert_eq!(registered(&w, &one, "ÉMILE").await.name, "ÉMILE");
+    w.stop().await;
+}

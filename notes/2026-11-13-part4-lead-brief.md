@@ -64,3 +64,73 @@ The lead reported that the OpenRouter key had reached its total limit ($253 of $
 ## 13 Nov, evening: a question of the owner
 
 > is this ready to be merged or make pr after comit?
+
+## 13 Nov, night: a question of the owner
+
+> what do i have to do ?
+
+## 13 Nov, night: a question of the owner
+
+> ETA?
+
+## 13 Nov, night: the owner on the ETA
+
+> whut? why so long what's going on? the disk is being emptied i think by another worksapce
+
+## 13 Nov, night: the owner on the ETA, again
+
+> what? why do long so much? shouldn't it be much faster?
+
+## 13 Nov, night: the owner approves the faster plan (one folder for the engine chain, a second chain for E407 and E408, screens alongside, one checker at the end)
+
+> great let's do that
+
+## 13 Nov, night: the owner goes to bed soon
+
+> let's do all wave or all stuff to do tbh im soon gonna go to bed anyway
+
+## 14 Nov, after midnight: a question of the owner
+
+> status?is it you deleting the files?
+
+## 14 Nov, night: a question of the owner
+
+> status?
+
+## 14 Nov, afternoon: the owner
+
+> added higher openrouter limits
+
+## 14 Nov, evening: a question of the owner
+
+> is this whole part fully done to 100%?
+
+## 15 Nov: a question of the owner
+
+> why not everything was implemented in part 4? why did you stop?
+
+## 15 Nov: the owner
+
+> Stop using OpenRouter. Builders and checks run as Claude Code sub-agents on the Claude subscription.
+
+## 15 Nov: the owner asks for the migration-safety PR
+
+> While you wait for part 5, one small PR to main: (1) before the store runs any migration, copy the database file beside it as a backup named with its old version, and keep the last three; (2) a gate step that fails when a migration file already on main is changed, or when a new one drops or renames a table or column. Tests for both.
+
+## 15 Nov: the owner asks for the sweep PR
+
+> The disk has 19 GB free. Merge scripts/sweep-caches.sh and its start-card.sh hook to main in a small PR so every part runs it. In the same PR, cut the size of a card's engine build (about 75 GB each now): try no debug info for dependencies, measure before and after, and keep it only if the gate still passes.
+
+## 15 Nov, evening: the owner moves this chat to account a (account b at its weekly limit)
+
+> continue the same chat but on a pls you can doit
+
+## 15 Nov, 20:20: relayed by the planning chat (caracas-v1), not the owner's own words
+
+The planning chat relays the owner's request of 20:20 ("clean and prompt everything"):
+
+1. This chat (account a) is the only lead of part 4. The older chat (account b) is ended by a timer at 22:50; its MIG and SWP gates die with it.
+2. Those two gates are no verdicts: macOS's check of new programs was stuck until 20:00 (syspolicyd restarted by the owner). Rerun what overlapped the fault, and run one full gate at a time on this Mac.
+3. New small PR to main, from a chat of 20:13 that stopped: "(1) a card gate (--rust or --swift) builds and tests only the crates the card changes plus the ones that depend on them; the full suite runs only in the full gate before a merge. (2) A lock so only one full gate runs on this Mac at a time; the others wait. Measure a card gate before and after."
+4. One check round per card or PR; a second only for a security change or a blocker.
+5. Usage: builders are Sonnet sub-agents for plain work, Opus only for hard or security cards and the check round. Keep Progress and card statuses current, so that a plain "continue" is enough after a limit stop.

@@ -23,6 +23,8 @@ import PitwallMacUI
 //   PitwallApp --fixture --panel list          with the list of workspaces open, or with a sheet over it:
 //                                              list, add, project or organization
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
+//   PitwallApp --fixture --nested              the chat also has an engine question and a nested run, with its tab
+//   PitwallApp --fixture --agents              the workspace also has a Codex chat and an OpenCode chat (part 5); the Codex chat shows
 
 let arguments = CommandLine.arguments
 
@@ -39,7 +41,7 @@ func fail(_ message: String) -> Never {
 /// The menu items call this object. A menu holds its target weakly, so the
 /// program keeps it.
 @MainActor
-final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     let model: AppModel
 
     init(model: AppModel) {
@@ -74,6 +76,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     @objc func nextUnread(_ sender: Any?) { model.showNextUnread() }
     @objc func showUsage(_ sender: Any?) { model.usage.open() }
     @objc func archiveWorkspace(_ sender: Any?) { model.archive.open() }
+    // Part 5 (card A42): the agents sheet (CONTRACTS-5.md 18.4).
+    @objc func showAgents(_ sender: Any?) { model.openAgentsSheet() }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
@@ -100,6 +104,17 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 
+    /// Closing the window quits the app. With text of an editor that is not
+    /// saved, the window stays while the owner is asked, as for cmd-Q:
+    /// "Keep editing" goes back to it (review finding 5).
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard model.review.unsavedEditors.isEmpty else {
+            Task { NSApp.terminate(nil) }
+            return false
+        }
+        return true
+    }
+
     func applicationDidBecomeActive(_ notification: Notification) {
         model.probeConnections()
     }
@@ -109,8 +124,11 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     /// The Local engine stops in the planned way before the app ends, so its
-    /// terminals write their clean-stop markers.
+    /// terminals write their clean-stop markers. Text of an editor that is
+    /// not saved is asked about first. After "Save and quit" the app stays
+    /// usable while the saves go out, and quits once all were written.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard model.mayQuit(then: { sender.terminate(nil) }) else { return .terminateCancel }
         Task {
             await model.stop()
             sender.reply(toApplicationShouldTerminate: true)
@@ -137,6 +155,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             menu(
                 "Pitwall",
                 [
+                    item("Agents…", #selector(showAgents(_:)), ""),
+                    .separator(),
                     item("Hide Pitwall", #selector(NSApplication.hide(_:)), "h", target: false),
                     .separator(),
                     item("Quit Pitwall", #selector(NSApplication.terminate(_:)), "q", target: false),
@@ -252,6 +272,7 @@ guard arguments.contains("--fixture") else {
         NSWorkspace.shared.notificationCenter.addObserver(
             commands, selector: #selector(Commands.didWake(_:)), name: NSWorkspace.didWakeNotification, object: nil)
         let controller = FocusWindowController(shell: model.shell)
+        controller.window?.delegate = commands
         if arguments.contains("--background") {
             // For a run by a script: the window opens behind the other apps
             // and does not take the keyboard from the person.
@@ -310,7 +331,8 @@ MainActor.assumeIsolated {
             panel = kind
         }
         // The window of design 15, with the chat in the middle (card A23).
-        let fixture = try Fixture.chatWindow(drawer: drawer, panel: panel)
+        let fixture = try Fixture.chatWindow(
+            drawer: drawer, panel: panel, nested: arguments.contains("--nested"), agents: arguments.contains("--agents"))
         let shell = fixture.shell
 
         if let path = value(after: "--screenshot") {

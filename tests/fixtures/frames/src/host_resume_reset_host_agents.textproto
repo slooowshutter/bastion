@@ -1,0 +1,18 @@
+resume_reset {
+  handle: 1
+  epoch: 13
+  reason: RESET_REASON_SNAPSHOT_ONLY
+  host {
+    seq: 77
+    snapshot {
+      workspaces { workspace_id: "ws-standings" project_id: "p-fitfight" name: "standings" branch: "marc/standings" state: WORKSPACE_STATE_READY port_base: 41030 created_ms: 1794492900000 }
+      chats { chat_id: "chat-codex" workspace_id: "ws-standings" agent: "codex" account: "a" title: "Commit the tie-break fix" model: "gpt-5.6-sol" effort: "high" state: SESSION_STATE_REQUIRES_ACTION pending_approvals: 1 created_ms: 1794493000000 active_ms: 1794493400000 capabilities: "images" capabilities: "model_list" capabilities: "effort" capabilities: "account" capabilities: "limits" }
+      chats { chat_id: "chat-opencode" workspace_id: "ws-standings" agent: "opencode" account: "a" title: "Rename the badge" model: "opencode/deepseek-v4.1-flash-free" state: SESSION_STATE_REQUIRES_ACTION pending_approvals: 1 created_ms: 1794493100000 active_ms: 1794493300000 capabilities: "model_list" capabilities: "effort" }
+      agents { agent_id: "claude" kind: AGENT_KIND_CLAUDE name: "Claude Code" command: "claude" built_in: true }
+      agents { agent_id: "codex" kind: AGENT_KIND_CODEX name: "Codex" command: "codex" built_in: true }
+      agents { agent_id: "opencode" kind: AGENT_KIND_ACP name: "OpenCode" command: "opencode" command: "acp" flavor: "opencode" built_in: true }
+      agents { agent_id: "codex-local" kind: AGENT_KIND_CODEX name: "Codex local" command: "codex" model_provider { provider: "local" models: "qwen3-coder-next" models: "gpt-oss-120b" } }
+      agents { agent_id: "gemini" kind: AGENT_KIND_ACP name: "Gemini CLI" command: "gemini" command: "--experimental-acp" env { name: "GEMINI_MODEL" value: "gemini-3-pro" } }
+    }
+  }
+}

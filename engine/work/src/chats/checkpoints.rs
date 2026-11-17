@@ -7,14 +7,15 @@ use std::sync::atomic::Ordering;
 
 use pitwall_agent::{Source, notes};
 use pitwall_core::EngineError;
-use pitwall_core::limits::{CHECKPOINT_LIST_MAX, TOOL_TIMEOUT};
+use pitwall_core::limits::{CHECKPOINT_CHECK_WAIT, CHECKPOINT_LIST_MAX, TOOL_TIMEOUT};
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
+use pitwall_protocol::pb::command_result::Result as Outcome;
 use pitwall_store::{CheckpointRow, ProjectRow};
 use tokio::sync::Mutex as AsyncMutex;
 
 use super::{Chat, State};
-use crate::checkpoint::{self, Taken, WorktreeTree};
+use crate::checkpoint::{self, Checked, Taken, WorktreeTree};
 use crate::engine::{Engine, failed, now_ms, workspace_folder};
 use crate::tools::run;
 
@@ -69,14 +70,82 @@ impl Engine {
         kind: pb::CheckpointKind,
         turn_id: &str,
     ) -> Result<Taken, EngineError> {
+        let line = self.checkpoint_line(&workspace.workspace_id);
+        let _one_at_a_time = line.lock().await;
+        self.take_in_line(workspace, project, kind, turn_id).await
+    }
+
+    /// The highest row of a workspace: its number and its commit. The
+    /// engine trusts it, never a ref (CONTRACTS-5.md section 16 rule 5).
+    /// The turns that the chats of a workspace began so far (`Chat::begin_turn`).
+    fn turns_begun(&self, workspace_id: &str) -> u64 {
+        self.all_chats()
+            .iter()
+            .filter(|chat| chat.workspace_id == workspace_id)
+            .map(|chat| chat.turns_begun.load(Ordering::SeqCst))
+            .fold(0, u64::wrapping_add)
+    }
+
+    fn last_row(&self, workspace_id: &str) -> Result<Option<(u32, String)>, EngineError> {
+        let rows = self.store(|s| s.checkpoints_of(workspace_id, 1))?;
+        Ok(rows.into_iter().next().map(|row| (row.n, row.commit_id)))
+    }
+
+    /// `take_checkpoint`, for a caller that holds the line of the workspace.
+    async fn take_in_line(
+        &self,
+        workspace: &pb::Workspace,
+        project: &ProjectRow,
+        kind: pb::CheckpointKind,
+        turn_id: &str,
+    ) -> Result<Taken, EngineError> {
+        let id = &workspace.workspace_id;
+        let last = self.last_row(id)?;
+        let folder = workspace_folder(self.paths(), project, workspace);
+        let last = last.as_ref().map(|(n, commit)| (*n, commit.as_str()));
+        let taken = checkpoint::take_after(self.tools()?, &folder, &self.project_env(project)?, id, kind, turn_id, last).await?;
+        self.keep_checkpoint(id, &taken, kind, turn_id)?;
+        Ok(taken)
+    }
+
+    /// The checkpoint `TURN_END` of a turn of `chat_id`, then the repair of
+    /// the refs of the workspace, both under its line (CONTRACTS-5.md
+    /// section 16 rule 5): no checkpoint of another chat is between a ref
+    /// and its row. Each repair is a warning in the log with the chat ID; a
+    /// repair that fails does not fail the checkpoint.
+    async fn take_turn_end(
+        &self,
+        workspace: &pb::Workspace,
+        project: &ProjectRow,
+        turn_id: &str,
+        chat_id: &str,
+    ) -> Result<Taken, EngineError> {
         let id = &workspace.workspace_id;
         let line = self.checkpoint_line(id);
         let _one_at_a_time = line.lock().await;
-        let known = self.store(|s| s.highest_checkpoint(id))?;
-        let folder = workspace_folder(self.paths(), project, workspace);
-        let taken = checkpoint::take(self.tools()?, &folder, &self.project_env(project)?, id, kind, turn_id, known).await?;
-        self.keep_checkpoint(id, &taken, kind, turn_id)?;
-        Ok(taken)
+        // The repair runs also after a checkpoint that failed: a planted ref
+        // can be the cause.
+        let taken = self.take_in_line(workspace, project, pb::CheckpointKind::TurnEnd, turn_id).await;
+        let repaired = async {
+            let rows: Vec<(u32, String)> = self
+                .store(|s| s.checkpoints_of(id, usize::MAX))?
+                .into_iter()
+                .map(|row| (row.n, row.commit_id))
+                .collect();
+            let folder = workspace_folder(self.paths(), project, workspace);
+            checkpoint::repair_refs(self.tools()?, &folder, &self.project_env(project)?, id, &rows).await
+        };
+        match repaired.await {
+            Ok(repairs) => {
+                for repair in repairs {
+                    tracing::warn!(chat = %chat_id, workspace = %id, %repair, "a checkpoint ref was repaired");
+                }
+            }
+            Err(error) => {
+                tracing::warn!(%error, chat = %chat_id, workspace = %id, "the checkpoint refs could not be read for their repair")
+            }
+        }
+        taken
     }
 
     /// The worktree tree of a workspace of a git project (CONTRACTS-6.md
@@ -98,6 +167,9 @@ impl Engine {
             let project = self.project(&workspace.project_id)?;
             if project.kind != pb::ProjectKind::Git {
                 return Ok(None);
+            }
+            if kind == pb::CheckpointKind::TurnEnd {
+                return self.take_turn_end(&workspace, &project, turn_id, &chat.chat_id).await.map(Some);
             }
             self.take_checkpoint(&workspace, &project, kind, turn_id).await.map(Some)
         };
@@ -129,9 +201,22 @@ impl Engine {
         })
     }
 
-    /// Rule 7. The answer is the checkpoint that holds the files as they
-    /// were before the restore.
-    pub(crate) async fn restore_checkpoint(&self, restore: pb::RestoreCheckpoint) -> Result<pb::Checkpoint, EngineError> {
+    /// `restore_checkpoint` (CONTRACTS-3.md 10.7 and CONTRACTS-5.md section
+    /// 16 rule 5): `Outcome::Checkpoint`, the checkpoint that holds the files
+    /// as they were before the restore, or `Outcome::CheckNeeded` when the
+    /// check of the objects did not end in `CHECKPOINT_CHECK_WAIT` (nothing
+    /// was restored).
+    ///
+    /// The commit is the one of the row, never of the ref. Before anything
+    /// is made it is checked (`checkpoint::verify`: gone), then its objects
+    /// are hashed again as `restore.check` says: within
+    /// `CHECKPOINT_CHECK_WAIT`, under the line of the workspace
+    /// (`UNSPECIFIED`); within `TOOL_TIMEOUT` and outside the line, so that a
+    /// turn can start meanwhile (`FULL`: over it, `TOOL_FAILED` and nothing
+    /// restored); or not at all (`NONE`). Over a limit the git processes of
+    /// the check are killed. One restore of a workspace runs at a time: a
+    /// second one meanwhile is `FAILED_PRECONDITION`.
+    pub async fn restore_checkpoint_checked(&self, restore: pb::RestoreCheckpoint) -> Result<Outcome, EngineError> {
         let workspace = self.workspace(&restore.workspace_id)?;
         self.not_archived(&workspace)?;
         let id = &workspace.workspace_id;
@@ -152,6 +237,46 @@ impl Engine {
         let folder = workspace_folder(self.paths(), &project, &workspace);
         let env = self.project_env(&project)?;
         let tools = self.tools()?;
+        // What git says can hold a path of the host: it stays in the log.
+        let hidden = |error: EngineError| match error.code {
+            ErrorCode::ToolFailed | ErrorCode::Internal => {
+                tracing::error!(%error, workspace = %id, "a restore of a checkpoint failed");
+                failed(
+                    ErrorCode::ToolFailed,
+                    "git could not restore the checkpoint. The log of the engine has the cause.",
+                )
+            }
+            _ => error,
+        };
+        let check = pb::CheckpointCheck::try_from(restore.check).unwrap_or(pb::CheckpointCheck::Unspecified);
+        // One check, and so one restore, of a workspace at a time.
+        let checking = self.checkpoint_line(&format!("{id}/check"));
+        let Ok(_one_check) = checking.try_lock() else {
+            return Err(failed(
+                ErrorCode::FailedPrecondition,
+                "A check of a checkpoint runs for this workspace.",
+            ));
+        };
+        checkpoint::verify(tools, &folder, &env, row.n, &row.commit_id)
+            .await
+            .map_err(hidden)?;
+        // The turns of the workspace before a check that runs outside the line.
+        let begun = self.turns_begun(id);
+        if check == pb::CheckpointCheck::Full
+            && let Checked::Needed { .. } = checkpoint::check_objects(tools, &folder, &env, row.n, &row.commit_id, TOOL_TIMEOUT)
+                .await
+                .map_err(hidden)?
+        {
+            // This cause names no path: it is the answer (section 16 rule 5).
+            return Err(failed(
+                ErrorCode::ToolFailed,
+                format!(
+                    "the check of the objects of checkpoint {} did not end in {} seconds",
+                    row.n,
+                    TOOL_TIMEOUT.as_secs()
+                ),
+            ));
+        }
         let saved = {
             let line = self.checkpoint_line(id);
             let _one_at_a_time = line.lock().await;
@@ -167,17 +292,14 @@ impl Engine {
                     "a turn of a chat of this workspace runs: the agent writes into these files",
                 ));
             }
-            // What git says can hold a path of the host: it stays in the log.
-            let hidden = |error: EngineError| match error.code {
-                ErrorCode::ToolFailed | ErrorCode::Internal => {
-                    tracing::error!(%error, workspace = %id, "a restore of a checkpoint failed");
-                    failed(
-                        ErrorCode::ToolFailed,
-                        "git could not restore the checkpoint. The log of the engine has the cause.",
-                    )
-                }
-                _ => error,
-            };
+            // A turn that started and ended while `FULL` hashed could change
+            // an object that was hashed already.
+            if self.turns_begun(id) != begun {
+                return Err(failed(
+                    ErrorCode::FailedPrecondition,
+                    "a turn of a chat of this workspace ran during the check: the agent could change these files. Restore again",
+                ));
+            }
             // Before anything is made: a reset would move the wrong branch.
             let branch = run(&tools.git, &["symbolic-ref", "--short", "-q", "HEAD"], &folder, &env, TOOL_TIMEOUT)
                 .await
@@ -194,8 +316,17 @@ impl Engine {
                     ),
                 ));
             }
-            let known = self.store(|s| s.highest_checkpoint(id))?;
-            let saved = checkpoint::restore(tools, &folder, &env, id, restore.n, known)
+            if check == pb::CheckpointCheck::Unspecified {
+                let checked = checkpoint::check_objects(tools, &folder, &env, row.n, &row.commit_id, CHECKPOINT_CHECK_WAIT)
+                    .await
+                    .map_err(hidden)?;
+                if let Checked::Needed { estimated_ms } = checked {
+                    return Ok(Outcome::CheckNeeded(pb::CheckNeeded { n: row.n, estimated_ms }));
+                }
+            }
+            let last = self.last_row(id)?;
+            let last = last.as_ref().map(|(n, commit)| (*n, commit.as_str()));
+            let saved = checkpoint::restore_row(tools, &folder, &env, id, row.n, &row.commit_id, last)
                 .await
                 .map_err(hidden)?;
             self.keep_checkpoint(id, &saved, pb::CheckpointKind::BeforeRestore, "")?;
@@ -210,6 +341,7 @@ impl Engine {
         }
         self.store(|s| s.checkpoint(id, saved.n))?
             .map(listed)
+            .map(Outcome::Checkpoint)
             .ok_or_else(|| EngineError::internal("the restore", "its checkpoint has no row"))
     }
 }

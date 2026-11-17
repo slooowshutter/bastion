@@ -950,6 +950,54 @@ async fn e408_one_refresh_at_a_time() {
     }
 }
 
+/// F1E (finding 3): a server that accepts each refresh token once. Two
+/// refreshes with one token both get a token; the old code posted the spent
+/// token a second time and got `LoginAgain`.
+#[tokio::test]
+async fn e408_waiting_refresh_does_not_spend_a_rotated_token_again() {
+    let spent = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = spent.clone();
+    let count = Arc::new(AtomicU32::new(0));
+    let counter = count.clone();
+    let server = TestServer::start(move |r| match (r.method.as_str(), r.path()) {
+        ("POST", "/token") => {
+            let given = form_of(r).get("refresh_token").cloned().unwrap_or_default();
+            let mut spent = seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if spent.contains(&given) {
+                return Reply::json_status(400, &json!({"error": "invalid_grant"}));
+            }
+            spent.push(given);
+            let n = counter.fetch_add(1, Ordering::SeqCst);
+            token_reply(
+                json!({"access_token": format!("at-{n}"), "token_type": "Bearer", "refresh_token": format!("rt-{n}"), "expires_in": 60}),
+            )
+            .delay(Duration::from_millis(200))
+        }
+        _ => Reply::status(404),
+    })
+    .await;
+    let found = discovery_of(&server, None);
+    let owner = client("c1", None);
+    let token = old_token(NOW);
+    let (a, b) = tokio::time::timeout(
+        PATIENCE,
+        futures_util::future::join(
+            refresh(&found, &owner, &token, NOW, WAITS),
+            refresh(&found, &owner, &token, NOW, WAITS),
+        ),
+    )
+    .await
+    .expect("both end in time");
+    let a = a.expect("the first refresh");
+    let b = b.expect("the second refresh is not logged out");
+    assert_eq!(a.access_token.expose(), b.access_token.expose());
+    assert_eq!(count.load(Ordering::SeqCst), 1, "one token request");
+
+    // The new refresh token is not spent: it refreshes as usual.
+    let next = refresh(&found, &owner, &b, NOW, WAITS).await.expect("the next refresh");
+    assert_eq!(next.access_token.expose(), "at-1");
+}
+
 /// A valid JSON document of exactly `size` bytes.
 fn padded(mut doc: Value, size: usize) -> String {
     doc["pad"] = json!("");

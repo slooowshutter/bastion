@@ -9,10 +9,16 @@
 pub mod add_clone;
 pub mod add_create;
 pub mod add_open;
+pub mod agent_check;
+pub mod agent_login;
+mod agents;
+pub mod apns;
 mod archive;
 pub mod attachments;
 pub mod chats;
 pub mod checkpoint;
+pub mod codex_profile;
+pub mod config_digest;
 pub mod copy;
 pub mod create;
 pub mod device_run;
@@ -31,6 +37,11 @@ pub mod names;
 pub mod ports;
 pub mod project_file;
 pub mod pulls;
+// Part 7 (CONTRACTS-7.md 7.3, 7.5): push. `push.rs` is card E707a,
+// `push_rows.rs` E707b, `push_key.rs` E717 and `apns.rs` E708.
+pub mod push;
+pub mod push_key;
+pub mod push_rows;
 mod review;
 pub mod secrets;
 pub mod shared;

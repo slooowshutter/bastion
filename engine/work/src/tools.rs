@@ -73,15 +73,14 @@ impl ToolRun {
     }
 }
 
-/// Runs `program` with `args` in `cwd`, with the environment of the engine
-/// plus `env` plus `GIT_TERMINAL_PROMPT=0`, and no input. The tool never asks
-/// a question: there is nobody to answer.
+/// Runs `program` with `args` in `cwd`, as `command` builds it, with no
+/// input.
 ///
 /// At `timeout` the whole process group of the tool is killed, and the error
 /// is `TOOL_FAILED`. A program that cannot start is `TOOL_FAILED` too, with
 /// the cause.
 pub async fn run(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)], timeout: Duration) -> Result<ToolRun, EngineError> {
-    run_with(program, args, cwd, env, timeout, None).await
+    run_with(program, args, cwd, env, timeout, None, false).await
 }
 
 /// As `run`, and everything that the tool prints on stdout goes to the new
@@ -95,7 +94,168 @@ pub async fn run_to_file(
     timeout: Duration,
     out: &Path,
 ) -> Result<ToolRun, EngineError> {
-    run_with(program, args, cwd, env, timeout, Some(out)).await
+    run_with(program, args, cwd, env, timeout, Some(out), false).await
+}
+
+/// Global options of git that take the next argument as their value.
+const GIT_OPTIONS_WITH_VALUE: [&str; 6] = ["-c", "-C", "--config-env", "--git-dir", "--work-tree", "--namespace"];
+
+/// The git commands that can take a path of a workspace: each gets
+/// `--literal-pathspecs`, so that a name is never read as a pattern
+/// (CONTRACTS-5.md section 16 rule 6, 5.7 rule 8).
+const GIT_PATH_COMMANDS: [&str; 7] = ["status", "diff", "add", "rm", "ls-files", "ls-tree", "update-index"];
+
+/// The git commands that compare the work tree or the index with something:
+/// each gets `--ignore-submodules=all`.
+const GIT_COMPARE_COMMANDS: [&str; 4] = ["status", "diff", "diff-files", "diff-index"];
+
+/// The arguments of one git process with the rules of CONTRACTS-5.md
+/// section 16 rule 6, written here once for every git command of the
+/// engine. They are enforced, not defaults: what the caller gives against
+/// them is taken out.
+///
+/// - `status`, `diff`, `diff-files` and `diff-index` get
+///   `--ignore-submodules=all`, and a `--ignore-submodules…` of the caller
+///   (before `--`) is dropped: without it git runs `git status` inside each
+///   gitlink, and that runs the programs of the inner repository's own
+///   config.
+/// - `read-tree` with `-u` gets `-c submodule.recurse=false`, so that a
+///   setting of the owner cannot make it walk in. A `-c` or `--config-env`
+///   of the caller that sets `submodule.recurse` (in any case), and a
+///   `--recurse-submodules…` or `--no-recurse-submodules` of the caller
+///   (before `--`), are dropped: the `false` of the helper always wins.
+/// - A command of `GIT_PATH_COMMANDS` gets `--literal-pathspecs`. A
+///   `--literal-pathspecs` or `--no-literal-pathspecs` of the caller is
+///   dropped: only the checkpoint's `git add -u` runs without it, through
+///   `add_update_excluding`.
+pub fn git_args(args: &[&str]) -> Vec<String> {
+    git_args_with(args, false)
+}
+
+/// `git_args`. `magic`: the one command whose pathspecs need their magic
+/// words (`add_update_excluding`): `--no-literal-pathspecs` in the place of
+/// `--literal-pathspecs`.
+fn git_args_with(args: &[&str], magic: bool) -> Vec<String> {
+    let mut at = 0;
+    while at < args.len() && args[at].starts_with('-') {
+        at += if GIT_OPTIONS_WITH_VALUE.contains(&args[at]) { 2 } else { 1 };
+    }
+    let Some(command) = args.get(at).copied() else {
+        return args.iter().map(|arg| arg.to_string()).collect();
+    };
+    let (global, rest) = args.split_at(at);
+    let rest = &rest[1..];
+    let mut out: Vec<String> = Vec::with_capacity(args.len() + 3);
+    if GIT_PATH_COMMANDS.contains(&command) {
+        out.push(if magic { "--no-literal-pathspecs" } else { "--literal-pathspecs" }.to_string());
+    }
+    let no_recurse = command == "read-tree" && rest.iter().take_while(|arg| **arg != "--").any(|arg| *arg == "-u");
+    if no_recurse {
+        out.extend(["-c".to_string(), "submodule.recurse=false".to_string()]);
+    }
+    let mut at = 0;
+    while at < global.len() {
+        let arg = global[at];
+        if GIT_OPTIONS_WITH_VALUE.contains(&arg) {
+            // The value of `-c` and its kind is never a flag of its own.
+            let value = global.get(at + 1).copied();
+            let drop = no_recurse && matches!(arg, "-c" | "--config-env") && value.is_some_and(sets_recurse);
+            if !drop {
+                out.push(arg.to_string());
+                out.extend(value.map(str::to_string));
+            }
+            at += 2;
+            continue;
+        }
+        at += 1;
+        let drop = arg == "--literal-pathspecs"
+            || arg == "--no-literal-pathspecs"
+            || (no_recurse && arg.strip_prefix("--config-env=").is_some_and(sets_recurse));
+        if !drop {
+            out.push(arg.to_string());
+        }
+    }
+    out.push(command.to_string());
+    let compares = GIT_COMPARE_COMMANDS.contains(&command);
+    if compares {
+        out.push("--ignore-submodules=all".to_string());
+    }
+    let mut paths = false;
+    for arg in rest {
+        paths = paths || *arg == "--";
+        if compares && !paths && arg.starts_with("--ignore-submodules") {
+            continue;
+        }
+        if no_recurse && !paths && (arg.starts_with("--recurse-submodules") || *arg == "--no-recurse-submodules") {
+            continue;
+        }
+        out.push(arg.to_string());
+    }
+    out
+}
+
+/// True when `setting` (`<key>[=<value>]`, the value of `-c` or
+/// `--config-env`) sets `submodule.recurse`. Git reads the section and the
+/// key of a name in any case.
+fn sets_recurse(setting: &str) -> bool {
+    let key = setting.split_once('=').map_or(setting, |(key, _)| key);
+    key.eq_ignore_ascii_case("submodule.recurse")
+}
+
+/// The one place where the engine builds a process of a tool: the
+/// environment of the engine plus `env`, `GIT_TERMINAL_PROMPT=0` (the tool
+/// never asks a question: there is nobody to answer),
+/// `GIT_NO_REPLACE_OBJECTS=1` (a `refs/replace/…` that an agent wrote must
+/// never make git read another object under the engine's ID: CONTRACTS-5.md
+/// section 16 rule 5) and `core.commitGraph=false` through
+/// `GIT_CONFIG_COUNT` (a `commit-graph` file is in `objects/info`, which the
+/// agent can write: git would take the tree and the parents of a commit
+/// from it, not from the commit; review of 14 Nov). `gh` gets them too: it
+/// runs `git`. For `git` the arguments go through `git_args`. No input; the
+/// caller sets the pipes.
+pub fn command(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)]) -> tokio::process::Command {
+    command_with(program, args, cwd, env, false)
+}
+
+fn command_with(program: &Path, args: &[&str], cwd: &Path, env: &[(String, String)], magic: bool) -> tokio::process::Command {
+    let is_git = program.file_name().is_some_and(|name| name == "git");
+    let args: Vec<String> = if is_git {
+        git_args_with(args, magic)
+    } else {
+        args.iter().map(|arg| arg.to_string()).collect()
+    };
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(&args)
+        .current_dir(cwd)
+        .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_REPLACE_OBJECTS", "1")
+        // ponytail: off for every command, so history walks of a very large
+        // repository are slower; a list of the commands that read objects if
+        // that shows.
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "core.commitGraph")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .stdin(Stdio::null());
+    command
+}
+
+/// The checkpoint's `git add -u` on the index that `env` names, with the
+/// pathspecs of the NUL-ended file `pathspecs` (`.` and one
+/// `:(exclude,literal)<path>` for each gitlink: CONTRACTS-5.md section 16
+/// rule 6). The only git command of the engine that runs without
+/// `--literal-pathspecs`, which refuses the magic words: so it takes no
+/// other argument. As `run` for the rest.
+pub(crate) async fn add_update_excluding(
+    git: &Path,
+    cwd: &Path,
+    env: &[(String, String)],
+    pathspecs: &Path,
+    timeout: Duration,
+) -> Result<ToolRun, EngineError> {
+    let from = format!("--pathspec-from-file={}", pathspecs.display());
+    run_with(git, &["add", "-u", &from, "--pathspec-file-nul"], cwd, env, timeout, None, true).await
 }
 
 async fn run_with(
@@ -105,6 +265,7 @@ async fn run_with(
     env: &[(String, String)],
     timeout: Duration,
     to_file: Option<&Path>,
+    magic: bool,
 ) -> Result<ToolRun, EngineError> {
     let name = program
         .file_name()
@@ -116,12 +277,7 @@ async fn run_with(
         }
         None => Stdio::piped(),
     };
-    let mut child = tokio::process::Command::new(program)
-        .args(args)
-        .current_dir(cwd)
-        .envs(env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+    let mut child = command_with(program, args, cwd, env, magic)
         .stdout(stdout_to)
         .stderr(Stdio::piped())
         // Its own group, so that a timeout also ends what the tool started
@@ -222,6 +378,191 @@ mod tests {
 
     fn sh() -> PathBuf {
         PathBuf::from("/bin/sh")
+    }
+
+    fn rules(args: &[&str]) -> Vec<String> {
+        git_args(args)
+    }
+
+    #[test]
+    fn e62_status_and_diff_never_walk_into_a_gitlink() {
+        assert_eq!(
+            rules(&["--no-optional-locks", "status", "--porcelain=v2", "-z"]),
+            [
+                "--literal-pathspecs",
+                "--no-optional-locks",
+                "status",
+                "--ignore-submodules=all",
+                "--porcelain=v2",
+                "-z"
+            ]
+        );
+        assert_eq!(
+            rules(&["-c", "core.quotePath=false", "diff", "a", "b"]),
+            [
+                "--literal-pathspecs",
+                "-c",
+                "core.quotePath=false",
+                "diff",
+                "--ignore-submodules=all",
+                "a",
+                "b"
+            ]
+        );
+        // A path after `--` that looks like the option is a path.
+        assert_eq!(
+            rules(&["status", "--", "--ignore-submodules=none"]),
+            [
+                "--literal-pathspecs",
+                "status",
+                "--ignore-submodules=all",
+                "--",
+                "--ignore-submodules=none"
+            ]
+        );
+    }
+
+    #[test]
+    fn e62_a_restore_read_tree_does_not_recurse_and_the_rest_is_as_given() {
+        assert_eq!(
+            rules(&["read-tree", "--reset", "-u", "c^{tree}"]),
+            ["-c", "submodule.recurse=false", "read-tree", "--reset", "-u", "c^{tree}"]
+        );
+        assert_eq!(rules(&["read-tree", "HEAD"]), ["read-tree", "HEAD"]);
+        assert_eq!(rules(&["rev-parse", "HEAD"]), ["rev-parse", "HEAD"]);
+        assert_eq!(rules(&["--version"]), ["--version"]);
+    }
+
+    /// The `false` of the helper wins over every way of the caller to set
+    /// `submodule.recurse` on a restore's `read-tree -u`.
+    #[test]
+    fn e62_a_caller_cannot_make_a_restore_read_tree_recurse() {
+        assert_eq!(
+            rules(&["-c", "core.x=1", "-c", "Submodule.Recurse=true", "read-tree", "--reset", "-u", "t"]),
+            ["-c", "submodule.recurse=false", "-c", "core.x=1", "read-tree", "--reset", "-u", "t"]
+        );
+        assert_eq!(
+            rules(&[
+                "-c",
+                "submodule.recurse",
+                "--config-env",
+                "submodule.recurse=E",
+                "--config-env=submodule.recurse=E",
+                "read-tree",
+                "--recurse-submodules",
+                "--recurse-submodules=yes",
+                "--no-recurse-submodules",
+                "-u",
+                "t",
+                "--",
+                "--recurse-submodules"
+            ]),
+            [
+                "-c",
+                "submodule.recurse=false",
+                "read-tree",
+                "-u",
+                "t",
+                "--",
+                "--recurse-submodules"
+            ]
+        );
+        // A command that the helper does not make recurse-free keeps its own.
+        assert_eq!(
+            rules(&["-c", "submodule.recurse=true", "read-tree", "HEAD"]),
+            ["-c", "submodule.recurse=true", "read-tree", "HEAD"]
+        );
+    }
+
+    #[test]
+    fn e62_every_path_is_a_name_and_a_caller_cannot_turn_that_off() {
+        assert_eq!(
+            rules(&["--no-literal-pathspecs", "add", "-u"]),
+            ["--literal-pathspecs", "add", "-u"]
+        );
+        assert_eq!(
+            rules(&["--literal-pathspecs", "add", "--pathspec-from-file=f"]),
+            ["--literal-pathspecs", "add", "--pathspec-from-file=f"]
+        );
+        assert_eq!(rules(&["ls-files", "-s", "-z"]), ["--literal-pathspecs", "ls-files", "-s", "-z"]);
+        assert_eq!(
+            rules(&["rm", "--cached", "-f", "--", "*"]),
+            ["--literal-pathspecs", "rm", "--cached", "-f", "--", "*"]
+        );
+        // The value of `-c` is a value, even when it looks like the flag.
+        assert_eq!(
+            rules(&["-c", "--no-literal-pathspecs", "rev-parse"]),
+            ["-c", "--no-literal-pathspecs", "rev-parse"]
+        );
+        // Only the checkpoint's own function runs with the magic.
+        assert_eq!(
+            git_args_with(&["add", "-u", "--pathspec-from-file=f", "--pathspec-file-nul"], true),
+            [
+                "--no-literal-pathspecs",
+                "add",
+                "-u",
+                "--pathspec-from-file=f",
+                "--pathspec-file-nul"
+            ]
+        );
+    }
+
+    #[test]
+    fn e62_a_caller_cannot_choose_another_ignore_submodules() {
+        for command in ["status", "diff", "diff-files", "diff-index"] {
+            let args = rules(&[command, "--ignore-submodules=none", "--ignore-submodules", "x"]);
+            let flags: Vec<&String> = args.iter().filter(|arg| arg.starts_with("--ignore-submodules")).collect();
+            assert_eq!(flags, ["--ignore-submodules=all"], "{command}: {args:?}");
+            assert_eq!(args.last().map(String::as_str), Some("x"));
+        }
+        assert_eq!(
+            rules(&["diff-index", "--cached", "--ignore-submodules=dirty", "HEAD"]),
+            ["diff-index", "--ignore-submodules=all", "--cached", "HEAD"]
+        );
+    }
+
+    /// A stand-in `git` that prints its arguments: what really runs.
+    #[tokio::test]
+    async fn e62_a_status_asked_with_none_runs_with_all() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let git = dir.path().join("git");
+        std::fs::write(&git, "#!/bin/sh\nprintf '%s\\n' \"$@\"\n").expect("script");
+        std::fs::set_permissions(&git, std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("mode");
+        let said = run(
+            &git,
+            &["status", "--ignore-submodules=none"],
+            dir.path(),
+            &[],
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("it ran");
+        assert_eq!(said.stdout, "--literal-pathspecs\nstatus\n--ignore-submodules=all\n");
+        let pathspecs = dir.path().join("specs");
+        let said = add_update_excluding(&git, dir.path(), &[], &pathspecs, Duration::from_secs(10))
+            .await
+            .expect("it ran");
+        assert_eq!(
+            said.stdout,
+            format!(
+                "--no-literal-pathspecs\nadd\n-u\n--pathspec-from-file={}\n--pathspec-file-nul\n",
+                pathspecs.display()
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn e62_every_tool_runs_with_replace_objects_off() {
+        let run = run(
+            &sh(),
+            &["-c", "echo $GIT_NO_REPLACE_OBJECTS"],
+            &std::env::temp_dir(),
+            &[],
+            Duration::from_secs(10),
+        )
+        .await
+        .expect("it ran");
+        assert_eq!(run.stdout, "1\n");
     }
 
     #[tokio::test]

@@ -1,0 +1,416 @@
+import PitwallKit
+import SwiftUI
+
+#if canImport(UIKit)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
+
+/// The look of the phone app as numbers: design 15, "Focus", on a phone
+/// (card A701, `design/reference/SHEET.md`). A view takes every color, size
+/// and font from here and writes no number of its own.
+enum PhoneTheme {
+    // MARK: Colors (SHEET.md "Colors")
+
+    enum Color {
+        static let bg = hex(0x000000)
+        static let surface = hex(0x0b0b0c)
+        static let raised = hex(0x131314)
+        static let hover = hex(0x19191b)
+        /// White at 8 percent.
+        static let line = SwiftUI.Color.white.opacity(0.08)
+        /// White at 14 percent.
+        static let lineStrong = SwiftUI.Color.white.opacity(0.14)
+        static let text = hex(0xf4f4f5)
+        static let body = hex(0xd0d0d4)
+        static let soft = hex(0xa0a0a6)
+        static let mute = hex(0x6c6c73)
+        static let faint = hex(0x3f3f45)
+        static let add = hex(0x74d39a)
+        static let del = hex(0xf0766b)
+        static let amber = hex(0xf0b545)
+        static let orange = hex(0xf5894d)
+        static let blue = hex(0x6ea8ff)
+        /// The placeholder of the composer.
+        static let placeholder = hex(0x55555b)
+        /// Inline code in the text of the agent: white at 9 percent.
+        static let codeWash = SwiftUI.Color.white.opacity(0.09)
+        /// The line under a file link: white at 35 percent.
+        static let linkLine = SwiftUI.Color.white.opacity(0.35)
+        /// The border of the approval card: `orange` at 50 percent.
+        static let approvalBorder = orange.opacity(0.5)
+    }
+
+    /// The color of a machine (SHEET.md, "Machines").
+    enum Machine {
+        static let home = hex(0x4ade80)
+        static let work = hex(0xf59e0b)
+    }
+
+    // MARK: Sizes of every screen
+
+    enum Metric {
+        /// The side margin of the content.
+        static let side: CGFloat = 16
+        /// The least size of a thing under the finger.
+        static let tap: CGFloat = 44
+        /// Every thin line.
+        static let hairline: CGFloat = 1
+        /// A dot of the state in a row, in a tab, at the host.
+        static let hostDotSmall: CGFloat = 6
+        static let hostDot: CGFloat = 7
+        /// The pulse of a working dot (SHEET.md "Motion"): the low end of the
+        /// fade and the time of one round.
+        static let pulseLow: Double = 0.35
+        static let pulseRound: Double = 1.6
+        /// The list has moved when it is more than this far from its top.
+        static let moved: CGFloat = 0.5
+        /// The right end of a row of tabs that is wider than the screen fades
+        /// into `bg` over this width.
+        static let tabsFade: CGFloat = 24
+        /// A button under the finger.
+        static let pressed: Double = 0.6
+        /// The side of the field that takes the keyboard and that nobody sees.
+        static let unseen: CGFloat = 1
+    }
+
+    enum Head {
+        static let height: CGFloat = 52
+        static let backIcon: CGFloat = 17
+        static let titleSize: CGFloat = 16
+        static let metaSize: CGFloat = 11.5
+        static let branchMark: CGFloat = 11
+        static let hostSize: CGFloat = 12.5
+        static let hostGap: CGFloat = 6
+        /// Between the branch mark and the branch, and before the host.
+        static let gap: CGFloat = 6
+        static let hostToButton: CGFloat = 4
+        static let terminalIcon: CGFloat = 18
+    }
+
+    enum Workspaces {
+        static let headHeight: CGFloat = 64
+        static let orgSquare: CGFloat = 34
+        static let orgRadius: CGFloat = 9
+        static let orgLetterSize: CGFloat = 15
+        static let orgGap: CGFloat = 12
+        static let orgNameSize: CGFloat = 17
+        static let orgMetaSize: CGFloat = 12.5
+        static let pillHeight: CGFloat = 30
+        static let pillSide: CGFloat = 12
+        static let pillGap: CGFloat = 6
+        static let pillSize: CGFloat = 13
+        static let groupTop: CGFloat = 28
+        static let groupTopFirst: CGFloat = 12
+        static let groupBottom: CGFloat = 6
+        static let groupSize: CGFloat = 12.5
+        static let rowMinHeight: CGFloat = 62
+        static let rowVertical: CGFloat = 11
+        static let rowDot: CGFloat = 9
+        static let rowDotGap: CGFloat = 12
+        static let rowLineGap: CGFloat = 3
+        static let nameSize: CGFloat = 16.5
+        /// Height of the first line, for the dot to sit on its middle.
+        static let nameLine: CGFloat = 20
+        static let ageSize: CGFloat = 12.5
+        static let detailSize: CGFloat = 13.5
+        static let countsSize: CGFloat = 11.5
+        static let machineSize: CGFloat = 11.5
+        static let machineDot: CGFloat = 6
+        static let machineGap: CGFloat = 5
+        static let detailGap: CGFloat = 8
+        static let washInset: CGFloat = 8
+        static let washRadius: CGFloat = 12
+        static let listBottom: CGFloat = 24
+    }
+
+    enum Chat {
+        static let tabsHeight: CGFloat = 44
+        static let tabsLeft: CGFloat = 12
+        static let tabsGap: CGFloat = 6
+        static let tabHeight: CGFloat = 32
+        /// Over and under a tab, so that the row is as high as `tabsHeight`
+        /// and grows with the tab.
+        static let tabsVertical: CGFloat = (tabsHeight - tabHeight) / 2
+        static let tabRadius: CGFloat = 16
+        static let tabSide: CGFloat = 14
+        static let tabSize: CGFloat = 13.5
+        static let tabDotGap: CGFloat = 8
+        static let listTop: CGFloat = 20
+        /// Space under the last block: as high as the fade above the
+        /// composer, so the fade never lies over the last block.
+        static let listBottom: CGFloat = 24
+        static let blockGap: CGFloat = 14
+        static let turnGap: CGFloat = 28
+        static let textSize: CGFloat = 16
+        static let textLine: CGFloat = 25
+        static let codeSize: CGFloat = 13.5
+        static let codeSide: CGFloat = 5
+        static let codeVertical: CGFloat = 2
+        static let codeRadius: CGFloat = 6
+        static let linkLineWidth: CGFloat = 1
+        static let bulletIndent: CGFloat = 18
+        static let itemGap: CGFloat = 8
+        static let toolHeight: CGFloat = 36
+        static let toolChevron: CGFloat = 13
+        static let toolGap: CGFloat = 8
+        static let toolSize: CGFloat = 14
+        static let toolStatus: CGFloat = 13
+        static let toolStatusGap: CGFloat = 4
+        static let endSize: CGFloat = 12.5
+        static let endGap: CGFloat = 10
+        static let ownerHeadSize: CGFloat = 12.5
+        static let ownerHeadGap: CGFloat = 8
+        static let ownerHeadToText: CGFloat = 6
+        static let ownerSize: CGFloat = 18
+        static let ownerLine: CGFloat = 26
+        static let fade: CGFloat = 24
+        /// The list fades into `bg` this far under the tab row.
+        static let fadeTop: CGFloat = 16
+    }
+
+    enum Approval {
+        static let radius: CGFloat = 16
+        static let border: CGFloat = 1
+        static let inside: CGFloat = 16
+        static let icon: CGFloat = 17
+        static let titleSize: CGFloat = 14.5
+        static let titleGap: CGFloat = 8
+        static let dot: CGFloat = 8
+        static let dotGap: CGFloat = 6
+        static let detailTop: CGFloat = 6
+        static let detailSize: CGFloat = 13
+        static let boxTop: CGFloat = 12
+        static let boxRadius: CGFloat = 10
+        static let boxInside: CGFloat = 12
+        static let commandSize: CGFloat = 13.5
+        static let boxMaxLines: CGFloat = 6
+        static let buttonsTop: CGFloat = 14
+        static let buttonHeight: CGFloat = 48
+        static let buttonGap: CGFloat = 8
+        static let denyShare: CGFloat = 1.0 / 3.0
+        static let buttonSize: CGFloat = 16
+    }
+
+    enum Composer {
+        static let side: CGFloat = 12
+        static let bottom: CGFloat = 8
+        static let radius: CGFloat = 22
+        static let textSize: CGFloat = 16
+        static let textLine: CGFloat = 22
+        static let textSide: CGFloat = 16
+        static let textTop: CGFloat = 13
+        static let maxLines = 6
+        static let rowHeight: CGFloat = 44
+        static let rowSide: CGFloat = 8
+        static let pillSize: CGFloat = 13.5
+        static let pillSide: CGFloat = 8
+        static let arrow: CGFloat = 11
+        static let arrowGap: CGFloat = 5
+        /// The name of the effort shrinks this far before it is cut.
+        static let effortMinScale: CGFloat = 0.7
+        static let attachIcon: CGFloat = 17
+        static let send: CGFloat = 34
+        static let sendIcon: CGFloat = 15
+    }
+
+    enum Terminal {
+        static let titleSize: CGFloat = 16
+        static let nameSize: CGFloat = 11.5
+        static let tabsHeight: CGFloat = 44
+        static let tabsLeft: CGFloat = 10
+        static let tabsGap: CGFloat = 4
+        static let tabHeight: CGFloat = 32
+        /// Over and under a tab, as in the chat.
+        static let tabsVertical: CGFloat = (tabsHeight - tabHeight) / 2
+        static let tabRadius: CGFloat = 8
+        static let tabSide: CGFloat = 10
+        static let tabDot: CGFloat = 6
+        static let tabGap: CGFloat = 8
+        static let tabTitleSize: CGFloat = 13
+        static let tabMachineSize: CGFloat = 12
+        static let viewSide: CGFloat = 8
+        static let viewTop: CGFloat = 8
+        static let fontSize: CGFloat = 11
+        static let keyBarHeight: CGFloat = 52
+        static let keyBarLeft: CGFloat = 8
+        static let keyBarRight: CGFloat = 8
+        static let keyGap: CGFloat = 6
+        static let keyHeight: CGFloat = 36
+        static let keyMinWidth: CGFloat = 44
+        /// The key of the keyboard is drawn narrower, so that the seven keys
+        /// and this one fit a phone of 402 points without a scroll.
+        static let keyboardKeyWidth: CGFloat = 36
+        static let keyRadius: CGFloat = 8
+        static let keySide: CGFloat = 6
+        static let keySize: CGFloat = 13
+        static let keyboardIcon: CGFloat = 15
+        /// The 16 ANSI colors, tuned to sit with design 15: no pure primary.
+        /// Green is the green of the prompt.
+        static let ansi: [UInt32] = [
+            0x26262a, 0xf0766b, 0x4ade80, 0xf0b545, 0x6ea8ff, 0xc39bf0, 0x62c8c8, 0xd0d0d4,
+            0x6c6c73, 0xf79a91, 0x86efac, 0xf6cd7b, 0x9cc3ff, 0xd8bcf6, 0x8fe0e0, 0xf4f4f5,
+        ]
+        static let promptGreen: UInt32 = 0x4ade80
+    }
+
+    // MARK: Text size (Dynamic Type)
+
+    /// The largest setting that the app follows: the root caps the whole
+    /// app at this size once.
+    static let largestTextSize = DynamicTypeSize.accessibility1
+
+    /// How much a size at the standard setting (`.large`) grows or shrinks
+    /// at `setting`. A fixed table, the same on the phone and on the Mac.
+    static func factor(_ setting: DynamicTypeSize) -> CGFloat {
+        switch setting {
+        case .xSmall: 0.82
+        case .small: 0.88
+        case .medium: 0.94
+        case .large: 1
+        case .xLarge: 1.12
+        case .xxLarge: 1.24
+        case .xxxLarge: 1.35
+        case .accessibility1: 1.65
+        case .accessibility2: 1.94
+        case .accessibility3: 2.35
+        case .accessibility4: 2.76
+        case .accessibility5: 3.12
+        @unknown default: 1
+        }
+    }
+
+    /// The extra space between two lines for `lineHeight` points in all at
+    /// the standard setting, for text of `size` in the system font (or the
+    /// monospaced one), both scaled by `factor`. SwiftUI of iOS 17 has no line
+    /// height: it has the space between lines.
+    static func lineSpacing(_ lineHeight: CGFloat, size: CGFloat, mono: Bool = false, factor: CGFloat) -> CGFloat {
+        max(0, lineHeight * factor - naturalLineHeight(size: size * factor, mono: mono))
+    }
+
+    /// The height of a control that is `base` points high at the standard
+    /// setting, whose text is `size` points at the standard setting: never
+    /// less than one line of its text.
+    static func controlHeight(_ base: CGFloat, text size: CGFloat, mono: Bool = false, factor: CGFloat) -> CGFloat {
+        max(base, naturalLineHeight(size: size * factor, mono: mono))
+    }
+
+    /// The height of one line of text of `size` points at the standard
+    /// setting, scaled by `factor`.
+    static func naturalLine(_ size: CGFloat, mono: Bool = false, factor: CGFloat) -> CGFloat {
+        naturalLineHeight(size: size * factor, mono: mono)
+    }
+
+    /// The font of the terminal: the system monospaced font. It does not
+    /// follow Dynamic Type: the owner will zoom a terminal on its own.
+    #if canImport(UIKit)
+    static func terminalFont() -> UIFont {
+        UIFont.monospacedSystemFont(ofSize: Terminal.fontSize, weight: .regular)
+    }
+    #elseif os(macOS)
+    static func terminalFont() -> NSFont {
+        NSFont.monospacedSystemFont(ofSize: Terminal.fontSize, weight: .regular)
+    }
+    #endif
+
+    private static func naturalLineHeight(size: CGFloat, mono: Bool) -> CGFloat {
+        #if canImport(UIKit)
+        let font = mono ? UIFont.monospacedSystemFont(ofSize: size, weight: .regular) : UIFont.systemFont(ofSize: size)
+        return font.lineHeight
+        #else
+        let font = mono ? NSFont.monospacedSystemFont(ofSize: size, weight: .regular) : NSFont.systemFont(ofSize: size)
+        return font.ascender - font.descender + font.leading
+        #endif
+    }
+
+    private static func hex(_ value: UInt32) -> SwiftUI.Color { SwiftUI.Color(hex: value) }
+}
+
+/// The font of `size` points at the standard setting, scaled by the Dynamic
+/// Type setting of the environment, and the line height that goes with it.
+private struct PhoneFontModifier: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var setting
+    var size: CGFloat
+    var weight: Font.Weight
+    var mono: Bool
+    var lineHeight: CGFloat?
+
+    func body(content: Content) -> some View {
+        let factor = PhoneTheme.factor(setting)
+        content
+            .font(.system(size: size * factor, weight: weight, design: mono ? .monospaced : .default))
+            .lineSpacing(lineHeight.map { PhoneTheme.lineSpacing($0, size: size, mono: mono, factor: factor) } ?? 0)
+    }
+}
+
+/// A frame that is at least as high as `base` points, and as one line of
+/// its text.
+private struct PhoneMinHeightModifier: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var setting
+    var base: CGFloat
+    var size: CGFloat
+    var mono: Bool
+
+    func body(content: Content) -> some View {
+        content.frame(
+            minHeight: PhoneTheme.controlHeight(base, text: size, mono: mono, factor: PhoneTheme.factor(setting)))
+    }
+}
+
+extension View {
+    /// The font of every text and icon: a size in points at the standard
+    /// setting. `lineHeight`, if given, is the height of a line at the
+    /// standard setting.
+    func phoneFont(_ size: CGFloat, _ weight: Font.Weight = .regular, mono: Bool = false, lineHeight: CGFloat? = nil)
+        -> some View
+    {
+        modifier(PhoneFontModifier(size: size, weight: weight, mono: mono, lineHeight: lineHeight))
+    }
+
+    /// A frame at least `base` points high that also holds a line of text of
+    /// `size` points, at any setting.
+    func phoneMinHeight(_ base: CGFloat, text size: CGFloat, mono: Bool = false) -> some View {
+        modifier(PhoneMinHeightModifier(base: base, size: size, mono: mono))
+    }
+}
+
+extension Color {
+    /// A color of the sRGB space from `0xRRGGBB`.
+    init(hex value: UInt32) {
+        self.init(
+            .sRGB,
+            red: Double((value >> 16) & 0xff) / 255,
+            green: Double((value >> 8) & 0xff) / 255,
+            blue: Double(value & 0xff) / 255,
+            opacity: 1)
+    }
+}
+
+// MARK: The colors of the machines (card A708)
+
+extension PhoneTheme {
+    /// The colors that a new host record takes, in order, as "#rrggbb"
+    /// (SHEET.md "Machines": Home Mac, Work Mac, This Mac).
+    static let machineColors = ["#4ade80", "#f59e0b", "#60a5fa"]
+
+    /// The color of a new record (4.7): the first of `machineColors` that no
+    /// record of `records` has (compared without regard to case), else the
+    /// first. `PhoneRoot` passes it as `colorFor` to `PhoneModel`, which
+    /// hands it to each `PairingSession` (cards A707, A703, A723).
+    @Sendable static func nextFreeColor(_ records: [HostRecord]) -> String {
+        let taken = Set(records.map { $0.colorHex.lowercased() })
+        return machineColors.first { !taken.contains($0) } ?? machineColors[0]
+    }
+
+    /// The color of a record, from its "#rrggbb" (`HostRecord.colorHex`);
+    /// a text that is not one gives `mute`. For the machine of a workspace
+    /// and of a terminal tab built from a record (card A708).
+    static func color(hex: String) -> SwiftUI.Color {
+        let digits = hex.dropFirst()
+        guard hex.hasPrefix("#"), digits.count == 6, digits.allSatisfy(\.isHexDigit), let value = UInt32(digits, radix: 16) else {
+            return Color.mute
+        }
+        return SwiftUI.Color(hex: value)
+    }
+}

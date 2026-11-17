@@ -1,0 +1,104 @@
+# XcodeGen file of the iPhone app (part 7). The code is in the Swift package
+# beside it. This file only wraps `App/` in an app bundle for iOS.
+#   xcodegen generate && xcodebuild -scheme PitwallPhone -destination "generic/platform=iOS Simulator" build
+# The build runs in the Simulator only (owner, note p7-1). It is signed ad hoc
+# ("Sign to Run Locally"): no certificate, no team and no Apple account, as
+# the Mac app bundle. With no signature at all the Keychain refuses the app
+# in the Simulator (-34018), tried by the lead on 14 Nov.
+name: PitwallPhone
+options:
+  bundleIdPrefix: dev.pitwall
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+packages:
+  PhoneApp:
+    path: .
+  PitwallKit:
+    path: ../PitwallKit
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGNING_ALLOWED: "YES"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+targets:
+  PitwallPhone:
+    type: application
+    platform: iOS
+    sources:
+      - path: App
+    dependencies:
+      - package: PhoneApp
+        product: PitwallPhoneUI
+    info:
+      path: Info.plist
+      properties:
+        CFBundleName: Pitwall
+        CFBundleDisplayName: Pitwall
+        UILaunchScreen:
+          UIColorName: ""
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        # CONTRACTS-7.md 9.3, "The app bundle".
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.pitwall.phone.pair
+            CFBundleURLSchemes:
+              - pitwall
+        NSCameraUsageDescription: Pitwall uses the camera to read the pairing code that your Mac shows.
+        # As in the Mac app: WebSocketDialer.isPlainAllowed, TailnetCheck and
+        # the address rule are the checks that hold.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        # Push through Apple is off in part 7 (7.3).
+        PitwallPush: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone
+        PRODUCT_NAME: Pitwall
+        TARGETED_DEVICE_FAMILY: "1"
+  # Taps in the Simulator (xcodebuild test).
+  PitwallPhoneUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: PitwallPhone
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: PitwallPhone
+  # Tests that need the real Keychain of the Simulator: hosted by the app,
+  # whose ad hoc signature gives it one (xcodebuild test).
+  PitwallPhoneSimTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SimTests
+    dependencies:
+      - target: PitwallPhone
+      - package: PitwallKit
+        product: PitwallKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.pitwall.phone.simtests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pitwall.app/Pitwall"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  PitwallPhone:
+    build:
+      targets:
+        PitwallPhone: all
+        PitwallPhoneUITests: [test]
+        PitwallPhoneSimTests: [test]
+    test:
+      targets:
+        - PitwallPhoneUITests
+        - PitwallPhoneSimTests

@@ -233,14 +233,16 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the row. `NotFound` for no such workspace.
+    /// Removes the row, and the tool profile of the workspace (CONTRACTS-4.md
+    /// 4.2 rule 3), in one transaction. `NotFound` for no such workspace.
     pub fn remove_workspace(&self, workspace_id: &str) -> Result<()> {
-        let changed = self
-            .conn()
-            .execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
+        let tx = rusqlite::Transaction::new_unchecked(self.conn(), TransactionBehavior::Immediate)?;
+        let changed = tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
         if changed == 0 {
             return Err(StoreError::NotFound(workspace_id.to_string()));
         }
+        tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -501,6 +503,8 @@ impl Store {
         // with its workspace (ON DELETE CASCADE).
         tx.execute("DELETE FROM chat WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute("DELETE FROM workspace WHERE workspace_id = ?1", params![workspace_id])?;
+        // The tool profile of the workspace (CONTRACTS-4.md 4.2 rule 3).
+        tx.execute("DELETE FROM tool_state WHERE workspace_id = ?1", params![workspace_id])?;
         tx.execute(
             "UPDATE intent SET done_ms = COALESCE(done_ms, ?1) WHERE intent_id = ?2",
             params![i64_of(now_ms, "done_ms")?, intent_id],

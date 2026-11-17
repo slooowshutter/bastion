@@ -101,8 +101,8 @@ fn assistant_text(text: &str) -> Value {
 }
 
 #[test]
-fn e46_the_decoder_is_version_3() {
-    assert_eq!(DECODER_VERSION, 3);
+fn e46_the_decoder_is_version_4() {
+    assert_eq!(DECODER_VERSION, 4);
 }
 
 #[test]

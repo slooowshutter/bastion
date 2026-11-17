@@ -5,6 +5,8 @@ use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use pitwall_core::{Paths, limits};
+use pitwall_protocol::pb;
+use pitwall_work::agent_check;
 
 use crate::tool;
 
@@ -31,9 +33,142 @@ pub async fn run_checks_part2(paths: &Paths) -> Vec<Check> {
 }
 
 /// The checks that part 3 adds (CONTRACTS-3.md section 13): `claude` and
-/// `chats`.
+/// `chats`; then the check `secrets` of part 4 (CONTRACTS-4.md section 17).
 pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
-    vec![claude(paths).await, chats(paths)]
+    vec![claude(paths).await, chats(paths), check_secrets(paths)]
+}
+
+/// Card E58. The checks that part 5 adds (CONTRACTS-5.md 19.1), after
+/// those of `run_checks_part3`, in this order: `codex`, then `opencode`.
+/// `home` is the home folder of the host user (the config folders of the
+/// Codex accounts are under it, 13.1). The tool adds the call to its
+/// `doctor` command (`bin/pitwall.rs`) when this card is built.
+///
+/// Each check, for the built-in entry of that name (3.2: `codex` with the
+/// command `codex`, `opencode` with `opencode`):
+///
+/// - The program: `agent_check::find_program` with `state/settings.json`
+///   of `paths` and the `PATH` of this process. Not found (no program, or
+///   `agent_status` says `found` false): `ok` true (an agent that the owner
+///   does not use is no fault), and `detail` "not installed: no
+///   <Codex|OpenCode> chat can run".
+/// - Found: `agent_check::agent_status` for the account `a` with
+///   `AGENT_STATUS_WAIT`. A found program that printed no version: `ok`
+///   false, `detail` "<program> --version printed no version". Else `ok`
+///   true and `detail` "<version>, tested" or "<version>, not tested with
+///   Pitwall (tested: <CODEX_TESTED_VERSION|OPENCODE_TESTED_VERSION>)".
+/// - For `codex`, then the login of each account: `a`, then each account
+///   of the kind `codex` of every organization of the store (by name, each
+///   once, in the order of the organizations and then of their accounts),
+///   as `; account <name>: logged in`, `logged out` or `unknown` after the
+///   detail. The store is opened with `Store::open_read_only`; a store that
+///   cannot be read gives the account `a` alone. The
+///   login is never `ok` false: a logged-out account is said, not failed.
+///
+/// No output of a command is shown, but the version.
+pub async fn run_checks_part5(paths: &Paths, home: &Path) -> Vec<Check> {
+    let settings = read_settings(&paths.settings_file()).await;
+    let mut checks = Vec::new();
+    // `codex`, then `opencode`: the order of 3.2.
+    for agent in pitwall_store::agents::built_in_agents() {
+        if matches!(agent.agent_id.as_str(), "codex" | "opencode") {
+            checks.push(program_check(paths, home, &agent, settings.clone()).await);
+        }
+    }
+    checks
+}
+
+/// One check of `run_checks_part5`, named by the `agent_id` of the
+/// built-in entry `agent`.
+async fn program_check(paths: &Paths, home: &Path, agent: &pb::Agent, settings: Option<serde_json::Value>) -> Check {
+    let name = agent.agent_id.as_str();
+    let not_installed = || check(name, true, format!("not installed: no {} chat can run", agent.name));
+    let agent_id = agent.agent_id.clone();
+    let command0 = agent.command.first().cloned().unwrap_or_default();
+    let path = std::env::var_os("PATH");
+    let found =
+        tokio::task::spawn_blocking(move || agent_check::find_program(&agent_id, &command0, settings.as_ref(), path.as_deref())).await;
+    let program = match found {
+        Ok(Some(program)) => program,
+        Ok(None) => return not_installed(),
+        Err(error) => return failed(name, format!("the search for the program did not end: {error}")),
+    };
+    let engine = agent_check::engine_env();
+    let first = status_of(agent, "a", &program, &engine, home).await;
+    if !first.found {
+        return not_installed();
+    }
+    let tested = if agent.kind() == pb::AgentKind::Codex {
+        limits::CODEX_TESTED_VERSION
+    } else {
+        limits::OPENCODE_TESTED_VERSION
+    };
+    let (ok, mut detail) = match first.version.as_str() {
+        "" => (false, format!("{} --version printed no version", program.display())),
+        version if first.tested => (true, format!("{version}, tested")),
+        version => (true, format!("{version}, not tested with Pitwall (tested: {tested})")),
+    };
+    if agent.kind() == pb::AgentKind::Codex {
+        for account in codex_accounts(paths).await {
+            let login = if account == "a" {
+                first.login()
+            } else {
+                status_of(agent, &account, &program, &engine, home).await.login()
+            };
+            let said = match login {
+                pb::AgentLogin::LoggedIn => "logged in",
+                pb::AgentLogin::LoggedOut => "logged out",
+                pb::AgentLogin::Unknown | pb::AgentLogin::Unspecified => "unknown",
+            };
+            detail.push_str(&format!("; account {account}: {said}"));
+        }
+    }
+    check(name, ok, detail)
+}
+
+/// `agent_check::agent_status` of `program` for one account, with the
+/// environment of a chat of that account, in `home`.
+async fn status_of(agent: &pb::Agent, account: &str, program: &Path, engine: &[(String, String)], home: &Path) -> pb::AgentStatus {
+    let env = agent_check::agent_env(engine, agent, home, account);
+    agent_check::agent_status(agent, account, Some(program), &env, home, limits::AGENT_STATUS_WAIT).await
+}
+
+/// `a`, then the name of each account of the kind `codex` of every
+/// organization, each once, in the order of the organizations and then of
+/// their accounts. A store that cannot be read gives `a` alone.
+async fn codex_accounts(paths: &Paths) -> Vec<String> {
+    let store = paths.store();
+    let read =
+        tokio::task::spawn_blocking(move || pitwall_store::Store::open_read_only(&store).and_then(|store| store.organizations())).await;
+    let mut accounts = vec!["a".to_string()];
+    match read {
+        Ok(Ok(organizations)) => {
+            for account in organizations.iter().flat_map(|organization| &organization.accounts) {
+                if account.agent == "codex" && !accounts.contains(&account.name) {
+                    accounts.push(account.name.clone());
+                }
+            }
+        }
+        Ok(Err(error)) => tracing::warn!(%error, "the store cannot be read: the login of account a alone"),
+        Err(error) => tracing::warn!(%error, "the read of the store did not end: the login of account a alone"),
+    }
+    accounts
+}
+
+/// `state/settings.json`, parsed. A file that is not there, or that is not
+/// JSON, is `None`: the programs are then looked for in the `PATH` alone.
+async fn read_settings(file: &Path) -> Option<serde_json::Value> {
+    let raw = match tokio::fs::read(file).await {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            tracing::warn!(file = %file.display(), %error, "the settings file cannot be read");
+            return None;
+        }
+    };
+    serde_json::from_slice(&raw)
+        .inspect_err(|error| tracing::warn!(file = %file.display(), %error, "the settings file is not JSON"))
+        .ok()
 }
 
 /// The check `secrets` (CONTRACTS-4.md section 17): it passes when the
@@ -45,8 +180,113 @@ pub async fn run_checks_part3(paths: &Paths) -> Vec<Check> {
 /// and prints none: it names the count of slots only. Card E409 adds it to
 /// the list of checks.
 pub fn check_secrets(paths: &Paths) -> Check {
-    let _ = paths;
-    pitwall_core::not_built("E409")
+    const NAME: &str = "secrets";
+    let folder = paths.state().join("secrets");
+    let file = folder.join("secrets.json");
+    let meta = match std::fs::symlink_metadata(&folder) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check(NAME, true, "no secrets folder: no secret is set".to_string());
+        }
+        Err(error) => return failed(NAME, format!("the secrets folder {}: {error}", folder.display())),
+    };
+    if !meta.is_dir() {
+        return failed(NAME, format!("{} is not a folder", folder.display()));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o700 {
+        return failed(
+            NAME,
+            format!("the secrets folder {} has mode {mode:04o} and not 0700", folder.display()),
+        );
+    }
+    let meta = match std::fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check(NAME, true, "the secrets folder has mode 0700 and no secrets file".to_string());
+        }
+        Err(error) => return failed(NAME, format!("the secrets file {}: {error}", file.display())),
+    };
+    let mode = meta.permissions().mode() & 0o777;
+    if !meta.is_file() || mode != 0o600 {
+        return failed(
+            NAME,
+            format!("the secrets file {} has mode {mode:04o} and not 0600", file.display()),
+        );
+    }
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) => return failed(NAME, format!("the secrets file {}: {error}", file.display())),
+    };
+    match secrets_count(&bytes) {
+        Some(count) => check(
+            NAME,
+            true,
+            format!("the secrets file has mode 0600, parses, and holds {count} slots"),
+        ),
+        None => failed(
+            NAME,
+            "The secrets file does not parse. Move it away; the engine then starts with no secrets, and each server asks for its secret again.",
+        ),
+    }
+}
+
+/// The count of slots of a file of the form of CONTRACTS-4.md 7.1, or
+/// `None` when it has another form. No value is looked at but for its type,
+/// and no error text is kept: a serde error can quote a value.
+fn secrets_count(bytes: &[u8]) -> Option<usize> {
+    let json: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if json.get("version")?.as_u64()? != 1 {
+        return None;
+    }
+    let secrets = json.get("secrets")?.as_object()?;
+    secrets.values().all(serde_json::Value::is_string).then_some(secrets.len())
+}
+
+/// The check `host-key` (CONTRACTS-7.md 3.1, 8.2): it passes when
+/// `state/host_key.p8` (`pitwall_net::keys::key_file`) is missing (the next
+/// start of the engine makes it), or has mode 0600 and parses as a host key
+/// (`HostKey::from_pkcs8`); the detail then holds the fingerprint of its
+/// public key (64 lower-case hex characters). It fails, with what is wrong,
+/// for another mode, a file that does not parse, or a symbolic link (the
+/// engine refuses a link and would not start), and changes nothing. It
+/// prints nothing of the private key. Card E706 adds it to the list of
+/// checks.
+pub fn check_host_key(paths: &Paths) -> Check {
+    const NAME: &str = "host-key";
+    let file = pitwall_net::keys::key_file(&paths.state());
+    let meta = match std::fs::symlink_metadata(&file) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return check(NAME, true, format!("no host key at {}: the next start makes it", file.display()));
+        }
+        Err(error) => return failed(NAME, format!("the host key file {}: {error}", file.display())),
+    };
+    if meta.file_type().is_symlink() {
+        return failed(NAME, format!("the host key file {} is a link", file.display()));
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode != 0o600 {
+        return failed(
+            NAME,
+            format!("the host key file {} has mode {mode:04o} and not 0600", file.display()),
+        );
+    }
+    let bytes = match std::fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) => return failed(NAME, format!("the host key file {}: {error}", file.display())),
+    };
+    match pitwall_net::keys::HostKey::from_pkcs8(&bytes) {
+        Ok(key) => check(
+            NAME,
+            true,
+            format!("the host key file {} parses; fingerprint {}", file.display(), key.fingerprint()),
+        ),
+        Err(error) => failed(
+            NAME,
+            format!("the host key file {} does not parse: {}", file.display(), error.message),
+        ),
+    }
 }
 
 /// The agent is found, and `claude --version` prints its version. That
@@ -369,11 +609,111 @@ mod tests {
         assert_eq!(nearest_existing(&missing), Some(dir));
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e58_the_codex_detail_names_an_account_of_two_rows_once() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path().join("root"));
+        let home = dir.path().join("home");
+        std::fs::create_dir_all(home.join(".codex-b")).expect("folder");
+        std::fs::write(home.join(".codex-b/logged-in"), "").expect("write");
+        // `/bin/sh` in the place of `codex`: a program that is not new starts
+        // at once (a new script can wait past `AGENT_STATUS_WAIT` for the scan
+        // of new files of this Mac). `sh login status` runs the script `login`
+        // of its folder, the home folder.
+        std::fs::write(home.join("login"), "[ -f \"$CODEX_HOME/logged-in\" ]\n").expect("write");
+        std::fs::create_dir_all(paths.state()).expect("state");
+        std::fs::write(
+            paths.settings_file(),
+            r#"{"agent_paths":{"codex":"/bin/sh","opencode":"/no/such/opencode"}}"#,
+        )
+        .expect("settings");
+        let store = pitwall_store::Store::open(&paths.store(), 1).expect("store");
+        let mut organization = store.first_organization().expect("the first organization");
+        for name in ["b", "b"] {
+            organization.accounts.push(pb::AgentAccount {
+                account_id: pitwall_protocol::ids::new_id(),
+                agent: "codex".into(),
+                name: name.into(),
+            });
+        }
+        store.update_organization(&organization).expect("accounts");
+        drop(store);
+        let checks = run_checks_part5(&paths, &home).await;
+        assert!(
+            checks[0].detail.ends_with("; account a: logged out; account b: logged in"),
+            "{:?}",
+            checks[0]
+        );
+        assert_eq!(checks[0].detail.matches("account b").count(), 1, "{:?}", checks[0]);
+    }
+
     #[test]
     fn e12_a_missing_state_folder_fails_with_a_cause() {
         let paths = Paths::new("/pitwall-e12-no-such-root");
         let found = state_folder(&paths);
         assert!(!found.ok);
         assert!(found.detail.contains("state"));
+    }
+
+    /// A public host key of the vectors, for the tests that need a file.
+    fn e706_host_pkcs8() -> Vec<u8> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/keys/vectors.json");
+        let vectors: serde_json::Value = serde_json::from_slice(&std::fs::read(path).expect("the vectors")).expect("JSON");
+        let text = vectors["host"]["pkcs8"].as_str().expect("pkcs8");
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
+            .collect()
+    }
+
+    #[test]
+    fn e706_a_host_key_with_mode_0400_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let file = pitwall_net::keys::key_file(&paths.state());
+        std::fs::write(&file, e706_host_pkcs8()).expect("write");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o400)).expect("mode");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "0400 is not 0600: {}", found.detail);
+        assert!(found.detail.contains("0400"), "{}", found.detail);
+    }
+
+    #[test]
+    fn e706_a_dangling_host_key_link_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let file = pitwall_net::keys::key_file(&paths.state());
+        std::os::unix::fs::symlink("/no/such/host_key.p8", &file).expect("link");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "a dangling link is not a missing file: {}", found.detail);
+        assert!(found.detail.contains("link"), "{}", found.detail);
+    }
+
+    #[test]
+    fn e706_a_link_to_a_host_key_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        std::fs::create_dir_all(paths.state()).expect("state");
+        let target = paths.state().join("real_key.p8");
+        std::fs::write(&target, e706_host_pkcs8()).expect("write");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).expect("mode");
+        let file = pitwall_net::keys::key_file(&paths.state());
+        std::os::unix::fs::symlink(&target, &file).expect("link");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "a link fails even to a good key: {}", found.detail);
+        assert!(found.detail.contains("link"), "{}", found.detail);
+    }
+
+    #[test]
+    fn e706_a_host_path_that_cannot_be_read_fails() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let paths = Paths::new(dir.path());
+        // `state` is a regular file, so the host key path is not reachable and
+        // the error is not `NotFound`: it must fail, not pass as missing.
+        std::fs::write(paths.state(), b"not a folder").expect("state");
+        let found = check_host_key(&paths);
+        assert!(!found.ok, "a path that cannot be read is not missing: {}", found.detail);
     }
 }

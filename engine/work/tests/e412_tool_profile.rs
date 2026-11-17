@@ -837,3 +837,31 @@ async fn e412_subagents_max() {
     upserted(&w, &one_more).await;
     w.stop().await;
 }
+
+/// Code check 2, finding 16: `ALWAYS` is for the key of an outside tool,
+/// whose hub name holds `__`, and for `hub:run_agent`. The old code took it
+/// for any other `hub:` name.
+#[tokio::test(flavor = "multi_thread")]
+async fn e412_always_refused_for_a_hub_name_that_is_no_tool() {
+    let w = P4World::new().await;
+    let organization = w.organization();
+    for key in ["hub:foo", "hub:run_agnt"] {
+        let error = w.refused(&app(), set_body(&organization, "", key, ToolState::Always)).await;
+        assert_eq!(error.code(), ErrorCode::InvalidArgument, "ALWAYS for {key}: {error:?}");
+        assert!(stored_states(&w, key).is_empty(), "a refused command writes nothing: {key}");
+    }
+    w.stop().await;
+}
+
+/// Code check 2, finding 15: a tool of the hub has no `builtin:` key, so a
+/// locked tool cannot be turned off by that way. The old code took the key.
+#[tokio::test(flavor = "multi_thread")]
+async fn e412_a_hub_name_is_no_builtin_key() {
+    let w = P4World::new().await;
+    let organization = w.organization();
+    let key = "builtin:claude:mcp__pitwall__workspace_info";
+    let error = w.refused(&app(), set_body(&organization, "", key, ToolState::Off)).await;
+    assert_eq!(error.code(), ErrorCode::InvalidArgument, "{error:?}");
+    assert!(stored_states(&w, key).is_empty());
+    w.stop().await;
+}
