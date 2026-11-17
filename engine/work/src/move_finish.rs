@@ -75,7 +75,9 @@ impl Engine {
     ///    every chat and checkpoint row has the manifest's `workspace_id`,
     ///    the set of `chat_id` equals `manifest.chat_ids`, every (agent,
     ///    account) of a chat row is in `needs`, every `native_session_id`
-    ///    passes `move_chats_out::session_id_ok` or is empty, and no
+    ///    of a chat of `claude` or `codex` passes
+    ///    `move_chats_out::session_id_ok` or is empty (any other chat's is
+    ///    cleared, never refused: CONTRACTS-8.md 8.5), and no
     ///    `chat_id` is here in another workspace;
     /// 3. the project of the lacks: an existing one; a clone
     ///    (`clone_project`, the login of the organization, `CLONE_TIMEOUT`);
