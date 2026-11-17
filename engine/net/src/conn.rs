@@ -193,7 +193,7 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
                 command_id: command.command_id,
                 result: Some(pb::command_result::Result::Error(error.to_pb())),
             };
-            send_result(&outbox, refused).await;
+            send_result(&outbox, refused, version).await;
             continue;
         }
         // The commands of an approver run here, before the upper engine
@@ -212,7 +212,7 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
                     )),
                 },
             };
-            send_result(&outbox, result).await;
+            send_result(&outbox, result, version).await;
             continue;
         }
         let registry = &host.registry;
@@ -224,24 +224,26 @@ async fn command_loop(host: Host, caller: oneshot::Receiver<(Caller, u32)>, mut 
                 let (outbox, caller) = (outbox.clone(), caller.clone());
                 tokio::spawn(async move {
                     let result = upper.execute_from(command, &caller).await;
-                    send_result(&outbox, result).await;
+                    send_result(&outbox, result, version).await;
                 });
                 continue;
             }
             Some(upper) => upper.execute_from(command, &caller).await,
             None => registry.execute(command).await,
         };
-        send_result(&outbox, result).await;
+        send_result(&outbox, result, version).await;
     }
     if let Some(upper) = host.registry.upper() {
         upper.connection_closed(&caller);
     }
 }
 
-/// Sends the result of a command. One that fits in no message frame is
-/// answered with an error for that command: a client must not wait for ever
-/// for a result that cannot come.
-async fn send_result(outbox: &Outbox, result: pb::CommandResult) {
+/// Sends the result of a command, as the version of the connection has it
+/// (CONTRACTS-8.md 3.3). One that fits in no message frame is answered with
+/// an error for that command: a client must not wait for ever for a result
+/// that cannot come.
+async fn send_result(outbox: &Outbox, mut result: pb::CommandResult, version: u32) {
+    version::rewrite_result(version, &mut result);
     let command_id = result.command_id.clone();
     match send(outbox, FromHost::CommandResult(result)).await {
         Ok(()) => {}
@@ -554,6 +556,7 @@ async fn subscribe_to(
                 id,
                 handle,
                 subscribe.position,
+                version,
                 outbox.clone(),
             )),
             session: None,
@@ -624,10 +627,11 @@ async fn host_stream(registry: Registry, handle: u16, version: u32, outbox: Outb
             match subscription.events.recv().await {
                 // An event that the snapshot already holds.
                 Ok((seq, _)) if seq <= subscription.seq => {}
-                Ok((seq, event)) => {
+                Ok((seq, mut event)) => {
                     let Some(seq) = numbers.number(seq, &event) else {
                         continue;
                     };
+                    version::rewrite_host_event(version, &mut event);
                     if send(
                         &outbox,
                         FromHost::HostEvent(pb::HostEvent {
@@ -759,8 +763,16 @@ async fn device_stream(registry: Registry, caller: Caller, handle: u16, outbox: 
 
 /// The `session:` stream of one subscriber (CONTRACTS-3.md section 11.2):
 /// a reset or `resume_current`, the stored events that it does not hold,
-/// then each event as it comes.
-async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut position: Option<pb::Position>, outbox: Outbox) {
+/// then each event as it comes. Each event is as the version of the
+/// connection has it (CONTRACTS-8.md 3.3).
+async fn session_stream(
+    registry: Registry,
+    chat_id: String,
+    handle: u16,
+    mut position: Option<pb::Position>,
+    version: u32,
+    outbox: Outbox,
+) {
     let handle = u32::from(handle);
     let ended = |error: EngineError| {
         FromHost::StreamError(pb::StreamError {
@@ -769,7 +781,8 @@ async fn session_stream(registry: Registry, chat_id: String, handle: u16, mut po
             ended: true,
         })
     };
-    let event = |event: pb::AgentEvent| {
+    let event = |mut event: pb::AgentEvent| {
+        version::rewrite_agent_event(version, &mut event);
         FromHost::SessionEvent(pb::SessionEvent {
             handle,
             event: Some(event),
@@ -853,10 +866,12 @@ fn welcome(host: &Host, version: u32) -> pb::Welcome {
         os: pitwall_core::OS.to_string(),
         arch: pitwall_core::ARCH.to_string(),
         // "keeper": the terminals of this engine live through its restart
-        // (CONTRACTS-2.md section 8.1).
+        // (CONTRACTS-2.md section 8.1). "move": it takes the commands of a
+        // move, which exist from protocol 2 on (CONTRACTS-8.md 3.3, 3.4).
         features: ["terminals"]
             .into_iter()
             .chain(host.registry.has_keeper_now().then_some("keeper"))
+            .chain((version >= 2).then_some("move"))
             .map(str::to_string)
             .collect(),
         limits: Some(pb::Limits {
@@ -902,4 +917,532 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod s8_tests {
+    //! Shared change S8 (CONTRACTS-8.md 3.3): what a client of version 1
+    //! gets of part 8, beside one of version 2 on the same kind of host. The
+    //! upper engine is a stand-in that answers with the values of part 8:
+    //! these tests are about the wire, not about a move.
+
+    use std::path::PathBuf;
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    use pitwall_core::Paths;
+    use pitwall_protocol::ids::new_id;
+    use pitwall_protocol::message::{HostFrame, decode_host, encode_client};
+    use pitwall_protocol::pb::agent_event::Body as EventBody;
+    use pitwall_protocol::pb::command_result::Result as Outcome;
+    use pitwall_protocol::pb::host_event::Event;
+    use pitwall_protocol::pb::{CheckpointKind, WorkspaceState, WorkspaceStep};
+    use pitwall_term::registry::{RegistryOptions, SessionSubscription, Upper};
+
+    use super::*;
+    use crate::carrier::{CarrierRx, CarrierTx};
+    use crate::local::{self, LocalListener, LocalRx, LocalTx};
+
+    const PATIENCE: Duration = Duration::from_secs(20);
+
+    /// What the stand-in answers to a command that reaches it and that it
+    /// has no value for: the commands of a move.
+    const REACHED: &str = "the upper engine took this command";
+
+    /// The checkpoint kinds that the stand-in sends: the two of part 8, and
+    /// one of before, which no version changes.
+    const KINDS: [CheckpointKind; 3] = [CheckpointKind::BeforeMove, CheckpointKind::BeforeMoveIn, CheckpointKind::TurnEnd];
+
+    fn workspace(state: WorkspaceState, step: WorkspaceStep) -> pb::Workspace {
+        pb::Workspace {
+            workspace_id: new_id(),
+            name: "caracas".into(),
+            state: state as i32,
+            step: step as i32,
+            moved_to_host_id: new_id(),
+            moved_ms: 1_794_400_000_000,
+            came_from_host_id: new_id(),
+            move_id: new_id(),
+            ..Default::default()
+        }
+    }
+
+    fn checkpoint_event(seq: u64, kind: CheckpointKind) -> pb::AgentEvent {
+        pb::AgentEvent {
+            seq,
+            body: Some(EventBody::Checkpoint(pb::CheckpointEvent {
+                n: 1,
+                kind: kind as i32,
+                ..Default::default()
+            })),
+            ..Default::default()
+        }
+    }
+
+    fn checkpoint(kind: CheckpointKind) -> pb::Checkpoint {
+        pb::Checkpoint {
+            n: 1,
+            kind: kind as i32,
+            ..Default::default()
+        }
+    }
+
+    fn move_commands() -> [Body; 8] {
+        [
+            Body::PreviewMove(pb::PreviewMove::default()),
+            Body::MoveOutPrepare(pb::MoveOutPrepare::default()),
+            Body::MoveRead(pb::MoveRead::default()),
+            Body::MoveOutFinish(pb::MoveOutFinish::default()),
+            Body::MoveCancel(pb::MoveCancel::default()),
+            Body::MoveInBegin(pb::MoveInBegin::default()),
+            Body::MoveWrite(pb::MoveWrite::default()),
+            Body::MoveInFinish(pb::MoveInFinish::default()),
+        ]
+    }
+
+    /// An upper engine that answers with the values of part 8: a workspace
+    /// in `MOVING`, checkpoints and events of the kinds of a move, and one
+    /// chat whose stream holds a stored, an open and a live event of them.
+    struct PartEight {
+        chat_id: String,
+        live: broadcast::Sender<pb::AgentEvent>,
+    }
+
+    impl Upper for PartEight {
+        fn takes(&self, command: &pb::Command, _local: bool) -> bool {
+            command.body.is_some()
+        }
+
+        fn beside(&self, _command: &pb::Command) -> bool {
+            false
+        }
+
+        fn execute(&self, command: pb::Command, _local: bool) -> Pin<Box<dyn Future<Output = pb::CommandResult> + Send>> {
+            let result = match command.body {
+                Some(Body::RetryWorkspace(_)) => Outcome::Workspace(workspace(WorkspaceState::Moving, WorkspaceStep::MoveOut)),
+                Some(Body::ListCheckpoints(_)) => Outcome::Checkpoints(pb::CheckpointList {
+                    checkpoints: KINDS.map(checkpoint).to_vec(),
+                }),
+                Some(Body::RestoreCheckpoint(_)) => Outcome::Checkpoint(checkpoint(CheckpointKind::BeforeMoveIn)),
+                Some(Body::ReadEvents(_)) => Outcome::Events(pb::EventList {
+                    events: (1..).zip(KINDS).map(|(seq, kind)| checkpoint_event(seq, kind)).collect(),
+                    first_seq: 1,
+                }),
+                _ => Outcome::Error(EngineError::new(ErrorCode::FailedPrecondition, REACHED).to_pb()),
+            };
+            Box::pin(async move {
+                pb::CommandResult {
+                    command_id: command.command_id,
+                    result: Some(result),
+                }
+            })
+        }
+
+        fn refresh(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+            Box::pin(async {})
+        }
+
+        fn watch_git(
+            &self,
+            _workspace_id: String,
+        ) -> Pin<Box<dyn Future<Output = Result<watch::Receiver<pb::GitState>, EngineError>> + Send>> {
+            Box::pin(async { Err(EngineError::not_found("no git here")) })
+        }
+
+        fn watch_session(
+            &self,
+            chat_id: String,
+            _position: Option<pb::Position>,
+            _lagged: bool,
+        ) -> Pin<Box<dyn Future<Output = Result<SessionSubscription, EngineError>> + Send>> {
+            if chat_id != self.chat_id {
+                return Box::pin(async move { Err(EngineError::not_found(format!("no chat {chat_id}"))) });
+            }
+            // One stored event, then the end of the replay.
+            let (stored, replay) = mpsc::channel(1);
+            let sent = stored.try_send(Ok(checkpoint_event(1, CheckpointKind::BeforeMove)));
+            let subscription = SessionSubscription {
+                epoch: 65_536,
+                reset: Some((
+                    pb::ResetReason::First,
+                    pb::SessionReset {
+                        chat: Some(pb::Chat {
+                            chat_id,
+                            last_seq: 1,
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                )),
+                replay,
+                open: vec![checkpoint_event(0, CheckpointKind::BeforeMoveIn)],
+                events: self.live.subscribe(),
+            };
+            Box::pin(async move {
+                sent.map_err(|error| EngineError::internal("the replay of a test", error))?;
+                Ok(subscription)
+            })
+        }
+    }
+
+    struct TestHost {
+        _dir: tempfile::TempDir,
+        _stopping: watch::Sender<bool>,
+        socket: PathBuf,
+        registry: Registry,
+        upper: Arc<PartEight>,
+        device_id: String,
+        token: String,
+    }
+
+    impl TestHost {
+        /// A host on the local socket, with a workspace in `MOVING` and one
+        /// in `MOVED` in its snapshot, and one token device.
+        async fn start() -> TestHost {
+            let dir = tempfile::Builder::new().prefix("pw-s8-").tempdir_in("/tmp").expect("temp dir");
+            let paths = Paths::new(dir.path());
+            let mut options = RegistryOptions::new(paths.clone());
+            options.shell = vec!["/bin/sh".into()];
+            let registry = Registry::load(options).await.expect("the registry");
+            let upper = Arc::new(PartEight {
+                chat_id: new_id(),
+                live: broadcast::channel(16).0,
+            });
+            registry.set_upper(upper.clone());
+            registry.publish(|snapshot| {
+                snapshot.workspaces = vec![
+                    workspace(WorkspaceState::Moving, WorkspaceStep::MoveOut),
+                    workspace(WorkspaceState::Moved, WorkspaceStep::Unspecified),
+                ];
+                None
+            });
+            let devices = DeviceStore::open(&paths.devices_file()).expect("the devices");
+            let device_id = new_id();
+            let token = devices.issue(&device_id, "MacBook").expect("a token");
+            let (stopping, stopped) = watch::channel(false);
+            let host = Host {
+                name: "Test Host".into(),
+                build: pitwall_core::BUILD.into(),
+                devices,
+                registry: registry.clone(),
+                stopping: stopped,
+            };
+            let socket = paths.socket();
+            let listener = LocalListener::bind(&socket).expect("the local socket");
+            tokio::spawn(async move {
+                while let Ok((rx, tx)) = listener.accept().await {
+                    tokio::spawn(serve(rx, tx, "s8 test client".into(), Via::Local, host.clone()));
+                }
+            });
+            TestHost {
+                _dir: dir,
+                _stopping: stopping,
+                socket,
+                registry,
+                upper,
+                device_id,
+                token,
+            }
+        }
+    }
+
+    /// A client with no client code: a `hello` of version 1 has no
+    /// `protocol_min`, as a client of before part 7 sends it.
+    struct Raw {
+        rx: LocalRx,
+        tx: LocalTx,
+    }
+
+    impl Raw {
+        async fn connect(host: &TestHost, version: u32) -> Raw {
+            Raw::open(host, version).await.0
+        }
+
+        /// The connection and its `welcome`.
+        async fn open(host: &TestHost, version: u32) -> (Raw, pb::Welcome) {
+            let (rx, tx) = local::connect(&host.socket).await.expect("connect");
+            let mut raw = Raw { rx, tx };
+            raw.send(FromClient::Hello(pb::Hello {
+                protocol: version,
+                protocol_min: if version >= 2 { 1 } else { 0 },
+                build: "another-build".into(),
+                device_id: host.device_id.clone(),
+                token: host.token.clone(),
+                session_id: new_id(),
+                ..Default::default()
+            }))
+            .await;
+            match raw.message().await {
+                FromHost::Welcome(welcome) => {
+                    assert_eq!(welcome.protocol, version);
+                    (raw, welcome)
+                }
+                other => panic!("not a welcome: {other:?}"),
+            }
+        }
+
+        async fn send(&mut self, body: FromClient) {
+            let frame = encode_client(&pb::ClientMessage { body: Some(body) }).expect("encodes");
+            self.tx.send(Bytes::from(frame)).await.expect("send");
+        }
+
+        async fn message(&mut self) -> FromHost {
+            loop {
+                let frame = tokio::time::timeout(PATIENCE, self.rx.recv())
+                    .await
+                    .expect("the host sent something in time")
+                    .expect("no error")
+                    .expect("the host stays");
+                match decode_host(&frame).expect("a frame of the host decodes") {
+                    HostFrame::Message(message) => return message.body.expect("a message with a body"),
+                    HostFrame::Output { .. } => {}
+                }
+            }
+        }
+
+        async fn command(&mut self, body: Body) -> Outcome {
+            let command_id = new_id();
+            self.send(FromClient::Command(pb::Command {
+                command_id: command_id.clone(),
+                body: Some(body),
+            }))
+            .await;
+            loop {
+                if let FromHost::CommandResult(result) = self.message().await
+                    && result.command_id == command_id
+                {
+                    return result.result.expect("a result");
+                }
+            }
+        }
+
+        async fn subscribe(&mut self, handle: u32, stream: StreamName) {
+            self.send(FromClient::Subscribe(pb::Subscribe {
+                handle,
+                stream: stream.to_string(),
+                position: None,
+            }))
+            .await;
+        }
+
+        /// The checkpoint kind of the next event of a `session:` stream.
+        async fn session_kind(&mut self) -> i32 {
+            let event = match self.message().await {
+                FromHost::SessionEvent(event) => event.event.expect("an event"),
+                other => panic!("not a session event: {other:?}"),
+            };
+            match event.body {
+                Some(EventBody::Checkpoint(checkpoint)) => checkpoint.kind,
+                other => panic!("not a checkpoint event: {other:?}"),
+            }
+        }
+    }
+
+    /// What one client of `version` gets of the values of part 8.
+    #[derive(Default)]
+    struct Seen {
+        /// From `retry_workspace`, then the two of the `host` snapshot, then
+        /// a `workspace_upserted`.
+        workspaces: Vec<pb::Workspace>,
+        /// From `list_checkpoints`, `restore_checkpoint`, `read_events`,
+        /// then a stored, an open and a live event of the `session:` stream.
+        kinds: Vec<i32>,
+        /// The answers to the eight commands of a move.
+        moves: Vec<pb::Error>,
+    }
+
+    async fn seen(version: u32) -> Seen {
+        let host = TestHost::start().await;
+        let mut raw = Raw::connect(&host, version).await;
+        let mut seen = Seen::default();
+        for body in move_commands() {
+            match raw.command(body).await {
+                Outcome::Error(error) => seen.moves.push(error),
+                other => panic!("not an error: {other:?}"),
+            }
+        }
+        match raw.command(Body::RetryWorkspace(pb::RetryWorkspace::default())).await {
+            Outcome::Workspace(workspace) => seen.workspaces.push(workspace),
+            other => panic!("not a workspace: {other:?}"),
+        }
+        match raw.command(Body::ListCheckpoints(pb::ListCheckpoints::default())).await {
+            Outcome::Checkpoints(list) => seen.kinds.extend(list.checkpoints.iter().map(|c| c.kind)),
+            other => panic!("not checkpoints: {other:?}"),
+        }
+        match raw.command(Body::RestoreCheckpoint(pb::RestoreCheckpoint::default())).await {
+            Outcome::Checkpoint(checkpoint) => seen.kinds.push(checkpoint.kind),
+            other => panic!("not a checkpoint: {other:?}"),
+        }
+        match raw.command(Body::ReadEvents(pb::ReadEvents::default())).await {
+            Outcome::Events(list) => seen.kinds.extend(list.events.iter().map(|event| match &event.body {
+                Some(EventBody::Checkpoint(checkpoint)) => checkpoint.kind,
+                other => panic!("not a checkpoint event: {other:?}"),
+            })),
+            other => panic!("not events: {other:?}"),
+        }
+
+        raw.subscribe(1, StreamName::Host).await;
+        match raw.message().await {
+            FromHost::ResumeReset(pb::ResumeReset {
+                state: Some(pb::resume_reset::State::Host(reset)),
+                ..
+            }) => seen.workspaces.extend(reset.snapshot.expect("a snapshot").workspaces),
+            other => panic!("not a host reset: {other:?}"),
+        }
+        let moving_in = workspace(WorkspaceState::Moving, WorkspaceStep::MoveIn);
+        host.registry.publish(|_| Some(Event::WorkspaceUpserted(moving_in)));
+        match raw.message().await {
+            FromHost::HostEvent(pb::HostEvent {
+                event: Some(Event::WorkspaceUpserted(workspace)),
+                ..
+            }) => seen.workspaces.push(workspace),
+            other => panic!("not a workspace event: {other:?}"),
+        }
+
+        raw.subscribe(2, StreamName::Session(host.upper.chat_id.clone())).await;
+        match raw.message().await {
+            FromHost::ResumeReset(reset) => assert_eq!(reset.handle, 2),
+            other => panic!("not a session reset: {other:?}"),
+        }
+        // The stored event, then the open one.
+        for _ in 0..2 {
+            let kind = raw.session_kind().await;
+            seen.kinds.push(kind);
+        }
+        host.upper
+            .live
+            .send(checkpoint_event(2, CheckpointKind::BeforeMove))
+            .expect("the stream listens");
+        let kind = raw.session_kind().await;
+        seen.kinds.push(kind);
+        seen
+    }
+
+    fn states(workspaces: &[pb::Workspace]) -> Vec<(i32, i32)> {
+        workspaces.iter().map(|w| (w.state, w.step)).collect()
+    }
+
+    /// `Welcome.features` has `move` on a connection of version 2, after
+    /// the features of before, and not on version 1 (3.3, 3.4).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_welcome_has_move() {
+        let host = TestHost::start().await;
+        let (_new, welcome) = Raw::open(&host, 2).await;
+        assert_eq!(welcome.features, ["terminals", "move"]);
+        let (_old, welcome) = Raw::open(&host, 1).await;
+        assert_eq!(welcome.features, ["terminals"]);
+    }
+
+    /// Version 1 gets no command, no field and no value of a move, and
+    /// version 2 gets each of them (3.3).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_v1_gets_no_move() {
+        let old = seen(1).await;
+        assert_eq!(old.moves.len(), 8);
+        for error in &old.moves {
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (ErrorCode::InvalidArgument as i32, "This command needs protocol 2.")
+            );
+        }
+        assert_eq!(old.workspaces.len(), 4);
+        for workspace in &old.workspaces {
+            let move_fields = (
+                workspace.moved_to_host_id.as_str(),
+                workspace.moved_ms,
+                workspace.came_from_host_id.as_str(),
+                workspace.move_id.as_str(),
+            );
+            assert_eq!(move_fields, ("", 0, "", ""), "{workspace:?}");
+        }
+        let kinds_of_part_8 = [CheckpointKind::BeforeMove as i32, CheckpointKind::BeforeMoveIn as i32];
+        assert!(old.kinds.iter().all(|kind| !kinds_of_part_8.contains(kind)), "{:?}", old.kinds);
+
+        // Version 2: each command of a move passes the version check and
+        // reaches the upper engine; the fields are sent as they are.
+        let new = seen(2).await;
+        assert_eq!(new.moves.len(), 8);
+        for error in &new.moves {
+            assert_eq!(
+                (error.code, error.message.as_str()),
+                (ErrorCode::FailedPrecondition as i32, REACHED)
+            );
+        }
+        assert_eq!(new.workspaces.len(), 4);
+        for workspace in &new.workspaces {
+            assert!(
+                !workspace.moved_to_host_id.is_empty()
+                    && workspace.moved_ms > 0
+                    && !workspace.came_from_host_id.is_empty()
+                    && !workspace.move_id.is_empty(),
+                "{workspace:?}"
+            );
+        }
+    }
+
+    /// On version 1, `MOVING` is `ARCHIVING`, the steps of a move are
+    /// `ARCHIVE`, and the two checkpoint kinds of a move are
+    /// `BEFORE_ARCHIVE`, in snapshots, `host` events, command results and
+    /// the `session:` stream; `MOVED` and the values of before stay. Version
+    /// 2 gets every value as it is (3.3).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn s8_v1_moving_is_archiving() {
+        use CheckpointKind::{BeforeArchive, BeforeMove, BeforeMoveIn, TurnEnd};
+        use WorkspaceState::{Archiving, Moved, Moving};
+        use WorkspaceStep::{Archive, MoveIn, MoveOut, Unspecified};
+        let pair = |state: WorkspaceState, step: WorkspaceStep| (state as i32, step as i32);
+        let kinds = |kinds: &[CheckpointKind]| kinds.iter().map(|kind| *kind as i32).collect::<Vec<_>>();
+
+        let old = seen(1).await;
+        assert_eq!(
+            states(&old.workspaces),
+            [
+                pair(Archiving, Archive),
+                pair(Archiving, Archive),
+                pair(Moved, Unspecified),
+                pair(Archiving, Archive)
+            ]
+        );
+        assert_eq!(
+            old.kinds,
+            kinds(&[
+                BeforeArchive,
+                BeforeArchive,
+                TurnEnd,
+                BeforeArchive,
+                BeforeArchive,
+                BeforeArchive,
+                TurnEnd,
+                BeforeArchive,
+                BeforeArchive,
+                BeforeArchive
+            ])
+        );
+
+        let new = seen(2).await;
+        assert_eq!(
+            states(&new.workspaces),
+            [
+                pair(Moving, MoveOut),
+                pair(Moving, MoveOut),
+                pair(Moved, Unspecified),
+                pair(Moving, MoveIn)
+            ]
+        );
+        assert_eq!(
+            new.kinds,
+            kinds(&[
+                BeforeMove,
+                BeforeMoveIn,
+                TurnEnd,
+                BeforeMoveIn,
+                BeforeMove,
+                BeforeMoveIn,
+                TurnEnd,
+                BeforeMove,
+                BeforeMoveIn,
+                BeforeMove
+            ])
+        );
+    }
 }
