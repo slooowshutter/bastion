@@ -529,6 +529,7 @@ struct A917RealEngineTests {
                 let allow = find(tab, ChatBlockID.choice(firstRequest, "allowOnce"))
                 #expect(allow.map { abs($0.frame.height - Theme.Chat.approvalButtonHeight) < 0.5 } == true, "Allow: \(String(describing: allow?.frame))")
             }
+            try rig.picture("a917-approval-card.png")
             #expect(a917Choices(tab).contains { $0.request == firstRequest && $0.button == "deny" })
 
             // Allow: the command runs and the card shows its result.
@@ -536,7 +537,7 @@ struct A917RealEngineTests {
             try await a917Eventually("the first turn ended") { rig.turnsEnded(1) }
             let afterAllow = rig.text(of: tab)
             #expect(a917Choices(tab).filter { $0.request == firstRequest }.isEmpty, "the card was answered: \(afterAllow)")
-            #expect(afterAllow.contains("42"), "the command's output and the answer: \(afterAllow)")
+            #expect(afterAllow.contains("42") && afterAllow.contains("done"), "the command ran, and its output: \(afterAllow)")
             try rig.picture("a917-approval-allowed.png")
 
             // A second turn: the same command, denied.
@@ -550,7 +551,7 @@ struct A917RealEngineTests {
             try await a917Eventually("the second turn ended") { rig.turnsEnded(2) }
             let afterDeny = rig.text(of: tab)
             #expect(a917Choices(tab).isEmpty, "no card waits: \(afterDeny)")
-            #expect(afterDeny.contains("The command was rejected before execution"), "the denial: \(afterDeny)")
+            #expect(afterDeny.contains("denied") && afterDeny.contains("The command was rejected before execution"), "the denial: \(afterDeny)")
             try rig.picture("a917-approval-denied.png")
         }
     }
