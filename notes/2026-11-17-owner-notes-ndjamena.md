@@ -66,3 +66,9 @@ Answer: every account of `claude-lb` shares the chats (its `projects` folder is 
 > yeah delete old design only good design is what is in the testing-ui
 
 Answer: two cards. A920 deletes design 15's window (its shell, rail, drawers, peek window, `--focus`), makes the dock the app's only window, and retires or moves to the dock every test that used design 15. A921 keeps one set of values: the web's, with the theme always set; the values of design 15 go. Both wait for the 5-hour window of account a (88 percent at 16:36, it resets at 19:49), or start at once on an account with room.
+
+## Note 90: never delete testing-ui
+
+> and of course never delete the testing-ui folder
+
+Answer: kept as a rule. Cards A920 and A921 forbid any change to `testing-ui/`; it stays the reference of the design, and design 15's deletion touches only `apple/MacApp`.
