@@ -1,0 +1,403 @@
+import AppKit
+import PitwallKit
+
+/// Where a dragged tab would land.
+public enum DockDropTarget: Equatable, Sendable {
+    /// Into the tab bar of a group, at this index.
+    case tabs(group: String, index: Int)
+    /// Into a group, at the end of its tabs.
+    case center(String)
+    /// Into a new group on this side of a group.
+    case edge(String, DockEdge)
+    /// Into a new group along this whole edge of the dock.
+    case dockEdge(DockEdge)
+}
+
+/// The dock (card A905): the layout drawn as groups of tabs, the sashes
+/// between them, and the drag of a tab from one place to another. It draws
+/// what `model` holds and changes it only through the model's operations. It
+/// holds every panel's view for the life of the dock, and draws again with
+/// the new tokens each time the style changes.
+@MainActor
+public final class DockView: NSView {
+    private struct TabDrag {
+        let panel: String
+        let source: String
+        /// Where the pointer holds the tab, from the tab's top left.
+        let grab: CGPoint
+        let size: CGSize
+        var target: DockDropTarget?
+    }
+
+    public private(set) var model: DockLayout
+    public private(set) var tokens: StyleTokens
+    /// Called after each change that the person made, so it can be saved.
+    public var onChange: ((DockLayout) -> Void)?
+    public private(set) var placement = DockPlacement()
+    /// Every panel, in the order given: the "+" lists the closed ones so.
+    public let panels: [DockPanel]
+    private let byID: [String: DockPanel]
+    /// What "Reset the layout" goes back to: the layout given at the start.
+    private let standard: DockLayout
+    private let style: StyleModel
+    private var groupViews: [String: DockGroupView] = [:]
+    private let overlay = DockDropOverlay()
+    private var drag: TabDrag?
+    private var sashDrag: (sash: DockSash, start: DockLayout, from: CGPoint)?
+
+    /// `layout` is the first layout and the one "Reset the layout" goes back
+    /// to. A tab whose panel is not in `panels` is closed.
+    public init(panels: [DockPanel], layout: DockLayout, style: StyleModel) {
+        self.panels = panels
+        let byID = Dictionary(panels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        self.byID = byID
+        self.style = style
+        tokens = style.tokens
+        standard = DockView.known(layout, in: byID)
+        model = standard
+        super.init(frame: .zero)
+        addSubview(overlay)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override public var isFlipped: Bool { true }
+
+    /// `layout` without the tabs of panels that this dock does not have.
+    private static func known(_ layout: DockLayout, in panels: [String: DockPanel]) -> DockLayout {
+        var layout = layout
+        for id in layout.panels where panels[id] == nil { layout.close(id) }
+        return layout
+    }
+
+    public func panel(_ id: String) -> DockPanel? {
+        byID[id]
+    }
+
+    /// The panels with no tab, in the order of `panels`.
+    public var closedPanels: [DockPanel] {
+        let open = Set(model.panels)
+        return panels.filter { !open.contains($0.id) }
+    }
+
+    /// The room of the groups: apart, they keep the gap from the window's
+    /// edges too; flush, they meet the title bar on a line (as the web does).
+    public var rootRect: CGRect {
+        tokens.flush
+            ? CGRect(x: 0, y: DockMetrics.line, width: bounds.width, height: max(0, bounds.height - DockMetrics.line))
+            : CGRect(x: tokens.gap, y: 0, width: max(0, bounds.width - tokens.gap * 2), height: max(0, bounds.height - tokens.gap))
+    }
+
+    /// The panel being dragged, if a drag is on.
+    public var draggedPanel: String? { drag?.panel }
+    /// Where the dragged tab would land now.
+    public var dropTarget: DockDropTarget? { drag?.target }
+
+    // MARK: Changes
+
+    /// Applies one operation of the model, then draws and reports the result.
+    public func change(_ body: (inout DockLayout) -> Void) {
+        var next = model
+        body(&next)
+        guard next != model else { return }
+        model = next
+        place()
+        onChange?(model)
+    }
+
+    /// Shows `layout` in place of the one shown, without reporting it: a
+    /// saved layout read at the start. Its tabs of unknown panels are closed,
+    /// and a layout with no tab left changes nothing.
+    public func use(_ layout: DockLayout) {
+        let known = DockView.known(layout, in: byID)
+        guard !known.groups.isEmpty else { return }
+        model = known
+        place()
+    }
+
+    /// Goes back to the layout given at the start.
+    public func reset() {
+        cancelDrag()
+        change { $0 = standard }
+    }
+
+    func toggleMaximize(_ group: String) {
+        change { layout in
+            if layout.maximized == nil { layout.maximize(group) } else { layout.restore() }
+        }
+    }
+
+    @objc private func styleChanged(_ note: Notification) {
+        tokens = style.tokens
+        place()
+    }
+
+    // MARK: Placing
+
+    override public func layout() {
+        super.layout()
+        place()
+    }
+
+    private func place() {
+        placement = model.placement(in: rootRect, gap: tokens.groupGap)
+        let shown = Set(placement.groups.map(\.id))
+        for (id, view) in groupViews where !shown.contains(id) {
+            view.show(nil)
+            view.removeFromSuperview()
+            groupViews[id] = nil
+        }
+        for placed in placement.groups {
+            guard let group = model.group(placed.id) else { continue }
+            let view =
+                groupViews[placed.id]
+                ?? {
+                    let view = DockGroupView(group: group, tokens: tokens)
+                    view.dock = self
+                    addSubview(view, positioned: .below, relativeTo: overlay)
+                    groupViews[placed.id] = view
+                    return view
+                }()
+            view.frame = placed.rect
+            view.update(group, tokens: tokens, front: byID[group.active]?.view)
+        }
+        overlay.frame = bounds
+        overlay.tokens = tokens
+        overlay.needsDisplay = true
+        needsDisplay = true
+        window?.invalidateCursorRects(for: self)
+    }
+
+    /// The tabs of the group `id`, in this view.
+    public func tabRects(of id: String) -> [CGRect] {
+        guard let view = groupViews[id] else { return [] }
+        return view.tabRects.map { view.convert($0, to: self) }
+    }
+
+    /// The view of the group `id`, while it is shown.
+    func groupView(_ id: String) -> DockGroupView? {
+        groupViews[id]
+    }
+
+    // MARK: Drawing
+
+    override public func draw(_ dirtyRect: NSRect) {
+        if tokens.flush {
+            // The 1-point spaces between flush groups show the line.
+            tokens.frame.color().setFill()
+            bounds.fill()
+            tokens.lineColor.setFill()
+            bounds.fill(using: .sourceOver)
+            return
+        }
+        tokens.window.color().setFill()
+        bounds.fill()
+        // The shadows under groups apart (the outer items of `panelShadow`).
+        for placed in placement.groups {
+            Depth.outer(tokens.panelShadow, of: placed.rect, radius: tokens.panelRadius, fill: tokens.window.color())
+        }
+    }
+
+    // MARK: Sashes
+
+    private func grabRect(_ sash: DockSash) -> CGRect {
+        let row = sash.axis == .row
+        let thin = row ? sash.rect.width : sash.rect.height
+        let grow = max(0, DockMetrics.sashGrab - thin) / 2
+        return sash.rect.insetBy(dx: row ? -grow : 0, dy: row ? 0 : -grow)
+    }
+
+    private func sash(at point: CGPoint) -> DockSash? {
+        placement.sashes.first { grabRect($0).contains(point) }
+    }
+
+    override public func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        if bounds.contains(local), sash(at: local) != nil { return self }
+        return super.hitTest(point)
+    }
+
+    override public func resetCursorRects() {
+        for sash in placement.sashes {
+            addCursorRect(grabRect(sash), cursor: sash.axis == .row ? .resizeLeftRight : .resizeUpDown)
+        }
+    }
+
+    override public func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let sash = sash(at: point) else { return }
+        sashDrag = (sash, model, point)
+    }
+
+    override public func mouseDragged(with event: NSEvent) {
+        guard let (sash, start, from) = sashDrag else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        var next = start
+        // The room lets two shares move too: without it they cannot become points.
+        next.resize(
+            at: sash.path, sash: sash.index, by: sash.axis == .row ? point.x - from.x : point.y - from.y, minimum: DockLayout.minimumGroup,
+            room: sash.length)
+        model = next
+        place()
+    }
+
+    override public func mouseUp(with event: NSEvent) {
+        guard sashDrag != nil else { return }
+        sashDrag = nil
+        onChange?(model)
+    }
+
+    // MARK: Dragging a tab
+
+    func beginDrag(panel: String, from group: String, grab: CGPoint, size: CGSize, at point: CGPoint) {
+        drag = TabDrag(panel: panel, source: group, grab: grab, size: size, target: nil)
+        groupViews[group]?.needsDisplay = true
+        moveDrag(to: point)
+    }
+
+    func moveDrag(to point: CGPoint) {
+        guard var current = drag else { return }
+        current.target = target(at: point, panel: current.panel, source: current.source)
+        drag = current
+        overlay.highlight = current.target.flatMap(highlight)
+        overlay.ghost = byID[current.panel].map { ($0, CGRect(origin: CGPoint(x: point.x - current.grab.x, y: point.y - current.grab.y), size: current.size)) }
+        overlay.needsDisplay = true
+    }
+
+    func endDrag(at point: CGPoint) {
+        moveDrag(to: point)
+        guard let done = drag else { return }
+        cancelDrag()
+        switch done.target {
+        case .tabs(let group, let index): change { $0.move(done.panel, to: group, at: index) }
+        case .center(let group): change { $0.move(done.panel, to: group, at: Int.max) }
+        case .edge(let group, let edge): change { $0.move(done.panel, to: group, edge: edge) }
+        case .dockEdge(let edge): change { $0.move(done.panel, toDockEdge: edge) }
+        case nil: return
+        }
+    }
+
+    func cancelDrag() {
+        guard let source = drag?.source else { return }
+        groupViews[source]?.needsDisplay = true
+        drag = nil
+        overlay.highlight = nil
+        overlay.ghost = nil
+        overlay.needsDisplay = true
+    }
+
+    /// In order: over the tabs or the "+" of a bar, into it before the tab
+    /// under the pointer; in the band along an edge of the whole dock, a new
+    /// group along that edge; over the rest of a bar, at its end; over a
+    /// group, an edge zone splits it and the middle joins it. A target where
+    /// a drop would change nothing is no target.
+    private func target(at point: CGPoint, panel: String, source: String) -> DockDropTarget? {
+        guard bounds.contains(point) else { return nil }
+        let placed = placement.groups.first { $0.rect.contains(point) }
+        if let placed, let view = groupViews[placed.id], let index = view.tabSlot(at: convert(point, to: view)) {
+            return .tabs(group: placed.id, index: index)
+        }
+        if let edge = dockEdge(at: point), changes({ $0.move(panel, toDockEdge: edge) }) { return .dockEdge(edge) }
+        guard let placed, let group = model.group(placed.id) else { return nil }
+        let rect = placed.rect
+        if point.y < rect.minY + tokens.tabBar { return .tabs(group: placed.id, index: group.tabs.count) }
+        let own = placed.id == source
+        let content = CGRect(x: rect.minX, y: rect.minY + tokens.tabBar, width: rect.width, height: rect.height - tokens.tabBar)
+        let across = (point.x - content.minX) / content.width
+        let down = (point.y - content.minY) / content.height
+        let near = [(DockEdge.left, across), (.right, 1 - across), (.top, down), (.bottom, 1 - down)]
+            .filter { $0.1 < DockMetrics.edgeZone }
+            .min { $0.1 < $1.1 }
+        if let edge = near?.0 { return own && group.tabs.count == 1 ? nil : .edge(placed.id, edge) }
+        return own ? nil : .center(placed.id)
+    }
+
+    /// The edge of the whole dock whose band holds `point`, the nearest one
+    /// when two do. The band reaches out over the gap at the window's edges.
+    private func dockEdge(at point: CGPoint) -> DockEdge? {
+        let root = rootRect
+        let distances: [(DockEdge, CGFloat)] = [
+            (.left, point.x - root.minX), (.right, root.maxX - point.x), (.top, point.y - root.minY), (.bottom, root.maxY - point.y),
+        ]
+        return distances.filter { $0.1 < DockMetrics.dockEdgeBand }.min { $0.1 < $1.1 }?.0
+    }
+
+    /// True when `body` would change the layout.
+    private func changes(_ body: (inout DockLayout) -> Void) -> Bool {
+        var next = model
+        body(&next)
+        return next != model
+    }
+
+    /// What lights up for a target, as Dockview shows it: the whole group to
+    /// join it, the half on the side of an edge, the tab it goes before, or
+    /// the band along the edge of the dock where the new group will go.
+    public func highlight(for target: DockDropTarget) -> CGRect? {
+        switch target {
+        case .center(let id):
+            return placement.rect(of: id)
+        case .edge(let id, let edge):
+            guard let rect = placement.rect(of: id) else { return nil }
+            let half = CGSize(width: (rect.width / 2).rounded(), height: (rect.height / 2).rounded())
+            switch edge {
+            case .left: return CGRect(x: rect.minX, y: rect.minY, width: half.width, height: rect.height)
+            case .right: return CGRect(x: rect.maxX - half.width, y: rect.minY, width: half.width, height: rect.height)
+            case .top: return CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: half.height)
+            case .bottom: return CGRect(x: rect.minX, y: rect.maxY - half.height, width: rect.width, height: half.height)
+            }
+        case .tabs(let id, let index):
+            let tabs = tabRects(of: id)
+            if tabs.indices.contains(index) { return tabs[index] }
+            guard let rect = placement.rect(of: id), let last = tabs.last else { return nil }
+            // After the last tab: the rest of the bar.
+            return CGRect(x: last.maxX, y: last.minY, width: max(0, rect.maxX - last.maxX - tokens.tabBlock), height: last.height)
+        case .dockEdge(let edge):
+            let root = rootRect
+            let band = DockMetrics.dockEdgeBand
+            switch edge {
+            case .left: return CGRect(x: root.minX, y: root.minY, width: band, height: root.height)
+            case .right: return CGRect(x: root.maxX - band, y: root.minY, width: band, height: root.height)
+            case .top: return CGRect(x: root.minX, y: root.minY, width: root.width, height: band)
+            case .bottom: return CGRect(x: root.minX, y: root.maxY - band, width: root.width, height: band)
+            }
+        }
+    }
+}
+
+/// Drawn over the groups and never hit: the drop target and the dragged tab.
+@MainActor
+final class DockDropOverlay: NSView {
+    var tokens = StyleTokens.of(Themes.all[0].id)
+    var highlight: CGRect?
+    var ghost: (panel: DockPanel, rect: CGRect)?
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let highlight {
+            let radius = min(DockMetrics.dropRadius, tokens.panelRadius)
+            let shape = NSBezierPath(roundedRect: highlight.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+            tokens.text.color(DockMetrics.dropFillAlpha).setFill()
+            shape.fill()
+            tokens.text.color(DockMetrics.dropBorderAlpha).setStroke()
+            shape.lineWidth = DockMetrics.line
+            shape.stroke()
+        }
+        guard let ghost else { return }
+        let context = NSGraphicsContext.current?.cgContext
+        context?.saveGState()
+        context?.setAlpha(DockMetrics.ghostAlpha)
+        context?.beginTransparencyLayer(auxiliaryInfo: nil)
+        // It lifts off the dock as a card does (`cardShadow`).
+        let radius = tokens.corner(tokens.spec.tabRadius, height: ghost.rect.height)
+        Depth.outer(tokens.cardShadow, of: ghost.rect, radius: radius, fill: tokens.raised.color())
+        DockTabArt(tokens: tokens).draw(
+            ghost.panel, in: ghost.rect, front: true, hover: false, close: false, closeHover: false, surface: tokens.raised.color())
+        Depth.inner(tokens.cardShadow, of: ghost.rect, radius: radius)
+        context?.endTransparencyLayer()
+        context?.restoreGState()
+    }
+}

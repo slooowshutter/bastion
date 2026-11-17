@@ -25,6 +25,10 @@ import PitwallMacUI
 //   PitwallApp --fixture --size 1512x945       the size of the screenshot
 //   PitwallApp --fixture --nested              the chat also has an engine question and a nested run, with its tab
 //   PitwallApp --fixture --agents              the workspace also has a Codex chat and an OpenCode chat (part 5); the Codex chat shows
+//   PitwallApp --fixture --dock                the window of Graphite Dock (v11) with sample panels, in place of design 15. Its
+//                                              layout is saved in ~/Library/Application Support/Pitwall/dock/ (none with --screenshot)
+//   PitwallApp --fixture --dock --screenshot out.png  draws the dock window into a PNG and ends
+//   PitwallApp --fixture --theme <id>          that theme in front for this run only, in defaults of their own that the run clears
 
 let arguments = CommandLine.arguments
 
@@ -326,33 +330,62 @@ guard arguments.contains("--fixture") else {
 
 MainActor.assumeIsolated {
     do {
-        var drawer: DrawerKind?
-        if let name = value(after: "--drawer") {
-            guard let kind = DrawerKind(rawValue: name) else { fail("unknown drawer \(name)") }
-            drawer = kind
+        // `--theme`: the theme in front for this run, in a model of its own,
+        // so the run saves nothing into the owner's settings (card A905).
+        var style = styleModel
+        if let id = value(after: "--theme") {
+            guard Themes.named(id) != nil else { fail("unknown theme \(id): \(Themes.all.map(\.id).joined(separator: ", "))") }
+            let suite = "pitwall.fixture-theme"
+            guard let defaults = UserDefaults(suiteName: suite) else { fail("no defaults \(suite)") }
+            defaults.removePersistentDomain(forName: suite)
+            style = StyleModel(defaults: defaults)
+            style.select(id)
         }
-        var panel: Fixture.Panel?
-        if let name = value(after: "--panel") {
-            guard let kind = Fixture.Panel(rawValue: name) else { fail("unknown panel \(name): list, add, project or organization") }
-            panel = kind
+        var size = Theme.Metric.referenceSize
+        if let text = value(after: "--size") {
+            let parts = text.split(separator: "x").compactMap { Double($0) }
+            guard parts.count == 2 else { fail("--size wants WIDTHxHEIGHT") }
+            size = NSSize(width: parts[0], height: parts[1])
         }
-        // The window of design 15, with the chat in the middle (card A23).
-        let fixture = try Fixture.chatWindow(
-            drawer: drawer, panel: panel, nested: arguments.contains("--nested"), agents: arguments.contains("--agents"))
-        let shell = fixture.shell
 
-        if let path = value(after: "--screenshot") {
-            var size = Theme.Metric.referenceSize
-            if let text = value(after: "--size") {
-                let parts = text.split(separator: "x").compactMap { Double($0) }
-                guard parts.count == 2 else { fail("--size wants WIDTHxHEIGHT") }
-                size = NSSize(width: parts[0], height: parts[1])
+        let controller: NSWindowController
+        let kept: AnyObject
+        if arguments.contains("--dock") {
+            // The window of Graphite Dock (v11), card A905.
+            let dock = try Fixture.dockWindow(style: style)
+            if let path = value(after: "--screenshot") {
+                guard let content = dock.window?.contentView else { fail("the dock window has no content") }
+                try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
+                exit(0)
             }
-            // A terminal draws only in a window. This one never comes on the screen.
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
-            window.contentView = shell
-            try Snapshotter.png(of: shell, size: size).write(to: URL(fileURLWithPath: path))
-            exit(0)
+            dock.keepLayout(in: DockStore(directory: URL.applicationSupportDirectory.appending(path: "Pitwall/dock", directoryHint: .isDirectory)))
+            controller = dock
+            kept = dock
+        } else {
+            var drawer: DrawerKind?
+            if let name = value(after: "--drawer") {
+                guard let kind = DrawerKind(rawValue: name) else { fail("unknown drawer \(name)") }
+                drawer = kind
+            }
+            var panel: Fixture.Panel?
+            if let name = value(after: "--panel") {
+                guard let kind = Fixture.Panel(rawValue: name) else { fail("unknown panel \(name): list, add, project or organization") }
+                panel = kind
+            }
+            // The window of design 15, with the chat in the middle (card A23).
+            let fixture = try Fixture.chatWindow(
+                drawer: drawer, panel: panel, nested: arguments.contains("--nested"), agents: arguments.contains("--agents"))
+            let shell = fixture.shell
+
+            if let path = value(after: "--screenshot") {
+                // A terminal draws only in a window. This one never comes on the screen.
+                let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: true)
+                window.contentView = shell
+                try Snapshotter.png(of: shell, size: size).write(to: URL(fileURLWithPath: path))
+                exit(0)
+            }
+            controller = FocusWindowController(shell: shell)
+            kept = fixture
         }
 
         let app = NSApplication.shared
@@ -367,10 +400,9 @@ MainActor.assumeIsolated {
             let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
             windowItem.submenu = NSMenu(title: "Window")
             menu.addItem(windowItem)
-            menu.addItem(DevMenu.make(style: styleModel))
+            menu.addItem(DevMenu.make(style: style))
             app.mainMenu = menu
         #endif
-        let controller = FocusWindowController(shell: shell)
         if arguments.contains("--background") {
             // For a look by a script: the window opens behind the other
             // apps and does not take the keyboard from the person.
@@ -379,8 +411,8 @@ MainActor.assumeIsolated {
             controller.showWindow(nil)
             app.activate(ignoringOtherApps: true)
         }
-        // The fixture lives as long as the program.
-        withExtendedLifetime(fixture) {
+        // The fixture and its window live as long as the program.
+        withExtendedLifetime((kept, controller, style)) {
             app.run()
         }
     } catch {

@@ -1,0 +1,161 @@
+import AppKit
+import OSLog
+import PitwallKit
+
+private let dockLogger = Logger(subsystem: "pitwall", category: "dock")
+
+/// The content of the dock's window: a title bar as the web's header (the
+/// workspace's name, the branch with its glyph), and the dock under it.
+@MainActor
+final class DockRootView: NSView {
+    let dock: DockView
+    private let style: StyleModel
+    private let title: String
+    private let branch: String
+    /// Called after each layout, when the window may have changed its size.
+    var onLayout: (() -> Void)?
+
+    init(title: String, branch: String, dock: DockView, style: StyleModel) {
+        self.title = title
+        self.branch = branch
+        self.dock = dock
+        self.style = style
+        super.init(frame: .zero)
+        addSubview(dock)
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isFlipped: Bool { true }
+
+    @objc private func styleChanged(_ note: Notification) {
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar))
+        onLayout?()
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let tokens = style.tokens
+        tokens.window.color().setFill()
+        bounds.fill()
+        // A window on the screen has its own buttons there. A picture of it
+        // has none: it gets the web's three lights.
+        if window?.isVisible != true {
+            for (index, color) in DockMetrics.lights.enumerated() {
+                let x = DockMetrics.lightsLead + CGFloat(index) * DockMetrics.lightsSpacing
+                color.color().setFill()
+                NSBezierPath(
+                    ovalIn: CGRect(
+                        x: x, y: (DockMetrics.titleBar - DockMetrics.lightsSize) / 2, width: DockMetrics.lightsSize, height: DockMetrics.lightsSize)
+                ).fill()
+            }
+        }
+        let size = DockMetrics.windowTitle
+        let name = NSAttributedString(
+            string: title,
+            attributes: [.font: tokens.font(size, .semibold), .foregroundColor: tokens.text.color(), .kern: DockMetrics.titleTracking * size])
+        let nameSize = name.size()
+        name.draw(at: CGPoint(x: DockMetrics.titleLead, y: ((DockMetrics.titleBar - nameSize.height) / 2).rounded()))
+        guard !branch.isEmpty else { return }
+        let glyph = CGRect(
+            x: DockMetrics.titleLead + ceil(nameSize.width) + DockMetrics.titleSpacing, y: (DockMetrics.titleBar - DockMetrics.branchGlyph) / 2,
+            width: DockMetrics.branchGlyph, height: DockMetrics.branchGlyph)
+        DockGlyph.branch.draw(in: glyph, size: DockMetrics.branchGlyph, color: tokens.soft.color())
+        let text = NSAttributedString(string: branch, attributes: [.font: tokens.font(DockMetrics.branchFont), .foregroundColor: tokens.soft.color()])
+        text.draw(at: CGPoint(x: glyph.maxX + DockMetrics.branchSpacing, y: ((DockMetrics.titleBar - text.size().height) / 2).rounded()))
+    }
+}
+
+/// The window of Graphite Dock (v11): the title bar and the dock, in the
+/// theme in front. Its content fills the whole window under a clear title
+/// bar, with the window's buttons in the middle of the dock's title bar.
+@MainActor
+public final class DockWindowController: NSWindowController {
+    public let dock: DockView
+    let root: DockRootView
+    private let style: StyleModel
+    private let workspaceID: String
+
+    /// `layout` is the first layout and the one "Reset the layout" goes back
+    /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
+    public init(title: String, branch: String, workspaceID: String, panels: [DockPanel], layout: DockLayout, style: StyleModel) {
+        self.style = style
+        self.workspaceID = workspaceID
+        dock = DockView(panels: panels, layout: layout, style: style)
+        root = DockRootView(title: title, branch: branch, dock: dock, style: style)
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: Theme.Metric.referenceSize),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.title = title
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
+        // Every theme is dark: menus and the window's buttons follow.
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.backgroundColor = style.tokens.window.color()
+        window.minSize = NSSize(width: Theme.Metric.windowMinWidth, height: Theme.Metric.windowMinHeight)
+        window.isReleasedWhenClosed = false
+        window.contentView = root
+        window.center()
+        super.init(window: window)
+        root.onLayout = { [weak self] in self?.placeButtons() }
+        root.layoutSubtreeIfNeeded()
+        NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { nil }
+
+    @objc private func styleChanged(_ note: Notification) {
+        window?.backgroundColor = style.tokens.window.color()
+    }
+
+    /// Goes back to the default layout (the Dev menu's "Reset the layout").
+    public func resetLayout() {
+        dock.reset()
+    }
+
+    /// Shows the layout that `store` saved for this workspace, if a sound one
+    /// is there, and saves each change into it from now on. A save that fails
+    /// is logged with its cause.
+    public func keepLayout(in store: DockStore) {
+        if let saved = store.load(workspace: workspaceID) { dock.use(saved) }
+        let workspace = workspaceID
+        dock.onChange = { layout in
+            do {
+                try store.save(layout, workspace: workspace)
+            } catch {
+                dockLogger.error("The layout of \(workspace, privacy: .public) was not saved: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    /// The title bar grows to the dock's, and the window's buttons sit in its
+    /// middle where the web draws its lights. AppKit lays the title bar out
+    /// again on a resize, so this runs after each layout.
+    private func placeButtons() {
+        guard let window, !window.styleMask.contains(.fullScreen), let close = window.standardWindowButton(.closeButton),
+            let container = close.superview?.superview
+        else { return }
+        var frame = container.frame
+        frame.size.height = DockMetrics.titleBar
+        frame.origin.y = window.frame.height - DockMetrics.titleBar
+        container.frame = frame
+        let kinds: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
+        for (index, kind) in kinds.enumerated() {
+            guard let button = window.standardWindowButton(kind), let parent = button.superview else { continue }
+            // The middle of the web's light, in the window's coordinates (y from the bottom).
+            let middle = CGPoint(
+                x: DockMetrics.lightsLead + DockMetrics.lightsSize / 2 + CGFloat(index) * DockMetrics.lightsSpacing,
+                y: window.frame.height - DockMetrics.titleBar / 2)
+            let local = parent.convert(middle, from: nil)
+            let size = button.frame.size
+            button.setFrameOrigin(CGPoint(x: (local.x - size.width / 2).rounded(), y: (local.y - size.height / 2).rounded()))
+        }
+    }
+}

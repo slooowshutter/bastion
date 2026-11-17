@@ -1,0 +1,152 @@
+import AppKit
+import PitwallKit
+
+/// Draws one tab, in its group's bar or following the pointer, in the shape
+/// of the theme (`ShapeSpec`): its fill (`ActiveTabFill`) and the line that
+/// marks it in front (`TabEdge`).
+@MainActor
+struct DockTabArt {
+    let tokens: StyleTokens
+
+    private func title(_ panel: DockPanel, lit: Bool) -> NSAttributedString {
+        let font = panel.monospaced ? tokens.monoFont(DockMetrics.monoTabFont) : tokens.font(DockMetrics.tabFont)
+        return NSAttributedString(string: panel.title, attributes: [.font: font, .foregroundColor: (lit ? tokens.text : tokens.soft).color()])
+    }
+
+    private func aside(_ panel: DockPanel) -> NSAttributedString? {
+        guard let aside = panel.aside else { return nil }
+        // `tabular-nums`: a count that changes keeps its width.
+        let font = NSFont.monospacedDigitSystemFont(ofSize: DockMetrics.asideFont, weight: .regular)
+        return NSAttributedString(string: aside, attributes: [.font: font, .foregroundColor: tokens.soft.color()])
+    }
+
+    /// Only the tab in front keeps room for its close button, as the web
+    /// does: a hovered tab shows it over the end of its title.
+    func width(of panel: DockPanel, front: Bool) -> CGFloat {
+        var width = DockMetrics.tabPadding * 2 + ceil(title(panel, lit: true).size().width)
+        if let aside = aside(panel) { width += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
+        return front ? width + DockMetrics.tabSpacing + DockMetrics.closeButton - DockMetrics.closeOverlap : width
+    }
+
+    func closeRect(in tab: CGRect) -> CGRect {
+        let size = DockMetrics.closeButton
+        return CGRect(x: tab.maxX - DockMetrics.tabPadding + DockMetrics.closeOverlap - size, y: (tab.midY - size / 2).rounded(), width: size, height: size)
+    }
+
+    /// `surface` is the color of the group's content, which a tab in front
+    /// takes when its shape fills it so. `close` says if the close button
+    /// shows, and `closeHover` if the pointer is on it.
+    func draw(_ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor) {
+        let spec = tokens.spec
+        let radius = tokens.corner(spec.tabRadius, height: rect.height)
+        let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+        if front {
+            switch spec.activeFill {
+            case .raised:
+                tokens.raised.color().setFill()
+                shape.fill()
+            case .surface:
+                surface.setFill()
+                shape.fill()
+            case .clear:
+                break
+            }
+            drawEdge(spec.edge, of: rect, radius: radius)
+        } else if hover {
+            tokens.text.color(tokens.tintAlpha).setFill()
+            shape.fill()
+        }
+        let button = closeRect(in: rect)
+        NSGraphicsContext.saveGraphicsState()
+        // The close button of a hovered tab covers the end of its title.
+        if close, !front { CGRect(x: rect.minX, y: rect.minY, width: button.minX - rect.minX, height: rect.height).clip() }
+        let text = title(panel, lit: front || hover)
+        let textSize = text.size()
+        var x = rect.minX + DockMetrics.tabPadding
+        text.draw(at: CGPoint(x: x, y: (rect.midY - textSize.height / 2).rounded()))
+        x += ceil(textSize.width)
+        if let aside = aside(panel) {
+            x += DockMetrics.tabSpacing - DockMetrics.asideTuck
+            aside.draw(at: CGPoint(x: x, y: (rect.midY - aside.size().height / 2).rounded()))
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard close else { return }
+        if closeHover {
+            let corner = tokens.corner(spec.buttonRadius, height: button.height)
+            tokens.text.color(tokens.pressAlpha).setFill()
+            NSBezierPath(roundedRect: button, xRadius: corner, yRadius: corner).fill()
+        }
+        DockGlyph.close.draw(in: button, size: DockMetrics.closeGlyph, color: (closeHover ? tokens.text : tokens.soft).color())
+    }
+
+    /// The line that marks the tab in front: the web's `shadow` of a shape,
+    /// whose first item lies on top.
+    private func drawEdge(_ edge: TabEdge, of rect: CGRect, radius: CGFloat) {
+        let accent = tokens.accent.color()
+        let line = tokens.lineColor
+        let width = DockMetrics.line
+        switch edge {
+        case .none:
+            return
+        case .flush:
+            // `inset 0 2px accent, inset 1px 0 line, inset -1px 0 line`.
+            line.setFill()
+            CGRect(x: rect.minX, y: rect.minY, width: width, height: rect.height).fill(using: .sourceOver)
+            CGRect(x: rect.maxX - width, y: rect.minY, width: width, height: rect.height).fill(using: .sourceOver)
+            accent.setFill()
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: DockMetrics.accentEdge).fill()
+        case .framed:
+            // `inset 0 0 0 1px line, inset 0 2px accent`: the outline over the accent.
+            accent.setFill()
+            CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: DockMetrics.accentEdge).fill()
+            Depth.band(of: rect, radius: radius, inset: width, color: line)
+        case .outline:
+            Depth.band(of: rect, radius: radius, inset: width, color: line)
+        case .underline:
+            // `inset 0 -1px accent, 0 1px accent`: one line inside the tab's
+            // foot and one under it, on the line of the bar.
+            accent.setFill()
+            CGRect(x: rect.minX, y: rect.maxY - width, width: rect.width, height: width * 2).fill()
+        }
+    }
+}
+
+/// The line icons of the dock, as Lucide draws them on a 24-point grid.
+enum DockGlyph {
+    case close, plus, branch
+
+    @MainActor
+    func draw(in box: CGRect, size: CGFloat, color: NSColor) {
+        let scale = size / 24
+        let origin = CGPoint(x: box.midX - size / 2, y: box.midY - size / 2)
+        func at(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: origin.x + x * scale, y: origin.y + y * scale) }
+        let path = NSBezierPath()
+        switch self {
+        case .close:
+            path.move(to: at(18, 6))
+            path.line(to: at(6, 18))
+            path.move(to: at(6, 6))
+            path.line(to: at(18, 18))
+        case .plus:
+            path.move(to: at(5, 12))
+            path.line(to: at(19, 12))
+            path.move(to: at(12, 5))
+            path.line(to: at(12, 19))
+        case .branch:
+            // Lucide's `git-branch`, in a flipped view: `M15 6a9 9 0 0 0-9 9V3`
+            // (a quarter circle from the side ring into the main line, then the
+            // line up), and two rings of radius 3.
+            let kappa: CGFloat = 0.5523
+            path.move(to: at(15, 6))
+            path.curve(to: at(6, 15), controlPoint1: at(15 - 9 * kappa, 6), controlPoint2: at(6, 15 - 9 * kappa))
+            path.line(to: at(6, 3))
+            path.appendOval(in: CGRect(origin: at(15, 3), size: CGSize(width: 6 * scale, height: 6 * scale)))
+            path.appendOval(in: CGRect(origin: at(3, 15), size: CGSize(width: 6 * scale, height: 6 * scale)))
+        }
+        path.lineWidth = DockMetrics.iconStroke * scale
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
+    }
+}

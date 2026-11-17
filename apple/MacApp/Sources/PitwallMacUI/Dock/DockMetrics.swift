@@ -1,0 +1,104 @@
+import AppKit
+import PitwallKit
+
+// Card A905. The lengths, alphas and colors of the dock that `StyleTokens`
+// does not have, in one place, each with the web's value
+// (testing-ui/app/variants/v11-graphite-dock.tsx). They come from the spike's
+// list (tasks/A902-report.md), so a later card can move them into the tokens.
+
+enum DockMetrics {
+    /// The title bar above the dock (the web's header, `h-11`).
+    static let titleBar: CGFloat = 44
+    /// The one line between flush groups, and of the outline of a group.
+    static let line: CGFloat = 1
+
+    // The header: the window's buttons, then the title and the branch.
+
+    /// The three window buttons: where the first starts (`pl-5`), their
+    /// size (`size-3`) and the step from one to the next (12 and `gap-2`).
+    static let lightsLead: CGFloat = 20
+    static let lightsSize: CGFloat = 12
+    static let lightsSpacing: CGFloat = 20
+    /// The colors of the web's `Lights`, drawn when the window is a picture
+    /// and has no buttons of its own: close, minimize, zoom.
+    static let lights = [RGB(red: 0xff, green: 0x5f, blue: 0x57), RGB(red: 0xfe, green: 0xbc, blue: 0x2e), RGB(red: 0x28, green: 0xc8, blue: 0x40)]
+    /// The title starts after the buttons, `gap-3` and `ml-3`.
+    static let titleLead: CGFloat = 96
+    static let windowTitle: CGFloat = 14
+    /// `tracking-[-0.01em]` of the title.
+    static let titleTracking: CGFloat = -0.01
+    static let titleSpacing: CGFloat = 12
+    static let branchFont: CGFloat = 12.5
+    static let branchGlyph: CGFloat = 13
+    static let branchSpacing: CGFloat = 6
+
+    // Tabs.
+
+    static let tabFont: CGFloat = 13
+    static let asideFont: CGFloat = 12
+    static let monoTabFont: CGFloat = 12.5
+    /// Inside a tab: the space on each side (`px-2.5`), and between its parts (`gap-2`).
+    static let tabPadding: CGFloat = 10
+    static let tabSpacing: CGFloat = 8
+    /// A tab keeps at least this height in a short bar: its margin gives way first.
+    static let tabMinimum: CGFloat = 24
+    /// The count after a title sits this much closer to it (`-ml-0.5`).
+    static let asideTuck: CGFloat = 2
+    /// The close button of a tab (`size-5`), its glyph, and how far it
+    /// reaches into the tab's padding (`-mr-1.5`).
+    static let closeButton: CGFloat = 20
+    static let closeGlyph: CGFloat = 13
+    static let closeOverlap: CGFloat = 6
+    /// The accent on top of a tab in front (`inset 0 2px`).
+    static let accentEdge: CGFloat = 2
+    /// The "+" after the tabs (`size-7`), its glyph, and the space before it (`pl-1`).
+    static let plusButton: CGFloat = 28
+    static let plusGlyph: CGFloat = 15
+    static let plusLead: CGFloat = 4
+    /// Line icons are Lucide's: a 24-point grid and this stroke on it.
+    static let iconStroke: CGFloat = 1.6
+    /// How far cut text dissolves at its end.
+    static let fade: CGFloat = 28
+
+    // Dragging.
+
+    /// The drop target: `text` at these alphas, and its corner when groups
+    /// are apart (flush groups have square ones).
+    static let dropFillAlpha = 0.07
+    static let dropBorderAlpha = 0.22
+    static let dropRadius: CGFloat = 12
+    /// The tab that follows the pointer, and the one it left, until it lands.
+    static let ghostAlpha = 0.92
+    static let draggedTabAlpha = 0.5
+    /// How far the pointer goes before a press on a tab becomes a drag.
+    static let dragThreshold: CGFloat = 4
+    /// The edge zones of a group: this share of it on each side (Dockview's 20 percent).
+    static let edgeZone: CGFloat = 0.2
+    /// The band along each edge of the whole dock where a drop makes a group
+    /// as long as that edge.
+    static let dockEdgeBand: CGFloat = 24
+    /// A sash is at least this wide to grab, also on a 1-point line.
+    static let sashGrab: CGFloat = 6
+
+    // The placeholder of a panel, until the real panels move in (step 4).
+
+    static let contentInset: CGFloat = 20
+    static let contentTitle: CGFloat = 15
+    static let contentTitleGap: CGFloat = 8
+    static let contentText: CGFloat = 13
+    static let contentLeading: CGFloat = 22
+}
+
+extension StyleTokens {
+    /// Groups meet with one line between them, with square corners.
+    var flush: Bool { split == .line }
+
+    /// The space between groups: the gap, or the line between flush groups.
+    var groupGap: CGFloat { flush ? DockMetrics.line : gap }
+
+    /// The space above and below a tab in its bar: the shape's, unless the
+    /// bar is too low to keep `tabMinimum` (the web's `min(…, (bar - 25px) / 2)`).
+    var tabBlock: CGFloat {
+        max(0, min(spec.tabMarginBlock, (tabBar - DockMetrics.line - DockMetrics.tabMinimum) / 2))
+    }
+}
