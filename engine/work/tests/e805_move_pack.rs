@@ -266,17 +266,20 @@ fn e805_round_trip() {
     );
 }
 
-/// 7.5: the writer follows no link. A link to a folder outside with a
-/// secret in it goes into the pack as a link with its target text, and the
-/// bytes of the secret are nowhere in the pack. A FIFO is left out.
+/// 7.5: the writer follows no link. A link that stays inside the pack goes
+/// in as a link with its target text, and nothing below it is read. A link
+/// out of the pack stops the writer (a pack the writer makes is one the
+/// reader takes: lead, 18 Nov, after E806b), and the bytes of the secret
+/// it points at are nowhere. A FIFO is left out.
 #[test]
 fn e805_links_not_followed() {
     let (_dir, top) = temp();
     put(&top.join("secret/key.txt"), b"SECRET-BYTES-805\n", 0o600);
     let src = top.join("src");
     put(&src.join("a.txt"), b"a\n", 0o644);
-    std::os::unix::fs::symlink(top.join("secret"), src.join("away")).expect("a link to a folder outside");
-    std::os::unix::fs::symlink(top.join("secret/key.txt"), src.join("key")).expect("a link to a file outside");
+    put(&src.join("inner/b.txt"), b"b\n", 0o644);
+    std::os::unix::fs::symlink("inner", src.join("away")).expect("a link to a folder inside");
+    std::os::unix::fs::symlink("a.txt", src.join("key")).expect("a link to a file inside");
     let fifo = src.join("pipe");
     let made = std::process::Command::new("/usr/bin/mkfifo")
         .arg(&fifo)
@@ -293,21 +296,37 @@ fn e805_links_not_followed() {
         &pack,
     )
     .expect("the writer");
-    let bytes = std::fs::read(&pack).expect("read the pack");
+    let raw = decode(&std::fs::read(&pack).expect("read the pack"));
+    let away = raw.iter().find(|e| e.path == b"data/away").expect("the link to a folder");
+    assert_eq!((away.kind, away.data.as_slice()), (3, b"inner".as_slice()));
+    let key = raw.iter().find(|e| e.path == b"data/key").expect("the link to a file");
+    assert_eq!(
+        (key.kind, key.data.as_slice()),
+        (3, b"a.txt".as_slice()),
+        "a link to a file is a link"
+    );
+    assert!(raw.iter().all(|e| !e.path.starts_with(b"data/away/")), "nothing below a link");
+    assert!(raw.iter().all(|e| e.path != b"data/pipe"), "a FIFO is left out");
+
+    let out = top.join("out");
+    put(&out.join("a.txt"), b"a\n", 0o644);
+    std::os::unix::fs::symlink(top.join("secret"), out.join("away")).expect("a link to a folder outside");
+    let past = top.join("out.pack");
+    let error = write_pack(
+        PackKind::Shared,
+        &[PackEntry {
+            path: "data".into(),
+            from: out,
+        }],
+        &past,
+    )
+    .expect_err("a link out of the pack");
+    assert!(matches!(error, PackError::CannotTravel(_)), "{error:?}");
+    let bytes = std::fs::read(&past).unwrap_or_default();
     assert!(
         !bytes.windows(16).any(|window| window == b"SECRET-BYTES-805"),
         "the writer read through a link"
     );
-    let raw = decode(&bytes);
-    let away = raw.iter().find(|e| e.path == b"data/away").expect("the link to a folder");
-    assert_eq!(
-        (away.kind, away.data.as_slice()),
-        (3, top.join("secret").to_string_lossy().as_bytes())
-    );
-    let key = raw.iter().find(|e| e.path == b"data/key").expect("the link to a file");
-    assert_eq!(key.kind, 3, "a link to a file is a link");
-    assert!(raw.iter().all(|e| !e.path.starts_with(b"data/away/")), "nothing below a link");
-    assert!(raw.iter().all(|e| e.path != b"data/pipe"), "a FIFO is left out");
 }
 
 /// 7.5: a path whose parent is a link (not a folder entry that this pack
