@@ -137,7 +137,9 @@ impl From<PackError> for EngineError {
 /// or a link target above `MOVE_PACK_PATH_MAX_BYTES`; the file `to` is
 /// removed then. The writer applies the path rule of the reader to every
 /// entry it would write: `PackError::CannotTravel` for one that breaks it
-/// (7.5, lead, 17 Nov). An entry at or below an entry before it would be
+/// (7.5, lead, 17 Nov). So does a link of a `Shared` pack that breaks the
+/// link rule of the reader (an empty or absolute target, or one that pops
+/// what is not a folder of this pack, or the root). An entry at or below an entry before it would be
 /// written twice: `Io`. The file `to` is removed after any error, and synced
 /// to the disk once it is whole.
 pub fn write_pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<PackCount, PackError> {
@@ -155,6 +157,7 @@ pub fn write_pack(kind: PackKind, entries: &[PackEntry], to: &Path) -> Result<Pa
         count: PackCount::default(),
         folders: HashSet::new(),
         done: HashSet::new(),
+        links: Vec::new(),
     };
     let result = writer.pack(entries);
     if result.is_err() {
@@ -240,6 +243,9 @@ struct Writer<'a> {
     folders: HashSet<Vec<u8>>,
     /// The paths of the entries written, each with all below it.
     done: HashSet<Vec<u8>>,
+    /// The links of a `Shared` pack, path and target, checked by the rule
+    /// of the reader once every folder of the pack is written.
+    links: Vec<(String, Vec<u8>)>,
 }
 
 impl Writer<'_> {
@@ -261,6 +267,7 @@ impl Writer<'_> {
             self.walk(path.to_vec(), &entry.from)?;
             self.done.insert(path.to_vec());
         }
+        self.check_links()?;
         self.put(&[KIND_END])?;
         let to = self.to;
         let file = self
@@ -352,7 +359,34 @@ impl Writer<'_> {
             )));
         }
         self.header(KIND_LINK, path, mode, target.len() as u64)?;
-        self.put(target)
+        self.put(target)?;
+        // The header passed the path rule: the path is UTF-8.
+        self.links.push((String::from_utf8_lossy(path).into_owned(), target.to_vec()));
+        Ok(())
+    }
+
+    /// The link rule of the reader (7.5), for every link of the pack: a
+    /// target that is empty or absolute, or that pops with `..` a part that
+    /// is not a folder of this pack, or the root, cannot travel. A pack that
+    /// the writer makes is one that the reader takes.
+    fn check_links(&self) -> Result<(), PackError> {
+        let folders: HashMap<String, u8> = self
+            .folders
+            .iter()
+            .map(|folder| (String::from_utf8_lossy(folder).into_owned(), KIND_FOLDER))
+            .collect();
+        for (path, target) in &self.links {
+            let refused = if target.is_empty() || target.starts_with(b"/") {
+                Err(damaged("an empty or absolute target"))
+            } else {
+                check_target(&folders, path, target)
+            };
+            if let Err(why) = refused {
+                tracing::info!(%why, path = %shown(path.as_bytes()), "a link of a pack breaks the link rule of the reader");
+                return Err(PackError::CannotTravel(shown(path.as_bytes())));
+            }
+        }
+        Ok(())
     }
 
     /// Everything of an entry but its data, once the limits allow it.

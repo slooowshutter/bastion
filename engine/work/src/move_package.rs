@@ -337,29 +337,33 @@ async fn package(engine: &Engine, request: &PackageRequest, max_bytes: u64, rows
         // One of an earlier run that had it is not of this package.
         blocking(move || remove_old(&to)).await?;
     } else {
-        let entries = outermost(
-            request
-                .include_shared
-                .iter()
-                .map(|entry| (entry.clone(), main.join(entry)))
-                .collect(),
-        );
-        blocking(move || pack(PackKind::Shared, &entries, &to)).await?;
+        let (checked, main) = (request.include_shared.clone(), main.clone());
+        blocking(move || pack(PackKind::Shared, &shared_entries(&main, &checked)?, &to)).await?;
         measured.add(SHARED_PACK).await?;
     }
 
     let rows = rows_of(engine, &workspace, &chats)?;
     let checkpoint_max = rows.checkpoints.iter().map(|row| row.n).max().unwrap_or(0);
-    let text = serde_json::to_vec(&rows).map_err(|error| EngineError::internal("rows.json", error))?;
-    if text.len() as u64 > rows_max {
-        return Err(EngineError::new(
-            ErrorCode::LimitExceeded,
-            format!("the rows of the workspace and its chats are larger than {rows_max} bytes"),
-        ));
-    }
     let to = folder.join(ROWS_JSON);
-    blocking(move || write_new(&to, &text)).await?;
+    blocking(move || {
+        let text = serde_json::to_vec(&rows).map_err(|error| EngineError::internal("rows.json", error))?;
+        if text.len() as u64 > rows_max {
+            return Err(EngineError::new(
+                ErrorCode::LimitExceeded,
+                format!("the rows of the workspace and its chats are larger than {rows_max} bytes"),
+            ));
+        }
+        write_new(&to, &text)
+    })
+    .await?;
     measured.add(ROWS_JSON).await?;
+    // The names of the files, on the disk before the manifest names them.
+    blocking(move || {
+        File::open(&folder)
+            .and_then(|opened| opened.sync_all())
+            .map_err(|error| EngineError::internal("sync the package folder", error))
+    })
+    .await?;
 
     manifest.move_id = request.move_id.clone();
     manifest.checkpoint_n = request.checkpoint_n;
@@ -395,7 +399,15 @@ impl Measured {
                 format!("{TOO_LARGE}{} GB", self.max_bytes >> 30),
             ));
         }
-        let sha256 = blocking(move || file_sha256(&path)).await?;
+        let sha256 = blocking(move || {
+            // git does not sync the bundle: the bytes that the hash names
+            // must be on the disk.
+            File::open(&path)
+                .and_then(|opened| opened.sync_all())
+                .map_err(|error| EngineError::internal(&format!("sync {}", path.display()), error))?;
+            file_sha256(&path)
+        })
+        .await?;
         self.files.push(pb::MoveFile {
             name: name.to_string(),
             bytes,
@@ -454,6 +466,10 @@ async fn bundle(
         text
     };
     let args = ["bundle", "create", file, "--stdin"];
+    // The refusal below is read as English text.
+    let mut env = env.to_vec();
+    env.push(("LC_ALL".to_string(), "C".to_string()));
+    let env = env.as_slice();
     match git_fed(tools, main, env, &args, input(&not).as_bytes()).await {
         // Every revision is an object of origin (CONTRACTS-6.md 13).
         Err(error) if !not.is_empty() && error.message.contains("empty bundle") => {
@@ -538,6 +554,32 @@ fn worktree_entries(worktree: &Path, settings: &pb::ProjectSettings, status: &[u
             return Err(PackError::CannotTravel(shown).into());
         };
         entries.insert(path.trim_end_matches('/').to_string(), worktree.join(entry.relative()));
+    }
+    Ok(outermost(entries))
+}
+
+/// The entries of `shared.pack` (7.4): each checked entry as `<entry>/…`,
+/// from `<main>/<entry>`. One that is missing is left out with a log line:
+/// there is nothing to carry. One that is not a folder reached through
+/// folders only (a link at its top or above it) stops the package: what it
+/// holds is outside the main folder, and the reader would refuse a link
+/// that leaves the pack (7.5).
+fn shared_entries(main: &Path, checked: &[String]) -> Result<Vec<PackEntry>, EngineError> {
+    let mut entries = BTreeMap::new();
+    'checked: for entry in checked {
+        let mut place = main.to_path_buf();
+        for part in entry.split('/') {
+            place.push(part);
+            match kind_of(&place)? {
+                Some(kind) if kind.is_dir() => {}
+                Some(_) => return Err(PackError::CannotTravel(entry.clone()).into()),
+                None => {
+                    tracing::info!(%entry, "a checked shared folder is not in the main folder: nothing of it travels");
+                    continue 'checked;
+                }
+            }
+        }
+        entries.insert(entry.clone(), place);
     }
     Ok(outermost(entries))
 }
@@ -938,7 +980,9 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn e806b_copy_list_folder_left_out() {
         let (w, work, n) = source(|folder| {
-            write(&folder.join(".envs/.env.local"), "in a folder that the copy list names\n");
+            // A folder that the copy list and an ignore rule name: git lists
+            // it as one record, and the lost list keeps it as IGNORED.
+            write(&folder.join(".envs/notes.txt"), "in a folder that the copy list names\n");
             std::os::unix::fs::symlink(".env", folder.join(".env.link")).expect("a link");
         })
         .await;
@@ -950,6 +994,75 @@ mod tests {
             paths.iter().all(|path| !path.starts_with(".envs") && path != ".env.link"),
             "{paths:?}"
         );
+    }
+
+    /// 7.5 and 7.4: a checked shared folder that is a link in the main
+    /// folder, or that is reached through a link, cannot travel: the package
+    /// stops with the text of the writer, before any byte is carried.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e806b_shared_link_cannot_travel() {
+        let (w, work, n) = source(|_| {}).await;
+        std::fs::rename(work.main.join("data"), work.main.join("real-data")).expect("move the folder");
+        std::os::unix::fs::symlink("real-data", work.main.join("data")).expect("a link at the top");
+        std::os::unix::fs::symlink("real-data", work.main.join("above")).expect("a link above");
+        for (entry, text) in [
+            ("data", "data cannot travel: rename or remove it, then move again"),
+            (
+                "above/shared.txt",
+                "above/shared.txt cannot travel: rename or remove it, then move again",
+            ),
+        ] {
+            match make_package(&w.engine, &request(&work, n, &[entry], false)).await {
+                Err(error) => assert_eq!((error.code, error.message.as_str()), (ErrorCode::FailedPrecondition, text)),
+                Ok(manifest) => panic!("{entry} travelled: {manifest:?}"),
+            }
+        }
+    }
+
+    /// 7.4: a checked shared folder that is not in the main folder is left
+    /// out: there is nothing to carry, and the package is made.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e806b_shared_missing_left_out() {
+        let (w, work, n) = source(|_| {}).await;
+        std::fs::remove_dir_all(work.main.join("data")).expect("remove the shared folder");
+        let request = request(&work, n, &["data"], false);
+        let manifest = make_package(&w.engine, &request).await.expect("the package");
+        assert!(manifest.files.iter().any(|file| file.name == SHARED_PACK));
+        let paths = unpacked(PackKind::Shared, &folder_of(&w, &request.move_id).join(SHARED_PACK));
+        assert!(paths.is_empty(), "{paths:?}");
+    }
+
+    /// 7.5: the writer of a `Shared` pack applies the link rule of the
+    /// reader: an absolute target, one that leaves the root, and one that
+    /// pops a part that is not a folder of the pack cannot travel; a link
+    /// that stays inside the pack is written, and the reader takes it.
+    #[test]
+    fn e806b_shared_link_rule_of_reader() {
+        let shared = |target: &str| {
+            let dir = tempfile::tempdir().expect("a temp folder");
+            write(&dir.path().join("data/shared.txt"), "shared\n");
+            std::os::unix::fs::symlink(target, dir.path().join("data/link")).expect("a link");
+            let pack = dir.path().join(SHARED_PACK);
+            let entries = [PackEntry {
+                path: "data".to_string(),
+                from: dir.path().join("data"),
+            }];
+            let written = write_pack(PackKind::Shared, &entries, &pack);
+            let read = written.is_ok().then(|| unpacked(PackKind::Shared, &pack));
+            (written, read)
+        };
+        for target in ["/etc/hosts", "../../outside", "nofolder/../shared.txt"] {
+            let (written, _) = shared(target);
+            assert!(
+                matches!(&written, Err(PackError::CannotTravel(path)) if path == "data/link"),
+                "{target}: {written:?}"
+            );
+        }
+        for target in ["shared.txt", "../data/shared.txt"] {
+            let (written, read) = shared(target);
+            assert!(written.is_ok(), "{target}: {written:?}");
+            assert!(read.is_some_and(|paths| paths.contains("data/link")), "{target}");
+        }
     }
 
     #[test]
