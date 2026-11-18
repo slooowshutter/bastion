@@ -180,9 +180,6 @@ public actor MoveRunner {
     private var opened: Set<String>
     private var run: Run?
     private var lastToken = 0
-    /// The plan of each move whose prepare answered here: a cancel asks the
-    /// source for the manifest with it (7.9).
-    private var plans: [String: MovePlan] = [:]
 
     /// `log` gets one line for each command sent and each answer, with the
     /// move ID, the file name, the offset and the size: never the bytes of
@@ -287,6 +284,9 @@ public actor MoveRunner {
     /// answered `done`. A move that runs in this app (`move` or `goOn`)
     /// sends nothing more: it throws `CancellationError` when the command on
     /// its way answers. The cancel does not wait for that answer.
+    /// `workspaceID`: the workspace of the move (its `Workspace.move_id`),
+    /// for the `move_out_prepare` below, also for a move that this runner
+    /// never prepared (after a restart, or from another app).
     ///
     /// - `target` is `nil` (not connected), or its call failed with no
     ///   answer of the host (a cut, not a `CommandError`): the source is
@@ -300,7 +300,9 @@ public actor MoveRunner {
     ///   (no two live copies), and the answer is `.moved`. Any other state:
     ///   the refusal of the target is thrown, and the source is not cancelled.
     /// - Else `move_cancel` to the source, and `.cancelled`.
-    public func cancel(moveID: String, source: any MoveHost, target: (any MoveHost)?, targetName: String) async throws -> MoveOutcome {
+    public func cancel(
+        moveID: String, workspaceID: String, source: any MoveHost, target: (any MoveHost)?, targetName: String
+    ) async throws -> MoveOutcome {
         let held = stop(moveID)
         defer { if let held { release(held) } }
         guard let target else {
@@ -315,7 +317,7 @@ public actor MoveRunner {
         } catch let refusal as CommandError {
             // 7.9: the source only after the target answered `done`.
             guard refusal.code == .failedPrecondition else { throw refusal }
-            return try await finishIfFinished(moveID, refusal: refusal, source: source, target: target)
+            return try await finishIfFinished(moveID, workspaceID: workspaceID, refusal: refusal, source: source, target: target)
         } catch {
             // A cut, not a refusal: the target cannot be reached.
             return try await cancelSourceAlone(moveID, source: source, targetName: targetName)
@@ -340,7 +342,6 @@ public actor MoveRunner {
         } answer: {
             "move_manifest of move \($0.moveID): \($0.files.count) files, \($0.bytes) bytes"
         }
-        if !manifest.moveID.isEmpty { plans[manifest.moveID] = plan }
         try live(token)
         run?.moveID = manifest.moveID
         // `sent` waits for the target: it says what it holds (Go on).
@@ -478,10 +479,12 @@ public actor MoveRunner {
     /// it finished it. `FINISHED` finishes the source (never two live
     /// copies); anything else throws the refusal and leaves the source as
     /// it is.
-    private func finishIfFinished(_ moveID: String, refusal: CommandError, source: any MoveHost, target: any MoveHost) async throws -> MoveOutcome {
+    private func finishIfFinished(
+        _ moveID: String, workspaceID: String, refusal: CommandError, source: any MoveHost, target: any MoveHost
+    ) async throws -> MoveOutcome {
         let status: PWMoveInStatus
         do {
-            status = try await whereItStands(moveID, source: source, target: target)
+            status = try await whereItStands(moveID, workspaceID: workspaceID, source: source, target: target)
         } catch {
             log("move \(moveID): where the move stands is not known (\(error)): the source is left as it is")
             throw refusal
@@ -499,21 +502,21 @@ public actor MoveRunner {
     /// `move_out_prepare` for the manifest (7.3: a prepared move answers it
     /// again), then `move_in_begin` with it: a target that knows the move
     /// answers its `state` (7.7 step 1).
-    private func whereItStands(_ moveID: String, source: any MoveHost, target: any MoveHost) async throws -> PWMoveInStatus {
-        // A move that this runner never prepared: its workspace is not known
-        // here, and a source refuses the empty ID.
-        let plan = plans[moveID] ?? MovePlan(workspaceID: "", targetHostID: "", targetName: "")
-        let manifest = try await send("move \(moveID): source move_out_prepare of workspace \(plan.workspaceID), for where it stands") {
-            try await source.moveOutPrepare(
-                workspaceID: plan.workspaceID, targetHostID: plan.targetHostID, includeShared: plan.includeShared, fullBundle: plan.fullBundle
-            )
+    private func whereItStands(_ moveID: String, workspaceID: String, source: any MoveHost, target: any MoveHost) async throws -> PWMoveInStatus {
+        // A prepared move answers its manifest whatever the other fields
+        // hold (7.3). A source that is not prepared refuses the empty target
+        // host ID before any change: a cancel never starts a move.
+        let manifest = try await send("move \(moveID): source move_out_prepare of workspace \(workspaceID), for where it stands") {
+            try await source.moveOutPrepare(workspaceID: workspaceID, targetHostID: "", includeShared: [], fullBundle: false)
         } answer: {
             "move_manifest of move \($0.moveID)"
         }
         // Never the manifest of another move to the target: that would open it there.
         guard manifest.moveID == moveID else { throw OtherMove(moveID: manifest.moveID) }
+        // A target that knows the move answers its state before it reads
+        // the organization or the project (7.7 step 1).
         return try await send("move \(moveID): target move_in_begin, for where it stands") {
-            try await target.moveInBegin(manifest: manifest, organizationID: plan.organizationID, projectID: plan.projectID, checkOnly: false)
+            try await target.moveInBegin(manifest: manifest, organizationID: "", projectID: "", checkOnly: false)
         } answer: {
             "move_in_status of move \($0.moveID), state \($0.state)"
         }

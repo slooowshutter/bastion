@@ -94,8 +94,13 @@ private struct XSource: MoveHost {
     func moveOutPrepare(workspaceID: String, targetHostID: String, includeShared: [String], fullBundle: Bool) async throws -> PWMoveManifest {
         try world.with { state in
             state.calls.append("source prepare")
-            // As an engine: a workspace that is not here is not found.
+            // As an engine: a workspace that is not here is not found; a
+            // prepared move answers its manifest again; else a target host
+            // ID that is not valid is refused before any change.
             guard workspaceID == xWorkspace else { throw CommandError(code: .notFound, message: "no workspace \(workspaceID)") }
+            if state.sourceState == .ready, targetHostID.isEmpty {
+                throw CommandError(code: .invalidArgument, message: "not a valid host ID")
+            }
             state.sourceState = .moving
             return XWorld.manifest(state.files)
         }
@@ -346,38 +351,50 @@ private func xBench(files: [XFile] = xFiles()) -> (world: XWorld, source: XSourc
 @Test func a803_cancelOfAMoveNeverSeen() async throws {
     // The target answers `done`: the target first, then the source.
     var bench = xBench()
-    #expect(try await bench.runner.cancel(moveID: xMove, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
+    #expect(try await bench.runner.cancel(moveID: xMove, workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box") == .cancelled)
     #expect(bench.world.calls == ["target cancel", "source cancel"])
 
-    // The target finished it: this runner does not know its workspace, and
-    // the source refuses the prepare with no workspace ID. The refusal of the
-    // target holds; the source is neither cancelled nor finished.
+    // The target finished it, and this runner never prepared it: the
+    // workspace ID gets the manifest, so the source is finished, never
+    // cancelled.
     bench = xBench()
     bench.world.with { state in
         state.known = .finished
         state.cancelRefusal = CommandError(code: .failedPrecondition, message: xFinished)
         state.sourceState = .moving
     }
+    #expect(try await bench.runner.cancel(moveID: xMove, workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box") == .moved)
+    #expect(bench.world.calls == ["target cancel", "source prepare", "target begin", "source finish"])
+    #expect(bench.world.with { $0.sourceState } == .moved)
+}
+
+@Test func a803_cancelAskRefusedBySource() async throws {
+    // The source refuses an empty workspace ID: the refusal of the target
+    // holds, and the source is neither cancelled nor finished.
+    var bench = xBench()
+    bench.world.with { state in
+        state.known = .finished
+        state.cancelRefusal = CommandError(code: .failedPrecondition, message: xFinished)
+        state.sourceState = .moving
+    }
     await #expect(throws: CommandError(code: .failedPrecondition, message: xFinished)) {
-        try await bench.runner.cancel(moveID: xMove, source: bench.source, target: bench.target, targetName: "build-box")
+        try await bench.runner.cancel(moveID: xMove, workspaceID: "", source: bench.source, target: bench.target, targetName: "build-box")
     }
     #expect(bench.world.calls == ["target cancel", "source prepare"])
     #expect(bench.world.with { $0.sourceState } == .moving)
 
-    // The same move, in a runner that prepared it: its workspace is known,
-    // so the source is finished, never cancelled.
+    // A source that holds no prepared move refuses the ask: a cancel never
+    // starts a move there.
     bench = xBench()
-    bench.world.with { $0.cutRead = "chats.pack 0" }
-    await #expect(throws: XCut.self) {
-        try await bench.runner.move(xPlan(), source: bench.source, target: bench.target, progress: { _ in })
-    }
     bench.world.with { state in
         state.known = .finished
         state.cancelRefusal = CommandError(code: .failedPrecondition, message: xFinished)
     }
-    let before = bench.world.calls.count
-    #expect(try await bench.runner.cancel(moveID: xMove, source: bench.source, target: bench.target, targetName: "build-box") == .moved)
-    #expect(Array(bench.world.calls[before...]) == ["target cancel", "source prepare", "target begin", "source finish"])
+    await #expect(throws: CommandError(code: .failedPrecondition, message: xFinished)) {
+        try await bench.runner.cancel(moveID: xMove, workspaceID: xWorkspace, source: bench.source, target: bench.target, targetName: "build-box")
+    }
+    #expect(bench.world.calls == ["target cancel", "source prepare"])
+    #expect(bench.world.with { $0.sourceState } == .ready)
 }
 
 @Test func a803_progressNeverBehindTarget() async throws {
