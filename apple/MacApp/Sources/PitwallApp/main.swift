@@ -29,6 +29,10 @@ import PitwallMacUI
 //   PitwallApp --fixture --theme <id>          that theme in front for this run only, in defaults of their own that the run clears
 //   PitwallApp --fixture --settings            the Settings window alone (card A906). ⌘, opens it in the app and in every fixture
 //   PitwallApp --fixture --settings --screenshot out.png  draws the Settings window into a PNG and ends (with --size: at that size)
+//   PitwallApp --fixture --palette <text>      the dock window with the command bar open on that text (card A922): "" finds a
+//                                              file, "scft" one by its letters, ">" lists the commands, ">theme" finds the
+//                                              theme, "@" the symbols of the open file. The sample's file is open first, behind
+//                                              the chat. With --screenshot: drawn into the PNG. ⌘P and ⇧⌘P open it in every window
 
 let arguments = CommandLine.arguments
 
@@ -196,6 +200,8 @@ final class Commands: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuI
                     item("Paste", #selector(pasteText(_:)), "v"),
                     item("Select All", #selector(selectEverything(_:)), "a"),
                 ]))
+        // Card A922. "Go to File…" (⌘P) and "Command Bar…" (⇧⌘P).
+        main.addItem(PaletteMenu.make())
         let window = menu(
             "Window",
             [
@@ -368,6 +374,15 @@ MainActor.assumeIsolated {
         } else {
             // The window of Graphite Dock (v11), card A905; the only one since card A920.
             let dock = try Fixture.dockWindow(style: style)
+            if let text = value(after: "--palette") {
+                // Card A922. The sample's file is open, as after a click in Files, with the chat in front again: the
+                // bar has a file in front for `:` and `@`, and a recent file.
+                if let review = dock.review, let path = Fixture.reviewSample().openFile {
+                    review.openFile(path, line: nil)
+                    if let chat = dock.dock.model.panels.first(where: { $0.hasPrefix("chat:") }) { dock.dock.change { $0.activate(chat) } }
+                }
+                dock.openPalette(text, animated: value(after: "--screenshot") == nil)
+            }
             if let path = value(after: "--screenshot") {
                 guard let content = dock.window?.contentView else { fail("the dock window has no content") }
                 try Snapshotter.png(of: content, size: size).write(to: URL(fileURLWithPath: path))
@@ -388,6 +403,8 @@ MainActor.assumeIsolated {
         appItem.submenu?.addItem(
             NSMenuItem(title: "Quit Pitwall", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         menu.addItem(appItem)
+        // Card A922. "Go to File…" (⌘P) and "Command Bar…" (⇧⌘P).
+        menu.addItem(PaletteMenu.make())
         let windowItem = NSMenuItem(title: "Window", action: nil, keyEquivalent: "")
         windowItem.submenu = NSMenu(title: "Window")
         menu.addItem(windowItem)

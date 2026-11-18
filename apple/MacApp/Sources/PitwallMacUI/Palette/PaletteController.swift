@@ -1,0 +1,310 @@
+import AppKit
+import PitwallKit
+
+// Card A922. The command bar of the dock window, as the web's
+// `CommandPalette` and `PaletteLayer` (testing-ui/app/variants/v11-palette.tsx):
+// ⌘P finds a file of the selected workspace, and typed first `>` runs a
+// command or changes a setting, `:` goes to a line of the file in front,
+// `@` to a symbol of it, and `?` lists these. The bar is a view over the
+// dock window's content, never a window of its own: the dock window stays
+// the key window, and the keyboard goes back where it was when it closes.
+
+/// The command bar of one dock window: what it shows and what it does.
+@MainActor
+public final class PaletteController: NSObject, NSTextFieldDelegate {
+    weak var owner: DockWindowController?
+    let style: StyleModel
+    /// Reads and sets the rows of the Settings window, on the theme in front.
+    lazy var settings = SettingsModel(style: style)
+
+    /// What the field holds.
+    private(set) var text = ""
+    /// The step the bar is at: its first, or a list or a value of a setting.
+    private(set) var step: PaletteStep = .root
+    /// The row the arrows moved to; `selected` keeps it inside the rows.
+    private(set) var index = 0
+    /// The rows, or a note in their place, for the step and the text.
+    private(set) var items: [PaletteItem] = []
+    private(set) var note: String?
+    /// The commands used last, newest first: "Recently used" (this run).
+    var recentCommands: [String] = []
+    /// The files opened in this run in each workspace (`recentKey`), newest first.
+    var recentFiles: [String: [String]] = [:]
+    /// The theme in front before a preview: it comes back unless a choice is made.
+    var themeBefore: String?
+    /// The rows asked the review for the list of the files: they are made again when it comes.
+    var waitingForFiles = false
+    /// The files of the last list, read once for the search.
+    private var files: (listing: FileListing, files: [PaletteFile])?
+    /// The row last shown live, and the step it was in.
+    private var focused: (key: String, step: Int)?
+    private var stepNumber = 0
+    /// What had the keyboard before the bar opened.
+    private weak var before: NSResponder?
+    private var watcher: Any?
+    /// The bar on the screen; nil while it is closed.
+    private(set) var card: PaletteCardView?
+    private var toast: PaletteToastView?
+
+    init(owner: DockWindowController, style: StyleModel) {
+        self.owner = owner
+        self.style = style
+        super.init()
+    }
+
+    /// True while the bar is on the screen.
+    public var isOpen: Bool { card != nil }
+
+    /// The selected row: the web's `min(index, items.length - 1)`.
+    var selected: Int { min(index, max(items.count - 1, 0)) }
+
+    // MARK: Opening and closing
+
+    /// Opens the bar with `initial` in its field ("" finds a file, ">" lists
+    /// the commands), or puts that text in the open one. `animated`: it comes
+    /// in as the web's (not with "Reduce motion", nor for a picture).
+    public func open(_ initial: String = "", animated: Bool = true) {
+        guard let owner, let window = owner.window else { return }
+        let root = owner.root
+        let card: PaletteCardView
+        let isNew = self.card == nil
+        if let open = self.card {
+            card = open
+        } else {
+            before = Self.responder(window.firstResponder)
+            card = PaletteCardView(controller: self, style: style)
+            self.card = card
+            root.addSubview(card)
+            watchClicks()
+        }
+        endPreview()
+        step = .root
+        stepNumber += 1
+        text = initial
+        index = 0
+        card.field.stringValue = initial
+        window.makeFirstResponder(card.field)
+        update(scrollToTop: true)
+        root.layoutSubtreeIfNeeded()
+        card.moveCursorToEnd()
+        if isNew, animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { card.appear() }
+    }
+
+    /// Closes the bar: a theme shown live goes back, and the keyboard goes
+    /// back where it was. `action` runs once the bar is gone; with
+    /// `focusEditor`, the keyboard then goes to the text of the open file.
+    func close(focusEditor: Bool = false, then action: (@MainActor () -> Void)? = nil) {
+        guard let card else {
+            action?()
+            return
+        }
+        endPreview()
+        stopWatching()
+        let window = card.window
+        self.card = nil
+        card.removeFromSuperview()
+        step = .root
+        text = ""
+        items = []
+        note = nil
+        index = 0
+        focused = nil
+        waitingForFiles = false
+        action?()
+        if focusEditor, owner?.review?.focusEditor() == true { return }
+        if let view = before as? NSView, view.window === window { window?.makeFirstResponder(view) }
+    }
+
+    /// The control that had the keyboard: a field's editor stands for its field.
+    private static func responder(_ responder: NSResponder?) -> NSResponder? {
+        if let editor = responder as? NSTextView, editor.isFieldEditor, let field = editor.delegate as? NSResponder { return field }
+        return responder
+    }
+
+    /// A click anywhere but on the bar closes it, and does what it does there too (the web's `useDismiss`).
+    private func watchClicks() {
+        watcher = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] event in
+            MainActor.assumeIsolated { self?.clicked(event) }
+            return event
+        }
+    }
+
+    private func stopWatching() {
+        if let watcher { NSEvent.removeMonitor(watcher) }
+        watcher = nil
+    }
+
+    func clicked(_ event: NSEvent) {
+        guard let card else { return }
+        if event.window === card.window, card.cardRect.contains(card.convert(event.locationInWindow, from: nil)) { return }
+        close()
+    }
+
+    /// ⌘P opens the bar on the files, ⇧⌘P on the commands. False for any other key.
+    func keyEquivalent(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, event.charactersIgnoringModifiers?.lowercased() == "p" else { return false }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags == .command {
+            open("")
+            return true
+        }
+        if flags == [.command, .shift] {
+            open(">")
+            return true
+        }
+        return false
+    }
+
+    // MARK: The rows
+
+    /// Makes the rows again for the step and the text, and shows the selected one live.
+    func update(scrollToTop: Bool = false) {
+        (items, note) = makeItems()
+        card?.reload(scrollToTop: scrollToTop)
+        focusSelected()
+    }
+
+    /// The web's `useLayoutEffect` on the selected key and the step: a row that becomes the selected one shows itself live.
+    private func focusSelected() {
+        guard items.indices.contains(selected) else { return }
+        let item = items[selected]
+        guard focused?.key != item.key || focused?.step != stepNumber else { return }
+        focused = (item.key, stepNumber)
+        item.focus?()
+    }
+
+    /// Puts `value` in the field, as a mode or a command does, at the first row.
+    func setText(_ value: String) {
+        text = value
+        index = 0
+        card?.field.stringValue = value
+        card?.moveCursorToEnd()
+        update(scrollToTop: true)
+    }
+
+    /// Goes to another step with this text in the field, at the row `start`.
+    func enter(_ next: PaletteStep, text value: String, index start: Int = 0) {
+        step = next
+        stepNumber += 1
+        text = value
+        index = start
+        card?.field.stringValue = value
+        card?.moveCursorToEnd()
+        update(scrollToTop: true)
+        card?.list.showSelected()
+    }
+
+    /// ⌫ in an empty field of a second step: back to the commands.
+    func back() {
+        if case .pick(let pick) = step { pick.onLeave?() }
+        enter(.root, text: ">")
+    }
+
+    /// The arrows: the row below (1) or above (-1), round the ends.
+    func move(_ delta: Int) {
+        guard !items.isEmpty else { return }
+        index = (selected + delta % items.count + items.count) % items.count
+        card?.list.selectionChanged()
+        card?.list.showSelected()
+        focusSelected()
+    }
+
+    /// The pointer moved over a row.
+    func hover(_ row: Int) {
+        guard items.indices.contains(row), row != selected else { return }
+        index = row
+        card?.list.selectionChanged()
+        focusSelected()
+    }
+
+    /// Return: the selected row runs; in the step of a color, the color typed is set.
+    func runSelected() {
+        if case .input(let row) = step {
+            commitInput(row)
+            return
+        }
+        guard items.indices.contains(selected) else { return }
+        items[selected].run()
+    }
+
+    func run(_ row: Int) {
+        guard items.indices.contains(row) else { return }
+        items[row].run()
+    }
+
+    // MARK: What the dock tells the bar
+
+    /// A file showed in its tab: it goes first in "Recently opened" of its workspace.
+    func fileShown(_ path: String) {
+        guard let key = owner?.review?.key else { return }
+        let id = Self.recentKey(key)
+        recentFiles[id] = [path] + (recentFiles[id] ?? []).filter { $0 != path }
+    }
+
+    /// The review drew again: the list of the files the bar waited for may be there.
+    func reviewChanged() {
+        guard isOpen, waitingForFiles, owner?.review?.listing != nil else { return }
+        update()
+    }
+
+    /// The files of `listing`, read once while it stays the same.
+    func fileIndex(_ listing: FileListing) -> [PaletteFile] {
+        if let files, files.listing == listing { return files.files }
+        let made = listing.items.map { PaletteFile($0.path) }
+        files = (listing, made)
+        return made
+    }
+
+    // MARK: The confirmation
+
+    /// The web's `say`: a line at the foot of the window for a moment.
+    func say(_ text: String) {
+        guard let root = owner?.root else { return }
+        toast?.removeFromSuperview()
+        let view = PaletteToastView(text: text, style: style)
+        toast = view
+        root.addSubview(view)
+        root.layoutSubtreeIfNeeded()
+        view.appear()
+        Task { @MainActor [weak self, weak view] in
+            try? await Task.sleep(for: .seconds(Theme.Bar.toastTime))
+            guard let view else { return }
+            view.disappear()
+            if self?.toast === view { self?.toast = nil }
+        }
+    }
+
+    /// The confirmation on the screen, for tests.
+    var shownToast: String? { toast?.text }
+
+    // MARK: NSTextFieldDelegate
+
+    public func controlTextDidChange(_ obj: Notification) {
+        guard let field = card?.field else { return }
+        text = field.stringValue
+        index = 0
+        update(scrollToTop: true)
+    }
+
+    public func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.moveDown(_:)):
+            move(1)
+        case #selector(NSResponder.moveUp(_:)):
+            move(-1)
+        case #selector(NSResponder.insertNewline(_:)):
+            runSelected()
+        case #selector(NSResponder.cancelOperation(_:)):
+            close()
+        case #selector(NSResponder.deleteBackward(_:)):
+            guard text.isEmpty, !step.isRoot else { return false }
+            back()
+        case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
+            // The keyboard stays in the bar.
+            break
+        default:
+            return false
+        }
+        return true
+    }
+}

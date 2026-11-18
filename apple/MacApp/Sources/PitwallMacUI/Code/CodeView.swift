@@ -724,6 +724,11 @@ public final class CodeView: NSView {
         if window != nil { window?.makeFirstResponder(textView) }
     }
 
+    /// Card A922. The keyboard goes to the text. False when the view is in no window.
+    func takeKeyboard() -> Bool {
+        window?.makeFirstResponder(textView) ?? false
+    }
+
     // MARK: - The actions of the field and the buttons
 
     @objc private func findFieldAction() {

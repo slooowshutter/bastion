@@ -44,6 +44,11 @@ final class DockReviewHost: ReviewHost {
     private let bodies = NSHashTable<NSView>.weakObjects()
     /// The Changes view whose clicks open the file too.
     private weak var changesView: ChangesDrawerView?
+    /// Card A922. A file showed in its tab (opened, or opened again): the
+    /// command bar's "Recently opened".
+    var onShowFile: (@MainActor (String) -> Void)?
+    /// Card A922. The review drew again (it gives its editor at each render).
+    var onRender: (@MainActor () -> Void)?
 
     /// Card A911. What Tools shows while the chat on the screen has no list
     /// of tools, as design 15's drawer says it.
@@ -198,12 +203,14 @@ final class DockReviewHost: ReviewHost {
     func showCover() {
         guard let cover else { return }
         bringForward(cover.path)
+        onShowFile?(cover.path)
     }
 
     /// The editor is the view of a tab `file:<path>`, titled with the name
     /// of the file and its glyph: with the chats, or where the file before
     /// it was. `nil`: the editor closed, and its tab goes.
     func setCover(_ view: NSView?, path: String?) {
+        onRender?()
         guard let dock else { return }
         if let cover, cover.view === view { return }
         // Forgotten first: the placing that closes the old tab must not close this editor.
@@ -218,6 +225,7 @@ final class DockReviewHost: ReviewHost {
         var panel = DockPanel(id: Self.filePanelID(path), title: (path as NSString).lastPathComponent, isWork: true, view: view)
         panel.glyph = .file
         dock.open(panel, in: group ?? home())
+        onShowFile?(path)
     }
 
     func setSheet(_ view: NSView?) {

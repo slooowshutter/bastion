@@ -748,6 +748,20 @@ public final class ReviewController {
 
     private var shownEditor: EditorSession? { key.flatMap { editors[$0] } }
 
+    /// Card A922. The file in front, for the command bar's `:` and `@`: the
+    /// path and the text of the editor of the workspace on the screen, with
+    /// what is not saved yet. Nil when no file is open.
+    public var openFile: (path: String, text: String)? {
+        shownEditor.map { ($0.path, $0.view.text) }
+    }
+
+    /// Card A922. The keyboard goes to the text of the open file, after the
+    /// command bar opened it. False when no file is open on the screen.
+    @discardableResult
+    public func focusEditor() -> Bool {
+        shownEditor?.view.takeKeyboard() ?? false
+    }
+
     /// True while the editor of the workspace on the screen has text that
     /// is not saved.
     public var editorIsDirty: Bool { shownEditor?.isDirty ?? false }

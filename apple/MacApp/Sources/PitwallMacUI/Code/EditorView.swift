@@ -305,6 +305,12 @@ public final class EditorView: NSView {
         }
     }
 
+    /// Card A922. The keyboard goes to the text, as after the command bar
+    /// opened the file. False when the view is in no window.
+    func takeKeyboard() -> Bool {
+        codeView.takeKeyboard()
+    }
+
     /// Card A917. Puts the cursor at the start of `line` (from 1), the line
     /// in the middle of the code with the flash of a line of a diff, as the
     /// peek does: the dock opens a clicked line of a diff in the editor, not

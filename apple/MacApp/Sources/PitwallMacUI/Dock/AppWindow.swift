@@ -14,6 +14,13 @@ public enum AppWindow {
     @MainActor
     public static func open(style: StyleModel, layouts: URL, model: (DockAppHost) -> AppModel) -> (model: AppModel, controller: DockWindowController) {
         let dock = DockAppHost(style: style, store: DockStore(directory: layouts))
-        return (model(dock), dock.controller)
+        let app = model(dock)
+        // Card A922. The commands of the app in the command bar, as its menu runs them.
+        dock.controller.paletteActions = PaletteActions(
+            usage: .init(isOn: { AppModel.usageIsBuilt }, run: { [weak app] in app?.usage.open() }),
+            archive: .init(isOn: { [weak app] in app?.archive.blocked == nil }, run: { [weak app] in app?.archive.open() }),
+            agents: .init(run: { [weak app] in app?.openAgentsSheet() }),
+            nextUnread: .init(isOn: { [weak app] in app?.hasNextUnread ?? false }, run: { [weak app] in app?.showNextUnread() }))
+        return (app, dock.controller)
     }
 }

@@ -1152,6 +1152,183 @@ public enum Theme {
         public static let machineSize: CGFloat = 12.5
     }
 
+    /// Card A922. The command bar (⌘P, ⇧⌘P): the web's `CommandPalette`
+    /// and its `Keys`, `Marked` and `FileMark`; the number after a value is
+    /// its line in `testing-ui/app/variants/v11-palette.tsx`. Its colors
+    /// are the web's as the themes give them: the ground is `--theme-menu`
+    /// (the theme's `raised`), and the web's `mute` is `--theme-mute` (the
+    /// theme's `soft`), as the reference pictures draw them. "White" is the
+    /// theme's `text`. The faces are the system's at the web's sizes.
+    public enum Bar {
+        // MARK: The card (818)
+
+        /// `fixed top-[52px] w-[640px] max-w-[calc(100vw-48px)] rounded-[14px]`.
+        public static let top: CGFloat = 52
+        public static let width: CGFloat = 640
+        public static let sideRoom: CGFloat = 48
+        public static let radius: CGFloat = 14
+        /// The shadow (49): a ring of 1 in white at 8 percent, then
+        /// `0 32px 64px -20px` and `0 8px 18px -8px` in (8, 8, 6) at 92 and
+        /// 60 percent.
+        public static let ringAlpha: CGFloat = 0.08
+        static let shadows = [
+            Shadow(inset: false, x: 0, y: 32, blur: 64, spread: -20, color: RGB(red: 8, green: 8, blue: 6), alpha: 0.92),
+            Shadow(inset: false, x: 0, y: 8, blur: 18, spread: -8, color: RGB(red: 8, green: 8, blue: 6), alpha: 0.6),
+        ]
+        /// How far the drawing of the shadow reaches past the card.
+        public static let shadowRoom: CGFloat = 96
+        /// It comes in over 0.14 s (`ease`, 0.2 0 0 1) from 6 higher and a
+        /// scale of 0.985; with "Reduce motion", at once.
+        public static let appear: CFTimeInterval = 0.14
+        public static let rise: CGFloat = 6
+        public static let startScale: CGFloat = 0.985
+
+        // MARK: The heading of a step and the field (825, 834)
+
+        /// The heading of a second step: `h-8 px-4 pt-2 text-[12px]` in
+        /// `mute`, with "⌫ back" at its right (`gap-1.5`).
+        public static let stepHeight: CGFloat = 32
+        public static let stepTop: CGFloat = 8
+        public static let paddingX: CGFloat = 16
+        public static let smallSize: CGFloat = 12
+        public static let keysTextGap: CGFloat = 6
+        /// `h-[46px] gap-3 px-4`; the search glyph 16 in `mute`; the text
+        /// `text-[14.5px]` in `text`, its placeholder in `mute`.
+        public static let fieldHeight: CGFloat = 46
+        public static let fieldGap: CGFloat = 12
+        public static let searchGlyph: CGFloat = 16
+        public static let fieldSize: CGFloat = 14.5
+        /// AppKit draws a field's text this far in: the field starts this
+        /// much before the web's text.
+        public static let fieldTextInset: CGFloat = 2
+        /// The line under the field: 1 in the theme's line.
+        public static let rule: CGFloat = 1
+
+        // MARK: The list (857)
+
+        /// `max-h-[min(440px,calc(100dvh-200px))] p-1.5`.
+        public static let listMax: CGFloat = 440
+        public static let listWindowRoom: CGFloat = 200
+        public static let listPadding: CGFloat = 6
+        /// A note in place of rows (859): `min-h-9 gap-2.5 px-2.5
+        /// text-[13px]` in `mute`, after a return glyph of 14 in a step
+        /// that asks for a value.
+        public static let noteHeight: CGFloat = 36
+        public static let noteSize: CGFloat = 13
+        public static let returnGlyph: CGFloat = 14
+        /// A group's heading (871): `px-2.5 pb-1 text-[12px]` in `mute`,
+        /// `pt-1.5` first and `pt-3` after rows; its line is 18 (1.5).
+        public static let headingTopFirst: CGFloat = 6
+        public static let headingTop: CGFloat = 12
+        public static let headingBottom: CGFloat = 4
+        public static let headingLine: CGFloat = 18
+        /// A row (875): `h-[34px] gap-2.5 rounded-[9px] px-2.5
+        /// text-[13.5px]`, on `press` when selected. Its name in `text`, at
+        /// most 62 percent of the row with a detail; the detail
+        /// `text-[12.5px]` in `mute`; at its right `gap-2 pl-3
+        /// text-[12.5px]` in `mute`.
+        public static let rowHeight: CGFloat = 34
+        public static let rowRadius: CGFloat = 9
+        public static let rowPaddingX: CGFloat = 10
+        public static let rowGap: CGFloat = 10
+        public static let labelSize: CGFloat = 13.5
+        public static let labelShare: CGFloat = 0.62
+        public static let detailSize: CGFloat = 12.5
+        public static let asideLead: CGFloat = 12
+        public static let asideGap: CGFloat = 8
+        public static let asideMax: CGFloat = 180
+        /// The glyphs of a row: a file 15 (a stroke of 1.5), a line `#` 15,
+        /// a symbol `@` 14, the check 15; a mode's sign `w-[15px]
+        /// text-[13px]` in the code face, in `soft`.
+        public static let fileGlyph: CGFloat = 15
+        public static let fileStroke: CGFloat = 1.5
+        public static let hashGlyph: CGFloat = 15
+        public static let atGlyph: CGFloat = 14
+        public static let checkGlyph: CGFloat = 15
+        public static let modeSize: CGFloat = 13
+        /// "Open in Settings" (895): `size-6 rounded-md -mr-1`, a glyph of
+        /// 14, white at 8 percent and `text` under the pointer.
+        public static let gear: CGFloat = 24
+        public static let gearRadius: CGFloat = 6
+        public static let gearGlyph: CGFloat = 14
+        public static let gearOverlap: CGFloat = 4
+        public static let gearHoverAlpha: CGFloat = 0.08
+
+        // MARK: Values at the right of a setting (530)
+
+        /// On and Off: `rounded-[5px] px-1.5 text-[11.5px] leading-[18px]`,
+        /// On in the match blue on that blue at 22 percent, Off in `mute`
+        /// on white at 7 percent.
+        public static let chipHeight: CGFloat = 18
+        public static let chipPaddingX: CGFloat = 6
+        public static let chipRadius: CGFloat = 5
+        public static let chipSize: CGFloat = 11.5
+        public static let chipOn = RGB(red: 0x4F, green: 0x86, blue: 0xEC)
+        public static let chipOnAlpha: CGFloat = 0.22
+        public static let chipOffAlpha: CGFloat = 0.07
+        /// A color: a swatch `size-3 rounded-[3px]` with a ring of 1 in
+        /// white at 14 percent, `gap-1.5`, its hex 11.5 in the code face.
+        public static let swatch: CGFloat = 12
+        public static let swatchRadius: CGFloat = 3
+        public static let swatchRingAlpha: CGFloat = 0.14
+        public static let codeSize: CGFloat = 11.5
+
+        /// The letters that the search found (49, 272): semibold, `#9DBDFF`.
+        public static let match = RGB(red: 0x9D, green: 0xBD, blue: 0xFF)
+
+        // MARK: Keys (255)
+
+        /// `h-[20px] min-w-[20px] rounded-[5px] px-1.5 font-system
+        /// text-[11.5px]` in `soft`, on white at 8 percent (5 when quiet),
+        /// `gap-1` between keys.
+        public static let keyHeight: CGFloat = 20
+        public static let keyMinWidth: CGFloat = 20
+        public static let keyPaddingX: CGFloat = 6
+        public static let keyRadius: CGFloat = 5
+        public static let keySize: CGFloat = 11.5
+        public static let keyGap: CGFloat = 4
+        public static let keyAlpha: CGFloat = 0.08
+        public static let quietKeyAlpha: CGFloat = 0.05
+
+        // MARK: The foot (914)
+
+        /// `h-9 gap-4 px-4 text-[12px]` in `mute`, a line of 1 over it; the
+        /// help glyph 13.
+        public static let footHeight: CGFloat = 36
+        public static let footGap: CGFloat = 16
+        public static let helpGlyph: CGFloat = 13
+
+        // MARK: The confirmation (2011)
+
+        /// `bottom-6 h-9 gap-2.5 rounded-[10px] px-3.5 text-[13px]` on the
+        /// menu's ground with the card's shadow, a check of 14 (a stroke of
+        /// 2) in the web's green; 2.4 s on the screen, in over 0.16 s from 6
+        /// lower, out over 0.12 s.
+        public static let toastBottom: CGFloat = 24
+        public static let toastHeight: CGFloat = 36
+        public static let toastRadius: CGFloat = 10
+        public static let toastPaddingX: CGFloat = 14
+        public static let toastGap: CGFloat = 10
+        public static let toastSize: CGFloat = 13
+        public static let toastCheck: CGFloat = 14
+        public static let toastStroke: CGFloat = 2
+        public static let green = RGB(red: 0x7B, green: 0xC5, blue: 0x8F)
+        public static let toastTime: TimeInterval = 2.4
+        public static let toastIn: CFTimeInterval = 0.16
+        public static let toastOut: CFTimeInterval = 0.12
+
+        // MARK: Colors of the theme in front
+
+        /// The card's ground: the web's `--theme-menu`.
+        static func ground(_ tokens: StyleTokens) -> NSColor { tokens.raised.color() }
+        /// Details, headings, notes and glyphs: the web's `--theme-mute`.
+        static func mute(_ tokens: StyleTokens) -> NSColor { tokens.soft.color() }
+        /// The selected row: the web's `press`.
+        static func press(_ tokens: StyleTokens) -> NSColor { tokens.text.color(tokens.pressAlpha) }
+        /// "White" at `alpha`: the theme's text.
+        static func white(_ tokens: StyleTokens, _ alpha: CGFloat) -> NSColor { tokens.text.color(alpha) }
+    }
+
     public enum Font {
         /// Text of the interface. Design 15 uses Inter. The app uses the
         /// system font (CONTRACTS.md section 13, item 13).

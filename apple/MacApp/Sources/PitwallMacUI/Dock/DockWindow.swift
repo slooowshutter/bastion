@@ -28,6 +28,9 @@ final class DockRootView: NSView {
     private var headerRightWidth: CGFloat = 0
     /// Called after each layout, when the window may have changed its size.
     var onLayout: (() -> Void)?
+    /// Card A922. A key with Command, before the views under it see it: the
+    /// keys of the command bar (⌘P, ⇧⌘P). True when it took the key.
+    var keyEquivalent: ((NSEvent) -> Bool)?
 
     init(title: String, branch: String, dock: DockView, style: StyleModel) {
         self.title = title
@@ -101,9 +104,16 @@ final class DockRootView: NSView {
         needsLayout = true
     }
 
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if keyEquivalent?(event) == true { return true }
+        return super.performKeyEquivalent(with: event)
+    }
+
     override func layout() {
         super.layout()
         dock.frame = CGRect(x: 0, y: DockMetrics.titleBar, width: bounds.width, height: max(0, bounds.height - DockMetrics.titleBar))
+        // Card A922. The command bar and its confirmation place themselves over everything.
+        for case let overlay as any DockRootOverlay in subviews { overlay.place(in: bounds) }
         var right = bounds.width - DockMetrics.titleTrail
         if let headerRight {
             // In the right half: the title and the branch keep the left one.
@@ -317,11 +327,22 @@ public final class DockWindowController: NSWindowController {
     /// (card A908). The window keeps it; its host gets the colors of each
     /// new theme.
     public internal(set) var review: ReviewController?
-    var reviewHost: DockReviewHost?
+    var reviewHost: DockReviewHost? {
+        didSet {
+            // Card A922. The command bar keeps the files opened in this run, and the list of the files it waits for.
+            reviewHost?.onShowFile = { [weak self] path in self?.palette.fileShown(path) }
+            reviewHost?.onRender = { [weak self] in self?.palette.reviewChanged() }
+        }
+    }
     /// The work whose list is the tab Workspaces (card A910). The window
     /// keeps it; its shell gets the colors of each new theme.
     public internal(set) var work: WorkController?
     var workShell: DockWorkShell?
+    /// Card A922. The command bar of this window (⌘P, ⇧⌘P).
+    public private(set) lazy var palette = PaletteController(owner: self, style: style)
+    /// Card A922. The commands of the app that the bar offers besides the
+    /// window's own: the usage, the archive, the agents, the next unread chat.
+    public var paletteActions = PaletteActions()
 
     /// `layout` is the first layout and the one "Reset the layout" goes back
     /// to. `workspaceID` names the saved layout (`keepLayout(in:)`).
@@ -346,6 +367,7 @@ public final class DockWindowController: NSWindowController {
         window.center()
         super.init(window: window)
         root.onLayout = { [weak self] in self?.placeButtons() }
+        root.keyEquivalent = { [weak self] event in self?.palette.keyEquivalent(event) ?? false }
         root.layoutSubtreeIfNeeded()
         NotificationCenter.default.addObserver(self, selector: #selector(styleChanged(_:)), name: StyleModel.didChange, object: style)
     }
@@ -365,6 +387,13 @@ public final class DockWindowController: NSWindowController {
     /// Goes back to the default layout (the Dev menu's "Reset the layout").
     public func resetLayout() {
         dock.reset()
+    }
+
+    /// Card A922. Opens the command bar with `text` in its field: "" finds a
+    /// file, ">" lists the commands (⌘P and ⇧⌘P, "Go to File…" and
+    /// "Command Bar…"). `animated` false draws it in place at once.
+    public func openPalette(_ text: String = "", animated: Bool = true) {
+        palette.open(text, animated: animated)
     }
 
     /// Shows the layout that `store` saved for this workspace, if a sound one
