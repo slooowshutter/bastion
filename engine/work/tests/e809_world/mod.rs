@@ -53,6 +53,11 @@ pub async fn opened(
     include_shared: &[&str],
     project_id: &str,
 ) -> (pb::MoveManifest, pb::MoveInStatus) {
+    // The target has the config folders of the account `a` (CONTRACTS-8.md
+    // 7.7 checks them for every need since the check of E808a: lead, 18 Nov).
+    for folder in [".claude", ".codex"] {
+        std::fs::create_dir_all(target.top.join("home").join(folder)).expect("an account folder");
+    }
     let seen = ok("preview_move", preview(source, workspace_id).await);
     let checked = ok(
         "move_in_begin, check only",
