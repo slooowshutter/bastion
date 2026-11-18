@@ -149,6 +149,13 @@ async fn e809c_crash_between_old_copy_and_rows() {
     let id = workspace.workspace_id.clone();
     write(&two.source.folder(&id).join("late.txt"), "late\n");
     write(&two.target.folder(&id).join("README.md"), "# test\n\nedited on B\n");
+    // A commit on B, so the send back must move A's branch at step 7 (with
+    // no commit, A's branch is already at the head and step 7 writes
+    // nothing: lead, 18 Nov, from the builder of E809c).
+    let b = two.target.folder(&id);
+    write(&b.join("from-b.txt"), "committed on B\n");
+    git(&b, &["add", "from-b.txt"]);
+    git(&b, &["commit", "-q", "-m", "on B"]);
     // Step 7 of the send back cannot move the branch on A while git holds
     // its lock file: the send back stops right after step 6.
     let main = two.source.main("alpha");
