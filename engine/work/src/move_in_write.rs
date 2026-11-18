@@ -259,6 +259,15 @@ impl Engine {
         if intents.iter().any(|intent| intent.step >= ROW_STEP) {
             return Err(failed(ErrorCode::FailedPrecondition, PAST_CANCEL));
         }
+        // A stop of step 14 between the row `READY` and the end of the move
+        // row leaves the move open: its folder holds `old-copy/` and
+        // `kept-shared/`, which only the owner removes (lead, check of E809b).
+        let ready = self
+            .store(|s| s.workspace(&row.workspace_id))?
+            .is_some_and(|workspace| workspace.state == pb::WorkspaceState::Ready as i32);
+        if ready {
+            return Err(failed(ErrorCode::FailedPrecondition, FINISHED));
+        }
         // The folder and the ref are built from the ID and from nothing else.
         if !is_valid_id(&row.move_id) {
             tracing::error!(workspace = %row.workspace_id, "a move row whose ID is not an ID is not cancelled");
