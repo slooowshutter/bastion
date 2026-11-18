@@ -133,12 +133,7 @@ fn untouched(w: &EngineWorld, work: &Work, before: &std::collections::BTreeMap<S
 
 /// As `untouched`, for a workspace whose chats made checkpoints before the
 /// move command: the checkpoint refs are those of before (lead, 18 Nov).
-fn untouched_since(
-    w: &EngineWorld,
-    work: &Work,
-    before: &std::collections::BTreeMap<String, String>,
-    refs_before: &[String],
-) {
+fn untouched_since(w: &EngineWorld, work: &Work, before: &std::collections::BTreeMap<String, String>, refs_before: &[String]) {
     let stored = w.stored_workspace(work.id());
     assert_eq!(stored.state, WorkspaceState::Ready as i32, "{stored:?}");
     assert_eq!((stored.step, &stored.error, stored.move_id.as_str()), (0, &None, ""), "{stored:?}");
