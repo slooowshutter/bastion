@@ -260,7 +260,7 @@ extension PaletteController {
         if owner.review?.key != nil {
             list.append(PaletteCommand(id: "go.file", title: "Go to file", keys: ["⌘", "P"], keepOpen: true) { [weak self] in self?.setText("") })
         }
-        if owner.review?.openFile != nil {
+        if owner.review?.fileInFront != nil {
             list.append(PaletteCommand(id: "go.line", title: "Go to line", keepOpen: true) { [weak self] in self?.setText(":") })
             list.append(PaletteCommand(id: "go.symbol", title: "Go to symbol in file", keepOpen: true) { [weak self] in self?.setText("@") })
         }
@@ -463,7 +463,7 @@ extension PaletteController {
     // MARK: A line, a symbol, the modes
 
     private func lineItems() -> (items: [PaletteItem], note: String?) {
-        guard let file = owner?.review?.openFile else { return ([], "Open a file first, then type the number of a line.") }
+        guard let file = owner?.review?.fileInFront else { return ([], "Open a file first, then type the number of a line.") }
         let name = (file.path as NSString).lastPathComponent
         let count = file.text.components(separatedBy: "\n").count
         guard let line = PaletteMatch.leadingInteger(String(text.dropFirst())) else {
@@ -477,7 +477,7 @@ extension PaletteController {
     }
 
     private func symbolItems(_ query: String) -> (items: [PaletteItem], note: String?) {
-        guard let file = owner?.review?.openFile else { return ([], "Open a file first, then find a name in it.") }
+        guard let file = owner?.review?.fileInFront else { return ([], "Open a file first, then find a name in it.") }
         let name = (file.path as NSString).lastPathComponent
         var found = PaletteMatch.symbols(path: file.path, text: file.text).enumerated().compactMap { order, symbol in
             PaletteMatch.fuzzy(query, symbol.name).map { (symbol, $0, order) }

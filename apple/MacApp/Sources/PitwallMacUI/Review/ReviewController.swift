@@ -751,7 +751,7 @@ public final class ReviewController {
     /// Card A922. The file in front, for the command bar's `:` and `@`: the
     /// path and the text of the editor of the workspace on the screen, with
     /// what is not saved yet. Nil when no file is open.
-    public var openFile: (path: String, text: String)? {
+    public var fileInFront: (path: String, text: String)? {
         shownEditor.map { ($0.path, $0.view.text) }
     }
 

@@ -194,7 +194,7 @@ private func descendant<T: NSView>(_ type: T.Type, of view: NSView?) -> T? {
     #expect(!bar.palette.isOpen && bar.palette.card == nil)
     let group = try #require(bar.scene.dock.model.group(holding: "file:\(testFile)"))
     #expect(group.active == "file:\(testFile)")
-    #expect(bar.review?.openFile?.path == testFile)
+    #expect(bar.review?.fileInFront?.path == testFile)
     // The keyboard goes to the text of the file, as VS Code's.
     let editor = try #require(bar.scene.dock.panel("file:\(testFile)")?.view)
     #expect((bar.window.firstResponder as? NSView)?.isDescendant(of: editor) == true)
