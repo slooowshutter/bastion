@@ -100,7 +100,7 @@ public final class DockAppHost: AppHost {
         self.reviewHost = reviewHost
         chatHost = DockChatHost(chats: [], style: style)
         let model = ShellModel(
-            title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, rail: [], railButtonLabel: "P", tabs: [], selectedTabID: nil, drawer: nil)
+            title: "Pitwall", subtitle: "", hosts: [], headerHostID: nil, tabs: [], selectedTabID: nil, drawer: nil)
         shown = model
         let search = DockPanel(
             id: Self.searchID, title: "Search", view: DockPlaceholderView(title: "Search", lines: ["Search is not built yet."], style: style))

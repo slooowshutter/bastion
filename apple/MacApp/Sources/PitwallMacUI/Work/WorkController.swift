@@ -158,15 +158,9 @@ public final class WorkController {
         return state
     }
 
-    /// The model of the shell with the workspaces in its rail, and with the
-    /// header of the selected workspace. A host with no workspace keeps the
-    /// rail that the model has.
+    /// The model of the shell with the header of the selected workspace.
     public func decorate(_ model: ShellModel) -> ShellModel {
         var model = model
-        let rail = RailBuilder.groups(sections, selected: selectedWorkspaceID)
-        if !rail.isEmpty {
-            model.rail = rail
-        }
         if let selected {
             model = WorkspaceHeader.apply(to: model, workspace: selected.workspace, project: selected.project, hostID: selected.hostID)
         }

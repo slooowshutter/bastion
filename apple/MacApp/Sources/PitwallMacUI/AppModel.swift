@@ -1382,24 +1382,11 @@ public final class AppModel {
             subtitle: terminal?.folder ?? "",
             hosts: inputs.map(\.chip),
             headerHostID: selected?.hostID ?? inputs.first?.chip.id,
-            // A host with no workspace yet: the rail shows the machines.
-            rail: inputs.isEmpty
-                ? []
-                : [
-                    RailGroup(
-                        items: inputs.map { input in
-                            RailItem(
-                                id: input.chip.id, label: input.chip.name, colorHex: input.chip.colorHex,
-                                selected: input.chip.id == selected?.hostID, pulses: false)
-                        })
-                ],
-            railButtonLabel: "P",
             tabs: tabs,
             selectedTabID: selected?.id,
             drawer: drawer)
-        // The rail of the workspaces and the header of the selected one,
-        // then the dots of the agents and the header of a chat.
-        let model = review.decorate(chat.decorate(work.decorate(base), railHostID: work.currentHostID))
+        // The header of the selected workspace, then the branch of a chat.
+        let model = chat.decorate(work.decorate(base))
         // The shell builds its views again, and the terminal leaves the
         // window for a moment. It keeps the keyboard when it had it: the
         // steps of a new workspace change the model while the owner types.

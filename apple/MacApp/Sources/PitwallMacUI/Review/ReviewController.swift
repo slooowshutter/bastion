@@ -328,30 +328,6 @@ public final class ReviewController {
 
     // MARK: - The shell
 
-    /// The model of the shell with the small text of the open drawer.
-    public func decorate(_ model: ShellModel) -> ShellModel {
-        var model = model
-        // The Tools drawer belongs to the chat, not to the review of the workspace.
-        if model.drawer == .tools {
-            if let meta = tools()?.meta, !meta.isEmpty { model.drawerMeta = meta }
-            return model
-        }
-        guard let selection = ready else { return model }
-        switch model.drawer {
-        case .files:
-            // The name of the project, as design 15 has it.
-            if let name = selection.project?.name, !name.isEmpty { model.drawerMeta = name }
-        case .changes:
-            if diff != nil { model.drawerMeta = changesModel().meta }
-        case .checks:
-            let meta = checksModel().meta
-            if !meta.isEmpty { model.drawerMeta = meta }
-        case .terminal, .tools, nil:
-            break
-        }
-        return model
-    }
-
     /// Puts the parts of the header, the bodies of the drawers, the editor
     /// and the sheets into the window, as the state says now.
     public func render() {

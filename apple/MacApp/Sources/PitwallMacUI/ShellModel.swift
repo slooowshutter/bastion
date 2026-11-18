@@ -5,48 +5,30 @@ import Foundation
 /// A920 the dock reads it (`AppHost.model`). The fixture mode reads it from
 /// a file. The real app builds it from its stores (card A9).
 public struct ShellModel: Equatable, Sendable, Codable {
-    /// The header, at the left: the main name.
+    /// The title bar: the main name.
     public var title: String
-    /// The header, after the title, in small monospaced text.
+    /// The title bar, after the title: the branch, or the folder of a terminal.
     public var subtitle: String
     /// Every machine that the window names, with its color.
     public var hosts: [HostChip]
     /// The machine in the chip at the right of the header. `nil`: no chip.
     public var headerHostID: String?
-    /// The rail at the left: groups of dots, with a line between two groups.
-    public var rail: [RailGroup]
-    /// The letter in the button at the bottom of the rail.
-    public var railButtonLabel: String
     /// The terminal tabs of the middle pane, in order.
     public var tabs: [TerminalTab]
     public var selectedTabID: String?
     /// The open drawer. `nil`: no drawer.
     public var drawer: DrawerKind?
-    /// The mark before the subtitle: `branchSymbol` for the branch mark of a
-    /// workspace that shows its chat (card A23), or the name of an SF
-    /// Symbol. `nil`: none.
-    public var subtitleSymbol: String?
-    /// The branch mark of design 15, which the shell draws itself.
-    public static let branchSymbol = "pitwall.branch"
-    /// The small text after the title of the drawer, for example the name
-    /// of the workspace. `nil`: none.
-    public var drawerMeta: String?
 
     public init(
-        title: String, subtitle: String, hosts: [HostChip], headerHostID: String?, rail: [RailGroup], railButtonLabel: String, tabs: [TerminalTab],
-        selectedTabID: String?, drawer: DrawerKind?, subtitleSymbol: String? = nil, drawerMeta: String? = nil
+        title: String, subtitle: String, hosts: [HostChip], headerHostID: String?, tabs: [TerminalTab], selectedTabID: String?, drawer: DrawerKind?
     ) {
         self.title = title
         self.subtitle = subtitle
         self.hosts = hosts
         self.headerHostID = headerHostID
-        self.rail = rail
-        self.railButtonLabel = railButtonLabel
         self.tabs = tabs
         self.selectedTabID = selectedTabID
         self.drawer = drawer
-        self.subtitleSymbol = subtitleSymbol
-        self.drawerMeta = drawerMeta
     }
 }
 
@@ -66,34 +48,6 @@ public struct HostChip: Equatable, Sendable, Codable, Identifiable {
         self.name = name
         self.shortName = shortName
         self.colorHex = colorHex
-    }
-}
-
-public struct RailGroup: Equatable, Sendable, Codable {
-    public var items: [RailItem]
-
-    public init(items: [RailItem]) {
-        self.items = items
-    }
-}
-
-/// One dot of the rail.
-public struct RailItem: Equatable, Sendable, Codable, Identifiable {
-    public var id: String
-    /// For the tooltip and for accessibility.
-    public var label: String
-    /// "#rrggbb".
-    public var colorHex: String
-    public var selected: Bool
-    /// The dot fades in and out, as a working agent in design 15.
-    public var pulses: Bool
-
-    public init(id: String, label: String, colorHex: String, selected: Bool, pulses: Bool) {
-        self.id = id
-        self.label = label
-        self.colorHex = colorHex
-        self.selected = selected
-        self.pulses = pulses
     }
 }
 

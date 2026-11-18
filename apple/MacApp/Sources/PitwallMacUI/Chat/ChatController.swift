@@ -336,55 +336,15 @@ public final class ChatController {
         hosts().first { $0.work.workspaces.contains { $0.workspaceID == workspaceID } }?.chip.id
     }
 
-    static func color(of dot: AgentDot) -> NSColor {
-        switch dot {
-        case .needsYou: Theme.Color.orange
-        case .working: Theme.Color.amber
-        case .error: Theme.Color.del
-        case .unread: Theme.Color.blue
-        case .idle: Theme.Color.faint
-        }
-    }
-
-    private static func hex(_ color: NSColor) -> String {
-        guard let srgb = color.usingColorSpace(.sRGB) else { return "#000000" }
-        return String(
-            format: "#%02x%02x%02x", Int((srgb.redComponent * 255).rounded()), Int((srgb.greenComponent * 255).rounded()),
-            Int((srgb.blueComponent * 255).rounded()))
-    }
-
     // MARK: - The shell
 
-    /// The model of the shell with what the chats add. In the rail: a
-    /// workspace that is ready and has a chat shows the dot of its agents,
-    /// and its label says the state. In the header of a workspace that
-    /// shows a chat: the branch with its mark, as design 15 has it, in place
-    /// of the long line of part 2. In the Terminal drawer: the name of the
-    /// workspace.
-    public func decorate(_ model: ShellModel, railHostID: String?) -> ShellModel {
+    /// The model of the shell with what the chats add: a workspace that
+    /// shows a chat has its branch as the subtitle, in place of the long
+    /// line of part 2.
+    public func decorate(_ model: ShellModel) -> ShellModel {
         var model = model
-        if let hostID = railHostID, let work = hosts().first(where: { $0.chip.id == hostID })?.work {
-            for group in model.rail.indices {
-                for index in model.rail[group].items.indices {
-                    let item = model.rail[group].items[index]
-                    guard let workspace = work.workspaces.first(where: { $0.workspaceID == item.id }), workspace.state == .ready,
-                        !chats(ofWorkspace: item.id, onHost: hostID).isEmpty
-                    else { continue }
-                    let dot = dot(ofWorkspace: item.id, onHost: hostID)
-                    model.rail[group].items[index].colorHex = Self.hex(Self.color(of: dot))
-                    model.rail[group].items[index].pulses = dot == .working
-                    model.rail[group].items[index].label = "\(item.label), \(dot.label.lowercased())"
-                }
-            }
-        }
-        if shown != nil, let selection = selection() {
-            if !selection.workspace.branch.isEmpty {
-                model.subtitle = selection.workspace.branch
-                model.subtitleSymbol = ShellModel.branchSymbol
-            }
-            if model.drawer == .terminal {
-                model.drawerMeta = WorkspaceHeader.title(selection.workspace)
-            }
+        if shown != nil, let selection = selection(), !selection.workspace.branch.isEmpty {
+            model.subtitle = selection.workspace.branch
         }
         return model
     }

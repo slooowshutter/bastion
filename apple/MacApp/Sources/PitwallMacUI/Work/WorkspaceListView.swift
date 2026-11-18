@@ -1,10 +1,9 @@
 import AppKit
 import PitwallKit
 
-// Card A11. The full list of workspaces by organization, project and status,
-// and the rail of the shell made from the same data. ARCHITECTURE.md section
-// 20, PLAN.md section 4 (part 2: "a sidebar shows all workspaces by status
-// and by organization").
+// Card A11. The full list of workspaces by organization, project and status.
+// ARCHITECTURE.md section 20, PLAN.md section 4 (part 2: "a sidebar shows all
+// workspaces by status and by organization").
 
 /// What a click in the list asks for. The view changes nothing itself.
 public enum WorkspaceListAction: Equatable, Sendable {
@@ -38,34 +37,14 @@ public enum WorkID {
     public static let footerName = "work.footerName"
 }
 
+/// The color of a workspace's status, as the header of a failed or setting
+/// up workspace shows it (design 15's rail was made from it).
 public enum RailBuilder {
     /// The color of a status, as "#rrggbb": `failed` is `Theme.Color.del`,
     /// `settingUp` is `Theme.Color.amber`, `ready` is `Theme.Color.add`,
     /// `other` is `Theme.Color.mute`.
     public static func colorHex(_ status: WorkspaceStatus) -> String {
         hex(color(for: status))
-    }
-
-    /// The rail of the shell: one group for each organization that has a
-    /// workspace, in the order of the sections. One item for each workspace,
-    /// in the order of the projects and of their rows: its ID is the
-    /// workspace ID, its label is the name of the workspace, its color is
-    /// the color of its status, it pulses while it is `settingUp`, and it is
-    /// selected when its ID is `selected`.
-    public static func groups(_ sections: [OrganizationSection], selected: String?) -> [RailGroup] {
-        sections.compactMap { organization in
-            let items = organization.projects.flatMap { project in
-                project.rows.map { row in
-                    RailItem(
-                        id: row.id,
-                        label: row.name,
-                        colorHex: colorHex(row.status),
-                        selected: row.id == selected,
-                        pulses: row.status == .settingUp)
-                }
-            }
-            return items.isEmpty ? nil : RailGroup(items: items)
-        }
     }
 
     /// The theme color that stands for a status.
