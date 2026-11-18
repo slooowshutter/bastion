@@ -131,12 +131,28 @@ extension ChatController {
     }
 
     /// The keyboard went somewhere in the window. In the pane of another
-    /// chat on the screen (a click in its list or its composer, Tab), that
-    /// chat is the chat in front now: the commands act on it.
+    /// chat on the screen (a click in its composer, Tab), that chat is the
+    /// chat in front now: the commands act on it.
     func keyboardMoved(to responder: NSResponder?) {
-        guard !rendering, let view = responder as? NSView,
-            let slot = slots.values.first(where: { view.isDescendant(of: $0.pane) }), slot.chat != shown
+        guard let view = responder as? NSView, let slot = slots.values.first(where: { view.isDescendant(of: $0.pane) }) else { return }
+        bringInFront(slot)
+    }
+
+    /// A press of the mouse in the window, at `point` (in its coordinates),
+    /// before any view gets it. In the pane of a chat, a button included,
+    /// that chat is the chat in front, as a click in an editor group is in
+    /// VS Code and in the web's dock.
+    func mousePressed(at point: NSPoint) {
+        guard let frame = shell.window?.contentView?.superview, let hit = frame.hitTest(point),
+            let slot = slots.values.first(where: { hit.isDescendant(of: $0.pane) })
         else { return }
+        bringInFront(slot)
+    }
+
+    /// The owner used the pane of a chat (the keyboard, the mouse, one of
+    /// its buttons): that chat is the chat in front.
+    func bringInFront(_ slot: ChatPaneSlot) {
+        guard !rendering, slots[slot.chat.chatID] === slot, slot.chat != shown else { return }
         select(slot.chat.chatID, inWorkspace: slot.chat.workspaceID)
         changed()
     }
@@ -168,6 +184,7 @@ extension ChatController {
         }
         pane.onCloseNotice = { [weak self, weak pane] in
             guard let self, let slot = self.slot(holding: pane) else { return }
+            self.bringInFront(slot)
             slot.lastError = nil
             self.renderPane(slot)
         }
@@ -178,6 +195,12 @@ extension ChatController {
         pane.onOpenParent = { [weak self, weak pane] chatID in
             guard let self, let slot = self.slot(holding: pane) else { return }
             self.open(chatID, from: slot.chat)
+        }
+        // A press that reaches no view of its own (A905Pointer's, and a
+        // view's press passed on): the window's monitor sees the others.
+        pane.onPress = { [weak self, weak pane] in
+            guard let self, let slot = self.slot(holding: pane) else { return }
+            self.bringInFront(slot)
         }
         wireList(of: pane)
     }

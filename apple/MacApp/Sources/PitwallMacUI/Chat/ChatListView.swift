@@ -257,6 +257,13 @@ public final class ChatListView: NSView {
     /// Where "Copy" of a code block puts the code. A test gives its own.
     public var pasteboard: NSPasteboard = .general
 
+    /// Card A924. A press of the mouse on the table, on a row or under
+    /// the rows, before the table handles it: the pane of this list makes
+    /// its chat the chat in front.
+    var onPress: (@MainActor () -> Void)? {
+        didSet { table.onMouseDown = onPress }
+    }
+
     /// The machine of the chat, for the approval cards. A new value reloads
     /// every `.approval` row at the next `applyPending`.
     public var host: HostChip? {
@@ -337,7 +344,7 @@ public final class ChatListView: NSView {
     // MARK: - Private
 
     private let scroll = NSScrollView()
-    private let table = NSTableView()
+    private let table = ChatTableView()
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("chat.column"))
     private let emptyLabel = NSTextField(labelWithString: "")
     /// Card A912. The web's title of an empty chat, above `emptyText`.
@@ -1868,5 +1875,18 @@ final class ChatTextView: NSTextView {
             }
         }
         return boxes
+    }
+}
+
+/// Card A924. The table of a chat list: it tells a press of the mouse
+/// before it handles it (a row, or the room under the rows, takes the
+/// press and does not pass it on).
+@MainActor
+final class ChatTableView: NSTableView {
+    var onMouseDown: (@MainActor () -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseDown?()
+        super.mouseDown(with: event)
     }
 }

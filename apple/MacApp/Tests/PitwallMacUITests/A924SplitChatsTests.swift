@@ -187,12 +187,12 @@ private func sessionState(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
         try await a35Until("the host got the left answer") { await answers(bench).count == 1 }
         #expect(await answers(bench) == [[tieRule, "req-1", "allowOnce"]])
 
-        // A click on Allow of the right pane: the right chat's approval, and
-        // the chat in front stays the one with the keyboard.
+        // Allow of the right pane (its action, as VoiceOver sends it): the
+        // right chat's approval, and the right chat is the chat in front.
         #expect(press(right, ChatBlockID.allow("req-review")))
         try await a35Until("the host got the right answer") { await answers(bench).count == 2 }
         #expect(await answers(bench).last == [review, "req-review", "allowOnce"])
-        #expect(bench.chat.shown?.chatID == tieRule)
+        #expect(bench.chat.shown?.chatID == review)
 
         // The keyboard in the right pane: Escape denies the right chat's approval.
         window.makeFirstResponder(try #require(right.composerText))
@@ -425,5 +425,106 @@ private func sessionState(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
         let box = try #require(find(pane, ComposerID.box))
         let inBox = box.convert(CGPoint(x: 10, y: box.bounds.midY), to: scene.root)
         #expect(close(Snapshotter.color(in: png, at: inBox), clay.raised.color()))
+    }
+}
+
+// MARK: - A press of the mouse in a pane
+
+/// Clicks at `point`, in the coordinates of the window, with mouse events,
+/// as card A41's tests do: the view that the frame view finds there gets
+/// the mouse-down, then the mouse-up. A view that tracks the mouse after
+/// its mouse-down (a button) gets the mouse-up in its own loop, posted the
+/// first time that loop runs.
+@MainActor
+private func clickWithEvents(at point: NSPoint, in window: NSWindow) throws {
+    let frameView = try #require(window.contentView?.superview)
+    let hit = try #require(frameView.hitTest(point))
+    func event(_ type: NSEvent.EventType) throws -> NSEvent {
+        try #require(
+            NSEvent.mouseEvent(
+                with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
+    }
+    let down = try event(.leftMouseDown)
+    let up = try event(.leftMouseUp)
+    var tracked = false
+    let post = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, CFAbsoluteTimeGetCurrent(), 0, 0, 0) { _ in
+        tracked = true
+        NSApp.postEvent(up, atStart: false)
+    }
+    CFRunLoopAddTimer(CFRunLoopGetMain(), post, .commonModes)
+    hit.mouseDown(with: down)
+    CFRunLoopTimerInvalidate(post)
+    if !tracked { hit.mouseUp(with: up) }
+}
+
+@MainActor @Test func a924_aClickOnTheRightPanesListMakesItsChatTheChatInFront() throws {
+    let scene = try A905Scene(theme: "graphite")
+    defer { scene.finish() }
+    let chat = try #require(scene.controller.chat)
+    scene.controller.splitChats()
+    let left = try #require(pane(scene.dock, tieRule))
+    let right = try #require(pane(scene.dock, review))
+    // The keyboard in the left composer: "Tie-break rule" is the chat in front.
+    scene.window.makeFirstResponder(try #require(left.composerText))
+    #expect(chat.shown?.chatID == tieRule)
+    let pointer = A905Pointer(window: scene.window)
+
+    // A click on a row of the right list, beside the owner's message, with
+    // mouse events: the table tracks the mouse until the release.
+    let rightTable = try table(right)
+    let row = rightTable.rect(ofRow: 0)
+    try clickWithEvents(at: rightTable.convert(CGPoint(x: row.minX + 6, y: row.midY), to: nil), in: scene.window)
+    scene.root.layoutSubtreeIfNeeded()
+    #expect(chat.shown?.chatID == review && chat.pane === right)
+    #expect(pane(scene.dock, tieRule) === left && pane(scene.dock, review) === right, "each pane stays in its tab")
+
+    // A click under the rows of the left list, as A905Pointer gives it.
+    let leftTable = try table(left)
+    let under = leftTable.convert(CGPoint(x: leftTable.bounds.midX, y: leftTable.bounds.maxY - 4), to: scene.dock)
+    try pointer.click(at: under, in: scene.dock)
+    scene.root.layoutSubtreeIfNeeded()
+    #expect(chat.shown?.chatID == tieRule && chat.pane === left)
+
+    // A press that the window sees first (its monitor of mouse-downs), in
+    // the right pane: the right chat. One on the tab bar: no change.
+    chat.mousePressed(at: right.convert(CGPoint(x: right.bounds.midX, y: right.bounds.midY), to: nil))
+    #expect(chat.shown?.chatID == review)
+    let bar = try scene.tabRect(tab(tieRule))
+    chat.mousePressed(at: scene.dock.convert(CGPoint(x: bar.maxX + 40, y: bar.midY), to: nil))
+    #expect(chat.shown?.chatID == review, "the tab bar is no pane")
+    // A press in the left pane's composer box, away from its text.
+    let box = try #require(find(left, ComposerID.box))
+    chat.mousePressed(at: box.convert(CGPoint(x: box.bounds.maxX - 6, y: box.bounds.minY + 6), to: nil))
+    #expect(chat.shown?.chatID == tieRule)
+}
+
+@MainActor @Test func a924_aClickWithTheMouseOnTheRightPanesAllowAnswersItAndMakesItTheChatInFront() async throws {
+    try await withA35 { bench in
+        let states = Fixture.chatStates()
+        var reviewState = try #require(states[review])
+        var request = try #require(states[tieRule]?.approvals.first?.request)
+        request.requestID = "req-review"
+        reviewState.approvals.append(ChatApproval(itemID: "item-review", request: request))
+        let samples = bench.chat.sampleState
+        bench.chat.sampleState = { $0 == review ? reviewState : samples($0) }
+        let view = bench.window.view
+        let chats = try #require(view.model.group(holding: tab(tieRule))).id
+        view.change(using: tab(review)) { $0.move(tab(review), to: chats, edge: .right) }
+        bench.layout()
+        let window = try #require(view.window)
+        let left = try #require(pane(view, tieRule))
+        let right = try #require(pane(view, review))
+        window.makeFirstResponder(try #require(left.composerText))
+        #expect(bench.chat.shown?.chatID == tieRule)
+
+        // Allow of the right pane, clicked with the mouse: its press and its release.
+        let allow = try #require(find(right, ChatBlockID.allow("req-review")))
+        try clickWithEvents(at: allow.convert(CGPoint(x: allow.bounds.midX, y: allow.bounds.midY), to: nil), in: window)
+        bench.layout()
+        try await a35Until("the host got the right answer") { await answers(bench).count == 1 }
+        #expect(await answers(bench) == [[review, "req-review", "allowOnce"]])
+        #expect(bench.chat.shown?.chatID == review && bench.chat.pane === right)
+        #expect(pane(view, tieRule) === left && isShown(left, ChatBlockID.allow("req-1")), "the left chat's approval still waits")
     }
 }

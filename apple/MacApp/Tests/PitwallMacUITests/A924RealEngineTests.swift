@@ -232,10 +232,10 @@ private struct A924Place {
         #expect(dot(right) == .needsYou)
         #expect(poster.posted.isEmpty, "a chat on the screen posts nothing: \(poster.posted.map(\.title))")
 
-        // A click on its Allow answers the right chat; the left stays in front.
+        // A click on its Allow answers the right chat, which is the chat in front then.
         let request = try #require(a924Choices(rightPane).first { $0.button == "allowOnce" }?.request)
         #expect(press(rightPane, ChatBlockID.choice(request, "allowOnce")))
-        #expect(app.chat.shown?.chatID == left)
+        #expect(app.chat.shown?.chatID == right)
         try await a924Eventually("the right chat's command ran and its turn ended") {
             let reply = text(of: rightPane)
             return reply.contains("42") && dot(right) == .idle

@@ -110,6 +110,9 @@ final class ChatPaneView: FlippedView {
 
     /// A click on the head of a nested chat: the parent chat to open.
     var onOpenParent: (@MainActor (String) -> Void)?
+    /// Card A924. A press of the mouse in the pane, on its list or on any
+    /// view that passes the press on: its chat is the chat in front.
+    var onPress: (@MainActor () -> Void)?
     private let noticeClose = IconButton(frame: .zero)
 
     /// Card A35: the line of a chat that waits at a limit of its account
@@ -172,6 +175,7 @@ final class ChatPaneView: FlippedView {
         }
 
         registerForDraggedTypes([.fileURL])
+        list.onPress = { [weak self] in self?.onPress?() }
     }
 
     @available(*, unavailable)
@@ -197,6 +201,7 @@ final class ChatPaneView: FlippedView {
     func replaceList() {
         list.removeFromSuperview()
         list = ChatListView()
+        list.onPress = { [weak self] in self?.onPress?() }
         addSubview(list, positioned: .below, relativeTo: composer)
         needsLayout = true
     }
@@ -302,6 +307,11 @@ final class ChatPaneView: FlippedView {
         for index in visible.lowerBound..<visible.upperBound {
             table.rowView(atRow: index, makeIfNecessary: true)?.layoutSubtreeIfNeeded()
         }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress?()
+        super.mouseDown(with: event)
     }
 
     // MARK: A drop of files

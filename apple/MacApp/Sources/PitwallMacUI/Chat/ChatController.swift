@@ -149,6 +149,7 @@ public final class ChatController {
     var pane: ChatPaneView { frontSlot?.pane ?? spares.last ?? idlePane }
     var overlay: SheetOverlay?
     private var keyMonitor: Any?
+    private var mouseMonitor: Any?
     private var keyObserver: (any NSObjectProtocol)?
 
     public init(shell: any ChatHost, defaults: UserDefaults?) {
@@ -628,8 +629,15 @@ public final class ChatController {
                 return nil
             }
         }
-        // Card A924. The keyboard in the pane of another chat on the screen
-        // makes that chat the chat in front.
+        // Card A924. A press of the mouse, or the keyboard, in the pane of
+        // another chat on the screen makes that chat the chat in front.
+        if mouseMonitor == nil {
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
+                guard let self, event.window === self.shell.window else { return event }
+                self.mousePressed(at: event.locationInWindow)
+                return event
+            }
+        }
         if keyboardObservation == nil, let window = shell.window {
             keyboardObservation = window.observe(\.firstResponder, options: [.new]) { [weak self] window, _ in
                 MainActor.assumeIsolated { self?.keyboardMoved(to: window.firstResponder) }
@@ -770,8 +778,11 @@ public final class ChatController {
     }
 
     /// An action of the list of a chat with a pane: it acts on that chat.
+    /// One that the owner made (all but `.loadOlder`, which the list sends
+    /// by itself) makes that chat the chat in front first.
     func send(_ action: ChatListAction, in slot: ChatPaneSlot) {
         let shown = slot.chat
+        if case .loadOlder = action {} else { bringInFront(slot) }
         switch action {
         case .loadOlder:
             guard let model = slot.model else { return }
@@ -931,10 +942,13 @@ public final class ChatController {
         send(action, in: frontSlot)
     }
 
-    /// An action of the composer of a chat with a pane: it acts on that chat.
+    /// An action of the composer of a chat with a pane: it acts on that
+    /// chat, and makes it the chat in front (a draft that changes has the
+    /// keyboard there already).
     func send(_ action: ComposerAction, in slot: ChatPaneSlot) {
         let shown = slot.chat
         let chatID = shown.chatID
+        if case .draftChanged = action {} else { bringInFront(slot) }
         switch action {
         case .draftChanged(let text):
             setDraft(text, of: chatID)
@@ -1045,9 +1059,11 @@ public final class ChatController {
         send(action, in: frontSlot)
     }
 
-    /// The line of a chat with a pane that waits at a limit.
+    /// The line of a chat with a pane that waits at a limit. Its chat is
+    /// the chat in front then.
     func send(_ action: LimitWaitAction, in slot: ChatPaneSlot) {
         let shown = slot.chat
+        bringInFront(slot)
         switch action {
         case .wait:
             // Nothing starts by itself (CONTRACTS-6.md 9.2): the line goes
