@@ -617,3 +617,323 @@ fn read_text(workspace: &Path, project: &ProjectRow, path: &str) -> Result<Optio
     }
     Ok(Some(bytes))
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use super::*;
+
+    fn ranges(query: &str, text: &str) -> Vec<(usize, usize)> {
+        Needle::new(query).find(text)
+    }
+
+    fn stop(count_max: usize, timeout: Duration) -> Stop {
+        Stop {
+            count_max,
+            deadline: Instant::now() + timeout,
+        }
+    }
+
+    /// The plain search of rule 1.1.5, one start after the other, that the
+    /// table search must agree with.
+    fn plain(query: &str, text: &str) -> Vec<(usize, usize)> {
+        let keys: Vec<u32> = query.chars().map(key).collect();
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + keys.len() <= chars.len() {
+            if chars[i..i + keys.len()].iter().map(|&(_, c)| key(c)).eq(keys.iter().copied()) {
+                let (at, c) = chars[i + keys.len() - 1];
+                out.push((chars[i].0, at + c.len_utf8()));
+                i += keys.len();
+            } else {
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn e901_unit_a_character_matches_by_its_one_lowercase_and_a_longer_one_only_itself() {
+        assert_eq!(ranges("ab", "xAbyaBzAB"), [(1, 3), (4, 6), (7, 9)]);
+        // Not overlapping: the next match starts after the end of the one before.
+        assert_eq!(ranges("aa", "aaaaa"), [(0, 2), (2, 4)]);
+        assert_eq!(ranges("abab", "abababab"), [(0, 4), (4, 8)]);
+        assert_eq!(ranges("aab", "aaab aab"), [(1, 4), (5, 8)]);
+        // `İ` lowercases to two characters: it matches only itself.
+        assert_eq!(ranges("İx", "ix İx IX"), [(3, 6)]);
+        assert_eq!(ranges("ix", "İx"), []);
+        assert_eq!(ranges("İ", "i İ I"), [(2, 4)]);
+        // `ẞ` lowercases to `ß`: a range of 8 bytes for a query of 7.
+        assert_eq!(ranges("straße", "STRAẞE"), [(0, 8)]);
+        assert_eq!(ranges("ÉCLAIR", "un éclair"), [(3, 10)]);
+        // Bytes, not characters: a match after an emoji.
+        assert_eq!(ranges("needle", "é ß 🙂 NEEDLE"), [(11, 17)]);
+        assert_eq!(ranges("ab", ""), []);
+    }
+
+    #[test]
+    fn e901_unit_the_table_search_finds_what_a_plain_search_finds() {
+        let letters = ['a', 'A', 'b', 'é', 'É', 'İ', 'i'];
+        let words = |length: u32| {
+            (0..letters.len().pow(length)).map(move |mut n| {
+                let mut word = String::new();
+                for _ in 0..length {
+                    word.push(letters[n % letters.len()]);
+                    n /= letters.len();
+                }
+                word
+            })
+        };
+        for query in (1..=3).flat_map(words) {
+            for text in (0..=4).flat_map(words) {
+                assert_eq!(ranges(&query, &text), plain(&query, &text), "{query:?} in {text:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn e901_unit_a_cut_never_splits_a_character() {
+        let text = "aé🙂b".as_bytes();
+        assert_eq!(char_floor(text, 0), 0);
+        assert_eq!(char_floor(text, 1), 1);
+        assert_eq!(char_floor(text, 2), 1, "inside é");
+        assert_eq!(char_floor(text, 3), 3);
+        for at in 4..=6 {
+            assert_eq!(char_floor(text, at), 3, "inside the emoji at {at}");
+        }
+        assert_eq!(char_floor(text, 7), 7);
+        assert_eq!(char_floor(text, 100), text.len());
+    }
+
+    /// Each record of a whole output, as `feed` gives them.
+    fn records(output: &[u8], step: usize) -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+        let mut records = Records::default();
+        let mut got = Vec::new();
+        for chunk in output.chunks(step) {
+            assert!(records.feed(chunk, &mut |path, number, text| {
+                got.push((path.to_vec(), number.to_vec(), text.to_vec()));
+                true
+            }));
+        }
+        got
+    }
+
+    #[test]
+    fn e901_unit_the_output_of_git_is_read_as_it_comes() {
+        let long = vec![b'x'; SEARCH_LINE_SCAN_MAX_BYTES + 10];
+        let mut output = b"a.txt\x001\x00foo\nnew\nline\x0012\x00Foo\r\n".to_vec();
+        output.extend_from_slice(b"long\x007\x00");
+        output.extend_from_slice(&long);
+        output.extend_from_slice(b"\r\nc\x003\x00a\x00nul\n");
+        let want = vec![
+            (b"a.txt".to_vec(), b"1".to_vec(), b"foo".to_vec()),
+            // A path can hold a line end; a `\r` before the `\n` goes.
+            (b"new\nline".to_vec(), b"12".to_vec(), b"Foo".to_vec()),
+            // The end of a long line is not kept, its `\r` with it.
+            (b"long".to_vec(), b"7".to_vec(), long[..SEARCH_LINE_SCAN_MAX_BYTES + 1].to_vec()),
+            // A text can hold a NUL (after the first bytes of its file).
+            (b"c".to_vec(), b"3".to_vec(), b"a\x00nul".to_vec()),
+        ];
+        for step in [1, 2, 3, 7, 64, output.len()] {
+            assert_eq!(records(&output, step), want, "chunks of {step}");
+        }
+        // A record that the output cuts is never given.
+        assert_eq!(records(b"a\x001\x00no end", 4), []);
+        // `each` stops the reading.
+        let mut records = Records::default();
+        let mut seen = 0;
+        assert!(!records.feed(b"a\x001\x00x\nb\x002\x00y\n", &mut |_, _, _| {
+            seen += 1;
+            false
+        }));
+        assert_eq!(seen, 1);
+    }
+
+    #[test]
+    fn e901_unit_the_count_stops_one_line_after_its_limit() {
+        let needle = Needle::new("ab");
+        let mut found = Found::new();
+        for number in 1..=3 {
+            assert!(found.line(&needle, "f", number, b"ab AB", 3));
+        }
+        assert!(found.line(&needle, "f", 4, b"no match", 3), "a line with no match does not count");
+        assert!(!found.line(&needle, "g", 5, b"ab", 3));
+        let results = &found.results;
+        assert_eq!((results.line_count, results.match_count, results.file_count), (3, 6, 1));
+        assert!(!results.complete);
+    }
+
+    #[test]
+    fn e901_unit_the_bytes_of_the_list_are_those_that_prost_encodes() {
+        let needle = Needle::new("ab");
+        let mut found = Found::new();
+        let mut number = 0;
+        for path in ["a", "b/long/path/of/a/file.txt", "c"] {
+            for repeat in [1, 300, 600] {
+                number += 1;
+                assert!(found.line(&needle, path, number, "ab ".repeat(repeat).as_bytes(), usize::MAX));
+                let encoded = pb::SearchResults {
+                    files: found.results.files.clone(),
+                    ..Default::default()
+                }
+                .encoded_len();
+                assert_eq!(found.closed_bytes + field_len(found.last_bytes), encoded, "{path} {repeat}");
+            }
+        }
+        assert_eq!(found.lines, 9);
+        let long = &found.results.files[0].lines[2];
+        assert_eq!(long.text.len(), SEARCH_LINE_MAX_BYTES);
+        assert!(long.cut);
+        assert_eq!(long.ranges.len(), 333, "only the matches that end inside the cut text");
+    }
+
+    #[test]
+    fn e901_unit_the_list_stops_at_the_first_line_that_does_not_fit() {
+        let needle = Needle::new("ab");
+        let mut found = Found::new();
+        for number in 1..=SEARCH_LINES_MAX as u32 + 5 {
+            assert!(found.line(&needle, "f", number, b"ab", usize::MAX));
+        }
+        assert_eq!(found.lines, SEARCH_LINES_MAX);
+        assert_eq!(found.results.line_count, SEARCH_LINES_MAX as u32 + 5);
+        assert!(found.results.complete, "the list stopped, not the count");
+    }
+
+    /// A stand-in for git in `dir`: it starts a `sleep` that keeps the
+    /// output open (its pid in `child`), writes its own pid to `pid`, prints
+    /// the file `out`, and waits.
+    fn stand_in(dir: &Path, output: &[u8]) -> Tools {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(dir.join("out"), output).expect("the output");
+        let git = dir.join("git");
+        let script = "#!/bin/sh\nsleep 300 &\necho $! > child\necho $$ > pid\ncat out\nwait\n";
+        std::fs::write(&git, script).expect("the script");
+        std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        Tools {
+            git,
+            gh: PathBuf::from("/nonexistent/gh"),
+        }
+    }
+
+    /// The process whose pid is in `file` is gone: killed, and reaped.
+    async fn gone(file: &Path) {
+        let pid: i32 = std::fs::read_to_string(file).expect("a pid").trim().parse().expect("a number");
+        let pid = rustix::process::Pid::from_raw(pid).expect("a pid");
+        for _ in 0..200 {
+            if rustix::process::test_kill_process(pid).is_err() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("the process {pid:?} lived on, or stays a zombie");
+    }
+
+    #[tokio::test]
+    async fn e901_unit_git_is_stopped_at_the_deadline_with_what_it_started() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let tools = stand_in(dir.path(), b"a.txt\x001\x00ab\n");
+        let started = Instant::now();
+        let found = search_git(&tools, dir.path(), &[], "ab", stop(100, Duration::from_secs(3)))
+            .await
+            .expect("what was read until then");
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(!found.results.complete);
+        assert_eq!(found.results.line_count, 1);
+        assert_eq!(found.results.files[0].path, "a.txt");
+        gone(&dir.path().join("pid")).await;
+        gone(&dir.path().join("child")).await;
+    }
+
+    #[tokio::test]
+    async fn e901_unit_git_is_stopped_at_the_count() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let output: Vec<u8> = (1..=5).flat_map(|n| format!("a.txt\x00{n}\x00ab\n").into_bytes()).collect();
+        let tools = stand_in(dir.path(), &output);
+        let started = Instant::now();
+        let found = search_git(&tools, dir.path(), &[], "ab", stop(2, SEARCH_TIMEOUT))
+            .await
+            .expect("the first lines");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        assert!(!found.results.complete);
+        assert_eq!((found.results.line_count, found.lines), (2, 2));
+        gone(&dir.path().join("pid")).await;
+        gone(&dir.path().join("child")).await;
+    }
+
+    #[tokio::test]
+    async fn e901_unit_a_failure_of_git_has_the_fixed_text_and_no_match_is_no_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let git = dir.path().join("git");
+        let tools = Tools {
+            git: git.clone(),
+            gh: PathBuf::from("/nonexistent/gh"),
+        };
+        let run = async |script: &str| {
+            std::fs::write(&git, format!("#!/bin/sh\n{script}\n")).expect("the script");
+            std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            search_git(&tools, dir.path(), &[], "ab", stop(100, SEARCH_TIMEOUT)).await
+        };
+        let error = run("echo 'fatal: /Users/someone/secret' >&2; exit 128")
+            .await
+            .err()
+            .expect("a failure");
+        assert_eq!((error.code, error.message.as_str()), (ErrorCode::ToolFailed, SEARCH_FAILED));
+        let error = run("printf 'a\\0001\\000ab\\n'; exit 1").await.err().expect("status 1 with output");
+        assert_eq!(error.message, SEARCH_FAILED);
+        let none = run("exit 1").await.expect("no match");
+        assert_eq!(none.results, Found::new().results);
+        assert!(none.results.complete);
+        let missing = Tools {
+            git: dir.path().join("no-git"),
+            gh: PathBuf::from("/nonexistent/gh"),
+        };
+        let error = search_git(&missing, dir.path(), &[], "ab", stop(100, SEARCH_TIMEOUT))
+            .await
+            .err()
+            .expect("no git");
+        assert_eq!(error.message, SEARCH_FAILED);
+    }
+
+    #[test]
+    fn e901_unit_the_scan_of_a_folder_stops_at_the_deadline() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::write(dir.path().join("a.txt"), "ab\n").expect("a file");
+        let project = ProjectRow {
+            project_id: String::new(),
+            name: "notes".into(),
+            organization_id: String::new(),
+            kind: pb::ProjectKind::Folder,
+            origin_url: String::new(),
+            main_path: dir.path().to_string_lossy().into_owned(),
+            settings: pb::ProjectSettings::default(),
+            branch_prefix: String::new(),
+            created_ms: 1,
+        };
+        let needle = Needle::new("ab");
+        let paths = ["a.txt".to_string()];
+        let mut found = Found::new();
+        assert!(scan_files(
+            dir.path(),
+            &project,
+            &needle,
+            &paths,
+            &mut found,
+            stop(100, SEARCH_TIMEOUT)
+        ));
+        assert_eq!((found.results.line_count, found.results.complete), (1, true));
+        let mut late = Found::new();
+        assert!(!scan_files(
+            dir.path(),
+            &project,
+            &needle,
+            &paths,
+            &mut late,
+            stop(100, Duration::ZERO)
+        ));
+        assert_eq!((late.results.line_count, late.results.complete), (0, false));
+    }
+}
