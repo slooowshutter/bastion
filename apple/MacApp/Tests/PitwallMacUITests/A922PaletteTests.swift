@@ -454,3 +454,41 @@ private func click(at point: CGPoint, in window: NSWindow) -> NSEvent? {
     #expect(bar.scene.controller.work?.selected.map { WorkspaceHeader.title($0.workspace) } == "Conductor IDE rebuild")
     #expect(bar.scene.controller.root.title == "Conductor IDE rebuild")
 }
+
+// MARK: - The app's own commands
+
+/// No token is kept: nothing reaches the Keychain.
+private final class A922Tokens: TokenStore, @unchecked Sendable {
+    func token(forHost hostID: String) throws -> String? { nil }
+    func setToken(_ token: String?, forHost hostID: String) throws {}
+}
+
+@MainActor @Test func a922_theAppGivesTheBarItsCommandsWhenTheyCanRun() throws {
+    keepTheMainLoop()
+    let root = URL(fileURLWithPath: "/tmp/pw-a922-\(UUID().uuidString.prefix(8))")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let suite = "a922-app-\(UUID().uuidString)"
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let defaults = try #require(UserDefaults(suiteName: suite))
+    let config = AppConfig(
+        enginePath: root.appendingPathComponent("pitwalld"), toolPath: root.appendingPathComponent("pitwall"), hostsFile: root.appendingPathComponent("hosts.json"),
+        localRoot: root)
+    // The app is not started: no engine, no workspace, no chat.
+    let (app, controller) = AppWindow.open(style: StyleModel(defaults: defaults), layouts: root.appendingPathComponent("dock")) {
+        AppModel(config: config, tokens: A922Tokens(), defaults: defaults, dock: $0)
+    }
+    Theme.style = Theme.defaultStyle
+    let commands = Dictionary(controller.palette.commands().map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
+    #expect(commands["Usage: Show the usage"]?.keys == ["⇧", "⌘", "U"])
+    #expect(commands["Agents: Show the agents…"] != nil)
+    #expect(commands["Preferences: Open settings"] != nil && commands["View: Reset the layout"] != nil)
+    // What needs a workspace, a file in front or a chat that waits is left out.
+    for title in ["Go to file", "Go to line", "Chat: New chat", "Workspace: Archive the workspace…", "Chat: Next unread", "Workspace: Switch to another workspace"] {
+        #expect(commands[title] == nil, "\(title)")
+    }
+    // With no workspace, ⌘P says so in one quiet line.
+    controller.openPalette(animated: false)
+    #expect(controller.palette.items.isEmpty && controller.palette.note == "No workspace is open. Type > to run a command.")
+    controller.palette.close()
+    withExtendedLifetime(app) {}
+}

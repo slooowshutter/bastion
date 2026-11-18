@@ -47,11 +47,13 @@ enum PaletteText {
     @discardableResult
     static func draw(_ text: NSAttributedString, x: CGFloat, midY: CGFloat, width: CGFloat? = nil) -> CGFloat {
         let size = text.size()
-        let room = min(ceil(size.width), width ?? .greatestFiniteMagnitude)
+        let room = min(size.width, width ?? .greatestFiniteMagnitude)
         guard room > 0 else { return 0 }
         let height = ceil(size.height)
+        // A line just as wide as its text: a rounded width would cut its last letter.
         text.draw(
-            with: CGRect(x: x, y: (midY - height / 2).rounded(), width: room, height: height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            with: CGRect(x: x, y: (midY - height / 2).rounded(), width: room < size.width ? room : ceil(size.width), height: height),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
         return room
     }
 
