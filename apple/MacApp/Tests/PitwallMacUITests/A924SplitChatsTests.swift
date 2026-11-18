@@ -369,3 +369,61 @@ private func sessionState(_ state: PWSessionState) -> PWAgentEvent.OneOf_Body {
     #expect(after.count == leftCells.count && zip(after, leftCells).allSatisfy { $0 === $1 })
     #expect(pane(scene.dock, tieRule) === left)
 }
+
+@MainActor @Test func a924_aSmallerWindowMeasuresTheRowsOfEachPaneAtItsOwnWidth() throws {
+    let scene = try A905Scene(theme: "graphite")
+    defer { scene.finish() }
+    scene.controller.splitChats()
+    let left = try #require(pane(scene.dock, tieRule))
+    let right = try #require(pane(scene.dock, review))
+    // The window made smaller, as `--size` makes the picture: both panes narrower.
+    let before = (try table(left).bounds.width, try table(right).bounds.width)
+    scene.root.frame = NSRect(x: 0, y: 0, width: 1280, height: 800)
+    scene.root.layoutSubtreeIfNeeded()
+    for (name, pane, old) in [("left", left, before.0), ("right", right, before.1)] {
+        let table = try table(pane)
+        table.layoutSubtreeIfNeeded()
+        let width = table.bounds.width
+        #expect(width < old, "\(name): \(old) then \(width)")
+        let content = max(0, min(Theme.Chat.columnWidth, width) - 2 * Theme.Chat.sidePadding)
+        let cells = visibleCells(table)
+        #expect(!cells.isEmpty)
+        for cell in cells {
+            let body = try #require(cell.subviews.first)
+            #expect(abs(body.frame.width - content) <= 1, "\(name) \(cell.identifier?.rawValue ?? ""): \(body.frame.width) for \(content)")
+            // Nothing of a row is cut at its bottom.
+            #expect(body.frame.maxY <= cell.bounds.height + 1, "\(name) \(cell.identifier?.rawValue ?? ""): \(body.frame.maxY) in \(cell.bounds.height)")
+        }
+        // Each row sits at its new place and height, as the picture draws it: none cut, none apart.
+        let range = table.rows(in: table.visibleRect)
+        for index in range.location..<(range.location + range.length) {
+            let row = try #require(table.rowView(atRow: index, makeIfNecessary: false))
+            let rect = table.rect(ofRow: index)
+            #expect(abs(row.frame.minY - rect.minY) <= 0.5 && abs(row.frame.height - rect.height) <= 0.5, "\(name) row \(index): \(row.frame) for \(rect)")
+            let cell = try #require(table.view(atColumn: 0, row: index, makeIfNecessary: false))
+            #expect(abs(cell.frame.height - row.frame.height) <= 0.5, "\(name) row \(index): its cell \(cell.frame.height) in \(row.frame.height)")
+        }
+    }
+    try scene.png().write(to: shotsDir.appendingPathComponent("a924-smaller-window.png"))
+}
+
+@MainActor @Test func a924_aChangeOfThemeRepaintsEveryPaneOnTheScreen() throws {
+    let scene = try A905Scene(theme: "graphite")
+    defer { scene.finish() }
+    scene.controller.splitChats()
+    let left = try #require(pane(scene.dock, tieRule))
+    let right = try #require(pane(scene.dock, review))
+    scene.style.select("clay")
+    scene.root.layoutSubtreeIfNeeded()
+    let clay = StyleTokens.of("clay")
+    let png = try scene.png()
+    try png.write(to: shotsDir.appendingPathComponent("a924-two-chats-after-clay.png"))
+    // A point of each pane's background, under its list, and of each composer's box.
+    for pane in [left, right] {
+        let background = pane.convert(CGPoint(x: 12, y: 160), to: scene.root)
+        #expect(close(Snapshotter.color(in: png, at: background), clay.work.color()))
+        let box = try #require(find(pane, ComposerID.box))
+        let inBox = box.convert(CGPoint(x: 10, y: box.bounds.midY), to: scene.root)
+        #expect(close(Snapshotter.color(in: png, at: inBox), clay.raised.color()))
+    }
+}
