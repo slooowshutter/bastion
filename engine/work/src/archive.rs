@@ -1254,10 +1254,10 @@ impl Engine {
         }
         let id = &workspace.workspace_id;
         // A delete that failed left its intent: it goes on under it. An
-        // intent of another kind was left by an earlier state of the
-        // workspace: it ends, and this delete is checked as a new one.
+        // intent that does not hold any more was left by an earlier copy of
+        // the workspace: it ends, and this delete is checked as a new one.
         let open = match self.open_intent_of(DELETE, id)? {
-            Some(intent) if intent.step == kind.step() => Some(intent.intent_id),
+            Some(intent) if self.delete_intent_holds(&intent, kind)? => Some(intent.intent_id),
             Some(stale) => {
                 self.close(&stale.intent_id);
                 None
@@ -1413,6 +1413,20 @@ impl Engine {
             .ok_or_else(|| failed(ErrorCode::FailedPrecondition, NO_FINISHED_MOVE))
     }
 
+    /// True when an open intent `delete` is the one of the copy that is here
+    /// now (CONTRACTS-8.md 7.12, after the check of E809d, b): its step is
+    /// the one of `kind`, and no move of the workspace into this host
+    /// finished after it opened. Every way out of `MOVED`, or of a half-made
+    /// copy, goes through such a move; `ARCHIVED` cannot be left while the
+    /// intent is open (the restore refuses).
+    fn delete_intent_holds(&self, intent: &IntentRow, kind: DeleteKind) -> Result<bool, EngineError> {
+        let came_back = self
+            .store(|s| s.finished_move_of(&intent.subject_id, pitwall_store::MoveSide::In))?
+            .and_then(|row| row.done_ms)
+            .is_some_and(|done| done >= intent.created_ms);
+        Ok(intent.step == kind.step() && !came_back)
+    }
+
     /// The step of the open intent `move_in` of a workspace (7.8), if any.
     fn move_in_step(&self, workspace_id: &str) -> Result<Option<u32>, EngineError> {
         Ok(self.open_intent_of(crate::engine::MOVE_IN, workspace_id)?.map(|intent| intent.step))
@@ -1452,17 +1466,20 @@ impl Engine {
         }
         // No `.git` there: only a worktree that git lists at this place is
         // the engine's. With no main folder git lists nothing.
-        if !main.is_dir() {
+        if !tokio::fs::metadata(main).await.is_ok_and(|meta| meta.is_dir()) {
             return Ok(CopyWorktree::Unlisted);
         }
         let listed = run(&self.tools()?.git, &["worktree", "list", "--porcelain"], main, &env, TOOL_TIMEOUT)
             .await?
             .ok("git worktree list")?;
         // Git writes the real path of a worktree.
-        let real = tokio::fs::canonicalize(self.paths().workspaces())
-            .await
-            .ok()
-            .map(|workspaces| workspaces.join(id));
+        let real = match tokio::fs::canonicalize(self.paths().workspaces()).await {
+            Ok(workspaces) => Some(workspaces.join(id)),
+            Err(error) => {
+                tracing::warn!(%error, "the real path of the folder of the workspaces could not be read: a worktree listed under it is not seen");
+                None
+            }
+        };
         let known = listed
             .stdout
             .lines()
@@ -1505,7 +1522,8 @@ impl Engine {
     /// the `BEFORE_MOVE` checkpoint was made), differs from the tree of
     /// checkpoint `checkpoint_n` of the manifest of the move; and each lost
     /// entry now that is not in `lost.json` with the same bytes and
-    /// modification time, or that is gone. A worktree that is not `whole`
+    /// modification time, or that is gone; and each change of `.context/`
+    /// since `moved_ms` (`context_changes`). A worktree that is not `whole`
     /// holds nothing now. A checkpoint or a `lost.json` that cannot be read
     /// (a log line says why) held nothing then: every file counts, and only
     /// the second confirmation removes them.
@@ -1565,6 +1583,19 @@ impl Engine {
             if !seen.contains(record.path.as_str()) {
                 changed.insert(record.path.as_bytes().to_vec());
             }
+        }
+        // `.context/` is in neither the tree nor `lost.json`: what changed
+        // there after the move counts too (7.12, after the check of E809d, a).
+        if whole {
+            let (context, since) = (folder.join(".context"), workspace.moved_ms);
+            let newer = tokio::task::spawn_blocking(move || {
+                let mut found = Vec::new();
+                context_changes(&context, b".context", since, &mut found).map(|_| found)
+            })
+            .await
+            .map_err(|error| EngineError::internal("a look at .context/ of an old copy", error))?
+            .map_err(|error| EngineError::internal("a look at .context/ of an old copy", error))?;
+            changed.extend(newer);
         }
         Ok(changed.len())
     }
@@ -1689,20 +1720,24 @@ impl Engine {
     }
 
     /// The session files that step 12 of the finish wrote (CONTRACTS-8.md
-    /// 8.3, 8.4), once that step ended (the intent `move_in` is past it):
+    /// 8.3, 8.4), once that step ended (the intent `move_in` is past it), or
+    /// began on a host that had no old copy (`moved_ms` 0: those paths can
+    /// be no one else's):
     /// for a Claude chat its transcript `<session>.jsonl` and its side
     /// folder `<session>/` in the projects folder of this worktree, for a
     /// Codex chat its session file. Only the chats of the manifest (on a
     /// send back the old copy's other chats keep their files), and only a
     /// session ID that passes its rule and that no chat of another
     /// workspace has. `memory/` stays: step 12 put its files beside this
-    /// host's own. When step 12 did not end, nothing goes, and a log line
-    /// says so.
+    /// host's own. On a send back whose step 12 did not end, nothing goes
+    /// (those paths can still be the old copy's), and a log line says so.
     async fn remove_session_files(&self, workspace: &pb::Workspace, chats: &[pitwall_store::ChatRow]) -> Result<(), EngineError> {
         use prost::Message;
         let id = &workspace.workspace_id;
         match self.move_in_step(id)? {
             Some(step) if step > CHATS_STEP => {}
+            // No old copy was here: those paths can only be step 12's.
+            Some(CHATS_STEP) if workspace.moved_ms == 0 => {}
             Some(CHATS_STEP) => {
                 tracing::warn!(workspace = %id, "the chats of a half-made copy stopped in the middle: their session files stay");
                 return Ok(());
@@ -1755,8 +1790,13 @@ impl Engine {
                         account => account_folder(&home, "claude", account),
                     };
                     // Step 12 encoded the real path of the worktree.
-                    let (Some(folder), Ok(real)) = (folder, std::fs::canonicalize(&workspaces)) else {
-                        continue;
+                    let Some(folder) = folder else { continue };
+                    let real = match std::fs::canonicalize(&workspaces) {
+                        Ok(real) => real,
+                        Err(error) => {
+                            tracing::warn!(%error, "the real path of the folder of the workspaces could not be read: the Claude session files of a half-made copy stay");
+                            continue;
+                        }
                     };
                     let projects = folder.join("projects").join(encoded_folder(&real.join(&id)));
                     remove_path(&projects.join(format!("{session}.jsonl")))?;
@@ -1801,10 +1841,18 @@ impl Engine {
         match (intent.kind.as_str(), state) {
             // A delete goes on: of an archived workspace, of an old copy, or
             // of a half-made copy (CONTRACTS-8.md 7.10). The chats are not
-            // read yet: their journals go first. An intent whose kind is not
-            // the one of the workspace now was left by an earlier state of
-            // it: it ends below, and removes nothing the owner did not name.
-            (DELETE, _) if DeleteKind::of(&workspace).is_ok_and(|kind| kind.step() == intent.step) => {
+            // read yet: their journals go first. An intent that does not hold
+            // for the workspace now was left by an earlier copy of it: it
+            // ends below, and removes nothing the owner did not name (7.12,
+            // after the check of E809d, b).
+            (DELETE, _)
+                if DeleteKind::of(&workspace)
+                    .and_then(|kind| self.delete_intent_holds(&intent, kind))
+                    .unwrap_or_else(|error| {
+                        tracing::error!(%error, workspace = %id, "an intent delete could not be matched to its workspace: it ends, and nothing is removed");
+                        false
+                    }) =>
+            {
                 if let Ok(kind) = DeleteKind::of(&workspace) {
                     self.delete_at_start(kind, &workspace, &intent.intent_id).await;
                 }
@@ -2059,6 +2107,51 @@ fn clear_half_made(folder: &Path) -> std::io::Result<()> {
         std::fs::remove_dir(folder)?;
     }
     Ok(())
+}
+
+/// The changes under the folder `dir` (shown as `shown`) of an old copy
+/// since `since_ms` (`moved_ms`), into `found`: each entry that is not a
+/// folder whose modification time is `since_ms` or later, or cannot be read;
+/// and a folder of such a time in which no entry counted (an entry removed,
+/// or moved in with its old time). No link is followed. True when something
+/// under `dir` counted. Nothing at `dir` is no change. Blocking.
+fn context_changes(dir: &Path, shown: &[u8], since_ms: u64, found: &mut Vec<Vec<u8>>) -> std::io::Result<bool> {
+    let newer = |meta: &std::fs::Metadata| {
+        meta.modified().map_or(true, |time| {
+            time.duration_since(std::time::UNIX_EPOCH)
+                .map_or(true, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX) >= since_ms)
+        })
+    };
+    let top = match std::fs::symlink_metadata(dir) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    // A link at the place of `.context` is not followed: only its own time.
+    if !top.is_dir() {
+        let counted = newer(&top);
+        if counted {
+            found.push(shown.to_vec());
+        }
+        return Ok(counted);
+    }
+    let mut counted = false;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let meta = entry.metadata()?;
+        let path = [shown, b"/", entry.file_name().as_bytes()].concat();
+        if meta.is_dir() {
+            counted |= context_changes(&entry.path(), &path, since_ms, found)?;
+        } else if newer(&meta) {
+            found.push(path);
+            counted = true;
+        }
+    }
+    if !counted && newer(&top) {
+        found.push([shown, b"/"].concat());
+        counted = true;
+    }
+    Ok(counted)
 }
 
 /// The worlds of the acceptance tests, for the tests of card E809d below.
@@ -2485,7 +2578,7 @@ mod e809d_tests {
         /// too. `memory/` holds this host's file and one that step 12 put
         /// beside it. The folder of the move holds the package, `unpacked/`,
         /// `old-copy/` and `kept-shared/`.
-        async fn new(step: u32) -> SessionFiles {
+        async fn new(moved_ms: u64, step: u32) -> SessionFiles {
             let w = EngineWorld::new("exit 0").await;
             let workspace = work(&w).await;
             let other = w.workspace(&workspace.project_id).await;
@@ -2504,7 +2597,7 @@ mod e809d_tests {
                 }
             }
             let moved = [chats[0].chat_id.as_str(), chats[2].chat_id.as_str(), chats[3].chat_id.as_str()];
-            let move_id = half_made(&w, &workspace, 5_000, step, &moved);
+            let move_id = half_made(&w, &workspace, moved_ms, step, &moved);
             let home = w.top.join("home");
             let projects = home.join(".claude/projects").join(encoded_folder(&w.folder(&id)));
             let day = home.join(".codex/sessions/2026/11/18");
@@ -2578,7 +2671,7 @@ mod e809d_tests {
     /// workspace, and `memory/` stay.
     #[tokio::test(flavor = "multi_thread")]
     async fn e809d_half_made_removes_what_step_12_wrote() {
-        let s = SessionFiles::new(13).await;
+        let s = SessionFiles::new(5_000, 13).await;
         ok("the delete", delete(&s.w, &s.id, &s.name, false).await);
         s.assert_common();
         assert!(!s.exists(&s.projects.join(format!("{S1}.jsonl"))), "the transcript");
@@ -2590,16 +2683,97 @@ mod e809d_tests {
         s.w.registry.shutdown().await;
     }
 
-    /// A step 12 that stopped in the middle: which session files it wrote
-    /// is not known, so they all stay.
+    /// A step 12 of a send back that stopped in the middle: which session
+    /// files it wrote is not known (the old copy's are at the same paths),
+    /// so they all stay.
     #[tokio::test(flavor = "multi_thread")]
     async fn e809d_half_made_in_step_12_keeps_session_files() {
-        let s = SessionFiles::new(12).await;
+        let s = SessionFiles::new(5_000, 12).await;
         ok("the delete", delete(&s.w, &s.id, &s.name, false).await);
         s.assert_common();
         assert!(s.exists(&s.projects.join(format!("{S1}.jsonl"))));
         assert!(s.exists(&s.projects.join(S1).join("subagents/a.jsonl")));
         assert!(s.exists(&s.day.join(format!("rollout-2026-11-18T10-00-00-{S3}.jsonl"))));
         s.w.registry.shutdown().await;
+    }
+
+    /// A step 12 that stopped in the middle on a host that had no old copy:
+    /// the files at the paths of the moved sessions can only be its own, so
+    /// they go.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809d_half_made_in_step_12_of_a_first_move_removes_them() {
+        let s = SessionFiles::new(0, 12).await;
+        ok("the delete", delete(&s.w, &s.id, &s.name, false).await);
+        s.assert_common();
+        assert!(!s.exists(&s.projects.join(format!("{S1}.jsonl"))));
+        assert!(!s.exists(&s.projects.join(S1)));
+        assert!(!s.exists(&s.day.join(format!("rollout-2026-11-18T10-00-00-{S3}.jsonl"))));
+        s.w.registry.shutdown().await;
+    }
+
+    /// 7.12, after the check of E809d (a): `.context/` is in neither the
+    /// tree nor `lost.json`, and what changed there after the move counts:
+    /// a file removed (its folder's time), then a file added.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809d_context_changed_after_the_move_counts() {
+        let two = Two::new().await;
+        let (workspace, move_id) = old_copy(&two).await;
+        let (id, folder) = (workspace.workspace_id.clone(), two.source.folder(&workspace.workspace_id));
+        std::fs::remove_file(folder.join(".context/plan.md")).expect("remove");
+        let error = refused("a removed note", delete(&two.source, &id, &workspace.name, false).await);
+        assert_error(&error, ErrorCode::FailedPrecondition, &format!("{OLD_COPY_CHANGED}1 files"));
+        write(&folder.join(".context/later.md"), "written in the old copy after the move\n");
+        let error = refused("a new note", delete(&two.source, &id, &workspace.name, false).await);
+        assert_error(&error, ErrorCode::FailedPrecondition, &format!("{OLD_COPY_CHANGED}1 files"));
+        assert!(folder.join(".context/later.md").exists());
+        assert!(deletes(&two.source, &id).is_empty());
+
+        ok("the second confirmation", delete(&two.source, &id, &workspace.name, true).await);
+        assert!(row(&two.source, &id).is_none() && !folder.exists());
+        assert!(!move_folder(&two.source, &move_id).exists());
+        two.source.registry.shutdown().await;
+        two.target.registry.shutdown().await;
+    }
+
+    /// 7.12, after the check of E809d (b): a delete of an old copy fails and
+    /// leaves its intent; the workspace comes back here and moves away
+    /// again. The intent was for the first old copy: a start ends it, and
+    /// the new old copy stays.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e809d_intent_of_an_earlier_copy_removes_nothing_at_start() {
+        use std::os::unix::fs::PermissionsExt;
+        let mut two = Two::new().await;
+        let (workspace, _) = old_copy(&two).await;
+        let id = workspace.workspace_id.clone();
+        let (main, folder) = (two.source.main("alpha"), two.source.folder(&id));
+        // Git cannot remove the checkpoint refs: the delete stops after the worktree went.
+        let refs = main.join(".git/refs/pitwall/cp").join(&id);
+        std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o555)).expect("mode");
+        let error = refused("a delete that stops", delete(&two.source, &id, &workspace.name, false).await);
+        std::fs::set_permissions(&refs, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        assert_eq!(error.code, ErrorCode::ToolFailed as i32, "{error:?}");
+        assert_eq!(deletes(&two.source, &id), [0]);
+
+        // Back here, then away again: a new old copy, with its own work.
+        for home in [&two.source, &two.target] {
+            for account in [".claude", ".codex"] {
+                std::fs::create_dir_all(home.top.join("home").join(account)).expect("an account folder");
+            }
+        }
+        ok("the send back", move_workspace(&two.target, &two.source, &id).await);
+        write(&folder.join("second.txt"), "work of the second stay here\n");
+        let (_, here) = ok("the second move", move_workspace(&two.source, &two.target, &id).await);
+        assert_eq!(here.state, WorkspaceState::Moved as i32);
+        assert_eq!(deletes(&two.source, &id), [0], "no command ended the intent");
+
+        two.source.restart(false).await;
+        assert_eq!(row(&two.source, &id).expect("the row").state, WorkspaceState::Moved as i32);
+        assert!(
+            folder.join("second.txt").exists() && folder.join("README.md").exists(),
+            "the new old copy stays"
+        );
+        assert!(deletes(&two.source, &id).is_empty(), "the intent ended");
+        two.source.registry.shutdown().await;
+        two.target.registry.shutdown().await;
     }
 }
