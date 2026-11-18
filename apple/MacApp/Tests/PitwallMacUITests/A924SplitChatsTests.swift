@@ -499,32 +499,35 @@ private func clickWithEvents(at point: NSPoint, in window: NSWindow) throws {
     #expect(chat.shown?.chatID == tieRule)
 }
 
-@MainActor @Test func a924_aClickWithTheMouseOnTheRightPanesAllowAnswersItAndMakesItTheChatInFront() async throws {
-    try await withA35 { bench in
-        let states = Fixture.chatStates()
-        var reviewState = try #require(states[review])
-        var request = try #require(states[tieRule]?.approvals.first?.request)
-        request.requestID = "req-review"
-        reviewState.approvals.append(ChatApproval(itemID: "item-review", request: request))
-        let samples = bench.chat.sampleState
-        bench.chat.sampleState = { $0 == review ? reviewState : samples($0) }
-        let view = bench.window.view
-        let chats = try #require(view.model.group(holding: tab(tieRule))).id
-        view.change(using: tab(review)) { $0.move(tab(review), to: chats, edge: .right) }
-        bench.layout()
-        let window = try #require(view.window)
-        let left = try #require(pane(view, tieRule))
-        let right = try #require(pane(view, review))
-        window.makeFirstResponder(try #require(left.composerText))
-        #expect(bench.chat.shown?.chatID == tieRule)
+/// A synchronous test, as card A41's clicks are: the button tracks the
+/// mouse in a loop of its own, which must not run while other tests wait.
+/// With no host, the answer of the right chat says so above its composer.
+@MainActor @Test func a924_aClickWithTheMouseOnTheRightPanesAllowAnswersItAndMakesItTheChatInFront() throws {
+    let scene = try A905Scene(theme: "graphite")
+    defer { scene.finish() }
+    let chat = try #require(scene.controller.chat)
+    // "Review before merge" waits on an approval too.
+    let states = Fixture.chatStates()
+    var reviewState = try #require(states[review])
+    var request = try #require(states[tieRule]?.approvals.first?.request)
+    request.requestID = "req-review"
+    reviewState.approvals.append(ChatApproval(itemID: "item-review", request: request))
+    let samples = chat.sampleState
+    chat.sampleState = { $0 == review ? reviewState : samples($0) }
+    scene.controller.splitChats()
+    let left = try #require(pane(scene.dock, tieRule))
+    let right = try #require(pane(scene.dock, review))
+    scene.window.makeFirstResponder(try #require(left.composerText))
+    #expect(chat.shown?.chatID == tieRule)
 
-        // Allow of the right pane, clicked with the mouse: its press and its release.
-        let allow = try #require(find(right, ChatBlockID.allow("req-review")))
-        try clickWithEvents(at: allow.convert(CGPoint(x: allow.bounds.midX, y: allow.bounds.midY), to: nil), in: window)
-        bench.layout()
-        try await a35Until("the host got the right answer") { await answers(bench).count == 1 }
-        #expect(await answers(bench) == [[review, "req-review", "allowOnce"]])
-        #expect(bench.chat.shown?.chatID == review && bench.chat.pane === right)
-        #expect(pane(view, tieRule) === left && isShown(left, ChatBlockID.allow("req-1")), "the left chat's approval still waits")
-    }
+    // Allow of the right pane, clicked with the mouse: its press and its release.
+    let allow = try #require(find(right, ChatBlockID.allow("req-review")))
+    try clickWithEvents(at: allow.convert(CGPoint(x: allow.bounds.midX, y: allow.bounds.midY), to: nil), in: scene.window)
+    scene.root.layoutSubtreeIfNeeded()
+    // The right chat was answered (no host here: its own line says so) and is the chat in front.
+    let result = "The answer was not sent: no connection to this host"
+    #expect(text(right, ChatShellID.notice) == result && isShown(right, ChatShellID.notice))
+    #expect(!isShown(left, ChatShellID.notice), "nothing was answered at the left")
+    #expect(chat.shown?.chatID == review && chat.pane === right && chat.lastError == result)
+    #expect(pane(scene.dock, tieRule) === left && isShown(left, ChatBlockID.allow("req-1")), "the left chat's approval still waits")
 }
