@@ -33,6 +33,9 @@ public final class MoveController {
     public var work: @MainActor (_ recordID: String) -> WorkState? = { _ in nil }
     /// Called after each change of `sheet`.
     public var changed: @MainActor () -> Void = {}
+    /// The title of a terminal of a host record, for the line "closed". Empty:
+    /// not known, and the sheet says "A terminal".
+    public var terminalTitle: @MainActor (_ recordID: String, _ terminalID: String) -> String = { _, _ in "" }
     /// Shows the workspace on the target after the move.
     public var showWorkspace: @MainActor (_ workspaceID: String, _ recordID: String) -> Void = { _, _ in }
 
@@ -93,7 +96,7 @@ public final class MoveController {
                     target: to)
                 self.apply(answer, mine, live)
             } catch {
-                self.fail(Self.text(of: error), mine, live)
+                self.fail(Self.checkText(error), mine, live)
             }
         }
     }
@@ -126,10 +129,10 @@ public final class MoveController {
             sheet?.projectID = id
             look()
         case .move:
-            guard model.canMove else { return }
-            startMove(model)
+            // "Try again" for a prepared source: go on from where it stands.
+            if model.isPrepared { startMove(model, goingOn: true) } else if model.canMove { startMove(model, goingOn: false) }
         case .cancel:
-            if model.phase == .moving {
+            if model.phase == .moving || model.isPrepared {
                 if model.canCancel { cancelMove(model) }
             } else {
                 close()
@@ -177,7 +180,7 @@ public final class MoveController {
                     workspaceID: id, organizationID: organizationID, projectID: projectID, source: from, target: to)
                 self.apply(answer, mine, live)
             } catch {
-                self.fail(Self.text(of: error), mine, live)
+                self.fail(Self.checkText(error), mine, live)
             }
         }
     }
@@ -187,12 +190,10 @@ public final class MoveController {
         var answer = answer
         // The host names its chats by ID; the sheet shows their titles.
         let chats = work(source.recordID)?.chats ?? []
-        func titles(_ ids: [String]) -> [String] {
-            ids.map { id in chats.first { $0.chatID == id }?.title ?? id }
-        }
-        answer.preview.runningChats = titles(answer.preview.runningChats)
-        answer.preview.queuedChats = titles(answer.preview.queuedChats)
-        answer.preview.newSessionChats = titles(answer.preview.newSessionChats)
+        answer.preview.runningChats = titles(answer.preview.runningChats, chats)
+        answer.preview.queuedChats = titles(answer.preview.queuedChats, chats)
+        answer.preview.newSessionChats = titles(answer.preview.newSessionChats, chats)
+        answer.preview.liveTerminals = answer.preview.liveTerminals.map { terminalTitle(source.recordID, $0) }
         sheet?.check = answer
         // A folder that left the list has no box to keep.
         sheet?.checkedShared.formIntersection(answer.preview.shared.map(\.path))
@@ -200,6 +201,11 @@ public final class MoveController {
         sheet?.phase = .ready
         sheet?.error = ""
         changed()
+    }
+
+    /// Chat IDs as titles; one that the app does not know reads "" ("New chat").
+    private func titles(_ ids: [String], _ chats: [PWChat]) -> [String] {
+        ids.map { id in chats.first { $0.chatID == id }?.title ?? "" }
     }
 
     private func fail(_ text: String, _ mine: Int? = nil, _ live: Int? = nil) {
@@ -212,7 +218,7 @@ public final class MoveController {
 
     // MARK: The move
 
-    private func startMove(_ model: MoveSheetModel) {
+    private func startMove(_ model: MoveSheetModel, goingOn: Bool) {
         guard let from = host(source.recordID) else { return fail("No connection to \(source.name).") }
         guard let to = host(target.recordID) else { return fail("No connection to \(target.name).") }
         let shared = (model.check?.preview.shared ?? []).map(\.path).filter { model.checkedShared.contains($0) }
@@ -222,7 +228,7 @@ public final class MoveController {
         checks += 1
         cancelling = false
         sheet?.phase = .moving
-        sheet?.progress = nil
+        if !goingOn { sheet?.progress = nil }
         sheet?.error = ""
         changed()
         let live = session
@@ -235,7 +241,10 @@ public final class MoveController {
         }
         Task {
             do {
-                let outcome = try await self.runner.move(plan, source: from, target: to) { updates.yield($0) }
+                let outcome =
+                    goingOn
+                    ? try await self.runner.goOn(plan, source: from, target: to) { updates.yield($0) }
+                    : try await self.runner.move(plan, source: from, target: to) { updates.yield($0) }
                 updates.finish()
                 await follower.value
                 self.finished(outcome, id, end, live)
@@ -271,6 +280,17 @@ public final class MoveController {
     /// `CancellationError`: the cancel itself says what comes next.
     private func stopped(_ error: any Error, _ live: Int) {
         guard live == session, sheet != nil, !cancelling, !(error is CancellationError) else { return }
+        // The prepare answered: the source is in Moving. Whatever stopped the
+        // move, the owner cancels it or tries again (7.9).
+        if let moveID = sheet?.progress?.moveID, !moveID.isEmpty {
+            if case MoveRunnerError.lacks(let lacks) = error { sheet?.check?.status.lacks = lacks }
+            let name = sheet?.workspaceName ?? ""
+            sheet?.phase = .failed
+            let text = Self.text(of: error)
+            sheet?.error = "\(text.prefix(1).uppercased() + text.dropFirst()). \(name) stays in Moving until you cancel the move or try again."
+            changed()
+            return
+        }
         switch error {
         case MoveRunnerError.lacks(let lacks):
             // The check of the move found what the sheet did not: it shows
@@ -278,7 +298,7 @@ public final class MoveController {
             sheet?.check?.status.lacks = lacks
             sheet?.phase = .ready
         case MoveRunnerError.queued(let chats):
-            sheet?.check?.preview.queuedChats = chats
+            sheet?.check?.preview.queuedChats = titles(chats, work(source.recordID)?.chats ?? [])
             sheet?.phase = .ready
         default:
             sheet?.phase = .failed
@@ -292,6 +312,8 @@ public final class MoveController {
         guard let from = host(source.recordID) else { return fail("No connection to \(source.name).") }
         cancelling = true
         let shown = model.progress ?? MoveProgress(moveID: "", phase: .checking, sent: 0, total: 0)
+        sheet?.phase = .moving
+        sheet?.error = ""
         sheet?.progress = MoveProgress(moveID: shown.moveID, phase: .cancelling, sent: shown.sent, total: shown.total)
         changed()
         let live = session
@@ -307,12 +329,17 @@ public final class MoveController {
             } catch {
                 self.cancelling = false
                 guard live == self.session, self.sheet != nil else { return }
+                // The move is still there: the owner cancels again or tries again.
                 self.sheet?.phase = .failed
-                self.sheet?.progress = nil
+                self.sheet?.progress = shown
                 self.sheet?.error = Self.text(of: error)
                 self.changed()
             }
         }
+    }
+
+    private static func checkText(_ error: any Error) -> String {
+        "The move could not be looked at: \(text(of: error)). Close this, and try again after."
     }
 
     private static func text(of error: any Error) -> String {

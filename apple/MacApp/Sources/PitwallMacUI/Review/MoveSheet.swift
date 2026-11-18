@@ -116,7 +116,8 @@ public struct MoveSheetModel: Equatable, Sendable {
     public var stopsText: String {
         guard let check else { return "" }
         var lines = check.preview.runningChats.map { "Chat \(Self.title($0)): stopped now" }
-        lines += check.preview.liveTerminals.map { "Terminal \($0): closed" }
+        // An empty title: the host's terminal is not known to the app.
+        lines += check.preview.liveTerminals.map { $0.isEmpty ? "A terminal: closed" : "Terminal \($0): closed" }
         return lines.joined(separator: "\n")
     }
 
@@ -133,7 +134,7 @@ public struct MoveSheetModel: Equatable, Sendable {
     public var newSessionText: String {
         guard let chats = check?.preview.newSessionChats, !chats.isEmpty else { return "" }
         let titles = chats.map(Self.title).joined(separator: ", ")
-        return "\(titles): a new session of the agent starts on \(targetName). The agent does not remember the turns above."
+        return "\(titles): the agent starts a new session on \(targetName) and does not remember the earlier turns. Their history stays in the chat."
     }
 
     /// The text of each lack of the check, in its order (7.7).
@@ -184,11 +185,21 @@ public struct MoveSheetModel: Equatable, Sendable {
     /// `move_in_finish` (`progress.phase` before `.finishing`, 7.9). Before
     /// "Move" the button closes the sheet instead.
     public var canCancel: Bool {
+        // A move that stopped after the prepare can be cancelled too: the
+        // source is in `MOVING` until then (7.9).
+        if phase == .failed { return isPrepared }
         guard phase == .moving else { return false }
         switch progress?.phase {
         case nil, .checking?, .preparing?, .carrying?: return true
         case .finishing?, .finishingSource?, .cancelling?: return false
         }
+    }
+
+    /// The source was prepared (`move_out_prepare` answered) and the move
+    /// stopped: the owner cancels it or tries again; the sheet cannot only
+    /// close.
+    var isPrepared: Bool {
+        phase == .failed && progress?.moveID.isEmpty == false
     }
 
     /// The bar: `progress.sent` over `progress.total`, 0 to 1; `nil` when
@@ -307,6 +318,7 @@ public final class MoveSheet: NSView {
     private let problemField = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.problemSize), color: Theme.Color.del)
     private let moveButton = MoveSheetButton()
     private let cancelButton = MoveSheetButton()
+    private let hideButton = MoveSheetButton()
 
     private var sharedViews: [MoveSharedRowView] = []
     private var sharedLines: [NSView] = []
@@ -373,13 +385,18 @@ public final class MoveSheet: NSView {
         doneField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.done)
         problemField.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.problem)
         problemField.maximumNumberOfLines = 3
+        problemField.cell?.truncatesLastVisibleLine = true
 
         moveButton.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.move)
         moveButton.onPress = { [weak self] in self?.onAction?(.move) }
+        // The sheet goes while the move goes on; its row shows the bar.
+        hideButton.identifier = NSUserInterfaceItemIdentifier("move.hide")
+        hideButton.onPress = { [weak self] in self?.onAction?(.close) }
         cancelButton.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.cancel)
         cancelButton.onPress = { [weak self] in
             guard let self else { return }
-            self.onAction?(self.model.phase == .done || self.model.phase == .failed ? .close : .cancel)
+            let ends = self.model.phase == .done || (self.model.phase == .failed && !self.model.isPrepared)
+            self.onAction?(ends ? .close : .cancel)
         }
 
         bodyScroll.drawsBackground = false
@@ -395,7 +412,7 @@ public final class MoveSheet: NSView {
         ] {
             bodyDocument.addSubview(view)
         }
-        for view in [headingField, loadingField, bodyScroll, progressField, bar, doneField, problemField, moveButton, cancelButton] {
+        for view in [headingField, loadingField, bodyScroll, progressField, bar, doneField, problemField, moveButton, cancelButton, hideButton] {
             addSubview(view)
         }
     }
@@ -407,7 +424,8 @@ public final class MoveSheet: NSView {
         let name = m.workspaceName
         switch m.phase {
         case .moving: headingField.stringValue = "Moving \(name) to \(m.targetName)"
-        case .done: headingField.stringValue = "Moved \(name) to \(m.targetName)"
+        case .done: headingField.stringValue = "\(name) is on \(m.targetName)"
+        case .failed: headingField.stringValue = "The move of \(name) stopped"
         default: headingField.stringValue = "Move \(name) to \(m.targetName)?"
         }
         // The boxes and pickers answer while the owner can still choose.
@@ -415,6 +433,8 @@ public final class MoveSheet: NSView {
         bodyScroll.isHidden = m.phase == .done
 
         loadingField.isHidden = m.phase != .looking
+        // After a pick, the target is the one that is looked at again.
+        loadingField.stringValue = m.check == nil ? "Looking at the files…" : "Checking \(m.targetName)…"
         setText(travelField, m.travelText)
 
         refreshShared(m, enabled: choosing)
@@ -436,6 +456,8 @@ public final class MoveSheet: NSView {
         setText(problemField, m.error)
 
         let buttons = buttonStates(m)
+        hideButton.isHidden = !(m.phase == .moving)
+        hideButton.show(title: "Hide", style: .normal, enabled: true)
         moveButton.isHidden = buttons.move == nil
         if let state = buttons.move { moveButton.show(title: state.title, style: .main, enabled: state.enabled) }
         cancelButton.isHidden = buttons.cancel == nil
@@ -460,6 +482,8 @@ public final class MoveSheet: NSView {
         case .done:
             return (nil, ("Close", .main))
         case .failed:
+            // A prepared source stays in Moving: try again or cancel it.
+            if m.isPrepared { return (("Try again", true), ("Cancel the move", .normal)) }
             return (nil, ("Close", .normal))
         }
     }
@@ -512,6 +536,7 @@ public final class MoveSheet: NSView {
         let title = m.staysTitle
         staysButton.isHidden = title.isEmpty
         staysButton.show(title: title, open: staysOpen)
+        staysButton.setAccessibilityExpanded(staysOpen)
         staysScroll.isHidden = title.isEmpty || !staysOpen
         guard staysRows.map(\.stringValue) != entries else { return }
         for row in staysRows { row.removeFromSuperview() }
@@ -547,7 +572,8 @@ public final class MoveSheet: NSView {
                 let field = MoveSheet.wrapLabel(font: Theme.Font.ui(Theme.Sheet.textSize), color: Theme.Color.del)
                 field.identifier = NSUserInterfaceItemIdentifier(MoveSheetID.lack(index))
                 field.stringValue = text
-                bodyDocument.addSubview(field)
+                // Before the pickers, so VoiceOver reads the lack first.
+                bodyDocument.addSubview(field, positioned: .below, relativeTo: organizationLabel)
                 return field
             }
         }
@@ -557,6 +583,7 @@ public final class MoveSheet: NSView {
         organizationLabel.isHidden = !m.showsOrganizationPicker
         organizationMenu.isHidden = !m.showsOrganizationPicker
         organizationLabel.stringValue = "Organization on \(m.targetName)"
+        organizationMenu.setAccessibilityLabel(organizationLabel.stringValue)
         organizationMenu.configure(
             choices: m.organizations.map { ($0.organizationID, $0.name) }, selected: m.organizationID,
             placeholder: "Choose an organization", enabled: enabled
@@ -567,6 +594,7 @@ public final class MoveSheet: NSView {
         projectLabel.isHidden = !m.showsProjectPicker
         projectMenu.isHidden = !m.showsProjectPicker
         projectLabel.stringValue = "Project on \(m.targetName)"
+        projectMenu.setAccessibilityLabel(projectLabel.stringValue)
         projectMenu.configure(
             choices: m.projects.map { ($0.projectID, $0.name) }, selected: m.projectID,
             placeholder: "Choose its project", enabled: enabled
@@ -618,7 +646,14 @@ public final class MoveSheet: NSView {
             moveButton.frame = NSRect(x: right - moveWidth, y: buttonsY, width: moveWidth, height: Theme.Sheet.buttonHeight)
             right = moveButton.frame.minX - Theme.Sheet.buttonGap
         }
-        cancelButton.frame = NSRect(x: right - cancelWidth, y: buttonsY, width: cancelWidth, height: Theme.Sheet.buttonHeight)
+        if !cancelButton.isHidden {
+            cancelButton.frame = NSRect(x: right - cancelWidth, y: buttonsY, width: cancelWidth, height: Theme.Sheet.buttonHeight)
+            right = cancelButton.frame.minX - Theme.Sheet.buttonGap
+        }
+        if !hideButton.isHidden {
+            let hideWidth = MoveSheet.buttonWidth("Hide")
+            hideButton.frame = NSRect(x: right - hideWidth, y: buttonsY, width: hideWidth, height: Theme.Sheet.buttonHeight)
+        }
     }
 
     /// The pinned lines under the body, bottom up from `bottom` (the top of
@@ -682,14 +717,15 @@ public final class MoveSheet: NSView {
         wrapped(keptSharedField, line: Theme.Sheet.labelHeight)
         if !staysButton.isHidden {
             place(staysButton, Theme.Sheet.agentRowButtonHeight)
-            y -= gap - Theme.Sheet.labelGap
+            // An open list sits close under its head; a folded one has the usual gap.
+            if !staysScroll.isHidden { y -= gap - Theme.Sheet.labelGap }
         } else {
             staysButton.frame = .zero
         }
         if !staysScroll.isHidden {
             let rowHeight = Theme.Usage.tableRowHeight
             let all = CGFloat(staysRows.count) * rowHeight
-            place(staysScroll, min(all, rowHeight * 5))
+            place(staysScroll, min(all, rowHeight * 5.5))
             for (index, field) in staysRows.enumerated() {
                 let height = fittedSize(field).height
                 field.frame = NSRect(
@@ -750,7 +786,21 @@ private final class MoveBar: NSView {
     static let height: CGFloat = 6
 
     var fraction: Double = 0 {
-        didSet { needsDisplay = true }
+        didSet {
+            needsDisplay = true
+            setAccessibilityValue("\(Int((fraction * 100).rounded())) percent")
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.progressIndicator)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("MoveBar is made in code")
     }
 
     override var isFlipped: Bool { true }
@@ -802,12 +852,24 @@ private final class MoveSharedRowView: FlippedView {
         checkedNow = row.checked
         checkbox.isEnabled = enabledNow
         checkbox.state = row.checked ? .on : .off
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingMiddle
         checkbox.attributedTitle = NSAttributedString(
             string: row.id,
-            attributes: [.font: Theme.Font.mono(12.5), .foregroundColor: row.enabled ? Theme.Color.text : Theme.Color.mute])
+            attributes: [
+                .font: Theme.Font.mono(12.5), .foregroundColor: row.enabled ? Theme.Color.text : Theme.Color.mute,
+                .paragraphStyle: paragraph,
+            ])
+        checkbox.setAccessibilityHelp(row.enabled ? row.detail : "too many files to move")
         // A folder above the limit of a pack has no box to check: say why.
-        detailField.stringValue = row.enabled ? row.detail : "\(row.detail) · too large to move"
+        detailField.stringValue = row.enabled ? row.detail : "\(MoveSharedRowView.bytesOnly(row.detail))+ · too many files to move"
         needsLayout = true
+    }
+
+    /// The size at the head of "<size> · <n> files": the walk stopped
+    /// counting, so it is a lower bound and the count is left out.
+    private static func bytesOnly(_ detail: String) -> String {
+        detail.components(separatedBy: " · ").first ?? detail
     }
 
     @objc private func clicked() {

@@ -12,6 +12,10 @@ import Testing
 // waits for the state it needs.
 
 private let xWorkspace = "11111111-2222-4333-8444-555555555555"
+private let xTerminalID = "0193a7c2-5d1e-7b3a-9c40-2f6e8d1a4b77"
+private let xTerminalOther = "0193a7c2-5d1e-7b3a-9c40-2f6e8d1a4b78"
+private let xChatID = "0193a7c1-aaaa-7b3a-9c40-2f6e8d1a4b01"
+private let xQueuedID = "0193a7c1-aaaa-7b3a-9c40-2f6e8d1a4b02"
 
 // MARK: What the hosts say
 
@@ -38,7 +42,8 @@ private func xLost(_ path: String, _ bytes: UInt64, _ why: PWLostWhy, count: UIn
     return lost
 }
 
-private func xPreview(stays: [PWLostFile]? = nil) -> PWMovePreview {
+/// `raw`: as a host gives it (IDs of chats and terminals); else with the titles.
+private func xPreview(stays: [PWLostFile]? = nil, raw: Bool = false, queued: [String] = []) -> PWMovePreview {
     var preview = PWMovePreview()
     preview.bytes = 48_000_000
     var data = PWMoveSharedFolder()
@@ -52,8 +57,9 @@ private func xPreview(stays: [PWLostFile]? = nil) -> PWMovePreview {
     assets.tooLarge = true
     preview.shared = [data, assets]
     preview.stays = stays ?? [xLost("node_modules/", 300_000_000, .ignored), xLost("vendor/lib/", 2_000_000, .nestedRepo)]
-    preview.runningChats = ["Tie-break rule"]
-    preview.liveTerminals = ["dev server"]
+    preview.runningChats = raw ? [xChatID] : ["Tie-break rule"]
+    preview.liveTerminals = raw ? [xTerminalID, xTerminalOther] : ["dev server"]
+    preview.queuedChats = queued
     preview.newSessionChats = ["OpenCode chat"]
     var head = PWMoveManifest()
     head.version = 1
@@ -85,6 +91,13 @@ private func xWork() -> WorkState {
     other.name = "fitfight-site"
     other.kind = .git
     work.projects = [git, other]
+    var running = PWChat()
+    running.chatID = xChatID
+    running.title = "Tie-break rule"
+    var waiting = PWChat()
+    waiting.chatID = xQueuedID
+    waiting.title = "Standings"
+    work.chats = [running, waiting]
     return work
 }
 
@@ -136,6 +149,7 @@ private actor XHost: MoveHost {
     /// `move_write` of this file waits for the gate.
     private let holdWrite: (file: String, gate: XGate)?
     private let refuse: CommandError?
+    private let queued: [String]
 
     private(set) var checkCalls = 0
     private(set) var checkReturns = 0
@@ -145,8 +159,9 @@ private actor XHost: MoveHost {
 
     init(
         _ name: String, log: XLog, checks: [PWMoveInStatus] = [PWMoveInStatus()], holdFirstCheck: XGate? = nil,
-        holdWrite: (file: String, gate: XGate)? = nil, refuse: CommandError? = nil
+        holdWrite: (file: String, gate: XGate)? = nil, refuse: CommandError? = nil, queued: [String] = []
     ) {
+        self.queued = queued
         self.name = name
         self.log = log
         self.checks = checks
@@ -155,7 +170,7 @@ private actor XHost: MoveHost {
         self.refuse = refuse
     }
 
-    func previewMove(workspaceID: String) async throws -> PWMovePreview { xPreview() }
+    func previewMove(workspaceID: String) async throws -> PWMovePreview { xPreview(raw: true, queued: queued) }
 
     func moveInBegin(manifest: PWMoveManifest, organizationID: String, projectID: String, checkOnly: Bool) async throws -> PWMoveInStatus {
         if checkOnly {
@@ -246,7 +261,8 @@ private func xController(source: XHost, target: XHost, work: WorkState = xWork()
         default: return nil
         }
     }
-    controller.work = { $0 == "rec-target" ? work : nil }
+    controller.work = { $0 == "rec-target" || $0 == "rec-source" ? work : nil }
+    controller.terminalTitle = { _, id in id == xTerminalID ? "dev server" : "" }
     return controller
 }
 
@@ -315,7 +331,7 @@ private func xOpen(_ controller: MoveController) {
     #expect(controller.sheet == nil)
 }
 
-@MainActor @Test func a804_aRefusalOfAHostShowsInTheSheet() async throws {
+@MainActor @Test func a804_aRefusalAfterThePrepareOffersCancelAndTryAgain() async throws {
     let log = XLog()
     let source = XHost("source", log: log)
     let target = XHost(
@@ -326,20 +342,69 @@ private func xOpen(_ controller: MoveController) {
     controller.send(.move)
     try await xUntil("the refusal") { controller.sheet?.phase == .failed }
     let model = try #require(controller.sheet)
-    #expect(model.error.contains("the package is not complete"))
-    #expect(!model.canMove && model.fraction == nil)
+    #expect(model.error.hasPrefix("The package is not complete.") && model.error.contains("stays in Moving"))
+    #expect(model.isPrepared && model.canCancel)
     let sheet = MoveSheet(model: model)
     let window = host(sheet, size: MoveSheet.size)
-    window.isReleasedWhenClosed = false
     defer { window.close() }
     sheet.layoutSubtreeIfNeeded()
-    #expect(text(sheet, MoveSheetID.problem)?.contains("the package is not complete") == true)
-    #expect(!isShown(sheet, MoveSheetID.move) && isOn(sheet, MoveSheetID.cancel))
-    #expect(text(sheet, MoveSheetID.cancel) == "Close")
+    #expect(text(sheet, MoveSheetID.problem)?.contains("The package is not complete") == true)
+    #expect(text(sheet, MoveSheetID.move) == "Try again" && isOn(sheet, MoveSheetID.move))
+    #expect(text(sheet, MoveSheetID.cancel) == "Cancel the move" && isOn(sheet, MoveSheetID.cancel))
     let seen = Seen<MoveSheetAction>()
     sheet.onAction = { seen.actions.append($0) }
-    #expect(press(sheet, MoveSheetID.cancel))
-    #expect(seen.actions == [.close])
+    #expect(press(sheet, MoveSheetID.cancel) && press(sheet, MoveSheetID.move))
+    #expect(seen.actions == [.cancel, .move])
+    _ = try shoot(sheet, size: MoveSheet.size, as: "a804-failed-prepared.png")
+    // "Cancel the move" cancels both sides, the target first, and the sheet closes.
+    controller.send(.cancel)
+    try await xUntil("the sheet closes") { controller.sheet == nil }
+    let lines = await log.lines
+    #expect(lines == ["target move_cancel", "source move_cancel"])
+}
+
+@MainActor @Test func a804_hideDuringTheMoveLetsItGoOn() async throws {
+    let log = XLog()
+    let gate = XGate()
+    let source = XHost("source", log: log)
+    let target = XHost("target", log: log, holdWrite: (file: "worktree.pack", gate: gate))
+    let controller = xController(source: source, target: target)
+    var shown: [String] = []
+    controller.showWorkspace = { id, _ in shown.append(id) }
+    xOpen(controller)
+    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    controller.send(.move)
+    try await xUntil("the bar") { controller.sheet?.progress?.sent == 10 }
+    let sheet = MoveSheet(model: try #require(controller.sheet))
+    let window = host(sheet, size: MoveSheet.size)
+    defer { window.close() }
+    sheet.layoutSubtreeIfNeeded()
+    let seen = Seen<MoveSheetAction>()
+    sheet.onAction = { seen.actions.append($0) }
+    #expect(press(sheet, "move.hide") && seen.actions == [.close])
+    controller.send(.close)
+    #expect(controller.sheet == nil)
+    await gate.release()
+    try await xUntil("the move ended") { shown.count == 1 }
+    #expect(shown == [xWorkspace])
+    let lines = await log.lines
+    #expect(lines == ["target move_in_finish", "source move_out_finish"])
+}
+
+@MainActor @Test func a804_terminalsShowTheirTitleNeverAnID() async throws {
+    let log = XLog()
+    let controller = xController(
+        source: XHost("source", log: log, queued: [xQueuedID]), target: XHost("target", log: log))
+    xOpen(controller)
+    try await xUntil("the check") { controller.sheet?.phase == .ready }
+    let model = try #require(controller.sheet)
+    #expect(model.stopsText == "Chat Tie-break rule: stopped now\nTerminal dev server: closed\nA terminal: closed")
+    #expect(!model.stopsText.contains(xTerminalID) && !model.stopsText.contains(xTerminalOther))
+    #expect(model.queuedText.contains("Standings") && !model.queuedText.contains(xQueuedID))
+    // A chat that the app does not know reads "New chat", as in the archive.
+    var unknown = model
+    unknown.check?.preview.runningChats = [""]
+    #expect(unknown.stopsText.hasPrefix("Chat New chat: stopped now"))
 }
 
 @MainActor @Test func a804_cancelBeforeMoveClosesTheSheetAndSendsNothing() async throws {
@@ -391,7 +456,6 @@ private func xOpen(_ controller: MoveController) {
 private func xShow(_ model: MoveSheetModel, as name: String, open stays: Bool = false) throws -> MoveSheet {
     let sheet = MoveSheet(model: model)
     let window = host(sheet, size: MoveSheet.size)
-    window.isReleasedWhenClosed = false
     sheet.layoutSubtreeIfNeeded()
     if stays { _ = press(sheet, MoveSheetID.staysTitle) }
     sheet.layoutSubtreeIfNeeded()
@@ -417,8 +481,6 @@ private func xShow(_ model: MoveSheetModel, as name: String, open stays: Bool = 
 @MainActor @Test func a804_theReadySheetWithEverySection() throws {
     var model = xModel()
     model.checkedShared = ["data"]
-    var preview = xPreview()
-    preview.queuedChats = []
     let sheet = try xShow(model, as: "a804-ready.png")
     #expect(text(sheet, MoveSheetID.keptShared)?.contains("kept-shared/") == true)
     #expect(text(sheet, MoveSheetID.stops)?.contains("stopped now") == true)
