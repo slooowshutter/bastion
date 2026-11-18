@@ -7,7 +7,7 @@
 //! (`config_folder`, `encoded_folder`, `codex_folder`), as on the source
 //! (card E807a): never a second copy.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
@@ -20,7 +20,6 @@ use pitwall_core::{EngineError, Paths};
 use pitwall_protocol::ids::is_valid_id;
 use pitwall_protocol::pb;
 use pitwall_protocol::pb::ErrorCode;
-use pitwall_protocol::pb::host_event::Event;
 use serde_json::Value;
 
 use crate::chats::accounts::{account_folder, codex_folder, config_folder, encoded_folder};
@@ -32,11 +31,6 @@ use crate::moves::{Conflict, MoveError, move_into};
 
 /// The text of the notice of 8.5 (CONTRACTS-5.md 5.5).
 pub const NEW_SESSION: &str = "A new session of the agent starts here. The agent does not remember the turns above.";
-
-/// The answer when the config folder of the account of a chat whose
-/// session travelled is not on this host (the lack `ACCOUNT` of 7.7 passed
-/// at step 1, and the folder went away since).
-const NO_ACCOUNT_FOLDER: &str = "the account of a moved chat has no folder on this host: log in to it in a terminal of this host first";
 
 /// The three folders of `chats.pack` (7.4, card E807a).
 const JOURNAL: &str = "journal";
@@ -92,47 +86,89 @@ pub fn read_rows(path: &Path) -> Result<MoveRows, EngineError> {
 /// 4. `Engine::load_one_chat`: the open of CONTRACTS-3.md 6.5 makes the
 ///    rows of `chat_turn` and `chat_prompt` from the journal.
 ///
-/// Then each chat is put on the `host` stream. Each part can run again (a
-/// crash in the middle, then the next `move_in_finish`): the agent files are
-/// copied, so the package keeps them until step 14.
+/// `load_one_chat` puts each chat on the `host` stream. Each part can run
+/// again (a crash in the middle, then the next `move_in_finish`): the
+/// transcript, the side folder and the Codex file are copied, so the package
+/// keeps them until step 14; the journal and `memory/` are moved, and a
+/// second run has nothing of them to do.
+///
+/// Also refused as `DAMAGED` before anything is written: a chat whose row
+/// here is of another workspace, and a chat of `claude` or `codex` whose
+/// `native_session_id` is the session ID of a chat of another workspace here
+/// (7.8 step 2, lead, 18 Nov: the session files of an account share one
+/// folder).
 pub async fn place_chats(engine: &Engine, workspace: &pb::Workspace, unpacked: &Path, rows: &MoveRows) -> Result<(), EngineError> {
     let paths = engine.paths().clone();
-    let home = engine.inner.options.home.clone();
-    let worktree = paths.workspace(&workspace.workspace_id);
-    let (workspace_id, from, checked_rows) = (workspace.workspace_id.clone(), unpacked.to_path_buf(), rows.clone());
-    let chats = blocking(move || check(&from, &home, &worktree, &workspace_id, &checked_rows)).await?;
-    let mut placed = Vec::with_capacity(chats.len());
+    let id = &workspace.workspace_id;
+    let mut foreign = HashSet::new();
+    let mut workspace_of = HashMap::new();
+    for row in engine.store(|s| s.chats())? {
+        if row.workspace_id != *id && !row.native_session_id.is_empty() {
+            foreign.insert(row.native_session_id);
+        }
+        workspace_of.insert(row.chat_id, row.workspace_id);
+    }
+    for chat in &rows.chats {
+        match workspace_of.get(&chat.chat_id) {
+            Some(here) if here == id => {}
+            Some(_) => return Err(damaged(format!("the chat {} is of another workspace here", chat.chat_id))),
+            None => {
+                return Err(EngineError::internal(
+                    "a moved chat",
+                    format!("no row of the chat {}", chat.chat_id),
+                ));
+            }
+        }
+    }
+    let mut labels = HashMap::new();
+    for agent in [CLAUDE, CODEX] {
+        if let Some(entry) = engine.store(|s| s.agent(agent))? {
+            labels.insert(agent.to_string(), entry.name);
+        }
+    }
+    let here = Here {
+        home: engine.inner.options.home.clone(),
+        worktree: paths.workspace(id),
+        workspace_id: id.clone(),
+        foreign,
+        labels,
+    };
+    let (from, checked_rows) = (unpacked.to_path_buf(), rows.clone());
+    let chats = blocking(move || check(&from, &here, &checked_rows)).await?;
     for chat in chats {
         let (paths, from) = (paths.clone(), unpacked.to_path_buf());
         let (chat_id, travelled) = (chat.chat_id.clone(), chat.session.is_some());
-        blocking(move || place_files(&paths, &from, &chat)).await?;
+        let cut = blocking(move || place_files(&paths, &from, &chat)).await?;
         let mut row = engine
             .store(|s| s.chat(&chat_id))?
             .ok_or_else(|| EngineError::internal("a moved chat", format!("no row of the chat {chat_id}")))?;
-        if !travelled && !row.native_session_id.is_empty() {
+        let cleared = !travelled && !row.native_session_id.is_empty();
+        if cleared {
             row.native_session_id.clear();
+        }
+        // The open of the notice cut a torn end: the open of the load cannot
+        // see it any more, so it counts here (CONTRACTS-3.md 6.5 step 1).
+        if cut {
+            row.cuts += 1;
+        }
+        if cleared || cut {
             engine.store(|s| s.update_chat(&row))?;
         }
         engine.load_one_chat(row).await?;
-        placed.push(chat_id);
-    }
-    if placed.is_empty() {
-        return Ok(());
-    }
-    // The open makes a chat of the engine, but puts nothing on the `host`
-    // stream: a chat made by a command is published by that command.
-    for chat in engine.chats_for_snapshot().await? {
-        if placed.contains(&chat.chat_id) {
-            engine.registry().publish(|snapshot| {
-                match snapshot.chats.iter_mut().find(|old| old.chat_id == chat.chat_id) {
-                    Some(old) => *old = chat.clone(),
-                    None => snapshot.chats.push(chat.clone()),
-                }
-                Some(Event::ChatUpserted(chat))
-            });
-        }
     }
     Ok(())
+}
+
+/// What `check` needs of this host.
+struct Here {
+    home: PathBuf,
+    worktree: PathBuf,
+    workspace_id: String,
+    /// The session IDs of the chats of other workspaces here.
+    foreign: HashSet<String>,
+    /// The names of the agent entries `claude` and `codex`, for the text of
+    /// the lack `ACCOUNT`.
+    labels: HashMap<String, String>,
 }
 
 /// What the package holds for one chat, checked.
@@ -222,11 +258,17 @@ fn plain_tree(folder: &Path) -> Result<(), EngineError> {
 /// The checks of every path of `chats.pack` before anything is written
 /// (8.3, 8.4, section 11), and what each chat of `rows` brings, in order.
 /// Blocking.
-fn check(unpacked: &Path, home: &Path, worktree: &Path, workspace_id: &str, rows: &MoveRows) -> Result<Vec<ChatFiles>, EngineError> {
+fn check(unpacked: &Path, here: &Here, rows: &MoveRows) -> Result<Vec<ChatFiles>, EngineError> {
     let mut chats: HashMap<&str, &MoveChatRow> = HashMap::new();
     for chat in &rows.chats {
-        if !is_valid_id(&chat.chat_id) || chat.workspace_id != workspace_id || chats.insert(&chat.chat_id, chat).is_some() {
+        if !is_valid_id(&chat.chat_id) || chat.workspace_id != here.workspace_id || chats.insert(&chat.chat_id, chat).is_some() {
             return Err(damaged(format!("a chat row that is not of this workspace: {:?}", chat.chat_id)));
+        }
+        if [CLAUDE, CODEX].contains(&chat.agent.as_str()) && here.foreign.contains(&chat.native_session_id) {
+            return Err(damaged(format!(
+                "the chat {} has the session of a chat of another workspace",
+                chat.chat_id
+            )));
         }
     }
     let mut journals = Vec::new();
@@ -273,13 +315,14 @@ fn check(unpacked: &Path, home: &Path, worktree: &Path, workspace_id: &str, rows
     for chat in &rows.chats {
         let session = if let Some((from, side)) = claude.remove(&chat.chat_id) {
             let folder = match chat.account.as_str() {
-                "a" => Some(config_folder(home, "a")),
-                account => account_folder(home, CLAUDE, account),
+                "a" => Some(config_folder(&here.home, "a")),
+                account => account_folder(&here.home, CLAUDE, account),
             };
-            let folder = account_home(chat, folder)?;
+            let folder = account_home(chat, folder, here)?;
             let encoded = match &encoded {
                 Some(encoded) => encoded,
                 None => {
+                    let worktree = &here.worktree;
                     let real = std::fs::canonicalize(worktree).map_err(disk("the real path of the worktree", worktree))?;
                     encoded.insert(encoded_folder(&real))
                 }
@@ -291,7 +334,7 @@ fn check(unpacked: &Path, home: &Path, worktree: &Path, workspace_id: &str, rows
                 side,
             })
         } else if let Some((from, relative)) = codex.remove(&chat.chat_id) {
-            let folder = account_home(chat, codex_folder(home, &chat.account))?;
+            let folder = account_home(chat, codex_folder(&here.home, &chat.account), here)?;
             Some(Session::Codex {
                 from: from.join(&relative),
                 to: folder.join("sessions").join(relative),
@@ -309,16 +352,37 @@ fn check(unpacked: &Path, home: &Path, worktree: &Path, workspace_id: &str, rows
 
 /// The config folder of the account of a chat whose session travelled: a
 /// name that names no folder here (`..`, a `/`, `provider:`) is a package
-/// that no source makes; a folder that is not there is the lack `ACCOUNT`.
-fn account_home(chat: &MoveChatRow, folder: Option<PathBuf>) -> Result<PathBuf, EngineError> {
+/// that no source makes; a folder that is not there is
+/// `FAILED_PRECONDITION` with the text of the lack `ACCOUNT` (7.7): it was
+/// there at step 1, and went away since.
+fn account_home(chat: &MoveChatRow, folder: Option<PathBuf>, here: &Here) -> Result<PathBuf, EngineError> {
     let Some(folder) = folder else {
         return Err(damaged(format!("agent files for the account {:?} of {}", chat.account, chat.agent)));
     };
     if !folder.is_dir() {
-        tracing::error!(chat = %chat.chat_id, agent = %chat.agent, account = %chat.account, "a moved chat has no account folder here");
-        return Err(EngineError::new(ErrorCode::FailedPrecondition, NO_ACCOUNT_FOLDER));
+        let (label, host) = (here.labels.get(&chat.agent).unwrap_or(&chat.agent), host_name());
+        return Err(EngineError::new(
+            ErrorCode::FailedPrecondition,
+            format!(
+                "The account {} of {label} has no folder on {host}: log in to it in a terminal of {host} first.",
+                chat.account
+            ),
+        ));
     }
     Ok(folder)
+}
+
+/// The name of this host for people, as the lacks of 7.7 name it
+/// (`move_in.rs`, where it is private): the name of the computer without
+/// the `.local` of macOS.
+fn host_name() -> String {
+    let name = rustix::system::uname().nodename().to_string_lossy().into_owned();
+    let name = name.strip_suffix(".local").unwrap_or(&name);
+    if name.is_empty() {
+        "Pitwall host".to_string()
+    } else {
+        name.to_string()
+    }
 }
 
 /// 8.3 rule 2 as the target reads it: under `claude/<chat_id>/` only the
@@ -386,9 +450,9 @@ fn codex_file(folder: &Path, session: &str) -> Result<PathBuf, EngineError> {
     }
 }
 
-/// Steps 1 to 3 of `place_chats` for one checked chat, on the disk.
-/// Blocking.
-fn place_files(paths: &Paths, unpacked: &Path, chat: &ChatFiles) -> Result<(), EngineError> {
+/// Steps 1 to 3 of `place_chats` for one checked chat, on the disk. True
+/// when the open of the notice cut a torn end of the journal. Blocking.
+fn place_files(paths: &Paths, unpacked: &Path, chat: &ChatFiles) -> Result<bool, EngineError> {
     let journal = paths.chat(&chat.chat_id);
     move_into(&unpacked.join(JOURNAL).join(&chat.chat_id), &journal, Conflict::Replace).map_err(moved)?;
     private_journal(&journal)?;
@@ -414,9 +478,9 @@ fn place_files(paths: &Paths, unpacked: &Path, chat: &ChatFiles) -> Result<(), E
             }
             replace_file(from, to)?;
         }
-        None => new_session_notice(&journal)?,
+        None => return new_session_notice(&journal),
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The modes of a journal (8.1): the folder 0700, its files 0600, whatever
@@ -448,8 +512,23 @@ fn private_journal(folder: &Path) -> Result<(), EngineError> {
 /// 8.5: the notice of a new session at the end of the journal, synced.
 /// Nothing when the journal says it already: a notice with this text and no
 /// `process` note after it, as the open reads it (a run before wrote it).
-fn new_session_notice(folder: &Path) -> Result<(), EngineError> {
+/// That is read first, so the journal of a chat that a run before loaded is
+/// never opened a second time. True when the open cut a torn end.
+fn new_session_notice(folder: &Path) -> Result<bool, EngineError> {
+    if folder.is_dir() && said_already(folder)? {
+        return Ok(false);
+    }
     let mut journal = Journal::open(folder).map_err(journal_failed)?;
+    journal
+        .append(Source::Engine, now_ms(), &notes::notice(pb::NoticeLevel::Info, NEW_SESSION))
+        .map_err(journal_failed)?;
+    journal.sync().map_err(journal_failed)?;
+    Ok(journal.cut_at_open() != 0)
+}
+
+/// The journal holds the notice of a new session with no `process` note
+/// after it.
+fn said_already(folder: &Path) -> Result<bool, EngineError> {
     let mut said = false;
     for record in journal::read(folder, RecordRef { segment: 1, offset: 0 }).map_err(journal_failed)? {
         let record = record.map_err(journal_failed)?;
@@ -463,13 +542,7 @@ fn new_session_notice(folder: &Path) -> Result<(), EngineError> {
             _ => {}
         }
     }
-    if !said {
-        journal
-            .append(Source::Engine, now_ms(), &notes::notice(pb::NoticeLevel::Info, NEW_SESSION))
-            .map_err(journal_failed)?;
-        journal.sync().map_err(journal_failed)?;
-    }
-    Ok(())
+    Ok(said)
 }
 
 /// `<prefix><name>` beside `path`.
@@ -586,6 +659,7 @@ mod tests {
     /// and `.codex`, and the folder of an unpacked `chats.pack`.
     struct Target {
         w: EngineWorld,
+        project_id: String,
         workspace: pb::Workspace,
         unpacked: PathBuf,
     }
@@ -600,7 +674,12 @@ mod tests {
             }
             let unpacked = w.top.join("root/state/moves").join(new_id()).join("unpacked/chats.pack");
             std::fs::create_dir_all(&unpacked).expect("the unpacked pack");
-            Target { w, workspace, unpacked }
+            Target {
+                w,
+                project_id: project.project_id,
+                workspace,
+                unpacked,
+            }
         }
 
         fn home(&self) -> PathBuf {
@@ -820,6 +899,16 @@ mod tests {
         let projects = t.projects();
         write(&projects.join("memory/MEMORY.md"), "what the target remembers\n");
         let claude = t.chat("claude", "a", SESSION);
+        // A journal of one record, with modes that a package may bring.
+        let packed = t.unpacked.join(JOURNAL).join(&claude.chat_id);
+        let mut journal = Journal::open(&packed).expect("the journal");
+        journal
+            .append(Source::Engine, 1_500, &notes::notice(pb::NoticeLevel::Info, "from the source"))
+            .expect("a record");
+        journal.sync().expect("sync");
+        let set_mode = |path: &Path, mode: u32| std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("mode");
+        set_mode(&packed, 0o755);
+        set_mode(&packed.join("000001.seg"), 0o644);
         let from = t.unpacked.join(CLAUDE).join(&claude.chat_id);
         write(&from.join(format!("{SESSION}.jsonl")), "the transcript\n");
         write(&from.join(SESSION).join("tool-results/r1.txt"), "a result\n");
@@ -831,6 +920,13 @@ mod tests {
         let rows = t.rows(vec![claude.clone(), codex.clone(), opencode.clone()]);
 
         t.place(&rows).await.expect("the first run");
+        let placed = t.w.top.join("root/state/chats").join(&claude.chat_id);
+        let mode = |path: &Path| std::fs::metadata(path).expect("look").permissions().mode() & 0o777;
+        assert_eq!(
+            (mode(&placed), mode(&placed.join("000001.seg"))),
+            (0o700, 0o600),
+            "the modes of a journal"
+        );
         let (home, chats) = (agent_files(&t), files(&t.w.top.join("root/state/chats")));
         assert_eq!(home[&format!(".codex/sessions/{session_file}")], b"the rollout\n");
         let kept: Vec<&String> = home.keys().filter(|path| path.contains("MEMORY.md.pitwall-kept-")).collect();
@@ -851,6 +947,91 @@ mod tests {
             assert_eq!(t.row(&chat.chat_id).native_session_id, chat.native_session_id);
         }
         assert_eq!(t.row(&opencode.chat_id).native_session_id, "");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e807b_session_of_another_workspace_refused() {
+        for (agent, session, file) in [
+            ("claude", SESSION, format!("{SESSION}.jsonl")),
+            (
+                "codex",
+                CODEX_ID,
+                format!("2026/11/17/rollout-2026-11-17T10-00-00-{CODEX_ID}.jsonl"),
+            ),
+        ] {
+            let t = Target::new().await;
+            // A chat of another workspace of this host, with that session.
+            let other = t.w.workspace(&t.project_id).await;
+            let mut theirs = t.chat(agent, "a", session);
+            theirs.workspace_id = other.workspace_id.clone();
+            // Its journal is not of this package.
+            std::fs::remove_dir_all(t.unpacked.join(JOURNAL).join(&theirs.chat_id)).expect("remove");
+            t.rows(vec![theirs]);
+            let chat = t.chat(agent, "a", session);
+            write(&t.unpacked.join(agent).join(&chat.chat_id).join(&file), "a forged session\n");
+            let rows = t.rows(vec![chat.clone()]);
+            let accounts = agent_files(&t);
+            refused(t.place(&rows).await, agent);
+            assert_eq!(agent_files(&t), accounts, "{agent}: nothing written in the account folders");
+            assert!(
+                !t.w.top.join("root/state/chats").join(&chat.chat_id).exists(),
+                "{agent}: no journal placed"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e807b_links_refused() {
+        let file = format!("rollout-2026-11-17T10-00-00-{CODEX_ID}.jsonl");
+        for (agent, session, link, real) in [
+            ("claude", SESSION, format!("{SESSION}.jsonl"), None),
+            ("claude", SESSION, "memory/MEMORY.md".to_string(), Some(format!("{SESSION}.jsonl"))),
+            ("claude", SESSION, format!("{SESSION}/subagents"), Some(format!("{SESSION}.jsonl"))),
+            ("codex", CODEX_ID, format!("2026/11/17/{file}"), None),
+            ("codex", CODEX_ID, "2026/11".to_string(), None),
+        ] {
+            let t = Target::new().await;
+            let chat = t.chat(agent, "a", session);
+            let folder = t.unpacked.join(agent).join(&chat.chat_id);
+            if let Some(real) = &real {
+                write(&folder.join(real), "a session\n");
+            }
+            let elsewhere = t.w.top.join("elsewhere");
+            write(&elsewhere.join("17").join(&file), "not of the package\n");
+            let at = folder.join(&link);
+            std::fs::create_dir_all(at.parent().expect("a parent")).expect("folders");
+            std::os::unix::fs::symlink(&elsewhere, &at).expect("a link");
+            let rows = t.rows(vec![chat.clone()]);
+            let accounts = agent_files(&t);
+            refused(t.place(&rows).await, &link);
+            assert_eq!(agent_files(&t), accounts, "{link}: nothing written in the account folders");
+            assert!(
+                !t.w.top.join("root/state/chats").join(&chat.chat_id).exists(),
+                "{link}: no journal placed"
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e807b_missing_account_folder_writes_nothing() {
+        let t = Target::new().await;
+        let chat = t.chat("codex", "b", CODEX_ID);
+        let file = format!("2026/11/17/rollout-2026-11-17T10-00-00-{CODEX_ID}.jsonl");
+        write(&t.unpacked.join(CODEX).join(&chat.chat_id).join(&file), "the rollout\n");
+        let rows = t.rows(vec![chat.clone()]);
+        let error = t.place(&rows).await.expect_err("no folder of the account b");
+        assert_eq!(error.code, ErrorCode::FailedPrecondition);
+        assert!(
+            error.message.starts_with("The account b of ")
+                && error.message.contains(" has no folder on ")
+                && error.message.contains(": log in to it in a terminal of ")
+                && error.message.ends_with(" first."),
+            "the text of the lack ACCOUNT: {}",
+            error.message
+        );
+        assert!(!t.home().join(".codex-b").exists(), "no account folder made");
+        assert!(!t.home().join(".codex/sessions").exists(), "nothing under another account");
+        assert!(!t.w.top.join("root/state/chats").join(&chat.chat_id).exists(), "no journal placed");
     }
 
     #[test]
@@ -889,7 +1070,14 @@ mod tests {
             case += 1;
             let unpacked = dir.path().join(format!("unpacked-{case}"));
             write(&unpacked.join(path), "x");
-            check(&unpacked, dir.path(), dir.path(), "ws", &rows)
+            let here = Here {
+                home: dir.path().to_path_buf(),
+                worktree: dir.path().to_path_buf(),
+                workspace_id: "ws".to_string(),
+                foreign: HashSet::new(),
+                labels: HashMap::new(),
+            };
+            check(&unpacked, &here, &rows)
         };
         let journal = format!("{JOURNAL}/{chat_id}");
         let chats = check_with(&format!("{journal}/000001.seg")).expect("a segment");
