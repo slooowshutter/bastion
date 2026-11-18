@@ -1011,6 +1011,9 @@ extension PhoneRoot {
         var state = PhoneAgentState(agent)
         var detail = agent.label
         switch WorkspaceList.status(space.state) {
+        case _ where PhoneMoveRows.detail(of: space.state) != nil:
+            // A move stopped its chats: the word of the move wins over any chat line.
+            detail = PhoneMoveRows.detail(of: space.state) ?? detail
         case .settingUp:
             state = .working
             detail = WorkspaceList.stepText(space.step)

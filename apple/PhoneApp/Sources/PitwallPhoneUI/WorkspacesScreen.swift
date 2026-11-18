@@ -363,6 +363,10 @@ enum PhoneMoveRows {
     /// uses it before the line of the dot; both rows stay in the list
     /// (`PhoneRoot.isListed`).
     static func detail(of state: PWWorkspaceState) -> String? {
-        notBuilt("A807")
+        switch state {
+        case .moving: return "Moving"
+        case .moved: return "Moved"
+        default: return nil
+        }
     }
 }
