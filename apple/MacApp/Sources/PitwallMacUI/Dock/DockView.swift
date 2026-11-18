@@ -212,6 +212,18 @@ public final class DockView: NSView {
         }
     }
 
+    /// Card A925. The state of the chat of the panel `id` on its tab
+    /// (`nil` and `.idle`: no mark): its tab is drawn again.
+    func setMark(_ mark: AgentDot?, of id: String) {
+        let mark = mark == .idle ? nil : mark
+        guard let index = panels.firstIndex(where: { $0.id == id }), panels[index].mark != mark else { return }
+        panels[index].mark = mark
+        byID[id] = panels[index]
+        if let group = model.group(holding: id), let view = groupViews[group.id] {
+            view.update(group, tokens: tokens, front: byID[group.active]?.view)
+        }
+    }
+
     /// Shows `layout` in place of the one shown, without reporting it: a
     /// saved layout read at the start. Its tabs of unknown panels are closed,
     /// and a layout with no tab left changes nothing.

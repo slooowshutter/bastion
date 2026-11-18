@@ -21,12 +21,36 @@ struct DockTabArt {
     }
 
     /// Only the tab in front keeps room for its close button, as the web
-    /// does: a hovered tab shows it over the end of its title.
+    /// does: a hovered tab shows it over the end of its title, and over the
+    /// mark of its chat's state.
     func width(of panel: DockPanel, front: Bool) -> CGFloat {
         var width = DockMetrics.tabPadding * 2 + ceil(title(panel, lit: true).size().width)
         if panel.glyph != nil { width += DockMetrics.fileGlyph + DockMetrics.tabSpacing }
         if let aside = aside(panel) { width += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
+        if let side = markSide(panel) { width += DockMetrics.tabSpacing + side }
         return front ? width + DockMetrics.tabSpacing + DockMetrics.closeButton - DockMetrics.closeOverlap : width
+    }
+
+    /// Card A925. The side of the mark of a chat's state, the web's
+    /// `StateMark` (297): the arc of an agent at work, else a dot. `nil`:
+    /// no mark.
+    private func markSide(_ panel: DockPanel) -> CGFloat? {
+        switch panel.mark {
+        case nil, .idle?: nil
+        case .working?: Theme.List.arc
+        case .needsYou?, .error?, .unread?: Theme.List.dot
+        }
+    }
+
+    /// Card A925. Where the mark of a chat's state goes in the tab `rect`:
+    /// `tabSpacing` after the title and its count, in the middle of the
+    /// tab's height. `nil`: the tab has no mark.
+    func markRect(of panel: DockPanel, in rect: CGRect) -> CGRect? {
+        guard let side = markSide(panel) else { return nil }
+        var x = rect.minX + DockMetrics.tabPadding + ceil(title(panel, lit: true).size().width)
+        if panel.glyph != nil { x += DockMetrics.fileGlyph + DockMetrics.tabSpacing }
+        if let aside = aside(panel) { x += DockMetrics.tabSpacing - DockMetrics.asideTuck + ceil(aside.size().width) }
+        return CGRect(x: x + DockMetrics.tabSpacing, y: rect.midY - side / 2, width: side, height: side)
     }
 
     func closeRect(in tab: CGRect) -> CGRect {
@@ -36,8 +60,10 @@ struct DockTabArt {
 
     /// `surface` is the color of the group's content, which a tab in front
     /// takes when its shape fills it so. `close` says if the close button
-    /// shows, and `closeHover` if the pointer is on it.
-    func draw(_ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor) {
+    /// shows, and `closeHover` if the pointer is on it. `turning`: the arc
+    /// of an agent at work is a view over the tab (`DockTabSpinner`), so it
+    /// is not drawn here.
+    func draw(_ panel: DockPanel, in rect: CGRect, front: Bool, hover: Bool, close: Bool, closeHover: Bool, surface: NSColor, turning: Bool = false) {
         let spec = tokens.spec
         let radius = tokens.corner(spec.tabRadius, height: rect.height)
         let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
@@ -76,6 +102,9 @@ struct DockTabArt {
             x += DockMetrics.tabSpacing - DockMetrics.asideTuck
             aside.draw(at: CGPoint(x: x, y: (rect.midY - aside.size().height / 2).rounded()))
         }
+        if let mark = panel.mark, let box = markRect(of: panel, in: rect) {
+            drawMark(mark, in: box, turning: turning)
+        }
         NSGraphicsContext.restoreGraphicsState()
         guard close else { return }
         if closeHover {
@@ -84,6 +113,31 @@ struct DockTabArt {
             NSBezierPath(roundedRect: button, xRadius: corner, yRadius: corner).fill()
         }
         DockGlyph.close.draw(in: button, size: DockMetrics.closeGlyph, color: (closeHover ? tokens.text : tokens.soft).color())
+    }
+
+    /// Card A925. The web's `StateMark`: a dot of `Theme.List.dot`, apricot
+    /// with its soft ring for a chat that needs the owner, red for an error,
+    /// `text` for news; the arc of `Working` for an agent at work, standing
+    /// still here (the tab that follows the pointer, a tab cut by the bar).
+    private func drawMark(_ mark: AgentDot, in box: CGRect, turning: Bool) {
+        let color: NSColor
+        switch mark {
+        case .idle:
+            return
+        case .working:
+            if !turning { DockTabSpinner.drawStill(in: box, color: tokens.soft.color()) }
+            return
+        case .needsYou:
+            color = Theme.Chat.approvalWarm
+            color.withAlphaComponent(Theme.List.dotRingAlpha).setFill()
+            NSBezierPath(ovalIn: box.insetBy(dx: -Theme.List.dotRing, dy: -Theme.List.dotRing)).fill()
+        case .error:
+            color = Theme.Color.del
+        case .unread:
+            color = tokens.text.color()
+        }
+        color.setFill()
+        NSBezierPath(ovalIn: box).fill()
     }
 
     /// The line that marks the tab in front: the web's `shadow` of a shape,

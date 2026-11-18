@@ -468,8 +468,11 @@ public final class DockAppHost: AppHost {
 
     public var frontChats: [String] { chatHost.frontChats }
 
-    /// The chat's tabs are not shown: the dock's tabs are the chats.
-    public func setHeaderCenter(_ view: NSView?, width: CGFloat) {}
+    /// The chat's tabs are not shown: the dock's tabs are the chats. Card
+    /// A925: at each render of the chat they take the state of their chats.
+    public func setHeaderCenter(_ view: NSView?, width: CGFloat) {
+        chatHost.setHeaderCenter(view, width: width)
+    }
 
     // MARK: ReviewHost
 

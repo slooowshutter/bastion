@@ -1,4 +1,5 @@
 import AppKit
+import PitwallKit
 
 /// One panel of the dock: what its tab shows, and the view that it holds.
 /// The dock receives each panel once and never makes its view again: a tab
@@ -17,6 +18,9 @@ public struct DockPanel {
     public let view: NSView
     /// Card A908. A line icon before the title: the file glyph of a file's tab.
     var glyph: DockGlyph?
+    /// Card A925. The state of a chat's agent, after the title (the web's
+    /// `StateMark` on its `DockTab`). `nil` and `.idle`: no mark.
+    var mark: AgentDot?
 
     public init(id: String, title: String, aside: String? = nil, monospaced: Bool = false, isWork: Bool = false, view: NSView) {
         self.id = id

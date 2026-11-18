@@ -28,6 +28,8 @@ final class DockGroupView: NSView {
     private let edges = DockGroupEdges()
     private var hover: Spot? { didSet { if hover != oldValue { needsDisplay = true } } }
     private var press: Press?
+    /// Card A925. The turning arc of each tab whose chat's agent works, by panel.
+    private var spinners: [String: DockTabSpinner] = [:]
 
     init(group: DockGroup, tokens: StyleTokens) {
         self.group = group
@@ -88,6 +90,59 @@ final class DockGroupView: NSView {
         edges.tokens = tokens
         edges.needsDisplay = true
         needsDisplay = true
+        placeSpinners()
+    }
+
+    /// Card A925. Where the arc of the tab at `index` turns, as a view over
+    /// the tab. `nil` when its chat's agent does not work, and where the
+    /// tab cannot show a view: its close button covers its mark (a hovered
+    /// tab not in front), or the "+" cuts it. The art draws a still arc in
+    /// the second case.
+    private func turningRect(_ index: Int) -> CGRect? {
+        guard let dock, tabRects.indices.contains(index), let panel = dock.panel(group.tabs[index]), panel.mark == .working,
+            let box = DockTabArt(tokens: tokens).markRect(of: panel, in: tabRects[index])
+        else { return nil }
+        let front = group.tabs[index] == group.active
+        let covered = !front && (hover == .tab(index) || hover == .close(index))
+        let cut = (tabRects.last?.maxX ?? 0) > tabsEnd ? tabsEnd - DockMetrics.fade : tabsEnd
+        return covered || box.maxX > cut ? nil : box
+    }
+
+    /// Card A925. An arc for each tab whose chat's agent works, none for
+    /// the others.
+    private func placeSpinners() {
+        var working: Set<String> = []
+        for (index, id) in group.tabs.enumerated() where tabRects.indices.contains(index) && dock?.panel(id)?.mark == .working {
+            working.insert(id)
+            guard spinners[id] == nil else { continue }
+            let spinner = DockTabSpinner(tokens: tokens)
+            spinners[id] = spinner
+            addSubview(spinner, positioned: .below, relativeTo: edges)
+        }
+        for (id, spinner) in spinners where !working.contains(id) {
+            spinner.removeFromSuperview()
+            spinners[id] = nil
+        }
+        showSpinners()
+    }
+
+    /// Card A925. Each arc over its tab where it can turn (`turningRect`),
+    /// as quiet as its tab while it is dragged; hidden elsewhere.
+    private func showSpinners() {
+        for (index, id) in group.tabs.enumerated() {
+            guard let spinner = spinners[id] else { continue }
+            let box = turningRect(index)
+            spinner.isHidden = box == nil
+            if let box { spinner.frame = box }
+            spinner.tokens = tokens
+            spinner.alphaValue = id == dock?.draggedPanel ? DockMetrics.draggedTabAlpha : 1
+        }
+    }
+
+    /// The arcs follow the pointer and a drag, which draw the bar again.
+    override func viewWillDraw() {
+        showSpinners()
+        super.viewWillDraw()
     }
 
     /// Puts `view` under the tab bar, and takes the view shown before out
@@ -141,7 +196,9 @@ final class DockGroupView: NSView {
             NSGraphicsContext.saveGraphicsState()
             // The tab on its way elsewhere stays, quieter, until it lands.
             if id == dragged { NSGraphicsContext.current?.cgContext.setAlpha(DockMetrics.draggedTabAlpha) }
-            art.draw(panel, in: rect, front: front, hover: hovered, close: front || hovered, closeHover: hover == .close(index), surface: surface)
+            art.draw(
+                panel, in: rect, front: front, hover: hovered, close: front || hovered, closeHover: hover == .close(index), surface: surface,
+                turning: turningRect(index) != nil)
             NSGraphicsContext.restoreGraphicsState()
         }
         // Tabs cut by the "+" dissolve into the bar, as long text does on the web.

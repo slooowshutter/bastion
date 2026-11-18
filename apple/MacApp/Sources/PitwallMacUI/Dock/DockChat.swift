@@ -35,6 +35,10 @@ final class DockChatHost: ChatHost {
     /// a tab that goes behind then is no doing of the person, and the panes
     /// follow when the controller places them.
     var isSyncing = false
+    /// Card A925. The state of each chat that is not idle
+    /// (`ChatController.dot(of:)`), as the controller gave it at its last
+    /// render: the mark on its tab.
+    private var marks: [String: AgentDot] = [:]
 
     init(chats: [(id: String, title: String)], style: StyleModel) {
         self.style = style
@@ -63,7 +67,7 @@ final class DockChatHost: ChatHost {
                 return view
             }
             let view = makeView(chat)
-            added.append(DockPanel(id: Self.panelID(chat.id), title: chat.title, isWork: true, view: view))
+            added.append(panel(of: view))
             return view
         }
         history.removeAll { !ids.contains($0) }
@@ -76,7 +80,31 @@ final class DockChatHost: ChatHost {
 
     /// A tab for each chat. A chat is work: it sits on the lit color.
     var panels: [DockPanel] {
-        views.map { DockPanel(id: Self.panelID($0.chatID), title: $0.title, isWork: true, view: $0) }
+        views.map(panel(of:))
+    }
+
+    /// The tab of a chat, with the mark of its state (card A925).
+    private func panel(of view: DockChatView) -> DockPanel {
+        var panel = DockPanel(id: Self.panelID(view.chatID), title: view.title, isWork: true, view: view)
+        panel.mark = marks[view.chatID]
+        return panel
+    }
+
+    /// Card A925. Each chat's tab shows the state of its chat, as the
+    /// workspaces list shows it for the workspace: the web's `DockTab`
+    /// draws its `StateMark` after the title.
+    private func showMarks() {
+        marks = [:]
+        if let chat, let selection = chat.selection() {
+            for record in chat.chats(ofWorkspace: selection.workspace.workspaceID, onHost: selection.hostID) {
+                let dot = chat.dot(of: record)
+                if dot != .idle { marks[record.chatID] = dot }
+            }
+        }
+        guard let dock else { return }
+        for view in views {
+            dock.setMark(marks[view.chatID], of: Self.panelID(view.chatID))
+        }
     }
 
     /// Joins the dock and the controller, and shows the chat whose tab is in
@@ -209,8 +237,12 @@ final class DockChatHost: ChatHost {
         arrange()
     }
 
-    /// The chat's tabs are not shown: the dock's tab is the title.
-    func setHeaderCenter(_ view: NSView?, width: CGFloat) {}
+    /// The chat's tabs are not shown: the dock's tab is the title. Card
+    /// A925: the controller calls this at each render, so the tabs take
+    /// the state of their chats here.
+    func setHeaderCenter(_ view: NSView?, width: CGFloat) {
+        showMarks()
+    }
 
     func setSheet(_ view: NSView?) {
         guard sheet !== view else { return }
