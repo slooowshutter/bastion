@@ -47,3 +47,7 @@ Asked: a throwaway engine on the 14 for the drill (port 48000, under `/tmp`, rem
 > what about now? status?
 
 Answer: the chat now runs on account a (18% of its week); part 8 goes on with S8b.
+
+## p8-4, 18 Nov 2026: two builders, no stops, merge to main step by step
+
+> Until I say otherwise: run two builders at a time, one engine card and one app screen (A801 to A808), since they don't touch the same files. Still one gate at a time. Don't stop for questions: take the safe default, note it, and continue. Skip what needs me. Merge to main step by step when the full gate passes; your branch is 128 commits ahead.
