@@ -30,15 +30,29 @@ private func a807xHost(_ snapshot: PWHostSnapshot) throws -> PhoneHost {
     let facts = ["chat-1": PhoneChatFacts(seenSeq: 0, lastTurnFailed: false, approvalTool: "Bash")]
     let row = PhoneRoot.workspace(snapshot.workspaces[0], on: host, chats: snapshot.chats, facts: facts, now: a807xNow)
     #expect(row.detail == "Moving")
+    #expect(row.state == .working)
+
+    // The sort: a ready workspace that needs the owner still comes before the moving one.
+    var needs = row
+    needs.id = "ws-other"
+    needs.state = .needsYou
+    #expect(PhoneAgentState.needsYou.rawValue < row.state.rawValue)
+    #expect(needs.state.rawValue < row.state.rawValue)
 }
 
-@MainActor @Test func a807_movedRowKeepsItsIdentityAndChatDot() throws {
-    var snapshot = phoneSnapshot(chatState: .idle)
+@MainActor @Test func a807_movedRowIsIdleAndOtherwiseTheRowOfAReadyWorkspace() throws {
+    var snapshot = phoneSnapshot(chatState: .requiresAction)
+    snapshot.chats[0].pendingApprovals = 1
     snapshot.workspaces[0].state = .moved
     let host = try a807xHost(snapshot)
     let moved = PhoneRoot.workspace(snapshot.workspaces[0], on: host, chats: snapshot.chats, facts: [:], now: a807xNow)
     snapshot.workspaces[0].state = .ready
     let ready = PhoneRoot.workspace(snapshot.workspaces[0], on: host, chats: snapshot.chats, facts: [:], now: a807xNow)
     #expect(moved.detail == "Moved")
-    #expect(moved.id == ready.id && moved.state == ready.state && moved.name == ready.name)
+    #expect(moved.state == .idle)
+    // Whole row equal but the line and the dot: the row carries nothing new to open.
+    var same = moved
+    same.detail = ready.detail
+    same.state = ready.state
+    #expect(same == ready)
 }
