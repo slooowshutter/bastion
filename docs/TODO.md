@@ -5299,7 +5299,274 @@ Asked by the owner on 16 Nov, after the connection finder (fitfight, `.context/e
 3. Show the same groups in the raw text (a colored dot in the gutter, as the finder does)? Proposed: later, if the owner misses it.
 4. Warn when `.env.example` holds what looks like a real key? Proposed: yes, as a mark on the row. Not built.
 
-## 47. Still to do for this list
+## 47. Property-based UI tests with Bombadil, for the web apps that agents build
+
+Asked by the owner on 17 Nov, in a chat. Links: https://github.com/antithesishq/bombadil and https://antithesishq.github.io/bombadil/
+
+**What it is.** Bombadil (by Antithesis, MIT, version 0.7 in Nov 2026, so not 1.0 yet) explores a UI on its own: it clicks, types and navigates at random, and after each step checks rules written in TypeScript ("the cart total is never negative", "no error page", "the console has no error"). When a rule breaks, it shrinks the run to the shortest steps that break it. It runs from a CLI, locally or in CI. It drives web UIs in a browser, and terminal UIs.
+
+**Where it does not fit.** Pitwall itself. The Mac and iPhone apps are native (AppKit and SwiftUI), and Bombadil cannot drive them. The engine is Rust with no UI. `testing-ui/` is a playground, not the product.
+
+**Where it fits.**
+
+1. The web apps that agents build in a workspace. A workspace already runs its dev server (section 41). Pitwall could offer "Explore with Bombadil" against that address, as one more check next to the tests (section 33). A broken rule comes back with its short list of steps and the screenshot, so an agent can fix it. This is the strongest use: it finds bugs that no one wrote a test for.
+2. The same idea, property-based testing, for Pitwall's own engine: random inputs to the protocol codec, the store and the session states, with the same shrinking. In Rust that is the `proptest` crate, not Bombadil. It is a new dependency, so it needs the owner's yes.
+
+**Open questions, each with a proposal.**
+
+1. Build it now? Proposed: no. Try Bombadil by hand on one of the owner's web apps first, and see if it finds a real bug in an hour.
+2. Who writes the rules? Proposed: the agent of the workspace writes them from the app's code, and the owner reads them once.
+3. Bombadil is young (before 1.0, so its rules format may still change). Proposed: pin one version, and wait for 1.0 before Pitwall depends on it.
+
+## 48. The app measures its own speed, and logs every number
+
+Asked by the owner on 17 Nov, with a slide by @poteto ("velocity without compromise"): the speed of one Electron app in May and now, as 15 numbers in five groups (startup, typing, opening, switching and resizing, resources), each with a bar and a line at one frame or 100 ms. The owner: "we need to measure this through the app and log those".
+
+**What it is.** The Mac app and the engine time their key moments on every run and write each number to a log. A change that makes Pitwall slower then shows as a number, not a feeling, and two builds compare the way the slide does.
+
+**What to measure.** The slide's groups, for Pitwall:
+
+| Group | Number | From, to |
+|---|---|---|
+| Startup | Cold launch | Process start, to the first window that takes input. Cold: the first launch since the Mac started |
+| | Relaunch | The same, with the app opened before |
+| | First paint | Process start, to the first frame of the window |
+| | Engine ready | Process start, to the engine's first answer |
+| Typing | Key to screen | Key down, to the frame that shows the character. In a chat box and in a terminal, on a short and a long chat. Median and p90 |
+| Opening | Settings | The click, to the window drawn |
+| | A long chat, cold and warm | The click, to the last message drawn. Cold: the first open since launch |
+| | A file, a diff | The click, to the content drawn |
+| Switching | To a short chat, back to a long chat, to another workspace | The click, to the new content drawn |
+| | Resize the window | Each frame of a live resize. The median and the worst |
+| Resources | Memory and CPU when idle | The app and the engine, after 5 minutes with no input |
+| | Size | The app bundle and the engine binary (the slide's "js+css at startup": Pitwall has no JavaScript) |
+
+**How.**
+
+- Swift: `OSSignposter` marks the start and the end of each moment. It is in the OS, so no new dependency, and Instruments shows the same marks for free. Key to screen: the key's own time (`NSEvent.timestamp`), to the next display frame after the text changes.
+- Rust: `tracing` spans, which the engine already has.
+- Memory is the footprint that Activity Monitor shows. CPU is the share of one core.
+- Each number is also one JSON line in a log file: the name, the time or the size, the app version, the commit, the Mac model, the size of the chat in messages, and the date.
+- A script runs a fixed scenario on the fixture data (`PitwallApp --fixture` exists already): launch, open the long chat, type 200 characters, switch, resize, then wait idle. It prints the slide's table: this build against the last build of `main`, with the change in percent.
+
+**Rules.**
+
+- On in every build, release too, so the numbers come from real use and not only from the script.
+- The log holds times and sizes only. Never the text of a chat, a file name, a path or a key.
+- The numbers stay on the Mac. Nothing is sent anywhere.
+
+**Open questions, each with a proposal.**
+
+1. The lines (one frame for typing and resizing, 100 ms for opening and switching, as on the slide)? Proposed: yes. One frame is 8.3 ms on a 120 Hz screen, 16.7 ms at 60 Hz. When built, they go into CONTRACTS.md, like every other number.
+2. A gate that fails when a number passes its line? Proposed: not at first. Log for two weeks, then set the gate from the real numbers.
+3. The iPhone app too? Proposed: yes, with the same names. Launch, switching and memory first.
+4. A page in the app that shows the table? Proposed: later. The log and the script come first.
+
+## 49. Each correction becomes a check, and the review reads proofs: what "All Code Is Slop" means for Pitwall
+
+Asked by the owner on 17 Nov, in a chat, after the talk "All Code Is Slop (Except Mine)" by Lauren Tan (@poteto, the same person as the slide of section 48), who works on Grok Bot (section 29). AI Engineer, 17 min: https://www.youtube.com/watch?v=O_zcc6Xl12g. The full transcript is in `.context/transcript-all-code-is-slop.md` of the workspace dushanbe (not in git). In the owner's words:
+
+> add all those in the todo and how to do things liek verification
+
+### What the talk says
+
+| Point | In the talk |
+|---|---|
+| The numbers | She merged 3,000 pull requests in one month, her team 11,000. A stable build each day. 227 people sent at least one pull request in October. Reverts stay near 0.5%. The app got faster at the same time (section 48) |
+| The job | Keep or raise the quality while the output grows many times. The way there is trust in the agents' environment, not blind trust. It took her six months |
+| Where to spend time | An upside-down pyramid, the biggest layer first. 1. The code itself: API design, architecture, refactors. 2. Checks that give the same answer every time: lint rules, types, the compiler, tests. 3. Verification: at run time, and formal. 4. Prose last (rules, skills, AGENTS.md), only for what needs judgment |
+| The code is the biggest input | Agents copy what they see. A workaround, a deprecated call or old debt looks like the house pattern and spreads like weeds. Keep the code clean, so that agents copy the good parts |
+| Ban what needs nuance | React's `useEffect` is banned in product code, and allowed only inside their framework (Dune). The bug class is gone, and no review looks for it again |
+| Folders carry rules | Two top folders, `electron-main` and `electron-renderer`. An import between them fails a lint rule and a dependency-graph check |
+| Comments | Agents write comments that justify a quick fix (her example: timers in Cursor, which spread and made the app lag), and turn one small correction into a rule forever. Grok Bot bans 99% of comments. Instead, the error message of a lint rule names the real fix |
+| The loop | Each time an agent is corrected, the correction becomes a check, or an API that makes the mistake impossible. In the end nothing is left to review, and agents merge most of their own pull requests |
+| Review reads proofs | Videos, screenshots, diagrams and proofs, more than the diff |
+| Verification at run time | The agent runs the app and uses the debug tools of a person (Chrome DevTools Protocol). A **feature map**: every feature from the user's side, so "the thing in the left sidebar" has one name. A small CLI inside the skill drives the app the same way every time: fewer tokens, and the CLI has its own tests |
+| Formal verification | TLA+ model checks the main user flows (notifications across devices and platforms). Lean proves algorithms (their virtual list never flickers). It found real bugs. "Not a silver bullet": one layer more |
+| Property-based UI tests | Bombadil (section 47) |
+| The cost | A developer that she quotes spends 70% of the day's tokens on verification, and she does too. The tools are old. Agents made them cheap |
+| State charts | Her skill `statechart` (plugin pstack) draws state machines from the user's side, to review next to the screenshots |
+| Release fuzz | On each release, an agent uses the whole app like a person, finds bugs, opens a fix for each one, and merges it |
+| The order | The code first, then verification, and automation last. A loop that makes slop makes more slop once it is automated, at a higher token cost |
+
+### Where Pitwall stands (measured in this repository on 17 Nov)
+
+| Layer | There already | Missing |
+|---|---|---|
+| Code shape | An engine crate can use only what its `Cargo.toml` lists, so the compiler keeps the direction of imports. `PitwallKit` has 0 AppKit imports | "No AppKit in PitwallKit" (rule 9) is a sentence, not a check |
+| Checks | `cargo fmt`, `clippy -D warnings`, workspace lints that deny `unsafe_code`, `todo`, `unimplemented` and `dbg_macro`. `cargo deny` for licenses. The schema and migration checks of `gate.sh`. `check-card.sh` fails on a path outside the card, a todo marker, a skipped test or `unsafe`. An acceptance test for each card | `check-card.sh` only prints "REVIEW" for `unwrap`, `expect`, `!` and `try!`, so a person reads each one. "No blocking call in async" is prose |
+| Verification at run time | `PitwallApp --fixture --screenshot`, the phone's UI and simulator tests, `agent-desktop`, 50 accessibility identifiers, `testing-ui/shot.mjs` (Playwright), the agent contract suites | No feature map. No proof attached to a review |
+| Property tests | "Socket chaos" (1,000 random socket kills) is one, written by hand | No generator and no shrinking. No `proptest` in `Cargo.lock` |
+| Formal | Nothing | No Java on this Mac ("Unable to locate a Java Runtime"), so no TLA+. No Lean |
+| Prose | AGENTS.md (ten rules), the cards, CONTRACTS.md | |
+
+### A. Turn the prose rules of AGENTS.md into checks
+
+Each row is small, needs no new tool and no new dependency, and is measured: most rules hold today, so a check only stops new breaks. `scripts/`, `Cargo.toml` and the gate are files of the lead, so this is one card of the lead, not of a builder.
+
+| Rule today (prose) | The check | Measured on 17 Nov |
+|---|---|---|
+| Rule 5: no `unwrap()` or `expect()` on input, files, sockets or child processes | A gate step `cargo clippy --workspace --lib --bins -- -D clippy::unwrap_used -D clippy::expect_used`, with `allow-unwrap-in-tests` and `allow-expect-in-tests` in a new `engine/clippy.toml`. Library and binary code only, so the test helpers under `tests/` stay as they are (rule 3) | **3 sites**, all in `agent/src/acp/decode.rs` ("a turn is open", "a part is open"): state that the decoder holds, not input. Fix: return an error, or keep it with `#[expect(clippy::expect_used, reason = "…")]`, which a search can count |
+| Rule 9: no blocking call in an async function | `disallowed-methods` in `engine/clippy.toml`: `std::thread::sleep`, with the message "use tokio::time::sleep". `std::fs` is not banned: 799 lines use it, mostly in sync code and `spawn_blocking`, and clippy cannot tell when it runs inside async | 0 sites outside tests (the 5 `thread::sleep` calls are all in test modules) |
+| Rule 9: no AppKit import in `PitwallKit` | One gate step: `! grep -rl 'import AppKit' apple/PitwallKit/Sources` | 0 |
+| Swift style: no `!` and no `try!` outside tests | `swift format lint --strict` with three rules on (`NeverForceUnwrap`, `NeverUseForceTry`, `NeverUseImplicitlyUnwrappedOptionals`), on the `Sources` of the three packages. `swift format` 6.3.0 ships with Xcode: no install. Tried on a sample file: it catches `a!` and `try!` | 0 in 146 source files |
+| Rules 3 and 5 (skipped tests, todo markers, `unsafe`) | Already in `check-card.sh` | |
+| Rule 8: every number from `CONTRACTS.md`, through `limits.rs` and `Limits.swift` | A test that reads both files and fails when a name is in one and not in the other, or when the two values differ | Not measured yet |
+
+Then `check-card.sh` drops its "REVIEW" lines for `unwrap`, `expect`, `!` and `try!`: the gate decides, and the lead reads nothing for them.
+
+**The rule for later corrections.** When the lead or the owner corrects a builder, the first question is "can a check catch this?". A lint rule, a gate step or a test goes in first, with an error message that names the real fix. A line in AGENTS.md is the last resort, for what needs judgment.
+
+### B. How to do verification, step by step
+
+**1. Verification at run time, Mac app.**
+
+- **A feature map**, `apple/FEATURES.md`: one row for each thing that the owner can see or do. Its name as the owner says it, how to reach it (menu, shortcut, click path), its accessibility identifier, and the fixture that shows it. Agents read it to drive the app, and use its names in their reports.
+- **One driver script**, `scripts/drive-mac.sh <feature>`: starts `PitwallApp --fixture`, goes to the feature with `agent-desktop` (headless, no focus taken), and saves a screenshot to `.context/proof/<feature>.png`. The same steps each time, so an agent spends no tokens finding the way, and the script has its own test.
+- **A missing identifier is a bug.** Each row of the map has one. The 50 that exist are the start.
+
+**2. iPhone app.** The UI tests and the simulator tests exist. For a proof: `xcrun simctl io booted screenshot` and `xcrun simctl io booted recordVideo` (both ship with Xcode), driven by the same feature names.
+
+**3. Proof in the review.** A pull request that touches `apple/` names the features that it changes, and carries a screenshot of each one, before and after, from the driver. A change to a flow (pairing, reconnect, account switch) carries a short video. The reviewer reads the proof first and the diff second. Part C below puts the same thing in the product.
+
+**4. Property tests in the engine.** A property is a sentence that holds for every input. The tool makes thousands of random inputs and, when one breaks the sentence, shrinks it to the smallest. The first properties, in order of value:
+
+| Property | Where |
+|---|---|
+| Encode, then decode, gives the same frame back | `pitwall-protocol` |
+| Any order of frames with duplicates and gaps leaves the client's view equal to the host's, or marked "catching up" (ARCHITECTURE.md 5.4) | Resume |
+| A snapshot plus the rest equals a straight replay, for random terminal bytes (today: recorded bytes only) | `pitwall-term` |
+| A migration then a read gives back what was written | `pitwall-store` |
+
+The tool is the `proptest` crate, as a dev-dependency only: a new dependency, so it needs the owner's yes. Without it, the "socket chaos" style (a fixed seed, a loop) works, but finds no smallest case.
+
+**5. Formal verification with TLA+.** A TLA+ spec describes a protocol as states and steps. The model checker (TLC) tries every order of steps up to a size, and prints the shortest path to a broken invariant. The Pitwall flows where an order bug hides, by value:
+
+| Flow | Invariant |
+|---|---|
+| Resume after a reconnect (ARCHITECTURE.md 5.4), with the Mac and the phone connected at once | No item lost, repeated or reordered. "Catching up" shows until the resume answer is applied |
+| Sequential account failover and "continue when a limit resets" (section 23) | A chat is on exactly one account. It never resumes on an account with no usage. Never two processes for one chat |
+| Notifications on the Mac and the phone (APNs) | One notice for each event. A read on one device clears the other |
+| The Keeper's planned and `kill -9` restarts | No byte lost. Every shell has one epoch at a time |
+
+Specs go in a new `formal/` folder, one file for each flow, each with a state chart of the same flow (Mermaid, so GitHub draws it) for the owner to read. TLC needs Java and `tla2tools.jar` (MIT): neither is on this Mac, so it is a tool install and needs the owner's yes. Lean: no target in Pitwall today. Proposed: skip it.
+
+**6. Web apps.** Bombadil (section 47).
+
+**7. Release fuzz.** After each merge to `main`, an agent builds the app, walks the feature map in a random order with `agent-desktop`, and writes each failure as its steps plus a screenshot, through the bug tool of section 40. A fix pull request for each one goes through the normal gate. No merge by itself at first (question 2).
+
+### C. In the product: for the owner's other repositories
+
+| Feature | What it does | Links |
+|---|---|---|
+| "Make it a check" | When the owner corrects an agent in a chat ("never use `useEffect` here"), a button asks an agent to turn the correction into a lint rule or a test in that repository, in place of a line in its AGENTS.md or CLAUDE.md | Section 45 (where agents save what they learn), section 28 |
+| Proof above the diff | The review of a workspace shows its proofs first: screenshots, videos, test and Bombadil results, then the diff | Sections 35 and 44 |
+| Tokens spent on verification | The usage breakdown splits each workspace's tokens into building and verifying, so the owner sees the talk's 70% in their own work | Section 37 |
+| Revert rate | The share of merged pull requests that were later reverted, for each repository: the quality number of the talk (0.5%) | Section 35 |
+| Release fuzz as a habit | "After each release, use the app and report bugs", as a ready habit | Section 15 |
+
+### Order, proposed
+
+1. Part A in one card of the lead: no new tool, and almost nothing to fix (3 `expect` calls).
+2. The feature map and the driver script of the Mac app (B1), then the proofs in each review (B3).
+3. `proptest` for the codec and resume (B4), after the owner's yes.
+4. TLA+ for resume (B5), after the owner's yes for Java.
+5. Part C: each feature into a part of PLAN.md.
+
+**Open questions, each with a proposal.**
+
+1. Ban comments, as Grok Bot does? Proposed: no. In Pitwall each public function's doc comment is part of the contract that the card gives, and a search on 17 Nov finds no comment that excuses a quick fix (0 for "workaround", "hack" and "quick fix"; one "for now" in `AppModel.swift`, about a feature not built). Proposed: keep it at zero with one line in `check-card.sh`, which fails on an added comment with those words and asks for the real fix, or an entry in this list.
+2. Let agents merge their own pull requests? Proposed: not yet. First Part A and the proofs of B3, then for cards whose files all have checks and a feature in the map.
+3. TLA+ or Lean first? Proposed: TLA+. Pitwall's hard bugs are in the order of messages between the engine, the Mac and the phone, which is what TLA+ checks. Lean proves algorithms, and Pitwall has no hard one yet.
+4. Who writes the specs and the properties? Proposed: an agent writes them from ARCHITECTURE.md. The owner reads only the state chart and the invariants, in plain words.
+
+## 50. An icon for each project, found in its own files, and project settings in the settings window
+
+Asked by the owner on 17 Nov, with two screenshots of Conductor (its sidebar of workspaces, and its settings window):
+
+> on the left side with all the workspace, we have an icon for it. And it would be nice if whenever you use a […] project which you work for favicon for a logos and stuff like this. And then we can use those directly inside the workspace. […] there's like settings for everything for the whole app. But then there's also settings on the left bottom per repo. And so per repo we can set the the image, the icon, whatever. And so here maybe also on the icon page we could see all the icons that are loaded from the user's project so that they can select one or they can upload one.
+
+**What Conductor does.** Read from the screenshots and from Conductor's own database on this Mac, read only, on 17 Nov.
+
+| Where | What shows |
+|---|---|
+| Sidebar | Each workspace row starts with the icon of its repository. The list is grouped by stage (Done, In review, In progress), so rows of many repositories mix, and the icon tells them apart before the name does |
+| Settings window | The left column has the app's pages ("Personal", "Agents & environment"), then "Repositories": one row for each repository, with its icon. A click opens that repository's own settings |
+| No image | A grey tile with the first letter of the name. 10 of the 17 repositories in the screenshot show one |
+| Where the image comes from | An upload: Conductor keeps it in its database, as a `data:` image in the `icon` field of the repository. 19 of the owner's 50 are uploads. Or a file of the repository: BlendAI has no upload, and shows the logo of its own files |
+
+**In Pitwall today.** The sidebar groups workspaces under an organization, then a header for each project: its name, a gear and a "+". The gear opens the project's settings as a sheet (`ProjectSettingsSheet`). There is no image anywhere, and the settings window has no list of projects.
+
+**What it is.**
+
+1. When a project is added, the engine looks for images in its files: favicons, app icons and logos.
+2. The best one becomes the project's icon by itself. The owner never has to set one.
+3. The icon shows everywhere the project or one of its workspaces shows.
+4. The project settings get an "Icon" page: every image found, in a grid, to pick one, or an upload.
+5. The settings window lists the projects at the bottom of its left column, each with its icon, as Conductor does. A click opens the same project settings as the gear.
+
+**Where the engine looks.**
+
+| Kind | Files |
+|---|---|
+| App icon, Apple | The largest image of an `AppIcon.appiconset` (its `Contents.json` names the files) |
+| App icon, Android | `ic_launcher*.png` in `mipmap-*`, the largest |
+| App icon, desktop | `build/icon.png`, `src-tauri/icons/`, any `.icns` |
+| Browser extension | The `icons` of its `manifest.json` |
+| Web | `favicon*.ico`, `favicon*.svg`, `favicon*.png`, `apple-touch-icon*.png`, `icon.*` and `apple-icon.*` (Next.js `app/`) |
+| Linked from a page | `<link rel="icon">` and `rel="apple-touch-icon"` in `index.html`, the `icons` of `manifest.json` and `site.webmanifest` |
+| Logo | `logo*.*`, `*-logo.*` |
+
+- The list of files comes from `git ls-files`, so `node_modules` and build output are never read. A project that is not in git: a walk of its folder that skips the same folders.
+- Only image types: SVG, PNG, ICO, ICNS, JPEG, WebP.
+- Tried on the owner's repositories on 17 Nov, with the names of this table: 53 of the owner's 97 local repositories have at least one image. The 44 others have none at all (scripts, tools, notes), so they keep the letter tile until the owner uploads one. BlendAI gives `public/favicon/apple-touch-icon.png` and `assets/blend-logo.svg`, among others.
+
+**Which one wins.**
+
+1. The owner's pick.
+2. An app icon (Apple, Android, desktop, extension): it is square and made to be seen small.
+3. A favicon or an `icon.*`, the largest square one.
+4. A logo, only when it is square or close to square. A wide logo with the name in letters cannot be read at sidebar size.
+5. Else the tile with the first letter. Its color comes from the name, so it is the same on every Mac and on the phone.
+
+Inside one kind: square first, then the larger size, then the shorter path (`public/favicon.svg` before `apps/admin/public/favicon.svg`). A repository with several apps shows all their images in the grid, and the owner picks.
+
+**Where it shows.**
+
+- The header of the project in the sidebar, before its name.
+- Each workspace row, as in Conductor, before its title.
+- The top bar of an open workspace.
+- The project list of the settings window.
+- Every list that mixes projects: "Needs you" (section 30), the stages (section 35), the command bar (section 31), search (section 11).
+- The phone app's list of workspaces, and the notices on the Mac and the phone (a notice can carry a small image).
+
+**The "Icon" page of the project settings.**
+
+| Part | Content |
+|---|---|
+| Now | The icon, large, and beside it at sidebar size, on a light and on a dark background, so the owner sees it as it will look |
+| Found in the project | A grid of every image found. Under each one, in grey: its path and its size (`public/favicon.svg · SVG`, `ios/…/AppIcon-1024.png · 1024×1024`). A click picks it. The one the engine chose has a small mark, "Picked by itself" |
+| Upload | "Choose a file…", or drop or paste an image. PNG, SVG, JPEG, ICO, WebP. An image that is not square fits inside the square, and is not cut |
+| Letter | "Use the letter": the tile, in place of an image |
+| Look again | Reads the files again, after the owner added a logo |
+| Reset | Back to the engine's pick |
+
+**Rules.**
+
+- The engine reads the files, because the project is on its host, often another Mac. The chosen icon travels with the project, as one small image, so every Mac and the phone show it with no extra request.
+- An upload is kept by the engine with the project's settings. It is never written into the repository.
+- The search reads files only. It runs no code and makes no request to the internet.
+- A file that is too big, or that is not a valid image, is skipped, and the log says which file and why. The largest file read and the size of the stored icon are numbers for CONTRACTS.md when this is built.
+
+**Open questions, each with a proposal.**
+
+1. Also get images from the internet: the avatar of the GitHub owner, or the favicon of the live site? Proposed: no at first. The files cover more than half of the owner's repositories, and a request to the outside tells a server which projects the owner has. Later, a button "Get from GitHub", only on a click.
+2. The icon on each workspace row, even under its own project header, where it repeats? Proposed: yes, as the owner asked: the eye finds a project by its color, and the lists of sections 30 and 35 mix projects.
+3. Keep a pick of a file in the repository, so another host or another person gets the same icon? Proposed: yes, as a path in the committed project file of section 2 ("Where settings live"), if that file is built. An upload stays in the engine.
+4. Look again by itself when files change? Proposed: no. At the add, and on "Look again". Icons rarely change.
+5. Who turns an SVG or an ICO into the small image that travels? Proposed: the Mac app, which macOS already gives the means for, and it sends the result back to the engine. The engine stays without a new dependency. To check before building: that the image tools of the macOS version Pitwall supports read every SVG of the owner's repositories.
+
+## 51. Still to do for this list
 
 - The settings window of Conductor has more than its reference. To list it, the owner sends a screenshot of each settings tab, or allows the assistant to read the window (this opens the settings over his chat for a moment).
 - Check each "Add" above against the parts of PLAN.md, and give each one a part.
