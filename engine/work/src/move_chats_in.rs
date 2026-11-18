@@ -104,7 +104,7 @@ pub async fn place_chats(engine: &Engine, workspace: &pb::Workspace, unpacked: &
     let mut workspace_of = HashMap::new();
     for row in engine.store(|s| s.chats())? {
         if row.workspace_id != *id && !row.native_session_id.is_empty() {
-            foreign.insert(row.native_session_id);
+            foreign.insert(row.native_session_id.to_ascii_lowercase());
         }
         workspace_of.insert(row.chat_id, row.workspace_id);
     }
@@ -164,7 +164,9 @@ struct Here {
     home: PathBuf,
     worktree: PathBuf,
     workspace_id: String,
-    /// The session IDs of the chats of other workspaces here.
+    /// The session IDs of the chats of other workspaces here, in lower
+    /// case: on a volume that does not tell case apart (macOS), `ABC.jsonl`
+    /// is the file `abc.jsonl`.
     foreign: HashSet<String>,
     /// The names of the agent entries `claude` and `codex`, for the text of
     /// the lack `ACCOUNT`.
@@ -264,7 +266,7 @@ fn check(unpacked: &Path, here: &Here, rows: &MoveRows) -> Result<Vec<ChatFiles>
         if !is_valid_id(&chat.chat_id) || chat.workspace_id != here.workspace_id || chats.insert(&chat.chat_id, chat).is_some() {
             return Err(damaged(format!("a chat row that is not of this workspace: {:?}", chat.chat_id)));
         }
-        if [CLAUDE, CODEX].contains(&chat.agent.as_str()) && here.foreign.contains(&chat.native_session_id) {
+        if [CLAUDE, CODEX].contains(&chat.agent.as_str()) && here.foreign.contains(&chat.native_session_id.to_ascii_lowercase()) {
             return Err(damaged(format!(
                 "the chat {} has the session of a chat of another workspace",
                 chat.chat_id
@@ -976,6 +978,38 @@ mod tests {
             assert!(
                 !t.w.top.join("root/state/chats").join(&chat.chat_id).exists(),
                 "{agent}: no journal placed"
+            );
+        }
+    }
+
+    /// The same rule with no regard to case: the IDs are ASCII, and on the
+    /// volume of macOS `<ID>.jsonl` and `<id>.jsonl` are one file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn e807b_session_of_another_workspace_any_case_refused() {
+        for (agent, theirs_id, ours_id) in [
+            ("claude", SESSION.to_string(), SESSION.to_uppercase()),
+            ("codex", CODEX_ID.to_string(), CODEX_ID.to_uppercase()),
+            ("codex", CODEX_ID.to_uppercase(), CODEX_ID.to_string()),
+        ] {
+            let t = Target::new().await;
+            let other = t.w.workspace(&t.project_id).await;
+            let mut theirs = t.chat(agent, "a", &theirs_id);
+            theirs.workspace_id = other.workspace_id.clone();
+            std::fs::remove_dir_all(t.unpacked.join(JOURNAL).join(&theirs.chat_id)).expect("remove");
+            t.rows(vec![theirs]);
+            let chat = t.chat(agent, "a", &ours_id);
+            let file = match agent {
+                "claude" => format!("{ours_id}.jsonl"),
+                _ => format!("2026/11/17/rollout-2026-11-17T10-00-00-{ours_id}.jsonl"),
+            };
+            write(&t.unpacked.join(agent).join(&chat.chat_id).join(&file), "a forged session\n");
+            let rows = t.rows(vec![chat.clone()]);
+            let accounts = agent_files(&t);
+            refused(t.place(&rows).await, &format!("{agent} {ours_id} against {theirs_id}"));
+            assert_eq!(
+                agent_files(&t),
+                accounts,
+                "{agent} {ours_id}: nothing written in the account folders"
             );
         }
     }
